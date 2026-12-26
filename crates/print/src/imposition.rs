@@ -213,6 +213,28 @@ fn optional_properties(doc: &Document, resources: &Dict) -> Result<Dict, PrintEr
     }
 }
 
+/// The [`annotation_membership`] of `annotation`, once the page's `properties` can take a name for it:
+/// read from the page's `resources` (`res` when they are a dictionary) the first time one is needed.
+fn nameable_membership(
+    doc: &mut Document,
+    annotation: &Dict,
+    resources: Result<Option<&Object>, &PrintError>,
+    res: &Dict,
+    properties: &mut Option<Dict>,
+) -> Result<Option<ObjRef>, PrintError> {
+    let Some(membership) = annotation_membership(doc, annotation)? else { return Ok(None) };
+    if properties.is_none() {
+        match resources {
+            Err(error) => return Err(PrintError::Invalid(format!("cannot preserve annotation layers: {error}"))),
+            Ok(Some(object)) if !matches!(object, Object::Null | Object::Dict(_)) => {
+                return Err(PrintError::Invalid("cannot preserve annotation layers: page Resources is not a dictionary".into()));
+            }
+            _ => *properties = Some(optional_properties(doc, res)?),
+        }
+    }
+    Ok(Some(membership))
+}
+
 /// ISO 32000-1 section 12.5.3: counterrotate the fitted appearance about Rect's upper-left
 /// corner in default user space. Crop, UserUnit and sheet transforms remain outside it.
 fn no_rotate_placement(placement: Matrix, rect: [f64; 4], rotation: i64) -> Option<Matrix> {
@@ -256,6 +278,7 @@ pub(crate) fn page_form(
     }
     let annots = page.dict.get(b"Annots").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
     let mut xobjects = res.get(b"XObject").and_then(|x| doc.resolve(x).as_dict().cloned()).unwrap_or_default();
+    let page_resources = resources.as_ref().map(|value| value.as_ref().map(|(_, object)| &**object));
     let mut properties = None;
     let mut property_index = 0usize;
     let mut k = 0usize;
@@ -285,18 +308,14 @@ pub(crate) fn page_form(
         } else {
             m
         };
-        let membership = annotation_membership(doc, &d)?;
+        // An appearance that names the annotation's layer itself stays hidden with it, so it prints
+        // where the page can't name the layer (the link borders `pdfcraft-annot` draws).
+        let names_its_layer = d.get(b"OC").is_some_and(|layer| form.get(b"OC") == Some(layer));
+        let membership = match nameable_membership(doc, &d, page_resources, &res, &mut properties) {
+            Err(_) if names_its_layer => None,
+            membership => membership?,
+        };
         let property = if let Some(membership) = membership {
-            if properties.is_none() {
-                match &resources {
-                    Err(error) => return Err(PrintError::Invalid(format!("cannot preserve annotation layers: {error}"))),
-                    Ok(Some((_, object))) if !matches!(&**object, Object::Null | Object::Dict(_)) => {
-                        return Err(PrintError::Invalid("cannot preserve annotation layers: page Resources is not a dictionary".into()));
-                    }
-                    _ => {}
-                }
-                properties = Some(optional_properties(doc, &res)?);
-            }
             let properties = properties.get_or_insert_with(Dict::new);
             let name = loop {
                 let name = format!("PCPrOC{property_index}");

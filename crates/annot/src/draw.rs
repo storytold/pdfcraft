@@ -163,8 +163,8 @@ const INLINE_DEPTH: usize = 4;
 /// copied or scanned for every entry that points at it.
 pub(crate) const INLINE_BUDGET: usize = 1 << 16;
 
-/// Values copied or walked for all the annotations one display pass draws
-/// ([`with_missing_appearances_cached`]), so a large object that many annotations point at is
+/// Values copied or walked for all the comments one display pass draws, and as many again for all
+/// its links ([`with_missing_appearances_cached`]), so a large object that many annotations point at is
 /// not copied, or scanned and found too large, for each of them without bound. Past it,
 /// references are left as they are.
 pub(crate) const PASS_BUDGET: usize = 1 << 22;
@@ -414,7 +414,8 @@ impl AppearanceCache {
 /// [`appearance::build`] draws from its dictionary, for displaying the document (`None` when no
 /// annotation needs one). Many files carry comments without appearances (FreeText, Ink, notes,
 /// stamps, …) that viewers draw from the dictionary. `doc` is not changed: saving writes the file
-/// as it was. Links, form fields and pop-ups keep their own handling.
+/// as it was. A link gets the border it states, if any ([`appearance::display_link`]); form fields
+/// and pop-ups keep their own handling.
 pub fn with_missing_appearances(doc: &Document) -> Option<Document> {
     with_missing_appearances_cached(doc, &mut AppearanceCache::default())
 }
@@ -430,20 +431,33 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
     let mut seen = std::collections::HashSet::new();
     // Pages' visible regions, read once and only when an annotation drawn through its points is.
     let mut crops: Option<std::collections::HashMap<ObjRef, [f64; 4]>> = None;
-    let mut budget = PASS_BUDGET;
+    // Links have an allowance of their own, so that however many a file has, the comments after them
+    // are drawn as if there were none.
+    let (mut budget, mut link_budget) = (PASS_BUDGET, PASS_BUDGET);
     for page in page_refs(doc).ok()? {
         for r in annots(doc, page).iter().filter_map(Object::as_ref) {
             if !seen.insert(r) {
                 continue;
             }
             let d = annot_dict(doc, r);
-            if matches!(d.name(b"Subtype"), None | Some(b"Link" | b"Widget" | b"Popup")) {
+            // A link's `/Subtype` may be given by reference (ISO 32000-2 §7.3.10).
+            let link = d.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"Link"));
+            if !link && matches!(d.name(b"Subtype"), None | Some(b"Widget" | b"Popup")) {
                 continue;
             }
             let has_normal = d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N")));
             if has_normal {
                 continue;
             }
+            let layer = if link { d.get(b"OC").cloned() } else { None };
+            let d = if link {
+                let mut entries = appearance::border_entries(&d);
+                // Followed above: stored, so that a spent allowance can't leave the reference.
+                entries.set(b"Subtype".to_vec(), Object::name("Link"));
+                entries
+            } else {
+                d
+            };
             let crop = is_drawn_from_points(doc, &d)
                 .then(|| crops.get_or_insert_with(|| pdfcraft_model::pages(doc).iter().map(|p| (p.obj, p.crop(doc))).collect()).get(&page).copied())
                 .flatten();
@@ -459,8 +473,9 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 bare.remove(b"AP");
                 appearance::display_stamp(&bare)
             };
-            let direct = with_direct_values_within(doc, &d, &mut budget);
-            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(other_stamp) else { continue };
+            let direct = with_direct_values_within(doc, &d, if link { &mut link_budget } else { &mut budget });
+            let display_only = || appearance::display_link(&direct, layer.as_ref()).or_else(other_stamp);
+            let Some(stream) = build_appearance(doc, &d, &direct, crop).or_else(display_only) else { continue };
             let built = Built::new(stream, &direct);
             cache.insert(r, crop, &built);
             // Fails only when `r` isn't a dictionary, which the build just ruled out.

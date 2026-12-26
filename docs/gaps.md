@@ -278,7 +278,8 @@ update the numbers.
 - **Read the score as a disagreement, not a verdict (2026-10-14).** The worst file of the 250,
   `bug1552113.pdf` at 84%, turned out to be Poppler's defect: it paints the link's `/Border [0 0
   112]` as a 112-unit band over the two lines of text, and the fixture is named "this text should
-  be visible". Ours is the readable rendering. Anything at the top of the list needs a person to
+  be visible". Ours is the readable rendering: a link border a quarter as wide as its rectangle's
+  shorter side, or wider, is drawn as a thin line (#3424). Anything at the top of the list needs a person to
   look at both images before it is treated as a bug of ours.
 - **The JBIG2 cluster was Poppler too, and the suite checks itself (2026-10-14).** The next four
   worst files were JBIG2, which looked like a defect in `hayro-jbig2` and its local patches. It is

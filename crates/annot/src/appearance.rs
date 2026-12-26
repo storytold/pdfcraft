@@ -51,8 +51,10 @@ pub fn text_lines_height(lines: &[String], size: f64) -> f64 {
 
 use crate::{Document, NOTE_SIZE, Rgb, n};
 
+mod link_border;
 mod symbols;
 
+pub(crate) use link_border::{border_entries, display_link};
 pub(crate) use symbols::display_stamp;
 use symbols::{CAPTION_SIZE, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
 
@@ -391,18 +393,22 @@ fn dash_array(o: &Object) -> Option<Vec<f64>> {
     (v.iter().all(|x| x.is_finite() && *x >= 0.0) && v.iter().any(|x| *x > 0.0)).then_some(v)
 }
 
-/// Dash pattern operator for a dashed border, if any: `/BS /S /D` with its `/D` (default `[3]`,
+/// The dash pattern of a dashed border, if any: `/BS /S /D` with its `/D` (default `[3]`,
 /// Table 168), or, without `/BS`, the dash array that may follow the width in `/Border` (Table 166).
-fn dash(d: &Dict) -> String {
-    let arr = match d.get(b"BS").and_then(Object::as_dict) {
-        Some(bs) if bs.name(b"S") != Some(b"D") => return String::new(),
+fn dash_pattern(d: &Dict) -> Option<Vec<f64>> {
+    match d.get(b"BS").and_then(Object::as_dict) {
+        Some(bs) if bs.name(b"S") != Some(b"D") => None,
         Some(bs) => match bs.get(b"D") {
             None => Some(vec![3.0]),
             Some(o) => dash_array(o),
         },
         None => d.get(b"Border").and_then(Object::as_array).and_then(|b| b.get(3)).and_then(dash_array),
-    };
-    let Some(arr) = arr else { return String::new() };
+    }
+}
+
+/// The operator that sets [`dash_pattern`], empty for a solid border.
+fn dash(d: &Dict) -> String {
+    let Some(arr) = dash_pattern(d) else { return String::new() };
     format!("[{}] 0 d\n", arr.iter().map(|x| n(*x)).collect::<Vec<_>>().join(" "))
 }
 

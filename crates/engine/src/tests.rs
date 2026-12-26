@@ -2256,6 +2256,49 @@ endstream endobj
     assert!(dark(90, 190) > 50, "the check box prints");
 }
 
+/// The border a link states prints while its layer is on, and never stops the page from printing,
+/// whatever the link's `/OC` and the page's resources are (review on #11068).
+#[test]
+fn a_link_border_prints_with_its_layer_and_never_stops_the_page() {
+    for resources in ["", "/Resources << /Properties 7 >>", "/Resources << /Properties 99 0 R >>", "/Resources 7", "/Resources 10 0 R"] {
+        for (layer, shown) in [
+            ("", true),
+            ("/OC 5 0 R", true),
+            ("/OC 6 0 R", false),
+            ("/OC << /Type /OCMD /OCGs 6 0 R >>", false),
+            // The layer's `/Type` is given by reference.
+            ("/OC 8 0 R", false),
+            ("/OC 7", true),
+            ("/OC 99 0 R", true),
+            ("/OC 10 0 R", true),
+        ] {
+            let pdf = format!(
+                "%PDF-1.7
+                 1 0 obj << /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R 8 0 R] /D << /OFF [6 0 R 8 0 R] >> >> >> endobj
+                 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+                 3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] {resources} /Annots [4 0 R] >> endobj
+                 4 0 obj << /Type /Annot /Subtype /Link /F 4 /Rect [10 10 90 90] /Border [0 0 10] {layer} >> endobj
+                 5 0 obj << /Type /OCG /Name (On) >> endobj
+                 6 0 obj << /Type /OCG /Name (Off) >> endobj
+                 8 0 obj << /Type 9 0 R /Name (Off too) >> endobj
+                 9 0 obj /OCG endobj
+                 10 0 obj 10 0 R endobj
+                 trailer << /Root 1 0 R >>
+%%EOF"
+            );
+            let mut s = Session::new();
+            let id = s.open("link.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+            let settings =
+                print::Settings { pages: vec![0], paper: (100.0, 100.0), layout: print::Layout::Size(print::SizeMode::Actual), ..Default::default() };
+            let printed = s.print_pdf(id, &settings).unwrap_or_else(|e| panic!("{resources} {layer}: {e}"));
+            let (w, _, rgba) = printed_pixels(printed);
+            // A pixel within the left side of the border, half way up the page.
+            let dark = rgba.get((50 * w as usize + 15) * 4).is_some_and(|&red| red < 128);
+            assert_eq!(dark, shown, "{resources} {layer}");
+        }
+    }
+}
+
 #[test]
 fn the_permissions_password_unlocks_an_open_document() {
     // Only a permissions password (#995, #1077): opens without asking. Changes are allowed,

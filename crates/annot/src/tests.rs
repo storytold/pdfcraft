@@ -2447,16 +2447,16 @@ fn comments_without_appearances_get_one_for_display_only() {
         b"<< /Type /Annot /Subtype /Sound /Rect [10 200 30 220] >>",
         b"<< /Type /XObject /Subtype /Form /BBox [10 10 50 50] /Length 0 >>\nstream\n\nendstream",
     ]);
-    let display = with_missing_appearances(&doc).expect("three comments need an appearance");
+    let display = with_missing_appearances(&doc).expect("three comments and a link need an appearance");
     let has_ap = |doc: &Document| list(doc, 0).iter().map(|d| d.get(b"AP").is_some()).collect::<Vec<_>>();
     assert_eq!(has_ap(&doc), [false, false, false, true, false, false, false], "the document itself is untouched");
-    assert_eq!(has_ap(&display), [true, true, true, true, false, false, false], "FreeText, Ink and Text get one; the rest don't");
+    assert_eq!(has_ap(&display), [true, true, true, true, true, false, false], "FreeText, Ink, Text and the bordered link get one; the rest don't");
     let shown = list(&display, 0);
     let free_text = ap_content(&display, &shown[0]);
     assert!(free_text.contains("re f") && free_text.contains("Tj"), "background box and text: {free_text}");
     assert_eq!(shown[3].get(b"AP"), list(&doc, 0)[3].get(b"AP"), "an existing appearance is kept");
     // The display copy survives a save and reopen (what the renderer reads).
-    assert_eq!(has_ap(&reopen(&display)), [true, true, true, true, false, false, false]);
+    assert_eq!(has_ap(&reopen(&display)), [true, true, true, true, true, false, false]);
     // Nothing to add: no copy.
     let complete = document_of(&[
         b"<< /Type /Catalog /Pages 2 0 R >>",
@@ -2467,6 +2467,175 @@ fn comments_without_appearances_get_one_for_display_only() {
         b"<< /Type /XObject /Subtype /Form /BBox [10 10 50 50] /Length 0 >>\nstream\n\nendstream",
     ]);
     assert!(with_missing_appearances(&complete).is_none());
+}
+
+/// The content of the appearance a link with these entries is displayed with, `None` when it gets
+/// none. The document itself must stay as it was.
+fn displayed_link(entries: &str) -> Option<String> {
+    let link = format!("<< /Type /Annot /Subtype /Link {entries} >>");
+    let doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        link.as_bytes(),
+        b"<< /W 2 /S /D /D 6 0 R >>",
+        b"[4 2]",
+    ]);
+    let display = with_missing_appearances(&doc);
+    assert!(list(&doc, 0)[0].get(b"AP").is_none() && !doc.is_modified(), "{entries}: the document changed");
+    display.map(|shown| ap_content(&shown, &list(&shown, 0)[0]))
+}
+
+/// #3424: a link's stated border was drawn by no tool but the Link tool.
+#[test]
+fn a_stated_link_border_is_drawn_for_display_only() {
+    const AT: &str = "/Rect [40 700 200 730]";
+    for (entries, colour, dashed) in [
+        ("/BS << /W 2 /S /S >> /C [0 0 1]", "0 0 1 RG", false),
+        ("/BS << /S /S >> /C [0 0 1]", "0 0 1 RG", false),
+        ("/BS << /W 2 /S /D /D [4 2] >> /C [1 0 0]", "1 0 0 RG", true),
+        ("/BS 5 0 R /C [1 0 0]", "1 0 0 RG", true),
+        ("/Border [0 0 2 [4 2]] /C [1 0 0]", "1 0 0 RG", true),
+        ("/Border [0 0 2]", "0 0 0 RG", false),
+        // `/BS` wins over `/Border` (Table 166).
+        ("/Border [0 0 0 [4 2]] /BS << /W 2 >> /C [1 0 0]", "1 0 0 RG", false),
+    ] {
+        let c = displayed_link(&format!("{AT} {entries}")).unwrap_or_else(|| panic!("{entries}: not drawn"));
+        assert!(c.contains(colour) && c.contains(" re S") && c.contains("[4 2] 0 d") == dashed, "{entries}: {c}");
+    }
+    let underline = displayed_link(&format!("{AT} /BS << /W 2 /S /U >>")).expect("an underline is drawn");
+    assert!(underline.contains(" l S") && !underline.contains(" re"), "{underline}");
+    let reversed = displayed_link("/Rect [200 730 40 700] /Border [0 0 2]");
+    assert_eq!(reversed, displayed_link(&format!("{AT} /Border [0 0 2]")), "either pair of corners gives the rectangle");
+    for invisible in [
+        "",
+        "/C [1 0 0]",
+        "/Border [0 0 0]",
+        "/Border [0 0]",
+        "/Border [0 0 -1]",
+        "/Border [0 0 2] /C []",
+        "/Border [0 0 2] /C [1 0]",
+        "/BS << /W 0 >>",
+        "/Border [0 0 2] /BS << /W 0 >>",
+        "/BS << /W (2) >>",
+    ] {
+        assert_eq!(displayed_link(&format!("{AT} {invisible}")), None, "{invisible:?}");
+    }
+    assert_eq!(displayed_link("/Rect [40 700 200 700] /Border [0 0 2]"), None, "no area");
+    let far = "9".repeat(200);
+    assert_eq!(displayed_link(&format!("/Rect [40 700 {far} {far}] /Border [0 0 2]")), None, "printing it turned upright would overflow");
+    // No edit can write the border into the file as artwork.
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [] /Count 0 >>",
+        b"<< /Type /Annot /Subtype /Link /Rect [40 700 200 730] /Border [0 0 2] >>",
+    ]);
+    assert_eq!(set_appearance(&mut doc, ObjRef::new(3, 0)), Err(AnnotError::Unsupported("Link".into())));
+}
+
+/// A link whose `/Subtype` is given by reference was skipped before its border was read, and again
+/// once the links before it had used up the allowance for values given by reference.
+#[test]
+fn a_link_named_by_reference_gets_its_border() {
+    // Each link before it takes all that one may.
+    let numbers = format!("[{}]", "0 ".repeat(crate::draw::INLINE_BUDGET - 1));
+    for earlier in [0, crate::draw::PASS_BUDGET / crate::draw::INLINE_BUDGET] {
+        let mut objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", (6..=6 + earlier).map(|n| format!("{n} 0 R ")).collect::<String>()).into_bytes(),
+            numbers.clone().into_bytes(),
+            b"/Link".to_vec(),
+        ];
+        objects.extend((0..earlier).map(|_| b"<< /Type /Annot /Subtype /Link /Rect [40 700 200 730] /Border [0 0 2] /C 4 0 R >>".to_vec()));
+        objects.push(b"<< /Type /Annot /Subtype 5 0 R /Rect [40 600 200 630] /Border [0 0 2] >>".to_vec());
+        let doc = document_of(&objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let shown = with_missing_appearances(&doc).expect("a border");
+        let link = list(&shown, 0).pop().expect("the link");
+        assert!(ap_content(&shown, &link).contains(" re S"), "after {earlier} links");
+    }
+}
+
+/// The display drawing carries the link's `/OC`, still a reference to the layer, so the renderer
+/// hides the border while that layer is off. The layers' own states are not read here.
+#[test]
+fn a_link_border_is_drawn_on_the_links_layer() {
+    for (layer, stated) in [("/OC 5 0 R", true), ("/OC << /Type /OCMD /OCGs 5 0 R >>", true), ("", false)] {
+        let link = format!("<< /Type /Annot /Subtype /Link /Rect [40 700 200 730] /Border [0 0 2] {layer} >>");
+        let doc = document_of(&[
+            b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>",
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+            link.as_bytes(),
+            b"<< /Type /OCG /Name (Notes) >>",
+        ]);
+        let shown = with_missing_appearances(&doc).expect("a border");
+        let annot = &list(&shown, 0)[0];
+        let normal = shown.resolve(annot.get(b"AP").and_then(|ap| ap.as_dict()?.get(b"N")).expect("a drawing"));
+        let Object::Stream(drawing) = &*normal else { panic!("{normal:?}") };
+        assert_eq!(drawing.dict.get(b"OC"), annot.get(b"OC"), "{layer:?}");
+        assert_eq!(drawing.dict.contains(b"OC"), stated, "{layer:?}");
+    }
+    // 6 0 R of `displayed_link` is an array. What is no layer can't be off, so the border shows.
+    for no_layer in ["/OC 6 0 R", "/OC 5 0 R", "/OC /Notes", "/OC 99 0 R"] {
+        assert!(displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2] {no_layer}")).is_some(), "{no_layer}");
+    }
+}
+
+/// Links used up the allowance for values given by reference, and a comment after them that needed
+/// some was not shown (review on #11068).
+#[test]
+fn links_leave_comments_the_references_they_need() {
+    // Each link takes all that one may, the array counting as one value more than its numbers.
+    let numbers = format!("[{}]", "0 ".repeat(crate::draw::INLINE_BUDGET - 1));
+    let links = crate::draw::PASS_BUDGET / crate::draw::INLINE_BUDGET;
+    let mut objects: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", (6..=6 + links).map(|n| format!("{n} 0 R ")).collect::<String>()).into_bytes(),
+        numbers.into_bytes(),
+        b"[0 0 1]".to_vec(),
+    ];
+    objects.extend((0..links).map(|_| b"<< /Type /Annot /Subtype /Link /Rect [40 700 200 730] /Border [0 0 2] /C 4 0 R >>".to_vec()));
+    objects.push(b"<< /Type /Annot /Subtype /Square /Rect [40 600 200 630] /C 5 0 R >>".to_vec());
+    let doc = document_of(&objects.iter().map(Vec::as_slice).collect::<Vec<_>>());
+    let shown = with_missing_appearances(&doc).expect("the square is drawn");
+    let square = list(&shown, 0).pop().expect("the square");
+    assert!(ap_content(&shown, &square).contains("0 0 1 RG"), "in its colour");
+}
+
+/// `/Border [0 0 112]` around one line of text covered the text and what is near it, and 5 pt on a
+/// 12 pt high link still ran over the letters.
+#[test]
+fn a_thick_link_border_leaves_at_least_half_of_the_box_open() {
+    let opening = |width: f64, height: f64| {
+        let c = displayed_link(&format!("/Rect [0 0 100 {height}] /Border [0 0 {width}]")).expect("drawn");
+        let numbers: Vec<f64> = c.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+        // `r g b RG w w x y width height re S`: the stroke reaches half its width into the box.
+        let [.., drawn, _, _, _, inner] = numbers.as_slice() else { panic!("{c}") };
+        assert!(*drawn > 0.0, "still visible: {c}");
+        (*drawn, inner - drawn)
+    };
+    for (width, height) in [(112.0, 20.0), (10.0, 20.0), (12.0, 14.0), (6.0, 14.0), (5.0, 12.0), (1.0, 1.0)] {
+        let (drawn, inside) = opening(width, height);
+        assert!(drawn < width && inside >= height / 2.0, "{width} in {height}: {drawn} wide, {inside} left");
+    }
+    assert_eq!(opening(3.0, 14.0).0, 3.0, "a border with room for it keeps its width");
+}
+
+/// Dashes too short to see were written as `[0 0]`, which is no pattern, took seconds to stroke, or
+/// left a border of gaps only (`[0 4]`).
+#[test]
+fn a_link_border_with_invisibly_short_dashes_is_solid() {
+    for dash in ["[0.0001 0.0002]", "[0.001 0.002]", "[0 0]", "[-1 2]", "[]", "[0.0001 4]", "[0 4]", "[0 4 0.001 4]"] {
+        let c = displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2 {dash}]")).expect("drawn");
+        assert!(c.contains(" re S") && !c.contains(" d\n"), "{dash}: {c}");
+    }
+    // One visible dash is enough. With an odd number of lengths each is a dash in turn.
+    for dash in ["[3]", "[4 0.0001]", "[0 4 3 4]", "[0 4 3]"] {
+        let c = displayed_link(&format!("/Rect [40 700 200 730] /Border [0 0 2 {dash}]")).expect("drawn");
+        assert!(c.contains(" d\n"), "{dash}: {c}");
+    }
 }
 
 fn line_dict(coords: [f64; 4], ending: &str) -> pdfcraft_cos::Dict {
