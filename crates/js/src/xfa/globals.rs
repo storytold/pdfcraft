@@ -346,6 +346,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let util = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(printf), js_string!("printf"), 1)
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
+        .function(NativeFunction::from_fn_ptr(crate::spans::to_xml), js_string!("spansToXML"), 1)
+        .function(NativeFunction::from_fn_ptr(crate::spans::from_xml), js_string!("xmlToSpans"), 1)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();

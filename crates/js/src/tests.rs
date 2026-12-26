@@ -3903,3 +3903,34 @@ fn set_items_and_set_action_change_the_field() {
         assert!(out.error.as_deref().is_some_and(|e| e.contains(expected)), "{script}: {out:?}");
     }
 }
+
+#[test]
+fn span_xml_keeps_run_boundaries_styles_and_literal_markup() {
+    let o = go(
+        r#"var xml = util.spansToXML([
+        { text: "A & <B>", fontWeight: 700, textColor: color.red },
+        { text: "č", fontStyle: "italic", underline: true, textSize: 14 }
+    ]);
+    var empty = util.xmlToSpans(util.spansToXML([{text:"", underline:true}]));
+    if (!empty[0].underline) throw new Error("empty span lost its style");
+    var a = util.xmlToSpans(xml);
+    var b = util.xmlToSpans("<body><p style='font-weight:bold'>one<span>two</span></p></body>");
+    event.value = [a.length,a[0].text,a[0].fontWeight,a[0].textColor.join(),a[1].text,a[1].fontStyle,a[1].underline,a[1].textSize,b[1].fontWeight].join('|')"#,
+        &Event::field("Calculate", "total", ""),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.value, "2|A & <B>|700|RGB,1,0,0|č|italic|true|14|700");
+}
+
+#[test]
+fn span_xml_refuses_unsupported_styles_and_large_or_malformed_inputs() {
+    for call in [
+        "util.xmlToSpans('<body><span></body>')",
+        "util.xmlToSpans('<body><img/></body>')",
+        "util.spansToXML([{text:'x', fontStyle:'italic; color:red'}])",
+        "util.spansToXML(new Array(1000000))",
+    ] {
+        let o = go(call, &Event::doc("Console"));
+        assert!(o.error.as_deref().is_some_and(|e| e.contains("util.")), "{call}: {:?}", o.error);
+    }
+}
