@@ -108,25 +108,47 @@ pub(super) fn all_faces() -> Vec<(&'static str, &'static str)> {
 }
 
 /// The content that draws rounded box `r` on a page `page_h` tall: its fill along its curves,
-/// then its edge according to its hand. A side a page break cut has no edge.
+/// then its edge according to its hand. A side a page break cut has no edge, and the sides
+/// next to it end on the cut.
 pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
     let mut c = String::new();
+    let shape = outline(r.rect, r.radii, r.inverted, (false, false), page_h);
     if let Some(color) = r.fill {
-        c.push_str(&format!("{} rg {}f\n", rgb(color), outline(r.rect, r.radii, r.inverted, (false, false), page_h)));
+        c.push_str(&format!("{} rg {shape}f\n", rgb(color)));
     }
     if let Some((w, color, dashed)) = r.edge {
-        // The fill stays on the box. Moving the stroke inward tightens an outer
-        // curve and widens an inverted one. Moving it outward does the reverse.
         let d = r.hand.inset(w);
-        let inset = Rect::new(r.rect.x + d, r.rect.y + d, (r.rect.w - 2.0 * d).max(0.0), (r.rect.h - 2.0 * d).max(0.0));
-        let most = inset.w.min(inset.h) / 2.0;
-        let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
-            (v, _) if v <= 0.0 => 0.0,
-            (v, true) => (v + d).clamp(0.0, most),
-            (v, false) => (v - d).clamp(0.0, most),
-        });
-        let path = outline(inset, radii, r.inverted, (r.open_top, r.open_bottom), page_h);
-        c.push_str(&format!("q {} RG {} w {}{path}S Q\n", rgb(color), n(w), if dashed { "[2 2] 0 d " } else { "" }));
+        let open = (r.open_top, r.open_bottom);
+        let (width, clip, path) = if d != 0.0 && r.inverted.iter().zip(r.radii).any(|(&inverted, v)| inverted && v > 0.0) {
+            // An inverted curve is centred on its corner, which moving the box would move it
+            // off. So the box's own curves are stroked twice as wide, and clipped to the side
+            // of them the hand picks: inside the box's shape, or outside it.
+            let clip = if d > 0.0 {
+                format!("{shape}W n ")
+            } else {
+                // Room for the outer half, but none past a cut.
+                let top = r.rect.y - if r.open_top { 0.0 } else { 2.0 * w };
+                let bottom = r.rect.bottom() + if r.open_bottom { 0.0 } else { 2.0 * w };
+                let (x, y) = (r.rect.x - 2.0 * w, page_h - bottom);
+                format!("{} {} {} {} re {shape}W* n ", n(x), n(y), n(r.rect.w + 4.0 * w), n(bottom - top))
+            };
+            (2.0 * w, clip, outline(r.rect, r.radii, r.inverted, open, page_h))
+        } else {
+            // The fill stays on the box. Moving the stroke inward tightens an outer
+            // curve, and moving it outward widens one. A cut side stays on the cut.
+            let top = r.rect.y + if r.open_top { 0.0 } else { d };
+            let bottom = r.rect.bottom() - if r.open_bottom { 0.0 } else { d };
+            let inset = Rect::new(r.rect.x + d, top, (r.rect.w - 2.0 * d).max(0.0), (bottom - top).max(0.0));
+            let most = (r.rect.w - 2.0 * d).min(r.rect.h - 2.0 * d).max(0.0) / 2.0;
+            let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
+                (v, _) if v <= 0.0 => 0.0,
+                (v, true) => (v + d).clamp(0.0, most),
+                (v, false) => (v - d).clamp(0.0, most),
+            });
+            (w, String::new(), outline(inset, radii, r.inverted, open, page_h))
+        };
+        let dash = if dashed { "[2 2] 0 d " } else { "" };
+        c.push_str(&format!("q {clip}{} RG {} w {dash}{path}S Q\n", rgb(color), n(width)));
     }
     c
 }

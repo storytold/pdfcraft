@@ -17,6 +17,10 @@ pub enum Item {
         width: f64,
         color: [f64; 3],
         dashed: bool,
+        /// The top and bottom of the box this line is an edge of, which its stroke may reach
+        /// past: a page break that leaves the box whole leaves the edge with it. `None` for a
+        /// line of its own.
+        of_box: Option<(f64, f64)>,
     },
     /// A box with rounded (or inverted) corners: its fill and its stroke.
     Rounded(Box<Rounded>),

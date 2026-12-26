@@ -280,7 +280,8 @@ impl Layouter<'_> {
             }
             let e = b.edges[i];
             let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-            self.push(Item::Line { from, to, width: widths[i], color, dashed: matches!(e.stroke, Stroke::Dashed | Stroke::Dotted) })?;
+            let dashed = matches!(e.stroke, Stroke::Dashed | Stroke::Dotted);
+            self.push(Item::Line { from, to, width: widths[i], color, dashed, of_box: Some((rect.y, rect.bottom())) })?;
         }
         Ok(())
     }
@@ -372,7 +373,7 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
-                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
+                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed, of_box: None })
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
             Value::Empty => Ok(()),
