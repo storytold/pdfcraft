@@ -7,8 +7,9 @@ use std::collections::HashSet;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::auto;
-use crate::order::order_rows;
+use crate::order::{OrderError, TOO_MANY_ROWS, order_rows};
 use crate::outputs::set_applied;
+use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
 use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, require_layer};
 
@@ -17,17 +18,30 @@ use crate::{LayerEdit, LayerError, OutputState, default_config, output_state, re
 /// usage applications readers read (the document is then unchanged); a property already as asked
 /// leaves the file as it was.
 pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
+    set_properties_all(doc, &[layer], edit)
+}
+
+/// [`set_properties`] for each of `layers` in turn, reading the document's references once for
+/// all of them. An error stops at the layer it came from; the layers before it keep the edit.
+pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit) -> Result<(), LayerError> {
     if edit.name.as_deref().is_some_and(str::is_empty) {
         return Err(LayerError::EmptyName);
     }
+    let counts = RefCounts::of(doc);
+    layers.iter().try_for_each(|layer| set_one(doc, *layer, edit, &counts))
+}
+
+/// One layer's edit. `counts` were read from the document before this edit or any in the same
+/// run: an edit only adds objects, so a count that is out of date stays on the safe side.
+fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts) -> Result<(), LayerError> {
     require_layer(doc, layer)?;
     if edit.sets_outputs() {
         let mut trial = doc.clone();
-        apply(&mut trial, layer, edit)?;
+        apply(&mut trial, layer, edit, counts)?;
         within_reach(&trial, layer, edit)?;
         keeps_others(doc, &trial, layer, edit)?;
     }
-    apply(doc, layer, edit)
+    apply(doc, layer, edit, counts)
 }
 
 /// Whether the print and export states `edit` lists are applied to `layer` in `doc`, as the
@@ -79,7 +93,7 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
     Ok(())
 }
 
-fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), LayerError> {
+fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts) -> Result<(), LayerError> {
     let mut group = DictSlot::indirect(doc, layer);
     edit_group(doc, &mut group.dict, edit)?;
     group.close(doc)?;
@@ -89,7 +103,7 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Result<(), Laye
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict);
+    let shared = Shared::of(doc, &ocp.dict, counts);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
@@ -122,24 +136,25 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     // Built on a copy and kept only when the whole addition succeeds.
     let mut staged = doc.clone();
     let layer = staged.add(Object::Dict(group));
-    register(&mut staged, root, layer)?;
+    let counts = RefCounts::of(doc);
+    register(&mut staged, root, layer, &counts)?;
     // A layer past the rows the panel lists would have none, and the arrangement could no longer be read.
-    if order_rows(doc).is_ok() && order_rows(&staged).is_err() {
+    if order_rows(doc).is_ok() && matches!(order_rows(&staged), Err(OrderError::NotEditable(why)) if why == TOO_MANY_ROWS) {
         return Err(LayerError::TooManyRows(crate::order::MAX_ROWS));
     }
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
-    set_properties(&mut staged, layer, &rest)?;
+    set_one(&mut staged, layer, &rest, &counts)?;
     *doc = staged;
     Ok(layer)
 }
 
 /// List `layer` in the catalog's `/OCProperties /OCGs` and its default configuration's `/Order`,
 /// creating either where missing.
-fn register(doc: &mut Document, root: ObjRef, layer: ObjRef) -> Result<(), LayerError> {
+fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &RefCounts) -> Result<(), LayerError> {
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict);
+    let shared = Shared::of(doc, &ocp.dict, counts);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared);
     let earlier = earlier_layers(&ocgs.value);

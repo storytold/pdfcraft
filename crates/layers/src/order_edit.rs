@@ -11,6 +11,7 @@ use std::collections::HashSet;
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
 use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows, prune, scan};
+use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
 
 /// Where a change landed.
@@ -91,7 +92,7 @@ fn write_order(doc: &mut Document, root: &Raw) -> Result<(), OrderError> {
     let catalog_ref = doc.root().ok_or(OrderError::NoLayers)?;
     let mut catalog = DictSlot::indirect(doc, catalog_ref);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict);
+    let shared = Shared::of(doc, &ocp.dict, &RefCounts::of(doc));
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared);
     order.value = value;

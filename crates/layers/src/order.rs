@@ -14,6 +14,7 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef, Object};
 
+use crate::owners::RefCounts;
 use crate::slot::{Shared, chase};
 use crate::{default_config, oc_properties};
 
@@ -23,6 +24,8 @@ pub(crate) const MAX_DEPTH: usize = 32;
 const MAX_ELEMENTS: usize = 65_536;
 /// Most rows the panel presents; beyond them nothing is listed, so nothing is edited.
 pub(crate) const MAX_ROWS: usize = 4096;
+/// Why `/Order` can't be edited when it lists more than [`MAX_ROWS`] rows.
+pub(crate) const TOO_MANY_ROWS: &str = "it has more rows than the Layers panel lists";
 /// Most characters of a folder's label.
 pub const MAX_LABEL_CHARS: usize = 256;
 
@@ -142,7 +145,7 @@ pub(crate) fn load(doc: &Document, make_up: bool) -> Result<Loaded, OrderError> 
     if listed.is_empty() {
         return Err(OrderError::NoLayers);
     }
-    let shared = Shared::of(doc, &ocp);
+    let shared = Shared::of(doc, &ocp, &RefCounts::of(doc));
     let layers: HashSet<ObjRef> = listed.iter().copied().collect();
     let entry = default_config(doc).and_then(|c| c.get(b"Order").cloned());
     let mut budget = MAX_ELEMENTS;
@@ -290,7 +293,7 @@ fn walk(items: &[Raw], first: usize, path: &mut Vec<usize>, depth: usize, layers
             Raw::Item(_) => {}
         }
         if out.len() > MAX_ROWS {
-            return Err(OrderError::NotEditable("it has more rows than the Layers panel lists"));
+            return Err(OrderError::NotEditable(TOO_MANY_ROWS));
         }
         i = i.saturating_add(1);
     }

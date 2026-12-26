@@ -60,11 +60,10 @@ impl Shared {
     /// themselves included. When `/Order` is too large or too deep to read whole, or the
     /// entries to read run past one budget for all the configurations, everything counts as
     /// shared.
-    pub(crate) fn of(doc: &Document, ocp: &Dict) -> Self {
+    pub(crate) fn of(doc: &Document, ocp: &Dict, counts: &RefCounts) -> Self {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
         let mut outside = HashSet::new();
-        let counts = RefCounts::of(doc);
         let mut note = |entry: Option<&Object>| {
             if let Some(Object::Ref(head)) = entry
                 && let Some((at, _)) = chase(doc, *head)

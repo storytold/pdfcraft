@@ -25,7 +25,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 pub use order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, order_rows};
 pub use order_edit::{OrderOutcome, add_folder, move_entry, remove_folder, rename_folder};
-pub use write::{add_layer, set_properties};
+pub use write::{add_layer, set_properties, set_properties_all};
 
 /// When a layer prints or exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
