@@ -1559,6 +1559,12 @@ fn a_link_script_replaces_only_the_primary_action_and_keeps_its_continuation() {
     assert_eq!(doc.get(other_object).as_dict().unwrap().reference(b"A"), Some(primary));
     assert_eq!(doc.get(primary).as_dict().unwrap().name(b"S"), Some(b"URI".as_slice()));
     assert!(links::list(&doc).iter().find(|l| l.page == 0 && l.index == index).unwrap().has_next);
+    for source in ["", " \n\t "] {
+        let blank = LinkAction::JavaScript(Some(source.into()));
+        assert!(links::add(&mut doc, 0, [10.0, 10.0, 70.0, 30.0], &blank, &LinkStyle::default()).is_err());
+        assert!(links::set(&mut doc, 0, index, None, Some(&blank), None).is_err());
+        assert_eq!(action(&doc).as_dict().unwrap(), edited);
+    }
     // A reauthoring request whose UTF-16 encoding exceeds the link script reader's limit
     // must leave the preceding source and shared continuation untouched.
     let oversized = LinkAction::JavaScript(Some("Ā".repeat(1 << 17)));

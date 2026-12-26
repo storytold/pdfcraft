@@ -383,6 +383,9 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             if source.len() > MAX_LINK_SCRIPT_BYTES {
                 return Err(AnnotError::Invalid("the link script exceeds 256 KiB".into()));
             }
+            if source.trim().is_empty() {
+                return Err(AnnotError::Invalid("type the link script first".into()));
+            }
             let encoded = PdfString::text(source);
             if encoded.bytes.len() > MAX_LINK_SCRIPT_BYTES {
                 return Err(AnnotError::Invalid("the encoded link script exceeds 256 KiB".into()));
