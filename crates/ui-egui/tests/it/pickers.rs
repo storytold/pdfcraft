@@ -585,6 +585,38 @@ fn import_comments_takes_the_comments_of_another_pdf() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A file whose values the form takes only in part says which field kept its value.
+#[test]
+fn import_data_says_which_values_the_form_refused() {
+    let (whole, partial) = (std::path::PathBuf::from("/scripted/whole.csv"), std::path::PathBuf::from("/scripted/partial.csv"));
+    // `country` is a list of Canada (ca) and France (fr).
+    let files =
+        ScriptedFiles::held().with_file(&whole, b"name,country\nAda,fr\n".to_vec()).with_file(&partial, b"name,country\nGrace,Spain\n".to_vec());
+    let mut h = rig(&[], files);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.steps(2);
+    let import = |h: &mut Rig, path: &std::path::Path| {
+        assert!(h.execute("form.import_data"));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![path.to_path_buf()]));
+    };
+    let value = |h: &Rig, name: &str| -> Vec<String> {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone()
+    };
+    let refusals = |h: &Rig| support::shown_notices(h).into_iter().filter(|n| n.contains("refused")).collect::<Vec<_>>();
+
+    import(&mut h, &whole);
+    assert_eq!((value(&h, "name"), value(&h, "country")), (vec!["Ada".to_string()], vec!["fr".to_string()]));
+    assert!(refusals(&h).is_empty(), "every value was taken");
+
+    import(&mut h, &partial);
+    assert_eq!((value(&h, "name"), value(&h, "country")), (vec!["Grace".to_string()], vec!["fr".to_string()]));
+    let said = refusals(&h);
+    assert!(said.len() == 1 && said[0].contains("\"country\"") && !said[0].contains("\"name\""), "{said:?}");
+}
+
 #[test]
 fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the_folder() {
     let dir = scratch("extract-edited");
