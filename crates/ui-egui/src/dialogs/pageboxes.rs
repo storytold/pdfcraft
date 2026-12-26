@@ -367,12 +367,15 @@ impl PdfCraftApp {
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
             // Resizable, so the preview, which fills the room under the fields, grows with it.
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields)).shaped(|dialog| {
-                dialog
-                    .resizable(true)
-                    .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
-                    .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
-            })
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit))
+                .caption_column(true)
+                .values(Bind::bound(fields))
+                .shaped(|dialog| {
+                    dialog
+                        .resizable(true)
+                        .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
+                        .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
+                })
         });
         crate::dialogs::host::open(self, dialog);
     }
