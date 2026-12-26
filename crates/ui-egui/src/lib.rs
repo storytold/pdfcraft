@@ -148,6 +148,7 @@ use platform::macos_association;
 #[cfg(not(target_arch = "wasm32"))]
 use platform::open_worker;
 pub use platform::ui_scale;
+pub use platform::update_policy;
 #[cfg(not(target_arch = "wasm32"))]
 use state::OpenRequest;
 pub use state::{
@@ -491,6 +492,10 @@ pub struct PdfCraftApp {
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
     /// asks only from Help ▸ Check for updates.
     pub update_check_at_start: bool,
+    /// Machine-wide administrator policy turning all update checks and prompts off (#9314), read
+    /// once at startup. Leaves [`Self::update_check_at_start`] untouched so removing the policy
+    /// restores the user's own preference.
+    pub update_policy_disabled: bool,
     /// Local calendar day on which an available update was last shown.
     pub(crate) last_update_prompt_day: Option<(i64, u32, u32)>,
     /// Optional host cleanup invoked once in `eframe::App::on_exit` (e.g. Nightly session record).

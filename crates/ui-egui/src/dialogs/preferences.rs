@@ -680,7 +680,7 @@ impl PreferencesModel for Prefs<'_> {
             ("general.reopen", PrefValue::Bool(v)) => d.reopen_last_session = v,
             ("general.restore_view", PrefValue::Bool(v)) => d.restore_last_view = v,
             ("general.reload", PrefValue::Bool(v)) => d.reload_changed_files = v,
-            ("general.updates", PrefValue::Bool(v)) => d.update_check_at_start = v,
+            ("general.updates", PrefValue::Bool(v)) if !self.app.update_policy_disabled => d.update_check_at_start = v,
             ("general.secured_notice", PrefValue::Bool(v)) => d.show_secured_notice = v,
             ("general.signature_badges", PrefValue::Bool(v)) => d.show_signature_badges = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
@@ -831,7 +831,9 @@ impl PreferencesModel for Prefs<'_> {
                 d.reopen_last_session = fresh.reopen_last_session;
                 d.restore_last_view = fresh.restore_last_view;
                 d.reload_changed_files = fresh.reload_changed_files;
-                d.update_check_at_start = fresh.update_check_at_start;
+                if !self.app.update_policy_disabled {
+                    d.update_check_at_start = fresh.update_check_at_start;
+                }
                 d.show_secured_notice = fresh.show_secured_notice;
                 d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
@@ -941,7 +943,9 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.reopen_last_session = d.reopen_last_session;
         self.app.restore_last_view = d.restore_last_view;
         self.app.reload_changed_files = d.reload_changed_files;
-        self.app.update_check_at_start = d.update_check_at_start;
+        if !self.app.update_policy_disabled {
+            self.app.update_check_at_start = d.update_check_at_start;
+        }
         self.app.show_secured_notice = d.show_secured_notice;
         self.app.show_signature_badges = d.show_signature_badges;
         self.app.recent_limit = d.recent_limit;
@@ -1041,7 +1045,15 @@ impl Prefs<'_> {
                 RowKind::Bool(d.restore_last_view),
             ));
             rows.push(RowSpec::new("general.reload", tl!("Reload documents when their files change on disk"), RowKind::Bool(d.reload_changed_files)));
-            rows.push(RowSpec::new("general.updates", tl!("Check for updates when PdfCraft starts"), RowKind::Bool(d.update_check_at_start)));
+            let mut updates_row = RowSpec::new(
+                "general.updates",
+                tl!("Check for updates when PdfCraft starts"),
+                RowKind::Bool(!self.app.update_policy_disabled && d.update_check_at_start),
+            );
+            if self.app.update_policy_disabled {
+                updates_row = updates_row.enabled(false).help(tl!("Turned off by an update policy"));
+            }
+            rows.push(updates_row);
         }
         rows.push(RowSpec::new("general.secured_notice", tl!("Show a notice when a document is secured"), RowKind::Bool(d.show_secured_notice)));
         // Viewer chrome only: validation and the Signatures panel are the same either way (#4221).
