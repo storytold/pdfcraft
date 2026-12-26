@@ -25,6 +25,27 @@ fn widget_dict(page: ObjRef, rect: [f64; 4]) -> Dict {
 
 /// Add a field on `page` (0-based) in `rect` (user space). Returns its full name.
 pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewField, name: Option<&str>) -> Result<String, FormError> {
+    add_field_with_quadding(doc, page, rect, kind, name, None)
+}
+
+/// Add a field whose variable text uses the given alignment (`/Q`) from its first appearance.
+/// `None` leaves alignment to the document's field defaults.
+pub fn add_field_with_quadding(
+    doc: &mut Document,
+    page: usize,
+    rect: [f64; 4],
+    kind: &NewField,
+    name: Option<&str>,
+    quadding: Option<i64>,
+) -> Result<String, FormError> {
+    if let Some(q) = quadding {
+        if !(0..=2).contains(&q) {
+            return invalid("alignment must be left, center or right");
+        }
+        if !matches!(kind, NewField::Text { .. } | NewField::Date | NewField::Combo { .. } | NewField::List { .. }) {
+            return invalid("alignment is available for text and choice fields");
+        }
+    }
     let pages = page_refs(doc);
     let page_ref = *pages.get(page).ok_or_else(|| FormError::Invalid(format!("page {} does not exist", page + 1)))?;
     let rect = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
@@ -53,6 +74,9 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
     }
     let af = ensure_form(doc)?;
     let mut w = widget_dict(page_ref, rect);
+    if let Some(q) = quadding {
+        w.set(b"Q".to_vec(), Object::Int(q));
+    }
     let field_name = match kind {
         NewField::Radio { group: Some(g), .. } if radio_group.is_some() => g.clone(),
         _ => name.clone(),

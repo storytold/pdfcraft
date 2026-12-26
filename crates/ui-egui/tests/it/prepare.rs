@@ -255,6 +255,53 @@ fn shift_selected_small_widgets_have_blue_tags_and_visible_outlines() {
 }
 
 #[test]
+fn new_fields_follow_the_interface_direction() {
+    let Some(arabic) = pdfcraft_ui_egui::i18n::Lang::from_code("ar") else {
+        eprintln!("Arabic catalog is not embedded; the RTL placement path requires CRAFT_I18N_DIR");
+        return;
+    };
+    let mut h = harness();
+    // The test checks stored alignment, also in builds without the optional Arabic UI fonts.
+    h.ctx.set_missing_glyph_policy(egui::MissingGlyphPolicy::Tofu);
+    let alignments = |h: &Harness<'static, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().form.iter().map(|f| (f.name.clone(), f.quadding)).collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = alignments(&h);
+    h.set_option("language", arabic.code()).unwrap();
+    h.run_steps(3);
+    let add = |h: &mut Harness<'static, PdfCraftApp>, command, y| {
+        assert!(h.execute(command));
+        h.run_steps(2);
+        let (a, b) = (at(h, 40.0, y), at(h, 180.0, y + 22.0));
+        drag(h, a, b);
+    };
+    add(&mut h, "form.add.text", 260.0);
+    assert_eq!(alignments(&h).get("Text1"), Some(&2), "a new text field follows the RTL interface");
+    add(&mut h, "form.add.combo", 295.0);
+    assert_eq!(alignments(&h).get("Dropdown1"), Some(&2));
+    let before_table = alignments(&h);
+    draw_table(&mut h);
+    h.get_by_label(pdfcraft_ui_egui::i18n::tr(arabic, "Add fields")).click();
+    h.run_steps(3);
+    let after_table = alignments(&h);
+    assert!(after_table.len() > before_table.len());
+    assert!(after_table.iter().filter(|(name, _)| !before_table.contains_key(*name)).all(|(_, align)| *align == 2));
+    h.execute("edit.undo");
+    h.run_steps(2);
+    assert_eq!(alignments(&h), before_table);
+    h.set_option("language", "en").unwrap();
+    h.run_steps(3);
+    add(&mut h, "form.add.text", 260.0);
+    let after = alignments(&h);
+    let added: Vec<_> = after.iter().filter(|(name, _)| !before_table.contains_key(*name)).collect();
+    assert_eq!(added.len(), 1, "exactly one more field was placed: {after:?}");
+    assert_eq!(*added[0].1, 0, "the English interface creates a left-aligned text field");
+    assert_eq!(after.get("Text1"), Some(&2));
+    assert!(before.iter().all(|(name, alignment)| after.get(name) == Some(alignment)));
+}
+
+#[test]
 fn placing_moving_editing_and_deleting_a_field() {
     let mut h = harness();
     let before = names(&h).len();

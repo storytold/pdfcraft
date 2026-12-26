@@ -46,6 +46,8 @@ pub struct FieldTableDraft {
     pub table: FieldTable,
     /// The field and widget each cell copies (Copy into Grid), or none for new text fields.
     pub source: Option<(String, usize)>,
+    /// Alignment for the new text cells, taken when the table is drawn.
+    quadding: Option<i64>,
     /// What added columns are named after: the first free "TableK" (or "CopyK") when the window opened.
     base: String,
     /// The document's edit generation when the window opened: any edit since closes it.
@@ -57,8 +59,8 @@ pub struct FieldTableDraft {
 /// Two drafts are the same table in the same place; what is kept for the next frame isn't part of it.
 impl PartialEq for FieldTableDraft {
     fn eq(&self, other: &Self) -> bool {
-        (self.doc, self.page, &self.table, &self.source, &self.base, self.generation)
-            == (other.doc, other.page, &other.table, &other.source, &other.base, other.generation)
+        (self.doc, self.page, &self.table, &self.source, self.quadding, &self.base, self.generation)
+            == (other.doc, other.page, &other.table, &other.source, other.quadding, &other.base, other.generation)
     }
 }
 
@@ -66,7 +68,16 @@ impl PartialEq for FieldTableDraft {
 impl Default for FieldTableDraft {
     fn default() -> Self {
         let base = "Table1".to_owned();
-        FieldTableDraft { doc: DocId(0), page: 0, table: FieldTable::new([0.0, 0.0, 1.0, 1.0], &base), source: None, base, generation: 0, laid: None }
+        FieldTableDraft {
+            doc: DocId(0),
+            page: 0,
+            table: FieldTable::new([0.0, 0.0, 1.0, 1.0], &base),
+            source: None,
+            quadding: None,
+            base,
+            generation: 0,
+            laid: None,
+        }
     }
 }
 
@@ -97,7 +108,16 @@ impl FieldTableDraft {
     /// the first base `form` leaves free.
     pub(crate) fn new(doc: DocId, page: usize, rect: [f64; 4], form: &[FormField], generation: u64) -> Self {
         let base = field_table::free_base(form.iter().map(|f| f.name.as_str()));
-        FieldTableDraft { doc, page, table: FieldTable::new(rect, &base), source: None, base, generation, laid: None }
+        FieldTableDraft {
+            doc,
+            page,
+            table: FieldTable::new(rect, &base),
+            source: None,
+            quadding: Some(crate::prepare::new_text_quadding()),
+            base,
+            generation,
+            laid: None,
+        }
     }
 
     /// A grid of copies of widget `widget` of the field `source`, starting as two copies beside it
@@ -111,14 +131,14 @@ impl FieldTableDraft {
         let mut table = FieldTable::new(rect, &base);
         table.rows = rows;
         table.set_columns(columns, &base);
-        Some(FieldTableDraft { doc, page, table, source: Some(source), base, generation, laid: None })
+        Some(FieldTableDraft { doc, page, table, source: Some(source), quadding: None, base, generation, laid: None })
     }
 
     /// The edit Add fields applies: new text fields, or copies of the source.
     fn edit(&self, info: &PageInfo, form: &[FormField]) -> Result<Edit, TableError> {
         match &self.source {
             Some((name, widget)) => field_table::copy_edit(&self.table, self.page, info, form, name, *widget),
-            None => field_table::edit(&self.table, self.page, info, form),
+            None => field_table::edit_with_quadding(&self.table, self.page, info, form, self.quadding),
         }
     }
 

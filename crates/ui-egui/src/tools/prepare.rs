@@ -27,6 +27,11 @@ pub use dialog::FieldPropsDialog;
 pub use draft::{ACTION_KINDS, ActionDraft, FieldDraft, FieldTab};
 pub(crate) use draft::{da_font, da_size};
 
+/// New variable-text fields follow the direction of the interface that creates them.
+pub(crate) fn new_text_quadding() -> i64 {
+    if crate::i18n::current().rtl() { 2 } else { 0 }
+}
+
 /// The Add form components tools.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
 pub enum FieldTool {

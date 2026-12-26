@@ -7065,6 +7065,52 @@ fn rotating_a_field_through_tools() {
     assert_eq!((rot, back), (0, before));
 }
 
+#[test]
+fn adding_fields_with_alignment_through_tools() {
+    let dir = workdir("new-field-alignment");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for (name, kind, align, y) in [("RightText", "text", "right", 20), ("CenteredChoice", "combo", "center", 50), ("RightDate", "date", "right", 80)]
+    {
+        let added = ok(&mut a, "form_add_field", json!({"doc":doc,"page":1,"type":kind,"rect":[20,y,180,y+22],"name":name,"align":align}));
+        assert_eq!(added["field"], name);
+    }
+    let alignments = |a: &Automation, id| {
+        a.session()
+            .get(pdfcraft_engine::DocId(id))
+            .unwrap()
+            .form
+            .iter()
+            .map(|f| (f.name.clone(), f.quadding))
+            .collect::<std::collections::BTreeMap<_, _>>()
+    };
+    let before = alignments(&a, doc);
+    assert_eq!(before.get("RightText"), Some(&2));
+    assert_eq!(before.get("CenteredChoice"), Some(&1));
+    assert_eq!(before.get("RightDate"), Some(&2));
+    let table = json!({"doc":doc,"page":1,"rect":[20,120,180,200],"rows":2,"names":["Cell_N"],"align":"right"});
+    let added = ok(&mut a, "form_add_field_table", table);
+    assert_eq!(added["fields"], json!(["Cell_1", "Cell_2"]));
+    assert_eq!(alignments(&a, doc).get("Cell_1"), Some(&2));
+    assert_eq!(alignments(&a, doc).get("Cell_2"), Some(&2));
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(alignments(&a, doc), before, "undo removes the whole aligned table");
+    for args in [
+        json!({"doc":doc,"page":1,"type":"text","rect":[20,20,180,42],"align":"bottom"}),
+        json!({"doc":doc,"page":1,"type":"checkbox","rect":[20,20,42,42],"align":"right"}),
+    ] {
+        assert!(matches!(a.call("form_add_field", &args), Err(ToolError::InvalidArgs(_))));
+    }
+    assert!(matches!(
+        a.call("form_add_field_table", &json!({"doc":doc,"page":1,"rect":[20,120,180,200],"rows":2,"source_field":"RightText","align":"left"})),
+        Err(ToolError::InvalidArgs(_))
+    ));
+    assert_eq!(alignments(&a, doc), before);
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"aligned.pdf"}));
+    let saved = ok(&mut a, "doc_open", json!({"path":"aligned.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(alignments(&a, saved), before, "alignment is stored in the PDF");
+}
+
 /// A table of text fields through the tool: laid out from the top of the page as displayed, named
 /// column by column, one undo step, and refused whole, with the reason, when any of it can't go in.
 #[test]

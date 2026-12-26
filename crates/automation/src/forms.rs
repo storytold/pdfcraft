@@ -11,6 +11,17 @@ fn bad(m: impl Into<String>) -> ToolError {
     ToolError::InvalidArgs(m.into())
 }
 
+/// Alignment arguments for field creation and Field Properties use the same names.
+fn quadding_arg(a: &Args) -> Result<Option<i64>> {
+    match a.opt_str("align")? {
+        None => Ok(None),
+        Some("left") => Ok(Some(0)),
+        Some("center" | "centre") => Ok(Some(1)),
+        Some("right") => Ok(Some(2)),
+        Some(o) => Err(bad(format!("unknown alignment {o:?} (left, center, right)"))),
+    }
+}
+
 /// `{"type": "number", "decimals": 2, "currency": "$"}`, `{"type": "date", "pattern": "mm/dd/yyyy"}`,
 /// `{"type": "phone"}`, `{"type": "mask", "mask": "AA-9999"}`, `"none"`…
 fn format_arg(v: &Value) -> Result<Format> {
@@ -489,7 +500,11 @@ impl Automation {
         }
         let before: Vec<String> = doc.form.iter().map(|f| f.name.clone()).collect();
         let name = a.opt_str("name")?.map(str::to_owned);
-        let mut out = self.apply(a, Edit::AddField { page, rect, kind, name })?;
+        let quadding = quadding_arg(a)?;
+        if quadding.is_some() && !matches!(kind, NewField::Text { .. } | NewField::Date | NewField::Combo { .. } | NewField::List { .. }) {
+            return Err(bad("align is available for text and choice fields"));
+        }
+        let mut out = self.apply(a, Edit::add_field(page, rect, kind, name, quadding))?;
         let doc = self.doc(a)?;
         let added = doc
             .form
@@ -547,7 +562,11 @@ impl Automation {
             table.column_gap = a.opt_num("column_gap")?.unwrap_or(0.0);
             table.first_row = a.opt_int("first_row")?.map_or(1, |n| usize::try_from(n).unwrap_or(usize::MAX));
             let info = doc.info.pages.get(page).ok_or_else(|| bad(format!("page {} does not exist", page + 1)))?;
+            let quadding = quadding_arg(a)?;
             let edit = if let Some(source) = a.opt_str("source_field")? {
+                if quadding.is_some() {
+                    return Err(bad("align is for new text fields; source_field copies the source alignment"));
+                }
                 let widget = a.opt_int("source_widget")?.unwrap_or(1);
                 let widget = usize::try_from(widget).ok().and_then(|n| n.checked_sub(1)).ok_or_else(|| bad("source_widget must be at least 1"))?;
                 let field = doc.form.iter().find(|f| f.name == source).ok_or_else(|| bad(format!("field {source:?} does not exist")))?;
@@ -560,14 +579,14 @@ impl Automation {
                 if a.get("source_widget").is_some() {
                     return Err(bad("source_widget requires source_field"));
                 }
-                field_table::edit(&table, page, info, &doc.form).map_err(|e| bad(e.to_string()))?
+                field_table::edit_with_quadding(&table, page, info, &doc.form, quadding).map_err(|e| bad(e.to_string()))?
             };
             // The names the batch adds, in the order it adds them.
             let fields: Vec<String> = match &edit {
                 Edit::Batch { edits, .. } => edits
                     .iter()
                     .filter_map(|e| match e {
-                        Edit::AddField { name, .. } => name.clone(),
+                        Edit::AddField { name, .. } | Edit::AddAlignedField { name, .. } => name.clone(),
                         Edit::CopyField { name, .. } => Some(name.clone()),
                         _ => None,
                     })
@@ -703,13 +722,7 @@ impl Automation {
             format: a.get("format").map(format_arg).transpose()?,
             validate: a.get("validate").map(validate_arg).transpose()?,
             calculate: a.get("calculate").map(calculate_arg).transpose()?,
-            quadding: match a.opt_str("align")? {
-                None => None,
-                Some("left") => Some(0),
-                Some("center" | "centre") => Some(1),
-                Some("right") => Some(2),
-                Some(o) => return Err(bad(format!("unknown alignment {o:?} (left, center, right)"))),
-            },
+            quadding: quadding_arg(a)?,
             default_value: a.opt_str("default")?.map(|d| (!d.is_empty()).then(|| d.to_owned())),
             locked: a.opt_bool("locked")?,
             flags: match a.get("flags") {

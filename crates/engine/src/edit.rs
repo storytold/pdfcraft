@@ -358,6 +358,14 @@ pub enum Edit {
         kind: NewField,
         name: Option<String>,
     },
+    /// Add a text or choice field with an explicit initial alignment.
+    AddAlignedField {
+        page: usize,
+        rect: [f64; 4],
+        kind: NewField,
+        name: Option<String>,
+        quadding: i64,
+    },
     /// Field Properties ▸ General / Options.
     SetFieldProps {
         name: String,
@@ -755,4 +763,14 @@ pub enum Edit {
         label: String,
         edits: Vec<Edit>,
     },
+}
+
+impl Edit {
+    /// The field-creation edit, optionally setting an explicit alignment.
+    pub fn add_field(page: usize, rect: [f64; 4], kind: NewField, name: Option<String>, quadding: Option<i64>) -> Self {
+        match quadding {
+            Some(quadding) => Self::AddAlignedField { page, rect, kind, name, quadding },
+            None => Self::AddField { page, rect, kind, name },
+        }
+    }
 }
