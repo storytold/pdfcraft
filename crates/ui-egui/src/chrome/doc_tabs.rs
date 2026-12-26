@@ -50,6 +50,10 @@ struct StripEntry {
 
 /// The strip of `place`: its tabs (with group pills) in pane order, then (main strip only) Combine files.
 pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
+    if place == Place::Main && vertical_only(app) {
+        open_button(ui);
+        return;
+    }
     let (entries, seen_groups, has_combine) = build_strip_entries(app, ui, place);
     let selected = if place == Place::Main && app.combine_showing() {
         Some(StripTab::Combine)
@@ -178,6 +182,37 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     (entries, seen_groups, has_combine)
 }
 
+/// Keep the strip when it carries controls the document list cannot replace.
+fn vertical_only(app: &PdfCraftApp) -> bool {
+    app.right() == Some(crate::RightPanel::Tabs)
+        && app.active.is_some()
+        && !app.hidden_interface().window_ui
+        && !app.full_screen_document()
+        && !(app.mode == crate::Mode::AllTools && app.all_tools_full)
+        && app.panes.split.is_none()
+        && !app.combine_tab.open
+        && app.tab_groups.is_empty()
+}
+
+/// The dock supplies the width and scrolling. Each row runs the same command as the Window menu.
+pub(crate) fn vertical(app: &PdfCraftApp, ui: &mut egui::Ui) {
+    use craft::ui::primitives::HAlign;
+    use craft::ui::runtime::commands::CommandRef;
+    for (index, view) in app.views.iter().enumerate() {
+        let Some(label) = crate::canvas::tab_label(app, index) else { continue };
+        let command = CommandRef::with_params(crate::menus::DOCUMENT, serde_json::json!({ "index": index }));
+        ui.push_id(view.pane.key, |ui| {
+            Button::command(command)
+                .label(label)
+                .variant(craft::theme::Variant::GHOST)
+                .sizing(Sizing::FillWidth)
+                .align(HAlign::Start)
+                .selected(app.active == Some(index))
+                .show(ui);
+        });
+    }
+}
+
 /// The strip's Open button shares the menu item's translation and drops its trailing ellipsis (#9220).
 fn open_button_label() -> String {
     let label = crate::commands::control_label("file.open");
@@ -185,6 +220,10 @@ fn open_button_label() -> String {
         Some(text) => text.trim_end().to_owned(),
         None => label,
     }
+}
+
+fn open_button(ui: &mut egui::Ui) -> egui::Rect {
+    Button::command("file.open").label(open_button_label()).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
 }
 
 fn show_strip_row<'a>(
@@ -225,15 +264,7 @@ fn show_strip_row<'a>(
         let layout =
             if rtl != align_end { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
         let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
-        let shown_open = ui.scope_builder(builder, |ui| {
-            Button::command("file.open")
-                .label(open_button_label())
-                .variant(craft::theme::Variant::GHOST)
-                .icon(IconId::new("plus"))
-                .show(ui)
-                .response
-                .rect
-        });
+        let shown_open = ui.scope_builder(builder, open_button);
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
         if all_show {

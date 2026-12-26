@@ -116,6 +116,7 @@ impl PdfCraftApp {
             }
             ("panel", _) => {
                 let panel = match value {
+                    "tabs" => Some(RightPanel::Tabs),
                     "comments" => Some(RightPanel::Comments),
                     "bookmarks" => Some(RightPanel::Bookmarks),
                     "pages" => Some(RightPanel::Pages),

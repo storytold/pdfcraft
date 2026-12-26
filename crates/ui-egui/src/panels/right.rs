@@ -25,6 +25,10 @@ pub(crate) struct PanelResult {
 /// Draw the body of side panel `panel` and apply its navigation, layer, bookmark or edit actions. The dock shows the
 /// panel's tab, header and menu.
 pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>, panel: RightPanel) {
+    if panel == RightPanel::Tabs {
+        crate::chrome::doc_tabs::vertical(app, ui);
+        return;
+    }
     let ctx = ui.ctx().clone();
     let Some((index, id)) = app.active_ids() else { return };
     // PLAN: the replies line of Comments and the "{n} pages selected" note of Pages are the first line of those
