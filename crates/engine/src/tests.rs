@@ -16409,6 +16409,14 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('go').highlight = 'none';", None).map(|_| ()), refused);
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let generation = s.get(id).unwrap().edit_generation();
+        let pending = s.start_javascript(id, "getField('go').highlight = 'none';", None).unwrap();
+        let crate::js::InteractiveEvent::Complete(out) = pending.receiver.recv().unwrap() else { panic!("expected completion") };
+        assert_eq!(s.finish_javascript(pending, out).map(|_| ()), refused);
+        assert_eq!(s.get(id).unwrap().edit_generation(), generation);
+    }
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
