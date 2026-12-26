@@ -13,32 +13,42 @@ const MAX_ENCODED: usize = MAX_IMAGE.div_ceil(3) * 4;
 const TOO_BIG: &str = "the picture in the data is larger than 32 MB and is left out";
 
 #[derive(Clone, Debug, PartialEq)]
-pub enum DataPicture {
+pub struct DataPicture {
+    encoding: Encoding,
+    reference: Option<Reference>,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum Encoding {
+    Base64,
     Characters,
-    Reference { href: String, bytes: Option<Arc<[u8]>> },
-    UnsupportedEncoding,
+    Unsupported,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+struct Reference {
+    href: String,
+    bytes: Option<Arc<[u8]>>,
 }
 
 fn image_type(node: Node<'_>) -> bool {
     node.attribute((XFA_DATA_NS, "contentType")).is_some_and(|t| t.starts_with("image/"))
 }
 
-pub(super) fn picture(node: Node<'_>, text: &str) -> Option<Box<DataPicture>> {
+pub(super) fn picture(node: Node<'_>) -> Option<Box<DataPicture>> {
     if !image_type(node) {
         return None;
     }
-    let kind = if text.is_empty()
-        && let Some(href) = node.attribute("href")
-    {
-        DataPicture::Reference { href: href.to_string(), bytes: None }
-    } else {
-        match node.attribute((XFA_DATA_NS, "transferEncoding")) {
-            Some("cdata") => DataPicture::Characters,
-            None | Some("base64") => return None,
-            Some(_) => DataPicture::UnsupportedEncoding,
-        }
+    let encoding = match node.attribute((XFA_DATA_NS, "transferEncoding")) {
+        Some("cdata") => Encoding::Characters,
+        None | Some("base64") => Encoding::Base64,
+        Some(_) => Encoding::Unsupported,
     };
-    Some(Box::new(kind))
+    let reference = node.attribute("href").map(|href| Reference { href: href.to_string(), bytes: None });
+    if reference.is_none() && encoding == Encoding::Base64 {
+        return None;
+    }
+    Some(Box::new(DataPicture { encoding, reference }))
 }
 
 fn decode(text: &str, characters: bool) -> Result<Vec<u8>, &'static str> {
@@ -60,22 +70,23 @@ fn decode(text: &str, characters: bool) -> Result<Vec<u8>, &'static str> {
 impl DataNode {
     pub(crate) fn picture_bytes(&self) -> Result<Option<Cow<'_, [u8]>>, &'static str> {
         if self.text.is_empty()
-            && let Some(DataPicture::Reference { bytes, .. }) = self.picture.as_deref()
+            && let Some(Reference { bytes, .. }) = self.picture.as_ref().and_then(|p| p.reference.as_ref())
         {
             return bytes.as_deref().map(Cow::Borrowed).map(Some).ok_or("the referenced picture was not found inside the form");
         }
         if self.text.is_empty() {
             return Ok(None);
         }
-        if matches!(self.picture.as_deref(), Some(DataPicture::UnsupportedEncoding)) {
+        let encoding = self.picture.as_ref().map(|p| &p.encoding);
+        if matches!(encoding, Some(Encoding::Unsupported)) {
             return Err("the picture uses an unsupported transfer encoding");
         }
-        let bytes = decode(&self.text, matches!(self.picture.as_deref(), Some(DataPicture::Characters)))?;
+        let bytes = decode(&self.text, matches!(encoding, Some(Encoding::Characters)))?;
         Ok((!bytes.is_empty()).then_some(Cow::Owned(bytes)))
     }
 
     pub(crate) fn resolve_picture_links(&mut self, lookup: &mut impl FnMut(&str) -> Option<Arc<[u8]>>) {
-        if let Some(DataPicture::Reference { href, bytes }) = self.picture.as_deref_mut()
+        if let Some(Reference { href, bytes }) = self.picture.as_mut().and_then(|p| p.reference.as_mut())
             && bytes.is_none()
         {
             *bytes = lookup(href);

@@ -20,6 +20,15 @@ fn character_encoded_data_preserves_xml_characters_as_single_bytes() {
 }
 
 #[test]
+fn a_linked_picture_keeps_the_encoding_for_later_inline_values() {
+    let xml = with_photo(r##"xfa:contentType="image/gif" href="#Badge" xfa:transferEncoding="cdata""##, "");
+    let mut data = parse_datasets(&xml).unwrap();
+    let path = som_to_path(PATH);
+    data.apply(&crate::data::DataOp::Value { path: path.clone(), text: "À A\t".into() });
+    assert_eq!(data.get(&path).unwrap().picture_bytes().unwrap().unwrap().as_ref(), &[0xc0, b' ', b'A', b'\t']);
+}
+
+#[test]
 fn an_xdp_fragment_supplies_the_bound_image_in_layout() {
     let xml = with_photo(r##"xfa:contentType="image/gif" href="#Badge""##, "");
     let content = base64::engine::general_purpose::STANDARD.encode(TINY_GIF);
@@ -53,18 +62,21 @@ fn data_can_reference_a_pdf_name_but_an_unavailable_link_is_reported() {
 fn replacing_a_linked_picture_keeps_attributes_and_reopens_as_inline_data() {
     let attributes =
         format!(r##"xmlns:xd="{XFA_NS}" xmlns:a="urn:form" a:note="A &amp; B" href="#old" xd:transferEncoding="cdata" xd:contentType="image/png""##);
-    let mut doc = Document::open(Arc::new(shell(&with_photo(&attributes, "")))).unwrap();
-    render_into(&mut doc).unwrap();
-    let path = som_to_path(PATH);
-    assert!(crate::data::write_data_image(&mut doc, &path, "image/gif", TINY_GIF, None).unwrap().written);
-    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
-    let doc = Document::open(Arc::new(bytes)).unwrap();
-    let xdp = crate::read_packets(&doc).unwrap().unwrap().xdp;
-    let xml = crate::xml::Document::parse(&xdp).unwrap();
-    let photo = xml.descendants().find(|n| n.is_element() && n.tag_name().name() == "photo").unwrap();
-    assert_eq!(photo.attribute("href"), Some("#old"));
-    assert_eq!(photo.attribute(("urn:form", "note")), Some("A & B"));
-    assert_eq!(photo.attribute((XFA_NS, "contentType")), Some("image/gif"));
-    assert_eq!(photo.attribute((XFA_NS, "transferEncoding")), Some("base64"));
-    assert_eq!(crate::data_of(&doc).unwrap().get(&path).unwrap().picture_bytes().unwrap().unwrap().as_ref(), TINY_GIF);
+    let paired = with_photo(&attributes, "");
+    for xml in [paired.clone(), paired.replace("></photo>", "/>")] {
+        let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+        render_into(&mut doc).unwrap();
+        let path = som_to_path(PATH);
+        assert!(crate::data::write_data_image(&mut doc, &path, "image/gif", TINY_GIF, None).unwrap().written);
+        let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        let xdp = crate::read_packets(&doc).unwrap().unwrap().xdp;
+        let xml = crate::xml::Document::parse(&xdp).unwrap();
+        let photo = xml.descendants().find(|n| n.is_element() && n.tag_name().name() == "photo").unwrap();
+        assert_eq!(photo.attribute("href"), Some("#old"));
+        assert_eq!(photo.attribute(("urn:form", "note")), Some("A & B"));
+        assert_eq!(photo.attribute((XFA_NS, "contentType")), Some("image/gif"));
+        assert_eq!(photo.attribute((XFA_NS, "transferEncoding")), Some("base64"));
+        assert_eq!(crate::data_of(&doc).unwrap().get(&path).unwrap().picture_bytes().unwrap().unwrap().as_ref(), TINY_GIF);
+    }
 }
