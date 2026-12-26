@@ -351,10 +351,27 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a visual-order (legacy Indic) font is rewritten by the single-style path too, which
+    // has no part-of-the-text formatting: refused rather than dropped without a word (#7275).
+    if visual_indic && !style.ranges.is_empty() {
+        return Err(EditError::Invalid("formatting part of text in a visual-order (legacy Indic) font isn't supported yet".into()));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
     if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
+    }
+    // Vertical text (a `-V` or `WMode 1` CMap) advances down the page; the styled path lays runs
+    // out along page x and would turn a column into a squeezed row (#7280).
+    if !style.ranges.is_empty() || style.resource.is_some() {
+        for line in members {
+            let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned());
+            if let Some(font) = font
+                && vertical_encoding(doc, &font)?
+            {
+                return Err(EditError::Invalid("formatting part of vertical text, or choosing a document font for it, isn't supported yet".into()));
+            }
+        }
     }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
@@ -455,7 +472,8 @@ fn paragraph_gaps(
 /// Whether a one-row left-to-right paragraph is right-aligned, and so should keep its right edge
 /// as text is added to it (#2582). Two pieces of evidence, both read off the page:
 ///
-/// - its right edge sits on the right margin;
+/// - its right edge sits on the right margin, and its left edge is not also on the left margin
+///   (a row filling the measure says nothing about which edge it is anchored on, #10020);
 /// - or its right edge lines up with the right edge of other text on the page, while its own left
 ///   edge lines up with nothing.
 ///
@@ -468,7 +486,7 @@ fn paragraph_gaps(
 /// The tolerance is a few points — enough for two edges that were meant to match to differ by
 /// rounding, and no more. It is deliberately not the text size, which the document chooses: a
 /// font stated at a hundred points would swallow every row on the page.
-fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> bool {
+fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64, left_margin: f64) -> bool {
     // A turned row's edges are not horizontal, so its right edge is not where it was put. The
     // angle comes out of `atan2`, so an upright row carries a residue rather than a plain zero.
     if b.lines.len() != 1 || b.rotation.abs() > 0.01 {
@@ -477,10 +495,13 @@ fn right_anchored_row(b: &TextBlock, lines: &[TextLine], right_margin: f64) -> b
     let Some(row) = b.lines.first().and_then(|i| lines.get(*i)) else { return false };
     let tol = row.size.abs().clamp(0.5, 4.0);
     let (left, right) = (b.rect[0], b.rect[2]);
-    if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() {
+    if !left.is_finite() || !right.is_finite() || !right_margin.is_finite() || !left_margin.is_finite() {
         return false;
     }
-    if (right - right_margin).abs() <= tol {
+    // A row that fills the measure is no evidence of right alignment by its margins alone: it
+    // ends on the right margin only because it starts on the left one (#10020). It still goes on
+    // to the check against other rows below.
+    if (right - right_margin).abs() <= tol && (left - left_margin).abs() > tol {
         return true;
     }
     let mut right_aligned = false;
@@ -698,6 +719,14 @@ fn emit_text_matrix(first: &Origin, emit: &Origin) -> Result<[f64; 6], EditError
     Ok(Matrix(first.tm).then(&Matrix(first.ctm)).then(&emit_inv).0)
 }
 
+/// How far one text-space unit up moves along the baseline, in text-space x units.
+/// Project the transformed y axis onto the x axis, including any shear in the content.
+fn line_shear(tm: [f64; 6], ctm: [f64; 6]) -> f64 {
+    let [a, b, c, d, ..] = Matrix(tm).then(&Matrix(ctm)).0;
+    let shear = (a * c + b * d) / (a * a + b * b);
+    if shear.is_finite() { shear } else { 0.0 }
+}
+
 /// Line spacing in text space: the paragraph's own (scaled with the size), or 1.2 × the size.
 struct LeadScale {
     k: f64,
@@ -792,6 +821,7 @@ struct LineWriter<'a> {
     space: f64,
     char_spacing: f64,
     lead: f64,
+    shear: f64,
 }
 
 /// Where a wrapped line stands in its paragraph.
@@ -883,11 +913,14 @@ impl LineWriter<'_> {
             }
             ops.push(Op::new("EMC", vec![]));
         }
+        // Td moves along both text axes. Cancel the sideways part of the full descent
+        // so the row and its underline share the same aligned origin.
+        cursor.y -= step;
+        let dx = dx - cursor.y * self.shear;
         if index > 0 || dx != 0.0 {
             ops.push(Op::new("Td", vec![n(dx - cursor.x), n(-step)]));
         }
         cursor.x = dx;
-        cursor.y -= step;
         // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3), so where a space is
         // shown with another code (a composite font, a generated Type 3 font, a subset without a
         // space) the extra space follows each space as a TJ adjustment instead.
@@ -1202,7 +1235,9 @@ pub(crate) fn rewrite_block_from(
     // is asked for: centre, left and justify measure from the left edge, so they would run off
     // the page from a box that reaches back to the left margin.
     let anchored_right = (rtl
-        || (!centred && matches!(style.align, None | Some(crate::added::Align::Right)) && right_anchored_row(&b, &lines, crop[2] - 36.0)))
+        || (!centred
+            && matches!(style.align, None | Some(crate::added::Align::Right))
+            && right_anchored_row(&b, &lines, crop[2] - 36.0, crop[0] + 36.0)))
         && upright
         && style.width.is_none()
         && members.len() == 1;
@@ -1286,6 +1321,7 @@ pub(crate) fn rewrite_block_from(
         space: source.space,
         char_spacing: o_state.char_spacing,
         lead,
+        shear: line_shear(tm, emit.ctm),
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
@@ -1420,39 +1456,48 @@ pub(super) fn vertical_advance(doc: &Document, font: &Dict) -> Result<Option<f64
     Ok(Some(w1 / 1000.0))
 }
 
-/// Detect vertical CMaps before moving horizontal text. A broken/cyclic embedded CMap is
-/// refused rather than guessing which direction TJ advances its text matrix.
+/// Detect vertical CMaps before moving horizontal text. The font's own `/Encoding` decides: a
+/// predefined CMap by its name ([`pdfcraft_fonts::pdf::vertical_cmap_name`]), an embedded one by its
+/// dictionary's `/WMode` when that is 1 and otherwise by its program's. The renderer reads only the
+/// program, so a dictionary's 1 over a program's 0 is refused here where it draws a row. A CMap the
+/// font's uses (`/UseCMap`, `usecmap`) lends it no writing mode, as the renderer reads it; the chain
+/// is read to the first CMap that gives one, so a broken or cyclic chain before it, or a writing
+/// mode that is neither 0 nor 1, is refused rather than guessing which direction TJ advances its
+/// text matrix.
 fn vertical_encoding(doc: &Document, font: &Dict) -> Result<bool, EditError> {
     if font.name(b"Subtype") != Some(b"Type0") {
         return Ok(false);
     }
     let mut next = font.get(b"Encoding").cloned();
     let mut seen = std::collections::BTreeSet::new();
-    for _ in 0..8 {
+    for hop in 0..8 {
         let Some(o) = next.take() else { return Ok(false) };
         if let Some(r) = o.as_ref()
             && !seen.insert(r)
         {
             return Err(EditError::Invalid("the text encoding is cyclic".into()));
         }
+        // Only the font's own CMap gives the writing mode.
+        let own = hop == 0;
         match &*doc.resolve(&o) {
-            Object::Name(n) => return Ok(n.ends_with(b"-V")),
+            Object::Name(n) => return Ok(own && pdfcraft_fonts::pdf::vertical_cmap_name(n)),
             Object::Stream(stream) => {
                 if let Some(mode) = stream.dict.get(b"WMode") {
-                    match mode.as_int() {
-                        Some(1) => return Ok(true),
+                    match doc.resolve(mode).as_int() {
+                        Some(1) => return Ok(own),
                         Some(0) => {}
                         _ => return Err(EditError::Invalid("the text writing mode is invalid".into())),
                     }
                 }
-                let bytes = stream
+                let bytes = doc
+                    .with_direct_parms(stream)
                     .decoded_within(8 * 1024 * 1024)
                     .map_err(|_| EditError::Invalid("the text encoding cannot be decoded within its size limit".into()))?;
                 let ops = parse(&bytes).ops;
                 if let Some(mode) = ops.iter().rev().find(|op| op.is("def") && op.name(0) == Some(b"WMode")) {
                     return match mode.num(1) {
                         Some(0.0) => Ok(false),
-                        Some(1.0) => Ok(true),
+                        Some(1.0) => Ok(own),
                         _ => Err(EditError::Invalid("the text writing mode is invalid".into())),
                     };
                 }
