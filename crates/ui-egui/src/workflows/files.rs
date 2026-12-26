@@ -116,23 +116,23 @@ pub struct ExtractOptions {
     /// The pages to extract as typed ranges, 1-based ("1-5, 8, 11-13") (#3593). Empty means the
     /// selected pages (or the current one); the dialog opens with it empty.
     pub pages: String,
+    /// Whether to keep all, odd or even physical page numbers.
+    pub subset: pdfcraft_engine::print::Subset,
 }
 
 /// The pages to extract (0-based, in the order typed, each once) from a document of `count`
 /// pages: the typed ranges in `text`, or `selected` when none are typed. Says what is wrong with
 /// a range that can't be read or takes no page.
-pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -> Result<Vec<usize>, String> {
-    if text.trim().is_empty() {
-        return Ok(selected);
-    }
-    match pdfcraft_engine::print::select_pages(count, Some(text), &[], pdfcraft_engine::print::Subset::All, false) {
-        Ok(p) if p.is_empty() => Err(tl!("No pages selected").to_string()),
-        Ok(p) => {
-            let mut seen = std::collections::HashSet::new();
-            Ok(p.into_iter().filter(|page| seen.insert(*page)).collect())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+pub(crate) fn pages_to_extract(text: &str, selected: &[usize], count: usize, subset: pdfcraft_engine::print::Subset) -> Result<Vec<usize>, String> {
+    let result = if text.trim().is_empty() {
+        pdfcraft_engine::print::select_listed(count, selected, subset, false)
+    } else {
+        pdfcraft_engine::extract_page_range(count, text, subset)
+    };
+    result.map_err(|error| match error {
+        pdfcraft_engine::print::PrintError::NoPages => tl!("No pages selected").to_string(),
+        _ => error.to_string(),
+    })
 }
 
 /// A file name's last component ("file.pdf" when the path has none).
@@ -485,12 +485,13 @@ impl PdfCraftApp {
     /// Copy the pages typed in Extract pages, else the selected pages (or the current page), into
     /// a new unsaved document tab.
     pub fn extract_selection(&mut self, ctx: &egui::Context, opts: ExtractOptions) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         let Some((i, id)) = self.active_ids() else { return };
-        let pages = match pages_to_extract(&opts.pages, self.views[i].target_pages(), self.views[i].page_count()) {
+        let pages = match pages_to_extract(&opts.pages, &self.views[i].target_pages(), self.views[i].page_count(), opts.subset) {
             Ok(pages) => pages,
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);
@@ -523,20 +524,25 @@ impl PdfCraftApp {
             // the user chooses the folder, and only if they are still what was written: the
             // document must be unedited since (page numbers shift, and edits to those pages
             // aren't in the files) and still the active one (deleting edits the active document).
+            // Text typed meanwhile and still open is applied first, so it counts as an edit; if
+            // it is refused, the pages stay with it.
             let generation = self.session.get(id).map(|d| d.edit_generation());
             let delete = move |app: &mut Self, ctx: &egui::Context| {
                 if !opts.delete {
                     return;
                 }
-                let unchanged = app.session.get(id).map(|d| d.edit_generation()) == generation;
-                if unchanged && app.active_ids().map(|(_, active)| active) == Some(id) {
+                let active = |app: &Self| app.active_ids().is_some_and(|(_, active)| active == id);
+                // Looked at again after the typing is applied: its scripts can change tabs.
+                let unchanged =
+                    active(app) && app.commit_typing_in(ctx, id) && active(app) && app.session.get(id).map(|d| d.edit_generation()) == generation;
+                if unchanged {
                     app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: doomed });
                 } else {
                     app.notify_tr("The pages were extracted but not deleted, because the document changed while you were choosing a folder.");
                 }
             };
             #[cfg(not(target_arch = "wasm32"))]
-            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), delete);
+            self.write_files_then(named, tl!("Choose a folder for the extracted pages"), Some(id), delete);
             // The web has no folder to ask for: the files download now, and the pages go with them.
             #[cfg(target_arch = "wasm32")]
             if self.download_files(&named) {
@@ -553,7 +559,15 @@ impl PdfCraftApp {
                 };
                 // Save As offers the tab's name, so a name typed in the dialog is kept.
                 let name = if renamed { format!("{base}.pdf") } else { format!("{stem} (extract).pdf") };
-                self.open_created(&name, bytes, &message)
+                let before = self.views.len();
+                self.open_created(&name, bytes, &message);
+                // The extract's tab keeps the Mark-of-the-Web an attachment's tab recorded (#7888).
+                if self.views.len() > before
+                    && let Some(zone) = self.attachment_zones.get(&id).cloned()
+                    && let Some(extract) = self.views.last().map(|v| v.id)
+                {
+                    self.attachment_zones.insert(extract, zone);
+                }
             }
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e.to_string())]);
@@ -569,17 +583,23 @@ impl PdfCraftApp {
 
     /// Write named files into a chosen folder (desktop) or as downloads (web).
     pub(crate) fn write_files(&mut self, named: &[(String, Arc<Vec<u8>>)], title: &str) {
+        self.write_files_from(None, named, title);
+    }
+
+    /// [`Self::write_files`] for files made from document `from`: on Windows each carries the
+    /// Mark-of-the-Web `from` recorded when it opened from an attachment (#7888).
+    pub(crate) fn write_files_from(&mut self, from: Option<DocId>, named: &[(String, Arc<Vec<u8>>)], title: &str) {
         #[cfg(not(target_arch = "wasm32"))]
-        self.write_files_then(named.to_vec(), title, |_, _| {});
+        self.write_files_then(named.to_vec(), title, from, |_, _| {});
         #[cfg(target_arch = "wasm32")]
         {
-            let _ = title;
+            let _ = (from, title);
             self.download_files(named);
         }
     }
 
-    /// [`Self::write_files`], then `after` once every file is written, on the later frame when
-    /// the user chooses the folder. `after` never runs when writing fails or is cancelled.
+    /// [`Self::write_files_from`], then `after` once every file is written, on the later frame
+    /// when the user chooses the folder. `after` never runs when writing fails or is cancelled.
     /// Every name must be a plain file name ([`is_plain_file_name`]); otherwise nothing is written
     /// and no folder is asked for.
     #[cfg(not(target_arch = "wasm32"))]
@@ -587,18 +607,40 @@ impl PdfCraftApp {
         &mut self,
         named: Vec<(String, Arc<Vec<u8>>)>,
         title: &str,
+        from: Option<DocId>,
         after: impl FnOnce(&mut Self, &egui::Context) + 'static,
     ) {
         if !self.plain_file_names(&named) {
             return;
         }
+        let active = self.active_ids().map(|(_, id)| id);
+        let doc_path = active.and_then(|id| self.session.get(id)).and_then(|d| d.path.as_deref()).map(std::path::PathBuf::from);
+        let fallback = self.host.files().last_folder("export.folder");
+        let mut request = PickRequest::folder("export.folder").title(title);
+        if let Some(dir) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
+            request = request.directory(dir);
+        }
         {
+            // The zone is read now, not once the folder is chosen: the picker doesn't stop the
+            // app, and `from`'s tab may close, forgetting its zone, before the answer comes.
+            let zone = from.and_then(|from| self.attachment_zones.get(&from).cloned());
             let write = move |app: &mut Self, ctx: &egui::Context, picked: Picked| {
                 let Some(dir) = picked.first_path() else { return };
+                if let Some(id) = active {
+                    app.remember_export_folder_of(id, doc_path, dir.clone());
+                }
                 for (name, bytes) in &named {
-                    if let Err(e) = app.host.files().write(&dir.join(name), bytes, WriteIntent::SaveAs) {
-                        app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
-                        return;
+                    let path = dir.join(name);
+                    match app.host.files().write(&path, bytes, WriteIntent::SaveAs) {
+                        Ok(taken_by_host) => {
+                            if let Some(zone) = zone.as_deref().filter(|_| !taken_by_host) {
+                                Self::mark_written(&path, zone);
+                            }
+                        }
+                        Err(e) => {
+                            app.notify_fmt("Couldn't write {name}: {e}", &[("name", name), ("e", &e.to_string())]);
+                            return;
+                        }
                     }
                 }
                 if named.len() == 1 {
@@ -608,7 +650,7 @@ impl PdfCraftApp {
                 }
                 after(app, ctx);
             };
-            self.pick_file(PickRequest::folder("export.folder").title(title), None, write);
+            self.pick_file(request, None, write);
         }
     }
 
@@ -659,11 +701,11 @@ impl PdfCraftApp {
     /// Split the active document and write the parts: into a chosen folder (desktop, written on
     /// a later frame once the user has chosen it) or as downloads (web).
     pub fn split_active(&mut self, ctx: &egui::Context, plan: &SplitPlan) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         let stem = self.session.get(id).map(|d| strip_pdf(&d.name).to_string()).unwrap_or_else(|| "document".into());
         let (parts, titles) = match plan {
             SplitPlan::By(by) => (self.session.split(id, by), Vec::new()),
@@ -703,7 +745,7 @@ impl PdfCraftApp {
                 (unique, bytes)
             })
             .collect();
-        self.write_files(&named, "Choose a folder for the split files");
+        self.write_files_from(Some(id), &named, "Choose a folder for the split files");
     }
 
     /// Summarize Comments: make the summary and open it as a new document.
@@ -739,7 +781,7 @@ impl PdfCraftApp {
             self.document_fonts = None;
         }
         if self.document_fonts.is_none() && !self.font_scan.contains(&()) {
-            self.submit_scan(|| text_fonts::discover(&text_fonts::installed_directories()));
+            self.submit_scan(text_fonts::discover_installed);
         }
         self.document_fonts.as_ref()
     }
@@ -755,11 +797,6 @@ impl PdfCraftApp {
 
 pub(crate) fn strip_pdf(name: &str) -> &str {
     name.strip_suffix(".pdf").or_else(|| name.strip_suffix(".PDF")).unwrap_or(name)
-}
-
-/// The folder holding the document at `path`, where a save picker starts the first time.
-fn document_folder(path: Option<&str>) -> Option<std::path::PathBuf> {
-    path.and_then(|p| std::path::Path::new(p).parent()).map(std::path::Path::to_path_buf)
 }
 
 impl PdfCraftApp {
@@ -809,26 +846,30 @@ impl PdfCraftApp {
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
     pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         if !self.may_copy(id) {
             return;
         }
         let Some(doc) = self.session.get(id) else { return };
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
-        let folder = document_folder(doc.path.as_deref());
+        let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
         let bytes = doc.export_office(format);
+        let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
-        if let Some(folder) = folder {
-            request = request.default_directory(folder);
+        if let Some(folder) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
+            request = request.directory(folder);
         }
         self.pick_file(request, None, move |app, _, picked| {
             let Some(path) = picked.first_path() else { return };
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
+            }
             match app.host.files().write(&path, &bytes, WriteIntent::SaveAs) {
                 Ok(_) => app.notify_fmt("Exported to {path}", &[("path", &path.display().to_string())]),
                 Err(e) => app.notify_fmt("Couldn't write {name}: {e}", &[("name", &path.display().to_string()), ("e", &e.to_string())]),
@@ -877,8 +918,9 @@ impl PdfCraftApp {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
-        let folder = document_folder(doc.path.as_deref());
+        let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
         let xfa = doc.info.xfa.is_some();
+        let fallback = self.host.files().last_folder("export.data");
         let title = if comments { tl!("Export comments") } else { tl!("Export form data") };
         let mut request = PickRequest::save("export.data").title(title).file_name(format!("{stem}.xfdf"));
         request = if comments {
@@ -896,11 +938,14 @@ impl PdfCraftApp {
         } else {
             request.filter("XFDF", &["xfdf"]).filter("FDF", &["fdf"]).filter("XML", &["xml"]).filter("CSV", &["csv"]).filter(tl!("Text"), &["txt"])
         };
-        if let Some(folder) = folder {
-            request = request.default_directory(folder);
+        if let Some(folder) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
+            request = request.directory(folder);
         }
         self.pick_file(request, None, move |app, ctx, picked| {
             let Some(path) = picked.first_path() else { return };
+            if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
+                app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
+            }
             // Include what was typed while the save panel was open (#166).
             if !app.commit_typing_in(ctx, id) {
                 return;

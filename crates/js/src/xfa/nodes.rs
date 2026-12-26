@@ -82,6 +82,18 @@ pub(crate) fn instances(h: &XHost, parent: usize, name: &str) -> Vec<usize> {
         .unwrap_or_default()
 }
 
+/// Split a SOM string at periods that separate steps. Keep `\.` in a segment's spelling
+/// until it is matched against a node's name, so joining segments preserves the expression.
+/// The node-name reader also stops at the start of an index.
+pub(super) fn som_segments(expr: &str, split_indexes: bool) -> impl Iterator<Item = &str> {
+    let mut backslash = false;
+    expr.split(move |c| {
+        let separator = (split_indexes && c == '[') || (c == '.' && !backslash);
+        backslash = c == '\\';
+        separator
+    })
+}
+
 /// Resolve a SOM expression from node `from`: `$`, `$form`, `$record`, `$host`, `xfa.form…`,
 /// `parent`, `..name` (descendant search), `name[n]`, `name[*]`, `_name`.
 pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
@@ -108,9 +120,16 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
         depth += 1;
         let descend = rest.starts_with("..");
         rest = rest.trim_start_matches('.');
-        let end = rest.find(['.', '[']).unwrap_or(rest.len());
+        let end = som_segments(rest, true).next().map_or(rest.len(), str::len);
         let (name, after) = rest.split_at(end);
         let name = name.trim();
+        let unescaped;
+        let name = if name.contains(r"\.") {
+            unescaped = name.replace(r"\.", ".");
+            unescaped.as_str()
+        } else {
+            name
+        };
         let (index, after) = match after.strip_prefix('[') {
             Some(a) => {
                 let close = a.find(']').unwrap_or(a.len());
@@ -130,7 +149,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -172,26 +191,26 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     cur
 }
 
-/// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
-/// order, to [`MAX_DEPTH`].
-pub(crate) fn descendants_named(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
-    let mut out = Vec::new();
+/// The sibling instances of the first matching live descendant, in document order.
+pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
     if depth > MAX_DEPTH {
-        return out;
+        return Vec::new();
     }
-    let Some(n) = h.nodes.get(from) else { return out };
-    for &c in n.children.iter() {
-        if let Some(k) = h.nodes.get(c)
-            && !k.gone
+    let Some(parent) = h.nodes.get(from) else { return Vec::new() };
+    for &child in parent.children.iter() {
+        if let Some(node) = h.nodes.get(child)
+            && !node.gone
         {
-            if &*k.name == name {
-                out.push(c);
-            } else {
-                out.extend(descendants_named(h, c, name, depth + 1));
+            if &*node.name == name {
+                return instances(h, from, name);
+            }
+            let found = descendant_instances(h, child, name, depth + 1);
+            if !found.is_empty() {
+                return found;
             }
         }
     }
-    out
+    Vec::new()
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows
