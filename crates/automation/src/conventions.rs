@@ -82,9 +82,10 @@ impl Automation {
             if a.get("params").is_some_and(|p| !p.is_object() && !p.is_null()) {
                 return Err(ToolError::InvalidArgs("step params must be an object".into()));
             }
-            // A batch keeps each step's JSON only, so a picture asked for would be dropped unseen.
+            // A batch keeps each step's JSON only, so a picture asked for would be dropped unseen. Any other value is the step's
+            // own error, which `stop_on_error` governs like every step's.
             let image = a.get("params").and_then(|p| p.get("image")).and_then(Value::as_str);
-            if a.str("id")? == "prepress.output_preview" && image.is_some_and(|i| i != "none") {
+            if a.str("id")? == "prepress.output_preview" && image.is_some_and(|i| matches!(i, "composite" | "plate")) {
                 return Err(ToolError::InvalidArgs("a batch step can't return an image; call print_output_preview for it".into()));
             }
         }

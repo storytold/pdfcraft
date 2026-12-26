@@ -257,3 +257,17 @@ fn a_batch_step_that_asks_for_an_image_is_refused_before_anything_runs() {
     let r = ok(&mut a, "command_batch", json!({ "steps": [step("none")] }));
     assert_eq!((r["completed"].as_u64(), r["failed"].as_u64()), (Some(1), Some(0)), "{r}");
 }
+
+#[test]
+fn a_batch_step_with_an_unsupported_image_fails_alone() {
+    let dir = tmp("output-preview-batch-film");
+    std::fs::write(dir.join("inks.pdf"), output_preview_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inks.pdf" }))["doc"].as_u64().unwrap();
+    let step = |image: &str| json!({ "id": "prepress.output_preview", "params": { "doc": doc, "page": 1, "image": image } });
+    let r = ok(&mut a, "command_batch", json!({ "steps": [step("film"), step("none")], "stop_on_error": false }));
+    assert_eq!((r["completed"].as_u64(), r["failed"].as_u64()), (Some(1), Some(1)), "{r}");
+    assert_eq!(r["results"][0]["ok"], false, "{r}");
+    assert!(r["results"][0]["error"].as_str().is_some_and(|e| e.contains("none, composite or plate")), "{r}");
+    let _ = std::fs::remove_dir_all(&dir);
+}

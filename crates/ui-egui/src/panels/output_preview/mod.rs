@@ -336,6 +336,9 @@ fn reads_at(pointer: egui::Pos2, page: egui::Rect, visible: egui::Rect) -> bool 
 }
 
 #[cfg(test)]
+mod release_tests;
+
+#[cfg(test)]
 mod tests {
     use super::*;
 
