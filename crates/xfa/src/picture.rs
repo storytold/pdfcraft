@@ -1,4 +1,4 @@
-//! Picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date may be typed
+//! Picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date or time may be typed
 //! by any of them, and is shown, and kept in the field, by the first.
 
 use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
@@ -26,18 +26,51 @@ pub(crate) fn alternatives(picture: &str) -> Vec<&str> {
     out
 }
 
-/// `text` typed into the date field at `som` by one of its edit picture's alternatives after the
+/// A time typed through a later alternative, in the first time picture. Keep the
+/// input when either reading is ambiguous or the first picture would lose precision.
+fn typed_time(picture: &str, text: &str) -> Option<String> {
+    use crate::data::{canonical_to_pattern, pattern_to_canonical, time_letters, time_pattern_is_ambiguous};
+    let text = text.trim();
+    let mut clauses = alternatives(picture).into_iter();
+    let first = time_letters(clauses.next()?)?;
+    if pattern_to_canonical(text, &first).is_some() {
+        return None;
+    }
+    let (pattern, time) = clauses.filter_map(time_letters).find_map(|pattern| {
+        // Only H/h, M and s can contribute an extra digit. Avoid scanning a long
+        // input for each short alternative.
+        if text.len() > pattern.len().saturating_add(3) {
+            return None;
+        }
+        let time = pattern_to_canonical(text, &pattern)?;
+        Some((pattern, time))
+    })?;
+    if time_pattern_is_ambiguous(text, &pattern) {
+        return None;
+    }
+    let shown = canonical_to_pattern(&time, &first);
+    (pattern_to_canonical(&shown, &first).as_ref() == Some(&time) && !time_pattern_is_ambiguous(&shown, &first)).then_some(shown)
+}
+
+/// `text` typed into the date or time field at `som` by one of its edit picture's alternatives after the
 /// first, written in the first, which the field shows and checks typed dates against (`261018`
 /// becomes `20261018` for `date{YYYYMMDD}|date{YYMMDD}`). A pattern reads the text only when the
 /// date it gives, written in that pattern, is the text again, and only date clauses count. `None`
-/// when the field isn't a date field with alternatives, the first pattern reads the text, no
+/// when the field has no alternatives, the first pattern reads the text, no
 /// other does, or the first pattern can't hold the date (a two-digit year for 1901).
+/// Time fields accept only time clauses and require an unambiguous round trip.
 pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
     let f = template_field(tpl, som)?;
     if f.ui != Ui::DateTimeEdit {
         return None;
     }
     let picture = f.picture.as_deref()?;
+    if !picture.contains('|') {
+        return None;
+    }
+    if crate::data::is_time_field(f) {
+        return typed_time(picture, text);
+    }
     let reads = |pattern: &str| pattern_to_iso(text, pattern).filter(|iso| iso_to_pattern(iso, pattern).eq_ignore_ascii_case(text.trim()));
     let mut alts = alternatives(picture).into_iter();
     let first = alts.next().filter(|a| is_date_clause(a) && date_letters(a).is_some()).map(|a| date_pattern(Some(a)))?;
@@ -96,6 +129,25 @@ mod tests {
              </subform></template></xdp:xdp>"
         );
         crate::parse(&xml).expect("valid template").0
+    }
+
+    #[test]
+    fn alternate_time_input_keeps_the_clock_in_the_first_edit_picture() {
+        let tpl = tpl_with_pictures(&[
+            ("start", "time{HH:MM:SS}|time{h:MM A}|time{HHMMSS}"),
+            ("finish", "time{h:MM A}|time{HH:MM:SS}"),
+            ("mixed", "time{HH:MM}|text{HHMM}|date{YYYYMMDD}"),
+            ("ambiguous", "time{HH:MM}|time{HM}"),
+        ]);
+        let typed = |name: &str, value: &str| typed_date(&tpl, &format!("form[0].{name}[0]"), value);
+        assert_eq!(typed("start", "9:05 pm").as_deref(), Some("21:05:00"));
+        assert_eq!(typed("start", "000107").as_deref(), Some("00:01:07"));
+        assert_eq!(typed("finish", "00:15:00").as_deref(), Some("12:15 AM"));
+        assert_eq!(typed("finish", "00:15:42"), None, "the first picture would drop seconds");
+        assert_eq!(typed("start", "21:05:00"), None, "already in the first picture");
+        assert_eq!(typed("start", "25:61 PM"), None);
+        assert_eq!(typed("mixed", "0905"), None);
+        assert_eq!(typed("ambiguous", "111"), None, "1:11 or 11:01");
     }
 
     #[test]
