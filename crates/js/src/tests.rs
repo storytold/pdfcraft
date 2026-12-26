@@ -2184,7 +2184,7 @@ mod formcalc {
         assert_eq!(calc(r#"Date2Num("1996-03-15")"#), march);
         assert_eq!(calc(r#"Date2Num("Feb 29, 2023")"#), "0");
         assert_eq!(calc(r#"Date2Num("Mar 15, 1996", "DD/MM/YYYY")"#), "0");
-        for day in [1, 35138, 45350] {
+        for day in [1, 35138, 45350, 2_958_465] {
             assert_eq!(calc(&format!("Date2Num(Num2Date({day}))")), day.to_string());
         }
     }

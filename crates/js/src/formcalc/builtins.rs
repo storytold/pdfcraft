@@ -1,5 +1,7 @@
 use super::ast::Expr;
-use super::dates::{MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_iso_date};
+use super::dates::{
+    MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
+};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
 use super::words::{WordStyle, decode_entities, word_num};
@@ -419,8 +421,11 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
-                    parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    let pictured = match string(1) {
+                        Some(pic) => parse_date(&s, &pic),
+                        None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
+                    };
+                    pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
