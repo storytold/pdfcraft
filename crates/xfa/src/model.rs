@@ -134,10 +134,31 @@ pub struct Corner {
     pub inverted: bool,
 }
 
+/// Placement relative to a clockwise border or rectangle (XFA 3.3 pp. 630, 824).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum BorderHand {
+    Left,
+    #[default]
+    Even,
+    Right,
+}
+
+impl BorderHand {
+    /// Signed distance from the box to the stroke's centre line, positive inward.
+    pub(crate) fn inset(self, width: f64) -> f64 {
+        match self {
+            Self::Left => -width / 2.0,
+            Self::Even => 0.0,
+            Self::Right => width / 2.0,
+        }
+    }
+}
+
 /// A box border: four edges (top, right, bottom, left), four corners (top-left, top-right,
 /// bottom-right, bottom-left) and a fill.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Border {
+    pub hand: BorderHand,
     pub presence: Presence,
     pub edges: [Edge; 4],
     pub corners: [Corner; 4],

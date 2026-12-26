@@ -824,7 +824,7 @@ impl Emitter<'_> {
                     content.extend(format!("{} rg {} {} {} {} re f\n", rgb(*color), n(rect.x), n(h - rect.bottom()), n(rect.w), n(rect.h)).bytes());
                 }
                 Item::Rounded(r) => content.extend(rounded(r, h).bytes()),
-                Item::Line { from, to, width, color, dashed } => {
+                Item::Line { from, to, width, color, dashed, .. } => {
                     content.extend(
                         format!(
                             "q {} RG {} w {}{} {} m {} {} l S Q\n",

@@ -147,7 +147,8 @@ pub(super) fn solid_extent(item: &Item) -> Option<(f64, f64)> {
 }
 
 /// `item` as the part above `cut` and the part below: solid items go whole to the side their
-/// top is on, fills and lines crossing the cut are cut in two.
+/// top is on, fills and lines crossing the cut are cut in two. The edges of a box go with a box
+/// the cut leaves whole, wherever their strokes lie.
 pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {
     if let Item::Only { views, item } = item {
         // Each part shows where the whole did.
@@ -170,17 +171,21 @@ pub(super) fn divide(item: Item, cut: f64) -> (Option<Item>, Option<Item>) {
                 (Some(Item::Fill { rect: above, color }), Some(Item::Fill { rect: below, color }))
             }
         }
-        Item::Line { from, to, width, color, dashed } => {
+        Item::Line { from, to, width, color, dashed, of_box } => {
+            let line = |from, to| Item::Line { from, to, width, color, dashed, of_box };
             let (lo, hi) = if from.1 <= to.1 { (from, to) } else { (to, from) };
-            if lo.1 >= cut {
-                (None, Some(Item::Line { from, to, width, color, dashed }))
+            // A box the cut leaves whole keeps its edges, though their strokes reach past it.
+            if of_box.is_some_and(|(_, bottom)| bottom <= cut + 0.01) {
+                (Some(line(from, to)), None)
+            } else if of_box.is_some_and(|(top, _)| top >= cut - 0.01) || lo.1 >= cut {
+                (None, Some(line(from, to)))
             } else if hi.1 <= cut {
-                (Some(Item::Line { from, to, width, color, dashed }), None)
+                (Some(line(from, to)), None)
             } else {
                 // lo.1 < cut < hi.1, so the divisor is positive.
                 let t = (cut - lo.1) / (hi.1 - lo.1);
                 let mid = (lo.0 + (hi.0 - lo.0) * t, cut);
-                (Some(Item::Line { from: lo, to: mid, width, color, dashed }), Some(Item::Line { from: mid, to: hi, width, color, dashed }))
+                (Some(line(lo, mid)), Some(line(mid, hi)))
             }
         }
         Item::Rounded(r) => {
@@ -250,7 +255,7 @@ pub(super) fn widget_box(rect: Rect, border: &WidgetBorder) -> Vec<Item> {
             BorderShape::None => &[],
         };
         items.extend(corners.windows(2).filter_map(|edge| match *edge {
-            [from, to] => Some(Item::Line { from, to, width, color, dashed: false }),
+            [from, to] => Some(Item::Line { from, to, width, color, dashed: false, of_box: None }),
             _ => None,
         }));
     }
@@ -271,9 +276,10 @@ pub(super) fn moved(mut item: Item, dx: f64, dy: f64) -> Item {
             r.rect.x += dx;
             r.rect.y += dy;
         }
-        Item::Line { from, to, .. } => {
+        Item::Line { from, to, of_box, .. } => {
             *from = (from.0 + dx, from.1 + dy);
             *to = (to.0 + dx, to.1 + dy);
+            *of_box = of_box.map(|(top, bottom)| (top + dy, bottom + dy));
         }
         Item::Text(s) => {
             s.x += dx;

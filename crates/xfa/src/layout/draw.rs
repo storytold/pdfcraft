@@ -229,7 +229,7 @@ impl Layouter<'_> {
         }
     }
 
-    /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
+    /// Draw border `b` around `rect`: its fill, then each shown edge as a line, or
     /// the whole box as one rounded shape when its corners are rounded.
     pub(super) fn draw_border(&mut self, b: &Border, rect: Rect) -> Result<(), XfaError> {
         let vis = b.visible_edges();
@@ -245,6 +245,7 @@ impl Layouter<'_> {
                 (e.thickness.clamp(0.1, 20.0), color, matches!(e.stroke, Stroke::Dashed | Stroke::Dotted))
             });
             let shape = Rounded {
+                hand: b.hand,
                 rect,
                 radii,
                 inverted: b.corners.map(|c| c.inverted),
@@ -258,29 +259,29 @@ impl Layouter<'_> {
         if let Some(fill) = b.fill() {
             self.push(Item::Fill { rect, color: fill.0 })?;
         }
-        let (x0, y0, x1, y1) = (rect.x, rect.y, rect.right(), rect.bottom());
-        // Top, right, bottom, left; lines sit inside the box.
-        let segs = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1))];
-        for (i, seg) in segs.iter().enumerate() {
+        // A left-hand stroke lies outside a clockwise box. Horizontal strokes reach
+        // the side centre lines when those lie outside. The vertical strokes cover
+        // the corners, extending to the outer limits of the visible top and bottom.
+        let widths = b.edges.map(|e| e.thickness.clamp(0.1, 20.0));
+        let [top, right, bottom, left] = widths.map(|w| b.hand.inset(w));
+        let x0 = rect.x + if vis[3] { left.min(0.0) } else { 0.0 };
+        let x1 = rect.right() - if vis[1] { right.min(0.0) } else { 0.0 };
+        let y0 = rect.y + if vis[0] { top - widths[0] / 2.0 } else { 0.0 };
+        let y1 = rect.bottom() - if vis[2] { bottom - widths[2] / 2.0 } else { 0.0 };
+        let segs = [
+            ((x0, rect.y + top), (x1, rect.y + top)),
+            ((rect.right() - right, y0), (rect.right() - right, y1)),
+            ((x0, rect.bottom() - bottom), (x1, rect.bottom() - bottom)),
+            ((rect.x + left, y0), (rect.x + left, y1)),
+        ];
+        for (i, (from, to)) in segs.into_iter().enumerate() {
             if !vis[i] {
                 continue;
             }
             let e = b.edges[i];
-            let t = e.thickness.clamp(0.1, 20.0);
-            let (dx, dy) = match i {
-                0 => (0.0, t / 2.0),
-                1 => (-t / 2.0, 0.0),
-                2 => (0.0, -t / 2.0),
-                _ => (t / 2.0, 0.0),
-            };
             let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
-            self.push(Item::Line {
-                from: (seg.0.0 + dx, seg.0.1 + dy),
-                to: (seg.1.0 + dx, seg.1.1 + dy),
-                width: t,
-                color,
-                dashed: matches!(e.stroke, Stroke::Dashed | Stroke::Dotted),
-            })?;
+            let dashed = matches!(e.stroke, Stroke::Dashed | Stroke::Dotted);
+            self.push(Item::Line { from, to, width: widths[i], color, dashed, of_box: Some((rect.y, rect.bottom())) })?;
         }
         Ok(())
     }
@@ -372,7 +373,7 @@ impl Layouter<'_> {
                 } else {
                     ((inner.x, inner.y), (inner.right(), inner.bottom()))
                 };
-                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed })
+                self.push(Item::Line { from, to, width, color: edge.color.0, dashed: edge.stroke == Stroke::Dashed, of_box: None })
             }
             Value::Rectangle(b) => self.draw_border(b, inner),
             Value::Empty => Ok(()),

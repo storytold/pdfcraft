@@ -3629,6 +3629,126 @@ fn a_rounded_box_cut_by_a_page_break_keeps_its_corners_on_each_page() {
     assert!((first[0].rect.h + last[0].rect.h - 12.0 * 72.0).abs() < 0.01, "the two parts make the whole box");
 }
 
+#[test]
+fn border_hand_places_each_stroke_relative_to_its_own_side() {
+    for (attr, shift) in [("", 0.0), (r#"hand="even""#, 0.0), (r#"hand="right""#, 1.0), (r#"hand="left""#, -1.0)] {
+        let body = format!(r#"<draw w="2in" h="1in"><border {attr}><edge thickness="4pt"/><edge thickness="6pt"/></border></draw>"#);
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let lines: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Line { from, to, .. } => Some((*from, *to)),
+                _ => None,
+            })
+            .collect();
+        // Content starts at (36,36). The border is traced clockwise.
+        assert_eq!(lines.len(), 4);
+        assert_eq!(
+            [lines[0].0.1, lines[1].0.0, lines[2].0.1, lines[3].0.0],
+            [36.0 + shift * 2.0, 180.0 - shift * 3.0, 108.0 - shift * 2.0, 36.0 + shift * 3.0],
+            "{attr}"
+        );
+        assert!(lines[0].0.0 <= lines[3].0.0 && lines[0].1.0 >= lines[1].0.0, "the top must reach both sides");
+    }
+}
+
+/// A box ending or starting on a page break keeps all its edges on its own page, though their
+/// strokes reach across the break.
+#[test]
+fn border_hand_leaves_a_box_next_to_a_page_break_whole() {
+    for hand in ["left", "even", "right"] {
+        // One rectangle fills the first 10-inch content area, another starts the second.
+        let rect = |y: &str, h: &str| {
+            format!(r#"<draw x="0in" y="{y}" w="2in" h="{h}"><value><rectangle hand="{hand}"><edge thickness="4pt"/></rectangle></value></draw>"#)
+        };
+        let body = format!(
+            r#"<subform name="body" layout="tb" w="7.5in"><subform name="tall" layout="position" w="7.5in" h="15in">{}{}<draw x="3in" y="12in" w="2in" h="0.3in"><value><text>Note</text></value></draw></subform></subform>"#,
+            rect("0in", "10in"),
+            rect("10in", "1in")
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let lines: Vec<usize> = form.pages.iter().map(|p| p.items.iter().filter(|i| matches!(i, Item::Line { .. })).count()).collect();
+        assert_eq!(lines, [4, 4], "{hand}");
+    }
+}
+
+#[test]
+fn border_hand_moves_the_rounded_rectangle_stroke_and_keeps_the_fill() {
+    for (hand, x) in [("left", 34), ("even", 36), ("right", 38)] {
+        let body = format!(
+            r#"<draw w="2in" h="1in"><value><rectangle hand="{hand}"><edge thickness="4pt"/><corner join="round" radius="18pt"/><fill><color value="255,0,0"/></fill></rectangle></value></draw>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let ops = crate::pdf::rounded(rounded(&form.pages[0])[0], 792.0);
+        assert!(ops.contains("rg 36 738 m "), "{ops}");
+        assert!(ops.contains(&format!("4 w {x} 738 m ")), "{ops}");
+    }
+}
+
+/// Whatever the hand, the sides of a box a page break cut end on the cut, and an inverted
+/// corner's stroke stays centred on the box's corner: it follows the fill's own curve, twice
+/// as wide, clipped to the side the hand picks.
+#[test]
+fn a_hand_keeps_cut_ends_on_the_cut_and_inverted_curves_on_their_corners() {
+    use crate::layout::Rounded;
+    // The box from (36, 36) to (180, 108), cut at its top or its bottom.
+    let shape = |hand, inverted: bool, open_top: bool, open_bottom: bool| Rounded {
+        hand,
+        rect: Rect::new(36.0, 36.0, 144.0, 72.0),
+        radii: if open_bottom { [18.0, 18.0, 0.0, 0.0] } else { [0.0, 0.0, 18.0, 18.0] },
+        inverted: [inverted; 4],
+        fill: Some([0.9, 0.9, 0.9]),
+        edge: Some((4.0, [1.0, 0.0, 0.0], false)),
+        open_top,
+        open_bottom,
+    };
+    let edge = |r: Rounded| {
+        let ops = crate::pdf::rounded(&r, 792.0);
+        ops.lines().find(|l| l.contains(" RG ")).unwrap_or_default().to_string()
+    };
+    for (hand, left, right) in [(BorderHand::Left, 34, 182), (BorderHand::Even, 36, 180), (BorderHand::Right, 38, 178)] {
+        let upper = edge(shape(hand, false, false, true));
+        assert!(upper.contains(&format!("4 w {left} 684 m ")) && upper.ends_with(&format!(" {right} 684 l S Q")), "{upper}");
+        let lower = edge(shape(hand, false, true, false));
+        assert!(lower.contains(&format!("4 w {right} 756 m ")) && lower.ends_with(&format!(" {left} 756 l S Q")), "{lower}");
+    }
+    let ops = crate::pdf::rounded(&shape(BorderHand::Even, true, false, true), 792.0);
+    let fill = ops.lines().next().and_then(|l| l.strip_prefix("0.9 0.9 0.9 rg ")?.strip_suffix('f')).unwrap();
+    let inside = edge(shape(BorderHand::Right, true, false, true));
+    assert!(inside.starts_with(&format!("q {fill}W n 1 0 0 RG 8 w 36 684 m ")), "{inside}");
+    // The outer half: room all round the box, but none past the cut.
+    let outside = edge(shape(BorderHand::Left, true, false, true));
+    assert!(outside.starts_with(&format!("q 28 684 160 80 re {fill}W* n 1 0 0 RG 8 w 36 684 m ")), "{outside}");
+}
+
+/// A thin fragment keeps its cut ends on the cut when the hand moves its closed side inward, and
+/// its surviving curves keep the fill's radius as far as the hand's offset leaves room.
+#[test]
+fn a_hand_keeps_thin_fragments_on_the_cut_and_their_curves_round() {
+    use crate::layout::Rounded;
+    let fragment = |h: f64, radius: f64| Rounded {
+        hand: BorderHand::Right,
+        rect: Rect::new(36.0, 36.0, 144.0, h),
+        radii: [radius, radius, 0.0, 0.0],
+        inverted: [false; 4],
+        fill: None,
+        edge: Some((4.0, [1.0, 0.0, 0.0], false)),
+        open_top: false,
+        open_bottom: true,
+    };
+    let edge = |r: Rounded| {
+        let ops = crate::pdf::rounded(&r, 792.0);
+        ops.lines().find(|l| l.contains(" RG ")).unwrap_or_default().to_string()
+    };
+    // Shorter than the offset: the whole edge lies on the cut, at 37.
+    let thin = edge(fragment(1.0, 1.0));
+    assert!(thin.contains("4 w 38 755 m 38 755 l 178 755 l 178 755 l S Q"), "{thin}");
+    // 20pt of an 18pt-rounded box: the top curves keep 16pt, not half the fragment's height.
+    let tall = edge(fragment(20.0, 18.0));
+    assert!(tall.contains("4 w 38 736 m 38 738 l ") && tall.contains(" 54 754 c "), "{tall}");
+}
+
 /// A rounded box is written as one path: filled along its curves, then edged half its width
 /// inside, the curves as quarter circles. An inverted corner curves into the box, and the edge
 /// of a box a page break cut doesn't close across the cut.
@@ -3637,6 +3757,7 @@ fn rounded_boxes_are_written_as_curved_paths() {
     use crate::layout::Rounded;
     // A 2-by-1-inch box at the page's top left, on a page 792pt tall.
     let shape = |inverted: [bool; 4], edge: bool, open: (bool, bool)| Rounded {
+        hand: BorderHand::Right,
         rect: Rect::new(36.0, 36.0, 144.0, 72.0),
         radii: [18.0; 4],
         inverted,
@@ -3659,7 +3780,7 @@ fn rounded_boxes_are_written_as_curved_paths() {
     // Cut at the bottom: the edge runs from the bottom left round the top and back down, open.
     let cut = content(Rounded { radii: [18.0, 18.0, 0.0, 0.0], ..shape([false; 4], true, (false, true)) });
     let edge = cut.lines().find(|l| l.contains(" RG ")).unwrap_or_default();
-    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 685 m 37 738 l ") && edge.ends_with(" 179 685 l S Q") && !edge.contains(" h "), "{edge}");
+    assert!(edge.starts_with("q 1 0 0 RG 2 w 37 684 m 37 738 l ") && edge.ends_with(" 179 684 l S Q") && !edge.contains(" h "), "{edge}");
 }
 
 /// A flowed subform without a fixed height gets its border and fill round all it takes, margins
