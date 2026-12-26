@@ -1133,3 +1133,24 @@ fn a_run_over_a_default_configuration_other_holders_share_never_writes_through_t
         !p.visible && p.locked
     }));
 }
+
+#[test]
+fn an_edit_to_a_default_configuration_other_holders_share_never_writes_through_to_its_lists() {
+    // The first layer is not yet in `/OFF`: hiding it changes the list, which the shared
+    // configuration's other holder names too.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let off = doc.add(refs(&l[1..]));
+    let mut config = Dict::new();
+    config.set("Order", refs(&l));
+    config.set("OFF", Object::Ref(off));
+    let config = doc.add(Object::Dict(config));
+    set_ocp(&mut doc, "D", Object::Ref(config));
+    let mut holder = Dict::new();
+    holder.set("Config", Object::Ref(config));
+    doc.add(Object::Dict(holder));
+    let (config_before, off_before) = (doc.get(config), doc.get(off));
+    set_properties_all(&mut doc, &l[..1], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(doc.get(config), config_before, "the configuration another entry names is untouched");
+    assert_eq!(doc.get(off), off_before, "and so is the list it names");
+    assert!(!properties(&doc, l[0]).unwrap().visible);
+}

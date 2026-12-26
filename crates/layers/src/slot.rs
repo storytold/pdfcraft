@@ -90,7 +90,8 @@ impl Shared {
         if let Some(config) = ocp.get(b"D").map(|d| doc.resolve(d))
             && let Some(config) = config.as_dict()
         {
-            whole &= note_config(doc, config, counts, &mut note, &mut budget);
+            let held = matches!(ocp.get(b"D"), Some(Object::Ref(head)) if !counts.lone(doc, *head));
+            whole &= note_config(doc, config, held, counts, &mut note, &mut budget);
         }
         // The alternate configurations name lists the default one may name too.
         let alternates = ocp.get(b"Configs").map(|c| doc.resolve(c));
@@ -98,8 +99,9 @@ impl Shared {
         whole &= alternates.len() <= MAX_CONFIGS;
         for alternate in alternates.iter().take(MAX_CONFIGS) {
             note(Some(alternate), false);
+            let held = matches!(alternate, Object::Ref(head) if !counts.lone(doc, *head));
             if let Some(alternate) = doc.resolve(alternate).as_dict() {
-                whole &= note_config(doc, alternate, counts, &mut note, &mut budget);
+                whole &= note_config(doc, alternate, held, counts, &mut note, &mut budget);
             }
         }
         Self { all: !whole, objects: shared, outside, outside_all: !counts.complete(), copied: Rc::default() }
@@ -124,14 +126,22 @@ impl Shared {
 /// Notes the objects one configuration's entries, the arrays nested in its `/Order`, its radio
 /// button groups and its usage applications' groups and categories name, spending `budget` on the
 /// entries it reads. Whether all of it was read.
-fn note_config(doc: &Document, config: &Dict, counts: &RefCounts, note: &mut impl FnMut(Option<&Object>, bool), budget: &mut usize) -> bool {
-    let lone = |entry: Option<&Object>| !matches!(entry, Some(Object::Ref(head)) if !counts.lone(doc, *head));
+/// `held` is whether the configuration itself is held by another holder, which then holds all it names.
+fn note_config(
+    doc: &Document,
+    config: &Dict,
+    held: bool,
+    counts: &RefCounts,
+    note: &mut impl FnMut(Option<&Object>, bool),
+    budget: &mut usize,
+) -> bool {
+    let lone = |entry: Option<&Object>| !held && !matches!(entry, Some(Object::Ref(head)) if !counts.lone(doc, *head));
     for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS", b"RBGroups"] {
-        note(config.get(key), false);
+        note(config.get(key), held);
     }
     // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
     let (nested, whole) = order_arrays(doc, config.get(b"Order"), budget);
-    let held = !lone(config.get(b"Order")) || nested.iter().any(|n| !lone(Some(n)));
+    let held = held || !lone(config.get(b"Order")) || nested.iter().any(|n| !lone(Some(n)));
     for nested in nested {
         note(Some(&nested), held);
     }

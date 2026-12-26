@@ -17,9 +17,9 @@ const MAX_HOPS: usize = 32;
 #[derive(Clone)]
 pub(crate) struct RefCounts {
     /// Counted over the document once.
-    counts: Arc<HashMap<ObjRef, u32>>,
+    counts: Arc<HashMap<u32, u32>>,
     /// Holders added since by edits that copied a shared array's references into a parent.
-    extra: HashMap<ObjRef, u32>,
+    extra: HashMap<u32, u32>,
     /// Whether every object was read; when not, nothing is proven to have one owner.
     complete: bool,
     max_nodes: usize,
@@ -56,7 +56,7 @@ impl RefCounts {
         me
     }
 
-    fn tally(&mut self, root: &Object, counts: &mut HashMap<ObjRef, u32>, nodes: &mut usize) {
+    fn tally(&mut self, root: &Object, counts: &mut HashMap<u32, u32>, nodes: &mut usize) {
         let mut stack = vec![root];
         while let Some(object) = stack.pop() {
             *nodes = nodes.saturating_add(1);
@@ -66,7 +66,7 @@ impl RefCounts {
             }
             match object {
                 Object::Ref(r) => {
-                    let n = counts.entry(*r).or_insert(0);
+                    let n = counts.entry(r.num).or_insert(0);
                     *n = n.saturating_add(1);
                 }
                 Object::Array(items) => stack.extend(items.iter()),
@@ -81,14 +81,14 @@ impl RefCounts {
     /// the array they came from still holds them.
     pub(crate) fn add_holders(&mut self, refs: impl IntoIterator<Item = ObjRef>) {
         for r in refs {
-            let n = self.extra.entry(r).or_insert(0);
+            let n = self.extra.entry(r.num).or_insert(0);
             *n = n.saturating_add(1);
         }
     }
 
     fn held(&self, at: &ObjRef) -> u32 {
-        let base = self.counts.get(at).copied().unwrap_or(0);
-        base.saturating_add(self.extra.get(at).copied().unwrap_or(0))
+        let base = self.counts.get(&at.num).copied().unwrap_or(0);
+        base.saturating_add(self.extra.get(&at.num).copied().unwrap_or(0))
     }
 
     /// Whether every read was made, so a count of one is a proof.
@@ -178,6 +178,17 @@ mod tests {
         let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2);
         assert!(!counts.complete());
         assert!(!counts.lone(&doc, once));
+    }
+
+    #[test]
+    fn references_that_differ_only_in_generation_count_as_one_object() {
+        let mut doc = Document::new_empty();
+        let array = doc.add(Object::Array(vec![]));
+        let mut d = Dict::new();
+        d.set("A", Object::Ref(array));
+        d.set("B", Object::Ref(ObjRef::new(array.num, array.generation.wrapping_add(1))));
+        doc.add(Object::Dict(d));
+        assert!(!RefCounts::of(&doc).lone(&doc, array));
     }
 
     #[test]
