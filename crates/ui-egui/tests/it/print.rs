@@ -1099,6 +1099,30 @@ fn leaving_label_gives_back_the_paper_it_replaced() {
     }
 }
 
+/// Label reads the printed area of a limited number of pages. When more pages print, the dialog
+/// says that the rest print whole, and stops saying it once the page range fits.
+#[test]
+fn label_says_when_some_pages_print_whole() {
+    const NOTE: &str = "note.label_whole";
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(100.0, 100.0, 60).unwrap();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "labels.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.settle();
+    assert!(!h.has_note(NOTE), "Size cuts no page");
+    h.set("handling", json!("label"));
+    let read = h.state().print_draft.crop_pages.as_ref().map_or(0, Vec::len);
+    assert!(read > 0 && read < 60, "only some of the pages are read: {read}");
+    assert!(h.has_note(NOTE), "the rest print whole, and the dialog says so");
+    h.set("range", json!(format!("1-{read}")));
+    assert!(!h.has_note(NOTE), "every page of the range is cut");
+    // The pages read stay the same here; only the pages after them come back.
+    h.set("which", json!("all"));
+    assert!(h.has_note(NOTE));
+}
+
 /// A paper picked while in Label is the person's choice, and leaving Label keeps it.
 #[test]
 fn a_paper_picked_while_in_label_is_kept_when_leaving_it() {

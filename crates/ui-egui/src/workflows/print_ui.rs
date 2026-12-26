@@ -24,7 +24,7 @@ pub use setups::PrinterSetup;
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
 
 /// Label printing reads the printed area of at most this many pages (each is a quick render on
-/// the UI thread); further pages print whole.
+/// the UI thread); further pages print whole, and the dialog says so (`note.label_whole`).
 pub(crate) const LABEL_CROP_PAGES: usize = 50;
 /// Two-sided reads running at once. A driver Windows can't reach holds its read for about 48 s,
 /// so picking printer after printer could otherwise start a thread for each; past this, the
@@ -243,6 +243,8 @@ impl PdfCraftApp {
         let mut pages = self.print_draft.settings(doc.info.pages.len(), &labels).map(|s| s.pages).unwrap_or_default();
         pages.sort_unstable();
         pages.dedup();
+        // Before the return below: the pages read can stay the same while those past them change.
+        self.print_draft.label_pages = pages.len();
         pages.truncate(LABEL_CROP_PAGES);
         if self.print_draft.crop_pages.as_ref() == Some(&pages) {
             return;
