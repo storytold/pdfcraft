@@ -432,8 +432,10 @@ impl PdfCraftApp {
             return false;
         }
         let count = pdfcraft_engine::comment_count(&xfdf);
-        let rects = pdfcraft_engine::comment_rects(&xfdf);
-        let Some(bounds) = comments::PastePlacement::bounds_for(&rects, 0).filter(|_| count > 0) else {
+        // Where each comment is drawn on a page, and its outline for the pointer, from one read of the appearances.
+        let (rects, outlines) = pdfcraft_engine::comment_paste_geometry(&xfdf);
+        // The source rects as written, which the in-place fit below judges, as before.
+        let Some(bounds) = pdfcraft_engine::comments_bounds(&xfdf).filter(|_| count > 0) else {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
@@ -463,7 +465,6 @@ impl PdfCraftApp {
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
                 view.session.comments.clear_selection();
-                let outlines = pdfcraft_engine::comment_outlines(&xfdf);
                 view.session.comments.paste = Some(comments::PastePlacement { xfdf, rects, count, outlines });
                 self.notify_tr("Click where the copied comments go; Escape lets them go");
                 true

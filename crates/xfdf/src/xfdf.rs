@@ -576,10 +576,16 @@ fn comment_nodes(text: &str) -> Vec<(String, Option<String>, Vec<f64>)> {
 /// The outlines of the comments in an XFDF text (replies, which have no place of their own,
 /// left out): what a paste shows hanging on the pointer.
 pub fn comment_outlines(text: &str) -> Vec<Outline> {
+    outlines(text, &kept_appearances(text))
+}
+
+/// The outlines of [`comment_outlines`], given which comments keep their appearance (see [`kept_appearances`]).
+pub(crate) fn outlines(text: &str, kept: &[bool]) -> Vec<Outline> {
     let mut out = Vec::new();
-    let mut appearance_budget = super::appearance::MAX_IMPORT_APPEARANCE_BYTES;
+    let mut index = 0;
     with_comment_nodes(text, |node| {
-        let keep_appearance = keeps_paste_appearance(node, &mut appearance_budget);
+        let keep_appearance = kept.get(index).copied().unwrap_or(false);
+        index += 1;
         if node.attr("inreplyto").is_some() {
             return;
         }
@@ -730,15 +736,28 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
 }
 
 /// Each comment's displayed source rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
-/// with a sticky note's fixed icon box substituted before rotation when its appearance is regenerated,
+/// with a sticky note's or file attachment's fixed icon box substituted before rotation when its appearance is regenerated,
 /// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
 /// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
 /// rect (#7684).
 pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    rects(text, &kept_appearances(text))
+}
+
+/// [`comment_rects`] and [`comment_outlines`] together, reading each comment's appearance once: what a paste
+/// needs to centre the bundle and to show it on the pointer.
+pub fn comment_paste_geometry(text: &str) -> (Vec<([f64; 4], bool)>, Vec<Outline>) {
+    let kept = kept_appearances(text);
+    (rects(text, &kept), outlines(text, &kept))
+}
+
+/// The rects of [`comment_rects`], given which comments keep their appearance (see [`kept_appearances`]).
+pub(crate) fn rects(text: &str, kept: &[bool]) -> Vec<([f64; 4], bool)> {
     let mut out = Vec::new();
-    let mut appearance_budget = super::appearance::MAX_IMPORT_APPEARANCE_BYTES;
+    let mut index = 0;
     with_comment_nodes(text, |node| {
-        let keep_appearance = keeps_paste_appearance(node, &mut appearance_budget);
+        let keep_appearance = kept.get(index).copied().unwrap_or(false);
+        index += 1;
         if node.attr("inreplyto").is_some() {
             return;
         }
@@ -753,8 +772,20 @@ pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
     out
 }
 
-/// Point placement imports every supported comment with a rect onto the destination page.
-/// Spend the same appearance budget, in the same order, even for replies and non-notes.
+/// For each comment node in order (replies included), whether a paste keeps the appearance it carries.
+/// Point placement imports every supported comment with a rect onto the destination page, so this
+/// spends the same appearance budget, in the same order, even for replies and non-notes.
+fn kept_appearances(text: &str) -> Vec<bool> {
+    kept_appearances_within(text, super::appearance::MAX_IMPORT_APPEARANCE_BYTES)
+}
+
+/// [`kept_appearances`] with `budget` decoded bytes to spend, as the import is given.
+pub(crate) fn kept_appearances_within(text: &str, mut budget: usize) -> Vec<bool> {
+    let mut kept = Vec::new();
+    with_comment_nodes(text, |node| kept.push(keeps_paste_appearance(node, &mut budget)));
+    kept
+}
+
 fn keeps_paste_appearance(node: &craft_xml::El, budget: &mut usize) -> bool {
     if node.attr("rect").is_none_or(|rect| csv(rect).len() != 4) {
         return false;
@@ -769,10 +800,10 @@ fn read_comment_appearance(node: &craft_xml::El, budget: &mut usize) -> Option<R
         .map(|ap| super::appearance::decode(&el_text(ap), budget))
 }
 
-/// Match the fixed note appearance generated on paste, before any NoRotate transform.
-/// A kept appearance instead draws into its original rect.
+/// Match the fixed icon box generated on paste for a sticky note or a file attachment, before any
+/// NoRotate transform. A kept appearance instead draws into its original rect.
 fn displayed_source_rect(tag: &str, rect: [f64; 4], keep_appearance: bool) -> [f64; 4] {
-    if tag.eq_ignore_ascii_case("text") && !keep_appearance {
+    if (tag.eq_ignore_ascii_case("text") || tag.eq_ignore_ascii_case("fileattachment")) && !keep_appearance {
         let size = pdfcraft_annot::NOTE_SIZE;
         [rect[0], rect[3] - size, rect[0] + size, rect[3]]
     } else {
