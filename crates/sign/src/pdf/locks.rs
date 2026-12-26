@@ -206,7 +206,24 @@ pub(super) fn locked_fields(doc: &Document, old: &Document, field: &Field, value
         keys.extend([b"DA".as_slice(), b"DR", b"Q"]);
     }
     for k in keys {
-        match same.entry(before.acroform.as_ref().and_then(|a| a.get(k)), now.acroform.as_ref().and_then(|a| a.get(k))) {
+        let was = before.acroform.as_ref().and_then(|a| a.get(k));
+        let is = now.acroform.as_ref().and_then(|a| a.get(k));
+        let verdict = if k == b"NeedAppearances" {
+            // An absent flag is false (ISO 32000-2, Table 224). A later writer spelling
+            // the default out has not changed how a locked field is drawn (#9442).
+            let flag = |d: &Document, o: Option<&Object>| match o.map(|o| d.resolve(o)).as_deref() {
+                None | Some(Object::Null) => Some(false),
+                Some(Object::Bool(b)) => Some(*b),
+                _ => None,
+            };
+            match (flag(old, was), flag(doc, is)) {
+                (Some(a), Some(b)) => Some(a == b),
+                _ => None,
+            }
+        } else {
+            same.entry(was, is)
+        };
+        match verdict {
             Some(true) => {}
             Some(false) => return Locked::Changed,
             None => return Locked::Unchecked,
@@ -691,6 +708,33 @@ endstream",
             doc.update_dict(at(4), |w| w.set(b"AP".to_vec(), Object::Dict(dict(vec![("N", Object::Null)])))).unwrap();
         });
         assert_eq!(locked_fields(&repainted, &old, &field, &value), Locked::Changed);
+    }
+
+    /// Writing out the default `/NeedAppearances` value does not change a locked field:
+    /// the flag is false when the entry is absent (ISO 32000-2, Table 224). Government forms
+    /// signed with a FieldMDP lock gain `/NeedAppearances false` in a later revision, which
+    /// must not make their certification invalid (#9442).
+    #[test]
+    fn an_explicit_default_need_appearances_is_no_change() {
+        let old = open(write_pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 7 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [4 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [0 0 100 50] /P 3 0 R /V 5 0 R /AP << /N 6 0 R >> >>",
+            "<< /Type /Sig /Contents <00> /Reference [<< /Type /SigRef /TransformMethod /FieldMDP /TransformParams << /Action /Include /Fields [(Approval)] >> >>] >>",
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 100 50] /Length 0 >>\nstream\n\nendstream",
+            "<< /Fields [4 0 R] >>",
+        ]));
+        let field = super::super::listing::sig_fields(&old).into_iter().find(|f| f.name == "Approval").unwrap();
+        let value = field.signature(&old).unwrap();
+        let spelled = revised(&old, |doc| {
+            doc.update_dict(at(7), |af| af.set(b"NeedAppearances".to_vec(), Object::Bool(false))).unwrap();
+        });
+        assert_eq!(locked_fields(&spelled, &old, &field, &value), Locked::Kept);
+        let on = revised(&old, |doc| {
+            doc.update_dict(at(7), |af| af.set(b"NeedAppearances".to_vec(), Object::Bool(true))).unwrap();
+        });
+        assert_eq!(locked_fields(&on, &old, &field, &value), Locked::Changed);
     }
 
     /// More locks than are read is a lock that can't be read.
