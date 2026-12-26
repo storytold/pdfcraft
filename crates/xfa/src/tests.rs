@@ -1854,6 +1854,19 @@ fn empty_repeating_subforms_drawn_in_a_positioned_root_spend_the_layout_budget()
 }
 
 #[test]
+fn xfa_packet_inventory_rejects_excessive_or_malformed_xml_and_reads_utf16() {
+    let xml = "<xdp:xdp xmlns:xdp='http://ns.adobe.com/xdp/'><template/><datasets><user>hidden</user></datasets></xdp:xdp>";
+    let bytes = crate::packets::encode(xml, crate::packets::Encoding::Utf16Le { bom: true });
+    let doc = Document::open(Arc::new(shell_bytes(&bytes))).unwrap();
+    assert_eq!(crate::packets::packet_names(&doc).unwrap().unwrap(), ["template", "datasets"]);
+    let bad = Document::open(Arc::new(shell("<xdp><template>"))).unwrap();
+    assert!(matches!(crate::packets::packet_names(&bad), Err(XfaError::Malformed(_))));
+    let huge = format!("<xdp>{}</xdp>", "<stylesheet/>".repeat(5000));
+    let doc = Document::open(Arc::new(shell(&huge))).unwrap();
+    assert!(matches!(crate::packets::packet_names(&doc), Err(XfaError::TooLarge(_))));
+}
+
+#[test]
 fn the_packets_can_be_one_stream_or_named_parts() {
     // Named parts, with the template split from the rest.
     let doc = Document::open(Arc::new(shell(&template(0)))).unwrap();

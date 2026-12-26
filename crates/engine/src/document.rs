@@ -310,6 +310,15 @@ impl Document {
         self.xfa_scripts_off
     }
 
+    /// XFA packet names from the current PDF, or `None` when the PDF has no XFA entry.
+    pub fn xfa_packet_names(&self) -> Result<Option<Vec<String>>, String> {
+        match self.editor.as_ref() {
+            Some(editor) => crate::doc_state::guard(|| pdfcraft_xfa::packets::packet_names(&editor.cos))?.map_err(|e| e.to_string()),
+            None if self.info.xfa.is_none() => Ok(None),
+            None => Err("the XFA packets could not be read from this document".into()),
+        }
+    }
+
     /// PDF Optimizer ▸ Audit space usage.
     pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()

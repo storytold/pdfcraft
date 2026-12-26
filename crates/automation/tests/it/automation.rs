@@ -12343,6 +12343,52 @@ fn hundreds_of_xfa_calculations_open_and_recalculate_through_tools() {
 }
 
 #[test]
+fn xfa_packet_inventory_reports_both_storage_forms() {
+    let dir = workdir("xfa-packet-inventory");
+    let xdp = pdfcraft_xfa::fixtures::fields_template("<form><sourceSet>nested data</sourceSet></form>")
+        .replace("</xdp:xdp>", "<sourceSet/><stylesheet id='first'/><stylesheet id='second'/></xdp:xdp>");
+    std::fs::write(dir.join("whole.pdf"), pdfcraft_xfa::fixtures::shell(&xdp)).unwrap();
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_incremental};
+    let mut named = Document::open(std::sync::Arc::new(pdfcraft_xfa::fixtures::shell(
+        "<template xmlns='http://www.xfa.org/schema/xfa-template/3.3/'><subform name='f'/></template>",
+    )))
+    .unwrap();
+    let first = named.add(Object::Stream(Stream::flate(Dict::new(), b"<stylesheet id='a'/>")));
+    let second = named.add(Object::Stream(Stream::flate(Dict::new(), b"<stylesheet id='b'/>")));
+    let mut parts = Vec::new();
+    for (name, stream) in [("template", ObjRef::new(5, 0)), ("stylesheet", first), ("stylesheet", second)] {
+        parts.extend([Object::String(PdfString::text(name)), Object::Ref(stream)]);
+    }
+    named
+        .update_dict(named.root().unwrap(), |catalog| {
+            let mut acro = catalog.get(b"AcroForm").and_then(Object::as_dict).cloned().unwrap();
+            acro.set(b"XFA".to_vec(), Object::Array(parts));
+            catalog.set(b"AcroForm".to_vec(), Object::Dict(acro));
+        })
+        .unwrap();
+    std::fs::write(dir.join("named.pdf"), write_incremental(&named, &SaveOptions::default()).unwrap()).unwrap();
+    std::fs::write(dir.join("broken.pdf"), pdfcraft_xfa::fixtures::shell("<xdp><template>")).unwrap();
+    let mut a = auto(&dir);
+    let whole = ok(&mut a, "doc_open", json!({"path":"whole.pdf"}))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({"doc":whole}));
+    assert_eq!(info["xfa_packets"], json!(["template", "datasets", "sourceSet", "stylesheet", "stylesheet"]));
+    assert!(info["xfa_packets_error"].is_null());
+    let named = ok(&mut a, "doc_open", json!({"path":"named.pdf"}))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({"doc":named}));
+    assert_eq!(info["xfa_packets"], json!(["template", "stylesheet", "stylesheet"]));
+    assert!(info["xfa_packets_error"].is_null());
+    assert_eq!(ok(&mut a, "doc_inspect", json!({"doc":named}))["xfa_packets"], info["xfa_packets"]);
+    let broken = ok(&mut a, "doc_open", json!({"path":"broken.pdf"}))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({"doc":broken}));
+    assert!(info["xfa_packets"].is_null() && info["xfa_packets_error"].is_string(), "{info}");
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({"doc":plain}));
+    assert!(info["xfa_packets"].is_null() && info["xfa_packets_error"].is_null());
+    ok(&mut a, "xfa_to_static", json!({"doc":whole}));
+    assert!(ok(&mut a, "doc_info", json!({"doc":whole}))["xfa_packets"].is_null());
+}
+
+#[test]
 fn xfa_forms_flatten_and_convert_to_static_through_tools() {
     let dir = workdir("xfa-flat");
     let data = "<form><page1><country>JP</country></page1></form>";
