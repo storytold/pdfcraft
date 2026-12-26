@@ -2200,13 +2200,20 @@ pub(crate) fn rewrite_styled_block(
         .unwrap_or(first.size * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
     let size = spacing.size;
-    let leading = match size {
+    let leading = if block.rows.len() == 1 {
         // One row has no step to scale. Broken by hand it goes 1.5 times the size down, as it does at its own size;
-        // wrapped it goes down by its leading (`TL`) or 1.2 times the size, as `line_lead` does.
-        Some(size) if block.rows.len() == 1 && draft.contains(row_break) => size * 1.5,
-        Some(_) if block.rows.len() == 1 && first.origin.state.leading > 0.0 => first.wrap_leading() * spacing.growth(0),
-        Some(size) if block.rows.len() == 1 => size * 1.2,
-        _ => source_leading * spacing.growth(block.rows.len().saturating_sub(1)),
+        // wrapped, with or without a chosen size, it goes down by its leading (`TL`, which a size saved
+        // with the row) or 1.2 times the size, as `line_lead` does.
+        let own = size.unwrap_or(first.size);
+        if draft.contains(row_break) {
+            own * 1.5
+        } else if first.origin.state.leading > 0.0 {
+            first.wrap_leading() * spacing.growth(0)
+        } else {
+            own * 1.2
+        }
+    } else {
+        source_leading * spacing.growth(block.rows.len().saturating_sub(1))
     };
     let sized_step = size.map(|size| row_step(style, size, leading));
     // Revealed OCR text that something is painted over goes on top of the page, where it starts

@@ -173,6 +173,23 @@ fn a_new_size_is_kept_for_a_later_wrap_and_moves_no_text_after_it() {
     }
 }
 
+/// A one-row paragraph of several colours, resized and then wrapped by a width alone (as the width handle sends it, with
+/// the text), takes the step the resize saved: its `TL` scaled, or without one 1.2 times the new size.
+#[test]
+fn a_width_alone_wraps_a_resized_row_of_several_runs_at_the_saved_step() {
+    let draft = "One two three four five";
+    for tl in ["12 TL ", ""] {
+        let source = format!("BT /F1 10 Tf {tl}72 700 Td (One two ) Tj 1 0 0 rg (three four five) Tj ET");
+        let mut doc = page(&source);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &sized(draft, 20.0, false)).unwrap();
+        doc = reopen(&doc);
+        let width = text::BlockStyle { width: Some(120.0), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &width).unwrap();
+        let s: Vec<f64> = steps(&doc).into_iter().filter(|step| step.abs() > 0.5).collect();
+        assert!(s.len() > 1 && s.iter().all(|step| (step - 24.0).abs() < 0.5), "{tl:?}: {s:?}");
+    }
+}
+
 /// A chosen line spacing is a multiple of the new size, not of the size the text had, also when all of it is selected.
 #[test]
 fn a_line_spacing_is_a_multiple_of_the_new_size() {
