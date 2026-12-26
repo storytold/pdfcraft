@@ -44,8 +44,8 @@
     <SetProperty Id="INSTALLDESKTOPSHORTCUT" Value="1" After="CraftExistingUserShortcut" Sequence="first" Condition="NOT INSTALLDESKTOPSHORTCUT AND (NOT WIX_UPGRADE_DETECTED OR EXISTINGDESKTOPSHORTCUT)" />
     <!-- The File Explorer menus: "Edit with PdfCraft" for PDF files (#682) and "Create PDF with
          PdfCraft…" for images (#190). Each is on by default for a first install and has a property
-         to leave it out of unattended installs: INSTALLPDFCONTEXTMENU=0 (also a welcome-dialog
-         checkbox) and INSTALLIMAGECONTEXTMENU=0. Secure, like the desktop shortcut's.
+         to leave it out of unattended installs: INSTALLPDFCONTEXTMENU=0 and INSTALLIMAGECONTEXTMENU=0.
+         Both have welcome-dialog checkboxes and are secure, like the desktop shortcut's.
          An update keeps the installed version's choice (#305) by looking for the menu's registry
          key, the way the desktop shortcut looks for its file: AppSearch runs before the old version
          is removed. Releases from before a menu existed (the PDF one came in 0.7.1, the image one in
