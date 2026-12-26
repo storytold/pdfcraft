@@ -623,6 +623,11 @@ fn preview_picks_pages_without_hiding_unchecked_sheets() {
     assert_eq!(h.pager(), (4, 5));
     let labels = ["i", "ii", "1", "2", "3"].map(String::from);
     assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [0, 2]);
+    h.set("which", json!("range"));
+    assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [0, 2]);
+    h.set("range", json!("1"));
+    assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [2]);
+    h.set("which", json!("preview"));
     h.ok();
     assert!(!h.is_open());
     let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();

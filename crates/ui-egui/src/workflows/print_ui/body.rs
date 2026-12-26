@@ -551,6 +551,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         }
         if which == Which::Preview && d.which != which {
             d.subset = Subset::All;
+            d.range_from_preview = true;
             d.range = crate::combine_ui::listed_range(&d.preview_pages);
         }
         d.which = which;
@@ -577,6 +578,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(range) = text("range")
     {
         d.range = range.to_owned();
+        d.range_from_preview = false;
         // Typing in the range picks it.
         d.which = Which::Range;
     }
