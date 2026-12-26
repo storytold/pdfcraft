@@ -154,13 +154,14 @@ pub(crate) fn script_budget() -> DecodeBudget {
 }
 
 /// The JavaScript of an action dictionary (`/JS` string or stream). A stream is decoded against
-/// `budget`, and is `None` once it is spent.
+/// `budget`, and is `None` once it is spent. A stream is a text stream (ISO 32000-2 7.9.3), so
+/// its bytes read as a text string's do: PDFDocEncoding unless a byte order mark says otherwise.
 pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget) -> Option<String> {
     let a = doc.resolve(action);
     let js = a.as_dict()?.get(b"JS")?.clone();
     match &*doc.resolve(&js) {
         Object::String(s) => Some(s.to_text()),
-        Object::Stream(s) => budget.decode(s).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+        Object::Stream(s) => budget.decode(s).ok().map(|b| PdfString::literal(b).to_text()),
         _ => None,
     }
 }
