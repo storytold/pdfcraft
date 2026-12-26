@@ -8619,11 +8619,11 @@ title = "Output preview"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["print_output_preview"]
+evidence = ["crates/automation/tests/it/output_preview.rs::output_preview_through_tools", "crates/automation/tests/it/output_preview.rs::output_preview_separates_through_the_output_intent", "crates/render/tests/it/separations.rs::process_colour_separates_through_the_output_intents_profile_and_says_so", "crates/render/tests/it/separations.rs::an_unusable_output_intent_profile_falls_back_to_the_device_formulas", "crates/render/tests/it/separations.rs::an_output_intent_profile_that_cannot_be_shown_is_refused"]
+notes = "Headless: print_output_preview reports a page's inks, the coverage of each and of their total at points, the share of the page above a total area coverage limit, and returns the page as the enabled inks print it (overprint included) or one plate as film. The page's CMYK output intent profile, when it has one, converts process colour to CMYK and shows the composite; the result says which (Simulation: the profile, or device formulas). Plates come from craft-prepress. Missing vs Acrobat: the panel (a separate change), choosing a simulation profile, rendering intents other than relative colorimetric, paper colour and black ink simulation, the Show filter, object inspector, colour warnings, Ink Manager. Layer choices, hidden comments and passwords of an open document do not reach the plates."
 
 [[feature]]
 id = "print.separations"
@@ -8631,11 +8631,11 @@ title = "Separations preview with area coverage"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["print_output_preview"]
+evidence = ["crates/automation/tests/it/output_preview.rs::output_preview_through_tools", "crates/automation/tests/it/output_preview.rs::output_preview_refuses_an_ink_that_has_no_plate", "crates/render/tests/it/separations.rs::each_process_ink_has_a_plate_and_a_spot_colour_its_own", "crates/render/tests/it/separations.rs::hostile_input_is_an_error_not_a_panic", "crates/automation/tests/it/output_preview.rs::output_preview_says_when_the_spot_ink_list_was_cut"]
+notes = "One plate per ink: the four process inks plus each spot ink the page paints, with each ink's coverage at points, highest tint and printed area, and a plate as film (print_output_preview image plate). At most 32 spot inks are separated per page; the ones past that are listed as unseparated, and asking for one of them is refused; the report says when the page may paint more spot inks than are listed at all. Plates are at most 4 million pixels. Approximations are those of craft-prepress."
 
 [[feature]]
 id = "print.total-area-coverage"
@@ -8643,11 +8643,11 @@ title = "Total area coverage warning"
 area = "L"
 tier = "P1"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["print_output_preview"]
+evidence = ["crates/automation/tests/it/output_preview.rs::output_preview_through_tools", "crates/render/tests/it/separations.rs::total_area_coverage_follows_the_enabled_inks", "crates/render/tests/it/separations.rs::the_composite_shows_the_inks_and_marks_the_pixels_over_the_limit"]
+notes = "print_output_preview reports the highest total of the enabled inks and where it is, the share of the page above tac_limit (default 300%), and with mark_tac paints those pixels in the composite. Missing: a Preflight total-coverage check and per-object reports."
 
 [[feature]]
 id = "print.color-warnings"

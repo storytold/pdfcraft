@@ -17,6 +17,7 @@ mod password_errors;
 mod rotated_image_snap;
 mod search;
 mod separation_all;
+mod separations;
 mod stray_q_in_a_form;
 mod stroke_degenerate_cubic;
 mod stroke_geometry;
