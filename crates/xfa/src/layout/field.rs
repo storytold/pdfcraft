@@ -168,7 +168,8 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
-            return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            let formatted = formatted_text(f, value).map(Value::Text);
+            return self.draw_value_text(formatted.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
@@ -377,6 +378,16 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
         shape,
         width: edge.thickness.clamp(0.1, 12.0),
     }
+}
+
+/// A plain text field may have a date or time display picture. Measure and draw the
+/// same text that scripts read as formattedValue, keeping rich runs and editable text intact.
+pub(super) fn formatted_text(f: &Field, value: &Value) -> Option<String> {
+    let Value::Text(raw) = value else { return None };
+    if f.access != Access::NonInteractive || f.ui != Ui::TextEdit {
+        return None;
+    }
+    super::common::formatted_value(f.display_picture.as_deref()?, raw)
 }
 
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
