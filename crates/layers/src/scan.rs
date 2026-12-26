@@ -129,8 +129,16 @@ fn mentions(doc: &Document, layers: &BTreeSet<ObjRef>, value: &Object, depth: us
 
 /// Everything in the document's pages that names one of `layers`.
 pub(crate) fn scan(doc: &Document, layers: &BTreeSet<ObjRef>) -> Result<Plan, LayerError> {
+    scan_pages(doc, layers, pdfcraft_model::pages_complete(doc))
+}
+
+/// [`scan`] over `pages`, refused when `None`: the page walk was cut off, so some pages were not read.
+fn scan_pages(doc: &Document, layers: &BTreeSet<ObjRef>, pages: Option<Vec<pdfcraft_model::Page>>) -> Result<Plan, LayerError> {
+    let Some(pages) = pages else {
+        return Err(LayerError::Damaged("the page tree is too big to read every page".into()));
+    };
     let mut walk = Walk { doc, layers, plan: Plan::default(), scopes: 0 };
-    for page in pdfcraft_model::pages(doc) {
+    for page in pages {
         walk.page(page.obj, &page.dict)?;
     }
     Ok(walk.plan)
@@ -278,6 +286,51 @@ impl Walk<'_> {
                 }
             }
         }
+        self.soft_masks(resources, names, depth)?;
+        self.type3_fonts(resources, names, depth)
+    }
+
+    /// The forms soft masks in `/ExtGState` paint with (`/SMask /G`).
+    fn soft_masks(&mut self, resources: &Dict, names: &Names, depth: usize) -> Result<(), LayerError> {
+        let Some(group) = resources.get(b"ExtGState").and_then(|g| self.dict_of(g)) else { return Ok(()) };
+        too_many(group.iter().count())?;
+        for (_, state) in group.iter() {
+            let mask = self.dict_of(state).and_then(|s| s.get(b"SMask").and_then(|m| self.dict_of(m)));
+            if let Some(form) = mask.and_then(|m| m.get(b"G").and_then(Object::as_ref)) {
+                self.form(form, names, depth.saturating_add(1))?;
+            }
+        }
+        Ok(())
+    }
+
+    /// The glyph procedures of Type 3 fonts in `/Font`, drawn with the font's own resources or,
+    /// when it has none, the ones the font is used with.
+    fn type3_fonts(&mut self, resources: &Dict, names: &Names, depth: usize) -> Result<(), LayerError> {
+        let Some(group) = resources.get(b"Font").and_then(|g| self.dict_of(g)) else { return Ok(()) };
+        too_many(group.iter().count())?;
+        for (_, value) in group.iter() {
+            let Some(font) = self.dict_of(value) else { continue };
+            if font.name(b"Subtype") != Some(b"Type3") {
+                continue;
+            }
+            let procs = font.get(b"CharProcs").and_then(|p| self.dict_of(p));
+            if procs.iter().flat_map(Dict::iter).next().is_none() {
+                continue;
+            }
+            let scope = match (value.as_ref(), font.get(b"Resources").and_then(|r| self.dict_of(r))) {
+                (Some(owner), Some(res)) => self.resources(owner, &res, depth.saturating_add(1))?,
+                (None, Some(_)) => {
+                    return Err(LayerError::Damaged("a Type 3 font written directly, with its own resources, can't be scanned".into()));
+                }
+                (_, None) => names.clone(),
+            };
+            too_many(procs.iter().flat_map(Dict::iter).count())?;
+            for (_, proc) in procs.iter().flat_map(Dict::iter) {
+                if let Some(stream) = proc.as_ref() {
+                    self.register(stream, &scope)?;
+                }
+            }
+        }
         Ok(())
     }
 
@@ -341,5 +394,17 @@ impl Walk<'_> {
             }
             _ => Vec::new(),
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_page_walk_that_was_cut_off_refuses_the_scan() {
+        let doc = Document::new_empty();
+        assert!(matches!(scan_pages(&doc, &BTreeSet::new(), None), Err(LayerError::Damaged(_))));
+        assert!(scan_pages(&doc, &BTreeSet::new(), Some(Vec::new())).is_ok());
     }
 }

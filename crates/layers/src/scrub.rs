@@ -55,6 +55,11 @@ pub(crate) struct Carry {
 }
 
 impl Carry {
+    /// The state a form may be called in when some call sits under a clipping text mode.
+    pub(crate) fn clipping() -> Self {
+        Self { render_mode: 7, ..Self::default() }
+    }
+
     /// How many saved graphics states it holds.
     pub(crate) fn depth(&self) -> usize {
         self.render_modes.len()
@@ -204,6 +209,23 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     }
     let out = splice(data, &st.edits)?;
     Ok(Some((out, st.done)))
+}
+
+/// Whether `data` calls an object (`Do`) while the text rendering mode adds text to the clipping
+/// path (modes 4 to 7), which the object then inherits.
+pub(crate) fn calls_under_clip(data: &[u8]) -> bool {
+    let (mut mode, mut saved) = (0i64, Vec::<i64>::new());
+    for op in &parse(data).ops {
+        match op.op.as_slice() {
+            b"q" if saved.len() < MAX_SAVED => saved.push(mode),
+            b"q" => return true,
+            b"Q" => mode = saved.pop().unwrap_or(mode),
+            b"Tr" => mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
+            b"Do" if (4..=7).contains(&mode) => return true,
+            _ => {}
+        }
+    }
+    false
 }
 
 /// `data` with each range replaced; the ranges are in order and apart.

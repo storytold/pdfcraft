@@ -11,7 +11,7 @@ use crate::LayerError;
 use crate::config::{edit_dict_entry, edit_entry, edit_object, forget_in_catalog};
 use crate::require_layer;
 use crate::scan::{Plan, scan};
-use crate::scrub::{Carry, Names, Refusal, Scrubbed, scrub};
+use crate::scrub::{self, Carry, Names, Refusal, Scrubbed, scrub};
 
 /// Most decoded content bytes read in one delete.
 const MAX_DECODED: usize = 256 << 20;
@@ -110,6 +110,11 @@ fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usi
     let mut run = Run { budget: DecodeBudget::new(MAX_DECODED, 0), changed: 0, total: Scrubbed::default() };
     let mut after: BTreeMap<ObjRef, (Option<ObjRef>, Carry)> = BTreeMap::new();
     let mut retained = 0usize;
+    // A form is drawn in the graphics state of its call, which the streams that call it may leave
+    // with text adding to the clipping path; a form's text is then not taken out.
+    let in_page: BTreeSet<ObjRef> = plan.sequences.iter().flatten().copied().collect();
+    let forms_to_clean = plan.streams.iter().any(|(s, n)| !n.is_empty() && !in_page.contains(s));
+    let form_carry = if remove && forms_to_clean && calls_under_clip(doc, plan) { Carry::clipping() } else { Carry::default() };
     if remove {
         for sequence in &plan.sequences {
             let mut carry = Carry::default();
@@ -145,9 +150,25 @@ fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usi
         }
     }
     for (stream, names) in plan.streams.iter().filter(|(s, n)| !n.is_empty() && !after.contains_key(*s)) {
-        run.one(doc, *stream, names, remove, &mut Carry::default())?;
+        let mut carry = if in_page.contains(stream) { Carry::default() } else { form_carry.clone() };
+        run.one(doc, *stream, names, remove, &mut carry)?;
     }
     Ok((run.changed, run.total))
+}
+
+/// Whether any stream of the plan calls an object under a clipping text mode; a stream that can't
+/// be decoded is taken to.
+fn calls_under_clip(doc: &Document, plan: &Plan) -> bool {
+    let mut budget = DecodeBudget::new(MAX_DECODED, 0);
+    for stream in plan.streams.keys() {
+        let object = doc.get(*stream);
+        let Object::Stream(s) = &*object else { continue };
+        let Ok(data) = budget.decode_strict(doc, s) else { return true };
+        if scrub::calls_under_clip(&data) {
+            return true;
+        }
+    }
+    false
 }
 
 struct Run {

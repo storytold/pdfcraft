@@ -145,7 +145,7 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
         name,
         visible,
         locked: listed(b"Locked"),
-        print: output(b"Print", b"PrintState"),
+        print: print_state(doc, config.as_ref(), usage, layer),
         export: output(b"Export", b"ExportState"),
     })
 }
@@ -179,6 +179,25 @@ fn default_config(doc: &Document) -> Option<Dict> {
 /// Whether the array in `slot` (direct or referenced) holds a reference to `layer`.
 fn lists(doc: &Document, slot: Option<&Object>, layer: ObjRef) -> bool {
     slot.is_some_and(|s| doc.resolve(s).as_array().is_some_and(|a| a.iter().any(|o| o.as_ref() == Some(layer))))
+}
+
+/// When `layer` prints. Printing reads the Print, View and Export recommendations of a Print
+/// application together, and one that says off hides the layer, so the setting reported is off when
+/// any applied category says off, on when one says on and none off, and otherwise follows the layer.
+fn print_state(doc: &Document, config: Option<&Dict>, usage: Option<&Dict>, layer: ObjRef) -> OutputState {
+    let Some(config) = config else { return OutputState::WhenVisible };
+    let states = [(&b"Print"[..], &b"PrintState"[..]), (b"View", b"ViewState"), (b"Export", b"ExportState")]
+        .into_iter()
+        .filter(|(category, _)| auto::applies(doc, config, b"Print", category, layer, &auto::OUTPUT))
+        .map(|(category, key)| output_state(doc, usage, category, key))
+        .collect::<Vec<_>>();
+    if states.contains(&OutputState::Never) {
+        OutputState::Never
+    } else if states.contains(&OutputState::Always) {
+        OutputState::Always
+    } else {
+        OutputState::WhenVisible
+    }
 }
 
 fn output_state(doc: &Document, usage: Option<&Dict>, category: &[u8], key: &[u8]) -> OutputState {
