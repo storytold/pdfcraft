@@ -201,9 +201,30 @@ impl Discovery {
     }
 }
 
+/// Validate before discovery. Insert the stem last so braces in an input file's
+/// name can never become instructions.
+fn name_pattern<'a>(args: &'a Args<'_>) -> Result<Option<&'a str>> {
+    let Some(pattern) = args.opt_str("name_pattern")? else { return Ok(None) };
+    if pattern.len() > 128 || !pattern.contains("{stem}") || pattern.replacen("{stem}", "1", 1).replacen("{index}", "", 1).contains(['{', '}']) {
+        return Err(Args::wrong("name_pattern", "at most 128 bytes with one {stem} and at most one {index}"));
+    }
+    pdfcraft_engine::new_file_name(Path::new("output.pdf"), &format!("{pattern}.pdf")).map_err(|e| crate::ToolError::InvalidArgs(e.to_string()))?;
+    Ok(Some(pattern))
+}
+
+fn output_path(out: &Path, relative: &Path, pattern: Option<&str>, index: usize) -> Result<PathBuf> {
+    let target = out.join(relative).with_extension("pdf");
+    let Some(pattern) = pattern else { return Ok(target) };
+    let stem = relative.file_stem().and_then(|s| s.to_str()).ok_or_else(|| failed("input name is not UTF-8"))?;
+    let expanded = pattern.replace("{index}", &index.to_string()).replace("{stem}", stem);
+    let name = pdfcraft_engine::new_file_name(&target, &format!("{expanded}.pdf")).map_err(failed)?;
+    Ok(target.with_file_name(name))
+}
+
 impl Automation {
     pub(crate) fn doc_batch(&self, args: &Args) -> Result<Value> {
         let recipe = Recipe::parse(self, args)?;
+        let pattern = name_pattern(args)?;
         let recursive = args.opt_bool("recursive")?.unwrap_or(false);
         let stop = args.opt_bool("stop_on_error")?.unwrap_or(false);
         let dry_run = args.opt_bool("dry_run")?.unwrap_or(false);
@@ -234,14 +255,17 @@ impl Automation {
         let (mut completed, mut failed_count) = (0, 0);
         let mut stopped = false;
         let mut planned_outputs: HashSet<PathBuf> = HashSet::new();
+        let mut index = 0;
         for (path, relative) in discovery.files {
             if stopped || !recipe.accepts(&path) {
                 files.push(json!({"path":path.to_string_lossy(),"status":"skipped","reason":if stopped {"stopped after error"} else {"unsupported input extension"}}));
                 continue;
             }
+            index += 1;
+            let output = output_path(&out, &relative, pattern, index);
             if dry_run {
                 let planned: Result<PathBuf> = (|| {
-                    let target = out.join(&relative).with_extension("pdf");
+                    let target = output?;
                     let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
                     if !target.starts_with(&out) {
                         return Err(failed("output path leaves out_dir"));
@@ -274,8 +298,8 @@ impl Automation {
                 if linked(&path.symlink_metadata().map_err(failed)?) || absolute(&current)? != path {
                     return Err(failed("input path changed after discovery"));
                 }
+                let target = output?;
                 let (bytes, log) = recipe.process(&current)?;
-                let target = out.join(relative).with_extension("pdf");
                 let target = self.resolve(target.to_str().ok_or_else(|| failed("output path is not UTF-8"))?, true)?;
                 if !target.starts_with(&out) {
                     return Err(failed("output path leaves out_dir"));
