@@ -2460,6 +2460,62 @@ fn going_to_a_far_page_scrolls_its_thumbnail_into_view() {
     assert!(in_panel_view(&h, thumbnail_rect(&h, 25)), "page 25's thumbnail is shown");
 }
 
+/// #10791: the Pages panel opened at page 1, or wherever it was last scrolled to, whatever page was shown.
+#[test]
+fn opening_the_pages_panel_shows_the_current_pages_thumbnail() {
+    use pdfcraft_ui_egui::RightPanel;
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    for page in [24, 11] {
+        h.state_mut().choose_right_panel(None);
+        h.run_steps(20);
+        h.state_mut().views[0].go_to_page(page);
+        h.run_steps(4);
+        h.state_mut().choose_right_panel(Some(RightPanel::Pages));
+        h.run_steps(20);
+        assert_eq!(h.state().views[0].current(), page);
+        assert!(thumbnail_in_view(&h, page + 1), "page {}'s thumbnail is in view when the panel opens", page + 1);
+    }
+
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    scroll_at(&mut h, panel.center(), 1500.0);
+    assert!(!thumbnail_in_view(&h, 12), "the panel stays where it is scrolled to");
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(20);
+    h.state_mut().choose_right_panel(Some(RightPanel::Pages));
+    h.run_steps(20);
+    assert!(thumbnail_in_view(&h, 12), "page 12's thumbnail is in view when the panel opens again on the same page");
+}
+
+/// The Pages panel is open all along, so the document shown next keeps its thumbnails where they were scrolled to.
+#[test]
+fn closing_a_tab_leaves_the_next_documents_thumbnails_where_they_were() {
+    let mut h = pages_panel_harness(&[(200, 300); 30]);
+    let panel = h.state().views[0].pages_panel.expect("the Pages panel is shown");
+    scroll_at(&mut h, panel.center(), 1500.0);
+    assert!(!thumbnail_in_view(&h, 1), "the panel is scrolled away from the current page");
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, sized_fixture(&[(200, 300); 3])).unwrap();
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(1));
+    h.state_mut().request_close_tab(&ctx, 1);
+    h.run_steps(20);
+    assert_eq!(h.state().active, Some(0));
+    assert!(!thumbnail_in_view(&h, 1), "the thumbnails stay where they were scrolled to");
+}
+
+/// Scrolls down by `points` with the pointer at `at`.
+fn scroll_at(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2, points: f32) {
+    h.hover_at(at);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(20);
+}
+
 /// #2781: a page whose thumbnail is already in view leaves the panel where it is, rather than
 /// centring the thumbnail on every page change.
 #[test]

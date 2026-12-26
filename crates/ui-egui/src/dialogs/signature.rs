@@ -54,8 +54,9 @@ pub(crate) fn finish(app: &mut PdfCraftApp, result: DialogResult<SignaturePadRes
 /// `pending_lock` until [`finish_lock`] answers.
 pub(crate) fn ask_lock(app: &mut PdfCraftApp, pending: PendingLock) {
     let id = pending.id;
+    let suggest_copy = pending.target == crate::SaveTarget::InPlace && app.session.get(id).is_some_and(|doc| doc.path.is_some());
     app.pending_lock = Some(pending);
-    let prompt = StandardPrompt::custom(
+    let mut prompt = StandardPrompt::custom(
         tl!("A placed signature is a comment until it is locked: anyone with a PDF editor can move or remove it. Locking makes your Fill & Sign text, marks and signatures part of the page.")
             .to_string(),
     )
@@ -69,6 +70,9 @@ pub(crate) fn ask_lock(app: &mut PdfCraftApp, pending: PendingLock) {
     .dont_show_again()
     .tag(id)
     .instance("lock-signatures");
+    if suggest_copy {
+        prompt = prompt.note(tl!("To keep the unsigned original, choose Cancel, then File > Save as… and use a different file name."));
+    }
     app.prompts.lock_signatures = Some(crate::dialogs::host::open(app, prompt));
 }
 

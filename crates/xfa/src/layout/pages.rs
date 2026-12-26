@@ -113,12 +113,16 @@ impl Layouter<'_> {
                 None => String::new(),
                 Some(src) => {
                     let at = super::common::instance_path(&src.path, &data_path(self.tpl, scope));
-                    let shown = if at == src.path {
-                        std::borrow::Cow::Borrowed(src.value.as_str())
+                    if at == src.path {
+                        // A list's labels are made once, not for each span that embeds it.
+                        src.first_labelled(max, &self.label_cache).unwrap_or_else(|| text::prefix(&src.value, max).to_string())
                     } else {
-                        std::borrow::Cow::Owned(src.shown(super::common::data_value(self.data, &at)))
-                    };
-                    text::prefix(&shown, max).to_string()
+                        let shown = src.shown(src.data_value(self.data, &at));
+                        match &src.labels {
+                            Some(labels) => labels.display(&shown, max),
+                            None => text::prefix(&shown, max).to_string(),
+                        }
+                    }
                 }
             },
         };
