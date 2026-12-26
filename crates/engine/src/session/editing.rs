@@ -665,10 +665,16 @@ impl Session {
     /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. The history survives a
     /// full save, which renumbers the objects, so the graph may name the layers by other numbers
     /// than the open document's: the user's layer choices then follow their layers by name, as
-    /// after the save itself, and the layer list is read again whatever `scope` was.
+    /// after the save itself, and the layer list is read again whatever `scope` was. A layer set
+    /// that only gained or lost layers, in order, is a delete, merge or their undo, not a
+    /// renumbering; no edit renumbers and changes the layer set in one step.
     fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
-        let renumbered =
-            !doc.info.layers.is_empty() && doc.editor.as_ref().is_some_and(|e| layer_ids(&e.cos).iter().ne(doc.info.layers.iter().map(|l| &l.id)));
+        let renumbered = !doc.info.layers.is_empty()
+            && doc.editor.as_ref().is_some_and(|e| {
+                let restored = layer_ids(&e.cos);
+                let shown: Vec<(u32, u16)> = doc.info.layers.iter().map(|l| l.id).collect();
+                restored != shown && !is_subsequence(&restored, &shown) && !is_subsequence(&shown, &restored)
+            });
         if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
     }
 
@@ -926,9 +932,18 @@ impl Session {
             }
         } else {
             for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
                     l.visible = old.visible;
                 }
+            }
+            // The renderer is told the shown states too, or the page would follow the file and the
+            // eye not.
+            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
             }
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
@@ -1009,6 +1024,14 @@ fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
     ids
 }
 
+/// Whether `small` is `big` with some entries left out, in order: one list is a layer set that
+/// grew or shrank (a layer deleted or merged, or that edit undone) rather than the same layers
+/// under other numbers.
+fn is_subsequence(small: &[(u32, u16)], big: &[(u32, u16)]) -> bool {
+    let mut rest = big.iter();
+    small.iter().all(|id| rest.any(|b| b == id))
+}
+
 /// Give `new`, the layers of a file whose objects were renumbered, the visibility the user chose on
 /// `old`. The numbers say nothing across a rewrite (one may now belong to another layer), so each
 /// layer is matched by name: the nth layer called so in `new` is the nth one called so in `old`
@@ -1019,7 +1042,8 @@ fn carry_renumbered_layer_choices(old: &[pdfcraft_render::Layer], new: &mut [pdf
         let nth = seen.entry(layer.name.as_str()).or_insert(0);
         let counterpart = old.iter().filter(|o| o.name == layer.name).nth(*nth);
         *nth += 1;
-        layer.visible = counterpart.map_or(layer.initial, |o| o.visible);
+        // As elsewhere: the choice made on a layer stands unless its file default was edited.
+        layer.visible = counterpart.filter(|o| o.initial == layer.initial).map_or(layer.initial, |o| o.visible);
     }
 }
 

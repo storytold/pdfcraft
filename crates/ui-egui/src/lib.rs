@@ -824,6 +824,8 @@ pub struct PdfCraftApp {
     pub marks_draft: marks_ui::MarksDraft,
     /// The Update dialogs' preview page without the marks they replace.
     pub(crate) marks_preview: Option<marks_ui::MarksPreview>,
+    /// The Layers panel's Layer Properties and New Layer dialogs, and the layer the properties command acts on.
+    pub(crate) layers_ui: dialogs::layer_props::LayersUi,
     /// An attachment's Edit description dialog, and what it was opened for.
     pub(crate) attachment_description: Option<(craft::ui::dialog::DialogId, dialogs::attachment_description::AttachmentOpen)>,
     /// The document the Scale pages dialog was opened over.

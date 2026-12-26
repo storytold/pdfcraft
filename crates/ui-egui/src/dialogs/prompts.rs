@@ -42,7 +42,7 @@ pub(crate) fn shorten_middle(name: &str, max: usize) -> String {
 
 /// Whether a taken answer chose Proceed: `None` while the prompt has not answered, `Some(false)` for any other
 /// button, Escape or a close.
-fn proceeded(answer: Option<DialogResult<PromptAnswer>>) -> Option<bool> {
+pub(super) fn proceeded(answer: Option<DialogResult<PromptAnswer>>) -> Option<bool> {
     answer.map(|result| matches!(result, DialogResult::Ok(answer) if answer.choice == PromptChoice::Proceed))
 }
 

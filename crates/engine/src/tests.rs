@@ -1131,7 +1131,7 @@ fn layer_choices_survive_edits() {
 #[test]
 fn set_layer_actions_toggle_in_order_and_keep_radio_groups() {
     use pdfcraft_render::LayerOp::{Off, On, Toggle};
-    let layer = |n: u32, visible: bool| Layer { id: (n, 0), name: format!("L{n}"), visible, initial: visible };
+    let layer = |n: u32, visible: bool| Layer { id: (n, 0), name: format!("L{n}"), visible, initial: visible, locked: false };
     let run = |changes: &[(LayerOp, u32)], preserve_rb: bool| {
         // L1 and L2 are a radio-button group; L3 is on its own.
         let mut layers = vec![layer(1, true), layer(2, false), layer(3, true)];
@@ -4659,7 +4659,8 @@ fn print_states_of(auto: &str, groups: &[&str]) -> Vec<bool> {
     ];
     objs.extend(groups.iter().map(|g| g.as_bytes().to_vec()));
     let cos = pdfcraft_cos::Document::open(Arc::new(pdf_of_objects(&objs))).unwrap();
-    let layers: Vec<Layer> = (0..groups.len()).map(|i| Layer { id: (i as u32 + 5, 0), name: format!("{i}"), visible: true, initial: true }).collect();
+    let layers: Vec<Layer> =
+        (0..groups.len()).map(|i| Layer { id: (i as u32 + 5, 0), name: format!("{i}"), visible: true, initial: true, locked: false }).collect();
     crate::print_layer_states(&cos, &layers).expect("there are Print entries").iter().map(|l| l.visible).collect()
 }
 
@@ -4712,7 +4713,7 @@ fn the_print_auto_state_reads_a_bounded_number_of_categories() {
         names.into_bytes(),
     ];
     let cos = pdfcraft_cos::Document::open(Arc::new(pdf_of_objects(&objs))).unwrap();
-    let layer = Layer { id: (5, 0), name: "Layer".into(), visible: true, initial: true };
+    let layer = Layer { id: (5, 0), name: "Layer".into(), visible: true, initial: true, locked: false };
     let printed = crate::print_layer_states(&cos, std::slice::from_ref(&layer)).expect("there are Print entries");
     assert!(printed.iter().all(|l| l.visible), "past the bound nothing is read, so the layer prints as shown");
 }

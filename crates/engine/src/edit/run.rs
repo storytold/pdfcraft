@@ -116,6 +116,12 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::ScalePages { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
+        // Deleting or merging layers takes comments off a layer, retargets them, or removes them
+        // from the pages, which changes comments as well as content.
+        Edit::DeleteLayer { .. } | Edit::MergeLayers { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
+        Edit::DeleteLayer { .. } | Edit::MergeLayers { .. } => Ok(()),
         // Spots in the appearances of comments and form fields are converted too.
         Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
@@ -195,6 +201,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign
+        | Edit::SetLayerProperties { .. }
+        | Edit::AddLayer { .. }
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
         | Edit::ScalePages { .. } => {
             if p.modify() {
@@ -732,6 +740,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
         }
         Edit::RenameBookmark { path, title } => pdfcraft_organize::rename_bookmark(doc, path, title)?,
+        Edit::SetLayerProperties { layers, edit } => set_layer_properties(doc, layers, edit)?,
+        Edit::AddLayer { name, edit } => pdfcraft_layers::add_layer(doc, name, edit).map(drop)?,
+        Edit::DeleteLayer { layers, remove_content } => delete_layers(doc, layers, *remove_content)?,
+        Edit::MergeLayers { target, merged } => merge_layers(doc, *target, merged)?,
         Edit::DeleteBookmark { path } => pdfcraft_organize::delete_bookmark(doc, path)?,
         Edit::MoveBookmark { from, to_parent, index } => {
             pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
@@ -1417,4 +1429,24 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     Ok(())
+}
+
+/// Apply one layer edit to each of `layers` (object number, generation).
+fn set_layer_properties(
+    doc: &mut pdfcraft_cos::Document,
+    layers: &[(u32, u16)],
+    edit: &pdfcraft_layers::LayerEdit,
+) -> Result<(), pdfcraft_layers::LayerError> {
+    let layers: Vec<_> = layers.iter().map(|&(num, generation)| pdfcraft_cos::ObjRef::new(num, generation)).collect();
+    pdfcraft_layers::set_properties_all(doc, &layers, edit)
+}
+
+fn delete_layers(doc: &mut pdfcraft_cos::Document, layers: &[(u32, u16)], remove_content: bool) -> Result<(), pdfcraft_layers::LayerError> {
+    let policy = if remove_content { pdfcraft_layers::ContentPolicy::RemoveContent } else { pdfcraft_layers::ContentPolicy::KeepUnlayered };
+    layers.iter().try_for_each(|&(num, generation)| pdfcraft_layers::delete_layer(doc, pdfcraft_cos::ObjRef::new(num, generation), policy).map(drop))
+}
+
+fn merge_layers(doc: &mut pdfcraft_cos::Document, target: (u32, u16), merged: &[(u32, u16)]) -> Result<(), pdfcraft_layers::LayerError> {
+    let merged: Vec<pdfcraft_cos::ObjRef> = merged.iter().map(|&(n, g)| pdfcraft_cos::ObjRef::new(n, g)).collect();
+    pdfcraft_layers::merge_layers(doc, pdfcraft_cos::ObjRef::new(target.0, target.1), &merged).map(drop)
 }
