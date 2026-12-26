@@ -21,7 +21,7 @@ mod write;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-pub use write::{add_layer, set_properties};
+pub use write::{add_layer, set_properties, set_properties_all};
 
 /// When a layer prints or exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
