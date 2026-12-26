@@ -15,8 +15,9 @@
 //! wrapped line, or text whose place is unknown, drawn between its cells); otherwise it stays
 //! paragraphs and is reported for review. A column of prose lines set on the rows' baselines beside
 //! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
-//! limit, left-aligned on those baselines, are not told apart from a column of cells: where they
-//! are, they are tagged as one.
+//! limit and left-aligned on those baselines look like cells, so a column whose cells average
+//! [`SENTENCE_WORDS`] words or more is skipped as possible prose and reported for review, unless
+//! the first row is a bold header; tables whose cells are one or two words are unaffected.
 //! Two columns, one holding only bullets or item numbers, are a list, and lines of text in columns set less
 //! than [`NARROW_GUTTER_EM`] font sizes apart, in two or more columns, are columns of prose; both stay paragraphs.
 //! The first row is a header row when it is bold and the others are not, or when it is set apart
@@ -44,6 +45,9 @@ const NARROW_GUTTER_EM: f64 = 1.75;
 /// A cell with more printed characters than this, spaces included, is a line of text when the
 /// columns are [`NARROW_GUTTER_EM`] apart, in at least two columns.
 const NARROW_CELL_CHARS: usize = 24;
+/// A column whose filled cells (at least [`MIN_ROWS`]) average this many words or more may be prose
+/// set beside a table, not cells.
+const SENTENCE_WORDS: f64 = 2.5;
 const MAX_COLUMNS: usize = 32;
 const MAX_ROWS: usize = 500;
 /// A first row whose gap to the second is this many times every other gap is set apart.
@@ -76,6 +80,8 @@ struct Item {
     chars: usize,
     /// Characters shown, spaces included.
     printed: usize,
+    /// Words shown.
+    words: usize,
     /// The whole text is a bullet or an item number.
     marker: bool,
     bold: bool,
@@ -112,6 +118,7 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
                 size: e.size,
                 chars: e.chars,
                 printed: e.text.trim().chars().count(),
+                words: e.text.split_whitespace().count(),
                 marker: is_marker(&e.text),
                 bold: e.bold,
             }),
@@ -250,6 +257,7 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
     // Per column: each filled cell's left and right edge, and the characters of its cells.
     let (mut edges, mut chars) = (vec![Vec::new(); columns.len()], vec![0usize; columns.len()]);
     let (mut printed, mut markers) = (vec![0usize; columns.len()], vec![true; columns.len()]);
+    let mut words = vec![0usize; columns.len()];
     for (row, out) in rows.iter().zip(cells.iter_mut()) {
         let mut spans: Vec<Option<(f64, f64)>> = vec![None; columns.len()];
         for chunk in &row.chunks {
@@ -268,6 +276,9 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
                 *p = p.saturating_add(chunk.items.iter().fold(0, |n, i| n.saturating_add(i.printed)));
                 *m &= chunk.items.iter().all(|i| i.marker);
             }
+            if let Some(w) = words.get_mut(column) {
+                *w = w.saturating_add(chunk.items.iter().fold(0, |n, i| n.saturating_add(i.words)));
+            }
         }
         for (column, span) in edges.iter_mut().zip(spans) {
             column.extend(span);
@@ -284,6 +295,9 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
     }
     if columns.len() == 2 && markers.iter().any(|&m| m) {
         return Err("a column of bullets or item numbers beside one of text is a list");
+    }
+    if !bold_header(rows) && words.iter().zip(&edges).any(|(&w, e)| e.len() >= MIN_ROWS && w as f64 >= SENTENCE_WORDS * e.len() as f64) {
+        return Err("a column of sentence-like lines may be prose beside the table");
     }
     let extents: Vec<(f64, f64)> = columns.iter().map(|c| (c.0, c.1)).collect();
     if narrow_prose(&extents, &printed, &edges, median) {
@@ -327,6 +341,16 @@ fn aligned(cells: &[(f64, f64)], tolerance: f64) -> bool {
 
 /// Whether the first row heads the table: bold over text that is not, or set apart by its gap.
 fn header(rows: &[&Row]) -> bool {
+    if bold_header(rows) {
+        return true;
+    }
+    let gaps: Vec<f64> = rows.windows(2).filter_map(|w| Some(w.first()?.y - w.get(1)?.y)).collect();
+    let Some((&under, others)) = gaps.split_first() else { return false };
+    !others.is_empty() && others.iter().all(|&g| under >= APART_RATIO * g)
+}
+
+/// Whether the first row is bold and the others are not.
+fn bold_header(rows: &[&Row]) -> bool {
     let bold_share = |rows: &[&Row]| {
         let (mut all, mut bold) = (0usize, 0usize);
         for item in rows.iter().flat_map(|r| r.chunks.iter().flat_map(|c| &c.items)) {
@@ -344,9 +368,7 @@ fn header(rows: &[&Row]) -> bool {
     {
         return true;
     }
-    let gaps: Vec<f64> = rows.windows(2).filter_map(|w| Some(w.first()?.y - w.get(1)?.y)).collect();
-    let Some((&under, others)) = gaps.split_first() else { return false };
-    !others.is_empty() && others.iter().all(|&g| under >= APART_RATIO * g)
+    false
 }
 
 /// The text objects, by index on the page, that the page's tables take as cells.
@@ -700,6 +722,25 @@ mod tests {
         let mut doc = page(&content, "");
         autotag_text(&mut doc).unwrap();
         assert!(!kinds(&doc).iter().any(|k| k == "Table"));
+    }
+
+    #[test]
+    fn short_prose_beside_a_table_is_left_for_review_but_short_text_cells_stay_a_table() {
+        // Each prose line is under 30 characters, so the running-text limit does not catch it.
+        let prose = ["This is a short", "paragraph beside", "the nearby table."];
+        let ys = [700.0, 686.0, 672.0];
+        let nums = ["12", "7", "30"];
+        let content: String = (0..3).map(|i| row("F1", ys[i], &[72.0, 330.0, 440.0], &[prose[i], nums[i], "Red"])).collect();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().and_then(|f| f.not_a_table), Some("a column of sentence-like lines may be prose beside the table"));
+        let mut doc = page(&content, "");
+        autotag_text(&mut doc).unwrap();
+        assert!(!kinds(&doc).iter().any(|k| k == "Table"));
+        // The same shape with one- and two-word cells is a table.
+        let cells = ["Red apple", "Green pear", "Plum"];
+        let content: String = (0..3).map(|i| row("F1", ys[i], &[72.0, 330.0, 440.0], &[cells[i], nums[i], "Red"])).collect();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().map(|f| (f.columns, f.not_a_table)), Some((3, None)));
     }
 
     #[test]
