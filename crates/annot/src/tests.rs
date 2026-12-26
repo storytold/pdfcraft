@@ -3700,6 +3700,19 @@ fn an_inline_caption_breaks_the_line_around_its_text() {
 }
 
 #[test]
+fn a_wide_line_barely_longer_than_its_inline_caption_keeps_a_shaft() {
+    let text = "Inline 50 mm";
+    let width = crate::appearance::text_width(text, 10.0);
+    let mut d =
+        table_178_line([72.0, 380.0, 72.0 + width + 4.5, 380.0], &[("Cap", Object::Bool(true)), ("Contents", Object::String(PdfString::text(text)))]);
+    let mut bs = Dict::new();
+    bs.set(b"W".to_vec(), Object::Real(20.0));
+    d.set(b"BS".to_vec(), Object::Dict(bs));
+    let segs = segments(&line_drawing(&d));
+    assert_eq!(segs.len(), 2, "both pieces survive the round caps: {segs:?}");
+}
+
+#[test]
 fn a_top_caption_sits_above_the_unbroken_line() {
     let d = table_178_line(
         [72.0, 300.0, 272.0, 300.0],

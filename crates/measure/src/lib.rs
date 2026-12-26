@@ -572,8 +572,9 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
-    // Short dimensions and shapes need room for the numeric caption above the geometry.
-    if !inline && let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
+    // Room for the numeric caption above the geometry: an inline value does not need it here, but a
+    // version that draws every value there (and ignores /CP) would otherwise put it across the line.
+    if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
         let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
         if let Some(v) = values.filter(|v| v.len() == 4) {
             d.set(b"Rect".to_vec(), nums(pdfcraft_annot::appearance::top_caption_rect([v[0], v[1], v[2], v[3]], &info.label)));

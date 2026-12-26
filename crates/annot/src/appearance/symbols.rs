@@ -261,9 +261,13 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
         let origin = (mid.0 - tx * width / 2.0 + vx * base, mid.1 - ty * width / 2.0 + vy * base);
         out.caption = Some((text, [tx, ty, -ty, tx, origin.0, origin.1]));
         if !top && v.abs() < size / 2.0 {
-            // The shaft pieces are stroked with round caps, which reach half the line width past their ends.
-            let half = width / 2.0 + CAPTION_GAP + w.max(0.0) / 2.0;
-            gap = Some(((centre - half).clamp(0.0, len), (centre + half).clamp(0.0, len)));
+            let half = width / 2.0 + CAPTION_GAP;
+            let (g0, g1) = ((centre - half).clamp(0.0, len), (centre + half).clamp(0.0, len));
+            // The shaft pieces are stroked with round caps, which reach half the line width past their ends. A
+            // piece gives up at most half its length for that, so a line barely longer than its caption is
+            // still drawn on both sides.
+            let cap = w.max(0.0) / 2.0;
+            gap = Some((g0 - cap.min(g0 / 2.0), g1 + cap.min((len - g1) / 2.0)));
         } else if !top {
             let reach = v - v.signum() * size * 0.4;
             out.tick = Some([mid, (mid.0 + vx * reach, mid.1 + vy * reach)]);

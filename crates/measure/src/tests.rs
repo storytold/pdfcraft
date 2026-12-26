@@ -107,13 +107,16 @@ fn a_wider_stroke_moves_a_crowded_inline_value_to_the_top() {
     };
     assert_eq!(cp(&d), "Inline");
     let before = rect(&d);
+    // A version that draws the value 12 pt below the top of /Rect, whatever /CP says, still clears the line.
+    assert!(before[3] - 12.0 > 200.0 + 0.5 + pdfcraft_annot::appearance::arrow_size(1.0), "{before:?}");
     // A wider line keeps its value inline while it still fits.
     pdfcraft_annot::set_style(&mut d, 0, 0, pdfcraft_annot::StyleChange::new(None, None, Some(2.0), None), &meta).unwrap();
     assert_eq!(cp(&d), "Inline");
     pdfcraft_annot::set_style(&mut d, 0, 0, pdfcraft_annot::StyleChange::new(None, None, Some(20.0), None), &meta).unwrap();
     assert_eq!(cp(&d), "Top");
     let after = rect(&d);
-    assert!(after[3] >= before[3] + 16.0, "{before:?} {after:?}");
+    let clear = 200.0 + 10.0 + pdfcraft_annot::appearance::arrow_size(20.0);
+    assert!(after[3] - 12.0 > clear, "the value sits above the wider arrows: {before:?} {after:?}");
     let (_, dict) = annot(&d, 0, 0).unwrap();
     let ap = d.resolve(dict.get(b"AP").unwrap());
     let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
