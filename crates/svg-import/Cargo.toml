@@ -17,3 +17,5 @@ craft-svg = { workspace = true, features = ["tree-core"] }
 thiserror = { workspace = true }
 # The IRI parse usvg resolves `use` targets with (the version usvg's own dependency resolves to).
 svgtypes = { workspace = true }
+# The CSS parse usvg reads `style` attributes and `<style>` sheets with, for the expansion check.
+simplecss = { workspace = true }

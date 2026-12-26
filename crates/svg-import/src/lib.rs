@@ -161,4 +161,6 @@ fn run(bytes: &[u8], tree_depth: usize) -> Result<ImportedSvg, SvgImportError> {
 }
 
 #[cfg(test)]
+mod expand_tests;
+#[cfg(test)]
 mod tests;

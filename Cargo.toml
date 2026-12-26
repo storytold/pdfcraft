@@ -123,6 +123,8 @@ hayro-jbig2 = "0.3"
 # foundation
 thiserror = "2"
 svgtypes = "0.16"
+# The CSS parser usvg itself reads stylesheets with (the version its own dependency resolves to).
+simplecss = "0.2"
 zeroize = "1"
 # Linear-time matching (no backtracking) for caller-supplied redaction patterns. `perf-dfa` gives
 # the lazy-DFA cache that `RegexBuilder::dfa_size_limit` bounds (the limit is inert without it).
