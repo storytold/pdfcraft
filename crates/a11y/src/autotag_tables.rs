@@ -44,7 +44,7 @@ pub(crate) const MAX_MEAN_CELL_CHARS: usize = 30;
 const NARROW_GUTTER_EM: f64 = 1.75;
 /// A cell with more printed characters than this, spaces included, is a line of text when the
 /// columns are [`NARROW_GUTTER_EM`] apart, in at least two columns.
-const NARROW_CELL_CHARS: usize = 24;
+pub(crate) const NARROW_CELL_CHARS: usize = 24;
 /// A column whose filled cells (at least [`MIN_ROWS`]) average this many words or more may be prose
 /// set beside a table, not cells.
 const SENTENCE_WORDS: f64 = 2.5;
@@ -145,7 +145,7 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
 
 /// Whether `text` is only a bullet or an item number such as `1.`, `a)` or `(iv)`. A `#` or `No.`
 /// heading is not.
-fn is_marker(text: &str) -> bool {
+pub(crate) fn is_marker(text: &str) -> bool {
     const BULLETS: &str = "\u{2022}\u{25E6}\u{25AA}\u{25AB}\u{2023}\u{2043}\u{25CF}\u{25CB}\u{25A0}\u{25A1}\u{25BA}\u{25B6}\u{2013}\u{2014}\u{B7}-*";
     let t = text.trim();
     let mut chars = t.chars();
