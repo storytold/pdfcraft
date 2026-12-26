@@ -45,7 +45,7 @@ fn page_list(pages: &[usize]) -> String {
     let mut i = 0;
     while i < pages.len() {
         let mut j = i;
-        while j + 1 < pages.len() && pages[j + 1] == pages[j] + 1 {
+        while j + 1 < pages.len() && pages[j].checked_add(1) == Some(pages[j + 1]) {
             j += 1;
         }
         parts.push(if j > i { format!("{}\u{2013}{}", pages[i], pages[j]) } else { pages[i].to_string() });
@@ -55,24 +55,27 @@ fn page_list(pages: &[usize]) -> String {
 }
 
 /// "Page 4 cannot be cleared: <why>" in the number the pages call for; `None` when none were refused.
-fn refused_sentence(refused: &[usize], template_one: &str, template_many: &str) -> Option<String> {
-    let template = match refused.len() {
-        0 => return None,
-        1 => template_one,
-        _ => template_many,
-    };
-    Some(i18n::fmt(template, &[("pages", &page_list(refused)), ("why", REFUSED_WHY)]))
+fn refused_sentence(refused: &[usize], one: &str, other: &str) -> Option<String> {
+    if refused.is_empty() {
+        return None;
+    }
+    let template = i18n::trn(i18n::current(), refused.len() as u64, one, other);
+    Some(i18n::fmt(&template, &[("pages", &page_list(refused)), ("why", REFUSED_WHY)]))
 }
 
 /// The dialog's summary of `tally`: what will go and what cannot.
 fn summary(tally: &Tally) -> String {
-    let n = tally.removable.to_string();
-    let mut lines = vec![match tally.removable {
-        0 => tl!("None of these pages has recognized text that can be removed.").to_string(),
-        1 => tl!("1 page has recognized text you can remove.").to_string(),
-        _ => i18n::fmt(tl!("{n} pages have recognized text you can remove."), &[("n", &n)]),
+    let mut lines = vec![if tally.removable == 0 {
+        tl!("None of these pages has recognized text that can be removed.").to_string()
+    } else {
+        i18n::trn(
+            i18n::current(),
+            tally.removable as u64,
+            "{n} page has recognized text you can remove.",
+            "{n} pages have recognized text you can remove.",
+        )
     }];
-    lines.extend(refused_sentence(&tally.refused, tl!("Page {pages} cannot be cleared: {why}."), tl!("Pages {pages} cannot be cleared: {why}.")));
+    lines.extend(refused_sentence(&tally.refused, "Page {pages} cannot be cleared: {why}.", "Pages {pages} cannot be cleared: {why}."));
     lines.join("\n")
 }
 
@@ -125,6 +128,9 @@ impl PdfCraftApp {
         let Some((vi, id)) = self.active_ids() else { return };
         let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
         let pages = PageRangeOptions::value(&result.fields, "range").unwrap_or_default().pages(count, self.views[vi].current(), &[]);
+        if pages.is_empty() {
+            return self.notify_tr("No pages were chosen, so nothing was removed");
+        }
         let (report, edit) = match self.session.plan_remove_recognized_text(id, &pages) {
             Ok(planned) => planned,
             Err(e) => return self.notify(refusal_text(&e)),
@@ -133,19 +139,20 @@ impl PdfCraftApp {
         match edit {
             Some(edit) => {
                 if self.apply_edit(ctx, edit) {
-                    let n = report.removed().to_string();
-                    self.notify(match report.removed() {
-                        1 => tl!("Removed the recognized text from 1 page. Press Ctrl+Z to put it back.").to_string(),
-                        _ => i18n::fmt(tl!("Removed the recognized text from {n} pages. Press Ctrl+Z to put them back."), &[("n", &n)]),
-                    });
+                    self.notify(i18n::trn(
+                        i18n::current(),
+                        report.removed() as u64,
+                        "Removed the recognized text from {n} page. Press Ctrl+Z to put it back.",
+                        "Removed the recognized text from {n} pages. Press Ctrl+Z to put them back.",
+                    ));
                 }
             }
-            None => self.notify_tr("There was no recognized text to remove on those pages"),
+            None => self.notify_tr("Nothing was removed: there was no recognized text to remove on those pages"),
         }
         if let Some(why) = refused_sentence(
             &refused,
-            tl!("Page {pages} was left as it was. It cannot be cleared: {why}."),
-            tl!("Pages {pages} were left as they were. They cannot be cleared: {why}."),
+            "Page {pages} was left as it was. It cannot be cleared: {why}.",
+            "Pages {pages} were left as they were. They cannot be cleared: {why}.",
         ) {
             self.notify(why);
         }

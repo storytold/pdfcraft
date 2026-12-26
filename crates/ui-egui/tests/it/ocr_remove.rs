@@ -174,9 +174,9 @@ fn a_document_that_forbids_changes_is_refused_with_a_message_and_no_dialog() {
     h.run_steps(2);
     assert!(h.state().dialogs.is_empty(), "no dialog opens (ran: {ran})");
     let id = h.state().views[h.state().active.unwrap()].id;
-    assert!(h.state().session.get(id).unwrap().can_undo().is_none_or(|l| l != "Remove recognized text"));
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "a refused command leaves nothing to undo");
     assert!(
-        crate::support::shown_notices(&h).iter().any(|n| n.contains("security settings") || n.contains("don't allow")),
+        crate::support::shown_notices(&h).iter().any(|n| n.contains("The document's security settings don't allow this change")),
         "{:?}",
         crate::support::shown_notices(&h)
     );
