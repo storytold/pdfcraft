@@ -86,6 +86,11 @@ struct OcrReview {
     pages: Vec<pdfcraft_engine::ocr::OcrPage>,
 }
 
+/// What one `text_paragraphs` listing remembers about a page: the document's edit generation
+/// then, the fingerprint of the page's content when it has one, and each listed paragraph's key
+/// with whether another paragraph on the page matches that key too.
+type PageListing = (u64, Option<u64>, Vec<(BlockKey, bool)>);
+
 /// A headless PdfCraft session driven by tool calls.
 pub struct Automation {
     session: Session,
@@ -100,7 +105,7 @@ pub struct Automation {
     /// keeps naming that paragraph after edits regroup the page (#2516), with the document's edit
     /// generation then: a key that two paragraphs match is told apart only by order, which a
     /// later edit (a restack, say) can change.
-    listed: HashMap<(DocId, usize), (u64, Option<u64>, Vec<(BlockKey, bool)>)>,
+    listed: HashMap<(DocId, usize), PageListing>,
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,

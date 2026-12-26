@@ -122,6 +122,12 @@ fn drop_stale_measurement_entries(doc: &mut pdfcraft_cos::Document, cx: &mut Edi
         .map_err(|e| EditError::Invalid(format!("the measurement groups of a removed annotation couldn't be cleared: {e}")))
 }
 
+/// Whether `edit` was a restack that moved nothing (the object is already at the end it was sent
+/// to): it leaves no edit behind, so no undo step, the redo steps kept, nothing unsaved.
+fn restack_moved_nothing(cx: &EditCtx, edit: &Edit) -> bool {
+    cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. })
+}
+
 /// Discard callback effects if PDF commit fails after any code entered the retained realm.
 fn discard_edit_callbacks(cx: &EditCtx) {
     if let Some(runner) = cx.js.as_ref()
@@ -333,9 +339,7 @@ impl Session {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
             return Ok(None);
         }
-        // A restack that moved nothing (the object is already at the end it was sent to) leaves no
-        // edit behind: no undo step, the redo steps kept, nothing unsaved.
-        if cx.restack_unchanged && matches!(edit, Edit::RestackObject { .. } | Edit::RestackObjects { .. } | Edit::Batch { .. }) {
+        if restack_moved_nothing(&cx, &edit) {
             return Ok(None);
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn

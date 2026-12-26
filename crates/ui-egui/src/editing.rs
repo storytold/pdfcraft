@@ -445,7 +445,6 @@ fn re_resolve_restacked_selection(
                 session.content.select_added = target;
             }
         }
-        _ => {}
     }
 }
 
@@ -625,30 +624,34 @@ impl PdfCraftApp {
                 self.handle_js(ctx, id, out);
                 Ok(())
             }
-            Err(e) => {
-                if let Some(view) = self.views.get_mut(i) {
-                    // A drawing whose annotation wasn't added must not stay painted.
-                    view.session.comments.drawings_refused();
-                    if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
-                        view.session.image_selection = None;
-                    }
-                    // A paragraph that couldn't be applied opens again with its typing, instead of
-                    // the box the click moved to.
-                    if let Edit::EditTextBlock { page, block, .. } = &edit
-                        && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
-                    {
-                        ed.focus = true;
-                        view.session.line_editor = Some(ed);
-                        view.session.pending_text_open = None;
-                    }
-                }
-                let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
-                let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
-                self.last_edit_refusal = Some(text.clone());
-                self.notify(text);
-                Err(e)
+            Err(e) => Err(self.edit_refused(i, &edit, &label, e)),
+        }
+    }
+
+    /// Undoes what the view of tab `i` had ready for an edit the engine refused, tells the user
+    /// why, and returns the error.
+    fn edit_refused(&mut self, i: usize, edit: &Edit, label: &pdfcraft_engine::Label, e: pdfcraft_engine::EditError) -> pdfcraft_engine::EditError {
+        if let Some(view) = self.views.get_mut(i) {
+            // A drawing whose annotation wasn't added must not stay painted.
+            view.session.comments.drawings_refused();
+            if matches!(edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
+                view.session.image_selection = None;
+            }
+            // A paragraph that couldn't be applied opens again with its typing, instead of
+            // the box the click moved to.
+            if let Edit::EditTextBlock { page, block, .. } = edit
+                && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
+            {
+                ed.focus = true;
+                view.session.line_editor = Some(ed);
+                view.session.pending_text_open = None;
             }
         }
+        let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
+        let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(label)), ("e", &message)]);
+        self.last_edit_refusal = Some(text.clone());
+        self.notify(text);
+        e
     }
 
     /// Shows the first notice the last edit left on document `id`, if any.

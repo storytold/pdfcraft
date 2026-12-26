@@ -361,15 +361,14 @@ impl MoveBackground {
                     return false;
                 }
                 let identity = (generation, p.page, p.index);
-                let topmost = match self.topmost {
+                match self.topmost {
                     Some((g, page, index, topmost)) if (g, page, index) == identity => topmost,
                     _ => {
                         let topmost = doc.added_content_is_topmost(p.page, p.index);
                         self.topmost = Some((generation, p.page, p.index, topmost));
                         topmost
                     }
-                };
-                topmost
+                }
             })
             .map(|p| (generation, p.page, p.index));
         if !(key.is_none() && self.settling.is_some()) && self.key != key {

@@ -240,6 +240,10 @@ fn several_objects_delete_last_first() {
     let content =
         "BT /F1 12 Tf 20 250 Td (A) Tj ET BT /F1 12 Tf 20 180 Td (B) Tj ET BT /F1 12 Tf 20 110 Td (C) Tj ET BT /F1 12 Tf 20 40 Td (D) Tj ET";
     let mut doc = pdfcraft_cos::Document::open(pdf(&[(content, "<< /Font << /F1 5 0 R >> >>")], &[HELVETICA.into()])).unwrap();
+    for (i, y) in [270.0, 200.0, 130.0].into_iter().enumerate() {
+        let text = pdfcraft_edit::AddedText { rect: [150.0, y, 280.0, y + 14.4], text: format!("Added {i}"), ..Default::default() };
+        pdfcraft_edit::add_content(&mut doc, 0, &pdfcraft_edit::Content::Text(text)).unwrap();
+    }
     let t = |kind, index| ObjectTarget { kind, index };
     let targets = [t(ObjectKind::Added, 0), t(ObjectKind::Text, 1), t(ObjectKind::Image, 0), t(ObjectKind::Text, 3), t(ObjectKind::Added, 2)];
     let mut order = Vec::new();
@@ -254,6 +258,44 @@ fn several_objects_delete_last_first() {
     })
     .unwrap();
     assert_eq!(order, [('t', 3), ('t', 1), ('i', 0), ('a', 2), ('a', 0)]);
+}
+
+/// Deleting an added item removes every reference to its stream, so a selected item drawn from
+/// the same stream as another goes with it: the rest of the selection is found again by stream
+/// and content, and no unselected item is deleted in its place.
+#[test]
+fn a_group_delete_never_takes_an_unselected_added_item() {
+    let mut doc = pdfcraft_cos::Document::open(pdf(&[("", "<< >>")], &[])).unwrap();
+    for (i, y) in [250.0, 180.0, 110.0].into_iter().enumerate() {
+        let text = pdfcraft_edit::AddedText { rect: [20.0, y, 180.0, y + 14.4], text: format!("Item {i}"), ..Default::default() };
+        pdfcraft_edit::add_content(&mut doc, 0, &pdfcraft_edit::Content::Text(text)).unwrap();
+    }
+    // The first item's stream is drawn again last, as a restack can leave a shared stream.
+    let page = pdfcraft_cos::ObjRef::new(3, 0);
+    let mut dict = doc.get(page).as_dict().unwrap().clone();
+    let pdfcraft_cos::Object::Array(mut entries) = doc.resolve(dict.get(b"Contents").unwrap()).as_ref().clone() else { panic!("an array") };
+    let first = pdfcraft_edit::list_added(&doc)[0].obj;
+    entries.push(pdfcraft_cos::Object::Ref(first));
+    dict.set(b"Contents".to_vec(), pdfcraft_cos::Object::Array(entries));
+    doc.set(page, pdfcraft_cos::Object::Dict(dict));
+    let texts = |doc: &pdfcraft_cos::Document| {
+        pdfcraft_edit::list_added(doc)
+            .into_iter()
+            .map(|a| match a.content {
+                pdfcraft_edit::Content::Text(t) => t.text,
+                pdfcraft_edit::Content::Image(_) => "image".into(),
+            })
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(texts(&doc), ["Item 0", "Item 1", "Item 2", "Item 0"]);
+    // Select the second "Item 0" and "Item 1".
+    let t = |index| ObjectTarget { kind: ObjectKind::Added, index };
+    delete(&mut doc, 0, &[t(3), t(1)], |doc, e| {
+        let Edit::DeleteContent { page, index } = e else { panic!("unexpected {e:?}") };
+        pdfcraft_edit::delete_content(doc, *page, *index).map_err(EditError::Edit)
+    })
+    .unwrap();
+    assert_eq!(texts(&doc), ["Item 2"], "the unselected item stays");
 }
 
 /// A restack that moves nothing is not an edit: no undo step, the redo steps stay, nothing is

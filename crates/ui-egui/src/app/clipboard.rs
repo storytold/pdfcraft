@@ -315,7 +315,7 @@ impl PdfCraftApp {
             return false;
         }
         if let Some(view) = self.views.get_mut(i) {
-            view.session.objects.prepare(&doc, true);
+            view.session.objects.prepare(doc, true);
         }
         let Some((page, targets)) = self.views.get(i).and_then(|v| v.session.objects.selection()) else { return false };
         if cut && !doc.allows_modification() {
