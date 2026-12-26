@@ -143,7 +143,7 @@ pub(crate) fn run_here(
     };
     ctx.runtime_limits_mut().set_loop_iteration_limit(limits.loop_iterations);
     ctx.runtime_limits_mut().set_recursion_limit(limits.recursion);
-    let mut host_state = XHost::new(root, reuse, &event.target, doc);
+    let mut host_state = XHost::for_event(root, reuse, event, doc);
     host_state.answers = event.answers.clone();
     let current = host_state.current;
     ctx.insert_data(RefCell::new(host_state));

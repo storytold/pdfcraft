@@ -108,6 +108,9 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   (preSign first, so what it changes is signed too). Every generated copy of a page-master button resolves
   its own PDF field to the shared XFA click script, so clicking an early copy works as well
   as the last, including through `js_run` and after save/reopen.
+  A field's enter or exit script can listen to a sibling via `ref="name"` or `ref="name[index]"`.
+  The event target is the focused field and the script runs on the field that owns it.
+  More complex focus references are skipped with a warning.
   While this XFA layout is active, the engine does not
   initialize Acrobat JavaScript with the PDF container's document-level scripts (including
   non-XFA-viewer warnings). They stay available for inspection and saving; explicit console

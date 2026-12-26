@@ -8870,6 +8870,28 @@ fn field_text(s: &Session, id: DocId, name: &str) -> String {
     s.get(id).and_then(|d| d.form.iter().find(|f| f.name == name).and_then(|f| f.value.first().cloned())).unwrap_or_default()
 }
 
+#[test]
+fn sibling_focus_handlers_keep_the_owner_and_see_the_event_source() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let xdp = pdfcraft_xfa::fixtures::focus_template().replace(
+        "</subform>",
+        r#"<field name="listener" w="2in" h="0.3in"><ui><textEdit/></ui>
+        <event activity="enter" ref="quiet"><script contentType="application/x-javascript">this.rawValue = xfa.event.target.name;</script></event>
+        <event activity="exit" ref="probe[0]"><script>$ = $event.target.name</script></event>
+        <event activity="enter" ref="quiet[1]"><script>$ = "wrong instance"</script></event>
+        </field></subform>"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("focus.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    assert!(!s.field_focus(id, "listener", 0, Enter).unwrap());
+    assert!(s.field_focus(id, "quiet", 0, Enter).unwrap());
+    assert_eq!(field_text(&s, id, "listener"), "quiet");
+    assert_eq!(field_text(&s, id, "quiet"), "");
+    assert!(s.field_focus(id, "probe", 0, Exit).unwrap());
+    assert_eq!(field_text(&s, id, "listener"), "probe");
+    assert_eq!(field_text(&s, id, "exits"), "1", "the source's own handler also runs");
+}
+
 /// A field's exit scripts run every time it loses focus, changed or not, and its enter scripts
 /// every time it gains it; each run that changes the form is one undo step.
 #[test]

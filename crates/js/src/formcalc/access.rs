@@ -270,7 +270,7 @@ impl Interp<'_> {
                 "newtext" | "fulltext" => Val::Str(self.event.new_text.clone()),
                 "prevtext" => Val::Str(self.event.prev_text.clone()),
                 "change" => Val::Str(String::new()),
-                "target" => Val::Node(self.h.current),
+                "target" => Val::Node(self.h.event_target),
                 "selstart" | "selend" | "cancelaction" | "reenter" | "shift" | "modifier" | "keydown" | "commitkey" => Val::Num(0.0),
                 _ => Val::Sink,
             }),
