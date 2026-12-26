@@ -66,6 +66,12 @@ pub struct Converted {
     pub images: usize,
     /// Pictures not in the target space that could not be re-encoded and are left as they were.
     pub images_left: usize,
+    /// Forms reached more than 32 deep in other forms and left as they were, each counted once
+    /// (#10328). Only the forms at the cutoff are counted: what they draw in turn isn't walked
+    /// through them, so one counted form can stand for a whole subtree left unconverted (a part
+    /// another path reaches, such as a page drawing it directly, is still converted). Not zero
+    /// means the conversion is incomplete.
+    pub forms_left: usize,
     /// Pages on which something changed.
     pub pages: usize,
 }
@@ -292,6 +298,11 @@ fn cs_resources(doc: &Document, resources: Option<&Dict>) -> Dict {
 struct Run {
     done: HashMap<ObjRef, ObjRef>,
     shared: HashSet<ObjRef>,
+    /// How many forms the XObjects being converted lie in (#10328).
+    depth: usize,
+    /// Forms met past the nesting bound and not converted by a shorter path since: each counted
+    /// once, however many times it was met.
+    left: HashSet<ObjRef>,
 }
 
 /// The XObjects (forms and images, and those the forms draw), and appearance streams, that
@@ -352,11 +363,16 @@ fn put(doc: &mut Document, run: &mut Run, r: ObjRef, obj: Object) -> ObjRef {
     to
 }
 
+/// Deepest nesting of forms in forms that is converted, as `hairlines` bounds its walk: each level
+/// is a stack frame, and a file can chain thousands of forms (#10328).
+const MAX_NESTED_FORMS: usize = 32;
+
 /// Convert the XObjects of `resources`: forms rewritten (and their own XObjects after them),
 /// images through `recolour`. Each object is converted once; one that a page not being
 /// converted draws is converted as a copy, and the returned `/XObject` dictionary, when there
 /// is one, points at the copies (the caller puts it in `resources`' place). When `may_copy` is
-/// false the caller cannot do that, so such objects are left alone.
+/// false the caller cannot do that, so such objects are left alone. A form nested past
+/// [`MAX_NESTED_FORMS`] is left as it is and counted.
 fn convert_xobjects(
     doc: &mut Document,
     resources: Option<&Dict>,
@@ -385,6 +401,12 @@ fn convert_xobjects(
         run.done.insert(r, r);
         let Some(s) = stream_of(doc, r) else { continue };
         let stored = match s.dict.name(b"Subtype") {
+            Some(b"Form") if run.depth >= MAX_NESTED_FORMS => {
+                // Not marked done: a shallower path to the same form may still convert it.
+                run.done.remove(&r);
+                run.left.insert(r);
+                None
+            }
             Some(b"Form") => {
                 let res = s.dict.get(b"Resources").map(|x| doc.resolve(x)).and_then(|x| x.as_dict().cloned());
                 let cs = cs_resources(doc, res.as_ref());
@@ -392,8 +414,10 @@ fn convert_xobjects(
                     Ok(data) => rewrite(&data, &mut State::default(), doc, &cs, settings),
                     Err(_) => (None, 0),
                 };
+                run.depth += 1;
                 let inner = convert_xobjects(doc, res.as_ref(), settings, recolour, run, result, true);
-                if new.is_none() && inner.is_none() {
+                run.depth -= 1;
+                let stored = if new.is_none() && inner.is_none() {
                     None
                 } else {
                     let mut form = s.clone();
@@ -411,7 +435,14 @@ fn convert_xobjects(
                         result.colours += n;
                     }
                     Some(put(doc, run, r, Object::Stream(form)))
+                };
+                // A form met past the bound earlier is done once it is converted where it is (or
+                // needed nothing). Converted as a copy, because a page not being converted draws
+                // it too, the deep reference still draws the original: it stays left (#10328).
+                if stored.is_none_or(|to| to == r) {
+                    run.left.remove(&r);
                 }
+                stored
             }
             Some(b"Image") if settings.images => match recolour(doc, &s, settings.target) {
                 Some(new) => {
@@ -446,7 +477,7 @@ pub fn convert_colours(
     let all = page_list(doc);
     check(pages, all.len())?;
     let mut result = Converted::default();
-    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages) };
+    let mut run = Run { done: HashMap::new(), shared: drawn_elsewhere(doc, pages), depth: 0, left: HashSet::new() };
     for &i in pages {
         let Some(page) = page_list(doc).get(i).cloned() else { continue };
         let resources = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned());
@@ -511,6 +542,7 @@ pub fn convert_colours(
             result.pages += 1;
         }
     }
+    result.forms_left = run.left.len();
     Ok(result)
 }
 

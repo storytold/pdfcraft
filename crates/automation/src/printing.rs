@@ -246,7 +246,9 @@ impl Automation {
         let id = self.doc(a)?.id;
         let found = self.session.count_colours(id, &pages, &settings);
         if found.colours == 0 && found.images == 0 {
-            return Ok(json!({ "colours": 0, "images": 0, "images_left": found.images_left, "pages": 0, "loses_conformance": [] }));
+            return Ok(
+                json!({ "colours": 0, "images": 0, "images_left": found.images_left, "forms_left": found.forms_left, "pages": 0, "loses_conformance": [] }),
+            );
         }
         // PDF/X has no declaration of its own here: it always carries an output intent.
         let declared = self.doc(a)?.standards();
@@ -257,6 +259,7 @@ impl Automation {
             "colours": found.colours,
             "images": found.images,
             "images_left": found.images_left,
+            "forms_left": found.forms_left,
             "pages": found.pages,
             "loses_conformance": loses,
             "undo": r["undo"],
