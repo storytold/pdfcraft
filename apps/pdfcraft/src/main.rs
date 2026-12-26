@@ -560,7 +560,10 @@ fn graphics_details(
         format!("{} ({:?}, {:?}, vendor {:04x}) · {} {}", a.name, a.backend, a.device_type, a.vendor, a.driver, a.driver_info).trim_end().to_owned()
     });
     let adapters = adapters.map(|a| format!("{} ({:?}, {:?})", a.name, a.backend, a.device_type)).collect();
-    let overrides = ["WGPU_BACKEND", "WGPU_POWER_PREF"].into_iter().filter(|name| std::env::var_os(name).is_some()).collect();
+    let overrides = ["WGPU_BACKEND", "WGPU_POWER_PREF", "WGPU_VALIDATION_INDIRECT_CALL", "WGPU_DX12_PRESENTATION_SYSTEM"]
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
     pdfcraft_ui_egui::GraphicsDetails {
         renderer: if active.is_some() { "wgpu" } else { "OpenGL (glow)" },
         selection,

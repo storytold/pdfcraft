@@ -122,7 +122,7 @@ fn graphics_report_matches_the_copy_action_without_document_details() {
     let clipboard = crate::support::RecordingClipboard::default();
     let (mut h, c) = harness_on(crate::support::app_with_clipboard(clipboard.clone()), 1, 1400.0, 1.0);
     let unknown = ok(&mut h, &c, "ui.graphics", json!({}));
-    assert!(unknown["report"].as_str().unwrap().contains("Unknown"));
+    assert!(unknown["report"].as_str().unwrap().lines().any(|line| line == "Renderer: Unknown"));
     h.state_mut().renderer = Some("Test adapter".into());
     let result = ok(&mut h, &c, "ui.graphics", json!({}));
     let text = result["report"].as_str().unwrap();
