@@ -224,6 +224,29 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
+/// What is said of an edit the document refused.
+fn refusal_text(edit: &Edit, label: &pdfcraft_engine::Label, e: &pdfcraft_engine::EditError) -> String {
+    if matches!(edit, Edit::EditTextBlock { block: crate::edit_text_ui::NO_PARAGRAPH, .. }) {
+        return crate::edit_text_ui::paragraph_lost_message();
+    }
+    let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(e) } else { e.to_string() };
+    crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(label)), ("e", &message)])
+}
+
+/// Points the paragraph open in a view at its place in `doc` again. Whether it is gone with typing in its box; a box
+/// with none closes, since it holds the text as it was.
+fn paragraph_lost(session: &mut crate::canvas::PageSession, doc: &pdfcraft_engine::Document) -> bool {
+    let Some(ed) = session.line_editor.as_mut() else { return false };
+    if ed.follow(doc) {
+        return false;
+    }
+    let typed = ed.has_changes();
+    if !typed {
+        session.line_editor = None;
+    }
+    typed
+}
+
 /// How a queued scroll commit's draft moves for the widget deletes of the pass edit (planned before the pass).
 enum Follow {
     Drop,
@@ -245,6 +268,41 @@ impl PdfCraftApp {
     /// Apply an edit to the document of tab `i`, which need not be the active one (the old half
     /// of a side-by-side comparison), returning why it failed (already shown to the user).
     fn try_apply_edit_at(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
+        let key = self.views.get(i).map(|v| v.view_key());
+        let result = self.apply_edit_now(ctx, i, edit);
+        if result.is_ok()
+            && let Some(i) = key.and_then(|key| self.tab_with_key(key))
+        {
+            self.follow_paragraph(i);
+        }
+        result
+    }
+
+    /// After an edit made in tab `i` with a paragraph open there (Replace all): whatever sends its typing later
+    /// names it by its number, which that edit may have changed.
+    pub(crate) fn follow_paragraph(&mut self, i: usize) {
+        let Some(view) = self.views.get_mut(i) else { return };
+        let Some(doc) = self.session.get(view.id) else { return };
+        let told = view.session.line_editor.as_ref().is_some_and(|ed| ed.is_lost());
+        if paragraph_lost(&mut view.session, doc) && !told {
+            self.notify(crate::edit_text_ui::paragraph_lost_message());
+        }
+    }
+
+    /// Applies the paragraph open in tab `i`, if there is one, and closes it. False when the document refuses it: it
+    /// stays open with what was typed.
+    pub(crate) fn close_paragraph(&mut self, ctx: &egui::Context, i: usize) -> bool {
+        let Some(ed) = self.views.get_mut(i).and_then(|v| v.session.line_editor.take()) else { return true };
+        let Some(edit) = crate::edit_text_ui::finished_edit(ed.clone()) else { return true };
+        let applied = self.apply_edit(ctx, edit);
+        if !applied && let Some(view) = self.views.get_mut(i) {
+            view.session.line_editor = Some(ed.refused());
+        }
+        applied
+    }
+
+    /// [`Self::try_apply_edit_at`] without looking at the paragraph open on the page.
+    fn apply_edit_now(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return Err(pdfcraft_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
@@ -396,8 +454,7 @@ impl PdfCraftApp {
                         view.session.pending_text_open = None;
                     }
                 }
-                let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
-                let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
+                let text = refusal_text(&edit, &label, &e);
                 self.last_edit_refusal = Some(text.clone());
                 self.notify(text);
                 Err(e)
@@ -586,13 +643,7 @@ impl PdfCraftApp {
             self.notify(crate::content_ui::undrawable_message(c));
             return false;
         }
-        if let Some(ed) = view.session.line_editor.take()
-            && let Some(edit) = crate::edit_text_ui::finished_edit(ed.clone())
-            && !self.apply_edit(ctx, edit)
-        {
-            if let Some(view) = self.views.get_mut(i) {
-                view.session.line_editor = Some(ed);
-            }
+        if !self.close_paragraph(ctx, i) {
             return false;
         }
         let added = self.session.get(id).map(|d| d.added().to_vec()).unwrap_or_default();
@@ -1818,6 +1869,8 @@ impl PdfCraftApp {
     fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
+        // The document may have changed through another view. A paragraph that is gone is refused below.
+        paragraph_lost(&mut view.session, doc);
         // Both are taken out of the view before either edit runs, so keep what is needed to put
         // back whichever one the document refuses: typed text must not be lost.
         let (draft, select_added, editor) = (view.session.content.draft.clone(), view.session.content.select_added, view.session.line_editor.clone());
@@ -1830,7 +1883,7 @@ impl PdfCraftApp {
                 (view.session.content.draft, view.session.content.select_added) = (draft, select_added);
             }
             if !paragraph_ok {
-                view.session.line_editor = editor;
+                view.session.line_editor = editor.map(crate::edit_text_ui::LineEditor::refused);
             }
         }
         added_ok && paragraph_ok
