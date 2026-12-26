@@ -1676,6 +1676,132 @@ fn an_earlier_revision_opens_from_document_properties() {
 }
 
 #[test]
+fn advanced_search_scrolls_long_results_with_the_wheel() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "long.pdf", None, fixture(24)).unwrap();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 24) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    h.get_by_label("24 instances");
+    let row = h.get_by_label_contains("Page 4 pages PAGE").rect();
+    let query = h.get_by_label("Whole words only").rect();
+    h.event(egui::Event::PointerMoved(row.center()));
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(12);
+    }
+    assert_eq!(h.get_by_label("Whole words only").rect(), query, "the search options stay in place");
+    h.get_by_label_contains("Page 24 pages PAGE").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[i].current(), 23, "the last result should be reachable");
+}
+
+/// Opens a 24-page document and lists its 24 matches in the Search panel.
+fn search_long_document(h: &mut Harness<'static, PdfCraftApp>, name: &str) -> usize {
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, name, None, fixture(24)).unwrap();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 24) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    i
+}
+
+/// Turns the wheel over the result list, far enough to reach either end (down is negative).
+fn wheel_results(h: &mut Harness<'static, PdfCraftApp>, by: f32) {
+    let options = h.get_by_label("Whole words only").rect();
+    h.event(egui::Event::PointerMoved(egui::pos2(options.center().x, 500.0)));
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, by),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(12);
+    }
+}
+
+/// Whether the result on `page` shows: the list keeps a selected row that is scrolled away, with no height.
+fn result_in_view(h: &Harness<'static, PdfCraftApp>, page: usize) -> bool {
+    h.query_by_label_contains(&format!("Page {page} pages PAGE")).is_some_and(|row| row.rect().height() > 1.0)
+}
+
+#[test]
+fn advanced_search_keeps_each_tabs_list_scroll() {
+    let mut h = harness();
+    let a = search_long_document(&mut h, "a.pdf");
+    let b = search_long_document(&mut h, "b.pdf");
+    wheel_results(&mut h, -2000.0);
+    assert!(!result_in_view(&h, 1), "B's list is at its end");
+    h.state_mut().active = Some(a);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 1), "A's list is where A left it");
+    h.state_mut().active = Some(b);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 24), "B's list is where B left it");
+}
+
+#[test]
+fn advanced_search_shows_a_new_searchs_current_match() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    wheel_results(&mut h, -2000.0);
+    assert!(!result_in_view(&h, 1), "the list is at its end");
+    h.state_mut().views[i].find.as_mut().unwrap().query = "page".into();
+    h.run_steps(5);
+    assert!(h.state().views[i].find.as_ref().unwrap().matches.len() > 24, "another long result list");
+    assert!(h.query_all_by_label_contains("Page 1 pages PAGE").any(|row| row.rect().height() > 1.0), "the new results start in view");
+}
+
+#[test]
+fn advanced_search_late_results_do_not_move_the_scrolled_list() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    let find = h.state_mut().views[i].find.as_mut().unwrap();
+    let first = find.matches.matches()[0].clone();
+    // Page 1 has not been read yet, and the reader picked a result far down.
+    find.matches.set_page(first.page, Vec::new());
+    h.state_mut().views[i].go_to_match(18);
+    h.run_steps(4);
+    wheel_results(&mut h, 2000.0);
+    assert!(!result_in_view(&h, 20), "the list is at its top");
+    // Page 1 arrives: the current match keeps its page and range, at a new index.
+    h.state_mut().views[i].find.as_mut().unwrap().matches.set_page(first.page, vec![first.range.clone()]);
+    h.run_steps(4);
+    assert!(result_in_view(&h, 1) && !result_in_view(&h, 20), "the list stays where the reader left it");
+}
+
+#[test]
 fn advanced_search_lists_results_with_context() {
     let mut h = harness();
     let i = h.state().active.unwrap();
