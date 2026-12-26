@@ -91,8 +91,8 @@ fn write_order(doc: &mut Document, root: &Raw) -> Result<(), OrderError> {
     let value = store(doc, root)?;
     let catalog_ref = doc.root().ok_or(OrderError::NoLayers)?;
     let mut catalog = DictSlot::indirect(doc, catalog_ref);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict, &RefCounts::of(doc));
+    let shared = Shared::of_catalog(doc, &catalog.dict, &RefCounts::of(doc));
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared);
     order.value = value;

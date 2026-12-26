@@ -145,7 +145,8 @@ pub(crate) fn load(doc: &Document, make_up: bool) -> Result<Loaded, OrderError> 
     if listed.is_empty() {
         return Err(OrderError::NoLayers);
     }
-    let shared = Shared::of(doc, &ocp, &RefCounts::of(doc));
+    let catalog = doc.root().map(|r| doc.get(r)).and_then(|c| c.as_dict().cloned()).ok_or(OrderError::NoLayers)?;
+    let shared = Shared::of_catalog(doc, &catalog, &RefCounts::of(doc));
     let layers: HashSet<ObjRef> = listed.iter().copied().collect();
     let entry = default_config(doc).and_then(|c| c.get(b"Order").cloned());
     let mut budget = MAX_ELEMENTS;

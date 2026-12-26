@@ -304,6 +304,55 @@ fn a_folder_a_membership_dictionary_also_names_is_copied_before_it_changes() {
     assert!(layers.len() == 4);
 }
 
+/// A membership dictionary naming `array` under another generation, as a damaged cross-reference
+/// table can leave it; `wrapped` puts that reference in an array, as `/OCGs` may be.
+fn membership_over_generation(doc: &mut Document, array: ObjRef, wrapped: bool) {
+    let other = Object::Ref(ObjRef::new(array.num, array.generation.wrapping_add(1)));
+    let mut ocmd = Dict::new();
+    ocmd.set("Type", Object::name("OCMD"));
+    ocmd.set("OCGs", if wrapped { Object::Array(vec![other]) } else { other });
+    ocmd.set("P", Object::name("AllOn"));
+    doc.add(Object::Dict(ocmd));
+}
+
+#[test]
+fn a_folder_a_membership_dictionary_names_under_another_generation_is_copied_before_it_changes() {
+    for wrapped in [false, true] {
+        let (mut doc, _) = build(
+            |l, doc| {
+                let folder = doc.add(Object::Array(vec![text("F"), Object::Ref(l[1])]));
+                Object::Array(vec![Object::Ref(l[0]), Object::Ref(folder), Object::Ref(l[2]), Object::Ref(l[3])])
+            },
+            &[],
+        );
+        let Object::Ref(shared) = config(&doc, b"Order").as_array().unwrap()[1].clone() else { panic!("a folder object") };
+        let before = Object::clone(&doc.get(shared));
+        membership_over_generation(&mut doc, shared, wrapped);
+        rename_folder(&mut doc, 1, "Renamed").unwrap();
+        assert_eq!(*doc.get(shared), before, "the array the membership dictionary names is untouched (wrapped: {wrapped})");
+        assert_eq!(names(&doc), ["A", "[Renamed]", "-B", "C", "D"]);
+        let Object::Ref(copy) = config(&doc, b"Order").as_array().unwrap()[1].clone() else { panic!("the copied folder is an object") };
+        assert_ne!(copy, shared);
+    }
+}
+
+#[test]
+fn an_arrangement_inside_a_dictionary_another_holder_names_is_written_to_a_copy() {
+    let (mut doc, _) = build(flat, &[]);
+    let root = doc.root().unwrap();
+    let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+    let ocp = doc.add(catalog.get(b"OCProperties").cloned().unwrap());
+    catalog.set("OCProperties", Object::Ref(ocp));
+    doc.set(root, Object::Dict(catalog));
+    let mut other = Dict::new();
+    other.set("Properties", Object::Ref(ocp));
+    doc.add(Object::Dict(other));
+    let before = Object::clone(&doc.get(ocp));
+    add_folder(&mut doc, "Plumbing", Dest::Before(2)).unwrap();
+    assert_eq!(names(&doc), ["A", "B", "[Plumbing]", "C", "D"], "read where the catalog points");
+    assert_eq!(*doc.get(ocp), before, "the dictionary the other holder names keeps its arrangement");
+}
+
 #[test]
 fn a_folder_the_edit_leaves_as_it_was_stays_the_shared_object() {
     let (mut doc, _) = build(
