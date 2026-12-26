@@ -38,7 +38,6 @@ const INHERITED: [&str; 16] = [
 /// Steps of selector matching and declaration reading a file may take; the preflight lets a sheet
 /// that parses try five million selectors.
 const MAX_CSS_STEPS: u64 = 1 << 26;
-const TOO_MANY_RULES: &str = "its stylesheet expands to too many rule matches";
 
 /// How often usvg builds what a property refers to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -100,7 +99,7 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
         // the declarations. The parser cannot be stopped, so the steps are taken before it runs.
         let copies = count(text, ',').saturating_mul(count(text, ':')).saturating_mul(4);
         if !spend(&left, copies.saturating_add(len(sheet.rules.len()))) {
-            return Err(TOO_MANY_RULES);
+            return Err("its stylesheets take too much work to read: a sheet expands to too many copies of its rules");
         }
         sheet.parse_more(text);
     }
@@ -115,7 +114,7 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
         }
         facts.own.insert(node.id(), own);
         if left.get() == 0 {
-            return Err(TOO_MANY_RULES);
+            return Err("its stylesheet expands to too many rule matches");
         }
     }
     if facts.inherit && facts.own.values().any(|own| own.refs.iter().any(|r| r.0 == Times::Once)) {

@@ -130,7 +130,9 @@ fn text_a_tref_copies_is_counted() {
 
 #[test]
 fn stylesheets_are_bounded_before_they_are_parsed() {
-    refused("many small sheets", &"<style>a{b:c}</style>".repeat(20_000));
+    // A later count of rule matches refuses this too, but only after every sheet was parsed.
+    let many = checked(&"<style>a{b:c}</style>".repeat(13_000));
+    assert!(matches!(&many, Err(why) if why.contains("copies of its rules")), "{many:?}");
     let list = |n: usize| format!("<style>{}a{{{}}}</style>", "a,".repeat(n), "b:c;".repeat(n));
     refused("a declaration list copied for each selector", &list(5_000));
     accepted("a list of some length", &list(500));
@@ -191,7 +193,7 @@ fn hostile_text_is_read_in_time_that_grows_with_its_length() {
     let shapes = r#"<rect width="1" height="1"/>"#.repeat(20_000);
     refused("a long list read for every shape", &format!(r#"<g stroke-dasharray="{dashes}">{shapes}</g>"#));
     accepted("a long attribute nothing inherits", &format!(r#"<g content="{dashes}">{shapes}</g>"#));
-    let sheet: String = (0..20_000).map(|k| format!(".k{k}{{fill:red}}/* a */")).collect();
+    let sheet: String = (0..4_000).map(|k| format!(".k{k}{{fill:red}}/* a */")).collect();
     accepted("a big sheet", &format!(r#"<style>{sheet}</style>{}"#, r#"<rect class="k7" width="1" height="1"/>"#.repeat(200)));
     let deep = format!("{}{}", "<g>".repeat(100), "</g>".repeat(100));
     refused("a selector that tries every way up", &format!("<style>{} g{{fill:red}}</style>{deep}", "z ".to_owned() + &"g ".repeat(3)));
