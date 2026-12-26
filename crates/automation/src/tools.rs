@@ -1305,6 +1305,8 @@ pub fn tools() -> Vec<ToolDef> {
                 "doc": doc(),
                 "pages": pages("to change (default: all)"),
                 "box": { "type": "string", "enum": ["crop", "trim", "bleed", "art", "media"] },
+                "centered_size": { "type": "array", "items": { "type": "number", "exclusiveMinimum": 0 }, "minItems": 2, "maxItems": 2,
+                    "description": "Width and height in physical points, centered on each unrotated media box. Replaces margins or rect." },
                 "margins": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 4, "maxItems": 4 },
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
             }),

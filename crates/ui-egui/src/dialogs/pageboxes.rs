@@ -160,9 +160,13 @@ fn margins_of(f: &DialogFields) -> [f64; 4] {
     MARGIN_KEYS.map(|k| f.number(k).unwrap_or(0.0).max(0.0))
 }
 
+fn centered_size(f: &DialogFields) -> Option<[f64; 2]> {
+    f.bool("centered").unwrap_or(false).then(|| [f.number("width").unwrap_or_default(), f.number("height").unwrap_or_default()])
+}
+
 /// Draws the media box and the new box inside it, to scale. The media box is in user space and the
 /// margins in physical points, so they are drawn divided by the page's `/UserUnit`, `page_unit`.
-fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, media: [f64; 4], margins: [f64; 4], page_unit: f64) {
+fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, media: [f64; 4], margins: Option<[f64; 4]>, page_unit: f64) {
     let (w, h) = ((media[2] - media[0]).max(1.0), (media[3] - media[1]).max(1.0));
     let s = (rect.width() / w as f32).min(rect.height() / h as f32);
     let page = Rect::from_center_size(rect.center(), vec2(w as f32 * s, h as f32 * s));
@@ -174,6 +178,7 @@ fn paint_preview(cx: &craft::ui::primitives::ContentPainterCx<'_>, rect: Rect, m
         Stroke::new(cx.stroke_width(StrokeWidth::Thin), egui::Color32::from_gray(120)),
         egui::StrokeKind::Outside,
     );
+    let Some(margins) = margins else { return };
     let [l, bo, ri, to] = margins.map(|v| (v / page_unit) as f32 * s);
     let inner = Rect::from_min_max(pos2(page.left() + l, page.top() + to), pos2(page.right() - ri, page.bottom() - bo));
     if inner.is_positive() {
@@ -261,9 +266,15 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
     let mut rows = vec![
         Param::new("box", tl!("Box"), ParamKind::choice(boxes, Some("crop".to_string()))),
         Param::new("unit", tl!("Units"), ParamKind::choice(unit_choices, Some(unit_id(Unit::Inches).to_string()))),
+        Param::new("centered", tl!("Center by size"), ParamKind::bool(false)).beside_previous(),
     ];
+    for (label, key) in [(tl!("Width"), "width"), (tl!("Height"), "height")] {
+        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), None).visible_when("centered", true));
+    }
     for (label, key) in [(tl!("Top"), "top"), (tl!("Bottom"), "bottom"), (tl!("Left"), "left"), (tl!("Right"), "right")] {
-        rows.push(Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(10_000.0)));
+        rows.push(
+            Param::number_in_units(key, label, 0.0, 1.0, 3, "unit", units.clone()).bounds(Some(0.0), Some(10_000.0)).visible_when("centered", false),
+        );
     }
     rows.push(
         Param::custom("zero", "", |ui, fields, _| {
@@ -276,6 +287,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
             out.response.clone()
         })
         .full_width()
+        .visible_when("centered", false)
         .companions(MARGIN_KEYS),
     );
     rows.push(PageRangeOptions::param("range", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo));
@@ -283,7 +295,10 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
         let label = crate::i18n::fmt(tl!("Page {label}"), &[("label", &(current + 1).to_string())]);
         rows.push(
             Param::custom("preview", "", move |ui, fields, _| {
-                let margins = margins_of(fields);
+                let margins = match centered_size(fields) {
+                    Some(size) => BoxSpec::centered_margins(media, page_unit, size),
+                    None => Some(margins_of(fields)),
+                };
                 // The row gives a picture no width to fill; a stack across the row does.
                 let label = label.clone();
                 Stack::new()
@@ -360,6 +375,12 @@ impl PdfCraftApp {
         let mut fields = DialogFields::new();
         fields.set("box", BOXES.iter().find(|(b, ..)| *b == d.which).map_or("crop", |(_, id, _)| *id));
         fields.set("unit", unit_id(d.unit));
+        fields.set("centered", false);
+        if let Some(b) = page {
+            let r = b[box_index(d.which)];
+            fields.set("width", (r[2] - r[0]) * page_unit);
+            fields.set("height", (r[3] - r[1]) * page_unit);
+        }
         for (key, v) in MARGIN_KEYS.iter().zip(d.margins) {
             fields.set(*key, v);
         }
@@ -418,7 +439,10 @@ impl PdfCraftApp {
             d.range = range;
         }
         let pages = d.range.pages(count, current, &[]);
-        let edit = d.edit(pages.clone(), &user_units);
+        let edit = match centered_size(f) {
+            Some(size) => Edit::SetPageBox { pages: pages.clone(), which: d.which, spec: BoxSpec::Centered(size) },
+            None => d.edit(pages.clone(), &user_units),
+        };
         let media = d.which == PageBox::Media;
         d.seeded = None;
         if self.apply_edit(ctx, edit) && media {

@@ -4466,6 +4466,22 @@ fn duplicating_and_cropping_through_tools() {
     assert_eq!(r["page_sizes"][0], json!([200.0, 300.0]));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "margins": [150, 0, 150, 0] })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("page_set_box", &json!({ "doc": doc, "rect": [0, 0, 10, 10] })), Err(ToolError::InvalidArgs(_))));
+    let args = json!({"doc": doc, "box": "bleed", "centered_size": [120, 140]});
+    ok(&mut a, "page_set_box", args);
+    let pages = ok(&mut a, "doc_info", json!({"doc": doc, "box_pages": [1, 2]}));
+    for page in pages["pages"].as_array().unwrap().iter().take(2) {
+        let bleed = page["boxes_user"]["bleed"].as_array().unwrap();
+        let media = page["boxes_user"]["media"].as_array().unwrap();
+        for i in 0..2 {
+            let at = |r: &[Value], n: usize| r[n].as_f64().unwrap();
+            assert_eq!(at(bleed, i) - at(media, i), at(media, i + 2) - at(bleed, i + 2));
+            assert_eq!(at(bleed, i + 2) - at(bleed, i), [120.0, 140.0][i]);
+        }
+    }
+    assert!(matches!(
+        a.call("page_set_box", &json!({"doc": doc, "centered_size": [120, 140], "margins": [0, 0, 0, 0]})),
+        Err(ToolError::InvalidArgs(_))
+    ));
 }
 
 /// A two-page PDF whose trim and bleed boxes differ from the media box (no crop box, no art

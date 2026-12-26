@@ -51,6 +51,17 @@ pub enum BoxSpec {
     /// Margins inward from the media box: left, bottom, right, top (default user-space units of the
     /// unrotated page; points only on a page without `/UserUnit`).
     Margins([f64; 4]),
+    /// Width and height in physical points, centered on each unrotated media box.
+    Centered([f64; 2]),
+}
+
+impl BoxSpec {
+    /// The centered box's physical margins, also used to draw the dialog preview.
+    pub fn centered_margins(media: [f64; 4], unit: f64, size: [f64; 2]) -> Option<[f64; 4]> {
+        let x = ((media[2] - media[0]) * unit - size[0]) / 2.0;
+        let y = ((media[3] - media[1]) * unit - size[1]) / 2.0;
+        (size.iter().all(|v| v.is_finite() && *v > 0.0) && x >= 0.0 && y >= 0.0).then_some([x, y, x, y])
+    }
 }
 
 /// Parses a 4-number PDF rectangle `[x0, y0, x1, y1]` into `[xmin, ymin, xmax, ymax]` when it has
@@ -140,13 +151,25 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
                 }
                 Some([media[0] + m[0], media[1] + m[1], media[2] - m[2], media[3] - m[3]])
             }
+            BoxSpec::Centered(size) => {
+                let (page, inherited) = &all[i];
+                let unit = crate::scale::reader_page(doc, *page, inherited).user_unit(doc);
+                let m = BoxSpec::centered_margins(media, unit, size)
+                    .ok_or_else(|| bad(&format!("the requested size must be positive and fit the media box on page {}", i + 1)))?;
+                Some([media[0] + m[0] / unit, media[1] + m[1] / unit, media[2] - m[2] / unit, media[3] - m[3] / unit])
+            }
         };
         if let Some(r) = rect {
             let (w, h) = (r[2] - r[0], r[3] - r[1]);
             if !w.is_finite() || !h.is_finite() {
                 return Err(bad("the rectangle is not a number"));
             }
-            if w < 1.0 || h < 1.0 {
+            // Centered sizes are specified in physical points, even when the page uses larger units.
+            let [width, height] = match spec {
+                BoxSpec::Centered(size) => size,
+                _ => [w, h],
+            };
+            if w <= 0.0 || h <= 0.0 || width < 1.0 || height < 1.0 {
                 return Err(bad(&format!("page {} would be smaller than a point", i + 1)));
             }
         }
