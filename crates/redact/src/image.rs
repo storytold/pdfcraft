@@ -7,6 +7,12 @@
 //! image's. DCT (JPEG) images in 8-bit gray and RGB layouts are decoded so unmarked samples
 //! remain; other codecs PdfCraft can't decode (JPX, and the other DCT layouts) return `None`, and the
 //! caller removes the whole image instead; that is fail-closed.
+//!
+//! An image's soft mask (`/SMask`) and explicit mask (a `/Mask` stream) are images of their own,
+//! mapped onto the same unit square (ISO 32000-2 §8.9.6.3, §11.6.5.3): each gets a cleared copy of
+//! its own, through the same code, so a picture with transparency (a PNG with an alpha channel, as
+//! a rule) keeps what the marks don't cover. A mask that can't be cleared removes the whole image,
+//! as before. A colour-key `/Mask` array holds no samples and stays as it is.
 
 use pdfcraft_content::{Matrix, overlaps};
 use pdfcraft_cos::{Dict, Document, ImageBudget, Object, Stream};
@@ -234,11 +240,50 @@ pub(crate) fn components(doc: &Document, s: &Stream) -> Option<usize> {
     })
 }
 
-/// `Ok(Some(copy))` with the covered pixels cleared, `Ok(None)` when no pixel intersects,
-/// `Err(())` when the image can't be cleared (the caller removes it).
+/// An image with the covered pixels cleared, and the cleared copies of its masks.
+pub(crate) struct Cleared {
+    /// The image's copy. Its `/SMask` and `/Mask` still name the originals: the caller adds each
+    /// of `masks` to the document and points the entry at it.
+    pub image: Stream,
+    /// The mask entries (`/SMask`, `/Mask`) whose samples were under a mark, with their cleared
+    /// copies. A mask none of whose samples were covered keeps the original.
+    pub masks: Vec<(&'static [u8], Stream)>,
+}
+
+/// The mask entries of an image, which hold images of their own.
+const MASKS: [&[u8]; 2] = [b"SMask", b"Mask"];
+
+/// `Ok(Some(copy))` with the covered pixels cleared, in the image and in its masks, `Ok(None)` when
+/// no pixel intersects, `Err(())` when the image or one of its masks can't be cleared (the caller
+/// removes it).
 #[allow(clippy::result_unit_err)]
-pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Stream>, ()> {
-    decode_and_clear(doc, s, ctm, rects, budget).ok_or(())
+pub(crate) fn clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Result<Option<Cleared>, ()> {
+    let Some(image) = decode_and_clear(doc, s, ctm, rects, budget, false).ok_or(())? else { return Ok(None) };
+    let mut masks = Vec::new();
+    for key in MASKS {
+        let Some(entry) = s.dict.get(key) else { continue };
+        match &*crate::globals::followed(doc, entry) {
+            // A mask covers the image's unit square at a resolution of its own, so it is cleared
+            // through the same matrix. A mask with a mask of its own isn't one (§11.6.5.3): it,
+            // or anything it would keep, can't be told apart, so the image goes. A null entry,
+            // directly or through a reference, is as if absent (§7.3.7).
+            Object::Stream(m)
+                if !data_elsewhere(doc, m)
+                    && !MASKS.iter().any(|k| m.dict.get(k).is_some_and(|e| !matches!(&*crate::globals::followed(doc, e), Object::Null))) =>
+            {
+                if let Some(copy) = decode_and_clear(doc, m, ctm, rects, budget, key == b"SMask").ok_or(())? {
+                    masks.push((key, copy));
+                }
+            }
+            // Colour-key masking: ranges of colours, no samples (§8.9.6.4). An array of anything
+            // but numbers is no colour key, and would keep what it names in the file.
+            Object::Array(a) if key == b"Mask" && a.iter().all(|v| crate::globals::followed(doc, v).as_f64().is_some()) => {}
+            // A null entry is as if absent (§7.3.7).
+            Object::Null => {}
+            _ => return Err(()),
+        }
+    }
+    Ok(Some(Cleared { image, masks }))
 }
 
 /// What the stream's filter chain says about the codecs this path can clear. `None` when the
@@ -284,11 +329,39 @@ fn int_entry(doc: &Document, dict: &Dict, key: &[u8]) -> Option<i64> {
     crate::globals::followed(doc, dict.get(key)?).as_int()
 }
 
-fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]], budget: &mut ImageBudget) -> Option<Option<Stream>> {
-    // Separate masks can retain the original image data.
-    if s.dict.contains(b"SMask") || s.dict.contains(b"Mask") {
-        return None;
+/// The bit an image mask's covered samples are set to, so they paint nothing: 1, or 0 under
+/// `/Decode [1 0]`.
+fn image_mask_clear_bit(doc: &Document, s: &Stream) -> bool {
+    // The array, and its first number, given by reference too, through any references.
+    let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
+    let first = decode.as_deref().and_then(Object::as_array).and_then(|d| d.first()).map(|v| crate::globals::followed(doc, v));
+    let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
+    !inverted
+}
+
+/// The bit a soft mask's covered samples are set to, so they are transparent: `/Decode` maps the
+/// lowest sample to its first number and the highest to its second (`[0 1]` when absent), given
+/// by reference too. `None` when neither end is transparent (`[0.5 0.5]`): no value clears such a
+/// mask, so the image is removed whole.
+fn soft_mask_clear_bit(doc: &Document, s: &Stream) -> Option<bool> {
+    let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
+    let Some(ends) = decode.as_deref().and_then(Object::as_array) else { return Some(false) };
+    let end = |i: usize| ends.get(i).and_then(|v| crate::globals::followed(doc, v).as_f64());
+    match (end(0), end(1)) {
+        (Some(0.0), _) => Some(false),
+        (_, Some(0.0)) => Some(true),
+        _ => None,
     }
+}
+
+fn decode_and_clear(
+    doc: &Document,
+    s: &Stream,
+    ctm: &Matrix,
+    rects: &[[f64; 4]],
+    budget: &mut ImageBudget,
+    soft_mask: bool,
+) -> Option<Option<Stream>> {
     let (is_fax, is_jbig2, is_dct) = filters(s)?;
     // Group 3 on bytes is removed whole for now. The decoder reads it by its end-of-line codes
     // when the data starts with one, but PdfCraft's renderer draws such rows (the fill ending
@@ -344,15 +417,7 @@ fn decode_and_clear(doc: &Document, s: &Stream, ctm: &Matrix, rects: &[[f64; 4]]
     }
     data.truncate(bytes);
     // Image masks: a sample of 0 paints unless /Decode is [1 0]; cleared samples must not paint.
-    let clear_bit = if mask {
-        // The array, and its first number, given by reference too, through any references.
-        let decode = s.dict.get(b"Decode").map(|d| crate::globals::followed(doc, d));
-        let first = decode.as_deref().and_then(Object::as_array).and_then(|d| d.first()).map(|v| crate::globals::followed(doc, v));
-        let inverted = first.as_deref().and_then(Object::as_f64) == Some(1.0);
-        !inverted
-    } else {
-        false
-    };
+    let clear_bit = if soft_mask { soft_mask_clear_bit(doc, s)? } else { mask && image_mask_clear_bit(doc, s) };
     let mut cleared = 0usize;
     for j in 0..h {
         // Image space has its origin at the bottom left; row 0 is at the top.
