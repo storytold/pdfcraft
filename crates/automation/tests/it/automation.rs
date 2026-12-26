@@ -9839,6 +9839,22 @@ fn signing_with_an_image_typed_or_drawn_graphic_through_tools() {
     assert!(inked(60, 110), "the strokes are drawn");
 }
 
+#[test]
+fn sign_list_distinguishes_unchecked_xml_signatures_from_pdf_fields() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut a = auto(dir.path());
+    let outside = r#"<xmlSigs xmlns:s="http://www.w3.org/2000/09/xmldsig#"><s:Signature/><Signature xmlns="urn:other"/></xmlSigs>"#;
+    let packet = r#"<signature xmlns="http://www.w3.org/2000/09/xmldsig#"><Signature/></signature>"#;
+    let xml = pdfcraft_xfa::fixtures::fields_template(outside).replace("</xfa:datasets>", &format!("{outside}</xfa:datasets>{packet}"));
+    std::fs::write(dir.path().join("form.pdf"), pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"form.pdf"}))["doc"].clone();
+    let list = ok(&mut a, "sign_list", json!({"doc":doc}));
+    assert_eq!(list["xml_signatures"]["count"], 2, "{list}");
+    assert_eq!(list["xml_signatures"]["status"], "unchecked");
+    assert_eq!(list["signed"], 0);
+    assert_eq!(list["all_valid"], false);
+}
+
 /// Signing a dynamic form's signature box through sign_document runs its XFA signing scripts only
 /// when asked (run_form_scripts): preSign first, so what it changes is signed, listed field by field,
 /// and postSign after, left as unsaved changes; the result carries their messages. Not asked, they

@@ -9142,3 +9142,20 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn detached_and_enveloped_xml_signatures_without_a_template() {
+    let count = |xml: &str| {
+        let doc = Document::open(Arc::new(shell(xml))).unwrap();
+        assert!(read_packets(&doc).unwrap().unwrap().xdp.is_empty());
+        crate::xml_signature_count(&doc)
+    };
+    let xml = r#"<xdp xmlns:d="http://www.w3.org/2000/09/xmldsig#">
+        <d:signature><d:SignedInfo/></d:signature>
+        <datasets><d:Signature/><data><d:Signature/></data></datasets>
+        <other><d:Signature/></other>
+    </xdp>"#;
+    assert_eq!(count(xml).unwrap(), 2);
+    assert_eq!(count(&xml.replace("<xdp ", r#"<xdp xmlns="urn:other" "#)).unwrap(), 0);
+    assert!(count("<xdp><datasets>").is_err());
+}

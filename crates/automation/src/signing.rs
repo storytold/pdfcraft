@@ -144,7 +144,15 @@ impl Automation {
         let list: Vec<Value> = doc.signatures.iter().map(|s| self.sig_json(a, s)).collect::<Result<_>>()?;
         let signed = doc.signatures.iter().filter(|s| s.signed).count();
         let all_valid = signed > 0 && doc.signatures.iter().filter(|s| s.signed).all(|s| s.status == SignatureStatus::Valid);
-        Ok(json!({ "count": list.len(), "signed": signed, "all_valid": all_valid, "signatures": list }))
+        let mut result = json!({ "count": list.len(), "signed": signed, "all_valid": all_valid, "signatures": list });
+        let notice = match doc.xml_signature_count() {
+            Ok(0) => return Ok(result),
+            Ok(count) => json!({"status":"unchecked", "count":count, "message":"XML signature present, not checked"}),
+            Err(_) => json!({"status":"unavailable", "message":"Could not inspect XFA packets for XML signatures"}),
+        };
+        result["xml_signatures"] = notice;
+        result["all_valid"] = json!(false);
+        Ok(result)
     }
 
     pub(crate) fn sign_id_create(&mut self, a: &Args) -> Result<Value> {
