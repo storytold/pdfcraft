@@ -227,18 +227,97 @@ fn a_delete_the_engine_refuses_shows_its_reason_and_changes_nothing() {
 }
 
 #[test]
-fn a_dialog_left_open_closes_when_another_document_comes_forward() {
+fn the_merge_dialog_is_modal_and_opening_another_document_waits_until_it_is_closed() {
     let mut h = harness();
     from_row_menu(&mut h, "Red", MERGE);
     h.get_by_role_and_label(Role::CheckBox, "Green").click();
     h.run_steps(2);
     let second = build(&objects(ORDER));
     h.state_mut().open_bytes(&egui::Context::default(), "second.pdf", None, second).unwrap();
-    h.run_steps(4);
-    assert!(h.query_by_label("Tick at least one other layer to merge into the kept one.").is_none(), "the dialog is gone");
+    h.run_steps(6);
+    h.get_by_label("Merge these layers into it");
+    assert_eq!(h.state().views.len(), 1, "the second document is held while the dialog is up");
     let first = h.state().views[0].id;
     assert_eq!(h.state().session.get(first).unwrap().info.layers.len(), 2);
     assert_eq!(h.state().session.get(first).unwrap().can_undo(), None);
+    h.get_by_label("Cancel").click();
+    h.run_steps(30);
+    assert!(h.query_by_label("Merge these layers into it").is_none(), "Cancel closed the dialog");
+    assert_eq!(h.state().views.len(), 2, "the held document opens once the dialog is closed");
+    assert_eq!(h.state().session.get(first).unwrap().info.layers.len(), 2, "cancelled: nothing merged");
+}
+
+/// Page content that draws on the layer Red, an annotation with an appearance on Red and another on no layer.
+fn mixed_appearance_objects() -> Vec<String> {
+    let mut objs = objects(ORDER);
+    objs[2] = objs[2].replace("/Annots [7 0 R 8 0 R]", "/Annots [7 0 R 8 0 R 9 0 R]");
+    let form = |extra: &str| {
+        let body = "0 0 5 5 re f";
+        format!("<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] {extra} /Length {} >>\nstream\n{body}\nendstream", body.len())
+    };
+    objs.push("<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /P 3 0 R /AP << /N 10 0 R /R 11 0 R >> >>".into());
+    objs.push(form("/OC 5 0 R"));
+    objs.push(form(""));
+    objs
+}
+
+#[test]
+fn deleting_with_content_shows_why_an_annotation_on_and_off_the_layer_stops_it() {
+    let mut h = harness_of(&mixed_appearance_objects());
+    from_row_menu(&mut h, "Red", CONTENT);
+    h.get_by_label("Delete Layer and Content").click();
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).expect("the refusal is shown");
+    assert!(notice.contains("has an appearance on the layer and another that is not"), "{notice}");
+    assert_eq!(names(&h), ["Red", "Green"]);
+    assert_eq!(undo_label(&h), None);
+    // Keeping the content takes nothing off the annotation, so that one goes through.
+    from_row_menu(&mut h, "Red", KEEP);
+    assert_eq!(names(&h), ["Green"]);
+}
+
+/// One layer, drawn on by a page that names it as object 5 generation 0 while the catalog lists it as `5 1 R`: the
+/// file's xref says generation 0 and the object's header 1, and the reader accepts both.
+fn layer_under_two_generations() -> Vec<u8> {
+    let content = "/OC /L1 BDC 0 0 9 9 re f EMC";
+    let objs = [
+        (1, 0, "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 1 R] /D << /Order [5 1 R] >> >> >>".to_string()),
+        (2, 0, "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string()),
+        (3, 0, "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R /Resources << /Properties << /L1 5 0 R >> >> >>".to_string()),
+        (4, 0, format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())),
+        (5, 1, "<< /Type /OCG /Name (One) >>".to_string()),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (num, generation, body) in &objs {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{num} {generation} obj\n{body}\nendobj\n").as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn deleting_shows_why_a_layer_named_under_a_second_generation_stops_it() {
+    let mut h = harness_with(layer_under_two_generations(), panel);
+    assert_eq!(names(&h), ["One"]);
+    from_row_menu(&mut h, "One", KEEP);
+    let notice = crate::support::shown_notice(&h).expect("the refusal is shown");
+    assert!(notice.contains("under two generations"), "{notice}");
+    assert_eq!(names(&h), ["One"]);
+    assert_eq!(undo_label(&h), None);
+    from_row_menu(&mut h, "One", CONTENT);
+    h.get_by_label("Delete Layer and Content").click();
+    h.run_steps(4);
+    let notice = crate::support::shown_notice(&h).expect("the refusal is shown");
+    assert!(notice.contains("under two generations"), "{notice}");
+    assert_eq!(names(&h), ["One"]);
+    assert_eq!(undo_label(&h), None);
 }
 
 #[test]
