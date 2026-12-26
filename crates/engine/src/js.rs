@@ -927,6 +927,31 @@ impl Session {
         self.field_focus_target(id, name, None, widget, focus)
     }
 
+    /// The editor refused a further insertion into a full text field. The draft can be ahead
+    /// of the committed value, so the caller checks the limit before reporting the attempt.
+    pub fn field_full(&mut self, id: DocId, name: &str, target: Option<u64>, widget: usize) -> Result<bool, EditError> {
+        if self.js_off {
+            return Ok(false);
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let Some(tpl) = &doc.xfa_template else { return Ok(false) };
+        let Some(cos) = doc.editor.as_ref().map(|e| &e.cos) else { return Ok(false) };
+        let Some(field) = doc.form.iter().find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t)) else {
+            return Ok(false);
+        };
+        if field.kind != pdfcraft_forms::FieldKind::Text
+            || field.max_len.is_none()
+            || field.read_only()
+            || !field.widgets.get(widget).is_some_and(|w| !w.read_only)
+        {
+            return Ok(false);
+        }
+        let Some(som) = crate::xfa::scripted_som(cos, tpl, field, "full") else { return Ok(false) };
+        let before = doc.generation;
+        self.apply(id, Edit::XfaEvent { som, activity: "full".into() })?;
+        Ok(self.get(id).is_some_and(|d| d.generation != before))
+    }
+
     /// Exits already run by the previous edit in the same UI input pass.
     pub fn xfa_focus_exits(&self, id: DocId) -> Option<(u64, std::collections::HashSet<String>)> {
         let doc = self.get(id)?;

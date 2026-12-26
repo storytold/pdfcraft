@@ -107,6 +107,8 @@ pub struct FormView {
     /// trigger): `PdfCraftApp::run_field_triggers` runs them after the frame's edit, so a check
     /// box's Mouse Up sees the value its click just stored (#247).
     pub(crate) triggers: Vec<(WidgetRef, pdfcraft_engine::FieldTrigger)>,
+    /// The text editor refused an insertion into a full XFA field this pass.
+    pub(crate) full: Option<WidgetRef>,
 }
 
 impl FormView {

@@ -201,11 +201,7 @@ impl Automation {
     /// the scripts showed or asked for.
     pub(crate) fn form_focus(&mut self, a: &Args) -> Result<Value> {
         use pdfcraft_engine::js::FieldFocus;
-        let focus = match a.str("event")? {
-            "enter" => FieldFocus::Enter,
-            "exit" => FieldFocus::Exit,
-            other => return Err(ToolError::InvalidArgs(format!("event must be enter or exit, not {other:?}"))),
-        };
+        let event = a.str("event")?;
         let name = a.str("field")?;
         let doc = self.doc(a)?;
         let field = doc.form.iter().find(|f| f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
@@ -217,7 +213,24 @@ impl Automation {
             n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
         })?;
         let id = doc.id;
-        let changed = self.session.field_focus(id, name, widget, focus).map_err(failed)?;
+        let changed = match event {
+            "enter" => self.session.field_focus(id, name, widget, FieldFocus::Enter),
+            "exit" => self.session.field_focus(id, name, widget, FieldFocus::Exit),
+            "full" => {
+                let at_limit = field.max_len.is_some_and(|max| field.value.first().map_or(0, |v| v.chars().count()) == max);
+                if doc.info.xfa != Some(pdfcraft_render::Xfa::Dynamic)
+                    || field.kind != pdfcraft_engine::FormFieldKind::Text
+                    || !at_limit
+                    || field.read_only()
+                    || field.widgets[widget].read_only
+                {
+                    return Err(ToolError::InvalidArgs("full requires an editable XFA text field at its character limit".into()));
+                }
+                self.session.field_full(id, name, None, widget)
+            }
+            other => return Err(ToolError::InvalidArgs(format!("event must be enter, exit or full, not {other:?}"))),
+        }
+        .map_err(failed)?;
         let out = self.session.take_js_output(id);
         let reqs: Vec<Value> = out.requests.iter().map(request_json).collect();
         Ok(

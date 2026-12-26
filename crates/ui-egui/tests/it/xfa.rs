@@ -300,6 +300,28 @@ fn xfa_enter_and_exit_scripts_run_whenever_the_focus_moves() {
     assert!(h.query_by_label_contains("left quiet").is_some(), "console: {:?}", h.state().js_console.log);
 }
 
+#[test]
+fn xfa_full_runs_only_when_an_insertion_is_blocked_by_max_chars() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <field name="code" w="2in" h="0.3in"><ui><textEdit/></ui><value><text maxChars="2"/></value>
+  <event activity="full"><script contentType="application/x-javascript">xfa.host.messageBox("code full");</script></event>
+ </field>
+</subform></template></xdp:xdp>"#;
+    let mut h = open(pdfcraft_xfa::fixtures::shell(xml));
+    crate::support::settle(&mut h);
+    click_field(&mut h, "code");
+    h.event(egui::Event::Text("éB".into()));
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("code full").is_none());
+    h.event(egui::Event::Text("C".into()));
+    h.run_steps(4);
+    assert!(h.query_by_label_contains("code full").is_some());
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().unwrap().text, "éB");
+    assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
+}
+
 /// An enter script that changes the field it enters (clearing a "Type here") shows in the editor,
 /// so leaving the field keeps the script's value rather than writing the old one back; typing
 /// after it is kept as usual. When the exit of the field left changed it first (`relay` puts the
