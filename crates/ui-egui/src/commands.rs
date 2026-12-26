@@ -960,6 +960,7 @@ impl PdfCraftApp {
                     }
                 }
             }
+            "export.odt" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Odt),
             "export.docx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Docx),
             "export.pptx" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Pptx),
             "export.html" => self.export_office_dialog(ctx, pdfcraft_engine::compare::OfficeFormat::Html),

@@ -1,4 +1,4 @@
-//! pdfcraft-export — Export a PDF ▸ Word, HTML, RTF, Markdown (L4).
+//! pdfcraft-export — Export a PDF ▸ Word, OpenDocument Text, HTML, RTF, Markdown (L4).
 //!
 //! The engine reduces each page to [`Page`]: paragraphs (text, box, size, bold/italic) and
 //! images (encoded bytes and box), in reading order. The writers turn that into a flowing
@@ -44,6 +44,20 @@ pub use layout::{Block, Cell, Image, Page, Table};
 #[cfg(test)]
 use layout::{LOOKUP_STEPS, MAX_COLS, body_size};
 pub(crate) use layout::{Run, flowing_paragraphs, reading_order, tables};
+
+/// Editable OpenDocument Text. Use the same flowing sections, tables and bounded
+/// picture conversion as RTF. Report page indices for pictures that did not fit.
+pub fn odt(pages: &[Page], title: &str, language: Option<&str>) -> Result<(Vec<u8>, Vec<usize>), String> {
+    use craft_wordmodel::{Block, Paragraph};
+
+    let (mut doc, omitted) = as_word::flow_doc(pages, &as_word::Meta { title, language, font: "Helvetica" });
+    // A section paragraph ends the preceding page. ODT needs a block after
+    // it to emit the blank page described by last_section.
+    if matches!(doc.body.last().map(|b| b.as_ref()), Some(Block::Para(p)) if p.section.is_some()) {
+        doc.body.push(Block::Para(Paragraph::new()).into());
+    }
+    Ok((craft_odf::text::export(&doc)?, omitted))
+}
 
 #[cfg(test)]
 mod tests;
