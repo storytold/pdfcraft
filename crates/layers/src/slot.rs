@@ -60,12 +60,31 @@ impl Shared {
         Self { all: true, objects: HashSet::new(), outside: HashSet::new(), outside_all: false, copied: Rc::default() }
     }
 
+    /// [`Self::of`] for the `/OCProperties` of `catalog`. When that is an object something else
+    /// names too, it and everything it holds count as held elsewhere, so closing a slot opened
+    /// with this writes a copy of it into the catalog and leaves the other holder's as it was.
+    pub(crate) fn of_catalog(doc: &Document, catalog: &Dict, counts: &RefCounts) -> Self {
+        let entry = catalog.get(b"OCProperties");
+        let ocp = entry.map(|e| doc.resolve(e));
+        let ocp = ocp.as_deref().and_then(Object::as_dict).cloned().unwrap_or_default();
+        let held = matches!(entry, Some(Object::Ref(head)) if !counts.lone(doc, *head));
+        let mut shared = Self::of(doc, &ocp, held, counts);
+        if held
+            && let Some(Object::Ref(head)) = entry
+            && let Some((at, _)) = chase(doc, *head)
+        {
+            shared.outside.insert(at);
+        }
+        shared
+    }
+
     /// The objects named more than once by `ocp` (the catalog's `/OCProperties`), its default
     /// configuration `/D` and its alternate configurations in `/Configs`, the configurations
-    /// themselves included. When `/Order` is too large or too deep to read whole, or the
+    /// themselves included. `held` is whether `ocp` is held by another holder, which then holds
+    /// all it names. When `/Order` is too large or too deep to read whole, or the
     /// entries to read run past one budget for all the configurations, everything counts as
     /// shared.
-    pub(crate) fn of(doc: &Document, ocp: &Dict, counts: &RefCounts) -> Self {
+    fn of(doc: &Document, ocp: &Dict, held: bool, counts: &RefCounts) -> Self {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
         let mut outside = HashSet::new();
@@ -85,12 +104,12 @@ impl Shared {
         };
         let mut whole = true;
         let mut budget = MAX_ORDER_ENTRIES;
-        note(ocp.get(b"OCGs"), false);
-        note(ocp.get(b"D"), false);
+        note(ocp.get(b"OCGs"), held);
+        note(ocp.get(b"D"), held);
         if let Some(config) = ocp.get(b"D").map(|d| doc.resolve(d))
             && let Some(config) = config.as_dict()
         {
-            let held = matches!(ocp.get(b"D"), Some(Object::Ref(head)) if !counts.lone(doc, *head));
+            let held = held || matches!(ocp.get(b"D"), Some(Object::Ref(head)) if !counts.lone(doc, *head));
             whole &= note_config(doc, config, held, counts, &mut note, &mut budget);
         }
         // The alternate configurations name lists the default one may name too.
@@ -98,8 +117,8 @@ impl Shared {
         let alternates = alternates.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
         whole &= alternates.len() <= MAX_CONFIGS;
         for alternate in alternates.iter().take(MAX_CONFIGS) {
-            note(Some(alternate), false);
-            let held = matches!(alternate, Object::Ref(head) if !counts.lone(doc, *head));
+            note(Some(alternate), held);
+            let held = held || matches!(alternate, Object::Ref(head) if !counts.lone(doc, *head));
             if let Some(alternate) = doc.resolve(alternate).as_dict() {
                 whole &= note_config(doc, alternate, held, counts, &mut note, &mut budget);
             }

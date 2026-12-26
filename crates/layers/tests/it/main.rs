@@ -1154,3 +1154,28 @@ fn an_edit_to_a_default_configuration_other_holders_share_never_writes_through_t
     assert_eq!(doc.get(off), off_before, "and so is the list it names");
     assert!(!properties(&doc, l[0]).unwrap().visible);
 }
+
+/// The catalog's `/OCProperties` made an object of its own that a second dictionary names too.
+fn ocp_another_holder_names(doc: &mut Document) -> (ObjRef, Object) {
+    let root = doc.root().unwrap();
+    let mut catalog = doc.get(root).as_dict().cloned().unwrap();
+    let ocp = doc.add(catalog.get(b"OCProperties").cloned().unwrap());
+    catalog.set("OCProperties", Object::Ref(ocp));
+    doc.set(root, Object::Dict(catalog));
+    let mut other = Dict::new();
+    other.set("Properties", Object::Ref(ocp));
+    doc.add(Object::Dict(other));
+    (ocp, Object::clone(&doc.get(ocp)))
+}
+
+#[test]
+fn an_optional_content_dictionary_another_holder_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let (ocp, before) = ocp_another_holder_names(&mut doc);
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(true), ..edit() }).unwrap();
+    assert!(properties(&doc, l[0]).unwrap().locked, "locked where the catalog reads it");
+    assert_eq!(*doc.get(ocp), before, "the dictionary the other holder names is as it was");
+    let added = add_layer(&mut doc, "Windows", &edit()).unwrap();
+    assert!(lists(&config_entry(&doc, b"Order"), added), "and the new layer is listed where the catalog reads it");
+    assert_eq!(*doc.get(ocp), before, "still as it was");
+}
