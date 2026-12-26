@@ -6710,6 +6710,34 @@ fn comb_fields_place_their_text_by_their_quadding() {
     assert!(zero.contains("(ABC) Tj"), "{zero}");
 }
 
+/// A text field's kid widget with its own `/Q` is read with it, and is drawn by it in place of the
+/// field's, so the on-page editor (which reads `Widget::quadding`) aligns the text where the
+/// appearance puts it. A widget with no `/Q` has none of its own and follows the field.
+#[test]
+fn a_widgets_own_quadding_is_read_and_drawn_in_place_of_the_fields() {
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R 9 0 R] >>".into(),
+        "<< /Fields [6 0 R 8 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /FT /Tx /T (f) /Q 2 /V (AB) /Kids [7 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Q 0 /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        "<< /FT /Tx /T (g) /Q 2 /V (AB) /Kids [9 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [50 720 150 740] /P 3 0 R >>".into(),
+    ]);
+    let all = fields(&doc);
+    let (f, g) = (field(&all, "f"), field(&all, "g"));
+    assert_eq!((f.quadding, f.widgets[0].quadding), (2, Some(0)));
+    assert_eq!((g.quadding, g.widgets[0].quadding), (2, None));
+    let tm_x = |look: &str| -> f64 {
+        let tm = look.lines().find_map(|l| l.split_once(" Tm (")).expect("a text matrix").0;
+        tm.split_whitespace().nth(4).and_then(|x| x.parse().ok()).expect("its x")
+    };
+    assert!(tm_x(&saved_look(&doc, "f")) < 10.0, "the widget's /Q 0 draws the text at the left");
+    assert!(tm_x(&saved_look(&doc, "g")) > 50.0, "no widget /Q: the field's /Q 2 draws it at the right");
+}
+
 /// Check boxes and radio buttons with an `/MK` look and appearances of their own, in a form that
 /// sets `/NeedAppearances` (`need`) or not.
 fn mk_buttons(need: bool) -> Document {

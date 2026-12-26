@@ -8,7 +8,7 @@ use craft::ui::list::{DocumentRows, List, ListRow};
 use craft::ui::popover::{PopupList, PopupListKind};
 use craft::ui::primitives::HAlign;
 use egui::Rect;
-use pdfcraft_engine::FormField;
+use pdfcraft_engine::{FormField, FormWidget};
 
 use super::field_text_size;
 
@@ -36,16 +36,17 @@ impl DisplayOrder<usize> for Names<'_> {
 impl ItemSource<usize> for Names<'_> {}
 
 /// The list of `field`'s options hung from `rect`, the widget's rectangle on screen, open while `open` is true. Its
-/// rows are the options' shown names in the field's text size (`zoom` screen points per page point) and alignment.
+/// rows are the options' shown names in the field's text size (`zoom` screen points per page point), aligned as the
+/// `focused` widget is.
 /// Returns the position of the option activated this pass.
-pub(super) fn choice_list(ui: &mut egui::Ui, field: &FormField, rect: Rect, zoom: f32, open: &mut bool) -> Option<usize> {
+pub(super) fn choice_list(ui: &mut egui::Ui, field: &FormField, focused: &FormWidget, rect: Rect, zoom: f32, open: &mut bool) -> Option<usize> {
     // An auto size is fitted to the field's first widget: the twins of one field share its text size.
     let widget = field.widgets.first()?;
     // Auto-sized text is fitted to what the field shows (its chosen option's shown name), so the rows come out at the
     // size the field's value is drawn at.
     let value_text = field.value.first().map_or("", |v| field.options.iter().find(|(e, _)| e == v).map_or(v.as_str(), |(_, d)| d.as_str()));
     let size = field_text_size(ui.painter(), field, widget, value_text) * zoom;
-    let align = match field.quadding {
+    let align = match focused.quadding.unwrap_or(field.quadding) {
         1 => HAlign::Center,
         2 => HAlign::End,
         _ => HAlign::Start,

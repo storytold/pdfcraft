@@ -155,6 +155,8 @@ pub struct Widget {
     /// Drawn round: a radio button, or a check box laid out for a round XFA check button
     /// (`/PCXfaRound true`).
     pub round: bool,
+    /// The widget's own `/Q`, which the appearance aligns by in place of the field's.
+    pub quadding: Option<i64>,
 }
 
 /// A terminal form field.
