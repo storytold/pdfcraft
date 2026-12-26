@@ -2368,13 +2368,15 @@ pub(crate) fn rewrite_styled_block(
     let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, &changed_faces, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
     // PDF's horizontal scale (Tz) multiplies both glyph widths and character spacing (Tc).
-    // Cancel only the source-box correction for spacing the edit explicitly requested.
+    // For spacing the edit explicitly requested, cancel the source-box correction and, unless the
+    // edit sets a scale, the one the run keeps from its source (where an earlier rewrite saved its
+    // correction).
     let spacing_of = |source: &TextLine, index: usize, fit: f64| {
-        overrides
-            .get(&index)
-            .and_then(|r| r.char_spacing)
-            .or(style.char_spacing)
-            .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6) / fit)
+        let range = overrides.get(&index);
+        range.and_then(|r| r.char_spacing).or(style.char_spacing).map_or(source.origin.state.char_spacing, |c| {
+            let kept = if range.and_then(|r| r.scale).or(style.scale).is_none() { source.origin.state.spacing_divisor() } else { 1.0 };
+            c / source.origin.k.max(1e-6) / fit / kept
+        })
     };
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
