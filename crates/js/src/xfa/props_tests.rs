@@ -554,6 +554,51 @@ fn a_child_named_like_a_property_comes_first() {
 }
 
 #[test]
+fn named_areas_expose_fields_in_document_order_without_changing_their_parents() {
+    let field = |path: &str, value: &str| XfaNode {
+        som: format!("form1[0].{path}total[0]"),
+        value: value.into(),
+        ..node("total", XfaKind::Field, &[], vec![])
+    };
+    let area = XfaNode {
+        children: vec![
+            field("box[0].", "first"),
+            XfaNode {
+                som: "form1[0].box[0].inner[0]".into(),
+                children: vec![field("box[0].inner[0].", "second")],
+                ..node("inner", XfaKind::Area, &[], vec![])
+            },
+        ],
+        ..node("box", XfaKind::Area, &[], vec![])
+    };
+    let master = XfaNode {
+        som: "master[0]".into(),
+        children: vec![XfaNode { som: "master[0].total[0]".into(), ..field("", "page") }],
+        ..node("master", XfaKind::Area, &[], vec![])
+    };
+    let root = XfaNode {
+        name: "form1".into(),
+        som: "form1[0]".into(),
+        kind: Some(XfaKind::Subform),
+        children: vec![node("anchor", XfaKind::Field, &[], vec![]), area, field("", "third"), master],
+        ..Default::default()
+    };
+    let script = r#"
+        var all = xfa.resolveNodes('form1.total[*]');
+        [total.rawValue, form1.total.rawValue, all.length, all.item(1).rawValue,
+         all.item(2).rawValue, form1.total.parent.name, form1.box.inner.total.rawValue].join('|')
+    "#;
+    assert_eq!(eval_on(&root, script, "anchor"), "first|first|3|second|third|box|second");
+    let event = XfaEvent { target: "form1[0].anchor[0]".into(), ..Default::default() };
+    for expr in ["form1.total[1].rawValue", "total[1].rawValue"] {
+        let out = crate::formcalc::run_formcalc(expr, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!((out.error, out.result.as_deref()), (None, Some("second")));
+    }
+    assert_eq!(eval_on(&root, "form1.total.all.length", "anchor"), "3");
+    assert_eq!(eval_on(&root, "form1.box.resolveNodes('..total[*]').length", "anchor"), "2");
+}
+
+#[test]
 fn som_strings_distinguish_escaped_periods_from_child_steps() {
     let dotted = |i: usize, value: &str| XfaNode {
         som: format!(r"form1[0].part\.number[{i}]"),
