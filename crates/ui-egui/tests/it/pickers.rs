@@ -441,6 +441,57 @@ fn texts_of(app: &PdfCraftApp, view: usize) -> Vec<String> {
         .collect()
 }
 
+/// A text box being typed on page `page` (0-based) of the first document.
+fn type_text_box(r: &mut Rig, page: usize) {
+    let draft = pdfcraft_ui_egui::TextDraft::new(page, None, [20.0, 200.0, 180.0, 220.0], "Typed".into(), Default::default());
+    r.state_mut().views[0].session.content.draft = Some(draft);
+}
+
+/// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
+/// can delete the pages it took, so there the text would be gone from both documents.
+#[test]
+fn split_extract_and_office_export_include_the_text_box_still_being_typed() {
+    let by_page = pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1));
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().split_active(&ctx, &by_page);
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    let part = h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).expect("the first part is written");
+    let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+    let text = PageRenderer::new(Arc::new(part), Default::default()).render(request).text.unwrap().plain_text();
+    assert!(text.contains("Typed"), "Split: {text}");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions { delete: true, ..Default::default() });
+    assert_eq!(pages(h.state(), 0), 1, "the extracted page is deleted");
+    assert!(texts_of(h.state(), 1)[0].contains("Typed"), "Extract");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    h.answer(Picked::Paths(vec!["/out/doc0.html".into()]));
+    let html = h.files.file(std::path::Path::new("/out/doc0.html")).expect("the HTML is written");
+    assert!(String::from_utf8_lossy(&html).contains("Typed"), "HTML");
+}
+
+/// Text the document refuses stops Split before it asks for a folder, and stays in its box.
+#[test]
+fn split_stops_over_refused_text_and_keeps_it() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    // The document has two pages, so text for a tenth page is refused.
+    type_text_box(&mut h, 9);
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+    assert_eq!(h.files.open(), 0, "no folder is asked for");
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+}
+
 /// #3593: Extract pages takes page ranges typed in its Pages field, in the order typed, each page
 /// once; left empty, it takes the selected pages as before. A range it can't use is refused, with
 /// the Extract button off.
@@ -470,6 +521,22 @@ fn extract_pages_takes_the_page_ranges_typed_in_the_dialog() {
     confirm_extract(&mut h);
     assert_eq!(texts_of(h.state(), 2), ["Page 6", "Page 1", "Page 2"]);
     assert_eq!(texts_of(h.state(), 0), ["Page 3", "Page 4", "Page 5"]);
+}
+
+/// Extract filters physical page numbers after the typed range is expanded.
+#[test]
+fn extract_pages_filters_the_typed_range_by_physical_page_number() {
+    let mut h = harness(&[6]);
+    open_extract(&mut h, Extract { pages: Some("2-4, 6"), ..Default::default() });
+    h.get_by_label("Subset");
+    let ctx = h.ctx.clone();
+    let dialog = craft::ui::dialog::dialog_id("page.extract");
+    h.state_mut().dialogs.set_json_field(&ctx, dialog, "subset", serde_json::json!("odd")).unwrap();
+    h.steps(2);
+    h.get_by_label("1 page selected.");
+    confirm_extract(&mut h);
+    assert_eq!(texts_of(h.state(), 1), ["Page 3"]);
+    assert_eq!(pages(h.state(), 0), 6);
 }
 
 #[test]
@@ -533,6 +600,35 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     assert_eq!(pages(h.state(), 0), 2, "nothing more is deleted");
     assert!(support::shown_notice(&h).is_some(), "the user is told");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Text in a box opened while the folder picker is up is applied before the pages are deleted, so
+/// they are kept with it. Text the document refuses keeps them too, and stays in its box.
+#[test]
+fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_folder() {
+    // The document has three pages, so text for a tenth page is refused.
+    for (page, refused) in [(0, false), (9, true)] {
+        let mut h = harness(&[3]);
+        open_extract(&mut h, Extract { separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        type_text_box(&mut h, page);
+        h.answer(Picked::Paths(vec!["/out".into()]));
+        assert!(h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
+        assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
+        // "Wrote 1 file" and, if the text is refused, the refusal come before the message about
+        // the pages, so the newest card alone doesn't show that all of them are there.
+        let notices = support::shown_notices(&h);
+        let kept = |n: &&String| n.contains("extracted but not deleted");
+        assert_eq!(notices.iter().filter(kept).count(), 1, "the user is told the pages are kept: {notices:?}");
+        let others = notices.iter().filter(|n| !n.contains("Wrote 1 file") && !kept(n)).count();
+        assert_eq!(others, usize::from(refused), "the refusal is shown when the text is refused, and only then: {notices:?}");
+        if refused {
+            let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+            assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+        } else {
+            assert!(texts_of(h.state(), 0)[0].contains("Typed"), "the text is in the document");
+        }
+    }
 }
 
 #[test]
@@ -1158,7 +1254,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
         // The tab has no file of its own, so its first save asks where.
         let saved = dir.0.join(format!("inner-saved{i}.pdf"));
         assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
-        h.answer(Picked::Paths(vec![saved.clone()]));
+        h.answer(Picked::Saved { path: saved.clone(), file_type: None });
         assert!(saved.is_file(), "parent {i}: Save As wrote the tab");
         assert_eq!(zone_of(&saved).as_deref(), Some(expected.as_bytes()), "parent {i}: Save As");
     }

@@ -109,6 +109,35 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
+/// #10856: an attachment's tab asks the page where to save, even under the opened file's name.
+#[test]
+fn host_save_of_an_attachment_tab_asks_where_to_go() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "report.pdf", None, one_page_pdf()).unwrap();
+    let outer = app.views[0].id;
+    let mime = Some("application/pdf".to_string());
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime });
+    let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
+    let asked = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let sink = asked.clone();
+    app.host_save = Some(Box::new(move |_, _, save_as| {
+        sink.lock().unwrap().push(save_as);
+        Ok(())
+    }));
+
+    app.attachment_action(&ctx, outer, 0, true);
+    app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
+    assert_eq!(app.views.len(), 3);
+    for index in [1, 2] {
+        let id = app.views[index].id;
+        assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
+    }
+    assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
+    assert_eq!(*asked.lock().unwrap(), [true, true, false]);
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
@@ -171,6 +200,48 @@ fn a_refused_text_box_is_put_back_whole() {
     let content = &app.views[0].session.content;
     assert_eq!(content.draft.as_ref().map(|d| d.text.as_str()), Some("Typed"), "the refused box stays open");
     assert_eq!(content.select_added, None, "nothing was added to select");
+}
+
+/// The queue can be replaced by another page control, or dropped after a split-pane edit.
+#[test]
+fn queued_added_text_is_restored_when_its_edit_is_missing_or_replaced() {
+    for replacement in [None, Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 })] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], "Typed".into(), crate::content_ui::default_style());
+        draft.focus = true;
+        let session = &mut app.views[0].session;
+        session.content.draft = Some(draft.clone());
+        assert!(session.content.queue_draft(&[]).is_some());
+        session.pending_edit = replacement;
+        assert!(!app.process_pending_edits(&ctx), "an unrelated accepted edit does not accept the typing");
+        assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&draft));
+        assert_eq!(app.views[0].session.content.select_added, None);
+        assert!(app.session.get(app.views[0].id).unwrap().added().is_empty());
+    }
+}
+
+/// Accepting the text in a nested batch must not restore it or overwrite a newer editor.
+#[test]
+fn queued_added_text_in_an_accepted_batch_preserves_the_next_draft() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+    let draft = |text: &str| crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], text.into(), crate::content_ui::default_style());
+    let next = draft("Next");
+    let session = &mut app.views[0].session;
+    session.content.draft = Some(draft("First"));
+    let edit = session.content.queue_draft(&[]).unwrap();
+    session.content.draft = Some(next.clone());
+    session.pending_edit = Some(pdfcraft_engine::Edit::Batch {
+        label: "Page edits".into(),
+        edits: vec![pdfcraft_engine::Edit::Batch { label: "Typed text".into(), edits: vec![edit] }],
+    });
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&next));
+    let saved = app.session.get(app.views[0].id).unwrap().added();
+    assert!(matches!(saved, [item] if matches!(&item.content, pdfcraft_engine::AddedContent::Text(t) if t.text == "First")));
 }
 
 /// Save commits the open text box before anything is written, even when it then asks where.
@@ -266,7 +337,8 @@ fn save_as_remembers_the_destination_across_documents() {
     let first = output.join("renamed.pdf");
     let fallback = || Answer::Unavailable("show the in-app chooser".into());
     let (files, mut panels) = FileService::scripted(Wake::none(), [Answer::Saved { path: first.clone(), filter: None }, fallback(), fallback()]);
-    let files = crate::confined_files::ConfinedFiles::new(Arc::new(files));
+    // The panel's name joining is off: this test is about the remembered folder (#10265 has its own).
+    let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(files), false);
     let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
     let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
     let ctx = egui::Context::default();
@@ -294,6 +366,90 @@ fn save_as_remembers_the_destination_across_documents() {
     assert_eq!(fields["folder"].as_str(), source.to_str());
     assert_eq!(fields["name"], "second.pdf");
     std::fs::remove_dir_all(source).unwrap();
+}
+
+/// #10265: a document saved under its own name (here after a Fill & Sign signature was
+/// locked into it) is Save-As'd. rfd 0.17.2's macOS save panel appends the suggested name to
+/// the starting folder and gives NSSavePanel the result as a folder; when that file exists,
+/// macOS shows "The operation couldn't be completed. Not a directory" and saves nothing.
+#[test]
+fn saving_as_after_locking_a_signature_writes_the_chosen_file() {
+    use craft::dialogs::{Answer, service::FileService};
+    use craft::host::PickKind;
+
+    let dir = staging_dir("save-as-locked");
+    let source = dir.join("contract.pdf");
+    let chosen = dir.join("contract copy.pdf");
+    let bytes = one_page_pdf();
+    std::fs::write(&source, &bytes).unwrap();
+    let (service, mut panels) = FileService::scripted(Wake::none(), Vec::<Answer>::new());
+    // What the macOS panel does: it gets the folder with the suggested name appended.
+    let files = crate::confined_files::ConfinedFiles::with_save_panel(Arc::new(service), true);
+    let host = Host::builder(crate::APP_INFO).files(Arc::new(files)).build();
+    let mut app = crate::PdfCraftApp::for_unit_tests_on(Arc::new(host));
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "contract.pdf", Some(source.to_string_lossy().into_owned()), bytes).unwrap();
+    let id = app.views[0].id;
+
+    // A Fill & Sign signature is placed: the save offers to lock it into the page (#2149).
+    let shape = pdfcraft_engine::Shape::Typewriter { rect: [20.0, 40.0, 140.0, 60.0], font_size: 10.0 };
+    let mark = pdfcraft_engine::NewAnnotation {
+        page: 0,
+        style: pdfcraft_engine::Style::default_for(&shape),
+        shape,
+        contents: "Ada Lovelace".into(),
+        author: String::new(),
+    };
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
+    app.placed_signatures.insert(id);
+
+    // File › Save As asks to lock first; Lock and save is the default answer.
+    assert!(!app.save_active(&ctx, SaveTarget::As), "the lock question holds the save");
+    let lock = app.prompts.lock_signatures.expect("the lock question is open");
+    assert!(app.dialogs.confirm_by_id(&ctx, lock), "Lock and save can be answered");
+    app.prompts_pass(&ctx);
+    assert!(app.pending_lock.is_none(), "the question was answered");
+
+    // The save panel's request: the document's folder, without the name that is a file there.
+    let pending = app.host.files().pending_pick().expect("the Save As picker is open");
+    assert_eq!(pending.request.kind, PickKind::Save);
+    assert_eq!(pending.request.directory.as_deref(), Some(dir.as_path()), "the panel starts beside the document");
+    assert_eq!(pending.request.file_name, None, "contract.pdf exists, so NSSavePanel must not be told it is a folder");
+
+    // The same name first: the panel answers the document's own file, which is written and
+    // stays clean.
+    let before = std::fs::read(&source).unwrap();
+    app.host.files().answer_next(Picked::Saved { path: source.clone(), file_type: None }).unwrap();
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert_ne!(std::fs::read(&source).unwrap(), before, "the Save As wrote the document's own file");
+    {
+        let doc = app.session.get(id).unwrap();
+        assert!(!doc.dirty, "the document stays clean after being saved over itself");
+        let source_text = source.to_string_lossy().into_owned();
+        assert_eq!(doc.path.as_deref(), Some(source_text.as_str()));
+    }
+
+    // Then a new name: another edit makes the document dirty, and Save As asks again.
+    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    assert!(!app.save_active(&ctx, SaveTarget::As), "the picker holds the second Save As");
+
+    // The panel answers the chosen path: the save writes it and the document takes it.
+    app.host.files().answer_next(Picked::Saved { path: chosen.clone(), file_type: None }).unwrap();
+    panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+    app.save_flow_pass(&ctx);
+    assert!(chosen.is_file(), "the Save As wrote the chosen file");
+    let chosen_text = chosen.to_string_lossy().into_owned();
+    let (dirty, path_now) = {
+        let doc = app.session.get(id).unwrap();
+        (doc.dirty, doc.path.clone())
+    };
+    assert!(!dirty);
+    assert_eq!(path_now.as_deref(), Some(chosen_text.as_str()));
+    let said = crate::notices::texts(&mut app, &ctx).join("; ");
+    assert!(said.contains("Saved"), "{said}");
+    assert!(!said.contains("Not a directory"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 #[test]
@@ -484,4 +640,67 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
     assert!(files.requests().is_empty(), "the queued Save does not run behind the refusal: {:?}", files.requests());
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
+}
+
+/// An XFA form whose check box `more` opens the attached `Guide.pdf` when it is clicked.
+const OPENS_GUIDE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="more" w="0.3in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><value><integer>0</integer></value>
+  <event activity="click"><script contentType="application/x-javascript">event.target.exportDataObject({cName: "Guide.pdf", nLaunch: 2});</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+
+/// #10970: committing the form can run a script that opens an attached PDF in front. The text
+/// open in the form's tab stays in its box, and never lands in the attachment.
+#[test]
+fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
+    use pdfcraft_engine::{Edit, FieldValue};
+    for fill_sign in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(OPENS_GUIDE)).unwrap();
+        let source = app.views[0].id;
+        let mime = Some("application/pdf".to_string());
+        assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+        let more = app.session.get(source).unwrap().form.iter().find(|f| f.name.contains("more")).unwrap().name.clone();
+
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::SetFieldValue { name: more, value: FieldValue::Check(true) });
+        if fill_sign {
+            session.fill_text = Some(crate::fill_sign::TypeBox {
+                page: 0,
+                at: [30.0, 100.0],
+                text: "Typed text".into(),
+                size: 10.0,
+                color: [0.0; 3],
+                border: crate::fill_sign::TextBorder::NONE,
+                focus: false,
+            });
+        } else {
+            let rect = [20.0, 20.0, 120.0, 40.0];
+            session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, rect, "Typed text".into(), crate::content_ui::default_style()));
+        }
+        let (draft, fill_text) = (session.content.draft.clone(), session.fill_text.clone());
+
+        assert!(!app.commit_typing_in(&ctx, source), "the caller stops: the text is not in the document");
+        assert_eq!(app.views.len(), 2, "the click opened the attachment");
+        let guide = app.session.get(app.views[1].id).unwrap();
+        assert!(!guide.dirty && guide.added().is_empty() && guide.info.annotations.is_empty(), "the attachment is left alone");
+        assert_eq!((&app.views[0].session.content.draft, &app.views[0].session.fill_text), (&draft, &fill_text), "the text stays in its box");
+        assert_eq!(app.active_ids(), Some((0, source)), "the box is shown again");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        // Nothing switches documents the second time: the text goes in its own document.
+        assert!(app.commit_typing_in(&ctx, source));
+        let doc = app.session.get(source).unwrap();
+        let marks = doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Typed text")).count();
+        assert_eq!((marks, doc.added().len()), if fill_sign { (1, 0) } else { (0, 1) }, "the text is in its own document");
+        assert!(!app.session.get(app.views[1].id).unwrap().dirty);
+    }
 }

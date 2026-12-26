@@ -192,7 +192,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
 }
 
 /// The sibling instances of the first matching live descendant, in document order.
-fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
+pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
     if depth > MAX_DEPTH {
         return Vec::new();
     }
@@ -211,28 +211,6 @@ fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec
         }
     }
     Vec::new()
-}
-
-/// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
-/// order, to [`MAX_DEPTH`].
-pub(crate) fn descendants_named(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
-    let mut out = Vec::new();
-    if depth > MAX_DEPTH {
-        return out;
-    }
-    let Some(n) = h.nodes.get(from) else { return out };
-    for &c in n.children.iter() {
-        if let Some(k) = h.nodes.get(c)
-            && !k.gone
-        {
-            if &*k.name == name {
-                out.push(c);
-            } else {
-                out.extend(descendants_named(h, c, name, depth + 1));
-            }
-        }
-    }
-    out
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows

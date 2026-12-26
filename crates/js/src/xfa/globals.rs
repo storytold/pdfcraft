@@ -19,7 +19,10 @@ fn effect(ctx: &mut Context, e: XfaEffect) -> JsResult<()> {
 
 /// `event.target.exportDataObject(…)`: the document asks to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    let (name, open) = data_object(args, ctx)?;
+    let (name, open, ignored) = data_object(args, ctx)?;
+    if ignored {
+        host(ctx)?.borrow_mut().notice(crate::globals::IGNORED_OPTIONS);
+    }
     effect(ctx, XfaEffect::OpenAttachment { name, open })?;
     Ok(JsValue::undefined())
 }

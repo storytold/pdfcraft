@@ -1444,11 +1444,16 @@ fn a_paper_that_is_gone_leaves_the_regions_paper() {
         d.apply_default_paper(Some(("Roll 300x500".into(), (300.0, 500.0))));
         assert_eq!(d.paper_size(), (300.0, 500.0));
         let mut labels = d.clone();
-        d.reset_unoverridden_custom_paper();
+        d.change_printer_papers();
         assert_eq!(d.paper_size(), region.points());
+        // A form of the old printer that was picked goes too, and no longer counts as picked.
+        d.apply_driver_paper("Form 330x530".into(), (330.0, 530.0));
+        assert!(d.paper_overridden);
+        d.change_printer_papers();
+        assert_eq!((d.paper_size(), d.paper_overridden), (region.points(), false));
         // The same while Label holds the label stock: leaving Label gives the region's paper.
         labels.set_handling(PrintHandling::Label);
-        labels.reset_unoverridden_custom_paper();
+        labels.change_printer_papers();
         labels.set_handling(PrintHandling::Size);
         assert_eq!(labels.paper_size(), region.points());
         // A custom paper that is gone from the list when a printer's papers arrive.
@@ -1465,6 +1470,30 @@ fn a_paper_that_is_gone_leaves_the_regions_paper() {
         assert_eq!(h.state().print_draft.paper_name(), "Card");
         h.action("paper.remove");
         assert_eq!(h.state().print_draft.paper_size(), region.points());
+    }
+}
+
+/// #9029: the forms of the printer chosen before don't follow to one that names no default paper,
+/// also when the form remembered for that one is no longer among its papers.
+#[test]
+fn a_printer_that_lost_its_remembered_form_prints_on_the_regions_paper() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::{PrinterSetup, paper::Paper};
+    for region in [Paper::A4, Paper::Letter] {
+        let mut h = harness_in_region(region, None);
+        list_printers(&mut h, &["Rolls", "Silent"]);
+        h.state_mut().default_paper_source =
+            Some(Arc::new(|printer: &str| (printer == "Rolls").then(|| ("Roll 300x500".to_string(), (300.0, 500.0)))));
+        h.open();
+        h.settle();
+        assert_eq!(h.state().print_draft.paper_name(), "Roll 300x500", "{region:?}: the printer's own default");
+        let setup = PrinterSetup { paper: "Old form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
+        h.state_mut().print_draft.setups.push(("Silent".into(), setup));
+        h.pick(Some("Silent"));
+        h.settle();
+        let d = &h.state().print_draft;
+        assert_eq!((d.paper_size(), d.paper_overridden), (region.points(), false), "{region:?}");
+        assert!(d.pending_setup_paper.is_none(), "{region:?}: nothing left to wait for");
     }
 }
 
@@ -1578,21 +1607,139 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 
     // Switch printer via the printer change: the unoverridden custom paper resets and the old papers clear at once.
     h.pick(Some("Laser Printer"));
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    h.state_mut().print_draft.apply_printer_papers(Vec::new());
     assert_eq!(h.state().print_draft.paper_name(), "US Letter");
     assert!(
         !h.state().print_draft.papers.iter().any(|(n, _)| n == "Special Label 300x500"),
         "Custom label paper from previous printer cleared immediately"
     );
     assert!(h.state().print_draft.papers.iter().any(|(n, _)| n == "US Letter"), "Standard presets remain available");
+}
 
-    // Explicit override is preserved
-    h.state_mut().print_draft.papers.push(("User Custom 400x600".into(), (400.0, 600.0)));
-    h.state_mut().print_draft.paper = h.state().print_draft.papers.len() - 1;
-    h.state_mut().print_draft.paper_overridden = true;
-    h.state_mut().print_draft.reset_unoverridden_custom_paper();
-    assert_eq!(h.state().print_draft.paper_name(), "User Custom 400x600");
+#[test]
+fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = rig_on(saves(1), |app| {
+        let bytes = app.session.create_blank(300.0, 500.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "custom-page.pdf", None, bytes.as_ref().clone()).unwrap();
+    });
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source =
+        Some(Arc::new(|p| if p == "Printer A" { vec![("A form".into(), (300.0, 500.0))] } else { vec![("B form".into(), (350.0, 550.0))] }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.action("paper.match");
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    assert!(h.state().print_draft.paper_overridden);
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.state_mut().print_draft.driver_settings_error = Some("A driver error".into());
+    h.pick(Some("Printer B"));
+    assert_ne!(h.state().print_draft.paper_name(), "A form");
+    assert!(!h.state().print_draft.papers.iter().any(|(name, _)| name == "A form"));
+    assert!(h.state().print_draft.driver_settings_error.is_none());
+    assert!(h.state().print_draft.papers_loading());
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+
+    // A standard override survives a switch to an unremembered destination; app-added paper does too.
+    h.state_mut().print_draft.setups.clear();
+    h.set("paper", json!("A4"));
+    h.pick(Some("Printer A"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    h.action("custom");
+    let unit = h.state().print_draft.units.per_point();
+    h.add_custom("Shared custom", 320.0 * unit, 520.0 * unit);
+    h.pick(Some("Printer B"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "Shared custom");
+
+    // The user's later choice wins even while the remembered form's refresh is pending.
+    h.pick(Some("Printer A"));
+    h.settle();
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false }));
+    h.pick(Some("Printer B"));
+    h.set("paper", json!("A4"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+
+    // Page Setup's nonstandard form belongs to its driver, including under Label stock.
+    h.state_mut().print_draft.apply_driver_paper("B setup form".into(), (330.0, 530.0));
+    h.set("handling", json!("label"));
+    h.pick(Some("Printer A"));
+    assert_eq!(h.state().print_draft.paper, pdfcraft_engine::print::LABEL_PAPER);
+    h.set("handling", json!("size"));
+    assert_ne!(h.state().print_draft.paper_name(), "B setup form");
+}
+
+#[test]
+fn remembered_driver_form_is_restored_after_its_catalog_arrives() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::PrinterSetup;
+    let mut h = harness();
+    list_printers(&mut h, &["Printer A", "Printer B"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|p| if p == "Printer B" { vec![("B form".into(), (350.0, 550.0))] } else { Vec::new() }));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| Some(("A4".into(), (595.28, 841.89)))));
+    h.open();
+    h.settle();
+    h.set("paper", json!("A3"));
+    h.state_mut()
+        .print_draft
+        .setups
+        .push(("Printer B".into(), PrinterSetup { paper: "B form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: true }));
+    h.pick(Some("Printer B"));
+    assert!(h.state().print_draft.papers_loading(), "the remembered form must wait for B's catalog despite A's override");
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "B form");
+    assert!(h.state().print_draft.reverse, "main's per-printer Reverse pages choice is preserved");
+}
+
+#[test]
+fn automatic_destination_refresh_discards_private_driver_state() {
+    let mut h = harness();
+    let calls = std::sync::atomic::AtomicUsize::new(0);
+    h.state_mut().printer_source = Some(Arc::new(move || {
+        if calls.fetch_add(1, std::sync::atomic::Ordering::SeqCst) == 0 {
+            vec![printer("Office", true), printer("Other", false)]
+        } else {
+            vec![printer("Other", true)]
+        }
+    }));
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+    h.state_mut().default_paper_source = Some(Arc::new(|_| None));
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        job.driver_settings = Some(chosen.clone());
+        Ok(true)
+    }));
+    h.open();
+    h.settle();
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert!(h.state().print_draft.driver_settings.is_some());
+    let d = &mut h.state_mut().print_draft;
+    d.driver_settings_error = Some("Office private error".into());
+    d.driver_error = Some("Office setup error".into());
+    d.show_driver_options = true;
+    h.hosted_mut().request_refresh();
+    h.run_steps(2);
+    h.settle();
+    assert_eq!(h.destination(), Destination::Printer("Other".into()));
+    let d = &h.state().print_draft;
+    assert!(d.driver_settings.is_none(), "Office's private settings must not follow the automatic destination change");
+    assert!(d.driver_settings_error.is_none());
+    assert!(d.driver_error.is_none());
+    assert!(!d.show_driver_options);
 }
 
 #[test]

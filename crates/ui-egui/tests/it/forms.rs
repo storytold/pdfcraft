@@ -1147,6 +1147,54 @@ fn closing_while_still_typing_in_a_field_asks_to_save() {
 }
 
 #[test]
+fn reduce_quality_chooser_keeps_form_typing() {
+    let dir = scratch("reduce-quality");
+    let out = dir.join("reduced.pdf");
+    let (mut h, files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", &out);
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Typed before reducing".into()));
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    h.run_steps(2);
+    assert!(files.requests().is_empty());
+    assert!(h.state().optimize_run.is_none());
+
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "name"), ["Typed before reducing"]);
+    assert_eq!(files.requests().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reduce_quality_is_remembered_when_form_validation_refuses_the_run() {
+    use egui_kittest::kittest::NodeT;
+    let dir = scratch("reduce-quality-rejected");
+    let (mut h, files) = scripted_harness("order.pdf", validated_form(), "150", &dir.join("reduced.pdf"));
+    click_field(&mut h, "qty", 0);
+    h.event(egui::Event::Text("1000".into()));
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(3);
+
+    assert!(files.requests().is_empty());
+    assert!(h.state().optimize_run.is_none());
+    assert_eq!(value(&h, "qty"), ["4"]);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    let print = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print");
+    assert_eq!(print.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn close_all_saves_text_typed_in_a_tab_that_is_no_longer_active() {
     let dir = scratch("close-all");
     let out = dir.join("first.pdf");
@@ -1285,6 +1333,65 @@ fn pressing_another_text_field_validates_the_refused_value_once() {
     assert_eq!(value(&h, "qty"), ["4"]);
     let focus = h.state().views[0].session.forms.focus.clone().expect("the pressed field is open");
     assert_eq!((focus.name.as_str(), focus.text.as_str()), ("note", ""));
+}
+
+/// Review on #4525: a click on a link commits the field being typed in before the link's actions
+/// run, on its own. A value the field's validate action rejects is dropped and the link is not
+/// followed: the click went to the field; inside the link's batch of edits the refusal took the
+/// batch with it, and the hide action didn't run either. A value the field takes goes in, and the link's
+/// hide action runs after it.
+#[test]
+fn a_link_clicked_while_typing_a_refused_value_keeps_the_typing() {
+    let form = || {
+        pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /V (4) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if (event.value > 100) { app.alert('At most 100'); event.rc = false; }) >> >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /V (shown) /Rect [20 300 280 322] /P 3 0 R /F 4 >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 200 280 240] /Border [0 0 0] /A << /S /Hide /T (note) >> >>",
+        ])
+    };
+    let note_hidden = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let doc = pdfcraft_cos::Document::open(s.session.save_bytes(s.views[0].id).unwrap()).unwrap();
+        doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0) & 2 != 0
+    };
+    for (typed, refused) in [("500", true), ("0", false)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let ctx = egui::Context::default();
+            let mut app = crate::control::new_app();
+            app.set_option(&ctx, "language", "en").unwrap();
+            app.open_bytes(&ctx, "order.pdf", None, form()).unwrap();
+            app.set_option(&ctx, "left", "closed").unwrap();
+            app.set_option(&ctx, "zoom", "150").unwrap();
+            app
+        });
+        h.run_steps(6);
+        click_field(&mut h, "qty", 0);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+        let link = {
+            let r = h.state().views[0].page_screen_rect(0).expect("the page is on screen");
+            let k = r.width() / 300.0;
+            r.min + egui::vec2(150.0 * k, (400.0 - 220.0) * k)
+        };
+        click_at(&mut h, link);
+        if refused {
+            assert_eq!(card_count(&h), 1, "the script refused 4500");
+            // A value the validate action rejects is dropped, as other readers do: the field
+            // keeps its value and its editor doesn't reopen with the typing.
+            let focus = h.state().views[0].session.forms.focus.clone();
+            assert!(focus.as_ref().is_none_or(|f| f.name != "qty"), "{focus:?}");
+            assert_eq!(value(&h, "qty"), ["4"]);
+            assert!(!note_hidden(&h), "the link was not followed");
+        } else {
+            assert_eq!(value(&h, "qty"), ["40"], "the typing went in");
+            assert!(note_hidden(&h), "and the link hid the note");
+        }
+    }
 }
 
 /// `validated_form` plus a plain text field, `note`, under `qty`.
