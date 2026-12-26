@@ -240,6 +240,7 @@ pub const WORDINGS: &[&str] = &[
     "The certificate of {} is not a CA certificate that may issue certificates, so it is not used to vouch for {}.",
     "The certificate of {} has critical extensions PdfCraft does not recognize, so it is not used to vouch for {}.",
     "The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.",
+    "The certificate of {} is limited to purposes the signer's certificate does not use, so it is not used to vouch for {}.",
     "The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.",
     "The signer's identity is unknown because it has not been included in your list of trusted certificates and none of its parent certificates are trusted certificates.",
     "The signer's identity is valid.",

@@ -103,6 +103,42 @@ fn crl_entry_may_be_lifted(tbs: &[u8], serial: &[u8]) -> bool {
     not_permanent(reason())
 }
 
+const EXT_DELTA_CRL_INDICATOR: &str = "2.5.29.27";
+const EXT_ISSUING_DISTRIBUTION_POINT: &str = "2.5.29.28";
+
+/// Whether the signed `tbsCertList` does not list every certificate of its issuer: a delta CRL
+/// (`deltaCRLIndicator`), or one whose `issuingDistributionPoint` limits it to user certificates,
+/// CA certificates, attribute certificates or some reasons, or makes it indirect. Such a list
+/// proves nothing by leaving a serial out. One that cannot be read counts as partial.
+fn crl_is_partial(tbs: &[u8]) -> bool {
+    let partial = || -> Result<bool, SignError> {
+        let fields = Tlv::parse_all(tbs)?.children()?;
+        // crlExtensions are the `[0]` after the revoked certificates.
+        let Some(extensions) = fields.iter().find(|t| t.tag == tag::ctx(0)) else { return Ok(false) };
+        for ext in extensions.inner()?.children()? {
+            let x = ext.children()?;
+            match x.first().map(|o| o.oid()).transpose()?.as_deref() {
+                Some(EXT_DELTA_CRL_INDICATOR) => return Ok(true),
+                Some(EXT_ISSUING_DISTRIBUTION_POINT) => {
+                    let value = x.last().ok_or_else(bad_reason)?.octets("issuingDistributionPoint")?;
+                    // onlyContainsUserCerts [1], onlyContainsCACerts [2], onlySomeReasons [3],
+                    // indirectCRL [4], onlyContainsAttributeCerts [5]; a distributionPoint [0] alone
+                    // covers every certificate. A boolean given as FALSE limits nothing.
+                    for field in Tlv::parse_all(&value)?.children()? {
+                        let limits = |n: u8| field.tag == tag::ctx_prim(n);
+                        if (1..=5).any(limits) && (field.tag == tag::ctx_prim(3) || field.value.iter().any(|b| *b != 0)) {
+                            return Ok(true);
+                        }
+                    }
+                }
+                _ => {}
+            }
+        }
+        Ok(false)
+    };
+    partial().unwrap_or(true)
+}
+
 /// For each of the `count` SingleResponses in the signed `ResponseData`, in order, whether its
 /// revoked status may not be a permanent revocation (see [`not_permanent`]). Each flag is read
 /// at parse time and kept with its response, so it stays with the entry it was read from.
@@ -234,6 +270,8 @@ impl CertificateList {
         }
         match entry {
             Some((_, t)) => RevocationStatus::Revoked { at: *t },
+            // A list that is not the issuer's whole list says nothing about a serial it omits.
+            None if crl_is_partial(&self.tbs) => RevocationStatus::Unknown,
             None => RevocationStatus::Good,
         }
     }
@@ -685,5 +723,34 @@ mod shared_crl_tests {
         }
         compare(&vec![0; MAX_EVIDENCE]);
         compare(&vec![0; MAX_EVIDENCE + 1]);
+    }
+}
+
+#[cfg(test)]
+mod partial_crl_tests {
+    use super::*;
+    use crate::der;
+
+    /// A `tbsCertList`-shaped sequence whose `crlExtensions` are one extension `oid` with `value`.
+    fn tbs_with(oid: &str, value: &[u8]) -> Vec<u8> {
+        let extension = der::seq(&[&der::oid(oid), &der::octets(value)]);
+        der::seq(&[&der::int(1), &der::explicit(0, &der::seq(&[&extension]))])
+    }
+
+    /// A list that leaves a serial out proves nothing about it unless it covers the whole issuer.
+    #[test]
+    fn delta_and_limited_lists_do_not_prove_a_certificate_good() {
+        assert!(!crl_is_partial(&der::seq(&[&der::int(1)])), "no extensions");
+        assert!(crl_is_partial(&tbs_with(EXT_DELTA_CRL_INDICATOR, &der::int(5))), "a delta CRL");
+        // onlyContainsUserCerts [1] TRUE, onlyContainsCACerts [2] TRUE, indirectCRL [4] TRUE.
+        for n in [1u8, 2, 4, 5] {
+            let limited = der::seq(&[&der::tlv(tag::ctx_prim(n), &[0xff])]);
+            assert!(crl_is_partial(&tbs_with(EXT_ISSUING_DISTRIBUTION_POINT, &limited)), "[{n}]");
+        }
+        // A distribution point alone, or a limit given as FALSE, covers every certificate.
+        let whole = der::seq(&[&der::tlv(tag::ctx(0), &der::tlv(tag::ctx(0), &der::tlv(tag::ctx_prim(6), b"http://crl")))]);
+        assert!(!crl_is_partial(&tbs_with(EXT_ISSUING_DISTRIBUTION_POINT, &whole)));
+        let false_limit = der::seq(&[&der::tlv(tag::ctx_prim(1), &[0x00])]);
+        assert!(!crl_is_partial(&tbs_with(EXT_ISSUING_DISTRIBUTION_POINT, &false_limit)));
     }
 }
