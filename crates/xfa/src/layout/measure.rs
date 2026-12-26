@@ -280,6 +280,10 @@ impl Layouter<'_> {
     /// `ctx` is the field's own and `outer_para` the paragraph around it, which its caption takes.
     fn field_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
         let font = ctx.font.apply(&f.common.font);
+        if let Some(joined) = self.inline_text(f, ctx, || ctx.som.clone()) {
+            let width = (inner_w - f.ui_margin.horizontal()).max(1.0);
+            return self.value_height(&joined, width, ctx) + f.ui_margin.vertical();
+        }
         // An empty multi-line field is three lines tall, unless it gives a minimum height (`minH`,
         // XFA 3.3 p. 731): then that is where it starts, as a growable table cell does, and one
         // line below it; its text, when there is more, still grows it.

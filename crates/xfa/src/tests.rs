@@ -9595,3 +9595,30 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
 }
+
+#[test]
+fn an_inline_caption_shares_the_first_line_and_frees_the_full_width_below() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"
+        <field name="note" access="nonInteractive" w="105pt">
+          <caption placement="inline" reserve="60pt"><font weight="bold"/><value><text>Note: </text></value></caption>
+          <ui><textEdit/></ui><value><text>Default</text></value>
+        </field>
+        <field name="next" w="1in" h="20pt"><ui><textEdit/></ui></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+        <xfa:data><form><note>First line and more words on another line for this notice</note></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let page = &form.pages[0];
+    let spans: Vec<_> = page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
+    let label = spans.iter().find(|s| s.text.contains("Note")).unwrap();
+    let first = spans.iter().find(|s| s.text.contains("First")).unwrap();
+    assert_eq!(label.baseline, first.baseline);
+    assert!(label.face.bold && !first.face.bold);
+    assert!(spans.iter().any(|s| s.baseline > first.baseline && s.x < first.x && s.x <= label.x));
+    assert!(spans.iter().all(|s| s.baseline < widgets(page)[0].rect.y));
+}
