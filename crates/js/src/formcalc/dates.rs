@@ -291,7 +291,8 @@ pub(super) fn format_date(y: i64, m: u32, d: u32, picture: &str) -> String {
 /// of the FormCalc time scale is midnight GMT, independent of the local zone.
 pub(super) fn current_time() -> Option<i64> {
     #[cfg(not(target_arch = "wasm32"))]
-    let millis = chrono::Utc::now().timestamp_millis();
+    // Not `Utc::now()`, which panics on a clock set before 1970.
+    let millis = chrono::DateTime::<chrono::Utc>::from(std::time::SystemTime::now()).timestamp_millis();
     #[cfg(target_arch = "wasm32")]
     let millis = {
         let now = js_sys::Date::now();
