@@ -51,7 +51,7 @@ struct StripEntry {
 /// The strip of `place`: its tabs (with group pills) in pane order, then (main strip only) Combine files.
 pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     if place == Place::Main && vertical_only(app) {
-        open_button(ui);
+        Button::command("file.open").label(open_button_label()).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui);
         return;
     }
     let (entries, seen_groups, has_combine) = build_strip_entries(app, ui, place);
@@ -227,10 +227,6 @@ fn open_button_label() -> String {
     }
 }
 
-fn open_button(ui: &mut egui::Ui) -> egui::Rect {
-    Button::command("file.open").label(open_button_label()).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui).response.rect
-}
-
 fn show_strip_row<'a>(
     ui: &mut egui::Ui,
     place: Place,
@@ -269,7 +265,15 @@ fn show_strip_row<'a>(
         let layout =
             if rtl != align_end { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
         let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
-        let shown_open = ui.scope_builder(builder, open_button);
+        let shown_open = ui.scope_builder(builder, |ui| {
+            Button::command("file.open")
+                .label(open_button_label())
+                .variant(craft::theme::Variant::GHOST)
+                .icon(IconId::new("plus"))
+                .show(ui)
+                .response
+                .rect
+        });
         let drawn = shown_open.response.rect.width();
         let open = shown_open.inner;
         if all_show {
