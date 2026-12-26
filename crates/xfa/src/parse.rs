@@ -855,11 +855,12 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
     let calculation = child(n, "calculate");
-    let calculate = calculation.and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate"));
-    // Designer templates can leave instructions in a calculation stub.
-    // Keep literal expressions (including strings) but ignore comments.
-    let calculation_locked = calculate.as_ref().is_some_and(|s| !code_of(&s.text, s.formcalc).trim().is_empty())
-        && matches!(calculation.and_then(|c| c.attribute("override")), None | Some("error" | "ignore"));
+    // A calculation stub should neither lock the field nor run after a manual edit.
+    let calculate = calculation
+        .and_then(|c| child(c, "script"))
+        .map(|s| parse_script(s, "calculate"))
+        .filter(|s| !code_of(&s.text, s.formcalc).trim().is_empty());
+    let calculation_locked = calculate.is_some() && matches!(calculation.and_then(|c| c.attribute("override")), None | Some("error" | "ignore"));
     let validate_message = validate_el
         .and_then(|v| child(v, "message"))
         .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
@@ -1275,7 +1276,7 @@ fn code_of(script: &str, formcalc: bool) -> String {
         let line_comment = (c == '/' && chars.peek() == Some(&'/')) || (formcalc && c == ';');
         if line_comment {
             for n in chars.by_ref() {
-                if matches!(n, '\n' | '\r') || (!formcalc && matches!(n, '\u{2028}' | '\u{2029}')) {
+                if n == '\n' || (!formcalc && matches!(n, '\r' | '\u{2028}' | '\u{2029}')) {
                     out.push('\n');
                     break;
                 }

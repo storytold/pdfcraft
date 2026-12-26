@@ -45,6 +45,9 @@ fn empty_calculations_leave_inputs_editable() {
         let form = layout_xml(&xml).unwrap();
         let total = form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap();
         assert!(!total.read_only, "{calculation}");
+        let (tpl, _) = parse(&xml).unwrap();
+        let live = form_tree(&tpl, None, &Overrides::default());
+        assert!(!live.events.iter().any(|e| e.activity == "calculate" && e.som.ends_with(".total[0]")), "{calculation}");
     }
     let xml = template.replace("qty.rawValue * price.rawValue", r#"// note&#x2028;"// literal value""#);
     let form = layout_xml(&xml).unwrap();
@@ -5534,6 +5537,11 @@ fn page_roles_come_from_layout_ready_scripts() {
 </subform></template></xdp:xdp>"##;
     let (tpl, _) = parse(xdp).unwrap();
     assert_eq!(tpl.page_roles, vec![("no".to_string(), PageRole::Number)]);
+    let commented = xdp.replace(
+        r#"<script contentType="application/x-javascript">this.rawValue = xfa.layout.page(this);</script>"#,
+        "<script>; note&#13;$ = xfa.layout.page($)&#10;$ = 7</script>",
+    );
+    assert!(parse(&commented).unwrap().0.page_roles.is_empty());
 }
 
 /// A `layout:ready` script is an activity of its own (`layoutReady`), told apart from `form:ready`
