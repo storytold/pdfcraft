@@ -71,14 +71,24 @@ pub(crate) fn sample(cos: &pdfcraft_cos::Document, info: &PageInfo, page: usize,
     ink.sort_by(by_luma);
     // The paper is the ring's median, so a table rule or a neighbouring letter in it doesn't count.
     let paper = paper.get(paper.len() / 2).copied().unwrap_or([1.0; 3]);
-    // The ink is the average of the word's darkest pixels; a box without any is printed in black.
-    let darkest = ink.get(..ink.len().div_ceil(8)).unwrap_or_default();
-    let ink = if darkest.is_empty() {
-        [0.0; 3]
-    } else {
-        let sum = darkest.iter().fold([0.0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
-        sum.map(|v| v / darkest.len() as f64)
+    // Keep the darkest eighth for ordinary print. If it is just paper, try the lightest
+    // eighth: a scanned heading can be light lettering on a dark background.
+    const MIN_CONTRAST: f64 = 0.25;
+    let count = ink.len().div_ceil(8);
+    let average = |pixels: &[[f64; 3]]| {
+        let sum = pixels.iter().fold([0.0; 3], |s, c| [s[0] + c[0], s[1] + c[1], s[2] + c[2]]);
+        sum.map(|v| v / pixels.len().max(1) as f64)
     };
-    let ink = if luma(&paper) - luma(&ink) < 0.25 { [0.0; 3] } else { ink };
+    let paper_luma = luma(&paper);
+    let dark = average(ink.get(..count).unwrap_or_default());
+    let ink = if paper_luma - luma(&dark) >= MIN_CONTRAST {
+        dark
+    } else {
+        let light = average(ink.get(ink.len() - count..).unwrap_or_default());
+        let contrast = luma(&light) - paper_luma;
+        // A reflection can brighten an otherwise faded word. Use the light sample only
+        // when it also stands out more than the existing black fallback (luma zero).
+        if contrast >= MIN_CONTRAST && contrast > paper_luma { light } else { [0.0; 3] }
+    };
     Some((paper, ink))
 }
