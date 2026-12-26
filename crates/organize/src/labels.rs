@@ -508,13 +508,24 @@ pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyl
     // `old` starts at page 0, so a range is always found.
     let at = |p: usize| old.iter().rev().find(|r| r.start <= p).cloned().unwrap_or_else(default_range);
     let mut ranges: Vec<LabelRange> = old.iter().filter(|r| r.start < from).cloned().collect();
-    ranges.push(LabelRange { start: from, style, prefix: prefix.to_string(), first: first.max(1) });
+    let edited = LabelRange { start: from, style, prefix: prefix.to_string(), first: first.max(1) };
+    ranges.push(edited.clone());
     if to + 1 < n {
         let r = at(to + 1);
-        let first = r.number(to + 1)?;
-        ranges.push(LabelRange { start: to + 1, first, ..r });
+        // A page left alone keeps its label; one whose label doesn't fit shows its physical number.
+        let tail = match r.number(to + 1) {
+            Ok(first) => LabelRange { start: to + 1, first, ..r },
+            Err(_) => source_physical_range(to + 1, to + 1),
+        };
+        ranges.push(tail);
         ranges.extend(old.iter().filter(|r| r.start > to + 1).cloned());
     }
+    // Only the labels this edit gives must fit. The pages after `to` keep the labels they had, and
+    // a label of the document's own that doesn't fit (one an insert pushed past 32 bits, or one
+    // that already did not) shows its physical number, as it does when read.
+    edited.label(from)?;
+    let probe = LabelRange { start: to + 1, style: LabelStyle::None, prefix: String::new(), first: 1 };
+    check_spans(&[edited, probe], to + 1)?;
     // Drop ranges that only continue the previous one.
     let mut merged: Vec<LabelRange> = Vec::new();
     let mut prefix_left = MAX_PREFIX_TOTAL_BYTES;
@@ -525,7 +536,12 @@ pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyl
     if merged.len() == 1 && merged[0] == default_range() {
         merged.clear();
     }
-    set_page_label_ranges(doc, &merged)
+    if merged.is_empty() {
+        return set_page_label_ranges(doc, &merged);
+    }
+    // The entry and prefix limits were checked as the ranges were merged.
+    let root = pages_root(doc).and_then(|_| doc.root().ok_or(OrganizeError::NoPageTree))?;
+    write_label_tree(doc, root, &merged)
 }
 
 fn push_merged_range(merged: &mut Vec<LabelRange>, prefix_left: &mut usize, r: LabelRange) -> Result<(), OrganizeError> {

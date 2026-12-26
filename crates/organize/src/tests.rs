@@ -2821,6 +2821,39 @@ fn deleting_pages_is_never_refused_over_page_labels() {
     assert_eq!(labels_of_pages(&d, &[last]), label);
 }
 
+/// Number Pages checks only the labels it gives: a page it leaves alone whose label doesn't fit (here
+/// one an insert pushed past 32 bits) shows its physical number and doesn't refuse the edit.
+#[test]
+fn number_pages_is_not_refused_over_labels_it_leaves_alone() {
+    use crate::{LabelRange, LabelStyle::*};
+    let make = || {
+        let mut d = flat_doc(2);
+        let ranges = [
+            LabelRange { start: 0, style: Decimal, prefix: String::new(), first: u32::MAX },
+            LabelRange { start: 1, style: Decimal, prefix: "x".into(), first: 1 },
+        ];
+        crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+        // The second range moves to page 2, so the first now runs past the last 32-bit number.
+        crate::insert_blank_page(&mut d, 1, 300.0, 400.0).unwrap();
+        d
+    };
+    assert_eq!(crate::page_labels(&make()).unwrap(), ["4294967295", "2", "x1"]);
+    // Relabelling the last page, the first page, or the page before the one that doesn't fit.
+    let mut d = make();
+    crate::number_pages(&mut d, 2, 2, LowerRoman, "", 1).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["4294967295", "2", "i"]);
+    let mut d = make();
+    crate::number_pages(&mut d, 0, 0, Decimal, "", 1).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "2", "x1"]);
+    // What the edit gives itself must still fit, and a refused edit changes nothing.
+    let mut d = make();
+    let before = d.modified_objects();
+    assert!(crate::number_pages(&mut d, 1, 2, Decimal, "", u32::MAX).is_err());
+    assert_eq!(d.modified_objects(), before);
+    crate::number_pages(&mut d, 2, 2, Decimal, "", u32::MAX).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["4294967295", "2", "4294967295"]);
+}
+
 /// Replace Pages borrows its copies only for what they show, so their brief stay at the end of
 /// the document doesn't move or check the labels: a range starting past the last page is fine.
 #[test]
