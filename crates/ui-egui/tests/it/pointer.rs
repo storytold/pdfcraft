@@ -385,23 +385,165 @@ fn a_drag_from_text_onto_a_link_selects_the_text() {
     assert!(selected.contains("example.org"), "the drag selected across the link: {selected:?}");
 }
 
+fn page_backdrop(matrix: &str, text: &str) -> Vec<u8> {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nA\nendstream";
+    let content = stream(&format!("q {matrix} cm /Scan Do Q {text}"));
+    pdf(&[
+        CATALOG,
+        PAGES,
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Scan 5 0 R >> /Font << /F1 6 0 R >> >> >>",
+        &content,
+        image,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
+    ])
+}
+
+fn text_over_page_image(mode: u8) -> Vec<u8> {
+    page_backdrop("300 0 0 400 0 0", &format!("BT /F1 12 Tf {mode} Tr 40 300 Td (ONE TWO SIX END) Tj ET"))
+}
+
+#[test]
+fn reading_click_on_a_scan_margin_never_picks_the_background() {
+    let mut h = open(text_over_page_image(3), "150", false);
+    let blank = at(&h, 27.0, 180.0);
+    mouse_click(&mut h, blank);
+    assert!(h.state().views[0].session.picked_image.is_none(), "blank part of a searchable scan");
+}
+
+#[test]
+fn reading_click_on_an_image_only_page_leaves_it_unselected() {
+    let mut h = open(page_backdrop("300 0 0 400 0 0", ""), "100", false);
+    let mid = at(&h, 150.0, 200.0);
+    mouse_click(&mut h, mid);
+    h.run_steps(8);
+    assert!(h.state().views[0].session.picked_image.is_none(), "scan with no glyphs");
+}
+
+#[test]
+fn reading_click_near_a_word_does_not_pick_a_scan_with_print_margins() {
+    let mut h = open(page_backdrop("278 0 0 376 11 12", "BT /F1 12 Tf 0 Tr 40 300 Td (MINT) Tj ET"), "125", false);
+    let between_lines = at(&h, 70.0, 292.0);
+    mouse_click(&mut h, between_lines);
+    assert!(h.state().views[0].session.picked_image.is_none(), "page picture just inside the crop box");
+}
+
+#[test]
+fn reading_click_on_a_photo_in_the_page_still_picks_the_photo() {
+    let mut h = open(page_backdrop("180 0 0 150 60 115", ""), "150", false);
+    let mid = at(&h, 150.0, 200.0);
+    mouse_click(&mut h, mid);
+    assert!(h.state().views[0].session.picked_image.is_some(), "an ordinary inset photo");
+}
+
+/// A 300×400 page drawn by one Form at twice the Form's size, as programs that place a page on another write it. `art`
+/// draws the pictures /Main (3×2 pixels) and /Small (one pixel).
+fn page_from_a_form(art: &str) -> Vec<u8> {
+    let picture = |width: usize, height: usize| {
+        let samples = "A".repeat(width * height);
+        format!(
+            "<< /Type /XObject /Subtype /Image /Width {width} /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 8 /Length {} >>\nstream\n{samples}\nendstream",
+            samples.len()
+        )
+    };
+    let form = format!(
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 150 200] /Matrix [2 0 0 2 0 0] /Resources << /XObject << /Main 6 0 R /Small 7 0 R >> >> /Length {} >>\nstream\n{art}\nendstream",
+        art.len()
+    );
+    pdf(&[
+        CATALOG,
+        PAGES,
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Art 5 0 R >> >> >>",
+        &stream("/Art Do"),
+        &form,
+        &picture(3, 2),
+        &picture(1, 1),
+    ])
+}
+
+/// Artwork as large as the page is no backdrop in itself: a click picks the picture in it that Copy takes.
+#[test]
+fn reading_click_on_a_photo_in_page_sized_artwork_picks_the_photo() {
+    // A part of a page-sized picture shows on the page at x 60..240, y 115..265, and another picture at x 20..80, y 340..380.
+    let mut h = open(page_from_a_form("q 30 57.5 90 75 re W n 150 0 0 200 0 0 cm /Main Do Q q 30 0 0 20 10 170 cm /Small Do Q"), "150", false);
+    let photo = at(&h, 150.0, 200.0);
+    mouse_click(&mut h, photo);
+    let [left, bottom, right, top] = h.state().views[0].session.picked_image.expect("a photo smaller than the page").rect;
+    assert!(left > 50.0 && bottom > 105.0 && right < 250.0 && top < 275.0, "the photo is marked, not the page: {left} {bottom} {right} {top}");
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+    let (_, file) = h.state().last_copied_file.clone().expect("the photo was copied");
+    assert_eq!(image::load_from_memory(&file).unwrap().width(), 3, "Copy gives the picture that was clicked");
+    // Copy would give the photo here too, so these clicks pick nothing.
+    for beside in [at(&h, 50.0, 360.0), at(&h, 150.0, 60.0)] {
+        mouse_click(&mut h, beside);
+        assert!(h.state().views[0].session.picked_image.is_none(), "the other picture, and a gap");
+    }
+}
+
+#[test]
+fn reading_click_on_a_scan_in_page_sized_artwork_leaves_it_unselected() {
+    let mut h = open(page_from_a_form("q 150 0 0 200 0 0 cm /Main Do Q q 90 0 0 75 30 57.5 cm /Small Do Q"), "150", false);
+    for spot in [at(&h, 150.0, 60.0), at(&h, 150.0, 200.0)] {
+        mouse_click(&mut h, spot);
+        assert!(h.state().views[0].session.picked_image.is_none(), "the scan, and a picture on it");
+    }
+}
+
+#[test]
+fn a_click_on_text_does_not_select_the_page_image() {
+    for mode in [0, 3] {
+        let mut h = open(text_over_page_image(mode), "150", false);
+        let word = at(&h, 40.0 + 4.5 * 7.2, 304.0);
+        assert_eq!(wait_for_cursor(&mut h, word, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text);
+        mouse_click(&mut h, word);
+        assert!(h.state().views[0].session.picked_image.is_none(), "the I-beam was over text (Tr {mode})");
+        assert!(h.state().views[0].selected_text().is_none());
+    }
+}
+
+#[test]
+fn clearing_text_does_not_select_the_page_image() {
+    let mut h = open(text_over_page_image(0), "150", false);
+    let start = at(&h, 40.0 + 4.5 * 7.2, 304.0);
+    let end = at(&h, 40.0 + 10.5 * 7.2, 304.0);
+    let blank = at(&h, 150.0, 180.0);
+    mouse_drag(&mut h, start, end - start);
+    assert_eq!(h.state().views[0].selected_text().as_deref(), Some("TWO SIX"));
+    mouse_click(&mut h, blank);
+    assert!(h.state().views[0].selected_text().is_none());
+    assert!(h.state().views[0].session.picked_image.is_none());
+}
+
+#[test]
+fn the_press_anchor_is_not_highlighted_until_a_drag_starts() {
+    let mut h = open(linked_text_pdf(), "150", false);
+    crate::support::settle(&mut h);
+    let word = at(&h, 200.0, 303.0);
+    let end = at(&h, 172.0, 303.0);
+    assert_eq!(wait_for_cursor(&mut h, word, |c| c == egui::CursorIcon::Text), egui::CursorIcon::Text);
+    let crop = |h: &mut Harness<'_, PdfCraftApp>| {
+        let shot = h.render().unwrap();
+        image::imageops::crop_imm(&shot, word.x as u32 - 10, word.y as u32 - 10, 20, 20).to_image()
+    };
+    let idle = crop(&mut h);
+    h.drag_at(word);
+    h.run_steps(2);
+    assert!(crop(&mut h) == idle, "a stationary press must not flash a single letter");
+    h.hover_at(end);
+    h.run_steps(2);
+    assert!(crop(&mut h) != idle, "the actual drag must still paint the selection");
+    h.drop_at(end);
+    h.run_steps(2);
+    assert!(h.state().views[0].selected_text().is_some());
+}
+
 /// A scanned page can have a page-sized image plus recognized text drawn in invisible rendering mode.
 #[test]
 fn dragging_across_invisible_ocr_text_selects_the_words_instead_of_the_scan() {
-    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 1 >>\nstream\nA\nendstream";
-    let content = stream("q 300 0 0 400 0 0 cm /Scan Do Q BT /F1 12 Tf 3 Tr 40 300 Td (ONE TWO SIX END) Tj ET");
-    let bytes = pdf(&[
-        CATALOG,
-        PAGES,
-        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Scan 4 0 R >> /Font << /F1 5 0 R >> >> /Contents 6 0 R >>",
-        image,
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Encoding /WinAnsiEncoding >>",
-        &content,
-    ]);
-    let mut h = open(bytes, "150", false);
+    let mut h = open(text_over_page_image(3), "150", false);
     let background = at(&h, 150.0, 180.0);
-    mouse_click(&mut h, background);
-    assert!(h.state().views[0].session.picked_image.is_some(), "a click on the scan still picks its image");
+    crate::support::pick_page_picture(&mut h, background);
+    assert!(h.state().views[0].session.picked_image.is_some(), "a deliberate pick still selects the scan");
 
     // In 12 pt Courier each glyph is 7.2 points wide. Start inside the T and release inside the X.
     let start = at(&h, 40.0 + 4.5 * 7.2, 304.0);
@@ -1838,7 +1980,8 @@ fn a_camera_click_on_another_page_moves_the_quadrilateral_there() {
 fn a_camera_click_released_off_its_page_moves_nothing() {
     let (mut h, seam) = touching_pages(|app| app.quick_tool = QuickTool::EnhanceCamera);
     assert_eq!(h.state().views[0].session.camera.map(|q| q.page), Some(0), "it starts on the current page");
-    let (press, release, back) = (seam + egui::vec2(0.0, 2.0), seam - egui::vec2(0.0, 2.0), seam + egui::vec2(0.0, 40.0));
+    // 2 px either side of the seam: 4 px in all would pass the click slop (3 px) and read as a drag.
+    let (press, release, back) = (seam + egui::vec2(0.0, 1.0), seam - egui::vec2(0.0, 1.0), seam + egui::vec2(0.0, 40.0));
     h.hover_at(press);
     h.run_steps(1);
     h.drag_at(press);

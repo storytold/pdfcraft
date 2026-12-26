@@ -707,7 +707,7 @@ fn resolve(h: &XHost, node: usize, path: &str, expr: &str) -> Vec<String> {
 /// in another). Empty when no part of it names a property, or the expression has more than
 /// [`super::model::MAX_DEPTH`] steps.
 pub(crate) fn resolve_into_props(h: &XHost, from: usize, expr: &str) -> Vec<(usize, String)> {
-    let segs: Vec<&str> = expr.trim().split('.').collect();
+    let segs: Vec<&str> = super::nodes::som_segments(expr.trim(), false).collect();
     if segs.len() > super::model::MAX_DEPTH {
         return Vec::new();
     }
