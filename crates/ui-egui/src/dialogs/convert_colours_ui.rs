@@ -1,12 +1,13 @@
 //! Print production ▸ Convert colours (Acrobat's Convert Colors): the target
 //! space, what to convert, the pages. Convert counts first and says what changed.
 
-use pdfcraft_engine::{ColourTarget, ConvertColours, DocId, Edit};
+use pdfcraft_engine::{ColourTarget, ColoursConverted, ConvertColours, DocId, Edit};
 
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
+use craft::ui::notices::PostedNotice;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 
@@ -121,16 +122,27 @@ impl PdfCraftApp {
         let pages = self.convert_colours_draft.range.pages(count, self.views[i].current(), &[]);
         let settings = self.convert_colours_draft.settings.clone();
         let found = self.session.count_colours(id, &pages, &settings);
-        if found.colours == 0 && found.images == 0 {
-            self.notify_tr("Nothing on those pages needed converting");
+        if (found.colours != 0 || found.images != 0) && !self.apply_edit(ctx, Edit::ConvertColours { pages, settings }) {
             return;
         }
-        if self.apply_edit(ctx, Edit::ConvertColours { pages, settings }) {
-            self.notify_fmt(
-                "Converted {c} colours and {i} pictures on {p} pages",
-                &[("c", &found.colours.to_string()), ("i", &found.images.to_string()), ("p", &found.pages.to_string())],
-            );
-        }
+        self.posted_notices.push(conversion_notice(&found));
+    }
+}
+
+/// A picture needing a different colour space can be left as it was, even on a pass with no edits.
+fn conversion_notice(found: &ColoursConverted) -> PostedNotice {
+    let left =
+        (found.images_left != 0).then(|| crate::i18n::fmt(tl!("Pictures left unconverted: {left}"), &[("left", &found.images_left.to_string())]));
+    if found.colours == 0 && found.images == 0 {
+        return PostedNotice::new(left.unwrap_or_else(|| tl!("Nothing on those pages needed converting").to_string()));
+    }
+    let notice = PostedNotice::new(crate::i18n::fmt(
+        tl!("Converted {c} colours and {i} pictures on {p} pages"),
+        &[("c", &found.colours.to_string()), ("i", &found.images.to_string()), ("p", &found.pages.to_string())],
+    ));
+    match left {
+        Some(left) => notice.message(left),
+        None => notice,
     }
 }
 
@@ -138,6 +150,37 @@ impl PdfCraftApp {
 mod tests {
     use super::*;
     use craft::pages::PageScope;
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn skipped_pictures_are_reported_on_conversion_and_on_a_repeat_pass() {
+        // One red vector fill and one 1-bit indexed picture. The fill converts to gray; the picture does not.
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << /XObject << /Im0 5 0 R >> >> /Contents 4 0 R >>")
+            .stream("", "1 0 0 rg 10 10 40 40 re f q 30 0 0 30 60 60 cm /Im0 Do Q")
+            .stream(
+                "/Type /XObject /Subtype /Image /ColorSpace [/Indexed /DeviceRGB 1 <FF00000000FF>] /BitsPerComponent 1 /Width 2 /Height 1",
+                [0x40],
+            )
+            .build();
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        crate::i18n::set_current(crate::i18n::Lang::EN);
+        app.open_bytes(&ctx, "indexed.pdf", None, pdf).unwrap();
+        let (_, id) = app.active_ids().unwrap();
+        app.convert_colours_draft.settings.target = ColourTarget::Gray;
+        app.convert_colours(&ctx);
+        assert_eq!(
+            app.posted_notices.last(),
+            Some(&PostedNotice::new("Converted 1 colours and 0 pictures on 1 pages").message("Pictures left unconverted: 1"))
+        );
+        let generation = app.session.get(id).unwrap().edit_generation();
+        app.convert_colours(&ctx);
+        assert_eq!(app.posted_notices.last(), Some(&PostedNotice::new("Pictures left unconverted: 1")));
+        assert_eq!(app.session.get(id).unwrap().edit_generation(), generation, "no empty undo step");
+    }
 
     #[test]
     fn a_page_range_does_not_follow_the_user_to_another_document() {
