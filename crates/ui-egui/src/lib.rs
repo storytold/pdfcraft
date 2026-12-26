@@ -879,6 +879,7 @@ pub struct PdfCraftApp {
     /// host's file), held while a prompt, dialog or open is under way so that they don't take its
     /// place.
     pub(crate) startup_files: Vec<(String, std::sync::Arc<[u8]>)>,
+    pub(crate) pending_drops: app::PendingDrops,
     /// The home screen's community card was closed; it comes back next launch (not remembered).
     pub community_card_closed: bool,
     /// Embedded mode (web iframe with `?embedded`): hides external community links (#2490).

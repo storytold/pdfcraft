@@ -2287,6 +2287,65 @@ fn drop_files(h: &mut Harness<'static, PdfCraftApp>, files: Vec<Dropped>) {
 }
 
 #[test]
+fn image_dropped_on_an_open_page_is_added_before_a_mixed_pdf_opens() {
+    let source = fixture(1);
+    let mut h = paragraph_drag_harness(source, 0);
+    let id = h.state().views[0].id;
+    let mut png = Vec::new();
+    image::RgbImage::from_pixel(1, 1, image::Rgb([40, 140, 220])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
+    drop_files(&mut h, vec![Dropped("other.pdf", fixture(1)), Dropped("photo.PNG", png)]);
+    h.run_steps(4);
+    let app = h.state();
+    assert_eq!(app.views.len(), 2);
+    assert_eq!(app.session.get(id).unwrap().added().len(), 1);
+    let other = app.session.get(app.views[1].id).unwrap();
+    assert_eq!(other.name, "other.pdf");
+    assert!(other.added().is_empty(), "the PDF never receives the image edit");
+}
+
+/// Dropping an image on an imported image page is an edit; undo restores the clean import.
+#[test]
+fn dropping_onto_an_imported_image_prompts_to_save_until_undone() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = scripted_app();
+        app.set_option(&cc.egui_ctx, "language", "en").unwrap();
+        app
+    });
+    h.run_steps(3);
+    // The imported page must have room for the editor’s one-point minimum placement.
+    let png = |color| {
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(32, 24, image::Rgb(color)).write_to(&mut bytes, image::ImageFormat::Png).unwrap();
+        bytes.into_inner()
+    };
+    drop_files(&mut h, vec![Dropped("photo.png", png([40, 140, 220]))]);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 1);
+    let id = h.state().views[0].id;
+    let clean_title = h.state().window_title.clone();
+    assert!(!clean_title.contains('•'), "the pristine dropped image is not marked as unsaved");
+
+    drop_files(&mut h, vec![Dropped("another.png", png([220, 100, 40]))]);
+    h.run_steps(4);
+    assert_eq!(h.state().views.len(), 1, "an image dropped onto the page is not opened in a new tab");
+    assert_eq!(h.state().session.get(id).unwrap().added().len(), 1, "the image was inserted on the open page");
+    assert_ne!(h.state().window_title, clean_title, "the title marks the edited import as unsaved");
+    let ctx = h.ctx.clone();
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().dialogs.is_open::<craft::ui::dialog::HostedUnsavedChangesDialog>(), "the edited import prompts to save");
+    h.state_mut().dialogs.cancel::<craft::ui::dialog::HostedUnsavedChangesDialog>(&ctx);
+    h.run_steps(3);
+
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    assert_eq!(h.state().window_title, clean_title, "undo restores the clean title");
+    assert!(h.state().session.get(id).unwrap().added().is_empty(), "undo removes the second image");
+    h.state_mut().request_close_tab(&ctx, 0);
+    assert!(h.state().views.is_empty(), "the restored import closes without asking to save");
+}
+
+#[test]
 fn files_dropped_between_pages_are_inserted_there() {
     let mut h = organize(3);
     // Over the gap between pages 1 and 2.

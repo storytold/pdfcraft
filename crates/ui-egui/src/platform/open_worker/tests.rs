@@ -521,6 +521,40 @@ fn tool_picker_keeps_picked_recipient_when_other_open_is_ready() {
     }
 }
 
+#[test]
+fn native_open_waits_for_the_accepted_image_drop_after_close_decision() {
+    for answer in ["Cancel", "Don't Save"] {
+        let mut rig = Rig::new();
+        let source = rig.h.state().views[0].id;
+        let ctx = rig.h.ctx.clone();
+        let other = TempFile::new("drop-close-other", "pdf", &fixture(1));
+        let mut bytes = std::io::Cursor::new(Vec::new());
+        image::RgbImage::from_pixel(1, 1, image::Rgb([40, 140, 220])).write_to(&mut bytes, image::ImageFormat::Png).expect("ordinary image");
+        let bytes = bytes.into_inner();
+        rig.h.state_mut().add_image(&ctx, "existing.png".into(), bytes.clone());
+        rig.h.state_mut().open_path(&other.path());
+        let mut image = craft::ui::runtime::drag::OsFile::default();
+        image.name = "dropped.png".into();
+        image.bytes = Some(bytes.into());
+        rig.h.state_mut().open_dropped(&ctx, vec![image]);
+        rig.h.state_mut().request_close_tab(&ctx, 0);
+        rig.release();
+        assert_eq!(rig.tabs(), 1);
+        assert_eq!(rig.h.state().session.get(source).expect("still open during decision").added().len(), 1);
+        rig.press(answer);
+        rig.h.run_steps(3);
+        let app = rig.h.state();
+        if answer == "Cancel" {
+            assert_eq!(app.session.get(source).expect("Cancel keeps source").added().len(), 2);
+        } else {
+            assert!(app.session.get(source).is_none());
+        }
+        assert_eq!(rig.active_name(), Some(other.name()));
+        let (_, opened) = app.active_ids().expect("PDF opened once decision finished");
+        assert!(app.session.get(opened).expect("new PDF").added().is_empty());
+    }
+}
+
 /// A tool chosen for a file opens with it whether the file is a PDF, text, or locked.
 #[test]
 fn inline_tool_open_keeps_its_command_for_pdf_conversion_and_password_retry() {

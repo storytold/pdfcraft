@@ -15,6 +15,9 @@ use crate::PdfCraftApp;
 /// Why files were picked.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum FilePurpose {
+    AddImages {
+        page: usize,
+    },
     TextFont {
         page: usize,
     },
@@ -41,6 +44,7 @@ impl FilePurpose {
     /// The purpose string of a pick: picks of one purpose share a remembered folder.
     pub fn key(self) -> &'static str {
         match self {
+            Self::AddImages { .. } => "image",
             Self::TextFont { .. } => "text.font",
             Self::Combine => "combine",
             Self::InsertPages => "insert.pages",
@@ -57,7 +61,7 @@ impl FilePurpose {
 
     /// Insert and Replace edit the active document, at its selection.
     pub(crate) fn edits_active_document(self) -> bool {
-        matches!(self, Self::InsertPages | Self::ReplacePages | Self::TextFont { .. })
+        matches!(self, Self::InsertPages | Self::ReplacePages | Self::TextFont { .. } | Self::AddImages { .. })
     }
 }
 
@@ -74,6 +78,7 @@ pub(crate) struct InstalledFonts {
 fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
     let request = if multiple { PickRequest::open_many(purpose.key()) } else { PickRequest::open(purpose.key()) };
     match purpose {
+        FilePurpose::AddImages { .. } => request.filter(tl!("Images"), crate::content_ui::IMAGE_EXTENSIONS),
         FilePurpose::TextFont { .. } => request.filter("TrueType / OpenType font", &["ttf", "otf"]),
         FilePurpose::RedactWords => request.filter(tl!("Text"), &["txt"]),
         FilePurpose::CreateMultiple | FilePurpose::CreateMultipleSeparate | FilePurpose::InsertPages | FilePurpose::Combine => {
@@ -92,6 +97,16 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
 pub struct PickTarget {
     doc: DocId,
     generation: Option<u64>,
+}
+
+impl PickTarget {
+    /// A queued page target can follow an earlier image insertion that did not move its page.
+    /// Never refresh a stale target, a target in another document, or a target after a page edit.
+    pub(crate) fn follow_image_edit(&mut self, before: Self, after: Self) {
+        if *self == before && before.doc == after.doc {
+            *self = after;
+        }
+    }
 }
 
 /// What Split does once confirmed.
@@ -200,7 +215,9 @@ impl PdfCraftApp {
         // The document to edit is the one active now, not whichever is active when the pick is
         // answered (#167).
         let target = purpose.edits_active_document().then(|| self.pick_target(self.active_ids().map(|(_, id)| id))).flatten();
-        self.pick_file(picker_request(purpose, multiple), target, move |app, ctx, picked| app.use_picked(ctx, purpose, picked));
+        self.pick_file(picker_request(purpose, multiple), target, move |app, ctx, picked| {
+            app.use_picked(ctx, purpose, picked);
+        });
     }
 
     /// Use what a pick for `purpose` answered. A cancelled or unavailable picker changes nothing
@@ -298,21 +315,29 @@ impl PdfCraftApp {
 
     /// Files dropped on the Combine files tab join its list in the order dropped (see
     /// [`Self::add_dropped_to_combine`]); a folder adds the files in it and its subfolders.
-    pub(crate) fn drop_into_combine(&mut self, ctx: &egui::Context, files: Vec<OsFile>) {
+    pub(crate) fn finish_combine_drop(&mut self, ctx: &egui::Context, files: impl IntoIterator<Item = Result<OsFile, (String, String)>>) {
         let mut incoming = Vec::new();
-        for f in files {
+        for file in files {
+            let f = match file {
+                Ok(file) => file,
+                Err((name, e)) => {
+                    self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]);
+                    continue;
+                }
+            };
             let name = dropped_name(&f);
             // A file on disk is read from there, with when it was last modified.
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = f.path.as_deref().filter(|p| p.is_absolute()) {
-                if path.is_dir() {
+                if f.bytes.is_none() && path.is_dir() {
                     // After the files dropped before it.
                     self.add_dropped_to_combine(std::mem::take(&mut incoming));
                     self.add_folder_to_combine(ctx, path, true);
                     continue;
                 }
                 let modified = std::fs::metadata(path).and_then(|m| m.modified()).ok();
-                match std::fs::read(path) {
+                let bytes = f.bytes.as_ref().map_or_else(|| std::fs::read(path), |bytes| Ok(bytes.to_vec()));
+                match bytes {
                     Ok(bytes) => incoming.push(crate::combine_ui::Incoming { modified, ..crate::combine_ui::Incoming::new(name, bytes) }),
                     Err(e) => self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e.to_string())]),
                 }
@@ -348,6 +373,11 @@ impl PdfCraftApp {
     /// Use picked files (also the entry point for tests and automation).
     pub fn use_files(&mut self, ctx: &egui::Context, purpose: FilePurpose, files: Vec<(String, Vec<u8>)>) {
         match purpose {
+            FilePurpose::AddImages { page } => {
+                for (name, bytes) in files {
+                    self.add_image_on(ctx, page, name, bytes);
+                }
+            }
             FilePurpose::TextFont { page } => {
                 let Some((_, bytes)) = files.into_iter().next() else { return };
                 let bytes = Arc::new(bytes);

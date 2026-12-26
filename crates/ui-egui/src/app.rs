@@ -30,6 +30,7 @@ mod control;
 mod files;
 mod frame;
 mod input;
+pub(crate) use input::PendingDrops;
 mod keys;
 mod links;
 #[cfg(any(target_os = "macos", test))]
@@ -572,6 +573,7 @@ impl PdfCraftApp {
             pending_urls: Vec::new(),
             startup_superseded: false,
             startup_files: Vec::new(),
+            pending_drops: Default::default(),
             community_card_closed: false,
             embedded: false,
             renderer: None,
@@ -897,6 +899,7 @@ impl PdfCraftApp {
         self.process_picks(ctx);
         // PLAN: assumed PdfCraftApp::open_intake(&mut self, &egui::Context), which opens what the intake holds (pdf-shell-w13).
         self.open_intake(ctx);
+        self.process_window_drops(ctx);
         self.present_portfolios(ctx);
         self.script_tick(ctx);
         self.control_logic(ctx);

@@ -38,6 +38,8 @@ impl PdfCraftApp {
             let commands = crate::commands::catalog::command_input(self, ctx);
             FrameInput::new(self.root_env(ctx)).commands(commands).host(self.host.clone())
         });
+        #[cfg(target_arch = "wasm32")]
+        self.prepare_browser_drop(_raw);
         self.last_frame_active = self.active_ids().map(|(_, id)| id);
     }
 

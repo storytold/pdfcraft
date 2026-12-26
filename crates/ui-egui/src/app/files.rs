@@ -218,6 +218,12 @@ impl PdfCraftApp {
                 waiting.extend(remaining);
                 break;
             }
+            // A native read can have finished while an accepted drop waited for Save changes.
+            // Its tab must not take focus before the still-valid edit has had its turn.
+            if pending.activate && self.drop_edit_waiting() {
+                waiting.push(pending);
+                continue;
+            }
             let retry = self.password_retry == Some(pending.token);
             // Startup display overrides settle in request order, including a password retry.
             if flagged_retry && !retry && pending.display_override.is_some() {
@@ -694,12 +700,14 @@ impl PdfCraftApp {
         // waits for its answer, and opening it then would close the prompt. A file still
         // opening in the background (in the open worker, or a browser read of a drop or a
         // picked file) comes to the front when it arrives, so it is waited for too.
-        // On the web a drop or pick arrives as bytes and opens at once, so nothing is in flight.
+        // Browser drops can still be reading bytes for an edit of this portfolio.
         #[cfg(not(target_arch = "wasm32"))]
         let busy = self.modal_open() || self.picks_pending() || self.pending_opens.iter().any(|p| p.activate);
         #[cfg(target_arch = "wasm32")]
         let busy = self.modal_open();
         if !busy
+            && !self.drop_edit_waiting()
+            && !self.drop_open_waiting()
             && let Some((doc, key)) = self.portfolio_initial.take()
             && self.active_ids().is_some_and(|(_, id)| id == doc)
             && let Some(index) = self.portfolio_attachment(doc, &key)
