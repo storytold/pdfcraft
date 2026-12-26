@@ -153,6 +153,45 @@ limit, or the OpenGL renderer. Also look for the `drawing it at … and scaling 
 means PdfCraft hit the surface-size safety fallback and rendered below the physical window size, so
 softness is expected.
 
+## macOS warns about a downloaded PDF
+
+First check which item the alert names. If it names **PdfCraft.app**, check where you
+obtained the app and whether it opens on its own. If it names **the PDF**, macOS can
+stop the Finder request before PdfCraft receives an open-documents event. In that case
+there may be no corresponding entry in `pdfcraft.log`.
+
+For a reproducible report, use a harmless PDF you created yourself. Keep the local
+original and download a copy through the same browser or mail app that showed the problem.
+Leave the default viewer and security settings unchanged.
+
+1. Before opening the download, check it in Terminal if you want to record whether it
+   has a quarantine attribute. Replace the example path with the file’s absolute path.
+   This prints only the result, without the download source or file name.
+
+   ```sh
+   pdf="$HOME/Downloads/sample.pdf"
+   if attributes=$(xattr "$pdf" 2>/dev/null); then
+       if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
+           echo "Quarantine attribute present"
+       else
+           echo "No quarantine attribute listed"
+       fi
+   else
+       echo "Could not read attributes"
+   fi
+   ```
+
+2. Compare double-clicking the local original and the download in Finder. Record the
+   default PDF viewer, whether PdfCraft was already running, and whether a tab appeared.
+3. If the warning affected the download, cancel it. For the known test document, try a
+   fresh download through **File → Open** in PdfCraft. Opening a file can change its
+   quarantine state, so record the order of the checks.
+
+Include the macOS and PdfCraft versions, download method, attribute result and the outcome
+of each step in the report. Leave out personal documents, file paths and download URLs.
+The presence of the attribute alone does not establish why macOS showed the warning.
+If you are unsure about a document’s origin, leave it closed.
+
 ## Renderer fallback
 
 PdfCraft draws with wgpu, and starts again with eframe's own OpenGL renderer (glow) when wgpu fails
