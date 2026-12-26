@@ -7,7 +7,7 @@ use egui_kittest::kittest::{By, Queryable};
 use std::sync::{Arc, Mutex};
 
 use craft::host::{Host, Picked, ScriptedFiles, Wake};
-use craft::platform::clipboard::{Clipboard, EventClipboard};
+use craft::platform::clipboard::{Clipboard, EventClipboard, RGBA8};
 use craft::platform::open::FileIntake;
 use craft::platform::watch::FileWatch;
 use craft::ui::dialog::dialog_id;
@@ -2789,15 +2789,21 @@ fn picture_harness() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
 
 /// [`picture_harness`] in a window of this size.
 fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
+    picture_harness_sized_with_clipboard(size, &Written::default())
+}
+
+/// [`picture_harness_sized`] whose clipboard writes are also returned to the test.
+fn picture_harness_sized_with_clipboard(size: egui::Vec2, written: &Written) -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     let mut px = image::RgbaImage::from_pixel(40, 30, image::Rgba([10, 200, 30, 255]));
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
     let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    let written = written.clone();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
-            let mut app = app_on(Arc::new(ScriptedFiles::new()), &Written::default());
+            let mut app = app_on(Arc::new(ScriptedFiles::new()), &written);
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
             app.open_bytes(&egui::Context::default(), "pic.pdf", None, pdf.to_vec()).unwrap();
             app
@@ -2808,18 +2814,27 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
 }
 
 #[test]
-fn a_clicked_picture_is_selected_and_copied_in_its_original_format() {
-    let (px, mut h) = picture_harness();
+fn a_clicked_picture_is_selected_and_ctrl_c_copies_pixels_to_the_image_clipboard() {
+    let written = Written::default();
+    let (px, mut h) = picture_harness_sized_with_clipboard(egui::vec2(1400.0, 900.0), &written);
     let i = h.state().active.unwrap();
     let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
     crate::support::pick_page_picture(&mut h, at);
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
-    let (name, bytes) = h.state().last_copied_file.clone().expect("the image was copied as a file");
-    assert_eq!(name, "pic p1 img1.png");
-    let decoded = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().into_rgba8();
-    assert_eq!(decoded.into_raw(), px.into_raw(), "lossless, at full size");
+    let writes = written.0.lock().unwrap();
+    let flavor = writes
+        .last()
+        .expect("Ctrl+C writes to the system clipboard")
+        .iter()
+        .find(|(mime, _)| mime == RGBA8)
+        .expect("the clipboard receives image pixels");
+    assert_eq!(u32::from_le_bytes(flavor.1[0..4].try_into().unwrap()), px.width());
+    assert_eq!(u32::from_le_bytes(flavor.1[4..8].try_into().unwrap()), px.height());
+    assert_eq!(&flavor.1[8..], px.as_raw(), "the clipboard receives the original pixels at full size");
+    assert!(h.state().last_copied_file.is_none(), "Ctrl+C should leave the file clipboard empty");
+    drop(writes);
     // Escape deselects.
     h.key_press(egui::Key::Escape);
     h.run_steps(1);
@@ -2868,42 +2883,69 @@ fn an_edit_clears_the_picked_picture_at_once() {
     assert_eq!(h.state().views[i].session.picked_image, None);
 }
 
-#[test]
-fn right_click_on_a_picture_copies_it_at_full_size() {
-    let (px, mut h) = picture_harness();
-    let i = h.state().active.unwrap();
-    let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
+fn copy_picture_from_menu(h: &mut Harness<'static, PdfCraftApp>, at: egui::Pos2, label: &str) {
     h.hover_at(at);
     h.run_steps(1);
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
     h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
     h.run_steps(2);
-    h.get_by_label("Copy Image").click();
+    h.get_by_label(label).click();
     h.run_steps(2);
+}
+
+#[test]
+fn right_click_on_a_picture_copies_it_at_full_size() {
+    let (px, mut h) = picture_harness();
+    let i = h.state().active.unwrap();
+    let at = h.state().views[i].page_screen_rect(0).expect("on screen").center();
+    copy_picture_from_menu(&mut h, at, "Copy Image");
     let (w, hgt, rgba) = h.state().last_copied_image.clone().expect("the image was copied");
     assert_eq!((w, hgt), (40, 30));
     assert_eq!(rgba, px.into_raw(), "the image's own pixels, not a rendering of the page");
+}
+
+/// EventClipboard records writes but has no paste to offer when Create ▸ Clipboard reads back.
+#[test]
+fn create_from_clipboard_uses_the_picture_copied_after_pages() {
+    let (px, mut h) = picture_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "text.pdf", None, fixture(1)).unwrap();
+    h.run_steps(4);
+    assert!(h.execute("page.copy"));
+
+    h.state_mut().active = Some(0);
+    h.run_steps(4);
+    let at = h.state().views[0].page_screen_rect(0).expect("on screen").center();
+    crate::support::pick_page_picture(&mut h, at);
+    h.event(egui::Event::Copy);
+    h.run_steps(2);
+
+    assert!(h.execute("create.clipboard"));
+    h.run_steps(2);
+    let app = h.state();
+    assert_eq!(app.views.len(), 3, "a new PDF opened");
+    let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+    let (width, height, rgba) = doc.page_image_rgba(0, 0).expect("the new PDF contains the copied picture");
+    assert_eq!((width, height), px.dimensions());
+    assert_eq!(rgba, px.into_raw());
 }
 
 /// #10032: a picture copied as a file is newer than the pages copied before it, so Create ▸ Clipboard doesn't open the
 /// pages.
 #[test]
 fn a_picture_copied_as_a_file_is_newer_than_the_copied_pages() {
-    let (_, mut h) = picture_harness();
+    let (px, mut h) = picture_harness();
     assert!(h.execute("page.copy"));
     // The picture is on a document with a name of its own, which names the copied file: no other test writes that file.
     let (ctx, pdf) = (h.ctx.clone(), h.state().session.docs()[0].bytes.to_vec());
     h.state_mut().open_bytes(&ctx, "photo.pdf", None, pdf).unwrap();
     h.run_steps(4);
     let at = h.state().views[1].page_screen_rect(0).expect("on screen").center();
-    h.hover_at(at);
-    h.run_steps(1);
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: true, modifiers: Default::default() });
-    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
-    h.run_steps(2);
-    h.get_by_label("Copy Image in Original Format").click();
-    h.run_steps(2);
-    assert!(h.state().last_copied_file.is_some(), "the picture was copied as a file");
+    copy_picture_from_menu(&mut h, at, "Copy Image in Original Format");
+    let (name, bytes) = h.state().last_copied_file.as_ref().expect("the picture was copied as a file");
+    assert_eq!(name, "photo p1 img1.png");
+    let decoded = image::load_from_memory_with_format(bytes, image::ImageFormat::Png).unwrap().into_rgba8();
+    assert_eq!(decoded, px, "lossless, at full size");
     assert!(h.execute("create.clipboard"));
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2, "the older pages didn't open");
@@ -2961,7 +3003,12 @@ fn a_picture_inside_form_artwork_under_text_is_selected_and_copied() {
     assert_eq!(h.state().views[i].session.picked_image.map(|p| (p.page, p.index)), Some((0, 0)));
     h.event(egui::Event::Copy);
     h.run_steps(2);
-    let (name, bytes) = h.state().last_copied_file.clone().expect("the picture was copied");
+    let (width, height, pixels) = h.state().last_copied_image.as_ref().expect("the picture was copied");
+    assert_eq!((*width, *height), (2, 1));
+    assert_eq!(pixels, &[255, 0, 0, 255, 0, 0, 255, 255]);
+
+    copy_picture_from_menu(&mut h, at, "Copy Image in Original Format");
+    let (name, bytes) = h.state().last_copied_file.clone().expect("the picture was copied as a file");
     assert_eq!(name, "scan p1 img1.png");
     let png = image::load_from_memory_with_format(&bytes, image::ImageFormat::Png).unwrap().into_rgba8();
     assert_eq!(png.into_raw(), vec![255, 0, 0, 255, 0, 0, 255, 255]);

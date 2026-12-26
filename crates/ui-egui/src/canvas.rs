@@ -400,7 +400,7 @@ pub struct PageSession {
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
     pub(crate) image_serials: craft::ui::primitives::Serials,
-    /// Select tool: the picture clicked, to copy in its original format.
+    /// Select tool: the picture clicked, to copy as an image.
     pub picked_image: Option<crate::image_pick::PickedImage>,
     /// A click whose picture is still being looked for.
     pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,

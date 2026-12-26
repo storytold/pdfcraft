@@ -1,8 +1,7 @@
-//! Select tool: click a picture on the page to select it, then ⌘C / Ctrl+C (or the right-click
-//! menu) copies it in its original format: a JPEG image as the JPEG file stored in the PDF, any
-//! other image as a lossless PNG (with its transparency). The clipboard gets the file, as when a
-//! file is copied in Finder or Explorer; Copy Image copies the pixels instead. A page-sized
-//! picture takes a deliberate ⌘-click (Ctrl-click on other platforms).
+//! Select tool: click a picture to select it. A page-sized picture takes a deliberate
+//! ⌘-click (Ctrl-click on other platforms). ⌘C / Ctrl+C and Copy Image copy the pixels
+//! at full resolution. Copy Image in Original Format puts a file on the clipboard, using
+//! the original JPEG or a lossless PNG with transparency for other images.
 
 use std::sync::Arc;
 
@@ -429,13 +428,13 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
 }
 
 impl PdfCraftApp {
-    /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture in its original format. The document
-    /// may have changed since the click: the same picture must still be there, else it is let go. Returns whether
-    /// there was a picked picture to copy.
+    /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture's pixels as an
+    /// image to the clipboard. The document may have changed since the click: the same picture
+    /// must still be there, else it is let go. Returns whether there was a picked picture to copy.
     pub(crate) fn copy_picked_image(&mut self, i: usize) -> bool {
         let Some((id, picked)) = self.views.get(i).and_then(|v| Some((v.id, v.session.picked_image?))) else { return false };
         if self.session.get(id).is_some_and(|d| d.edit_generation() == picked.generation) {
-            self.copy_page_image_file(picked.page, picked.index);
+            self.copy_page_image(picked.page, picked.index);
         } else {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.picked_image = None;

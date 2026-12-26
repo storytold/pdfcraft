@@ -1335,6 +1335,9 @@ impl crate::PdfCraftApp {
         let copied = pixels.and_then(|(w, h, rgba)| {
             let image = ClipboardImage { width: w, height: h, rgba: rgba.clone() };
             self.clipboard.write_image(&image).map(|_| ()).map_err(|e| e.to_string())?;
+            if let Some(clip) = &mut self.page_clipboard {
+                clip.superseded_by_clip = Some(crate::create_ui::Clip::Image { width: w as usize, height: h as usize, rgba: image.rgba });
+            }
             self.last_copied_file = None;
             self.last_copied_image = Some((w, h, rgba));
             Ok((w, h))
