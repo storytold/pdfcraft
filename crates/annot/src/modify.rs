@@ -3,7 +3,7 @@ use super::create::{
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
-use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
+use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, reply_state, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
@@ -597,13 +597,9 @@ pub fn set_marked(doc: &mut Document, page: usize, index: usize, marked: bool, a
 /// reply's answer is kept, so a long history is walked once.
 fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, model: &str) -> Option<ObjRef> {
     use std::collections::{HashMap, HashSet};
-    // As the readers see it: a readable `/State` (not null, empty or another type), or a known
-    // `/StateModel` whose default state applies.
-    let is_state = |r: ObjRef| {
-        doc.get(r).as_dict().is_some_and(|d| {
-            text_value(doc, d, b"State").is_some() || matches!(text_value(doc, d, b"StateModel").as_deref(), Some("Marked" | "Review"))
-        })
-    };
+    // As the readers see it: a reply with a readable `/State` (not null, empty or another type),
+    // or a known `/StateModel` whose default state applies.
+    let is_state = |r: ObjRef| doc.get(r).as_dict().is_some_and(|d| reply_state(doc, d).is_some());
     let irt = |r: ObjRef| doc.get(r).as_dict().and_then(|d| d.get(b"IRT").and_then(Object::as_ref));
     let mut reaches: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
     let mut mine = Vec::new();
@@ -640,10 +636,11 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
     mine.iter().rev().copied().find(|r| !answered.contains(r))
 }
 
-/// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
-/// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
-/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
-fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+/// Resolve an optional geometry entry (or `/IRT`, for [`reply_state`]) without turning a dangling,
+/// freed, stale-generation, cyclic or unreadable reference into `null`. A direct `null` or a live
+/// indirect chain to `null` is absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails
+/// with `AnnotError::Invalid`.
+pub(crate) fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
     let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
     let mut cur = match o {
         Object::Null => return Ok(None),

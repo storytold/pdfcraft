@@ -1,7 +1,7 @@
 use super::create::finite;
 use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
-use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
+use super::modify::{callout_line, callout_text_box, fillable, resolve_present, touch, unlocked};
 use super::text_style;
 use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
@@ -112,6 +112,24 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
     let keep_breaks = key == b"Contents" && name_is(b"Subtype", b"FreeText") && name_is(b"IT", b"FreeTextTypeWriter");
     let s = if keep_breaks { s } else { s.trim() };
     (!s.trim().is_empty()).then(|| s.to_owned())
+}
+
+/// The state the reply `d` sets: a readable `/State`, or for a reply that gives only
+/// `/StateModel` the model's default (ISO 32000-2 Table 175). Only a reply sets a state
+/// (§12.5.6.3: a state change's `/IRT` refers to the annotation it sets), so a note of its own
+/// with `/StateModel` (which some editors write on every note) or `/State` has none and is a
+/// comment. A null `/IRT`, direct or through a live reference, is none (§7.3.9), but a broken
+/// reference still counts, so a state reply whose comment is gone stays one (keep in step with
+/// `pdfcraft_render::inspect`).
+pub(crate) fn reply_state(doc: &Document, d: &Dict) -> Option<String> {
+    if d.get(b"IRT").is_none_or(|o| matches!(resolve_present(doc, o, "/IRT"), Ok(None))) {
+        return None;
+    }
+    text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
+        Some("Marked") => Some("Unmarked".into()),
+        Some("Review") => Some("None".into()),
+        _ => None,
+    })
 }
 
 /// Whether an annotation subtype is a comment. Links, form widgets, pop-ups and the non-markup
@@ -236,13 +254,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 grouped,
                 rect,
                 color,
-                // A reply that gives only `/StateModel` has the model's default state (ISO 32000-2
-                // Table 175), as `last_state_reply` and the inspector read it.
-                state: text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
-                    Some("Marked") => Some("Unmarked".into()),
-                    Some("Review") => Some("None".into()),
-                    _ => None,
-                }),
+                // As `last_state_reply` and the inspector read it.
+                state: reply_state(doc, d),
                 quads,
                 locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
                 intent: d.get(b"IT").and_then(|o| doc.resolve(o).as_name().map(|n| String::from_utf8_lossy(n).into_owned())),
