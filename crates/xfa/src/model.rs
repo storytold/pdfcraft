@@ -104,6 +104,15 @@ pub enum Stroke {
     Relief,
 }
 
+/// Where a stroke sits relative to the direction of its underlying line.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum Hand {
+    #[default]
+    Even,
+    Left,
+    Right,
+}
+
 /// One side of a border.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Edge {
@@ -778,6 +787,7 @@ pub enum Value {
     Line {
         slope_up: bool,
         edge: Edge,
+        hand: Hand,
     },
     Rectangle(Box<Border>),
 }

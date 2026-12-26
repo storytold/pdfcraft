@@ -9347,6 +9347,47 @@ two"
     }
 }
 
+/// Line handedness moves the ink half a stroke to either side of the directed vector.
+#[test]
+fn xfa_line_hand_offsets_the_stroke_perpendicular_to_its_direction() {
+    let line = |dimensions: &str, slope: &str, hand: &str| {
+        let xml = format!(r#"<draw x="1in" y="1in" {dimensions}><value><line slope="{slope}" {hand}><edge thickness="6pt"/></line></value></draw>"#);
+        positioned(&xml)
+            .into_iter()
+            .find_map(|item| match item {
+                Item::Line { from, to, width, .. } => Some((from, to, width)),
+                _ => None,
+            })
+            .expect("one line")
+    };
+    for (dimensions, slope) in [
+        (r#"w="100pt" h="0pt""#, "\\"),
+        (r#"w="0pt" h="100pt""#, "\\"),
+        (r#"w="0pt" h="100pt""#, "/"),
+        (r#"w="80pt" h="60pt""#, "\\"),
+        (r#"w="80pt" h="60pt""#, "/"),
+    ] {
+        let (start, end, width) = line(dimensions, slope, "");
+        assert_eq!(line(dimensions, slope, r#"hand="even""#), (start, end, width));
+        let direction = (end.0 - start.0, end.1 - start.1);
+        if dimensions.contains(r#"w="0pt""#) && slope == "/" {
+            assert!(direction.1 < 0.0, "an upward vertical vector follows its slope");
+        }
+        let length = direction.0.hypot(direction.1);
+        for (hand, side) in [("left", -1.0), ("right", 1.0)] {
+            let (from, to, drawn_width) = line(dimensions, slope, &format!(r#"hand="{hand}""#));
+            assert_eq!(drawn_width, width);
+            let offset = (from.0 - start.0, from.1 - start.1);
+            let signed_distance = (direction.0 * offset.1 - direction.1 * offset.0) / length;
+            assert!((signed_distance - side * width / 2.0).abs() < 0.01, "{dimensions} {slope} {hand}: {signed_distance}");
+            assert!((direction.0 * offset.0 + direction.1 * offset.1).abs() < 0.01, "the move is perpendicular");
+            assert!((to.0 - end.0 - offset.0).abs() < 0.01 && (to.1 - end.1 - offset.1).abs() < 0.01, "both ends move together");
+        }
+    }
+    let (a, b, _) = line(r#"w="0pt" h="0pt""#, "\\", r#"hand="left""#);
+    assert!(a.0.is_finite() && a.1.is_finite() && b.0.is_finite() && b.1.is_finite(), "a degenerate vector has no division by zero");
+}
+
 /// A line draw without a width is vertical; one without a height is horizontal,
 /// even when the template declares a default slope="/".
 #[test]
