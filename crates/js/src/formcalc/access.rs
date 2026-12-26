@@ -83,6 +83,7 @@ impl Interp<'_> {
         let mut todo = vec![v];
         while let Some(v) = todo.pop() {
             match v {
+                Val::Config(path) => bytes = bytes.saturating_add(path.len()).saturating_add(self.h.doc.config.get(path).map_or(0, String::len)),
                 Val::Str(s) => bytes = bytes.saturating_add(s.len()),
                 Val::Node(i) => bytes = bytes.saturating_add(self.node(*i).map_or(0, |n| n.value.len())),
                 Val::List(items) => {
@@ -104,6 +105,7 @@ impl Interp<'_> {
     /// Objects become their values; lists of objects become lists of values.
     pub(super) fn deref(&self, v: Val) -> Val {
         match v {
+            Val::Config(path) => self.h.doc.config.get(&path).cloned().map_or(Val::Null, Val::Str),
             Val::Node(i) => self.node_value(i),
             Val::List(items) => Val::List(items.into_iter().map(|x| self.deref(x)).collect()),
             other => other,
@@ -131,6 +133,7 @@ impl Interp<'_> {
             Val::Host => "host".into(),
             Val::Layout => "layout".into(),
             Val::Event => "event".into(),
+            Val::Config(path) => self.h.doc.config.get(path).cloned().unwrap_or_default(),
             Val::Xfa => "xfa".into(),
             Val::Im(..) => "instanceManager".into(),
             Val::Sink => String::new(),
@@ -194,6 +197,7 @@ impl Interp<'_> {
         let lower = name.to_ascii_lowercase();
         Ok(match lower.as_str() {
             "$" | "this" => Val::Node(self.h.current),
+            "$config" => Val::Config(String::new()),
             "$host" => Val::Host,
             "$layout" => Val::Layout,
             "$event" => Val::Event,
@@ -274,7 +278,15 @@ impl Interp<'_> {
                 "selstart" | "selend" | "cancelaction" | "reenter" | "shift" | "modifier" | "keydown" | "commitkey" => Val::Num(0.0),
                 _ => Val::Sink,
             }),
+            Val::Config(parent) => {
+                if name == "value" {
+                    return self.take(Val::Config(parent));
+                }
+                let path = if parent.is_empty() { name.to_owned() } else { format!("{parent}.{name}") };
+                Ok(if self.h.doc.config.contains_key(&path) { Val::Config(path) } else { Val::Null })
+            }
             Val::Xfa => Ok(match name.to_ascii_lowercase().as_str() {
+                "config" => Val::Config(String::new()),
                 "form" | "datasets" | "data" => Val::Node(0),
                 "record" => Val::Node(if self.node(1).is_some() { 1 } else { 0 }),
                 "host" => Val::Host,

@@ -14,6 +14,7 @@ pub(super) enum Val {
     Event,
     /// `xfa` itself (`xfa.form`, `xfa.host`, …).
     Xfa,
+    Config(String),
     /// The instance manager of `name` under `parent`.
     Im(usize, String),
     /// A property object whose contents are not modelled (`$.border.fill…`): reads give

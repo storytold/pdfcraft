@@ -681,6 +681,18 @@ fn rich_text_max_length_reaches_the_field_and_layout() {
 }
 
 #[test]
+fn script_options_use_only_the_config_packet_and_limit_the_snapshot() {
+    let xml = template(0).replace("<config xmlns=", r#"<data><config><present><copies>9</copies></present></config></data><config xmlns="#);
+    let (tpl, _) = parse(&xml).unwrap();
+    assert_eq!(tpl.config["present.pdf.version"], "1.7");
+    assert!(!tpl.config.contains_key("present.copies"));
+    let large = xml.replace("</config>", &format!("<option>{}</option></config>", "x".repeat(70_000)));
+    let (tpl, warnings) = parse(&large).unwrap();
+    assert!(!tpl.config.contains_key("option"));
+    assert!(warnings.iter().any(|w| w.contains("configuration is too large")));
+}
+
+#[test]
 fn the_xdp_template_wins_over_the_config_packets_template_element() {
     // The config packet has a <template> too; the real one is in the xfa-template namespace.
     let (tpl, _) = parse(&template(0)).unwrap();

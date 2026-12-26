@@ -1356,6 +1356,39 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Script-visible options from the XDP packet only. Bound the total paths
+/// and text as the script host may expose them for every event.
+fn script_config(root: XmlNode, warnings: &mut Vec<String>) -> std::collections::BTreeMap<String, String> {
+    let mut options = std::collections::BTreeMap::new();
+    if root.tag_name().name() != "xdp" {
+        return options;
+    }
+    let Some(config) = child(root, "config") else { return options };
+    let mut pending = vec![(config, String::new())];
+    let mut remaining = 64_usize << 10;
+    while let Some((node, prefix)) = pending.pop() {
+        for c in node.children().filter(|n| n.is_element()) {
+            let name = c.tag_name().name();
+            if name.contains('.') || matches!(name, "value" | "className" | "toString" | "__proto__") {
+                continue;
+            }
+            let value = c.text().unwrap_or_default().trim();
+            let size = prefix.len().saturating_add(name.len()).saturating_add(value.len()).saturating_add(1);
+            if size > remaining || options.len() >= 512 {
+                warnings.push("the configuration is too large for scripts to read every option".into());
+                return options;
+            }
+            remaining -= size;
+            let path = if prefix.is_empty() { name.to_owned() } else { format!("{prefix}.{name}") };
+            if !options.contains_key(&path) {
+                options.insert(path.clone(), value.to_owned());
+                pending.push((c, path));
+            }
+        }
+    }
+    options
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1430,6 +1463,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         page_roles,
         embedded,
         embedded_paths: Default::default(),
+        config: std::sync::Arc::new(script_config(root, &mut warnings)),
         drawn_paths: Default::default(),
         cache: Default::default(),
     };

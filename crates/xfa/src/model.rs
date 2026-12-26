@@ -922,6 +922,8 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// First occurrence of each configuration element, keyed by its path below config.
+    pub config: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     /// The data paths of fields whose data the page draws as text, not in a widget
     /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,

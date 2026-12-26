@@ -153,6 +153,10 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
   colour shorthands; writes to them are read back in the same script but change nothing yet.
+  JavaScript and FormCalc can read configuration elements by direct path from `xfa.config`
+  or `$config`. For example, `$config.present.copies.value` reads the first explicit setting.
+  The snapshot holds up to 512 paths and 64 KiB of paths and text. It omits attributes,
+  repeated occurrences, names with periods and names reserved for object properties.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads

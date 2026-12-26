@@ -83,6 +83,8 @@ impl XfaEvent {
 /// About the document.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct XfaDoc {
+    /// First occurrence of each configuration element, keyed by its path below config.
+    pub config: std::sync::Arc<std::collections::BTreeMap<String, String>>,
     pub file_name: String,
     /// The current page, 0-based.
     pub page: usize,

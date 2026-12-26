@@ -8021,6 +8021,31 @@ fn a_document_script_at_the_vm_limit_does_not_block_field_edits() {
 }
 
 #[test]
+fn xfa_scripts_read_the_configuration_packet_in_both_languages() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            "<template xmlns=",
+            r#"<config xmlns="http://www.xfa.org/schema/xci/3.1/">
+            <present><copies> 3 </copies></present><common><locale>fr_FR</locale></common>
+            </config><template xmlns="#,
+        )
+        .replace(
+            r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
+            r#"
+            $config.present.copies.value = '9';
+            xfa.host.messageBox(xfa.config.present.copies.value + '/' + $config.common.locale.value);
+        "#,
+        )
+        .replace(r#"$host.messageBox("FormCalc")"#, r#"$host.messageBox(Concat($config.present.copies, "/", xfa.config.common.locale.value))"#);
+    let mut s = Session::new();
+    let id = s.open("config.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    for button in ["hello", "legacy"] {
+        let out = s.run_javascript(id, "", Some(button)).unwrap();
+        assert_eq!(out.alerts, [crate::js::Message::plain("3/fr_FR")], "{button}: {out:?}");
+    }
+}
+
+#[test]
 fn active_xfa_does_not_run_pdf_container_scripts_but_keeps_requested_alerts() {
     let template = pdfcraft_xfa::fixtures::scripted_template().replace(
         r#"xfa.host.messageBox("Hello " + qty.rawValue);"#,
