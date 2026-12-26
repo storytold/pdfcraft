@@ -5250,6 +5250,60 @@ fn copied_comments_paste_into_another_document() {
     assert!(h.state().views[1].session.comments.paste.is_some());
 }
 
+#[test]
+fn pasted_comment_preview_and_placement_follow_the_destination_page_rotation() {
+    for (degrees, note_bounds) in
+        [(0, [20.0, 22.0, 40.0, 42.0]), (90, [20.0, 42.0, 40.0, 62.0]), (180, [0.0, 42.0, 20.0, 62.0]), (270, [0.0, 22.0, 20.0, 42.0])]
+    {
+        let mut h = visible_page_harness(move |app| {
+            if degrees != 0 {
+                assert!(app.apply_edit(&egui::Context::default(), pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees }));
+            }
+        });
+        let id = h.state().views[0].id;
+        let page = h.state().session.get(id).unwrap().info.pages[0].clone();
+        assert_eq!(i64::from(page.rotation), degrees);
+        for (tag, flags, expected_bounds) in [("text", "print,norotate", note_bounds), ("square", "print", [20.0, 30.0, 40.0, 42.0])] {
+            let xfdf = format!(
+                r#"<xfdf xmlns="http://ns.adobe.com/xfdf/"><annots><{tag} page="0" name="copied" rect="20,30,40,42" flags="{flags}"><contents>Copied</contents></{tag}></annots></xfdf>"#
+            );
+            h.state_mut().comment_clipboard = Some(pdfcraft_ui_egui::CommentClip { xfdf, count: 1 });
+            assert!(h.execute("comment.paste"));
+            let preview = h.state().views[0].session.comments.paste.as_ref().expect("waiting for a click");
+            assert_eq!(preview.bounds_on(page.rotation), Some(expected_bounds), "{degrees}° {tag}: preview bounds");
+            assert!(matches!(
+                preview.outlines.as_slice(),
+                [pdfcraft_engine::CommentOutline::Rect { no_rotate, .. }] if *no_rotate == (tag == "text")
+            ));
+
+            let check_placement = |h: &Harness<'static, PdfCraftApp>, before: &[Annotation], point: [f32; 2]| {
+                let annotations = comments(h);
+                assert_eq!(annotations.len(), before.len() + 1, "each paste adds one comment");
+                let annotation = annotations.iter().find(|a| !before.iter().any(|b| b.name == a.name)).expect("the newly named pasted comment");
+                assert!(annotation.name.is_some());
+                assert_eq!(annotation.no_rotate, tag == "text");
+                let [x0, y0, x1, y1] = annotation.shown_rect(page.rotation);
+                let [bx0, by0, bx1, by1] = expected_bounds.map(|v| v as f32);
+                let actual = [(x0 + x1) / 2.0, (y0 + y1) / 2.0, x1 - x0, y1 - y0];
+                let expected = [point[0], point[1], bx1 - bx0, by1 - by0];
+                assert!(actual.into_iter().zip(expected).all(|(a, b)| (a - b).abs() < 0.1), "{degrees}° {tag}: {actual:?} vs {expected:?}");
+            };
+            let before_click = comments(&h);
+            let point = [115.0, 100.0];
+            let [x, y] = page.user_to_view(point[0], point[1]);
+            let screen = h.state().views[0].page_screen_rect(0).expect("page on screen");
+            click(&mut h, screen.min + egui::vec2(x * screen.width() / page.width, y * screen.height() / page.height));
+            assert!(h.state().views[0].session.comments.paste.is_none());
+            check_placement(&h, &before_click, point);
+            let before_menu = comments(&h);
+
+            h.state_mut().views[0].session.comments.paste_request = Some((0, [185.0, 120.0]));
+            h.run_steps(3);
+            check_placement(&h, &before_menu, [185.0, 120.0]);
+        }
+    }
+}
+
 /// Copied comments pasted while another page is current land on it at once, where they were on
 /// their own page (#7404); on their own page they would cover the originals, so they hang on the
 /// pointer as before.

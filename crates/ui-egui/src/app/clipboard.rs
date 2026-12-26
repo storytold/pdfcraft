@@ -451,6 +451,9 @@ impl PdfCraftApp {
             return false;
         }
         let count = pdfcraft_engine::comment_count(&xfdf);
+        // Where each comment is drawn on a page, and its outline for the pointer, from one read of the appearances.
+        let (rects, outlines) = pdfcraft_engine::comment_paste_geometry(&xfdf);
+        // The source rects as written, which the in-place fit below judges, as before.
         let Some(bounds) = pdfcraft_engine::comments_bounds(&xfdf).filter(|_| count > 0) else {
             self.notify_tr("The clipboard holds no comments");
             return false;
@@ -462,7 +465,9 @@ impl PdfCraftApp {
         }) && !pdfcraft_engine::comment_pages(&xfdf).contains(&current);
         match at {
             Some((page, [x, y])) => {
-                let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
+                let rotation = doc.info.pages.get(page).map_or(0, |info| info.rotation);
+                let Some(bounds) = comments::PastePlacement::bounds_for(&rects, rotation) else { return false };
+                let offset = comments::PastePlacement::center_offset(bounds, [x, y]);
                 self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
             }
             None if in_place => {
@@ -479,9 +484,7 @@ impl PdfCraftApp {
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
                 view.session.comments.clear_selection();
-                let outlines = pdfcraft_engine::comment_outlines(&xfdf);
-                // PLAN: assumed `comments::PastePlacement { xfdf, bounds, count, outlines }` (pdf-comments-w8)
-                view.session.comments.paste = Some(comments::PastePlacement { xfdf, bounds, count, outlines });
+                view.session.comments.paste = Some(comments::PastePlacement { xfdf, rects, count, outlines });
                 self.notify_tr("Click where the copied comments go; Escape lets them go");
                 true
             }

@@ -20,12 +20,30 @@ use crate::canvas::{PageGeometry, PageSession};
 pub struct PastePlacement {
     /// The copied comments as XFDF.
     pub xfdf: String,
-    /// The bundle's box in user space.
-    pub bounds: [f64; 4],
+    /// Source rectangles in user space and whether each comment stays upright.
+    pub(crate) rects: Vec<([f64; 4], bool)>,
     /// How many comments the bundle holds.
     pub count: usize,
     /// Each copied comment's shape, for the outline that follows the pointer.
     pub outlines: Vec<pdfcraft_engine::CommentOutline>,
+}
+
+impl PastePlacement {
+    /// The bundle's drawn bounds in the destination page's user space.
+    pub fn bounds_on(&self, rotation: u16) -> Option<[f64; 4]> {
+        Self::bounds_for(&self.rects, rotation)
+    }
+
+    pub(crate) fn bounds_for(rects: &[([f64; 4], bool)], rotation: u16) -> Option<[f64; 4]> {
+        rects
+            .iter()
+            .map(|&(rect, no_rotate)| if no_rotate { pdfcraft_render::upright_rect(rect, rotation) } else { rect })
+            .reduce(|a, b| [a[0].min(b[0]), a[1].min(b[1]), a[2].max(b[2]), a[3].max(b[3])])
+    }
+
+    pub(crate) fn center_offset([x0, y0, x1, y1]: [f64; 4], [x, y]: [f64; 2]) -> [f64; 2] {
+        [x - (x0 + x1) / 2.0, y - (y0 + y1) / 2.0]
+    }
 }
 
 /// The caret's snap for the page under the pointer: the snapped tip and the caret's side, in page units.
@@ -139,18 +157,17 @@ impl<'a> CommentsTool<'a> {
     fn place(&mut self, page: usize, at: Pos2) {
         let Some(paste) = self.paste.take() else { return };
         let Some(at) = self.map.to_page(page, Point::new(f64::from(at.x), f64::from(at.y))) else { return };
-        let [x, y] = self.map.to_user(page, at);
-        let offset = [x - (paste.bounds[0] + paste.bounds[2]) / 2.0, y - (paste.bounds[1] + paste.bounds[3]) / 2.0];
+        let Some(info) = self.map.info.pages.get(page) else { return };
+        let Some(bounds) = paste.bounds_on(info.rotation) else { return };
+        let offset = PastePlacement::center_offset(bounds, self.map.to_user(page, at));
         // Larger than the page it lands on (an A0 bundle on an A4 page): placed as it is, and said so.
-        if let Some(info) = self.map.info.pages.get(page) {
-            let a = info.user_to_view((paste.bounds[0] + offset[0]) as f32, (paste.bounds[1] + offset[1]) as f32);
-            let b = info.user_to_view((paste.bounds[2] + offset[0]) as f32, (paste.bounds[3] + offset[1]) as f32);
-            let (w, h) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
-            if (w > info.width + 1.0 || h > info.height + 1.0)
-                && let Some(notice) = self.notice.as_deref_mut()
-            {
-                *notice = Some("The copied comments are larger than this page; they were placed as they are");
-            }
+        let a = info.user_to_view(bounds[0] as f32, bounds[1] as f32);
+        let b = info.user_to_view(bounds[2] as f32, bounds[3] as f32);
+        let (w, h) = ((a[0] - b[0]).abs(), (a[1] - b[1]).abs());
+        if (w > info.width + 1.0 || h > info.height + 1.0)
+            && let Some(notice) = self.notice.as_deref_mut()
+        {
+            *notice = Some("The copied comments are larger than this page; they were placed as they are");
         }
         if let Some(placed) = self.placed.as_deref_mut() {
             *placed = Some(Edit::PasteComments { xfdf: paste.xfdf, page, offset: Some(offset) });

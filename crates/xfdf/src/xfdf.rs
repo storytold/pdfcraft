@@ -527,18 +527,41 @@ pub fn export_xfdf_comments(doc: &Document, which: &[(usize, usize)], file: &str
 #[derive(Clone, Debug, PartialEq)]
 pub enum Outline {
     /// A box: notes, squares, text boxes, stamps, attachments, carets (`round` for a circle).
-    Rect { rect: [f64; 4], round: bool, color: Option<[f64; 3]> },
+    Rect { rect: [f64; 4], round: bool, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
     /// A line or arrow, and a callout's leader.
-    Line { points: Vec<[f64; 2]>, color: Option<[f64; 3]> },
+    Line { points: Vec<[f64; 2]>, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
     /// A polygon (closed) or connected lines.
-    Poly { points: Vec<[f64; 2]>, closed: bool, color: Option<[f64; 3]> },
+    Poly { points: Vec<[f64; 2]>, closed: bool, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
     /// Freehand strokes.
-    Ink { strokes: Vec<Vec<[f64; 2]>>, color: Option<[f64; 3]> },
+    Ink { strokes: Vec<Vec<[f64; 2]>>, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
     /// Text markup: each quad is x1,y1 (upper left), x2,y2 (upper right), x3,y3 (lower left), x4,y4.
-    Quads { quads: Vec<[f64; 8]>, color: Option<[f64; 3]> },
+    Quads { quads: Vec<[f64; 8]>, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
     /// A text box's text, from the top-left of its box (`rect`, which it wraps in), at its font
     /// `size` in points and in its text colour.
-    Text { rect: [f64; 4], text: String, size: f64, color: Option<[f64; 3]> },
+    Text { rect: [f64; 4], text: String, size: f64, parent_rect: Option<[f64; 4]>, no_rotate: bool, color: Option<[f64; 3]> },
+}
+
+impl Outline {
+    /// Turn every primitive around the original annotation's upper-left corner,
+    /// counteracting the destination page rotation for a NoRotate comment.
+    pub fn point_on(&self, point: [f64; 2], rotation: u16) -> [f64; 2] {
+        let (parent_rect, no_rotate) = match self {
+            Self::Rect { parent_rect, no_rotate, .. }
+            | Self::Line { parent_rect, no_rotate, .. }
+            | Self::Poly { parent_rect, no_rotate, .. }
+            | Self::Ink { parent_rect, no_rotate, .. }
+            | Self::Quads { parent_rect, no_rotate, .. }
+            | Self::Text { parent_rect, no_rotate, .. } => (*parent_rect, *no_rotate),
+        };
+        let Some([left, _, _, top]) = parent_rect.filter(|_| no_rotate) else { return point };
+        let (x, y) = (point[0] - left, point[1] - top);
+        match rotation {
+            90 => [left - y, top + x],
+            180 => [left - x, top - y],
+            270 => [left + y, top - x],
+            _ => point,
+        }
+    }
 }
 
 /// The comment elements of an XFDF text: tag, `inreplyto`, rect.
@@ -553,30 +576,41 @@ fn comment_nodes(text: &str) -> Vec<(String, Option<String>, Vec<f64>)> {
 /// The outlines of the comments in an XFDF text (replies, which have no place of their own,
 /// left out): what a paste shows hanging on the pointer.
 pub fn comment_outlines(text: &str) -> Vec<Outline> {
+    outlines(text, &kept_appearances(text))
+}
+
+/// The outlines of [`comment_outlines`], given which comments keep their appearance (see [`kept_appearances`]).
+pub(crate) fn outlines(text: &str, kept: &[bool]) -> Vec<Outline> {
     let mut out = Vec::new();
+    let mut index = 0;
     with_comment_nodes(text, |node| {
+        let keep_appearance = kept.get(index).copied().unwrap_or(false);
+        index += 1;
         if node.attr("inreplyto").is_some() {
             return;
         }
         let tag = node.local().to_ascii_lowercase();
         let color = node.attr("color").and_then(parse_hex);
+        let no_rotate = has_no_rotate(node.attr("flags"));
         let rect = node
             .attr("rect")
             .map(csv)
             .filter(|r| r.len() == 4 && r.iter().all(|v| v.is_finite()))
             .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])]);
+        let rect = rect.map(|r| displayed_source_rect(&tag, r, keep_appearance));
+        let parent_rect = rect;
         match tag.as_str() {
             "line" => {
                 if let (Some(a), Some(b)) = (node.attr("start").map(csv), node.attr("end").map(csv))
                     && let ([ax, ay], [bx, by]) = (a.as_slice(), b.as_slice())
                 {
-                    out.push(Outline::Line { points: vec![[*ax, *ay], [*bx, *by]], color });
+                    out.push(Outline::Line { points: vec![[*ax, *ay], [*bx, *by]], parent_rect, no_rotate, color });
                 }
             }
             "polygon" | "polyline" => {
                 let points = node.child(craft_xml::Local("vertices")).map(|v| pairs(&v.text())).unwrap_or_default();
                 if points.len() >= 2 {
-                    out.push(Outline::Poly { points, closed: tag == "polygon", color });
+                    out.push(Outline::Poly { points, closed: tag == "polygon", parent_rect, no_rotate, color });
                 }
             }
             "ink" => {
@@ -585,7 +619,7 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                     .map(|list| list.children(craft_xml::Local("gesture")).map(|g| pairs(&g.text())).filter(|s| !s.is_empty()).collect())
                     .unwrap_or_default();
                 if !strokes.is_empty() {
-                    out.push(Outline::Ink { strokes, color });
+                    out.push(Outline::Ink { strokes, parent_rect, no_rotate, color });
                 }
             }
             "highlight" | "underline" | "strikeout" | "squiggly" | "redact" => {
@@ -593,10 +627,10 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                 let quads: Vec<[f64; 8]> = coords.as_chunks::<8>().0.to_vec();
                 if quads.is_empty() {
                     if let Some(rect) = rect {
-                        out.push(Outline::Rect { rect, round: false, color });
+                        out.push(Outline::Rect { rect, round: false, parent_rect, no_rotate, color });
                     }
                 } else {
-                    out.push(Outline::Quads { quads, color });
+                    out.push(Outline::Quads { quads, parent_rect, no_rotate, color });
                 }
             }
             // A Fill & Sign mark: its tick, cross, dot or line, as its appearance draws it.
@@ -607,22 +641,22 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                 if mark == pdfcraft_annot::FillMark::Dot {
                     let r = (rect[2] - rect[0]).min(rect[3] - rect[1]) * 0.3;
                     let (cx, cy) = ((rect[0] + rect[2]) / 2.0, (rect[1] + rect[3]) / 2.0);
-                    out.push(Outline::Rect { rect: [cx - r, cy - r, cx + r, cy + r], round: true, color });
+                    out.push(Outline::Rect { rect: [cx - r, cy - r, cx + r, cy + r], round: true, parent_rect, no_rotate, color });
                 }
                 for points in mark.strokes(rect) {
-                    out.push(Outline::Line { points, color });
+                    out.push(Outline::Line { points, parent_rect, no_rotate, color });
                 }
             }
             _ => {
                 if let Some(rect) = rect {
-                    out.push(Outline::Rect { rect, round: tag == "circle", color });
+                    out.push(Outline::Rect { rect, round: tag == "circle", parent_rect, no_rotate, color });
                 }
                 // A callout's leader, from the box to what it points at.
                 let callout = node.attr("callout").map(csv).filter(|c| c.len() == 4 || c.len() == 6);
                 if tag == "freetext"
                     && let Some(cl) = &callout
                 {
-                    out.push(Outline::Line { points: cl.as_chunks::<2>().0.to_vec(), color });
+                    out.push(Outline::Line { points: cl.as_chunks::<2>().0.to_vec(), parent_rect, no_rotate, color });
                 }
                 // A text box's text, in its own colour and size, inside the box (a callout's box
                 // is its rect inset by the fringe).
@@ -643,7 +677,14 @@ pub fn comment_outlines(text: &str) -> Vec<Outline> {
                         Some([l, b, r, t]) => [rect[0] + l, rect[1] + b, rect[2] - r, rect[3] - t],
                         _ => rect,
                     };
-                    out.push(Outline::Text { rect, text: text.replace("\r\n", "\n").replace('\r', "\n"), size, color: Some(text_color) });
+                    out.push(Outline::Text {
+                        rect,
+                        text: text.replace("\r\n", "\n").replace('\r', "\n"),
+                        size,
+                        parent_rect,
+                        no_rotate,
+                        color: Some(text_color),
+                    });
                 }
             }
         }
@@ -694,24 +735,84 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
     bounds
 }
 
-/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// Each comment's displayed source rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with a sticky note's or file attachment's fixed icon box substituted before rotation when its appearance is regenerated,
 /// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
 /// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
 /// rect (#7684).
 pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    rects(text, &kept_appearances(text))
+}
+
+/// [`comment_rects`] and [`comment_outlines`] together, reading each comment's appearance once: what a paste
+/// needs to centre the bundle and to show it on the pointer.
+pub fn comment_paste_geometry(text: &str) -> (Vec<([f64; 4], bool)>, Vec<Outline>) {
+    let kept = kept_appearances(text);
+    (rects(text, &kept), outlines(text, &kept))
+}
+
+/// The rects of [`comment_rects`], given which comments keep their appearance (see [`kept_appearances`]).
+pub(crate) fn rects(text: &str, kept: &[bool]) -> Vec<([f64; 4], bool)> {
     let mut out = Vec::new();
+    let mut index = 0;
     with_comment_nodes(text, |node| {
+        let keep_appearance = kept.get(index).copied().unwrap_or(false);
+        index += 1;
         if node.attr("inreplyto").is_some() {
             return;
         }
         if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
             && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
         {
-            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
-            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+            let no_rotate = has_no_rotate(node.attr("flags"));
+            let rect = [x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)];
+            out.push((displayed_source_rect(node.local(), rect, keep_appearance), no_rotate));
         }
     });
     out
+}
+
+/// For each comment node in order (replies included), whether a paste keeps the appearance it carries.
+/// Point placement imports every supported comment with a rect onto the destination page, so this
+/// spends the same appearance budget, in the same order, even for replies and non-notes.
+fn kept_appearances(text: &str) -> Vec<bool> {
+    kept_appearances_within(text, super::appearance::MAX_IMPORT_APPEARANCE_BYTES)
+}
+
+/// [`kept_appearances`] with `budget` decoded bytes to spend, as the import is given.
+pub(crate) fn kept_appearances_within(text: &str, mut budget: usize) -> Vec<bool> {
+    let mut kept = Vec::new();
+    with_comment_nodes(text, |node| kept.push(keeps_paste_appearance(node, &mut budget)));
+    kept
+}
+
+fn keeps_paste_appearance(node: &craft_xml::El, budget: &mut usize) -> bool {
+    if node.attr("rect").is_none_or(|rect| csv(rect).len() != 4) {
+        return false;
+    }
+    read_comment_appearance(node, budget).is_some_and(|appearance| appearance.is_ok())
+}
+
+/// A redaction mark is always redrawn, so its appearance does not spend the shared budget.
+fn read_comment_appearance(node: &craft_xml::El, budget: &mut usize) -> Option<Result<super::appearance::Node, String>> {
+    node.child(craft_xml::Local("appearance"))
+        .filter(|_| !node.local().eq_ignore_ascii_case("redact"))
+        .map(|ap| super::appearance::decode(&el_text(ap), budget))
+}
+
+/// Match the fixed icon box generated on paste for a sticky note or a file attachment, before any
+/// NoRotate transform. A kept appearance instead draws into its original rect.
+fn displayed_source_rect(tag: &str, rect: [f64; 4], keep_appearance: bool) -> [f64; 4] {
+    if (tag.eq_ignore_ascii_case("text") || tag.eq_ignore_ascii_case("fileattachment")) && !keep_appearance {
+        let size = pdfcraft_annot::NOTE_SIZE;
+        [rect[0], rect[3] - size, rect[0] + size, rect[3]]
+    } else {
+        rect
+    }
+}
+
+fn has_no_rotate(flags: Option<&str>) -> bool {
+    flags.is_some_and(|flags| flags.split(',').any(|flag| flag.trim().eq_ignore_ascii_case("norotate")))
 }
 
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
@@ -1292,9 +1393,8 @@ pub(crate) fn import_xfdf_with(
             };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
             // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
-            if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
-                let text = el_text(ap);
-                match super::appearance::decode(&text, &mut appearance_budget) {
+            if let Some(appearance) = read_comment_appearance(node, &mut appearance_budget) {
+                match appearance {
                     Ok(tree) => {
                         let ap = super::appearance::materialize(doc, tree);
                         d.set(b"AP".to_vec(), ap);
