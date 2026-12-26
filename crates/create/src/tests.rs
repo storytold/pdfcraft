@@ -1292,7 +1292,6 @@ fn lossless_decode_maps_each_component_before_colour_conversion() {
         ("DeviceRGB", vec![0, 64, 255], vec![0., 1., 1., 0., 0., 1.], [0, 191, 255]),
         ("DeviceGray", vec![0], vec![0.2, 0.8], [51, 51, 51]),
         ("DeviceGray", vec![128], vec![-1., 2.], [129, 129, 129]),
-        ("DeviceCMYK", vec![0, 0, 0, 0], vec![0., 1., 1., 0., 0., 1., 0., 1.], [255, 0, 255]),
     ] {
         let mut dict = image_dict(1, 1, space, 8);
         dict.set(b"Decode".to_vec(), decode_array(&decode));
@@ -1511,12 +1510,91 @@ fn cmyk_and_ycck_jpegs_export_in_the_colours_the_page_shows() {
             }
             Stream::from_raw(d, jpeg.clone())
         });
-        let (ext, rgba) = exported_rgba(&doc);
-        assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[0] <= 6 && p[1] >= 249 && p[2] >= 249), "{what}: {:?}", &rgba[..4]);
-        if decode.is_some() && !masked {
-            // Inverted like an image file expects: still written as is.
-            assert_eq!((ext, &extract_images(&doc, &[0], 0).images[0].data), ("jpg", &jpeg), "{what}");
+        let drawn = assert_pictured_as_drawn(what, &doc);
+        assert!(drawn[0] < drawn[1] && drawn[0] < drawn[2], "{what}: cyan, not red: {drawn:?}");
+        let exported = extract_images(&doc, &[0], 0).images.remove(0);
+        // Inverted like an image file expects: still written as is.
+        assert_eq!((exported.extension, exported.data == jpeg), if decode.is_some() && !masked { ("jpg", true) } else { ("png", false) }, "{what}");
+    }
+}
+
+/// Every pixel of the page's image, as a picture and as the file it is exported as unless that is
+/// its JPEG, has the colour the page draws at its centre, within a level of rounding a channel.
+/// The image is one flat colour; the page's is returned.
+fn assert_pictured_as_drawn(what: &str, doc: &Document) -> [u8; 3] {
+    let bytes = Arc::new(write_full(doc, &SaveOptions::default()).unwrap());
+    let request = pdfcraft_render::RenderRequest { page: 0, scale: 4.0, ..Default::default() };
+    let page = pdfcraft_render::PageRenderer::new(bytes.clone(), Default::default()).render(request);
+    assert!(page.error.is_none(), "{what}: {:?}", page.error);
+    let centre = ((page.height / 2 * page.width + page.width / 2) * 4) as usize;
+    let drawn = [0, 1, 2].map(|i| page.rgba[centre + i]);
+    let doc = Document::open(bytes).unwrap();
+    let out = extract_images(&doc, &[0], 0);
+    assert!(out.skipped.is_empty(), "{what}: {:?}", out.skipped);
+    let (ext, png) = crate::image_file_as_drawn(&doc, out.images[0].object).unwrap();
+    assert_eq!(ext, "png", "{what}");
+    assert!(out.images[0].extension == "jpg" || out.images[0].data == png, "{what}: the export is another picture");
+    let rgba = craft_image_codecs::decode(&png).unwrap().to_rgba8();
+    for px in rgba.as_chunks::<4>().0 {
+        let over_white = |c: u8| ((u32::from(c) * u32::from(px[3]) + 255 * (255 - u32::from(px[3])) + 127) / 255) as u8;
+        let shown = [0, 1, 2].map(|i| over_white(px[i]));
+        assert!(drawn.iter().zip(shown).all(|(d, e)| d.abs_diff(e) <= 1), "{what}: the page draws {drawn:?}, the picture has {shown:?}");
+    }
+    drawn
+}
+
+#[test]
+fn exported_cmyk_images_show_the_colours_the_page_draws() {
+    // Issues #2269 and #10681: CMYK was exported as (1 - c)(1 - k), which is far more saturated
+    // than the profile the page is drawn with.
+    let ink = [40u8, 120, 200, 30];
+    let inverted = ink.map(|c| 255 - c);
+    let cmyk = |bpc: i64, px: &[u8]| Stream::from_raw(image_dict(4, 2, "DeviceCMYK", bpc), px.repeat(8));
+    let with = |mut s: Stream, key: &[u8], value: Object| {
+        s.dict.set(key.to_vec(), value);
+        s
+    };
+    let jpeg = |samples: [u8; 4], decode: &[f64]| {
+        let s = Stream::from_raw(image_dict(8, 8, "DeviceCMYK", 8), flat_four_component_jpeg(samples, 0));
+        with(with(s, b"Filter", Object::name("DCTDecode")), b"Decode", decode_array(decode))
+    };
+    let indexed = |index: u8, palette: &[u8]| {
+        let lookup = Object::String(pdfcraft_cos::PdfString::literal(palette.to_vec()));
+        let space = Object::Array(vec![Object::name("Indexed"), Object::name("DeviceCMYK"), Object::Int(1), lookup]);
+        with(Stream::from_raw(image_dict(4, 2, "DeviceGray", 8), vec![index; 8]), b"ColorSpace", space)
+    };
+    let all_inverted = [1., 0., 1., 0., 1., 0., 1., 0.];
+    let two_inverted = [0., 1., 1., 0., 1., 0., 0., 1.];
+    let masked = |doc: &mut Document, matte: bool| {
+        let mut mask = image_dict(4, 2, "DeviceGray", 8);
+        if matte {
+            mask.set(b"Matte".to_vec(), decode_array(&[0., 0., 0., 1.]));
         }
+        let mask = doc.add(Object::Stream(Stream::from_raw(mask, vec![128; 8])));
+        with(cmyk(8, &[20, 60, 100, 143]), b"SMask", Object::Ref(mask))
+    };
+    type Image<'a> = Box<dyn FnOnce(&mut Document) -> Stream + 'a>;
+    let cases: Vec<(&str, Image)> = vec![
+        ("cyan ink", Box::new(|_| cmyk(8, &[255, 0, 0, 0]))),
+        ("magenta ink", Box::new(|_| cmyk(8, &[0, 255, 0, 0]))),
+        ("yellow ink", Box::new(|_| cmyk(8, &[0, 0, 255, 0]))),
+        ("black ink", Box::new(|_| cmyk(8, &[0, 0, 0, 255]))),
+        ("mixed inks", Box::new(|_| cmyk(8, &ink))),
+        ("4-bit inks", Box::new(|_| cmyk(4, &[0x27, 0xc1]))),
+        ("16-bit inks", Box::new(|_| cmyk(16, &ink.map(|c| [c, c]).concat()))),
+        ("an inverting /Decode", Box::new(|_| with(cmyk(8, &inverted), b"Decode", decode_array(&all_inverted)))),
+        ("a /Decode inverting two inks", Box::new(|_| with(cmyk(8, &ink), b"Decode", decode_array(&two_inverted)))),
+        ("an indexed image", Box::new(|_| indexed(1, &[[0; 4], ink].concat()))),
+        ("an indexed image past its palette's end", Box::new(|_| indexed(1, &ink))),
+        ("a soft mask", Box::new(|doc| masked(doc, false))),
+        ("a soft mask with a /Matte", Box::new(|doc| masked(doc, true))),
+        ("a JPEG stored inverted", Box::new(|_| jpeg(inverted, &all_inverted))),
+        ("a JPEG with a /Decode inverting two inks", Box::new(|_| jpeg(ink, &two_inverted))),
+    ];
+    for (what, build) in cases {
+        let mut doc = from_images(&[("flat.png".into(), png_bytes(false))]).unwrap();
+        with_image(&mut doc, build);
+        assert_pictured_as_drawn(what, &doc);
     }
 }
 
@@ -3271,8 +3349,31 @@ fn a_cmyk_jpeg_flooded_with_extended_xmp_is_exported_in_its_colours() {
         d.set(b"SMask".to_vec(), Object::Ref(m));
         Stream::from_raw(d, jpeg.clone())
     });
-    let (_, rgba) = exported_rgba(&doc);
-    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p[0] <= 6 && p[1] >= 249 && p[2] >= 249), "{:?}", &rgba[..4]);
+    let drawn = assert_pictured_as_drawn("a flooded CMYK JPEG", &doc);
+    assert!(drawn[0] < drawn[1] && drawn[0] < drawn[2], "cyan, not red: {drawn:?}");
+    assert_eq!(exported_rgba(&doc).0, "png");
+}
+
+/// A CMYK JPEG whose frame is larger than its dictionary says is refused from its header, also when it
+/// is read to be copied. One of the right size is decoded, stray bytes between its segments included.
+#[test]
+fn a_cmyk_jpeg_larger_than_its_dictionary_says_isnt_decoded() {
+    let jpeg = flat_four_component_jpeg([0, 255, 255, 255], 0);
+    let (adobe, rest) = jpeg.split_at(18);
+    let stray = [adobe, &[0xFF, 0x00], rest].concat();
+    let copied = |side: i64, data: &[u8]| {
+        let mut d = image_dict(side, side, "DeviceCMYK", 8);
+        d.set(b"Filter".to_vec(), Object::name("DCTDecode"));
+        d.set(b"Decode".to_vec(), decode_array(&[1., 0., 1., 0., 1., 0., 1., 0.]));
+        let mut doc = Document::new_empty();
+        let image = doc.add(Object::Stream(Stream::from_raw(d, data.to_vec())));
+        crate::extract::JPEGS_DECODED.with(|n| n.set(0));
+        let (ext, _) = crate::image_file_as_drawn(&doc, image).unwrap();
+        (ext, crate::extract::JPEGS_DECODED.with(std::cell::Cell::get))
+    };
+    assert_eq!(copied(8, &jpeg), ("png", 1));
+    assert_eq!(copied(8, &stray), ("png", 1));
+    assert_eq!(copied(1, &jpeg), ("jpg", 0));
 }
 
 /// Stripping leaves everything but the Extended XMP chunks, byte for byte.

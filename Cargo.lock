@@ -6546,6 +6546,7 @@ version = "0.23.1"
 dependencies = [
  "craft-image-codecs",
  "craft-jpeg",
+ "craft-pdf",
  "craft-tiff",
  "encoding_rs",
  "hayro-ccitt",
@@ -6555,6 +6556,7 @@ dependencies = [
  "pdfcraft-filters",
  "pdfcraft-fonts",
  "pdfcraft-model",
+ "pdfcraft-render",
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "thiserror 2.0.21",

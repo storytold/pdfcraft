@@ -5848,6 +5848,50 @@ fn an_added_jpeg_2000_image_is_copied_as_its_file() {
     assert_eq!(d.added_image_file(0, 0).unwrap().1, copied.as_slice());
 }
 
+/// Issue #10681: Copy Image of a CMYK JPEG stored inverted, as image files are, has the colours the
+/// page draws. Copy Image in Original Format is still the JPEG.
+#[test]
+fn copy_image_of_an_inverted_cmyk_jpeg_has_the_colours_of_the_page() {
+    let picture = craft_image_codecs::Image::from_u8(16, 8, craft_image_codecs::ChannelLayout::Cmyk, [40, 120, 200, 30].repeat(128)).unwrap();
+    let file = craft_image_codecs::encode(&picture, craft_image_codecs::Format::Jpeg, &craft_image_codecs::EncodeOptions::default()).unwrap();
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::AddImage { page: 0, rect: Some([50.0, 100.0, 110.0, 130.0]), name: "ink.jpg".into(), bytes: Arc::new(file.clone()) }).unwrap();
+    let doc = s.get(id).unwrap();
+    let page = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), doc.config.clone()).render(pdfcraft_render::RenderRequest {
+        page: 0,
+        scale: 1.0,
+        ..Default::default()
+    });
+    let at = ((page.height - 115) * page.width + 80) as usize * 4;
+    let drawn = &page.rgba[at..at + 3];
+    let (_, _, rgba) = doc.page_image_rgba(0, 0).unwrap();
+    assert!(rgba.as_chunks::<4>().0.iter().all(|p| p.iter().zip(drawn).all(|(c, d)| c.abs_diff(*d) <= 1)), "{:?}, not {drawn:?}", &rgba[..4]);
+    assert_eq!(doc.page_image_copy_file(0, 0).unwrap(), ("jpg", file));
+}
+
+/// Copy Image reads the size of a picture before its samples: these are missing, which only shows
+/// once they are read.
+#[test]
+fn copy_image_refuses_a_picture_too_large_for_the_clipboard_before_reading_it() {
+    let pdf = "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /Im 5 0 R >> >> >> endobj
+4 0 obj << /Length 32 >> stream
+q 160 0 0 160 20 100 cm /Im Do Q
+endstream endobj
+5 0 obj << /Type /XObject /Subtype /Image /Width 10000 /Height 10000 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Length 4 >> stream
+inks
+endstream endobj
+trailer << /Size 6 /Root 1 0 R >>
+%%EOF
+";
+    let mut s = Session::new();
+    let id = s.open("poster.pdf", None, Arc::new(pdf.as_bytes().to_vec()), None).unwrap();
+    let refusal = s.get(id).unwrap().page_image_rgba(0, 0).unwrap_err();
+    assert!(refusal.contains("too large to copy"), "{refusal}");
+}
+
 #[test]
 fn a_batch_of_content_edits_refreshes_the_added_content_and_marks() {
     let (mut s, id) = session_with(1);

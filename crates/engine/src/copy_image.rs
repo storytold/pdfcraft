@@ -10,6 +10,7 @@ use crate::Document;
 
 /// Clipboards copy the whole bitmap; past this many pixels a pixel copy is refused.
 const MAX_COPY_PIXELS: u64 = 64_000_000;
+const TOO_LARGE_TO_COPY: &str = "the image is too large to copy; use Save Image As";
 /// How deep Form artwork is searched for its picture.
 const MAX_FORM_DEPTH: usize = 12;
 
@@ -82,23 +83,34 @@ impl Document {
     /// Copy Image in Original Format: picture `index` on `page` as a file (extension, bytes):
     /// a JPEG as stored in the PDF, otherwise a lossless PNG.
     pub fn page_image_copy_file(&self, page: usize, index: usize) -> Result<(&'static str, Vec<u8>), String> {
+        let (cos, picture) = self.page_picture(page, index)?;
+        pdfcraft_create::image_file(cos, picture)
+    }
+
+    /// The image object of picture `index` on `page`, and the document that holds it.
+    fn page_picture(&self, page: usize, index: usize) -> Result<(&Cos, ObjRef), String> {
         let editor = self.editor.as_ref().ok_or("the document can't be read")?;
         let img = self.page_images(page).into_iter().nth(index).ok_or_else(|| format!("page {} has no image {}", page + 1, index + 1))?;
         let object = img.object.ok_or("the image has no object")?;
         let picture = if img.is_form { picture_in_form(&editor.cos, object).ok_or("this artwork holds no picture")? } else { object };
-        pdfcraft_create::image_file(&editor.cos, picture)
+        Ok((&editor.cos, picture))
     }
 
     /// Copy Image: picture `index` on `page` at its own resolution, as straight (unpremultiplied)
-    /// RGBA pixels (width, height, pixels) for the clipboard. Soft masks become alpha.
+    /// RGBA pixels (width, height, pixels) for the clipboard, CMYK as the page draws it. Soft
+    /// masks become alpha.
     pub fn page_image_rgba(&self, page: usize, index: usize) -> Result<(u32, u32, Vec<u8>), String> {
-        let (_, bytes) = self.page_image_copy_file(page, index)?;
+        let (cos, picture) = self.page_picture(page, index)?;
+        if declared_pixels(cos, picture) > MAX_COPY_PIXELS {
+            return Err(TOO_LARGE_TO_COPY.into()); // before it is decoded
+        }
+        let (_, bytes) = pdfcraft_create::image_file_as_drawn(cos, picture)?;
         let opts = craft_image_codecs::DecodeOptions {
             limits: craft_image_codecs::Limits { max_pixels: MAX_COPY_PIXELS, max_alloc: MAX_COPY_PIXELS * 4, ..Default::default() },
             ..Default::default()
         };
         let img = craft_image_codecs::decode_with(&bytes, &opts).map_err(|e| match e {
-            craft_image_codecs::CodecError::LimitExceeded(_) => "the image is too large to copy; use Save Image As".to_string(),
+            craft_image_codecs::CodecError::LimitExceeded(_) => TOO_LARGE_TO_COPY.to_string(),
             other => other.to_string(),
         })?;
         let (w, h) = (img.width(), img.height());
@@ -119,6 +131,13 @@ impl Document {
         };
         picture_file(&editor.cos, img.image)
     }
+}
+
+/// The pixels an image's dictionary says it has; 0 when it doesn't say.
+fn declared_pixels(cos: &Cos, image: ObjRef) -> u64 {
+    let Object::Stream(image) = &*cos.get(image) else { return 0 };
+    let side = |key: &[u8]| image.dict.get(key).and_then(|v| cos.resolve(v).as_int()).map_or(0, |n| u64::try_from(n).unwrap_or(0));
+    side(b"Width").saturating_mul(side(b"Height"))
 }
 
 /// An added image's picture as a file: [`pdfcraft_create::image_file`], except that a JPEG 2000

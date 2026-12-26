@@ -16,6 +16,8 @@ pdfcraft-fonts = { workspace = true }
 # For `image::bmp_with_pixel_offset`, shared with XFA pictures.
 pdfcraft-xfa = { workspace = true }
 craft-image-codecs = { workspace = true }
+# Exported CMYK images are converted by the renderer's own profile; already in the tree via render.
+craft-pdf = { workspace = true, features = ["interpret"] }
 craft-jpeg = { workspace = true }
 craft-tiff = { workspace = true }
 # Keep `image` (no codec features) only for `imageops::resize` of soft masks in `extract.rs`.
@@ -34,3 +36,5 @@ rustix = { version = "1", features = ["process"] }
 hayro-ccitt.workspace = true
 hayro-syntax = { workspace = true }
 pdfcraft-filters = { workspace = true }
+# Exported images are compared with the page as it is drawn.
+pdfcraft-render = { workspace = true }

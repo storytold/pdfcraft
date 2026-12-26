@@ -92,7 +92,7 @@ pub(crate) fn extract_images_within(doc: &Document, pages: &[usize], min_side: u
                 out.skipped.push((p, r, "more images than one export can hold".into()));
                 continue;
             }
-            match image(doc, &s, budget, &mut masks) {
+            match image(doc, &s, budget, &mut masks, false) {
                 Ok((extension, data)) => {
                     held = held.saturating_add(data.len());
                     out.images.push(ExtractedImage { page: p, object: r, width: w as u32, height: h as u32, extension, data });
@@ -117,8 +117,24 @@ pub fn image_file_within(doc: &Document, image: ObjRef, budget: &mut ImageBudget
 /// [`image_file_within`], keeping the masks it has to copy in `masks` for the next image of the
 /// same document.
 pub fn image_file_reusing(doc: &Document, image: ObjRef, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
+    file_of(doc, image, budget, masks, false)
+}
+
+/// [`image_file`] for a caller that decodes the file: a CMYK JPEG that decodes is a PNG in the
+/// page's colours, also one that viewers read right, as they convert its inks their own way.
+pub fn image_file_as_drawn(doc: &Document, image: ObjRef) -> Result<(&'static str, Vec<u8>), String> {
+    file_of(doc, image, &mut ImageBudget::new(doc), &mut Masks::default(), true)
+}
+
+fn file_of(
+    doc: &Document,
+    image: ObjRef,
+    budget: &mut ImageBudget,
+    masks: &mut Masks,
+    convert_cmyk: bool,
+) -> Result<(&'static str, Vec<u8>), String> {
     match &*doc.get(image) {
-        Object::Stream(s) if dict_name(doc, &s.dict, b"Subtype").as_deref() == Some(b"Image") => self::image(doc, s, budget, masks),
+        Object::Stream(s) if dict_name(doc, &s.dict, b"Subtype").as_deref() == Some(b"Image") => self::image(doc, s, budget, masks, convert_cmyk),
         _ => Err("not an image".into()),
     }
 }
@@ -208,8 +224,9 @@ fn decoded(doc: &Document, s: &Stream, f: &[Vec<u8>], budget: &mut ImageBudget) 
 
 /// The file for one image: its JPEG data as is, or a PNG. An image with transparency (a soft
 /// mask, a stencil `/Mask` or a colour-key `/Mask`) is always a PNG with that transparency as
-/// alpha, JPEG images included, so cut-out images keep their transparent background.
-fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks) -> Result<(&'static str, Vec<u8>), String> {
+/// alpha, JPEG images included, so cut-out images keep their transparent background. With
+/// `convert_cmyk` a CMYK JPEG that decodes is a PNG too.
+fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks, convert_cmyk: bool) -> Result<(&'static str, Vec<u8>), String> {
     let direct = sized(doc, s);
     let s: &Stream = &direct;
     let f = filters(doc, s)?;
@@ -263,9 +280,9 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
     // In a PDF a CMYK JPEG's samples are ink amounts unless /Decode inverts them, while image
     // viewers read a CMYK JPEG file as inverted (Adobe's convention): as is, it would show as
     // a negative. The space is read once: an indexed one's lookup table is paid for each time.
-    let read = (jpeg && !inverted).then(|| space(doc, s.dict.get(b"ColorSpace"), budget));
-    let as_is_negative = matches!(read, Some(Ok(Space::Cmyk)));
-    if jpeg && alpha.is_none() && key.is_none() && !as_is_negative {
+    let read = (jpeg && (!inverted || convert_cmyk)).then(|| space(doc, s.dict.get(b"ColorSpace"), budget));
+    let decode_cmyk = matches!(read, Some(Ok(Space::Cmyk)));
+    if jpeg && alpha.is_none() && key.is_none() && !decode_cmyk {
         return as_is();
     }
     let mut space = match read {
@@ -296,17 +313,18 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         (unpack(&data, w, h, space.components(), bpc).ok_or("the image data is shorter than its size says")?, bpc)
     };
     let n = space.components();
-    let decode = if jpeg || mask { None } else { decode(doc, s, n) };
+    let decode = if mask || (jpeg && !matches!(space, Space::Cmyk)) { None } else { decode(doc, s, n) };
     if alpha.is_none() {
         alpha = key.and_then(|k| keyed_alpha(&samples, n, bpc, &k));
     }
-    if jpeg && alpha.is_none() && !as_is_negative {
+    if jpeg && alpha.is_none() && !decode_cmyk {
         return as_is();
     }
     let invert = inverted ^ mask; // a stencil mask paints its 0 samples
     // `unpack` keeps only the high byte at 16 bits, so Decode uses an effective maximum of 255 too.
     let max = (1u32 << bpc.min(8)) - 1;
-    let mut rgb = Vec::with_capacity(w * h * 3);
+    // CMYK is kept as it is here, and converted below, the whole image at once.
+    let mut colours = Vec::with_capacity(w * h * n.max(3));
     for px in samples.chunks_exact(n) {
         let decoded = |i: usize| {
             decode.as_ref().and_then(|pairs| pairs.get(i)).map(|&[lo, hi]| {
@@ -323,9 +341,9 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
             if invert { 255 - x } else { x }
         };
         match &space {
-            Space::Gray => rgb.extend_from_slice(&[v(0); 3]),
-            Space::Rgb => rgb.extend_from_slice(&[v(0), v(1), v(2)]),
-            Space::Cmyk => rgb.extend_from_slice(&cmyk(v(0), v(1), v(2), v(3))),
+            Space::Gray => colours.extend_from_slice(&[v(0); 3]),
+            Space::Rgb => colours.extend_from_slice(&[v(0), v(1), v(2)]),
+            Space::Cmyk => colours.extend_from_slice(&[v(0), v(1), v(2), v(3)]),
             Space::Indexed(base, hival, table) => {
                 // Explicit Decode maps into index units, rounded then clipped (8.6.6.3).
                 // Without Decode, retain raw indices rather than normalizing to hival.
@@ -334,15 +352,16 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
                     None => px.first().copied().unwrap_or(0).min(*hival) as usize,
                 };
                 let k = base.components();
-                let e = table.get(i * k..i * k + k).unwrap_or(&[0, 0, 0, 0][..k]);
-                rgb.extend_from_slice(&match **base {
+                let e = table.get(i * k..i * k + k).unwrap_or(&[0, 0, 0][..k]);
+                colours.extend_from_slice(&match **base {
                     Space::Gray => [e[0]; 3],
-                    Space::Cmyk => cmyk(e[0], e[1], e[2], e[3]),
                     _ => [e[0], e[1], e[2]],
                 });
             }
         }
     }
+    drop(samples); // a second buffer of the image's size, up to 400 MB
+    let mut rgb = if matches!(space, Space::Cmyk) { cmyk_as_drawn(&colours)? } else { colours };
     if let (Some(a), Some(matte)) = (alpha.as_deref(), matte(doc, s, &space)) {
         unpremultiply(&mut rgb, a, matte);
     }
@@ -501,9 +520,12 @@ fn cmyk_jpeg_samples(data: &[u8], w: usize, h: usize) -> Option<Vec<u8>> {
         &stripped[..]
     };
     let transform = adobe_transform(data);
+    // The decoder reads its frame's size before it allocates: one larger than the dictionary says stops there.
     let mut limits = craft_jpeg::Limits::default();
-    limits.max_pixels = (u64::from(u16::MAX)) * (u64::from(u16::MAX));
+    limits.max_pixels = (w as u64).checked_mul(h as u64)?;
     let decoded = craft_jpeg::decode(data, &limits, transform).ok()?;
+    #[cfg(test)]
+    JPEGS_DECODED.with(|n| n.set(n.get() + 1));
     if decoded.width as usize != w || decoded.height as usize != h || decoded.components != 4 {
         return None;
     }
@@ -545,8 +567,8 @@ fn keyed_alpha(samples: &[u8], n: usize, bpc: usize, key: &[(u32, u32)]) -> Opti
     )
 }
 
-/// The `/Matte` colour of the image's soft mask (11.6.5.3), for grey and RGB images: the colour
-/// the image samples were pre-blended with.
+/// The `/Matte` colour of the image's soft mask (11.6.5.3), in RGB: the colour the image samples
+/// were pre-blended with.
 fn matte(doc: &Document, s: &Stream, space: &Space) -> Option<Vec<u8>> {
     let obj = doc.resolve(s.dict.get(b"SMask")?);
     let Object::Stream(m) = &*obj else { return None };
@@ -556,6 +578,7 @@ fn matte(doc: &Document, s: &Stream, space: &Space) -> Option<Vec<u8>> {
     match (space, v.len()) {
         (Space::Gray, 1) => Some(vec![v[0]; 3]),
         (Space::Rgb, 3) => Some(v),
+        (Space::Cmyk, 4) => cmyk_as_drawn(&v).ok(),
         _ => None,
     }
 }
@@ -578,7 +601,7 @@ enum Space {
     Gray,
     Rgb,
     Cmyk,
-    /// Base space, highest valid palette index, and lookup table.
+    /// Base space (grey or RGB), highest valid palette index, and lookup table.
     Indexed(Box<Space>, u8, Vec<u8>),
 }
 
@@ -656,6 +679,8 @@ fn space(doc: &Document, cs: Option<&Object>, budget: &mut ImageBudget) -> Resul
                     }
                     _ => return Err("an indexed colour space without a lookup table".into()),
                 };
+                // A CMYK palette is converted once, so an entry it is too short for is black, as drawn.
+                let (base, table) = if matches!(base, Space::Cmyk) { (Space::Rgb, cmyk_as_drawn(&table)?) } else { (base, table) };
                 Ok(Space::Indexed(Box::new(base), hival, table))
             }
             Some(other) => unsupported(other),
@@ -691,9 +716,12 @@ fn unpack(data: &[u8], w: usize, h: usize, n: usize, bpc: usize) -> Option<Vec<u
     Some(out)
 }
 
-fn cmyk(c: u8, m: u8, y: u8, k: u8) -> [u8; 3] {
-    let f = |x: u8| ((255 - x as u32) * (255 - k as u32) / 255) as u8;
-    [f(c), f(m), f(y)]
+/// The whole pixels of 8-bit `cmyk` in sRGB, converted by the renderer as it draws DeviceCMYK.
+fn cmyk_as_drawn(cmyk: &[u8]) -> Result<Vec<u8>, String> {
+    let pixels = cmyk.as_chunks::<4>().0;
+    let mut rgb = vec![0; pixels.len() * 3];
+    craft_pdf::interpret::color::cmyk_to_srgb8(pixels.as_flattened(), &mut rgb).ok_or("the CMYK colours can't be converted")?;
+    Ok(rgb)
 }
 
 /// The soft mask (`/SMask`) as 8-bit alpha, scaled to the image's size when it has another.
