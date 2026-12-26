@@ -458,6 +458,9 @@ pub struct PdfCraftApp {
     /// Reads the picked printer's two-sided support in the background (the desktop app sets it;
     /// see [`TwoSidedSource`]). Without one the dialog goes by the printer list alone.
     pub two_sided_source: Option<TwoSidedSource>,
+    /// Where a printer's resolution comes from, for Match printer resolution: the spooler's unless a test stands in.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub printer_resolution_source: Option<print_ui::ResolutionSource>,
     // A browser has no background print work: the type is empty there.
     #[cfg_attr(target_arch = "wasm32", allow(dead_code))]
     pub(crate) print_tasks: print_ui::PrintTasks,

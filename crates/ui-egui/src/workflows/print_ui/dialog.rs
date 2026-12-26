@@ -160,7 +160,7 @@ impl PdfCraftApp {
     }
 
     /// The page sizes and labels of the document.
-    fn page_geometry(&self, id: pdfcraft_engine::DocId) -> Option<(Vec<PageSize>, Vec<String>)> {
+    pub(super) fn page_geometry(&self, id: pdfcraft_engine::DocId) -> Option<(Vec<PageSize>, Vec<String>)> {
         let doc = self.session.get(id)?;
         let sizes = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
         let labels = doc.info.pages.iter().map(|p| p.label.clone()).collect();

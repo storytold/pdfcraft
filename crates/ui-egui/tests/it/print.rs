@@ -1054,6 +1054,33 @@ fn print_colours_as_black_is_an_advanced_choice() {
     assert!(resolution(&h), "Print colours as black prints pictures at the chosen resolution");
 }
 
+/// Match printer resolution (#8580): with it on, the preview window draws the part of the sheet in view finer, up to
+/// the printer's resolution, once the view is still. It is off by default, and then nothing finer is drawn.
+#[test]
+fn match_printer_resolution_draws_the_part_in_view_finer() {
+    const PRINTER_DPI: u64 = 600;
+    let mut h = harness();
+    list_printers(&mut h, &["Office 600"]);
+    h.state_mut().printer_resolution_source = Some(Arc::new(|_: &str| craft::print::resolution::DeviceResolution::new(600, 600)));
+    h.open();
+    h.settle();
+    h.set("preview_window", json!(true));
+    h.set("preview_zoom", json!(8.0));
+    // Frames long enough for the view to count as still, with the drawing's jobs run between them.
+    let finer = |h: &mut Rig| {
+        for _ in 0..20 {
+            h.settle();
+        }
+        h.listed()["preview_detail_dpi"].as_u64()
+    };
+    assert_eq!(finer(&mut h), None, "off by default: nothing finer is drawn");
+    h.set("match_printer", json!(true));
+    let dpi = finer(&mut h).expect("the part in view is drawn finer");
+    assert!(dpi > 72 && dpi <= PRINTER_DPI, "finer than the sheet's points, no finer than the printer: {dpi}");
+    h.set("match_printer", json!(false));
+    assert_eq!(finer(&mut h), None, "turning it off drops the finer drawing");
+}
+
 /// The spooler answering with no printers at all says so (#160), and Save as PDF still works.
 #[test]
 fn an_empty_printer_list_says_none_were_found() {

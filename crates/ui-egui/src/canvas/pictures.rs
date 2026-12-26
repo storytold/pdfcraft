@@ -242,6 +242,25 @@ impl<'a> DocPages<'a> {
     }
 }
 
+impl DocPages<'_> {
+    /// A job that draws `tile` (device pixels at `scale` pixels per point) of `page` as Print draws it, grey for a
+    /// grayscale print; `None` for a page that fails to draw. Runs off the UI thread.
+    pub(crate) fn print_tile(&self, page: usize, scale: f32, tile: Tile, grey: bool) -> impl FnOnce() -> Option<ColorImage> + Send + 'static {
+        let (bytes, config) = (self.bytes.clone(), self.config.clone());
+        move || {
+            let mut renderer = PageRenderer::new(bytes, config);
+            let out = renderer.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: PRINT_TAG, preview: false });
+            let size = [out.width as usize, out.height as usize];
+            let whole = size[0].checked_mul(size[1]).and_then(|n| n.checked_mul(4));
+            if out.error.is_some() || size.contains(&0) || whole != Some(out.rgba.len()) {
+                return None;
+            }
+            let image = texture_image(size, out.rgba);
+            Some(if grey { grayscale(image) } else { image })
+        }
+    }
+}
+
 impl PageSource for DocPages<'_> {
     fn page_revision(&self, page: usize) -> Option<PageRevision> {
         let (document, page) = self.revisions?.of(page);

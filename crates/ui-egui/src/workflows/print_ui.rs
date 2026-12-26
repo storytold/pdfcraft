@@ -14,11 +14,15 @@ use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Layout, Orie
 use crate::PdfCraftApp;
 
 mod body;
+#[cfg(not(target_arch = "wasm32"))]
+mod detail;
 mod dialog;
 mod draft;
 mod setups;
 mod sheet;
 
+#[cfg(not(target_arch = "wasm32"))]
+pub use detail::ResolutionSource;
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 pub use setups::PrinterSetup;
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
@@ -102,6 +106,9 @@ pub(crate) struct PrintTasks {
     /// Two-sided support, by printer; at most [`TWO_SIDED_READS`] run at once.
     #[cfg(not(target_arch = "wasm32"))]
     two_sided: JobQueue<String, Option<bool>>,
+    /// The printer's resolution and the preview window's finer drawing.
+    #[cfg(not(target_arch = "wasm32"))]
+    detail: detail::DetailTasks,
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
     jobs: JobQueue<u64, Result<String, String>>,
@@ -146,6 +153,7 @@ impl PrintTasks {
                     // A read for each pick, in the order the picks came.
                     QueueOptions { lanes: TWO_SIDED_READS, name: "print-two-sided", order: QueueOrder::OldestFirst },
                 ),
+                detail: detail::DetailTasks::new(jobs.clone(), wake.clone()),
                 jobs: JobQueue::new(jobs, wake.clone(), options("print-jobs")),
                 running: Vec::new(),
                 next_ticket: 0,
