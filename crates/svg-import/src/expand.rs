@@ -11,6 +11,7 @@ use craft_svg::tree::usvg::roxmltree::{Document, Node, NodeId, ParsingOptions};
 use super::SvgImportError;
 
 const XLINK: &str = "http://www.w3.org/1999/xlink";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
 
 /// Most elements an import may expand to once `<use>` references are followed.
 pub(super) const MAX_EXPANDED: u64 = 2_000_000;
@@ -34,6 +35,11 @@ pub(super) fn check(text: &str, xml_nodes: u32) -> Result<(), SvgImportError> {
     }
 }
 
+/// usvg reads only elements in the SVG namespace; a foreign element and what is inside it adds nothing.
+fn in_svg(node: Node) -> bool {
+    node.is_element() && node.tag_name().namespace() == Some(SVG_NS)
+}
+
 struct Walk<'a, 'i> {
     ids: HashMap<&'a str, Node<'a, 'i>>,
     sizes: HashMap<NodeId, u64>,
@@ -53,13 +59,13 @@ impl<'a, 'i> Walk<'a, 'i> {
             return Some(1);
         }
         let mut total: u64 = 1;
-        for child in node.children().filter(Node::is_element) {
+        for child in node.children().filter(|c| in_svg(*c)) {
             total = total.saturating_add(self.size(child, depth.saturating_add(1))?);
             if total > MAX_EXPANDED {
                 return None;
             }
         }
-        if node.tag_name().name() == "use" {
+        if node.tag_name().name() == "use" && in_svg(node) {
             // As usvg: the unprefixed `href` wins over `xlink:href`, whatever their order.
             let href_in = |ns: Option<&str>| node.attributes().find(|a| a.name() == "href" && a.namespace() == ns).map(|a| a.value());
             let href = href_in(None).or_else(|| href_in(Some(XLINK)));
