@@ -4,7 +4,7 @@
 //! Every sentence a rule here can say is listed in [`crate::WORDINGS`], so interfaces can say it in
 //! their own language; a test in this crate keeps that list complete.
 
-use std::collections::{BTreeMap, BTreeSet, HashSet};
+use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
@@ -22,13 +22,75 @@ pub(crate) struct Scan {
     pub fonts: BTreeMap<usize, BTreeSet<ObjRef>>,
     /// Pages read only in part: content or forms past the page's decode budget are missing.
     pub incomplete: BTreeSet<usize>,
+    /// Structure element → the objects its `/K` points at by OBJR, see `Walk::linked`; `None`
+    /// for a value that is no structure element.
+    objr_targets: HashMap<Element, Option<HashSet<ObjRef>>>,
+    /// Entries and targets held in `objr_targets`, at most [`MAX_CACHED_TARGETS`].
+    cached: usize,
+    /// (Element, XObject) → linked, for elements too large for `objr_targets`; at most
+    /// [`MAX_UNCACHED_RESULTS`] entries.
+    uncached: HashMap<(Element, ObjRef), bool>,
+    /// The parent tree, read the first time an XObject's `/StructParent` is looked up.
+    parent_tree: Option<crate::parent_tree::ParentTree>,
+    /// Kids the lookups may still visit over the check; at 0 a lookup that would scan answers
+    /// "linked" and marks its page incomplete.
+    lookup_work: usize,
 }
 
 const MAX_FORM_DEPTH: usize = 12;
 
+/// Entries plus OBJR targets the per-element cache may hold over a check. An element whose targets
+/// would pass it is not cached: each lookup through it scans its `/K` again.
+const MAX_CACHED_TARGETS: usize = 1 << 16;
+
+/// Answers kept for elements the per-element cache refused, so an image drawn again through one
+/// is not rescanned. Past it each such lookup scans again.
+const MAX_UNCACHED_RESULTS: usize = 1 << 14;
+
+/// Kids all OBJR lookups together may visit in one check, however many elements and images there
+/// are. Past it the pages being walked are reported incomplete.
+const MAX_LOOKUP_WORK: usize = 1 << 24;
+
+/// A parent-tree value: an indirect structure element, shared by every key that names it, or a
+/// direct one, known by its key.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
+enum Element {
+    Indirect(ObjRef),
+    Direct(i64),
+}
+
+/// Hands `visit` each kid of structure element `e`, with the object it points at when the kid is an
+/// OBJR (`/Type /OBJR` with an `/Obj` reference, ISO 32000-1 §14.7.4.3), until `visit` returns
+/// `false`. Returns whether `e` is a structure element: with no `/S` it is not, and nothing is visited.
+fn each_kid(doc: &Document, e: &Dict, visit: &mut dyn FnMut(Option<ObjRef>) -> bool) -> bool {
+    if !e.contains(b"S") {
+        return false;
+    }
+    let mut held = None;
+    let kids = match e.get(b"K").map(|k| crate::parent_tree::in_place(doc, k, &mut held)) {
+        Some(Object::Array(a)) => a.as_slice(),
+        Some(k) => std::slice::from_ref(k),
+        None => &[],
+    };
+    let objr = |d: &Dict| d.get(b"Type").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| n == b"OBJR")).unwrap_or(false);
+    for k in kids {
+        let mut kid = None;
+        let d = crate::parent_tree::in_place(doc, k, &mut kid).as_dict().filter(|d| objr(d));
+        if !visit(d.and_then(|d| d.get(b"Obj")).and_then(Object::as_ref)) {
+            break;
+        }
+    }
+    true
+}
+
 impl Scan {
     pub fn run(doc: &Document, pages: &[Page], list: &[usize]) -> Scan {
-        let mut s = Scan::default();
+        Scan::run_within(doc, pages, list, MAX_LOOKUP_WORK)
+    }
+
+    /// [`Scan::run`] with `lookup_work` kids the OBJR lookups may visit over the whole check.
+    pub(crate) fn run_within(doc: &Document, pages: &[Page], list: &[usize], lookup_work: usize) -> Scan {
+        let mut s = Scan { lookup_work, ..Scan::default() };
         for &p in list {
             let Some(page) = pages.get(p) else { continue };
             let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
@@ -63,6 +125,90 @@ fn bdc_marks(doc: &Document, op: &pdfcraft_content::Op, props: &Dict) -> bool {
 }
 
 impl Walk<'_> {
+    /// Whether XObject `r` (dictionary `x`) is a content item itself (ISO 32000-1 §14.7.4.3,
+    /// §14.7.4.4): its `/StructParent` key resolves through the parent tree to a structure
+    /// element whose `/K` holds an object reference (`/Type /OBJR`, §14.7.4.3) back to `r`.
+    fn linked(&mut self, r: ObjRef, x: &Dict) -> bool {
+        let Some(key) = x.get(b"StructParent").and_then(|o| self.doc.resolve(o).as_int()) else { return false };
+        let doc = self.doc;
+        let tree = self.scan.parent_tree.get_or_insert_with(|| crate::parent_tree::parent_tree(doc));
+        let Some(v) = tree.entries.get(&key) else {
+            if tree.complete {
+                return false;
+            }
+            self.scan.incomplete.insert(self.page);
+            return true;
+        };
+        let id = v.as_ref().map_or(Element::Direct(key), Element::Indirect);
+        if let Some(targets) = self.scan.objr_targets.get(&id) {
+            return targets.as_ref().is_some_and(|t| t.contains(&r));
+        }
+        if let Some(&linked) = self.scan.uncached.get(&(id, r)) {
+            return linked;
+        }
+        let resolved = doc.resolve(v);
+        let Some(e) = resolved.as_dict() else { return self.remember(id, r, None, false) };
+        if self.scan.lookup_work == 0 {
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        // Build the cacheable list only while it fits the cache and the work left; a larger
+        // element is scanned in place.
+        let room = MAX_CACHED_TARGETS.saturating_sub(self.scan.cached);
+        let (work, mut kids, mut seen, mut overflow) = (self.scan.lookup_work, Vec::new(), 0usize, false);
+        let element = each_kid(doc, e, &mut |t| {
+            seen = seen.saturating_add(1);
+            overflow = seen >= room;
+            kids.extend(t);
+            !overflow && seen < work
+        });
+        self.scan.lookup_work = work.saturating_sub(seen);
+        if !element {
+            return self.remember(id, r, None, false);
+        }
+        if (overflow || seen >= work) && kids.contains(&r) {
+            return self.remember(id, r, None, true);
+        }
+        if seen >= work {
+            // The work ran out before the list was known to be whole.
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        if !overflow && seen < work {
+            let linked = kids.contains(&r);
+            return self.remember(id, r, Some(kids), linked);
+        }
+        drop(kids);
+        let (mut left, mut found) = (self.scan.lookup_work, false);
+        each_kid(doc, e, &mut |t| {
+            found = t == Some(r);
+            left = left.saturating_sub(1);
+            !found && left > 0
+        });
+        self.scan.lookup_work = left;
+        if !found && left == 0 {
+            self.scan.incomplete.insert(self.page);
+            return true;
+        }
+        self.remember(id, r, None, found)
+    }
+
+    /// Keep the answer for `(id, r)`: all of an element's `targets` when the cache has room, else
+    /// the one answer while the per-answer memo has.
+    fn remember(&mut self, id: Element, r: ObjRef, targets: Option<Vec<ObjRef>>, linked: bool) -> bool {
+        match targets {
+            Some(t) => {
+                self.scan.cached = self.scan.cached.saturating_add(t.len().saturating_add(1));
+                self.scan.objr_targets.insert(id, Some(t.into_iter().collect()));
+            }
+            None if self.scan.uncached.len() < MAX_UNCACHED_RESULTS => {
+                self.scan.uncached.insert((id, r), linked);
+            }
+            None => {}
+        }
+        linked
+    }
+
     fn sub(&self, res: &Dict, key: &[u8]) -> Dict {
         res.get(key).map(|x| self.doc.resolve(x)).and_then(|x| x.as_dict().cloned()).unwrap_or_default()
     }
@@ -100,10 +246,11 @@ impl Walk<'_> {
                     let Some(r) = op.name(0).and_then(|n| xobjects.get(n)).and_then(Object::as_ref) else { continue };
                     let obj = self.doc.get(r);
                     let Object::Stream(x) = &*obj else { continue };
+                    let item = inside || self.linked(r, &x.dict);
                     match x.dict.name(b"Subtype") {
                         Some(b"Image") => {
                             self.scan.has_images = true;
-                            untagged += usize::from(!inside);
+                            untagged += usize::from(!item);
                         }
                         Some(b"Form") if depth < MAX_FORM_DEPTH && !self.forms.contains(&r) => {
                             if !self.budget.enter_form() {
@@ -126,7 +273,7 @@ impl Walk<'_> {
                                 .map(|o| self.doc.resolve(o))
                                 .and_then(|o| o.as_dict().cloned())
                                 .unwrap_or_else(|| res.clone());
-                            self.content(&data, &inner, inside, depth + 1);
+                            self.content(&data, &inner, item, depth + 1);
                             self.forms.remove(&r);
                         }
                         _ => {}
