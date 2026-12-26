@@ -31,7 +31,7 @@ pub use graphic::Graphic;
 pub use keys::{DigestAlg, PrivateKey, PublicKey};
 pub use pdf::{
     Appearance, AppearanceLabels, Detail, DigestCache, Fill, Modification, SignOptions, SignatureInfo, Status, TrustSource, TrustStore, WORDINGS,
-    Words, has_signatures, in_english, kind, list as signatures, sign, sign_with_timestamp, timestamp_document, validate,
+    Words, has_signatures, in_english, kind, list as signatures, sign, sign_with_timestamp, timestamp_document, timestamp_document_with, validate,
 };
 pub use pkcs12::DigitalId;
 pub use status_layers::{StatusCaptions, has_status_layers, show_status_layers, status_rgb};
