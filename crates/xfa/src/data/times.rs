@@ -70,8 +70,14 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
     // A zone offset after the time: `+01:00`, `-0500`, `+01`.
     let t = match t.find(['+', '-']) {
         Some(at) => {
-            let zone = t[at + 1..].replace(':', "");
-            if !matches!(zone.len(), 2 | 4) || !zone.chars().all(|c| c.is_ascii_digit()) {
+            let zone = &t[at + 1..];
+            // Digits only, with at most one colon between hours and minutes.
+            let digits = match zone.split_once(':') {
+                Some((h, m)) if h.len() == 2 && m.len() == 2 => format!("{h}{m}"),
+                Some(_) => return None,
+                None => zone.to_string(),
+            };
+            if !matches!(digits.len(), 2 | 4) || !digits.chars().all(|c| c.is_ascii_digit()) {
                 return None;
             }
             &t[..at]

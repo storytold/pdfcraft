@@ -10,7 +10,9 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
         // Floating fields use the display picture, falling back to the edit picture (p. 221).
-        let picture = if is_time_field(f) && f.data_picture.is_none() {
+        // A date display picture stays with the date branch, whatever the edit picture is.
+        let date_display = f.display_picture.as_deref().and_then(date_letters).is_some();
+        let picture = if is_time_field(f) && f.data_picture.is_none() && !date_display {
             // A bind picture may reorder the components, so only assume canonical data without one.
             [&f.display_picture, &f.picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).map(EmbedPicture::Time)
         } else if f.ui == Ui::DateTimeEdit {
