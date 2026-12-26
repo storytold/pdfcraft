@@ -1288,8 +1288,8 @@ pub(crate) fn rewrite_block_from(
     let lead_scale = LeadScale { k, size, old_size, leading: o_state.leading };
     let lead = line_lead(&b, &lines, style, &lead_scale);
     let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, &lead_scale)?;
-    // Saved with the new size, for a later edit that wraps the row.
-    if style.size.is_some() && o_state.leading > 0.0 {
+    // Saved with a chosen line spacing, or with the new size, for a later edit that wraps the row.
+    if style.line_spacing.is_some() || style.size.is_some() && o_state.leading > 0.0 {
         o_state.leading = lead;
     }
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);

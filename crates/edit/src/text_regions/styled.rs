@@ -2216,6 +2216,7 @@ pub(crate) fn rewrite_styled_block(
         source_leading * spacing.growth(block.rows.len().saturating_sub(1))
     };
     let sized_step = size.map(|size| row_step(style, size, leading));
+    let spaced_step = style.line_spacing.map(|_| row_step(style, size.unwrap_or(first.size), leading));
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let largest = block
@@ -2273,8 +2274,8 @@ pub(crate) fn rewrite_styled_block(
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;
             let mut state = source.origin.state.clone();
             state.font = Some((item.2.clone(), size_of(source, item.1)));
-            // Saved with the new size, for a later edit that wraps the row.
-            if let Some(step) = sized_step.filter(|_| state.leading > 0.0) {
+            // Saved with a chosen line spacing, or with the new size, for a later edit that wraps the row.
+            if let Some(step) = spaced_step.or(sized_step.filter(|_| state.leading > 0.0)) {
                 state.leading = step / source.origin.k.max(1e-6);
             }
             if let Some(c) = overrides.get(&item.1).and_then(|r| r.char_spacing).or(style.char_spacing) {

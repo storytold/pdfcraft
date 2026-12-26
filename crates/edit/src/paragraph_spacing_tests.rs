@@ -190,6 +190,35 @@ fn a_width_alone_wraps_a_resized_row_of_several_runs_at_the_saved_step() {
     }
 }
 
+/// A chosen line spacing is saved with the text, with or without a new size and a `TL` of its own, so a width set later
+/// wraps the row at it. Text placed after the paragraph from its own `TL` stays where it was.
+#[test]
+fn a_later_width_wraps_at_the_chosen_line_spacing() {
+    let draft = "One two three four five six seven";
+    for (tl, colour, size) in
+        [("", "1 0 0 rg ", 20.0), ("12 TL ", "1 0 0 rg ", 20.0), ("", "", 20.0), ("12 TL ", "", 20.0), ("", "1 0 0 rg ", 10.0), ("", "", 10.0)]
+    {
+        let source = format!("BT /F1 10 Tf {tl}72 700 Td (One two ) Tj {colour}(three four five six seven) Tj 0 -300 Td (after) Tj T* (last) Tj ET");
+        let mut doc = page(&source);
+        let after = |doc: &Document| {
+            let lines = text::text_lines(doc, 0).unwrap();
+            lines.iter().filter(|line| ["after", "last", "afterlast"].contains(&line.text.trim())).map(|line| line.rect).collect::<Vec<_>>()
+        };
+        let before = after(&doc);
+        assert!(!before.is_empty());
+        let chosen = text::BlockStyle { size: (size != 10.0).then_some(size), line_spacing: Some(1.5), ..Default::default() };
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &chosen).unwrap();
+        doc = reopen(&doc);
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &text::BlockStyle { width: Some(size * 6.0), ..Default::default() }).unwrap();
+        doc = reopen(&doc);
+        assert_eq!(after(&doc), before, "{tl:?} {colour:?} {size}");
+        let block = &text::text_blocks(&doc, 0).unwrap()[0];
+        let mut rows: Vec<f64> = block.lines.iter().map(|i| text::text_lines(&doc, 0).unwrap()[*i].rect[1]).collect();
+        rows.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(rows.len() > 2 && rows.windows(2).all(|pair| (pair[0] - pair[1] - 1.5 * size).abs() < 0.5), "{tl:?} {colour:?} {size}: {rows:?}");
+    }
+}
+
 /// A chosen line spacing is a multiple of the new size, not of the size the text had, also when all of it is selected.
 #[test]
 fn a_line_spacing_is_a_multiple_of_the_new_size() {
