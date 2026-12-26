@@ -1,3 +1,5 @@
+use chrono::{Datelike, NaiveDate};
+
 use super::path::template_field;
 use super::{Field, Template};
 
@@ -20,13 +22,13 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
 }
 
 /// The date letters of `f`'s data picture, when it holds a whole date. A data picture without a
-/// year, a month or a day can't hold the date the field shows, so such a field's data keeps
-/// ISO dates.
+/// year and either a day of year or a month and day cannot hold a whole date.
 pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
     let letters = f.data_picture.as_deref().and_then(date_letters)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
-    (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)
+    let whole = has(&["j", "jjj"]) || (has(&["mm", "m"]) && has(&["dd", "d"]));
+    (has(&["yyyy", "yy"]) && whole).then_some(letters)
 }
 
 /// A date as the data holds it, written in `data_pattern` (the field's data picture), read as
@@ -79,20 +81,20 @@ fn name_at(text: &str, names: &[&str], abbr: bool) -> Option<(usize, usize)> {
     })
 }
 
-/// Whether `token` is a run of the date letters (`y`, `m`, `d`) rather than a literal.
+/// Whether `token` is a run of the date letters (`y`, `m`, `d`, `j`) rather than a literal.
 fn is_date_run(token: &str) -> bool {
-    token.starts_with(['y', 'm', 'd'])
+    token.starts_with(['y', 'm', 'd', 'j'])
 }
 
-/// The tokens of a date pattern: runs of `y`, `m` and `d` (`yyyy`, `yy`, `mmmm`, `mmm`, `mm`,
-/// `m`, `dddd`, `ddd`, `dd`, `d` are understood), or a literal character.
+/// The tokens of a date pattern: runs of `y`, `m`, `d` and `j` (`yyyy`, `yy`, `mmmm`, `mmm`, `mm`,
+/// `m`, `dddd`, `ddd`, `dd`, `d`, `jjj`, `j` are understood), or a literal character.
 pub(crate) fn date_tokens(pattern: &str) -> Vec<String> {
     let mut out = Vec::new();
     let chars: Vec<char> = pattern.chars().collect();
     let mut i = 0;
     while i < chars.len() {
         let c = chars[i].to_ascii_lowercase();
-        if "ymd".contains(c) {
+        if "ymdj".contains(c) {
             let mut j = i;
             while j < chars.len() && chars[j].to_ascii_lowercase() == c {
                 j += 1;
@@ -118,6 +120,13 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
         match t.as_str() {
             "yyyy" => out.push_str(&format!("{y:04}")),
             "yy" => out.push_str(&format!("{:02}", y % 100)),
+            "j" | "jjj" => {
+                // Day of year, with optional zero padding (XFA 3.3 p. 1167).
+                let Some(date) = i32::try_from(y).ok().and_then(|year| NaiveDate::from_ymd_opt(year, m, d)) else {
+                    return iso.to_string();
+                };
+                out.push_str(&format!("{:0width$}", date.ordinal(), width = t.len()));
+            }
             "mm" => out.push_str(&format!("{m:02}")),
             "m" => out.push_str(&m.to_string()),
             "dd" => out.push_str(&format!("{d:02}")),
@@ -143,15 +152,41 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
     out
 }
 
+/// Stores a parsed field, noting in `differs` when it replaces a different earlier value.
+fn assign(slot: &mut Option<u32>, value: u32, differs: &mut bool) {
+    if slot.replace(value).is_some_and(|earlier| earlier != value) {
+        *differs = true;
+    }
+}
+
 /// A date typed as `pattern` back to `yyyy-mm-dd`. `None` when it doesn't match.
 pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     let text = text.trim();
     let (mut y, mut m, mut d) = (None, None, None);
     let mut day_name = None;
+    let mut ordinal = None;
+    // Set when a repeated year, month or day field disagrees with its earlier value.
+    let mut repeated_differs = false;
     let mut rest = text;
     let tokens = date_tokens(pattern);
     for (i, t) in tokens.iter().enumerate() {
         match t.as_str() {
+            "j" | "jjj" => {
+                // The variable-width day must leave the fixed-width fields right after it their
+                // digits (`JYYYY`, `JMMDD`, `JYYYYJJJ`).
+                let after: usize =
+                    tokens.iter().skip(i + 1).map_while(|s| matches!(s.as_str(), "yyyy" | "yy" | "mm" | "dd" | "jjj").then_some(s.len())).sum();
+                let digits = rest.bytes().take(after + 4).take_while(u8::is_ascii_digit).count();
+                let width = if t == "jjj" { 3 } else { digits.checked_sub(after)? };
+                if !(1..=3).contains(&width) || digits < width {
+                    return None;
+                }
+                let day = rest.get(..width)?.parse::<u32>().ok()?;
+                if ordinal.replace(day).is_some_and(|other| other != day) {
+                    return None;
+                }
+                rest = rest.get(width..)?;
+            }
             "yyyy" | "yy" | "mm" | "m" | "dd" | "d" => {
                 // Digits up to the next literal (or a fixed width).
                 let fixed = matches!(t.as_str(), "yyyy" | "yy" | "mm" | "dd");
@@ -164,15 +199,15 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
                 let v: u32 = digits.parse().ok()?;
                 rest = &rest[digits.len()..];
                 match t.as_str() {
-                    "yyyy" => y = Some(v),
-                    "yy" => y = Some(if v < CENTURY_SPLIT { 2000 + v } else { 1900 + v }),
-                    "mm" | "m" => m = Some(v),
-                    _ => d = Some(v),
+                    "yyyy" => assign(&mut y, v, &mut repeated_differs),
+                    "yy" => assign(&mut y, if v < CENTURY_SPLIT { 2000 + v } else { 1900 + v }, &mut repeated_differs),
+                    "mm" | "m" => assign(&mut m, v, &mut repeated_differs),
+                    _ => assign(&mut d, v, &mut repeated_differs),
                 }
             }
             "mmm" | "mmmm" => {
                 let (i, len) = name_at(rest, &MONTHS, t.len() == 3)?;
-                m = Some(i as u32 + 1);
+                assign(&mut m, i as u32 + 1, &mut repeated_differs);
                 rest = rest.get(len..)?;
             }
             "ddd" | "dddd" => {
@@ -185,12 +220,24 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
                 rest = rest.strip_prefix(lit)?;
             }
         }
-        let _ = i;
     }
     if !rest.is_empty() {
         return None;
     }
-    let (y, m, d) = (y?, m?, d?);
+    let y = y?;
+    let (m, d) = if let Some(day) = ordinal {
+        if repeated_differs {
+            return None;
+        }
+        let date = NaiveDate::from_yo_opt(i32::try_from(y).ok()?, day)?;
+        // A month or a day written beside the day of year has to name the same date.
+        if m.is_some_and(|m| m != date.month()) || d.is_some_and(|d| d != date.day()) {
+            return None;
+        }
+        (date.month(), date.day())
+    } else {
+        (m?, d?)
+    };
     if day_name.is_some_and(|w| w != weekday(y, m, d)) {
         return None;
     }
