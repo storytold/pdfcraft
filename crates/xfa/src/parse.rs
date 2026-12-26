@@ -1,6 +1,8 @@
 //! Template XML → [`model`](crate::model). Only what the layout engine uses is read; everything
 //! else in the template is ignored, never rejected.
 
+mod locale;
+
 use crate::xml::Node as XmlNode;
 use base64::Engine;
 
@@ -1420,6 +1422,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         }
         apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
+    locale::expand_dates(root, &mut root_sf);
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
     collect_page_roles(&root_node, &mut page_roles, 0);

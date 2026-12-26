@@ -2072,6 +2072,30 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+#[test]
+fn locale_set_dates_use_inherited_and_ambient_patterns_for_edit_display_and_data() {
+    let xml = bound_date_template("<form><page><due>2026.10.18</due><when>2026-10-18</when></page></form>")
+        .replace("<template xmlns=", r#"<config><common><locale>fr_CA</locale></common></config>
+            <localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/">
+              <locale name="fr"><datePatterns><datePattern name="short">DD/MM/YYYY</datePattern></datePatterns></locale>
+              <locale name="de_DE"><datePatterns><datePattern name="short">DD.MM.YYYY</datePattern><datePattern name="med">YYYY.MM.DD</datePattern></datePatterns></locale>
+            </localeSet><template xmlns="#)
+        .replace("name=\"form\"", "name=\"form\" locale=\"de_DE\"")
+        .replace("name=\"when\"", "name=\"when\" locale=\"ambient\"")
+        .replace("date{MM/DD/YYYY}", "date.short{}")
+        .replace("date{YYYYMMDD}", "date.default{}")
+        .replace("</ui>", "</ui><format><picture>date.short{}</picture></format>");
+    let form = layout_xml(&xml).unwrap();
+    let all: Vec<_> = form.pages.iter().flat_map(widgets).collect();
+    let by = |n: &str| all.iter().find(|w| w.name == n).unwrap().value.as_deref();
+    assert_eq!(by("due"), Some("18.10.2026"));
+    assert_eq!(by("when"), Some("18/10/2026"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let Node::Subform(page) = &tpl.root.children[0] else { panic!() };
+    let Node::Field(due) = &page.children[0] else { panic!() };
+    assert_eq!(formatted_value(due.display_picture.as_deref().unwrap(), "2026-10-18").as_deref(), Some("18.10.2026"));
+}
+
 /// A date field's data picture (`<bind><picture>`) is how its value is written in the data:
 /// `due` keeps `20261018` there and shows `10/18/2026`. The stored text used to be shown as it
 /// was, because the data was taken to hold ISO dates only.
