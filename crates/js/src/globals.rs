@@ -477,6 +477,42 @@ fn js_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
+/// Mirror the native forms range rule in a mixed Validate script. Only a failure
+/// changes rc, so a previous rejection cannot accidentally be cleared.
+/// As in the native forms parser (`parse_validate`), an enabled bound that fails to convert
+/// to a finite number deliberately raises an error instead of counting as missing.
+fn af_range_validate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let bound = |flag, position, ctx: &mut Context| -> JsResult<Option<f64>> {
+        if !arg(args, flag).to_boolean() {
+            return Ok(None);
+        }
+        let n = arg(args, position).to_number(ctx)?;
+        if !n.is_finite() {
+            return Err(error("AFRange_Validate requires finite bounds"));
+        }
+        Ok(Some(n))
+    };
+    let min = bound(0, 1, ctx)?;
+    let max = bound(2, 3, ctx)?;
+    let event = ctx.global_object().get(js_string!("event"), ctx)?.as_object().ok_or_else(|| error("AFRange_Validate needs an event"))?;
+    let raw = event.get(js_string!("value"), ctx)?;
+    let value = super::host::text_with_budget(&raw, ctx, super::xfa::MAX_PAYLOAD, "validation value too long")?;
+    if let Some(n) = make_number(&value)
+        && (min.is_some_and(|m| n < m) || max.is_some_and(|m| n > m))
+    {
+        let mut limits = Vec::new();
+        if let Some(low) = min {
+            limits.push(format!("greater than or equal to {}", js_number(low)));
+        }
+        if let Some(high) = max {
+            limits.push(format!("less than or equal to {}", js_number(high)));
+        }
+        event.set(js_string!("rc"), false, true, ctx)?;
+        host(ctx)?.borrow_mut().alert(Message::plain(format!("Invalid value: must be {}.", limits.join(" and "))));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// The `color` object: each named color (`transparent`, `black`, `red`, `cyan`, `gray`, …) as
 /// an array of its color space (`T`, `G`, `RGB` or `CMYK`) followed by its components.
 fn color_object(ctx: &mut Context) -> JsObject {
@@ -562,6 +598,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
     ];
+    ctx.register_global_callable(js_string!("AFRange_Validate"), 4, NativeFunction::from_fn_ptr(af_range_validate))?;
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
