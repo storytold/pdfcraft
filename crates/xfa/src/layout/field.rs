@@ -164,6 +164,13 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(default_label.as_ref()).unwrap_or(&f.value);
+            if f.numeric
+                && matches!(f.ui, Ui::NumericEdit | Ui::TextEdit)
+                && let (Some(picture), Value::Text(raw)) = (f.display_picture.as_deref(), value)
+                && let Some(shown) = picture.split('|').next().and_then(|p| super::common::number_display(p.trim(), raw))
+            {
+                return self.draw_value_text(&Value::Text(shown), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+            }
             return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
