@@ -69,6 +69,9 @@ pub struct DocInfo {
     /// The outline has bookmarks that `outline` leaves out (see `OUTLINE_WINDOW`, `OUTLINE_DEPTH`).
     pub outline_more: bool,
     pub annotations: Vec<Annotation>,
+    /// Logical fields reached by the inspector, including those omitted from `fields` by its text budget.
+    /// `None` when the nesting limit stopped the traversal before it finished.
+    pub field_count: Option<usize>,
     pub fields: Vec<Field>,
     pub links: Vec<Link>,
     /// The catalog's `/URI /Base` (ISO 32000-2 Table 211), the base for relative URI actions, when

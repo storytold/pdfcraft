@@ -492,7 +492,7 @@ fn side_label(panel: RightPanel) -> String {
         RightPanel::Comments => "Comments",
         RightPanel::Bookmarks => "Bookmarks",
         RightPanel::Pages => "Page thumbnails",
-        RightPanel::Fields => "Form fields",
+        RightPanel::Fields => "Fields",
         RightPanel::Layers => "Layers",
         RightPanel::Attachments => "Attachments",
         RightPanel::Signatures => "Signatures",
@@ -537,6 +537,8 @@ pub(crate) struct DockSpecs {
     pages: Option<usize>,
     attachments: Option<usize>,
     signed: Option<usize>,
+    /// The Fields panel's field count, with a document open.
+    fields: Option<usize>,
     /// The Tools panel's heading: the tool's name, All tools or Calculation order.
     tools_title: String,
     /// Whether the Tools panel shows its footer bar.
@@ -590,6 +592,7 @@ impl DockSpecs {
             pages: info.map(|info| info.pages.len()),
             attachments: info.map(|info| info.attachments.len()),
             signed: doc.map(|doc| doc.signatures.iter().filter(|signature| signature.signed).count()),
+            fields: info.and_then(|info| info.field_count),
             tools_title: tools_title.to_owned(),
             tools_footer: !calc_order && super::tools::has_footer(app),
             toolbar_title: tl!("Toolbar").to_string(),
@@ -631,6 +634,7 @@ impl PanelSpecs<PanelId> for DockSpecs {
                     .limits(self.panel_limits(panel));
                 let count = match side {
                     PanelId::Comments => self.comments,
+                    PanelId::Fields => self.fields,
                     PanelId::Layers => self.listed_layers,
                     PanelId::Pages => self.pages,
                     PanelId::Attachments => self.attachments,
