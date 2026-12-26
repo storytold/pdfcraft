@@ -148,7 +148,9 @@ impl Layouter<'_> {
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
+                .or_else(|| if let Value::Text(value) = &f.value { shown_time_default(f, value) } else { None })
                 .map(|v| match f.ui {
+                    Ui::DateTimeEdit if crate::data::is_time_field(f) => Value::Text(v),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
@@ -380,6 +382,15 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
         shape,
         width: edge.thickness.clamp(0.1, 12.0),
     }
+}
+
+/// Use the same display picture for a time default in the field and in embedded text.
+pub(super) fn shown_time_default(f: &Field, value: &str) -> Option<String> {
+    if !crate::data::is_time_field(f) || f.data_picture.is_some() {
+        return None;
+    }
+    let pattern = [&f.display_picture, &f.picture].into_iter().find_map(|p| p.as_deref().and_then(crate::data::time_letters))?;
+    Some(crate::data::canonical_to_pattern(value, &pattern))
 }
 
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in

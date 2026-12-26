@@ -1878,6 +1878,24 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
+#[test]
+fn noninteractive_time_defaults_follow_the_display_then_edit_picture() {
+    let xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field id="clock" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>14:05:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+ <field access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time{HH.MM}</picture></ui>
+  <value><time>090700</time></value></field>
+ <field access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time{HH.MM}</picture></ui>
+  <value><time>later</time></value></field>
+ <draw w="2in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p><span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#clock"/></p>
+ </body></exData></value></draw>
+</subform></template>"##;
+    let form = layout_xml(xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["2:05 PM", "09.07", "later", "2:05 PM"]);
+}
+
 /// An interactive `match="none"` field's widget still shows the same-named data, so it grows
 /// to hold those lines, not only the template's default.
 #[test]
