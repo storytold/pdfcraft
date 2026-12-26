@@ -28,7 +28,9 @@
 //! line does not move. A filled or stroked path that crosses the edge is cut there: the part
 //! inside stays, with no coordinate from outside. A stroke is cut at its centreline, so the ink of
 //! a line whose centre lies just outside the edge, the shape of a join or cap at the cut, and the
-//! phase of a dash pattern (it starts afresh at each cut) are not kept exactly. A path that can't
+//! phase of a dash pattern (it starts afresh at each cut) are not kept exactly. A stroke whose
+//! centreline is inside keeps its path as it is, and the width it draws past the edge falls outside
+//! the page box, so it is not shown. A path that can't
 //! be cut safely (a number too large, a matrix with no inverse, too many segments) is removed
 //! whole. Image samples outside are destroyed; a picture whose
 //! samples cannot be cleared (a mask, a colour space or filter that is not read, an inline picture)

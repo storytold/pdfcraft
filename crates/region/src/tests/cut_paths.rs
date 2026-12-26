@@ -159,3 +159,17 @@ fn a_path_that_cannot_be_cut_safely_is_removed_whole() {
     let (_, page) = saved("0 0 m 1000000000000000000000 0 l 1000000000000000000000 100 l f", &[], "");
     assert!(points(&page).is_empty() && tokens(&page, "f") == 0, "{page}");
 }
+
+#[test]
+fn a_segment_after_a_close_starts_where_the_close_returned_to() {
+    let (_, page) = saved("100 100 m 150 100 l h 150 150 l S", &[], "");
+    assert!(!page.contains("150 150 m"), "the new subpath began at its own end: {page}");
+    assert!(page.contains("150 150 l"));
+}
+
+#[test]
+fn a_path_with_a_great_many_curves_is_removed_whole_not_written_out() {
+    let curves = "0 0 m ".to_string() + &"-9000 200 9000 300 20 20 c ".repeat(60_000) + "S";
+    let (_, page) = saved(&curves, &[], "");
+    assert_eq!(tokens(&page, "c"), 0, "the output was not bounded");
+}

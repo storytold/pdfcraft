@@ -116,9 +116,9 @@ fn parse(body: &[Op]) -> Option<Vec<Sub>> {
                 open = Some(Sub { start: cur, segs: Vec::new(), closed: false });
             }
             b"l" | b"c" | b"v" | b"y" => {
-                let seg = segment(op, cur)?;
+                let (from, seg) = (cur, segment(op, cur)?);
                 cur = seg.end();
-                open.get_or_insert_with(|| Sub { start: cur, segs: Vec::new(), closed: false }).segs.push(seg);
+                open.get_or_insert_with(|| Sub { start: from, segs: Vec::new(), closed: false }).segs.push(seg);
             }
             b"h" => {
                 if let Some(mut s) = open.take().filter(|s| !s.segs.is_empty()) {
@@ -249,6 +249,10 @@ impl Ctx {
         self.changed = true;
         let poly = self.flatten_sub(s)?;
         let clipped = self.q.clip_polygon(poly);
+        self.points = self.points.checked_add(clipped.len())?;
+        if self.points > MAX_POINTS {
+            return None;
+        }
         if clipped.len() < 3 {
             return Some(());
         }
@@ -294,7 +298,12 @@ impl Ctx {
             return Some(());
         }
         let mut prev = ctrl[0];
-        for p in flatten(ctrl, self.tol) {
+        let flat = flatten(ctrl, self.tol);
+        self.points = self.points.checked_add(flat.len())?;
+        if self.points > MAX_POINTS {
+            return None;
+        }
+        for p in flat {
             self.line(prev, p, chains)?;
             prev = p;
         }
