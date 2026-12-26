@@ -35,7 +35,7 @@ fn open(bytes: Arc<Vec<u8>>) -> (Session, DocId) {
 
 #[test]
 fn a_linearized_save_reopens_with_the_same_pages_and_text() {
-    let (mut s, id) = open(Arc::new(fixture(3)));
+    let (s, id) = open(Arc::new(fixture(3)));
     let before = page_text(&s, id, 3);
     let bytes = s.save_linearized_bytes(id).unwrap();
     assert!(is_linearized(&bytes), "declares its own length: {:?}", declared_length(&bytes));
@@ -56,7 +56,7 @@ fn an_ordinary_full_save_is_not_linearized() {
 
 #[test]
 fn a_one_page_file_is_linearized_and_reopens() {
-    let (mut s, id) = open(Arc::new(fixture(1)));
+    let (s, id) = open(Arc::new(fixture(1)));
     let bytes = s.save_linearized_bytes(id).unwrap();
     assert!(is_linearized(&bytes));
     s.check_save(id, &bytes).unwrap();
