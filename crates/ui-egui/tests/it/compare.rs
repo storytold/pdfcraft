@@ -391,3 +391,112 @@ fn pages_only_in_an_older_file_without_a_tab_count_as_not_scored() {
     let c = app.compare.as_ref().unwrap();
     assert!(c.unscored >= 1, "the older file's extra pages are not scored ({} scored, {} not)", c.similarity.len(), c.unscored);
 }
+
+/// A page that PdfCraft finds no problems with for PDF/X-1a:2003, its output intent a characterization in the ICC
+/// registry.
+fn pdfx1a() -> Vec<u8> {
+    let content = "0 0 0 1 k 20 20 100 100 re f";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /OutputIntents [<< /Type /OutputIntent /S /GTS_PDFX /OutputConditionIdentifier (CGATS TR 001) \
+         /RegistryName (http://www.color.org) >>] >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /TrimBox [10 10 190 290] /Contents 4 0 R /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+    ];
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(b"xref\n0 5\n0000000000 65535 f \n");
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer\n<< /Size 5 /Root 1 0 R /Info << /GTS_PDFXVersion (PDF/X-1a:2003) /Trapped /False >> /ID [<0A0B> <0A0B>] >>\nstartxref\n{xref}\n%%EOF\n"
+        )
+        .as_bytes(),
+    );
+    out
+}
+
+fn pdfx_harness(language: &'static str, doc: Vec<u8>) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", language).unwrap();
+        app.open_bytes(&egui::Context::default(), "press.pdf", None, doc.clone()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+const NO_PDFX_PROBLEMS: &str = "PdfCraft's checks found no problems for PDF/X-1a:2003. This is not a validator result.";
+
+#[test]
+fn pdfx_dialog_verifies_the_level_the_document_declares() {
+    let mut h = pdfx_harness("en", pdfx1a());
+    assert!(h.execute("standards.pdfx"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "PDF/X");
+    h.get_by_label("Declared conformance: PDF/X-1a:2003");
+    h.get_by_label("Output intent: CGATS TR 001");
+    h.get_by_label("Verify to see what the document needs.");
+    h.get_by_label("Verify").click();
+    h.run_steps(3);
+    // The result names the level: the declared one.
+    h.get_by_label(NO_PDFX_PROBLEMS);
+    // Verifying changes nothing.
+    let id = h.state().active_ids().unwrap().1;
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), None);
+    assert!(!h.state().session.get(id).unwrap().dirty);
+}
+
+#[test]
+fn pdfx_dialog_drops_a_result_once_another_document_is_active() {
+    let mut h = pdfx_harness("en", pdfx1a());
+    assert!(h.execute("standards.pdfx"));
+    h.run_steps(2);
+    h.get_by_label("Verify").click();
+    h.run_steps(3);
+    h.get_by_label(NO_PDFX_PROBLEMS);
+    let plain = Session::new().create_from_text("t", "Proof").unwrap().to_vec();
+    h.state_mut().open_bytes(&egui::Context::default(), "other.pdf", None, plain).unwrap();
+    h.run_steps(3);
+    assert!(h.query_by_label(NO_PDFX_PROBLEMS).is_none(), "the result was about press.pdf");
+    h.get_by_label("Verify to see what the document needs.");
+}
+
+#[test]
+fn pdfx_dialog_lists_what_breaks_the_level() {
+    let plain = Session::new().create_from_text("t", "Proof").unwrap().to_vec();
+    let mut h = pdfx_harness("en", plain);
+    assert!(h.execute("standards.pdfx"));
+    h.run_steps(2);
+    h.get_by_label("Verify").click();
+    h.run_steps(3);
+    // A document that declares nothing is checked as PDF/X-4, whose part of ISO 15930 the detail names.
+    assert!(h.query_all_by_label_contains("pdfx.output-intent").next().is_some(), "the missing output intent is a finding");
+    assert!(h.query_all_by_label_contains("ISO 15930-7 · ").next().is_some(), "checked as PDF/X-4");
+}
+
+#[test]
+fn pdfx_dialog_lists_what_breaks_the_level_in_the_interface_language() {
+    if crate::support::skip_without_catalogs("pdfx_dialog_lists_what_breaks_the_level_in_the_interface_language") {
+        return;
+    }
+    let plain = Session::new().create_from_text("t", "Proof").unwrap().to_vec();
+    let mut h = pdfx_harness("es", plain);
+    assert!(h.execute("standards.pdfx"));
+    h.run_steps(2);
+    h.get_by_label("Verificar").click();
+    h.run_steps(3);
+    for said in ["No hay propósito de salida PDF/X (GTS_PDFX)", "La página no tiene ni TrimBox ni ArtBox (página 1)"] {
+        assert!(h.query_all_by_label_contains(said).next().is_some(), "{said}");
+    }
+}

@@ -22,6 +22,8 @@
 //! returns what remains. It identifies the file as PDF/A in its XMP only when nothing remains;
 //! otherwise the catalog keeps the metadata it had. Fonts that aren't embedded can't be fixed
 //! here.
+//!
+//! [`pdfx::verify`] checks a document against PDF/X-1a, PDF/X-3 and PDF/X-4 (ISO 15930).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -31,6 +33,7 @@ pub mod icc;
 mod inks;
 mod intents;
 mod limits;
+pub mod pdfx;
 mod spot;
 mod trailer;
 mod transparency;
@@ -240,6 +243,9 @@ pub struct Declared {
     /// `pdfaid:part` and `pdfaid:conformance`, e.g. (2, "B").
     pub pdfa: Option<(u8, String)>,
     pub pdfua: Option<u8>,
+    /// The PDF/X version, e.g. "PDF/X-4": `GTS_PDFXVersion` from the document information or the
+    /// XMP metadata, and for PDF/X-1:2001 its conformance level ("PDF/X-1a:2001").
+    pub pdfx: Option<String>,
     /// Output intents' condition identifiers: every intent the document lists (each object
     /// once), each identifier cut to [`MAX_IDENTIFIER_BYTES`].
     pub output_intents: Vec<String>,
@@ -287,6 +293,7 @@ pub fn declared(doc: &Document) -> Declared {
         d.pdfa = part.map(|p| (p, conf.to_uppercase()));
         d.pdfua = xmp::identifier(&x, xmp::PDFUA_ID, "part").and_then(|p| p.parse().ok());
     }
+    d.pdfx = pdfx::declared_version(doc);
     let cat = catalog(doc);
     let list = cat.get(b"OutputIntents").map(|o| doc.resolve(o));
     if let Some(list) = list.as_deref().and_then(Object::as_array) {
@@ -1265,7 +1272,12 @@ fn check_font(doc: &Document, d: &Dict, issue: &mut impl FnMut(&'static str, &'s
     let embedded = descriptor
         .map(|fd| doc.resolve(&fd))
         .and_then(|fd| fd.as_dict().cloned())
-        .is_some_and(|fd| fd.get(b"FontFile").is_some() || fd.get(b"FontFile2").is_some() || fd.get(b"FontFile3").is_some());
+        // The font program itself, a stream: a key that points at anything else embeds nothing.
+        .is_some_and(|fd| {
+            [b"FontFile".as_slice(), b"FontFile2", b"FontFile3"]
+                .iter()
+                .any(|k| fd.get(k).is_some_and(|v| matches!(&*doc.resolve(v), Object::Stream(_))))
+        });
     if !embedded {
         // A font the document doesn't name gets a sentence of its own, rather than the word for
         // "a font" put where a name goes, which read badly even in English.

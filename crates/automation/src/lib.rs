@@ -41,6 +41,7 @@ mod redact;
 mod rename_ink;
 mod signing;
 mod spots_to_process;
+mod standards;
 mod text_cache;
 mod tools;
 

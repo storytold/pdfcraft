@@ -74,6 +74,22 @@ fn verify_reports_what_breaks_pdfa() {
     assert_eq!(font.said(&|w: &str| format!("«{w}»")), "«The font {} isn't embedded»".replace("{}", "Helvetica"));
 }
 
+/// A font file entry embeds a font only when it is a stream: a number where the program goes
+/// embeds nothing.
+#[test]
+fn a_font_file_entry_that_is_not_a_stream_embeds_nothing() {
+    let pages = "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>";
+    let page = "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> >>";
+    let font = "<< /Type /Font /Subtype /TrueType /BaseFont /Sans /FontDescriptor 5 0 R >>";
+    for (file, embedded) in [("42", false), ("6 0 R", true)] {
+        let descriptor = format!("<< /Type /FontDescriptor /FontName /Sans /Flags 32 /FontFile2 {file} >>");
+        let doc = build(&["<< /Type /Catalog /Pages 2 0 R >>", pages, page, font, &descriptor, "<< /Length 4 >>\nstream\ntrue\nendstream"], "");
+        let issues = verify(&doc, Level::A2b);
+        let found = issues.iter().any(|i| i.pattern == "The font {} isn't embedded");
+        assert_eq!(found, !embedded, "/FontFile2 {file}: {issues:#?}");
+    }
+}
+
 /// Every problem the rules can report is listed in `WORDINGS`, so an interface showing them in
 /// another language has something to translate. The wording is `verify`'s second argument, which is
 /// what this reads off the file; the sentences `convert` reports as fixed are not wordings.
