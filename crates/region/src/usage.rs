@@ -16,6 +16,9 @@ use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 /// The resource kinds that are named by an operator, and pruned by those names.
 const KINDS: [&[u8]; 7] = [b"XObject", b"ExtGState", b"Pattern", b"Shading", b"Font", b"ColorSpace", b"Properties"];
 
+/// Most forms drawn through one another that are followed to tell whether the innermost paints.
+const MAX_FORM_DEPTH: usize = 16;
+
 /// Most streams, each with each set of resources it draws with, one page is read through.
 const MAX_STREAMS: usize = 50_000;
 
@@ -37,7 +40,16 @@ struct Names {
 /// Remove from every set of resources the page draws with the entries nothing draws with.
 pub(crate) fn drop_undrawn(doc: &mut Document) -> Result<(), String> {
     let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
-    let mut walk = Walk { doc, budget: DecodeBudget::page(), seen: HashSet::new(), work: Vec::new(), found: BTreeMap::new() };
+    let mut walk = Walk {
+        doc,
+        budget: DecodeBudget::page(),
+        probe: DecodeBudget::page(),
+        painted: BTreeMap::new(),
+        seen: HashSet::new(),
+        queued: HashSet::new(),
+        work: Vec::new(),
+        found: BTreeMap::new(),
+    };
     walk.page(page.obj, &page.dict)?;
     let found = walk.found;
     for (holder, (resources, names)) in found {
@@ -75,7 +87,13 @@ fn prune(doc: &Document, mut resources: Dict, names: &Names) -> Dict {
 struct Walk<'a> {
     doc: &'a Document,
     budget: DecodeBudget,
+    /// The allowance for reading forms to tell whether they paint, apart from the walk's own.
+    probe: DecodeBudget,
+    /// Forms already known to paint (`true`) or not.
+    painted: BTreeMap<ObjRef, bool>,
     seen: HashSet<(ObjRef, Holder)>,
+    /// Every glyph stream already put on `work`, so a font met under many names is queued once.
+    queued: HashSet<(ObjRef, Holder)>,
     /// Streams still to read, with the resources of whatever draws them.
     work: Vec<(ObjRef, Holder)>,
     found: BTreeMap<Holder, (Dict, Names)>,
@@ -112,15 +130,20 @@ impl Walk<'_> {
     /// The set of resources `dict` (object `owner`) has of its own.
     fn holder(&mut self, owner: ObjRef, dict: &Dict) -> Option<Holder> {
         let entry = dict.get(b"Resources")?;
-        let resources = self.doc.resolve(entry).as_dict()?.clone();
+        let doc = self.doc;
+        let resolved = doc.resolve(entry);
+        let resources = resolved.as_dict()?;
         let holder = entry.as_ref().map_or(Holder::In(owner), Holder::Shared);
-        self.found.entry(holder).or_insert_with(|| (resources, Names::default()));
+        if !self.found.contains_key(&holder) {
+            self.found.insert(holder, (resources.clone(), Names::default()));
+        }
         Some(holder)
     }
 
     /// Notes what `content` asks `holder` for, and what that draws in turn.
     fn read(&mut self, content: &[u8], holder: Holder) -> Result<(), String> {
-        let names = names_in(content)?;
+        let mut paints = |name: &[u8]| self.paints(holder, name);
+        let names = names_in(content, &mut paints)?;
         let fresh: Vec<(&'static [u8], Vec<u8>)> = {
             let Some((_, known)) = self.found.get_mut(&holder) else { return Ok(()) };
             known.inline_image |= names.inline_image;
@@ -131,12 +154,56 @@ impl Walk<'_> {
             let Some(entry) = entry.as_deref().and_then(Object::as_dict).and_then(|d| d.get(&name)).cloned() else { continue };
             match kind {
                 b"XObject" | b"Pattern" => self.stream(&entry, holder),
-                b"ExtGState" => self.graphics_state(&entry, holder),
-                b"Font" => self.font(&entry, holder),
+                b"ExtGState" => self.graphics_state(&entry, holder)?,
+                b"Font" => self.font(&entry, holder)?,
                 _ => {}
             }
         }
         Ok(())
+    }
+
+    /// Whether drawing the XObject `name` of `holder` paints anything: a picture does, a form does
+    /// when its content paints or draws one that does. What cannot be read counts as painting.
+    fn paints(&mut self, holder: Holder, name: &[u8]) -> bool {
+        self.nested(holder, name).is_none_or(|r| self.form_paints(r, holder, 0))
+    }
+
+    fn form_paints(&mut self, r: ObjRef, caller: Holder, depth: usize) -> bool {
+        if let Some(known) = self.painted.get(&r) {
+            return *known;
+        }
+        let doc = self.doc;
+        let object = doc.get(r);
+        let Object::Stream(s) = &*object else { return true };
+        if !is_content(doc, s) || depth > MAX_FORM_DEPTH {
+            return true;
+        }
+        // Taken to paint while it is read, so a form that draws itself ends.
+        self.painted.insert(r, true);
+        let holder = self.holder(r, &s.dict).unwrap_or(caller);
+        let Ok(data) = self.probe.decode_strict(doc, s) else { return true };
+        let mut ops = pdfcraft_content::ops(&data);
+        let mut paints = false;
+        for op in ops.by_ref() {
+            if !draws(&op) {
+                continue;
+            }
+            let inner = if op.is("Do") { op.last_name().and_then(|n| self.nested(holder, n)) } else { None };
+            if inner.is_none_or(|nested| self.form_paints(nested, holder, depth.saturating_add(1))) {
+                paints = true;
+                break;
+            }
+        }
+        paints |= ops.skipped() > 0;
+        self.painted.insert(r, paints);
+        paints
+    }
+
+    /// The object the XObject `name` of `holder` is, when it is a reference.
+    fn nested(&self, holder: Holder, name: &[u8]) -> Option<ObjRef> {
+        let doc = self.doc;
+        let found = self.found.get(&holder).and_then(|(res, _)| res.get(b"XObject")).map(|x| doc.resolve(x));
+        found.as_deref().and_then(Object::as_dict).and_then(|d| d.get(name)).and_then(Object::as_ref)
     }
 
     /// A form or a tiling pattern is content; a picture or a gradient is not.
@@ -166,30 +233,37 @@ impl Walk<'_> {
         }
     }
 
-    fn graphics_state(&mut self, entry: &Object, holder: Holder) {
+    fn graphics_state(&mut self, entry: &Object, holder: Holder) -> Result<(), String> {
         let state = self.doc.resolve(entry);
-        let Some(state) = state.as_dict() else { return };
+        let Some(state) = state.as_dict() else { return Ok(()) };
         let mask = state.get(b"SMask").map(|m| self.doc.resolve(m));
         if let Some(group) = mask.as_deref().and_then(Object::as_dict).and_then(|m| m.get(b"G")).and_then(Object::as_ref) {
             self.work.push((group, holder));
         }
         let font = state.get(b"Font").map(|f| self.doc.resolve(f));
         if let Some(font) = font.as_deref().and_then(Object::as_array).and_then(|a| a.first()) {
-            self.font(font, holder);
+            self.font(font, holder)?;
         }
+        Ok(())
     }
 
     /// A Type 3 font's glyphs are content streams.
-    fn font(&mut self, entry: &Object, caller: Holder) {
+    fn font(&mut self, entry: &Object, caller: Holder) -> Result<(), String> {
         let font = self.doc.resolve(entry);
-        let Some(font) = font.as_dict() else { return };
-        let Some(glyphs) = font.get(b"CharProcs").map(|c| self.doc.resolve(c)) else { return };
+        let Some(font) = font.as_dict() else { return Ok(()) };
+        let Some(glyphs) = font.get(b"CharProcs").map(|c| self.doc.resolve(c)) else { return Ok(()) };
         let holder = entry.as_ref().and_then(|r| self.holder(r, font)).unwrap_or(caller);
         for (_, glyph) in glyphs.as_dict().into_iter().flat_map(Dict::iter) {
-            if let Some(r) = glyph.as_ref() {
+            if let Some(r) = glyph.as_ref()
+                && self.queued.insert((r, holder))
+            {
+                if self.queued.len() > MAX_STREAMS {
+                    return Err("the page draws through too many glyphs to find what it uses".into());
+                }
                 self.work.push((r, holder));
             }
         }
+        Ok(())
     }
 }
 
@@ -207,7 +281,7 @@ struct Block {
 
 /// The names `content` draws with. A property list is drawn with when something is drawn in a
 /// block it marks; content whose blocks don't balance keeps every one it names.
-fn names_in(content: &[u8]) -> Result<Names, String> {
+fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Result<Names, String> {
     let mut names = Names::default();
     let mut blocks: Vec<Block> = Vec::new();
     let mut every: Vec<Vec<u8>> = Vec::new();
@@ -228,7 +302,9 @@ fn names_in(content: &[u8]) -> Result<Names, String> {
                     names.used.insert((kind, name.to_vec()));
                 }
                 names.inline_image |= op.is("BI");
-                if draws(&op) {
+                // A form is drawn only when it paints something, which cutting may have ended.
+                let paints = !op.is("Do") || op.last_name().is_none_or(|n| form_paints(n));
+                if draws(&op) && paints {
                     // A block already drawn in has its outer blocks marked too.
                     for block in blocks.iter_mut().rev().take_while(|b| !b.drawn) {
                         block.drawn = true;
@@ -268,5 +344,44 @@ fn draws(op: &Op) -> bool {
         b"Tj" | b"'" | b"\"" | b"TJ" => op.operands.iter().any(|o| holds_text(o) || o.as_array().is_some_and(|a| a.iter().any(holds_text))),
         b"Do" | b"sh" | b"BI" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => true,
         _ => false,
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::sync::Arc;
+
+    use pdfcraft_testkit::Pdf;
+
+    use super::*;
+
+    #[test]
+    fn a_font_met_under_many_names_queues_its_glyphs_once() {
+        let bytes = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] >>")
+            .obj("<< /Type /Font /Subtype /Type3 /CharProcs << /a 5 0 R /b 6 0 R /c 7 0 R >> >>")
+            .stream("", "0 0 m")
+            .stream("", "0 0 m")
+            .stream("", "0 0 m")
+            .build();
+        let doc = Document::open(Arc::new(bytes)).unwrap();
+        let page = pdfcraft_model::page_at(&doc, 0).unwrap();
+        let mut walk = Walk {
+            doc: &doc,
+            budget: DecodeBudget::page(),
+            probe: DecodeBudget::page(),
+            painted: BTreeMap::new(),
+            seen: HashSet::new(),
+            queued: HashSet::new(),
+            work: Vec::new(),
+            found: BTreeMap::new(),
+        };
+        let font = Object::Ref(ObjRef::new(4, 0));
+        walk.font(&font, Holder::In(page.obj)).unwrap();
+        assert_eq!(walk.work.len(), 3);
+        walk.font(&font, Holder::In(page.obj)).unwrap();
+        assert_eq!(walk.work.len(), 3, "the same font under a second name adds nothing");
     }
 }

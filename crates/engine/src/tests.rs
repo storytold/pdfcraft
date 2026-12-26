@@ -18593,3 +18593,23 @@ fn an_area_is_saved_with_the_layers_as_shown() {
     let after = texts(&mut s);
     assert!(after.contains("OFFATFIRST") && !after.contains("ONATFIRST"), "{after}");
 }
+
+#[test]
+fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touched() {
+    let content = "/OC /A BDC BT /F1 12 Tf 10 50 Td (SHOWNLAYER) Tj ET EMC /OC /B BDC BT /F1 12 Tf 10 20 Td (RULEHIDDEN) Tj ET EMC";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R 6 0 R] /D << /AS [<< /Event /View /Category [/View] /OCGs [5 0 R 6 0 R] >>] >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 7 0 R >> /Properties << /A 5 0 R /B 6 0 R >> >> >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /OCG /Name (A) /Usage << /View << /ViewState /ON >> >> >>".to_vec(),
+        b"<< /Type /OCG /Name (B) /Usage << /View << /ViewState /OFF >> >> >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("rule.pdf", None, Arc::new(bytes), None).unwrap();
+    let saved = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap().0;
+    let copy = s.open("area.pdf", None, saved, None).unwrap();
+    let text = page_texts(&mut s, copy).concat();
+    assert!(text.contains("SHOWNLAYER") && !text.contains("RULEHIDDEN"), "{text}");
+}

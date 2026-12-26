@@ -18,9 +18,14 @@ impl Automation {
         let rect: Option<Vec<f64>> = a.get("rect").and_then(Value::as_array).and_then(|x| x.iter().map(Value::as_f64).collect());
         let rect = rect.and_then(|r| <[f64; 4]>::try_from(r).ok()).ok_or_else(|| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
         let path = self.resolve(a.str("path")?, true)?;
-        // Another spelling (letter case, a link) can name the same file; one not there yet cannot.
+        // Another spelling (letter case, a link, a folder that is named and left again, though it
+        // is not there) can name the same file.
+        let same = |own: &std::path::Path, other: &std::path::Path| {
+            own == other || matches!((std::fs::canonicalize(own), std::fs::canonicalize(other)), (Ok(x), Ok(y)) if x == y)
+        };
         let is_path = |own: &str| {
-            std::path::Path::new(own) == path || matches!((std::fs::canonicalize(own), std::fs::canonicalize(&path)), (Ok(x), Ok(y)) if x == y)
+            let own = std::path::Path::new(own);
+            same(own, &path) || crate::paths::lexical(&path).is_some_and(|resolved| same(own, &resolved))
         };
         if self.doc(a)?.path.as_deref().is_some_and(is_path) {
             return Err(ToolError::InvalidArgs(
@@ -36,6 +41,7 @@ impl Automation {
             "area": report.area,
             "glyphs_removed": report.glyphs,
             "images_cut": report.images_changed,
+            "images_removed_whole": report.images_removed_whole,
             "paths_cut": report.paths_changed,
             "forms_cut": report.forms_changed,
             "comments_flattened": report.flattened,

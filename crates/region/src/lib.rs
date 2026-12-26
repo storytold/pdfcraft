@@ -26,7 +26,9 @@
 //!
 //! A glyph whose box crosses the edge at all is removed whole, its advance kept so the rest of the
 //! line does not move. A filled or stroked path that crosses the edge is removed whole too: cut
-//! back, its outline would still be in the file. Image samples outside are destroyed. A shading is
+//! back, its outline would still be in the file. Image samples outside are destroyed; a picture whose
+//! samples cannot be cleared (a mask, a colour space or filter that is not read, an inline picture)
+//! is removed whole and counted in [`RegionReport::images_removed_whole`]. A shading is
 //! clipped to the area. A clip that crosses the edge is kept with its outline (it only limits what
 //! is drawn, and what it limited is cut). Content wholly inside keeps its exact position.
 //! Invisible text (render mode 3, an OCR layer) inside the area stays, outside it goes. Shapes in
@@ -80,6 +82,10 @@ pub struct RegionReport {
     pub glyphs: usize,
     /// Images removed or cleared (their pixels outside the area are gone).
     pub images_changed: usize,
+    /// Of `images_changed`, the pictures that crossed the edge and could not have their pixels
+    /// cleared (a mask, a colour space or a filter the clearing does not read, or an inline
+    /// picture): they were removed whole, so what they showed inside the area is gone too.
+    pub images_removed_whole: usize,
     /// Paths removed, and shadings clipped to the area.
     pub paths_changed: usize,
     /// Form XObjects rewritten or removed.
@@ -145,6 +151,7 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
     let (applied, snapshot) = pdfcraft_redact::keep_only(&mut out, 0, cut).map_err(|e| RegionError::Cut(e.to_string()))?;
     report.glyphs = applied.glyphs;
     report.images_changed = applied.images_removed.saturating_add(applied.images_cleared);
+    report.images_removed_whole = applied.images_removed_whole;
     report.paths_changed = applied.paths_removed.saturating_add(applied.paths_clipped);
     report.forms_changed = applied.forms_rewritten.saturating_add(applied.forms_removed);
     tidy::frame_page(&mut out, kept).map_err(RegionError::Prepare)?;
@@ -156,29 +163,56 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
         return Err(RegionError::Survivors(proof.survivors()));
     }
     if !proof.passed() {
-        return Err(RegionError::Unchecked(format!(
-            "{} place(s) not searched, {} side(s) of the area not verified",
-            proof.unswept(),
-            proof.unverifiable()
-        )));
+        return Err(RegionError::Unchecked(unchecked_reason(&proof)));
     }
     Ok((out, report))
 }
 
-/// Draws comments and form fields into the page, then removes them and everything hidden.
-fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
-    match pdfcraft_edit::flatten(out, &[0], true, true) {
+/// Why the proof did not pass, in the proof's own plain reasons (they never hold the removed text);
+/// the counts only when it gave none. At most three reasons, each once.
+fn unchecked_reason(proof: &pdfcraft_redact::Proof) -> String {
+    let mut reasons: Vec<&str> = Vec::new();
+    for f in &proof.failures {
+        // "page 1 region [x0, y0, x1, y1]: why" names the strip outside the area; the reason is enough.
+        let why = if f.starts_with("page ") { f.split_once(": ").map_or(f.as_str(), |(_, w)| w) } else { f.as_str() };
+        if !reasons.contains(&why) && reasons.len() < 3 {
+            reasons.push(why);
+        }
+    }
+    if reasons.is_empty() {
+        return format!("{} place(s) not searched, {} side(s) of the area not verified", proof.unswept(), proof.unverifiable());
+    }
+    reasons.join("; ")
+}
+
+/// Draws the comments, then the form fields, each on its own: one that cannot be drawn leaves out
+/// only its own kind, and `flatten_error` names which.
+fn flatten_parts(out: &mut Document, report: &mut RegionReport) {
+    let mut left: Vec<String> = Vec::new();
+    match pdfcraft_edit::flatten(out, &[0], true, false) {
         Ok(n) => {
             report.flattened = n;
             // A comment this build cannot draw (a cloudy square) is kept by flattening, then
             // removed with the annotations: the export would silently omit it.
-            let left = tidy::undrawn_comment_count(out);
-            if left > 0 {
-                report.flatten_error = Some(format!("{left} comment(s) could not be drawn, so they are not in the new page"));
+            let undrawn = tidy::undrawn_comment_count(out);
+            if undrawn > 0 {
+                left.push(format!("{undrawn} comment(s) could not be drawn, so they are not in the new page"));
             }
         }
-        Err(e) => report.flatten_error = Some(e.to_string()),
+        Err(e) => left.push(format!("the comments could not be drawn, so they are not in the new page: {e}")),
     }
+    match pdfcraft_edit::flatten(out, &[0], false, true) {
+        Ok(n) => report.flattened = report.flattened.saturating_add(n),
+        Err(e) => left.push(format!("the form fields could not be drawn, so they are not in the new page: {e}")),
+    }
+    if !left.is_empty() {
+        report.flatten_error = Some(left.join("; "));
+    }
+}
+
+/// Draws comments and form fields into the page, then removes them and everything hidden.
+fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
+    flatten_parts(out, report);
     report.annotations_dropped = tidy::annotation_count(out);
     let mut clean = out.clone();
     let widgets = tidy::widget_count(out);

@@ -152,6 +152,12 @@ fn an_area_does_not_replace_the_open_document_under_any_name() {
         assert!(own.is_err(), "{} is the open document's file", name.display());
         assert!(std::fs::read(&opened).unwrap() == source(), "an area does not replace the open document's file");
     }
+    // A folder that is not there, named and left again, is created by the write and names the file.
+    let missing = dir.join("new").join("..").join("in.pdf");
+    let own = free.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": missing }));
+    assert!(own.is_err(), "{} is the open document's file", missing.display());
+    assert!(!dir.join("new").exists(), "a refused path creates no folder");
+    assert!(std::fs::read(&opened).unwrap() == source(), "an area does not replace the open document's file");
     let _ = std::fs::remove_dir_all(&dir);
 }
 
