@@ -259,7 +259,7 @@ impl Automation {
                     Err(failed("all 10000 output names are occupied"))
                 })();
                 match planned {
-                    Ok(target) => files.push(json!({"path":path.to_string_lossy(),"status":"planned","output":target.to_string_lossy().replace('\\', "/"),"steps":recipe.steps})),
+                    Ok(target) => files.push(json!({"path":path.to_string_lossy(),"status":"planned","output":target.to_string_lossy().replace(std::path::MAIN_SEPARATOR, "/"),"steps":recipe.steps})),
                     Err(e) => {
                         failed_count += 1;
                         files.push(json!({"path":path.to_string_lossy(),"status":"error","error":e.to_string()}));
@@ -464,6 +464,26 @@ mod tests {
         assert_eq!(report["files"][0]["status"], "planned", "{report}");
         assert!(report["files"][0]["output"].as_str().unwrap().ends_with("out/a.pdf"), "{report}");
         assert!(!dir.path().join("out").exists());
+    }
+
+    /// A backslash in a Unix file name is not a directory separator. The path in the
+    /// preview must name the same file that a real conversion writes.
+    #[cfg(unix)]
+    #[test]
+    fn dry_run_preserves_a_backslash_in_an_output_name() {
+        let dir = tempfile::tempdir().unwrap();
+        let name = r"April\May.txt";
+        std::fs::write(dir.path().join(name), "batch preview").unwrap();
+        let auto = Automation::new().with_root(dir.path()).unwrap();
+        let mut args = json!({"paths":[name],"steps":["convert"],"out_dir":"out","dry_run":true});
+        let preview = auto.doc_batch(&Args(&args)).unwrap();
+        let planned = preview["files"][0]["output"].as_str().expect("planned output");
+
+        args["dry_run"] = json!(false);
+        let result = auto.doc_batch(&Args(&args)).unwrap();
+        assert_eq!(result["files"][0]["output"], planned, "{result}");
+        let written = dir.path().join("out").join(r"April\May.pdf").canonicalize().unwrap();
+        assert_eq!(Path::new(planned), written);
     }
 
     /// #6893: `out` is created by another run just after this one was told it was missing.

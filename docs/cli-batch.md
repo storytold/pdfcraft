@@ -21,6 +21,11 @@ folder are retained inside the output folder. Files encountered more than once
 through overlapping selections run once; the first selection determines their
 relative output path. Processing order is sorted by input path.
 
+Add `--dry-run` to preview output paths without creating the PDFs or reserving
+their names. On Unix, a backslash in a filename stays literal: `April\May.txt`
+converts to the single file `April\May.pdf`, not `April/May.pdf`. Windows
+previews use `/` between folders.
+
 Steps are `convert`, `ocr` and `optimize`, each at most once. `convert`, when used,
 must come first. Conversion uses the same supported extensions as Create PDF;
 new engine importers become available here automatically. Without `convert`,
