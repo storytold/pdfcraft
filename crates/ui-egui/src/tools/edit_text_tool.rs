@@ -76,23 +76,39 @@ impl CanvasTool for EditTextTool<'_> {
         {
             return ToolAction::Done;
         }
+        // A press on a line or shape the page draws picks it up; its drag moves it.
+        if !(pointer.mods.shift || pointer.mods.cmd || pointer.mods.ctrl)
+            && object_ui::path_press_at(self.session, self.doc, self.info, page, &xf, pointer.pos)
+        {
+            return ToolAction::Claimed;
+        }
         let edit = object_ui::begin_marquee(self.session, pointer.mods);
         self.queue(edit);
         ToolAction::Claimed
     }
 
-    fn drag(&mut self, _pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {}
+    fn drag(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
+        if let Some(start) = self.press.phase.start() {
+            object_ui::drag_path(self.session, pointer.pos - start.origin);
+        }
+    }
 
     fn release(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {
         if self.session.objects.input_blocked() {
             return;
         }
         if let Some(start) = self.press.phase.start() {
+            if let Some(edit) = object_ui::end_path_drag(self.session, self.doc, start.origin, pointer.pos, self.geo) {
+                self.queue(edit);
+                return;
+            }
             object_ui::end_marquee(self.session, self.doc, self.info, start, pointer.mods, pointer.pos, self.geo);
         }
     }
 
-    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        object_ui::cancel_path_drag(self.session);
+    }
 
     fn claims(&self) -> ToolClaims {
         if self.has_selection() { ToolClaims::NONE.deletes().nudges() } else { ToolClaims::NONE }

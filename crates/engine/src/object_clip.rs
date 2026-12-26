@@ -138,7 +138,8 @@ impl Edit {
         targets.dedup();
         match targets.as_slice() {
             [] => None,
-            [t] => Some(delete_one(page, *t)),
+            // A path has no edit of its own: it goes as a group of one.
+            [t] if t.kind != crate::ObjectKind::Path => Some(delete_one(page, *t)),
             _ => Some(Edit::DeleteObjects { page, objects: targets }),
         }
     }
@@ -150,6 +151,7 @@ fn delete_one(page: usize, t: ObjectTarget) -> Edit {
         ObjectKind::Text => Edit::EditTextBlock { page, block: t.index, text: String::new(), style: crate::BlockStyle::default() },
         ObjectKind::Image => Edit::EditPageImage { page, index: t.index, change: crate::ImageEdit::Delete },
         ObjectKind::Added => Edit::DeleteContent { page, index: t.index },
+        ObjectKind::Path => Edit::DeleteObjects { page, objects: vec![t] },
     }
 }
 
@@ -169,7 +171,11 @@ pub(crate) fn delete(
     targets.sort_by_key(|t| (t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;
-    for t in targets {
+    // Paths first, all at once: removing their operators leaves the paragraphs, pictures and
+    // added content found as before.
+    let paths: Vec<usize> = targets.iter().filter(|t| t.kind == ObjectKind::Path).map(|t| t.index).collect();
+    pdfcraft_edit::delete_paths(doc, page, &paths)?;
+    for t in targets.into_iter().filter(|t| t.kind != ObjectKind::Path) {
         let edit = match t.kind {
             ObjectKind::Text => {
                 let key = blocks.get(t.index).map(crate::BlockKey::of).ok_or_else(|| {

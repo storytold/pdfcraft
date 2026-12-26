@@ -593,6 +593,8 @@ pub(crate) fn edit_text_press(
                 && start.clicks >= 2
                 && start.origin.distance(pos) <= 3.0
                 && let Some(target) = session.objects.target_at(index)
+                // A drawn path has no editor of its own: a double click on it stays a click.
+                && target.kind != pdfcraft_engine::ObjectKind::Path
             {
                 session.objects.clear();
                 let mut forwarded = *press;
@@ -610,6 +612,7 @@ pub(crate) fn edit_text_press(
                         let edit_on_click = matches!(tool, QuickTool::AddText | QuickTool::EditText);
                         crate::tools::content_ui::added_press(session, doc, pages, &forwarded, edit_on_click)
                     }
+                    pdfcraft_engine::ObjectKind::Path => None,
                 };
             }
             crate::tools::object_ui::objects_press(session, doc, info, press, geo)
