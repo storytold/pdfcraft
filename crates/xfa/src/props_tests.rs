@@ -222,6 +222,26 @@ fn a_caption_s_rich_text_and_a_list_s_items_are_kept() {
     assert_eq!(f.items.len(), 400, "the list shows the same entries");
 }
 
+/// A caption the form packet restores is what scripts read as `caption.value.text` too; with no
+/// saved text the template's caption is left alone.
+#[test]
+fn a_restored_caption_is_the_one_scripts_read() {
+    let template = template(r#"<field name="bar"><ui><button/></ui><caption><value><text>Show Bar</text></value></caption></field>"#);
+    let read = |saved_text: &str| {
+        let saved = format!(
+            r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="bar"><caption><value>{saved_text}</value></caption></field></subform></form>"#
+        );
+        let xdp = format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{template}{saved}</xdp:xdp>"#);
+        let (f, _) = first_field(&xdp);
+        let caption = f.common.props.elements.iter().find(|p| p.tag == "caption").expect("a caption").clone();
+        let shown = f.caption.as_ref().and_then(|c| c.value.plain());
+        (caption.children[0].children[0].text.as_deref().map(str::to_string), shown)
+    };
+    assert_eq!(read("<text>Hide<!-- split --> Bar</text>"), (Some("Hide Bar".into()), Some("Hide Bar".into())));
+    assert_eq!(read("<text/>"), (None, Some(String::new())));
+    assert_eq!(read(""), (Some("Show Bar".into()), Some("Show Bar".into())));
+}
+
 /// A template handed to `parse` directly is held to what a document's packets may come to as text:
 /// one byte past it is refused before any of it is parsed (the error giving its size in bytes), and
 /// a template of exactly that size, as a UTF-16 packet the reader accepted can become, is parsed.

@@ -1443,9 +1443,32 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// Give the caption a saved form packet restores to the properties scripts read too
+/// (`caption.value.text`), so they see the label the form shows and not the template's. The text
+/// is kept as the template's captions are: trimmed, and not at all when empty or past
+/// [`MAX_OBJECT_PROP_BYTES`]. A template caption the properties left out stays out.
+fn set_caption_prop(props: &mut std::sync::Arc<Props>, text: &str) {
+    let Some(caption) = props.elements.iter().position(|p| p.tag == "caption") else { return };
+    let props = std::sync::Arc::make_mut(props);
+    let caption = &mut props.elements[caption];
+    let text = text.trim();
+    let text = Prop {
+        tag: "text".into(),
+        attrs: Vec::new(),
+        text: (!text.is_empty() && text.len() <= MAX_OBJECT_PROP_BYTES).then(|| std::sync::Arc::from(text)),
+        children: Vec::new(),
+    };
+    match caption.children.iter_mut().find(|p| p.tag == "value") {
+        // The label is the value's one content element: rich text or an image gives way to it.
+        Some(value) => value.children = vec![text],
+        None => caption.children.push(Prop { tag: "value".into(), attrs: Vec::new(), text: None, children: vec![text] }),
+    }
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
-/// before the form was saved, which is restored on opening. Objects are matched by
+/// and the caption it gave a field before the form was saved, which are restored on opening
+/// (a caption in the properties scripts read too). Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
 fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
@@ -1490,7 +1513,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize) {
                 // A caption a script changed (a button's label, say) is saved as plain text.
                 let text = child(c, "caption").and_then(|k| child(k, "value")).and_then(|v| child(v, "text"));
                 if let (Some(caption), Some(text)) = (f.caption.as_mut(), text) {
-                    caption.value = Value::Text(text_of(text));
+                    let text = text_of(text);
+                    set_caption_prop(&mut f.common.props, &text);
+                    caption.value = Value::Text(text);
                 }
             }
             Node::Draw(d) => {
