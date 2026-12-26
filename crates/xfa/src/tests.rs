@@ -17,6 +17,19 @@ use crate::model::*;
 use crate::parse::measure_css;
 use crate::script::{NodeKind, Overrides, apply_overrides, fields_by_som, form_tree, overrides, rerender, set_overrides};
 
+#[test]
+fn calculation_locks_follow_the_template_override_mode() {
+    let template = scripted_template().replacen(r#" access="readOnly""#, "", 1);
+    for (mode, locked) in [("", true), ("error", true), ("ignore", true), ("warning", false), ("disabled", false)] {
+        let calculate = if mode.is_empty() { "<calculate>".to_string() } else { format!(r#"<calculate override="{mode}">"#) };
+        let form = layout_xml(&template.replacen("<calculate>", &calculate, 1)).unwrap();
+        let fields = form.pages.iter().flat_map(widgets).collect::<Vec<_>>();
+        let field = |name| fields.iter().find(|f| f.name == name).unwrap();
+        assert_eq!(field("total").read_only, locked, "{mode}");
+        assert!(!field("qty").read_only, "without a calculate element the input remains editable");
+    }
+}
+
 /// The widgets laid out on `page`, in order.
 fn widgets(page: &Page) -> Vec<&Widget> {
     page.items.iter().filter_map(|i| if let Item::Widget(w) = i { Some(w.as_ref()) } else { None }).collect()

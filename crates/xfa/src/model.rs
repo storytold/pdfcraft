@@ -665,6 +665,8 @@ pub struct Field {
     pub scripts: Vec<Script>,
     /// `<calculate><script>`: the value is the script's result.
     pub calculate: Option<Script>,
+    /// The calculation protects its result from direct edits (`error` by default, or `ignore`).
+    pub calculation_locked: bool,
     /// `<validate><script>`: false (or an exception) shows `validate_message`; the value stays,
     /// as Acrobat marks the field invalid rather than reverting it.
     pub validate: Option<Script>,

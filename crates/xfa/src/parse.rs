@@ -889,6 +889,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
+        calculation_locked: child(n, "calculate").is_some_and(|c| matches!(c.attribute("override"), None | Some("error" | "ignore"))),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
         required: must_be_filled(validate_el),

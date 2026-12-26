@@ -198,7 +198,7 @@ impl Layouter<'_> {
         };
         let name = self.unique_name(f.common.name.as_deref().unwrap_or("field"), f.common.name.is_none());
         let som = som_path();
-        let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
+        let read_only = f.calculation_locked || matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
         let data_value: Option<String> =
             self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
