@@ -5542,6 +5542,29 @@ fn flattening_fill_and_sign_does_nothing_when_there_are_none() {
     assert_eq!(comment_text(&s, id), ["keep"]);
 }
 
+/// #10146: flatten leaves a Fill & Sign mark the page doesn't show (Invisible, of a type that
+/// isn't standard), so flattening one that is the only mark changes nothing either.
+#[test]
+fn flattening_fill_and_sign_does_nothing_when_the_only_mark_is_not_shown() {
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /MyMark /PCFillSign true /F 5 /Rect [20 20 60 60] /AP << /N 5 0 R >> >> endobj
+5 0 obj << /Type /XObject /Subtype /Form /BBox [0 0 40 40] /Length 14 >> stream
+0 0 40 40 re f
+endstream endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut s = Session::new();
+    let id = s.open("mark.pdf", None, Arc::new(pdf.to_vec()), None).unwrap();
+    let generation = s.get(id).unwrap().edit_generation();
+    s.apply(id, Edit::FlattenFillSign).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty, "nothing was baked in, so the document stays clean");
+    assert_eq!((doc.edit_generation(), doc.can_undo()), (generation, None), "no undo step for a flatten that changed nothing");
+}
+
 #[test]
 fn flattening_fill_and_sign_is_refused_without_permission_to_change() {
     let (mut s, id) = session_with(1);

@@ -1060,6 +1060,44 @@ fn flattening_draws_cloudy_squares_and_keeps_one_it_cannot_draw() {
     case("/BE << /S /C /I 2 >> /RD [60 30 60 30] /AP << /N 6 0 R >>", 1, false);
 }
 
+/// #10146: an Invisible annotation (ISO 32000-2 Table 167, bit 1) whose type isn't standard is
+/// not shown on screen or printed, so flattening leaves it as it is, as it leaves a Hidden one;
+/// it drew its appearance into the page and removed it. Invisible says nothing about a standard
+/// type: an Invisible square beside it is still drawn and goes.
+#[test]
+fn flattening_leaves_an_invisible_annotation_of_an_unknown_type() {
+    let page = stream("", " ");
+    let custom_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "1 0 0 rg 0 0 100 100 re f");
+    let square_form = stream("/Type /XObject /Subtype /Form /BBox [0 0 100 100]", "0 0 1 RG 0 0 100 100 re S");
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Resources << >> /Contents 6 0 R /Annots [4 0 R 5 0 R] >>",
+        // Invisible and Print.
+        "<< /Type /Annot /Subtype /MyCustomType /F 5 /Rect [100 100 200 200] /AP << /N 7 0 R >> >>",
+        "<< /Type /Annot /Subtype /Square /F 5 /Rect [300 100 400 200] /Contents (Synthetic comment) /AP << /N 8 0 R >> >>",
+        &page,
+        &custom_form,
+        &square_form,
+    ]);
+    flatten(&mut doc, &[0], true, false).unwrap();
+    let doc = reopen(&doc);
+    let p = &pdfcraft_model::pages(&doc)[0];
+    let annots = p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let kept: Vec<pdfcraft_cos::ObjRef> = annots.iter().filter_map(Object::as_ref).collect();
+    assert!(kept.contains(&pdfcraft_cos::ObjRef::new(4, 0)), "the Invisible annotation of an unknown type stays: {annots:?}");
+    assert!(!kept.contains(&pdfcraft_cos::ObjRef::new(5, 0)), "the Invisible square is flattened and goes: {annots:?}");
+    let drawn: Vec<Object> = p
+        .dict
+        .get(b"Resources")
+        .map(|r| doc.resolve(r))
+        .and_then(|r| r.as_dict().and_then(|r| r.get(b"XObject").cloned()))
+        .and_then(|x| doc.resolve(&x).as_dict().map(|x| x.iter().map(|(_, v)| v.clone()).collect()))
+        .unwrap_or_default();
+    assert!(!drawn.contains(&Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))), "the unknown type's appearance is not drawn into the page: {drawn:?}");
+    assert!(drawn.contains(&Object::Ref(pdfcraft_cos::ObjRef::new(8, 0))), "the square's appearance is: {drawn:?}");
+}
+
 /// #3213: flattening wraps transferable optional-content memberships (`/OC` indirect OCGs and
 /// valid OCMDs, including ISO 32000-1 §8.11.2.2 `/VE` expressions within depth 16 and the
 /// 4,096-node visit budget) in `/OC /PCFlOC0 BDC … EMC` and registers them in
