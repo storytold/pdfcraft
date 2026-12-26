@@ -380,6 +380,28 @@ fn extract_and_delete_deletes_the_pages_only_after_their_files_are_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Once a page is extracted and deleted, the next page has its number, so a second run gives its
+/// file the same name. The first file is then the only place its page is left: it is kept.
+#[test]
+fn extract_and_delete_keeps_the_file_an_earlier_run_wrote() {
+    let mut h = harness(&[3]);
+    let dir = std::path::Path::new("/out");
+    for left in [2, 1] {
+        open_extract(&mut h, Extract { pages: Some("1"), separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        h.answer(Picked::Paths(vec![dir.into()]));
+        assert_eq!(pages(h.state(), 0), left, "the extracted page is deleted");
+    }
+    let text = |path: &std::path::Path| {
+        let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+        let bytes = h.files.file(path).expect("the file is written");
+        PageRenderer::new(Arc::new(bytes), Default::default()).render(request).text.unwrap().plain_text().trim().to_string()
+    };
+    let texts: Vec<String> = files_written(&h).iter().map(|path| text(path)).collect();
+    assert_eq!(texts.len(), 2, "each run has a file of its own");
+    assert!(texts.contains(&"Page 1".to_string()) && texts.contains(&"Page 2".to_string()), "both pages are kept: {texts:?}");
+}
+
 /// #737: Extract pages names the files after the name typed in the dialog, which starts out
 /// as the document's name; left as it was (or with nothing usable in it), the names are the
 /// ones Extract always used.
