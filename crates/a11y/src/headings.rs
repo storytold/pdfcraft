@@ -36,8 +36,11 @@ struct Walker<'a> {
     page_index: HashMap<ObjRef, usize>,
     seen: HashSet<ObjRef>,
     visits: usize,
-    /// Per page: the text each MCID shows (read once per page).
-    texts: HashMap<usize, HashMap<i64, String>>,
+    /// Per page content: the text each MCID shows (read once for pages that share their content).
+    texts: HashMap<TextKey, std::rc::Rc<HashMap<i64, String>>>,
+    /// Bytes of text kept in `texts`; past [`MAX_KEPT_TEXT_BYTES`] a page's text is read again when
+    /// it is needed rather than kept.
+    texts_kept: usize,
     /// What is left of [`MAX_TITLE_SOURCE_BYTES`].
     title_left: usize,
     /// [`Walker::attr`] declined a string the allowance could not hold, since the last reset.
@@ -73,6 +76,7 @@ pub fn headings_with_truncation(doc: &Document) -> (Vec<Heading>, bool) {
         seen: HashSet::new(),
         visits: 0,
         texts: HashMap::new(),
+        texts_kept: 0,
         title_left: MAX_TITLE_SOURCE_BYTES,
         declined: false,
         out: Vec::new(),
@@ -219,9 +223,50 @@ impl Walker<'_> {
         Some(parts.join(" ")).filter(|t| !t.trim().is_empty())
     }
 
-    fn texts_of(&mut self, page: usize) -> &HashMap<i64, String> {
+    fn texts_of(&mut self, page: usize) -> std::rc::Rc<HashMap<i64, String>> {
         let (doc, pages) = (self.doc, self.pages);
-        self.texts.entry(page).or_insert_with(|| pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default())
+        let key = pages.get(page).map_or(TextKey::Page(page), |p| TextKey::of(&p.dict, page));
+        if let Some(kept) = self.texts.get(&key) {
+            return kept.clone();
+        }
+        let read = std::rc::Rc::new(pages.get(page).map(|p| mcid_texts(doc, &p.dict)).unwrap_or_default());
+        let bytes = read.values().fold(0usize, |n, t| n.saturating_add(t.len()).saturating_add(std::mem::size_of::<(i64, String)>()));
+        if self.texts_kept.saturating_add(bytes) <= MAX_KEPT_TEXT_BYTES {
+            self.texts_kept += bytes;
+            self.texts.insert(key, read.clone());
+        }
+        read
+    }
+}
+
+/// Bytes of marked-content text the headings walk keeps for reuse.
+const MAX_KEPT_TEXT_BYTES: usize = 64 << 20;
+
+/// What decides the text of a page's marked content: the content streams and resources it names.
+/// Pages that list the same streams and resources, by reference, read the same text.
+#[derive(Clone, Debug, PartialEq, Eq, Hash)]
+enum TextKey {
+    Shared(Vec<ObjRef>, Option<ObjRef>),
+    /// Content or resources written inline: only the page itself is known to use them.
+    Page(usize),
+}
+
+impl TextKey {
+    fn of(page: &Dict, index: usize) -> TextKey {
+        let contents = match page.get(b"Contents") {
+            Some(Object::Ref(r)) => Some(vec![*r]),
+            Some(Object::Array(a)) => a.iter().map(Object::as_ref).collect::<Option<Vec<_>>>(),
+            _ => None,
+        };
+        let resources = match page.get(b"Resources") {
+            Some(Object::Ref(r)) => Some(Some(*r)),
+            None => Some(None),
+            Some(_) => None,
+        };
+        match (contents, resources) {
+            (Some(c), Some(r)) => TextKey::Shared(c, r),
+            _ => TextKey::Page(index),
+        }
     }
 }
 
