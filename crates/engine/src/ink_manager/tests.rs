@@ -175,3 +175,21 @@ fn a_devicen_ink_converts_only_with_the_inks_it_shares_a_space_with() {
     let after = names(&s, id);
     assert!(!after.iter().any(|n| n == "Gold") && after.iter().any(|n| n == "Silver"), "{after:?}");
 }
+
+#[test]
+fn a_partial_ink_list_refuses_every_choice() {
+    let mut cut_short = list(&["Gold", "Navy"]);
+    cut_short.dropped = 3;
+    assert_eq!(check_choices(&cut_short, &aliases(&[("Gold", "Navy")])), Err(InkChoiceError::Incomplete));
+    let mut stopped = list(&["Gold", "Navy"]);
+    stopped.complete = false;
+    assert_eq!(check_choices(&stopped, &aliases(&[("Gold", "Navy")])), Err(InkChoiceError::Incomplete));
+    assert_eq!(check_choices(&list(&["Gold", "Navy"]), &aliases(&[("Gold", "Navy")])), Ok(()));
+}
+
+#[test]
+fn an_alias_a_devicen_space_would_leave_half_done_is_refused_whole() {
+    let (s, id) = open_spaces("/A [/DeviceN [/Gold /Silver] /DeviceCMYK 5 0 R] /B [/Separation /Gold /DeviceCMYK 5 0 R]");
+    let err = s.plan_ink_choices(id, &aliases(&[("Gold", "Silver")]));
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("DeviceN") && why.contains("nothing was changed")), "{err:?}");
+}

@@ -36,6 +36,8 @@ pub struct InkChoices {
 /// Why a set of choices can't be applied.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub enum InkChoiceError {
+    /// The list is partial (a scan limit was hit or names were dropped), so a choice made against it can't be checked.
+    Incomplete,
     /// Nothing is chosen.
     Nothing,
     /// The list names this ink twice, so a choice for it would be ambiguous.
@@ -59,6 +61,7 @@ pub enum InkChoiceError {
 impl std::fmt::Display for InkChoiceError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
+            Self::Incomplete => f.write_str("the inks could not all be listed, so the choices can't be checked"),
             Self::Nothing => f.write_str("no ink is chosen"),
             Self::ListedTwice(n) => write!(f, "the ink {n} is listed twice"),
             Self::Unknown(n) => write!(f, "the document names no ink {n}"),
@@ -80,6 +83,9 @@ impl std::error::Error for InkChoiceError {}
 ///
 /// The first thing that makes the run incoherent, as [`InkChoiceError`] says.
 pub fn check_choices(list: &InkList, choices: &InkChoices) -> Result<(), InkChoiceError> {
+    if !list.complete || list.dropped > 0 {
+        return Err(InkChoiceError::Incomplete);
+    }
     let mut named = std::collections::HashSet::new();
     for ink in &list.inks {
         if !named.insert(ink.name.as_str()) {
@@ -168,6 +174,11 @@ impl Session {
             if !counts.complete {
                 return Err(EditError::Invalid(format!(
                     "renaming {from} stopped at a limit or an object it couldn't read, so a colour space may still name it; nothing was changed"
+                )));
+            }
+            if counts.refused > 0 {
+                return Err(EditError::Invalid(format!(
+                    "{from} can't print as {to}: a DeviceN colour space names both, so renaming {from} would leave some content printing as it; nothing was changed"
                 )));
             }
             if counts.spaces == 0 {

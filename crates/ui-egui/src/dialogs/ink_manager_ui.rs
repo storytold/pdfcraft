@@ -108,9 +108,6 @@ impl InkManagerDialog {
             return Some(tl!("The document is signed, so its inks can't be changed.").to_string());
         }
         let list = self.list.as_ref()?;
-        if !list.complete {
-            return Some(tl!("The inks could not all be listed, so nothing can be changed safely.").to_string());
-        }
         match check_choices(list, &self.draft.to_choices(list)) {
             Ok(()) => None,
             Err(InkChoiceError::Nothing) => Some(tl!("Choose what to do with at least one spot ink.").to_string()),
@@ -123,6 +120,7 @@ impl InkManagerDialog {
 fn explain(e: &InkChoiceError) -> String {
     use crate::i18n::fmt;
     match e {
+        InkChoiceError::Incomplete => tl!("The inks could not all be listed, so nothing can be changed safely.").to_string(),
         InkChoiceError::Nothing => tl!("Choose what to do with at least one spot ink.").to_string(),
         InkChoiceError::ListedTwice(n) => fmt(tl!("The document lists the ink {ink} twice, so a choice for it would be ambiguous."), &[("ink", n)]),
         InkChoiceError::Unknown(n) => fmt(tl!("The document names no ink {ink}."), &[("ink", n)]),
