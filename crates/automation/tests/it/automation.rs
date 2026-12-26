@@ -7559,6 +7559,12 @@ fn redacting_word_lists_through_tools() {
         assert!(matches!(a.call("redact_mark", &bad), Err(ToolError::InvalidArgs(_))), "{bad}");
     }
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "words": ["absent", "nowhere"] })), Err(ToolError::Failed(_))));
+    // Too many lines in one item, or an entry too long: refused, not searched for in part.
+    let lines: String = (0..=pdfcraft_engine::REDACT_MAX_WORDS).map(|i| format!("Public{i}\n")).collect();
+    let long = "x".repeat(pdfcraft_engine::REDACT_MAX_WORD_CHARS + 1);
+    for cut in [lines, long] {
+        assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "words": ["Public", cut] })), Err(ToolError::InvalidArgs(_))));
+    }
 }
 
 #[test]

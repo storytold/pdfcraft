@@ -205,6 +205,16 @@ impl Default for SearchDraft {
 /// The largest word list file Import list accepts.
 pub(crate) const MAX_WORD_LIST_BYTES: usize = 1 << 20;
 
+/// What a word list can hold, for a list that has more.
+pub(crate) fn word_list_limit() -> String {
+    crate::i18n::fmt(
+        tl!(
+            "A word list can have at most {n} words or phrases, one per line, of up to {max} characters each. Split a longer list into shorter ones."
+        ),
+        &[("n", &pdfcraft_engine::REDACT_MAX_WORDS.to_string()), ("max", &pdfcraft_engine::REDACT_MAX_WORD_CHARS.to_string())],
+    )
+}
+
 impl PdfCraftApp {
     /// Mark every match of the search draft on every page; returns how many were marked.
     pub fn redact_search(&mut self, ctx: &egui::Context) -> usize {
@@ -242,6 +252,24 @@ impl PdfCraftApp {
             self.apply_edit(ctx, Edit::Batch { label: "Mark for redaction".into(), edits });
         }
         n
+    }
+
+    /// Find text and redact ▸ Import list. A file with more than a word list holds is refused:
+    /// the words left out would stay readable in the document.
+    pub(crate) fn import_redact_words(&mut self, files: Vec<(String, Vec<u8>)>) {
+        let Some((name, bytes)) = files.into_iter().next() else { return };
+        if bytes.len() > MAX_WORD_LIST_BYTES {
+            self.notify_fmt("{name} is too large for a word list (at most 1 MB).", &[("name", &name)]);
+            return;
+        }
+        let text = pdfcraft_engine::decode_text(&bytes);
+        if !pdfcraft_engine::redact_word_list_fits(&text) {
+            self.notify(format!("{} {}", crate::i18n::fmt(tl!("{name} was not imported."), &[("name", &name)]), word_list_limit()));
+            self.redact_search.found = None;
+            return;
+        }
+        self.redact_search.words = pdfcraft_engine::redact_word_list(&text).join("\n");
+        self.redact_search.mode = SearchMode::Words;
     }
 
     /// Mark whole `pages` (0-based) with the current redaction properties.

@@ -685,15 +685,26 @@ pub const MAX_WORDS: usize = 1000;
 /// The most characters an entry keeps.
 pub const MAX_WORD_CHARS: usize = 256;
 
+/// The entries of a word list as written: each line trimmed, without the empty ones.
+fn word_entries(text: &str) -> impl Iterator<Item = &str> {
+    text.lines().map(str::trim).filter(|l| !l.is_empty())
+}
+
 /// A word list from text with one word or phrase per line: trimmed, without empty lines or
 /// repeats, in order, at most [`MAX_WORDS`] entries of at most [`MAX_WORD_CHARS`] characters.
 pub fn word_list(text: &str) -> Vec<String> {
     let mut seen = std::collections::HashSet::new();
-    text.lines()
-        .map(|l| l.trim().chars().take(MAX_WORD_CHARS).collect::<String>())
-        .filter(|w| !w.is_empty() && seen.insert(w.clone()))
-        .take(MAX_WORDS)
-        .collect()
+    word_entries(text).map(|l| l.chars().take(MAX_WORD_CHARS).collect::<String>()).filter(|w| seen.insert(w.clone())).take(MAX_WORDS).collect()
+}
+
+/// Whether [`word_list`] keeps all of `text`: false when it leaves entries out or shortens one, so
+/// a search for the list would leave part of it unmarked.
+pub fn word_list_fits(text: &str) -> bool {
+    let mut seen = std::collections::HashSet::new();
+    word_entries(text).all(|l| {
+        seen.insert(l);
+        seen.len() <= MAX_WORDS && l.chars().nth(MAX_WORD_CHARS).is_none()
+    })
 }
 
 #[cfg(test)]
@@ -709,6 +720,10 @@ mod tests {
         let list = word_list(&many);
         assert_eq!((list.len(), list.last().map(String::as_str)), (MAX_WORDS, Some("w999")));
         assert!(word_list("").is_empty());
+        // A list that is cut says so; repeats and empty lines don't count.
+        assert!(!word_list_fits(&many) && !word_list_fits(&long));
+        let full: String = (0..MAX_WORDS).map(|i| format!("w{i}\n\nw0\n")).collect();
+        assert!(word_list_fits(&full) && word_list_fits(&"é".repeat(MAX_WORD_CHARS)) && word_list_fits(""));
     }
 
     fn found(p: Pattern, s: &str) -> Vec<String> {

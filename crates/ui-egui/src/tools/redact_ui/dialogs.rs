@@ -205,7 +205,9 @@ pub(crate) fn finish_pages(ctx: &egui::Context, app: &mut PdfCraftApp, fields: &
     app.redact_pages(ctx, &pages);
 }
 
-fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
+/// The rows of Find text and redact. Returns whether the draft can be searched for: a word list
+/// past its limits can't, since the words left out would stay readable.
+fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) -> bool {
     let mode = d.mode;
     let patterns: Vec<Entry<RedactPattern>> = REDACT_PATTERNS.iter().map(|p| Entry::new(*p, tl!(p.label()))).collect();
     FieldGroup::new(tl!("Find text and redact")).show(ui, |ui, _| {
@@ -222,8 +224,12 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
                 .enabled(mode == SearchMode::Words)
                 .show(ui);
             *import = Button::new(tl!("Import list…")).enabled(mode == SearchMode::Words).show(ui).clicked();
-            let n = pdfcraft_engine::redact_word_list(&d.words).len();
-            Text::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).shade(Shade::Muted).show(ui);
+            if pdfcraft_engine::redact_word_list_fits(&d.words) {
+                let n = pdfcraft_engine::redact_word_list(&d.words).len();
+                Text::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).shade(Shade::Muted).show(ui);
+            } else {
+                Text::new(super::word_list_limit()).show(ui);
+            }
             Radio::new(SearchMode::Patterns).label(tl!("Patterns")).show(ui);
             Field::new(tl!("Pattern")).enabled(mode == SearchMode::Patterns).show(ui, |ui, _| {
                 if let Some(p) = Select::new(tl!("Pattern"), Bind::given(d.pattern), &patterns).show(ui).value().copied() {
@@ -244,6 +250,8 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) {
             Text::new(line).show(ui);
         }
     });
+    // Read after the rows, which may have changed the list or the kind of search.
+    d.mode != SearchMode::Words || pdfcraft_engine::redact_word_list_fits(&d.words)
 }
 
 /// Find text and redact while `app.redact_search_open`: OK marks every match and stays open to
@@ -261,10 +269,7 @@ pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
         .opened(Bind::bound(&mut open))
         .ok_label(tl!("Mark all"))
         .accept_stays_open(true)
-        .show(ui, |ui, _, d| {
-            search_rows(ui, d, &mut import);
-            true
-        });
+        .show(ui, |ui, _, d| search_rows(ui, d, &mut import));
     app.redact_search = draft;
     if shown.accepted.is_some() || shown.picked == Some(0) {
         let n = app.redact_search(ui.ctx());

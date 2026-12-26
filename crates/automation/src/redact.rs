@@ -2,8 +2,8 @@
 //! (removing what they cover for good) or clear them.
 
 use pdfcraft_engine::{
-    Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex, RedactValidator,
-    RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_word_list, redacted_file_name,
+    Edit, HIDDEN, Hidden, NewAnnotation, REDACT_MAX_WORD_CHARS, REDACT_MAX_WORDS, REDACT_VALIDATORS, REDACTION_CODE_SETS, RedactPattern, RedactRegex,
+    RedactValidator, RedactionCodeSet, Shape, Style, find_pattern, rect_quad, redact_word_list, redact_word_list_fits, redacted_file_name,
 };
 use serde_json::{Value, json};
 
@@ -113,7 +113,14 @@ impl Automation {
                     if raw.len() > REDACT_MAX_WORDS {
                         return Err(ToolError::InvalidArgs(format!("words has {} entries; at most {REDACT_MAX_WORDS} are allowed", raw.len())));
                     }
-                    let list = redact_word_list(&raw.join("\n"));
+                    let joined = raw.join("\n");
+                    // Searching for part of the list would leave the rest readable after redact_apply.
+                    if !redact_word_list_fits(&joined) {
+                        return Err(ToolError::InvalidArgs(format!(
+                            "words can hold at most {REDACT_MAX_WORDS} entries, one per line, of up to {REDACT_MAX_WORD_CHARS} characters each; nothing was marked"
+                        )));
+                    }
+                    let list = redact_word_list(&joined);
                     if list.is_empty() {
                         return Err(ToolError::InvalidArgs("words must hold at least one non-empty word or phrase".into()));
                     }

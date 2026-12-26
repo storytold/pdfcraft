@@ -758,6 +758,36 @@ fn redacting_an_imported_word_list() {
     assert_eq!(h.state().redact_search.words, "Ada\nprivate\nabsent", "an oversized list changes nothing");
 }
 
+/// A word list past its limits is refused, not cut: the words left out would stay readable while
+/// the dialog counts the others as marked.
+#[test]
+fn a_word_list_past_its_limits_is_not_searched_in_part() {
+    use egui_kittest::kittest::NodeT as _;
+    let mut h = harness();
+    h.execute("redact.search");
+    h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Words;
+    h.state_mut().redact_search.words = "Ada".into();
+    h.run_steps(2);
+    let mark_all_off = |h: &Harness<'static, PdfCraftApp>| h.get_by_role_and_label(Role::Button, "Mark all").accesskit_node().is_disabled();
+    assert!(!mark_all_off(&h));
+    let long: String = (0..=pdfcraft_engine::REDACT_MAX_WORDS).map(|i| format!("word{i}\n")).collect();
+    let ctx = h.ctx.clone();
+    h.state_mut().use_files(&ctx, pdfcraft_ui_egui::FilePurpose::RedactWords, vec![("names.txt".into(), long.clone().into_bytes())]);
+    assert_eq!(h.state().redact_search.words, "Ada", "a list that doesn't fit is not imported in part");
+    // Typed or pasted, it stays in the field and can't be searched.
+    h.state_mut().redact_search.words = long;
+    h.run_steps(2);
+    assert!(mark_all_off(&h));
+    // The refused import's notice names the file first; the dialog's own line does not.
+    let limit = "A word list can have at most";
+    let says_why = h.query_all_by_label_contains(limit).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(limit)));
+    assert!(says_why, "the dialog says why");
+    // It holds back only the search that uses it.
+    h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Phrase;
+    h.run_steps(2);
+    assert!(!mark_all_off(&h));
+}
+
 #[test]
 fn redaction_search_can_match_case_and_whole_words() {
     let memo = pdfcraft_engine::Session::new().create_from_text("memo", "Ada ada Adaline\nAda beta betamax").unwrap().to_vec();
