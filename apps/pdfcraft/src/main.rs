@@ -965,6 +965,10 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
 ///   says which one it is ([`compositor_gpu::compositor_gpu`]), and frames from another GPU may
 ///   never reach the screen, even from the GPU behind the built-in panel when the compositor runs
 ///   on the discrete one.
+/// - Under X11, the same goes for the NVIDIA GPU when its proprietary driver owns the X screen
+///   ([`x11_screen_gpu`]). The monitor may still be plugged into the integrated GPU, which then
+///   only shows what the NVIDIA one composed. Drawing on the integrated GPU ended the start there:
+///   the X server refused its fence (DRI3 `FenceFromFD`, `BadMatch`) as the window was mapped.
 /// - On Windows, use Direct3D 12, falling back to OpenGL, and never load Vulkan drivers unless
 ///   `WGPU_BACKEND` asks for them. Creating a Vulkan instance loads every installed Vulkan driver
 ///   into the process, and a faulty one (an Intel driver in issue #37) crashed PdfCraft before
@@ -996,7 +1000,9 @@ fn configure_gpu(native: &mut eframe::NativeOptions) {
     if !power_chosen {
         setup.power_preference = eframe::wgpu::PowerPreference::LowPower;
         let displays = display_gpus();
-        let compositor = compositor_gpu::compositor_gpu();
+        // Either way it is the GPU that takes the window's frames, which a monitor's connector
+        // doesn't tell: the monitor may hang off another GPU than the one that owns the screen.
+        let compositor = compositor_gpu::compositor_gpu().or_else(x11_screen_gpu);
         // Always on Windows, so that an OpenGL-only GPU is declined (`wgpu_draws_with`) even when
         // no display names its GPU, as over Remote Desktop; `pick_adapter` then ranks by kind,
         // most frugal first, as wgpu's own low-power choice does.
@@ -1160,6 +1166,83 @@ fn is_internal_panel(connector: &str) -> bool {
     ["eDP", "LVDS", "DSI"].iter().any(|kind| connector.starts_with(kind))
 }
 
+/// PCI ids of the GPU that owns this X screen, when that is the proprietary NVIDIA driver.
+///
+/// `None` without `DISPLAY`, when the X server doesn't name its RandR provider 0 or it is not
+/// NVIDIA, and when different NVIDIA models are bound (the provider name does not say which).
+#[cfg(target_os = "linux")]
+fn x11_screen_gpu() -> Option<(u32, u32)> {
+    std::env::var_os("DISPLAY")?;
+    let name = match x11_provider0_name() {
+        Ok(name) => name?,
+        Err(error) => {
+            log::info!("the X screen's GPU is unknown: {error}");
+            return None;
+        }
+    };
+    let nvidia = nvidia_pci_ids(std::path::Path::new("/sys/bus/pci/drivers/nvidia"));
+    let pci = screen_gpu_from_provider(&name, &nvidia)?;
+    log::info!("the X screen is {name} ({:04x}:{:04x})", pci.0, pci.1);
+    Some(pci)
+}
+
+#[cfg(not(target_os = "linux"))]
+fn x11_screen_gpu() -> Option<(u32, u32)> {
+    None
+}
+
+/// The name of RandR provider 0, the driver that owns the X screen (`NVIDIA-0`, `modesetting`),
+/// asked on a connection of its own. `None` when the server lists no providers.
+#[cfg(target_os = "linux")]
+fn x11_provider0_name() -> Result<Option<String>, Box<dyn std::error::Error>> {
+    use x11rb::connection::Connection as _;
+    use x11rb::protocol::randr::ConnectionExt as _;
+    let (conn, screen) = x11rb::connect(None)?;
+    let root = conn.setup().roots.get(screen).ok_or("the X server has no such screen")?.root;
+    // Version 1.4 brought the providers.
+    conn.randr_query_version(1, 4)?.reply()?;
+    let listed = conn.randr_get_providers(root)?.reply()?;
+    let Some(provider) = listed.providers.first() else { return Ok(None) };
+    let info = conn.randr_get_provider_info(*provider, listed.timestamp)?.reply()?;
+    Ok(Some(String::from_utf8_lossy(&info.name).into_owned()))
+}
+
+/// The GPU to draw with for an X screen whose RandR provider 0 is `name`.
+///
+/// Only the proprietary NVIDIA driver is handled: it is the one known to refuse another GPU's
+/// fences. One bound NVIDIA model is unambiguous; several are not, because the provider name
+/// carries no PCI address.
+#[cfg(any(target_os = "linux", test))]
+fn screen_gpu_from_provider(name: &str, nvidia: &[(u32, u32)]) -> Option<(u32, u32)> {
+    if !name.starts_with("NVIDIA") {
+        return None;
+    }
+    match nvidia {
+        [pci] => Some(*pci),
+        _ => None,
+    }
+}
+
+/// PCI `(vendor, device)` ids of devices bound to the proprietary NVIDIA driver at `driver`
+/// (`/sys/bus/pci/drivers/nvidia`), each once: [`pick_adapter`] can't tell equal cards apart.
+#[cfg(target_os = "linux")]
+fn nvidia_pci_ids(driver: &std::path::Path) -> Vec<(u32, u32)> {
+    let read_hex = |p: std::path::PathBuf| -> Option<u32> {
+        let s = std::fs::read_to_string(p).ok()?;
+        u32::from_str_radix(s.trim().trim_start_matches("0x"), 16).ok()
+    };
+    let Ok(entries) = std::fs::read_dir(driver) else { return Vec::new() };
+    let mut ids = Vec::new();
+    for entry in entries.flatten().take(64) {
+        let path = entry.path();
+        let (Some(vendor), Some(device)) = (read_hex(path.join("vendor")), read_hex(path.join("device"))) else { continue };
+        ids.push((vendor, device));
+    }
+    ids.sort_unstable();
+    ids.dedup();
+    ids
+}
+
 /// The GPUs with a connected monitor, read from the DRM connectors under `drm` (`card1-DP-3/status`
 /// is `connected`, `card1/device/{vendor,device}` hold `0x10de`).
 #[cfg(target_os = "linux")]
@@ -1193,11 +1276,12 @@ fn linux_display_gpus(drm: &std::path::Path) -> Vec<DisplayGpu> {
     gpus
 }
 
-/// Index of the adapter to draw with: the GPU the Wayland compositor draws with (`compositor`, by
-/// PCI ids) first, then one that drives a display. Among several of those, the one driving the
-/// primary display (a hybrid laptop's panel, #8; the primary display on Windows, #378), or else,
-/// with no primary display known (a Linux desktop with a monitor on each GPU, #445), the discrete
-/// one. Otherwise the most frugal kind: integrated, discrete, other, virtual, software.
+/// Index of the adapter to draw with: the GPU the Wayland compositor draws with or that owns the
+/// X screen (`compositor`, by PCI ids) first, then one that drives a display. Among several of
+/// those, the one driving the primary display (a hybrid laptop's panel, #8; the primary display on
+/// Windows, #378), or else, with no primary display known (a Linux desktop with a monitor on each
+/// GPU, #445), the discrete one. Otherwise the most frugal kind: integrated, discrete, other,
+/// virtual, software.
 ///
 /// On Windows wgpu offers a Direct3D 12 GPU through OpenGL too, and declines OpenGL there
 /// (`wgpu_draws_with`), so an OpenGL adapter comes after another adapter of its vendor. wgpu's

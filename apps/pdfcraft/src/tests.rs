@@ -548,6 +548,37 @@ fn pick_adapter_falls_back_to_low_power_without_a_match() {
 }
 
 #[test]
+fn an_nvidia_x_screen_is_that_one_bound_device() {
+    let nvidia = [(0x10de, 0x2685)];
+    assert_eq!(super::screen_gpu_from_provider("NVIDIA-0", &nvidia), Some((0x10de, 0x2685)));
+    // On-demand mode: the modesetting driver owns the screen.
+    assert_eq!(super::screen_gpu_from_provider("modesetting", &nvidia), None);
+    assert_eq!(super::screen_gpu_from_provider("NVIDIA-0", &[]), None);
+    // Two NVIDIA models and a provider name with no PCI address: don't guess.
+    assert_eq!(super::screen_gpu_from_provider("NVIDIA-0", &[(0x10de, 0x2685), (0x10de, 0x2204)]), None);
+}
+
+#[cfg(target_os = "linux")]
+#[test]
+fn nvidia_pci_ids_read_devices_bound_to_the_driver() -> std::io::Result<()> {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-nvidia-drv-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    // Two cards of one model are one entry: the adapter is matched by these ids alone.
+    for slot in ["0000:01:00.0", "0000:02:00.0"] {
+        std::fs::create_dir_all(dir.join(slot))?;
+        std::fs::write(dir.join(slot).join("vendor"), "0x10de\n")?;
+        std::fs::write(dir.join(slot).join("device"), "0x2685\n")?;
+    }
+    // Driver control files are not PCI devices.
+    std::fs::write(dir.join("bind"), "")?;
+    let ids = super::nvidia_pci_ids(&dir);
+    std::fs::remove_dir_all(&dir)?;
+    assert_eq!(ids, vec![(0x10de, 0x2685)]);
+    assert!(super::nvidia_pci_ids(std::path::Path::new("/nonexistent/nvidia")).is_empty());
+    Ok(())
+}
+
+#[test]
 fn internal_panels_are_edp_lvds_and_dsi_connectors() {
     for name in ["eDP-1", "LVDS-1", "DSI-1"] {
         assert!(super::is_internal_panel(name), "{name}");
