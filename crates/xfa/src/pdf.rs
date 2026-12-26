@@ -10,7 +10,7 @@ use pdfcraft_fonts::{literal, win_ansi};
 
 use crate::XfaError;
 use crate::layout::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, WidgetKind};
-use crate::model::Rect;
+use crate::model::{ButtonHighlight, Rect};
 use crate::text::{Face, Family, Span};
 
 mod common;
@@ -474,10 +474,11 @@ impl Emitter<'_> {
                 d.set(b"AP".to_vec(), Object::Dict(ap));
                 d.remove(b"DA");
             }
-            WidgetKind::Button { caption } => {
+            WidgetKind::Button { caption, highlight } => {
                 d.set(b"FT".to_vec(), Object::name("Btn"));
                 ff |= 1 << 16;
                 mk.set(b"CA".to_vec(), Object::String(PdfString::text(caption)));
+                write_button_highlight(*highlight, d);
                 write_button_action(w.action.as_ref(), d);
             }
         }
@@ -995,6 +996,18 @@ impl Emitter<'_> {
         let rect = pdf_rect(Rect::new(x, s.baseline - s.face.size * 0.8, w, s.face.size), page_height);
         (rect.iter().all(|v| v.is_finite()) && w > 0.0).then(|| (target.to_string(), rect))
     }
+}
+
+/// A widget's `/H` is the PDF annotation highlight mode. Missing uses PDF's inverted default.
+fn write_button_highlight(highlight: Option<ButtonHighlight>, d: &mut Dict) {
+    let name = match highlight {
+        Some(ButtonHighlight::None) => "N",
+        Some(ButtonHighlight::Inverted) => "I",
+        Some(ButtonHighlight::Outline) => "O",
+        Some(ButtonHighlight::Push) => "P",
+        None => return,
+    };
+    d.set(b"H".to_vec(), Object::name(name));
 }
 
 fn write_button_action(action: Option<&Action>, d: &mut Dict) {

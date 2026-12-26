@@ -536,7 +536,7 @@ fn layout_places_captions_fields_and_sizes_containers_to_their_content() {
     let yes = w.iter().find(|w| matches!(&w.kind, WidgetKind::Radio { group, on, .. } if group == "answer" && on == "Y")).unwrap();
     assert!(yes.rect.x > 6.5 * 72.0 && yes.rect.y < q_y, "beside the question, not under it: {:?} vs baseline {q_y}", yes.rect);
     let go = w.iter().find(|w| w.name == "go").unwrap();
-    assert_eq!(go.kind, WidgetKind::Button { caption: "Reset".into() });
+    assert_eq!(go.kind, WidgetKind::Button { caption: "Reset".into(), highlight: None });
     assert_eq!(go.action, Some(Action::Reset));
     assert_eq!(go.border.fill, Some([212.0 / 255.0, 208.0 / 255.0, 200.0 / 255.0]));
     // Table cells take the column widths; the second column has no width of its own.
@@ -4011,7 +4011,7 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
     let body = r#"<subform name="body" layout="tb" w="7.5in"><field name="bar" w="2in" h="0.3in"><ui><button/></ui><caption><value><text>Show Bar</text></value></caption></field></subform>"#;
     let template = one_area_form(r#"layout="tb""#, body);
     let caption = |xdp: &str| match &widgets(&layout_xml(xdp).unwrap().pages[0])[0].kind {
-        WidgetKind::Button { caption } => caption.clone(),
+        WidgetKind::Button { caption, .. } => caption.clone(),
         other => panic!("{other:?}"),
     };
     assert_eq!(caption(&template), "Show Bar");
@@ -4020,6 +4020,30 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 </subform></subform></form>
 </xdp:xdp>"#;
     assert_eq!(caption(&template.replace("</xdp:xdp>", saved)), "Hide Bar");
+}
+
+#[test]
+fn xfa_button_highlight_is_kept_on_the_saved_pdf_widget() {
+    for (attribute, expected) in [
+        (r#"highlight="none""#, &b"N"[..]),
+        (r#"highlight="inverted""#, &b"I"[..]),
+        (r#"highlight="outline""#, &b"O"[..]),
+        (r#"highlight="push""#, &b"P"[..]),
+        ("", &b"I"[..]),
+        (r#"highlight="unknown""#, &b"I"[..]),
+    ] {
+        let xdp = template(0).replace("<button/>", &format!("<button {attribute}/>"));
+        let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+        render_into(&mut doc).unwrap();
+        let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let button = doc.get(field_ref(&doc, "go").unwrap());
+        let button = button.as_dict().unwrap();
+        assert_eq!(button.name(b"H").unwrap_or(b"I"), expected, "{attribute}");
+        let mk = doc.resolve(button.get(b"MK").unwrap());
+        assert_eq!(mk.as_dict().unwrap().get(b"CA").and_then(Object::as_string).unwrap().to_text(), "Reset");
+        let action = doc.resolve(button.get(b"A").unwrap());
+        assert_eq!(action.as_dict().unwrap().name(b"S"), Some(&b"ResetForm"[..]));
+    }
 }
 
 #[test]

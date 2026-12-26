@@ -247,7 +247,7 @@ impl Layouter<'_> {
                     Some(b) => widget_border(Some(b), false),
                     None => WidgetBorder { color: None, fill: None, shape: BorderShape::None, width: 0.0 },
                 };
-                (WidgetKind::Button { caption }, rect, border, None, f.tooltip.clone())
+                (WidgetKind::Button { caption, highlight: f.button_highlight }, rect, border, None, f.tooltip.clone())
             }
             Ui::DateTimeEdit if crate::data::is_time_field(f) => {
                 // A time of day (#8411): canonical in the data and as a template default, held in
