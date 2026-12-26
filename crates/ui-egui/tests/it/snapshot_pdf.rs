@@ -48,29 +48,27 @@ fn page_size(bytes: Vec<u8>) -> (usize, (f64, f64)) {
 
 #[test]
 fn the_bar_saves_the_marked_area_as_a_one_page_pdf_of_its_size() {
-    let d = dir("bar");
-    let out = d.join("area.pdf");
-    let mut h = harness(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])])), crate::support::fixtures::pdf_pages(2), None);
+    let out = PathBuf::from("/areas/area.pdf");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let mut h = harness(files.clone(), crate::support::fixtures::pdf_pages(2), None);
     mark(&mut h, [10.0, 30.0, 160.0, 80.0]);
     h.get_by_label("Save as PDF…").click();
-    assert!(crate::support::step_until(&mut h, |_| out.exists()), "the PDF is written");
-    let (n, (w, hgt)) = page_size(std::fs::read(&out).unwrap());
+    assert!(crate::support::step_until(&mut h, |_| files.file(&out).is_some()), "the PDF is written");
+    let (n, (w, hgt)) = page_size(files.file(&out).unwrap());
     assert_eq!(n, 1);
     assert!((w - 150.0).abs() < 1.0 && (hgt - 50.0).abs() < 1.0, "{w} x {hgt}");
     assert!(h.state().views[0].session.area_pick.is_some(), "the area stays marked");
-    let _ = std::fs::remove_dir_all(&d);
 }
 
 #[test]
 fn the_menu_command_saves_the_same_area() {
-    let d = dir("menu");
-    let out = d.join("menu.pdf");
-    let mut h = harness(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])])), crate::support::fixtures::pdf_pages(1), None);
+    let out = PathBuf::from("/areas/menu.pdf");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let mut h = harness(files.clone(), crate::support::fixtures::pdf_pages(1), None);
     mark(&mut h, [0.0, 0.0, 100.0, 40.0]);
     assert!(h.execute("edit.snapshot_area_pdf"));
-    assert!(crate::support::step_until(&mut h, |_| out.exists()));
-    assert_eq!(page_size(std::fs::read(&out).unwrap()).0, 1);
-    let _ = std::fs::remove_dir_all(&d);
+    assert!(crate::support::step_until(&mut h, |_| files.file(&out).is_some()));
+    assert_eq!(page_size(files.file(&out).unwrap()).0, 1);
 }
 
 #[test]
@@ -123,8 +121,8 @@ fn saving_over_the_open_document_is_refused_and_leaves_it_alone() {
 
 #[test]
 fn a_comment_that_could_not_be_drawn_in_is_named_in_the_message() {
-    let d = dir("flat");
-    let out = d.join("c.pdf");
+    let out = PathBuf::from("/areas/c.pdf");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
     let bytes = pdfcraft_testkit::Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R >>")
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
@@ -132,12 +130,11 @@ fn a_comment_that_could_not_be_drawn_in_is_named_in_the_message() {
         .stream("", " ")
         .obj("<< /Type /Annot /Subtype /FreeText /Rect [30 30 150 60] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
         .build();
-    let mut h = harness(Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])])), bytes, None);
+    let mut h = harness(files.clone(), bytes, None);
     mark(&mut h, [10.0, 100.0, 200.0, 190.0]);
     h.get_by_label("Save as PDF…").click();
-    assert!(crate::support::step_until(&mut h, |_| out.exists()));
+    assert!(crate::support::step_until(&mut h, |_| files.file(&out).is_some()));
     h.run_steps(3);
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.contains("left out") && notice.contains("U+6B22"), "{notice}");
-    let _ = std::fs::remove_dir_all(&d);
 }

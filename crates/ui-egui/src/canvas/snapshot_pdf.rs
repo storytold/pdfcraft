@@ -4,7 +4,7 @@
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft::host::PickRequest;
+use craft::host::{PickRequest, WriteIntent};
 use pdfcraft_engine::EditError;
 
 use crate::PdfCraftApp;
@@ -16,7 +16,7 @@ impl PdfCraftApp {
         if !self.may_copy(id) {
             return;
         }
-        match self.views[index].session.area_pick {
+        match self.views.get(index).and_then(|v| v.session.area_pick) {
             Some((page, area)) => self.save_area_pdf(index, page, area),
             None => self.notify_tr("Nothing is marked. Choose Take a snapshot, then drag around an area to save"),
         }
@@ -35,21 +35,23 @@ impl PdfCraftApp {
             Err(EditError::NotPermitted(_)) => return self.notify_tr("This document's security settings don't allow saving part of a page"),
             Err(e) => return self.notify_fmt("Couldn't save the area as a PDF: {e}", &[("e", &e.to_string())]),
         };
-        let open = self.session.get(id).and_then(|d| d.path.clone()).map(PathBuf::from);
+        let open: Vec<PathBuf> = self.views.iter().filter_map(|v| self.session.get(v.id)?.path.clone()).map(PathBuf::from).collect();
+        let folder = self.session.get(id).and_then(|d| d.path.clone()).and_then(|p| Path::new(&p).parent().map(Path::to_path_buf));
         let stem = self.session.get(id).map_or_else(String::new, |d| d.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string());
-        let request = PickRequest::save("snapshot-pdf").file_name(format!("{stem} area.pdf")).filter("PDF", &["pdf"]);
+        let request =
+            PickRequest { directory: folder, ..PickRequest::save("snapshot-pdf").file_name(format!("{stem} area.pdf")).filter("PDF", &["pdf"]) };
         let flatten_error = report.flatten_error;
-        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, open.as_deref(), &bytes, flatten_error.as_deref()));
+        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, &open, &bytes, flatten_error.as_deref()));
     }
 
-    /// Write the cut to `path` and say what happened. The open document is never the target: the
-    /// area would replace the whole file.
-    fn write_area_pdf(&mut self, path: &Path, open: Option<&Path>, bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>) {
+    /// Write the cut to `path` and say what happened. No open document is the target: the area
+    /// would replace the whole file, and leave that tab stale.
+    fn write_area_pdf(&mut self, path: &Path, open: &[PathBuf], bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>) {
         let shown = path.display().to_string();
-        if open.is_some_and(|o| same_file(o, path)) {
+        if open.iter().any(|o| same_file(o, path)) {
             return self.notify_tr("Choose another file: saving over the open document would replace all of it with this area");
         }
-        if let Err(e) = craft::atomic::atomic_write(path, bytes) {
+        if let Err(e) = self.host.files().write(path, bytes, WriteIntent::SaveAs) {
             return self.notify_fmt("Couldn't write {name}: {e}", &[("name", &shown), ("e", &e.to_string())]);
         }
         match flatten_error {
