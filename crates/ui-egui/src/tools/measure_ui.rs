@@ -161,6 +161,15 @@ const RATIO_RANGE: std::ops::RangeInclusive<f64> = 1e-3..=1e9;
 pub(crate) fn format_ratio(n: f64) -> String {
     format!("1:{n}")
 }
+/// A page length in millimetres, without a trip through points: millimetres stay as they are.
+fn page_length_mm(length: f64, unit: PageUnit) -> f64 {
+    match unit {
+        PageUnit::Mm => length,
+        PageUnit::Cm => length * 10.0,
+        PageUnit::In => length * 25.4,
+        PageUnit::Pt => length * 25.4 / 72.0,
+    }
+}
 /// The N of 1:N the scale fields stand for, when they are a plain drawing scale (real distance in m or mm).
 fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f64> {
     let real_mm = match state.unit.trim() {
@@ -168,7 +177,7 @@ fn ratio_of_fields(state: &MeasureView, display: crate::units::Unit) -> Option<f
         "mm" => state.real_distance,
         _ => return None,
     };
-    let paper_mm = state.drawing_points * page_unit_of(state.page_unit, &state.unit, display).points() * 25.4 / 72.0;
+    let paper_mm = page_length_mm(state.drawing_points, page_unit_of(state.page_unit, &state.unit, display));
     let n = real_mm / paper_mm;
     // Float noise from the unit conversions is rounded away; anything that isn't a clean ratio isn't one.
     let clean = (n * 1e6).round() / 1e6;
@@ -209,7 +218,7 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
         ("m", Some(picked)) => (picked, state.drawing_points, "m"),
         _ => (PageUnit::Mm, 1.0, "m"),
     };
-    let length_mm = if page == PageUnit::Mm { length } else { length * page.points() * 25.4 / 72.0 };
+    let length_mm = page_length_mm(length, page);
     let real_mm = length_mm * n;
     let real = if unit == "mm" { real_mm } else { real_mm / 1000.0 };
     if !(0.000001..=1e9).contains(&real) {
