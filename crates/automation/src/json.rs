@@ -245,11 +245,19 @@ fn close_row(open: &mut Vec<(usize, Value, Vec<Value>)>, roots: &mut Vec<Value>)
     }
 }
 
+/// 1-based page numbers as 0-based indexes; a number below 1 or too large for the index type is
+/// refused rather than narrowed.
 pub(crate) fn one_based(pages: &[i64]) -> Result<Vec<usize>> {
-    pages
-        .iter()
-        .map(|p| if *p >= 1 { Ok(*p as usize - 1) } else { Err(ToolError::InvalidArgs(format!("page numbers start at 1 (got {p})"))) })
-        .collect()
+    pages.iter().map(|p| zero_based::<usize>(*p)).collect()
+}
+
+/// `page` (1-based) as a 0-based index of type `T`; the type is a parameter so a narrow one can
+/// stand in for a 32-bit `usize` in a test.
+fn zero_based<T: TryFrom<i64>>(page: i64) -> Result<T> {
+    if page < 1 {
+        return Err(ToolError::InvalidArgs(format!("page numbers start at 1 (got {page})")));
+    }
+    T::try_from(page - 1).map_err(|_| ToolError::InvalidArgs(format!("page number {page} is too large")))
 }
 
 /// The document's security as the next save writes it (never includes passwords).
@@ -470,5 +478,20 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "new_window": new_window,
         }),
         pdfcraft_render::LinkTarget::Other(o) => json!({ "other": o }),
+    }
+}
+
+#[cfg(test)]
+mod one_based_tests {
+    use super::*;
+
+    #[test]
+    fn a_page_number_too_large_for_the_index_is_refused_not_narrowed() {
+        assert_eq!(zero_based::<u32>(1).unwrap(), 0);
+        assert_eq!(zero_based::<u32>(4_294_967_296).unwrap(), u32::MAX);
+        assert!(zero_based::<u32>(4_294_967_297).is_err(), "would have become page 1");
+        assert!(zero_based::<u32>(0).is_err() && zero_based::<u32>(-3).is_err());
+        assert_eq!(one_based(&[1, 7]).unwrap(), [0, 6]);
+        assert!(one_based(&[0]).is_err());
     }
 }

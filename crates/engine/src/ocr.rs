@@ -939,7 +939,7 @@ impl OcrSteps {
             && objects(&mut self.objects, &self.job.bytes, self.job.password.as_deref())
                 .is_none_or(|d| pdfcraft_edit::invisible_text(d, page) == pdfcraft_edit::InvisibleText::Stays)
         {
-            return Err(skip("its earlier recognition can't be taken off whole, so it isn't replaced"));
+            return Err(skip("its earlier recognition can't be taken off whole, or its content could not be read whole, so it isn't replaced"));
         }
         // A scan is read at its own resolution (enlarging it only blurs the letters), at
         // most the chosen one.
@@ -1182,7 +1182,7 @@ impl Session {
         let mut words = 0usize;
         for p in found.iter().filter(|p| !p.words.is_empty()) {
             if replace {
-                match self.get(id).map_or(pdfcraft_edit::InvisibleText::None, |d| d.invisible_text(p.page)) {
+                match self.get(id).map_or(pdfcraft_edit::InvisibleText::Stays, |d| d.invisible_text(p.page)) {
                     pdfcraft_edit::InvisibleText::Stays => continue,
                     pdfcraft_edit::InvisibleText::Removable => edits.push(Edit::RemoveInvisibleText { page: p.page }),
                     pdfcraft_edit::InvisibleText::None => {}
