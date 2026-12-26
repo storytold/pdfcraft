@@ -630,6 +630,18 @@ impl Advance<'_> {
                     + fallback.widths.iter().map(|(ch, width)| counts.get(ch).copied().unwrap_or(0) as f64 * width * self.size).sum::<f64>()
                     + fallback_count as f64 * self.char_spacing
             }
+            (None, None) if !self.partial_advances.is_empty() => {
+                let font = self.family.std14(self.bold, self.italic);
+                s.chars()
+                    .map(|ch| {
+                        self.partial_advances
+                            .get(&ch)
+                            .copied()
+                            .flatten()
+                            .unwrap_or_else(|| font.advance(pdfcraft_fonts::win_ansi_char(ch).unwrap_or(b'?'), self.size) + self.char_spacing)
+                    })
+                    .sum()
+            }
             (None, None) => self.family.std14(self.bold, self.italic).text_width(s, self.size) + extra,
         };
         t * self.scale * self.k
@@ -1249,12 +1261,12 @@ pub(crate) fn rewrite_block_from(
     let right_edge = if anchored_right { (b.rect[2] - b.rect[0]).max(0.0) } else { width };
     let movement = drawn_movement(emit.ctm, dx, dy)?;
     let tm = emit_text_matrix(o, emit)?;
-    let type3 = if !reuse && needs_type3(&flat) {
-        let missing: String = flat.chars().filter(|ch| !source_chars.contains(ch)).collect();
-        Some(type3_font(doc, &mut fonts_res, &missing, family, bold, max_glyphs)?)
-    } else {
-        None
-    };
+    // Choose and validate the stand-in for just the glyphs it draws. A source glyph
+    // outside WinAnsi must not force a regular Type 3 face for a missing bold Latin letter.
+    let missing = partial_reuse.then(|| flat.chars().filter(|ch| !source_chars.contains(ch)).collect::<String>());
+    let fallback_text = missing.as_deref().unwrap_or(&flat);
+    let type3 =
+        if !reuse && needs_type3(fallback_text) { Some(type3_font(doc, &mut fonts_res, fallback_text, family, bold, max_glyphs)?) } else { None };
     let source_metrics = source.metrics.as_ref().filter(|_| reuse);
     let advance = Advance {
         partial_advances: &source_advances,
@@ -1283,7 +1295,7 @@ pub(crate) fn rewrite_block_from(
             source: source_metrics,
             type3: type3.as_ref(),
             font_name: &font_name,
-            flat: &flat,
+            flat: fallback_text,
             source_base_font: &b.base_font,
             family,
             bold,
@@ -1302,7 +1314,7 @@ pub(crate) fn rewrite_block_from(
     // Word spacing reaches only single-byte code 32 (ISO 32000-1 §9.3.3); see `write_line`.
     let word_spacing_reaches_spaces = match source_metrics {
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
-        None => type3.is_none(),
+        None => !partial_reuse && type3.is_none(),
     };
     let writer = LineWriter {
         source_name: &font_name,

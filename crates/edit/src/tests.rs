@@ -4153,6 +4153,37 @@ fn mixed_font_runs_are_not_merged_into_one_source_style() {
     assert_ne!(lines[0].font, lines[1].font);
 }
 
+/// The source has ą and ū. Only the missing f needs a stand-in, so the Unicode letters
+/// must not send it through a regular-weight Type 3 face in a bold serif paragraph.
+#[test]
+fn missing_latin_letter_in_bold_unicode_subset_uses_bold_serif() {
+    let mut doc = text_page("BT /F2 12 Tf 72 700 Td (ab) Tj ET");
+    let unicode = doc.add(Object::Stream(Stream::flate(
+        Dict::new(),
+        b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <61> <0105> <62> <016B> endbfchar",
+    )));
+    doc.update_dict(pdfcraft_cos::ObjRef::new(6, 0), |d| {
+        d.set(b"BaseFont".to_vec(), Object::name("ABCDEF+SyntheticSerif-Bold"));
+        d.set(b"ToUnicode".to_vec(), Object::Ref(unicode));
+    })
+    .unwrap();
+    let style = text::BlockStyle { width: Some(200.0), align: Some(added::Align::Center), char_spacing: Some(1.0), ..Default::default() };
+    let edit = text::rewrite_block(&mut doc, 0, 0, Some("ąfū"), &style).unwrap();
+    assert_eq!(edit.substituted.as_deref(), Some("Times-Bold"));
+    let mut doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>(), ["ą", "f", "ū"]);
+    assert_eq!((lines[0].font.as_str(), lines[2].font.as_str()), ("F2", "F2"));
+    assert!(lines[1].bold);
+    let advance = (0.50 + 0.52) * 12.0 + added::Family::Times.std14(true, false).text_width("f", 12.0) + 3.0;
+    assert!((lines[0].baseline()[0] - (72.0 + (200.0 - advance) / 2.0)).abs() < 0.01);
+
+    text::rewrite_block(&mut doc, 0, 0, Some("ąffū"), &style).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.iter().map(|l| l.text.as_str()).collect::<String>(), "ąffū");
+    assert!(lines.iter().filter(|l| l.text.contains('f')).all(|l| l.base_font == "Times-Bold"), "{lines:?}");
+}
+
 #[test]
 fn missing_glyphs_preserve_source_style_in_fallback() {
     let mut doc = descriptor_text_page();
