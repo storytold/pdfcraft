@@ -6,6 +6,8 @@ use super::look::redraw_field;
 use super::tree::{add_to_fields, add_to_page, ensure_form, free_name, inherited, top_names};
 use std::collections::HashMap;
 
+use pdfcraft_content::Matrix;
+
 use super::{Dict, Document, Field, FieldKind, FormError, ObjRef, Object, PdfString, Widget, fields, invalid, page_refs};
 
 /// Keys a copy never takes from its source: what ties a field into the tree, names it, or binds
@@ -101,9 +103,10 @@ fn copy_base(name: &str) -> &str {
 
 /// Copy and paste a field (#1571): a new field of its own, with its own name and value, made of
 /// copies of widgets `widgets` (indices in [`Field::widgets`]; every widget when empty), placed
-/// on `page` (0-based) and moved by `offset` in user space. Type, flags, options, value,
-/// appearance and actions come along; a signature's value doesn't. The name is the first free
-/// one after the original's ("Check Box1" → "Check Box2"). Returns it.
+/// on `page` (0-based) and moved by `offset` in user space. Onto a page shown turned otherwise
+/// (`/Rotate`), the copies turn along, so they look the same and are where they were as displayed.
+/// Type, flags, options, value, appearance and actions come along; a signature's value doesn't.
+/// The name is the first free one after the original's ("Check Box1" → "Check Box2"). Returns it.
 pub fn paste_field(doc: &mut Document, name: &str, widgets: &[usize], page: usize, offset: [f64; 2]) -> Result<String, FormError> {
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?;
@@ -117,9 +120,14 @@ pub fn paste_field(doc: &mut Document, name: &str, widgets: &[usize], page: usiz
     let signature = field.name(b"FT") == Some(&b"Sig"[..]);
     let new_name = free_name(&all, &top_names(doc), copy_base(&f.name));
     field.set(b"T".to_vec(), PdfString::text(&new_name));
-    let place = Place { page: page_ref, offset };
+    let pages = pdfcraft_model::pages(doc);
     let mut kids = Vec::new();
     for w in &picked {
+        let (onto, turn) = match (w.page.and_then(|p| pages.get(p)), pages.get(page)) {
+            (Some(from), Some(to)) => turned_onto(doc, from, to),
+            _ => (Matrix::IDENTITY, 0),
+        };
+        let place = Place { page: page_ref, onto: onto.then(&Matrix::translate(offset[0], offset[1])), turn };
         kids.push(widget_half(doc, f, &own, w, signature, &moved, place)?);
     }
     let af = ensure_form(doc)?;
@@ -137,11 +145,65 @@ pub fn paste_field(doc: &mut Document, name: &str, widgets: &[usize], page: usiz
     Ok(new_name)
 }
 
-/// Where a copied widget goes: its page, and how far it moves in user space.
+/// Where a copied widget goes: its page, from the user space it was in to that page's, and how
+/// many degrees counterclockwise that turns it.
 #[derive(Clone, Copy)]
 struct Place {
     page: ObjRef,
-    offset: [f64; 2],
+    onto: Matrix,
+    turn: i64,
+}
+
+/// From the user space of page `from` to that of page `to`, such that what is drawn looks the same
+/// there, as far from the top left of the page as displayed, and the degrees counterclockwise this
+/// turns it. Between pages shown the same way up, the user space stays as it is.
+fn turned_onto(doc: &Document, from: &pdfcraft_model::Page, to: &pdfcraft_model::Page) -> (Matrix, i64) {
+    let turn = (to.rotation(doc) - from.rotation(doc)).rem_euclid(360);
+    // In user space units: a font size doesn't follow `/UserUnit`, so a box doesn't either.
+    let shown = |p: &pdfcraft_model::Page| {
+        let (rotation, c) = (p.rotation(doc), p.crop(doc));
+        (Matrix(pdfcraft_model::view_matrix_for(rotation, c)), if rotation % 180 == 0 { c[3] - c[1] } else { c[2] - c[0] })
+    };
+    let ((from, was_high), (to, high)) = (shown(from), shown(to));
+    match from.invert() {
+        Some(from) if turn != 0 => (from.then(&Matrix::translate(0.0, high - was_high)).then(&to), turn),
+        _ => (Matrix::IDENTITY, 0),
+    }
+}
+
+/// Turn a copied widget by `place`: each of its looks (its own already, [`own_look`]) through its
+/// `/Matrix`, which a viewer fits into the new `/Rect`, and `/MK /R` for the looks drawn later.
+fn turn_look(doc: &mut Document, w: &mut Dict, place: Place) -> Result<(), FormError> {
+    let ap = w.get(b"AP").and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default();
+    let mut looks = Vec::new();
+    for (_, look) in ap.iter() {
+        match look {
+            Object::Dict(states) => looks.extend(states.iter().filter_map(|(_, s)| s.as_ref())),
+            _ => looks.extend(look.as_ref()),
+        }
+    }
+    let [a, b, c, d, ..] = place.onto.0;
+    let by = Matrix([a, b, c, d, 0.0, 0.0]);
+    for r in looks {
+        let look = doc.get(r);
+        let own = look.as_dict().and_then(|d| d.get(b"Matrix")).map(|m| doc.resolve(m)).and_then(|m| Matrix::from_operands(m.as_array()?));
+        let turned = own.unwrap_or_default().then(&by).0.map(Object::Real).to_vec();
+        doc.update_dict(r, |d| d.set(b"Matrix".to_vec(), Object::Array(turned)))?;
+    }
+    let mut mk = w.get(b"MK").and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default();
+    let was = mk.get(b"R").and_then(|r| doc.resolve(r).as_int()).unwrap_or(0);
+    match (was + place.turn).rem_euclid(360) {
+        0 => {
+            mk.remove(b"R");
+        }
+        r => mk.set(b"R".to_vec(), Object::Int(r)),
+    }
+    if mk.is_empty() {
+        w.remove(b"MK");
+    } else {
+        w.set(b"MK".to_vec(), Object::Dict(mk));
+    }
+    Ok(())
 }
 
 /// The widgets of `f` at `widgets` (each once), or every widget when `widgets` is empty.
@@ -252,8 +314,10 @@ fn widget_half(
     renumber_states(doc, &mut d, moved);
     own_look(doc, &mut d);
     d.set(b"P".to_vec(), Object::Ref(place.page));
-    let (r, o) = (w.rect, place.offset);
-    let rect = [r[0] + o[0], r[1] + o[1], r[2] + o[0], r[3] + o[1]];
+    if place.turn != 0 {
+        turn_look(doc, &mut d, place)?;
+    }
+    let rect = place.onto.bbox(w.rect);
     if !rect.iter().all(|v| v.is_finite()) {
         return invalid("the offset moves the field out of range");
     }
