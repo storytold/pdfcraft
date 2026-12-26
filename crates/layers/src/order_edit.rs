@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
-use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows_counted, prune, scan};
+use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, load_shape, order_rows_counted, prune, scan};
 use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
 
@@ -71,6 +71,12 @@ fn follows_layer(root: &mut Raw, layers: &HashSet<ObjRef>, container: &[usize], 
 fn adopts(items: &[Raw], layers: &HashSet<ObjRef>, index: usize) -> bool {
     let array = matches!(items.get(index), Some(Raw::Array { label: None, .. }));
     array && index.checked_sub(1).is_some_and(|i| is_layer(items.get(i), layers))
+}
+
+/// Whether the unlabelled array at `index` of the array at `container` would be read as the
+/// sublayers of the layer before it.
+fn adopts_at(root: &mut Raw, layers: &HashSet<ObjRef>, container: &[usize], index: usize) -> bool {
+    root.items_at(container).is_some_and(|items| adopts(items, layers, index))
 }
 
 fn store(doc: &mut Document, raw: &Raw) -> Result<Object, OrderError> {
@@ -213,7 +219,12 @@ pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, Ord
     if adopts(list, &loaded.layers, start) || adopts(list, &loaded.layers, start.saturating_add(kept)) {
         return Err(OrderError::Inexpressible);
     }
-    prune(&mut loaded.root, container);
+    // A sublayer array left empty goes, and the entries around it meet.
+    if let Some((parent, at)) = prune(&mut loaded.root, container)
+        && adopts_at(&mut loaded.root, &loaded.layers, &parent, at)
+    {
+        return Err(OrderError::Inexpressible);
+    }
     let mut expected = items(&rows);
     expected.remove(row);
     for later in expected.iter_mut().skip(row).take(placed.rows.saturating_sub(1)) {
@@ -224,33 +235,48 @@ pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, Ord
     Ok(OrderOutcome { row, after_layer })
 }
 
-/// Move the layer (with its sublayers) or folder (with what is in it) at `row` to `dest`.
-pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOutcome, OrderError> {
-    let counts = RefCounts::of(doc);
-    let mut loaded = load(doc, false, &counts)?;
-    let rows = scan(&loaded.root, &loaded.layers)?;
-    let block = rows.get(row).ok_or(OrderError::NoSuchRow(row))?.clone();
-    let count = block.rows;
-    let inside = |r: usize| r >= row && r < row.saturating_add(count);
+/// Check `dest` against the entry at `row`, which spans `count` rows, and say whether it names
+/// the place the entry already holds: the same array, at an index from its first element to just
+/// after its last. Rows can't tell: `C` moved into a folder that already shows it one level down
+/// reads the same, yet joins the folder.
+fn check_move(rows: &[Placed], root: &mut Raw, row: usize, dest: Dest) -> Result<bool, OrderError> {
+    let block = rows.get(row).ok_or(OrderError::NoSuchRow(row))?;
     if let Dest::EndOf(r) = dest
         && rows.get(r).is_some_and(|p| !matches!(p.row.item, OrderItem::Folder(_)))
     {
         return Err(OrderError::NotAFolder(r));
     }
-    match dest {
-        Dest::Before(r) if r == row => return Ok(OrderOutcome { row, after_layer: false }),
-        Dest::Before(r) | Dest::EndOf(r) if inside(r) => return Err(OrderError::IntoItself),
-        _ => {}
+    let (container, index, _) = spot(rows, root, dest)?;
+    let (&start, own) = block.at.split_last().ok_or(OrderError::NoSuchRow(row))?;
+    if container == own && (start..=block.end.saturating_add(1)).contains(&index) {
+        return Ok(true);
     }
+    match dest {
+        Dest::Before(r) | Dest::EndOf(r) if (row..row.saturating_add(block.rows)).contains(&r) => Err(OrderError::IntoItself),
+        _ => Ok(false),
+    }
+}
+
+/// Move the layer (with its sublayers) or folder (with what is in it) at `row` to `dest`.
+pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOutcome, OrderError> {
+    let counts = RefCounts::of(doc);
+    let mut loaded = load(doc, false, &counts)?;
+    let rows = scan(&loaded.root, &loaded.layers)?;
+    if check_move(&rows, &mut loaded.root, row, dest)? {
+        return Ok(OrderOutcome { row, after_layer: false });
+    }
+    let block = rows.get(row).ok_or(OrderError::NoSuchRow(row))?.clone();
+    let count = block.rows;
     let (_, _, depth) = spot(&rows, &mut loaded.root, dest)?;
     let (&start, container) = block.at.split_last().ok_or(OrderError::NoSuchRow(row))?;
     let list = loaded.root.items_at(container).filter(|v| block.end < v.len()).ok_or(OrderError::Inexpressible)?;
     let taken: Vec<Raw> = list.drain(start..=block.end).collect();
-    // The array that followed the entry would become the sublayers of the layer before it.
-    if adopts(list, &loaded.layers, start) {
+    // The array that followed the entry, or the one after an emptied array that goes, would
+    // become the sublayers of the layer before it.
+    let gap = prune(&mut loaded.root, container).unwrap_or((container.to_vec(), start));
+    if adopts_at(&mut loaded.root, &loaded.layers, &gap.0, gap.1) {
         return Err(OrderError::Inexpressible);
     }
-    prune(&mut loaded.root, container);
     let mid = scan(&loaded.root, &loaded.layers)?;
     let shifted = |dest: Dest| match dest {
         Dest::Before(r) if r >= row.saturating_add(count) => Dest::Before(r.saturating_sub(count)),
@@ -275,11 +301,10 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
     Ok(OrderOutcome { row: at, after_layer })
 }
 
-/// Whether moving the entry at `row` to `dest` would leave the arrangement as the panel reads it
-/// now, so the edit is not worth keeping in the undo history.
+/// Whether moving the entry at `row` to `dest` would put it where it already is, so the edit is
+/// not worth keeping in the undo history. Reads the arrangement only: no scan of the document.
 pub fn move_is_noop(doc: &Document, row: usize, dest: Dest) -> bool {
-    let counts = RefCounts::of(doc);
-    let Ok(before) = order_rows_counted(doc, &counts) else { return false };
-    let mut copy = doc.clone();
-    move_entry(&mut copy, row, dest).is_ok() && order_rows_counted(&copy, &counts).is_ok_and(|after| after == before)
+    let Ok(mut loaded) = load_shape(doc) else { return false };
+    let Ok(rows) = scan(&loaded.root, &loaded.layers) else { return false };
+    check_move(&rows, &mut loaded.root, row, dest).unwrap_or(false)
 }

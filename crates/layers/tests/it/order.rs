@@ -495,3 +495,72 @@ fn a_folder_with_a_very_long_name_is_read_cut_to_the_limit() {
     rename_folder(&mut doc, 0, "short").unwrap();
     assert_eq!(names(&doc)[0], "[short]");
 }
+
+fn loose_group(layers: &[ObjRef], _: &mut Document) -> Object {
+    let r = |i: usize| Object::Ref(layers[i]);
+    Object::Array(vec![r(0), Object::Array(vec![text("F"), r(1)]), Object::Array(vec![r(2), r(3)])])
+}
+
+#[test]
+fn a_move_that_reads_the_same_but_joins_another_array_is_a_move() {
+    let (mut doc, layers) = build(loose_group, &[]);
+    let rows = names(&doc);
+    assert_eq!(rows, ["A", "[F]", "-B", "-C", "-D"]);
+    assert!(!move_is_noop(&doc, 3, Dest::EndOf(1)), "C is in another array than F");
+    move_entry(&mut doc, 3, Dest::EndOf(1)).unwrap();
+    assert_eq!(names(&doc), rows);
+    let r = |i: usize| Object::Ref(layers[i]);
+    let expected = Object::Array(vec![r(0), Object::Array(vec![text("F"), r(1), r(2)]), Object::Array(vec![r(3)])]);
+    assert_eq!(config(&doc, b"Order"), expected, "C now sits inside F");
+    assert!(move_is_noop(&doc, 3, Dest::EndOf(1)), "now it is where it was asked to go");
+}
+
+#[test]
+fn a_move_within_its_own_array_to_its_own_place_is_a_no_op_and_writes_nothing() {
+    let (mut doc, _) = build(loose_group, &[]);
+    let before = write_bytes(&doc);
+    assert!(move_is_noop(&doc, 2, Dest::Before(2)));
+    assert!(move_is_noop(&doc, 2, Dest::EndOf(1)));
+    assert!(move_is_noop(&doc, 3, Dest::Before(4)));
+    assert!(!move_is_noop(&doc, 4, Dest::End), "D is not at the top level");
+    assert_eq!(move_entry(&mut doc, 2, Dest::EndOf(1)).map(|o| o.row), Ok(2));
+    assert_eq!(write_bytes(&doc), before);
+}
+
+fn two_sublayer_arrays(layers: &[ObjRef], _: &mut Document) -> Object {
+    let r = |i: usize| Object::Ref(layers[i]);
+    Object::Array(vec![r(0), Object::Array(vec![r(1)]), Object::Array(vec![r(2)])])
+}
+
+#[test]
+fn emptying_a_sublayer_array_does_not_hand_the_next_array_to_the_layer_before_it() {
+    let (mut doc, _) = build(two_sublayer_arrays, &[]);
+    assert_eq!(names(&doc), ["A", "-B", "-C"]);
+    let before = write_bytes(&doc);
+    assert!(!move_is_noop(&doc, 1, Dest::End));
+    assert_eq!(move_entry(&mut doc, 1, Dest::End), Err(OrderError::Inexpressible));
+    assert_eq!(write_bytes(&doc), before);
+}
+
+fn folder_alone_in_sublayers(layers: &[ObjRef], _: &mut Document) -> Object {
+    let r = |i: usize| Object::Ref(layers[i]);
+    Object::Array(vec![r(0), Object::Array(vec![Object::Array(vec![text("F")])]), Object::Array(vec![r(1)])])
+}
+
+#[test]
+fn removing_the_only_folder_in_a_sublayer_array_does_not_hand_the_next_array_to_the_layer_before_it() {
+    let (mut doc, _) = build(folder_alone_in_sublayers, &[]);
+    assert_eq!(names(&doc), ["A", "-[F]", "-B"]);
+    let before = write_bytes(&doc);
+    assert_eq!(remove_folder(&mut doc, 1), Err(OrderError::Inexpressible));
+    assert_eq!(write_bytes(&doc), before);
+}
+
+#[test]
+fn a_file_that_already_lists_more_rows_than_the_panel_shows_gets_no_new_layer() {
+    let mut doc = with_rows(4097);
+    let before = write_bytes(&doc);
+    let err = pdfcraft_layers::add_layer(&mut doc, "more", &pdfcraft_layers::LayerEdit::default()).unwrap_err();
+    assert!(matches!(err, pdfcraft_layers::LayerError::TooManyRows(4096)), "{err:?}");
+    assert_eq!(write_bytes(&doc), before);
+}

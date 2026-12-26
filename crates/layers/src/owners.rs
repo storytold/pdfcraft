@@ -242,5 +242,10 @@ mod tests {
         SCANS.with(|n| n.set(0));
         crate::move_entry(&mut doc, 0, crate::Dest::End).unwrap();
         assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for a move");
+        // The way the engine moves: ask whether it is a no-op, then move.
+        SCANS.with(|n| n.set(0));
+        assert!(!crate::move_is_noop(&doc, 0, crate::Dest::End));
+        crate::move_entry(&mut doc, 0, crate::Dest::End).unwrap();
+        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for the no-op question and the move together");
     }
 }

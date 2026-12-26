@@ -140,13 +140,23 @@ fn registered(doc: &Document, ocgs: Option<&Object>) -> Vec<ObjRef> {
 /// when `make_up` is set (so a file without one can be arranged), and refused otherwise by
 /// loading as empty.
 pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<Loaded, OrderError> {
+    load_with(doc, make_up, Some(counts))
+}
+
+/// [`load`] without counting who holds what: the arrangement's shape only, for a question that
+/// does not depend on ownership of the arrays. Nothing is refused for being shared.
+pub(crate) fn load_shape(doc: &Document) -> Result<Loaded, OrderError> {
+    load_with(doc, false, None)
+}
+
+fn load_with(doc: &Document, make_up: bool, counts: Option<&RefCounts>) -> Result<Loaded, OrderError> {
     let ocp = oc_properties(doc).ok_or(OrderError::NoLayers)?;
     let listed = registered(doc, ocp.get(b"OCGs"));
     if listed.is_empty() {
         return Err(OrderError::NoLayers);
     }
     let catalog = doc.root().map(|r| doc.get(r)).and_then(|c| c.as_dict().cloned()).ok_or(OrderError::NoLayers)?;
-    let shared = Shared::of_catalog(doc, &catalog, counts);
+    let shared = counts.map_or_else(Shared::nothing, |c| Shared::of_catalog(doc, &catalog, c));
     let layers: HashSet<ObjRef> = listed.iter().copied().collect();
     let entry = default_config(doc).and_then(|c| c.get(b"Order").cloned());
     let mut walk = Walk { seen: HashSet::new(), budget: MAX_ELEMENTS, labels: HashMap::new() };
@@ -188,28 +198,28 @@ struct Walk {
     labels: HashMap<ObjRef, String>,
 }
 
-/// A folder's name from its first entry: cut at the limit while it is decoded.
+/// A folder's name from its first entry: cut at the limit while it is decoded, and kept by the
+/// string object a chain of references ends at, so aliases of one string decode it once.
 fn label_of(doc: &Document, first: &Object, labels: &mut HashMap<ObjRef, String>) -> Option<String> {
     let decode = |s: &pdfcraft_cos::PdfString| {
         #[cfg(test)]
         DECODES.with(|n| n.set(n.get() + 1));
         s.text_chars().take(MAX_LABEL_CHARS).collect::<String>()
     };
-    if let Object::Ref(r) = first {
-        if let Some(known) = labels.get(r) {
-            return Some(known.clone());
-        }
-        let text = match &*doc.resolve(first) {
-            Object::String(s) => decode(s),
-            _ => return None,
+    let Object::Ref(head) = first else {
+        return match first {
+            Object::String(s) => Some(decode(s)),
+            _ => None,
         };
-        labels.insert(*r, text.clone());
-        return Some(text);
+    };
+    let (at, value) = chase(doc, *head)?;
+    if let Some(known) = labels.get(&at) {
+        return Some(known.clone());
     }
-    match &*doc.resolve(first) {
-        Object::String(s) => Some(decode(s)),
-        _ => None,
-    }
+    let Object::String(s) = &*value else { return None };
+    let text = decode(s);
+    labels.insert(at, text.clone());
+    Some(text)
 }
 
 #[cfg(test)]
@@ -328,9 +338,11 @@ fn walk(items: &[Raw], first: usize, path: &mut Vec<usize>, depth: usize, layers
 }
 
 /// Remove, from the innermost outwards, unlabelled arrays on `container`'s path that were left
-/// empty: an empty sublayer array presents nothing.
-pub(crate) fn prune(root: &mut Raw, container: &[usize]) {
+/// empty: an empty sublayer array presents nothing. Returns the container and index where the
+/// last one stood, which is where two entries that were apart now meet.
+pub(crate) fn prune(root: &mut Raw, container: &[usize]) -> Option<(Vec<usize>, usize)> {
     let mut path = container.to_vec();
+    let mut gap = None;
     while let Some((&last, parent)) = path.split_last() {
         let empty = root.items_at(parent).and_then(|v| v.get(last)).is_some_and(Raw::is_empty_plain);
         if !empty {
@@ -339,8 +351,10 @@ pub(crate) fn prune(root: &mut Raw, container: &[usize]) {
         if let Some(items) = root.items_at(parent) {
             items.remove(last);
         }
+        gap = Some((parent.to_vec(), last));
         path.pop();
     }
+    gap
 }
 
 /// The rows the Layers panel presents for the default configuration's `/Order`: none when the
@@ -387,5 +401,32 @@ mod tests {
         assert_eq!(rows.len(), 50);
         assert!(rows.iter().all(|r| r.item == OrderItem::Folder("x".repeat(MAX_LABEL_CHARS))));
         assert_eq!(DECODES.with(std::cell::Cell::get), 1, "one decode for fifty folders naming the same string");
+    }
+
+    #[test]
+    fn aliases_of_one_name_string_are_decoded_once() {
+        let mut doc = Document::new_empty();
+        let layer = {
+            let mut g = Dict::new();
+            g.set("Type", Object::name("OCG"));
+            g.set("Name", Object::String(PdfString::text("L")));
+            doc.add(Object::Dict(g))
+        };
+        let label = doc.add(Object::String(PdfString::text(&"x".repeat(100_000))));
+        let folders: Vec<Object> = (0..50).map(|_| Object::Array(vec![Object::Ref(doc.add(Object::Ref(label)))])).collect();
+        let mut config = Dict::new();
+        config.set("Order", Object::Array(folders));
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", Object::Array(vec![Object::Ref(layer)]));
+        ocp.set("D", Object::Dict(config));
+        let mut catalog = Dict::new();
+        catalog.set("Type", Object::name("Catalog"));
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        DECODES.with(|n| n.set(0));
+        let rows = order_rows(&doc).unwrap();
+        assert_eq!(rows.len(), 50);
+        assert_eq!(DECODES.with(std::cell::Cell::get), 1, "fifty alias objects of one string decode it once");
     }
 }

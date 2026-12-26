@@ -8,14 +8,21 @@ use serde_json::{Value, json};
 
 /// One page with layers Walls, Doors and Roof.
 fn fixture() -> Vec<u8> {
+    fixture_with("[4 0 R 5 0 R 6 0 R]")
+}
+
+/// One page with layers Walls, Doors and Roof (and Floor when `order` names it), and this `/Order`.
+fn fixture_with(order: &str) -> Vec<u8> {
+    let listed = if order.contains("7 0 R") { "4 0 R 5 0 R 6 0 R 7 0 R" } else { "4 0 R 5 0 R 6 0 R" };
+    let catalog = format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{listed}] /D << /Order {order} /Locked [5 0 R] >> >> >>");
     let objs: Vec<Vec<u8>> = vec![
-        b"<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R] /D << /Order [4 0 R 5 0 R 6 0 R] /Locked [5 0 R] >> >> >>"
-            .to_vec(),
+        catalog.into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] >>".to_vec(),
         b"<< /Type /OCG /Name (Walls) >>".to_vec(),
         b"<< /Type /OCG /Name (Doors) >>".to_vec(),
         b"<< /Type /OCG /Name (Roof) >>".to_vec(),
+        b"<< /Type /OCG /Name (Floor) >>".to_vec(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -39,6 +46,12 @@ fn workdir(name: &str) -> PathBuf {
     let _ = std::fs::remove_dir_all(&dir);
     std::fs::create_dir_all(&dir).unwrap();
     std::fs::write(dir.join("layers.pdf"), fixture()).unwrap();
+    dir
+}
+
+fn workdir_with(name: &str, order: &str) -> PathBuf {
+    let dir = workdir(name);
+    std::fs::write(dir.join("layers.pdf"), fixture_with(order)).unwrap();
     dir
 }
 
@@ -115,6 +128,19 @@ fn a_move_that_changes_nothing_leaves_the_document_clean() {
     let list = ok(&mut a, "doc_list", json!({}));
     assert_eq!(list["documents"][0]["dirty"], json!(false), "{list}");
     assert_eq!(rows(&mut a, doc), ["Walls", "Doors", "Roof"]);
+}
+
+#[test]
+fn a_move_into_a_folder_that_reads_the_same_is_still_a_move() {
+    let dir = workdir_with("joins", "[4 0 R [(F) 5 0 R] [6 0 R 7 0 R]]");
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "layers.pdf");
+    let before = rows(&mut a, doc);
+    assert_eq!(before, ["Walls", "[F]", "-Doors", "-Roof", "-Floor"]);
+    ok(&mut a, "layer_move", json!({ "doc": doc, "row": 4, "into": 2 }));
+    let list = ok(&mut a, "doc_list", json!({}));
+    assert_eq!(list["documents"][0]["dirty"], json!(true), "Roof joined the folder, so the file changed: {list}");
+    assert_eq!(rows(&mut a, doc), before);
 }
 
 #[test]
