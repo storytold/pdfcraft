@@ -133,7 +133,7 @@ impl ExtractFacts {
             all if all.is_empty() => "1".to_string(),
             some => some,
         };
-        let chosen = pages_to_extract(&typed, self.selected.clone(), self.count);
+        let chosen = pages_to_extract(&typed, &self.selected, self.count, extract_subset(fields));
         let message = match &chosen {
             Ok(pages) if pages.len() == 1 => tl!("1 page selected.").to_string(),
             Ok(pages) => fmt(tl!("{n} pages selected."), &[("n", &pages.len().to_string())]),
@@ -142,6 +142,14 @@ impl ExtractFacts {
         let bad = chosen.is_err();
         let params = vec![
             Param::new("pages", tl!("Pages"), ParamKind::text("")).hint(hint),
+            Param::new(
+                "subset",
+                tl!("Subset"),
+                ParamKind::choice(
+                    options(&[("all", tl!("All Pages")), ("odd", tl!("Odd Pages Only")), ("even", tl!("Even Pages Only"))]),
+                    Some("all".into()),
+                ),
+            ),
             Param::custom("pages-message", "", move |ui, _, _| {
                 let text = Text::new(message.clone());
                 if bad { text.tone(Tone::Bad).show(ui) } else { text.show(ui) }
@@ -153,6 +161,16 @@ impl ExtractFacts {
         ];
         let dialog = ParamDialog::new(EXTRACT, tl!("Extract pages"), params).ok_label(tl!("Extract").into()).values(Bind::bound(fields));
         dialog.ok_enabled(chosen.is_ok())
+    }
+}
+
+/// The physical page filter selected in Extract.
+fn extract_subset(fields: &DialogFields) -> pdfcraft_engine::print::Subset {
+    use pdfcraft_engine::print::Subset;
+    match fields.text("subset") {
+        Some("odd") => Subset::Odd,
+        Some("even") => Subset::Even,
+        _ => Subset::All,
     }
 }
 
@@ -448,6 +466,7 @@ impl PdfCraftApp {
                     delete: f.bool("delete").unwrap_or(false),
                     name: f.text("name").unwrap_or_default().to_string(),
                     pages: f.text("pages").unwrap_or_default().to_string(),
+                    subset: extract_subset(f),
                 },
             );
         }

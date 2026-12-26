@@ -229,6 +229,31 @@ fn texts_of(app: &PdfCraftApp, tab: usize) -> Vec<String> {
 }
 
 #[test]
+fn narrow_combine_toolbar_keeps_the_action_labels_visible() {
+    use pdfcraft_ui_egui::i18n::{Lang, has, tr};
+    let mut h = grid_of(vec![("a.pdf", fixture(1)), ("b.pdf", fixture(2))], vec2(580.0, 800.0));
+    for code in ["en", "th"] {
+        let lang = Lang::from_code(code);
+        if code == "th" && !lang.is_some_and(|lang| has(lang, "Unlock…")) {
+            continue;
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().set_option(&ctx, "language", code).unwrap();
+        h.run_steps(3);
+        for key in ["Combine", "Unlock…"] {
+            let label = lang.map_or(key, |lang| tr(lang, key));
+            let button = h.get_by_role_and_label(Role::Button, label).rect();
+            let text = h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => Some((t.visual_bounding_rect(), s.clip_rect)),
+                _ => None,
+            });
+            let (ink, clip) = text.unwrap_or_else(|| panic!("missing {label} at {button:?}"));
+            assert!(button.contains_rect(ink) && clip.contains_rect(ink), "{label} {ink:?} in {button:?}, clip {clip:?}");
+        }
+    }
+}
+
+#[test]
 fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 2)]);
     assert_eq!(h.state().combine_view, CombineView::Grid);
