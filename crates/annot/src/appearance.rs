@@ -751,11 +751,13 @@ pub(crate) fn is_drawn_from_points(d: &Dict) -> bool {
         || is_callout(d)
 }
 
-/// A free text annotation whose `/CL` is drawn: ISO 32000-2 Table 177 makes `/CL` "meaningful
-/// only if IT is FreeTextCallout", so a text box or typewriter text that carries one draws no
-/// leader line.
-fn is_callout(d: &Dict) -> bool {
-    d.name(b"Subtype") == Some(b"FreeText") && d.name(b"IT") == Some(b"FreeTextCallout") && d.contains(b"CL")
+/// A free text annotation whose `/CL` is drawn ([`pdfcraft_geom::callout::is_callout`]): ISO
+/// 32000-2 Table 177 makes `/CL` "meaningful only if IT is FreeTextCallout", so a text box or
+/// typewriter text that carries one draws no leader line. `/Subtype` and `/IT` are read as `d`
+/// holds them: [`draw_free_text`] gets them made direct ([`crate::draw::with_direct_values`]);
+/// the summaries and edits read a saved annotation through references with `modify::is_callout`.
+pub(crate) fn is_callout(d: &Dict) -> bool {
+    pdfcraft_geom::callout::is_callout(d.name(b"Subtype"), d.name(b"IT"), d.contains(b"CL"))
 }
 
 /// At most this many quadrilaterals widen a text markup's box ([`point_reach`]). Each takes in a
@@ -931,9 +933,10 @@ pub(crate) fn widened_rd(d: &Dict, bbox: [f64; 4]) -> Option<[f64; 4]> {
     out.iter().all(|v| v.is_finite() && *v >= 0.0).then_some(out)
 }
 
-/// A callout's `/RD`: optional (Table 177; null is absent, §7.3.9), so without it the text box
+/// The `/RD` a free text annotation with a `/CL` is laid out with (callout or not,
+/// [`draw_free_text`]): optional (Table 177; null is absent, §7.3.9), so without it the text box
 /// is `/Rect`; `None` when it is there but not four non-negative numbers.
-fn callout_rd(d: &Dict) -> Option<[f64; 4]> {
+pub(crate) fn callout_rd(d: &Dict) -> Option<[f64; 4]> {
     match d.get(b"RD") {
         None | Some(Object::Null) => Some([0.0; 4]),
         Some(_) => nums(d, b"RD").filter(|r| r.iter().all(|x| *x >= 0.0))?.try_into().ok(),

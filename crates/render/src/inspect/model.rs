@@ -427,7 +427,9 @@ pub struct Annotation {
     /// (their corners, `/Vertices`), or a callout (its arrow point and knee: `/CL` without its
     /// end, which follows the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
-    /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
+    /// A callout's text box (`/Rect` inset by `/RD`), in user space; also that of a text box or
+    /// typewriter text drawn inset by its `/RD` because it carries a `/CL` (which it doesn't
+    /// draw); `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`): where it sits and whether it is open.
     pub popup: Option<Popup>,

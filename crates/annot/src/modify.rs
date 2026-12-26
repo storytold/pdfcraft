@@ -366,11 +366,13 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
     let rect = nums(b"Rect").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite()))?;
     let rect = [rect[0], rect[1], rect[2], rect[3]];
     // A callout re-fits its text box (`/Rect` inset by `/RD`); the leader line keeps its place.
-    // So does a text box inside an oval or a circle.
+    // So does a text box inside an oval or a circle. As `draw_free_text` lays it out, any `/CL`
+    // insets the box by `/RD`, none when `/RD` is missing (a text box that keeps a `/CL` it
+    // doesn't draw loses its `/RD` once placed, `place_text_box`).
     let callout = d.contains(b"CL");
     let existing = if callout { None } else { text_box_of(&d) };
     let tb = if callout {
-        let rd = nums(b"RD").filter(|v| v.len() == 4 && v.iter().all(|x| *x >= 0.0))?;
+        let rd = appearance::callout_rd(&d)?;
         [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]]
     } else {
         existing.unwrap_or(rect)
@@ -939,7 +941,7 @@ pub fn set_points(doc: &mut Document, page: usize, index: usize, points: &[[f64;
     if points.len() > MAX_POINTS {
         return Err(AnnotError::Invalid(format!("at most {MAX_POINTS} points")));
     }
-    if d.name(b"Subtype") == Some(b"FreeText") && callout_line(doc, &d).is_some() {
+    if is_callout(doc, &d) && callout_line(doc, &d).is_some() {
         // A callout's points: its arrow point, then optionally its knee (a four-number `/CL`
         // gains one; ISO 32000-2 Table 177 allows both forms). The arrow point alone keeps a knee.
         if !matches!(points.len(), 1 | 2) || !finite(&points.concat()) {
@@ -1136,6 +1138,14 @@ fn apply_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], meta: &Meta, ne
     place_text_box(doc, r, rect, None, meta, new_text)
 }
 
+/// Whether the saved annotation `d` is a callout, whose leader line (`/CL`) is drawn and can be
+/// edited: [`appearance::is_callout`], its `/Subtype` and `/IT` read through references as
+/// `draw_free_text` reads them. A text box or typewriter text that carries a `/CL` is none.
+pub(crate) fn is_callout(doc: &Document, d: &Dict) -> bool {
+    let name = |key: &[u8]| d.get(key).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec));
+    pdfcraft_geom::callout::is_callout(name(b"Subtype").as_deref(), name(b"IT").as_deref(), d.contains(b"CL"))
+}
+
 /// A callout's leader line (`/CL`, ISO 32000-2 Table 177): four numbers (start, end) or six
 /// (start, knee, end), as points in user space. `None` when the annotation has no usable `/CL`.
 pub(crate) fn callout_line(doc: &Document, d: &Dict) -> Option<Vec<[f64; 2]>> {
@@ -1179,9 +1189,12 @@ fn place_text_box(doc: &mut Document, r: ObjRef, rect: [f64; 4], lead: Option<&[
         refuse_foreign_text(doc, &d)?;
     }
     // A callout's rectangle is its text box: `/Rect` grows to hold the leader line. A four-number
-    // `/CL` (no knee) stays four numbers unless `lead` adds a knee.
-    let old_line = callout_line(doc, &d);
-    let old_box = callout_text_box(doc, &d);
+    // `/CL` (no knee) stays four numbers unless `lead` adds a knee. A text box or typewriter text
+    // that carries a `/CL` draws no line, so it keeps that `/CL` and its `/Rect` is its box.
+    let callout = is_callout(doc, &d);
+    let old_line = callout.then(|| callout_line(doc, &d)).flatten();
+    let old_box = callout.then(|| callout_text_box(doc, &d)).flatten();
+    let lead = lead.filter(|_| callout);
     let old_end = old_line.as_deref().and_then(<[[f64; 2]]>::last).copied();
     // An arrow point alone moves the arrow: a knee the line has stays where it is.
     let kept: [[f64; 2]; 2];
@@ -1386,7 +1399,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
         return Err(AnnotError::Invalid("invalid style".into()));
     }
     if let Some(ends) = endings {
-        let callout = subtype == "FreeText" && d.contains(b"CL");
+        let callout = is_callout(doc, d);
         let pair = matches!(subtype.as_str(), "Line" | "PolyLine");
         if (callout && ends.len() != 1) || (pair && ends.len() != 2) || (!callout && !pair) {
             return Err(AnnotError::Invalid("this comment has no line endings to change".into()));
