@@ -5809,3 +5809,48 @@ fn page_form_keeps_explicit_zero_area_for_caller_validation() {
 }
 
 mod separation;
+
+/// A document whose objects 1, 2, … are `objs`, object 1 its catalog.
+fn doc_of_objects(objs: &[String]) -> Document {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let x = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offs {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{x}\n%%EOF\n", objs.len() + 1).as_bytes());
+    open(out)
+}
+
+/// Many `/Pages` nodes sharing one indirect `/Kids` array walk it once, and a walk that gives up
+/// is an error rather than a shorter list of pages.
+#[test]
+fn a_kids_array_shared_by_many_nodes_is_walked_once_and_a_cut_walk_is_an_error() {
+    let nodes = 200;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!(
+            "<< /Type /Pages /Kids [{}] /Count 1 /Resources << /Font << >> >> >>",
+            (0..nodes).map(|i| format!("{} 0 R", 5 + i)).collect::<Vec<_>>().join(" ")
+        ),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "[3 0 R 3 0 R]".to_string(),
+    ];
+    objs.extend((0..nodes).map(|_| "<< /Type /Pages /Parent 2 0 R /Kids 4 0 R /Count 1 >>".to_string()));
+    let doc = doc_of_objects(&objs);
+    let mut walk = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    assert_eq!(walk.by_ref().count(), 1);
+    assert_eq!(walk.kids_scanned.len(), 1, "the shared array is queued once");
+    assert!(!walk.truncated);
+    assert_eq!(page_count(&doc), Ok(1));
+
+    let mut cut = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    cut.budget = 0;
+    assert_eq!(cut.by_ref().count(), 0);
+    assert!(cut.truncated, "a walk over the inherited-copy budget reports it");
+}

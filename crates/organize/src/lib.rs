@@ -88,8 +88,16 @@ fn pages_root(doc: &Document) -> Result<ObjRef, OrganizeError> {
 }
 
 /// All leaf pages in order, with their effective inherited attributes.
+///
+/// A tree too large to follow (see [`PageWalk`]) is an error, never a shorter list: an edit or a
+/// check that saw only some of the pages would act on them as if they were all.
 fn walk(doc: &Document) -> Result<Vec<(ObjRef, Dict)>, OrganizeError> {
-    Ok(PageWalk::new(doc, pages_root(doc)?).collect())
+    let mut walk = PageWalk::new(doc, pages_root(doc)?);
+    let pages: Vec<(ObjRef, Dict)> = walk.by_ref().collect();
+    if walk.truncated {
+        return Err(OrganizeError::Invalid("the page tree is too large to follow, so some pages cannot be listed".into()));
+    }
+    Ok(pages)
 }
 
 /// For each of `INHERITABLE`, the nearest node that sets it, shared rather than copied.
@@ -104,12 +112,26 @@ struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
     pending: Vec<(std::sync::Arc<Object>, usize, Owners)>,
+    /// `/Kids` arrays reached by reference that were already queued; a second `/Pages` node
+    /// pointing at one adds nothing (first occurrence wins), so it is not walked again.
+    kids_scanned: std::collections::HashSet<ObjRef>,
+    /// Weight left for copying inherited values into the leaves' attributes.
+    budget: usize,
+    /// Set when the walk gave up before the end of the tree.
+    truncated: bool,
 }
 
 impl<'a> PageWalk<'a> {
     fn new(doc: &'a Document, top: ObjRef) -> Self {
         let top = std::sync::Arc::new(Object::Array(vec![Object::Ref(top)]));
-        Self { doc, seen: Default::default(), pending: vec![(top, 0, Default::default())] }
+        Self {
+            doc,
+            seen: Default::default(),
+            pending: vec![(top, 0, Default::default())],
+            kids_scanned: Default::default(),
+            budget: pdfcraft_model::MAX_INHERITED_COPIES,
+            truncated: false,
+        }
     }
 }
 
@@ -127,6 +149,7 @@ impl Iterator for PageWalk<'_> {
             let Some(node) = node else { continue };
             if self.seen.len() >= 1_000_000 {
                 self.pending.clear();
+                self.truncated = true;
                 return None;
             }
             if !self.seen.insert(node) {
@@ -143,12 +166,24 @@ impl Iterator for PageWalk<'_> {
             let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
             if is_pages {
                 if let Some(kids) = d.get(b"Kids") {
+                    if let Object::Ref(r) = kids
+                        && !self.kids_scanned.insert(*r)
+                    {
+                        continue;
+                    }
                     self.pending.push((self.doc.resolve(kids), 0, owners));
                 }
             } else {
                 let mut attrs = Dict::new();
                 for (k, owner) in INHERITABLE.iter().zip(&owners) {
                     if let Some(v) = owner.as_ref().and_then(|o| o.as_dict()).and_then(|o| o.get(k)) {
+                        // Past the budget the walk is cut off, like a tree too large to follow.
+                        let Some(left) = self.budget.checked_sub(pdfcraft_model::weight(v, 0)) else {
+                            self.pending.clear();
+                            self.truncated = true;
+                            return None;
+                        };
+                        self.budget = left;
                         attrs.set(k.to_vec(), v.clone());
                     }
                 }

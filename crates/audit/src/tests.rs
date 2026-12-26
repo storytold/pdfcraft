@@ -1721,6 +1721,13 @@ fn square_cover_follows_what_its_appearance_paints() {
     let findings =
         audit_square("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /CA 0.3 /ca 0.3 /AP << /N 7 0 R >> >>", Some(opaque));
     assert_eq!(findings.len(), 1, "{findings:?}");
+    // The appearance, not `/IC`, is the cover: no `/IC`, or a pale one, does not clear the text.
+    for ic in ["", "/IC [0.8 0.8 0.8]"] {
+        let annot = format!("<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] {ic} /AP << /N 7 0 R >> >>");
+        let findings = audit_square(&annot, Some(opaque));
+        assert_eq!(findings.len(), 1, "{ic}: {findings:?}");
+        assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    }
     // Opaque shapes the audit does not model as rectangles still hide the text: a cloudy border's
     // curved interior, an image, a shading. Translucent ones do not.
     let annot = "<< /Type /Annot /Subtype /Square /Rect [95 685 200 725] /IC [0 0 0] /ca 0.3 /AP << /N 7 0 R >> >>";

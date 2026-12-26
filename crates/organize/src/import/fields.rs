@@ -73,6 +73,10 @@ struct RenameWalk {
     next: HashMap<String, u32>,
 }
 
+/// How deep a field tree is followed: as deep as the form reader reads (`pdfcraft-forms`), so a
+/// field the reader shows is one that is named, renamed and kept apart here too.
+const FIELD_DEPTH: u8 = 64;
+
 /// One node of [`plan_renames`].
 fn plan_renames_under(
     doc: &Document,
@@ -83,7 +87,7 @@ fn plan_renames_under(
     depth: u8,
     planned: &mut Vec<(ObjRef, String, String, String)>,
 ) {
-    if depth > 32 || !walk.seen.insert(node) {
+    if depth > FIELD_DEPTH || !walk.seen.insert(node) {
         return;
     }
     let Some(d) = doc.get(node).as_dict().cloned() else { return };
@@ -157,10 +161,10 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
             // Walk up to the field the widget belongs to, however deep it sits; a widget that
             // is its own field is its own root.
             let Some(mut root) = a.as_ref() else { continue };
-            let mut up = 0;
+            let mut up = 0u8;
             let mut visited = HashSet::from([root]);
             while let Some(parent) = doc.get(root).as_dict().and_then(|p| p.reference(b"Parent")) {
-                if up >= 32 || !visited.insert(parent) || doc.get(parent).as_dict().is_none() {
+                if up >= FIELD_DEPTH || !visited.insert(parent) || doc.get(parent).as_dict().is_none() {
                     break;
                 }
                 root = parent;
@@ -181,7 +185,7 @@ fn collect_names(
     depth: u8,
     out: &mut std::collections::HashSet<String>,
 ) {
-    if depth > 32 || !seen.insert(node) {
+    if depth > FIELD_DEPTH || !seen.insert(node) {
         return;
     }
     let Some(d) = dst.get(node).as_dict().cloned() else { return };

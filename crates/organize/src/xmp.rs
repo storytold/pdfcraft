@@ -136,7 +136,19 @@ pub(crate) fn drop_packet(doc: &mut Document, key: &str) -> Result<(), OrganizeE
 /// binds `pdfx` to another namespace, whose properties are its own; whether any was there.
 pub(crate) fn remove_custom_properties(doc: &mut Document, keys: &[&str]) -> Result<bool, OrganizeError> {
     let names: Vec<String> = keys.iter().map(|k| format!("pdfx:{k}")).collect();
-    edit_packet(doc, |xmp| if binds_prefix_elsewhere(xmp, "pdfx", PDFX) { None } else { remove_all(xmp, &names) })
+    let mut too_many = false;
+    let changed = edit_packet(doc, |xmp| if binds_prefix_elsewhere(xmp, "pdfx", PDFX) { None } else { remove_all(xmp, &names, &mut too_many) })?;
+    refuse_if(too_many)?;
+    Ok(changed)
+}
+
+/// The error for a packet that repeats a property more often than [`MAX_REMOVALS`]: removing
+/// them all would rebuild the packet once for each, and leaving some in would be a half removal.
+fn refuse_if(too_many: bool) -> Result<(), OrganizeError> {
+    if too_many {
+        return Err(OrganizeError::Invalid("the metadata repeats a property too many times to remove it".into()));
+    }
+    Ok(())
 }
 
 /// Whether `xmp` has the property `name`, as an element or an attribute, whatever its value.
@@ -201,15 +213,29 @@ fn is_xml_name(name: &str) -> bool {
 /// Remove every occurrence of the properties `names` from the catalog's XMP packet; whether any
 /// was there.
 pub(crate) fn remove_properties(doc: &mut Document, names: &[&str]) -> Result<bool, OrganizeError> {
-    edit_packet(doc, |xmp| remove_all(xmp, names))
+    let mut too_many = false;
+    let changed = edit_packet(doc, |xmp| remove_all(xmp, names, &mut too_many))?;
+    refuse_if(too_many)?;
+    Ok(changed)
 }
 
+/// Removals one packet is rebuilt for in a single call, each rebuilding the whole packet.
+const MAX_REMOVALS: usize = 1024;
+
 /// `xmp` without any occurrence of the properties `names`; `None` when none was there.
-fn remove_all(xmp: &str, names: &[impl AsRef<str>]) -> Option<String> {
+///
+/// Past [`MAX_REMOVALS`] removals nothing is removed and `too_many` is set: the caller refuses.
+fn remove_all(xmp: &str, names: &[impl AsRef<str>], too_many: &mut bool) -> Option<String> {
     let mut out: Option<String> = None;
+    let mut removals = 0usize;
     for name in names {
         // Each removal shortens the packet, so this ends.
         while let Some(next) = set_property(out.as_deref().unwrap_or(xmp), name.as_ref(), "", Shape::Text, "") {
+            removals += 1;
+            if removals > MAX_REMOVALS {
+                *too_many = true;
+                return None;
+            }
             out = Some(next);
         }
     }
@@ -532,6 +558,21 @@ mod tests {
    <dc:creator><rdf:Seq><rdf:li>Old Author</rdf:li></rdf:Seq></dc:creator>\n\
    <dc:description><rdf:Alt><rdf:li xml:lang=\"x-default\">Old subject</rdf:li></rdf:Alt></dc:description>\n\
   </rdf:Description>\n </rdf:RDF>\n</x:xmpmeta>\n<?xpacket end=\"w\"?>";
+
+    /// Removing a property rebuilds the packet once for each occurrence, so a packet repeating one
+    /// past the limit is refused whole rather than half removed.
+    #[test]
+    fn a_property_repeated_past_the_limit_is_refused_not_half_removed() {
+        let one = "<pdf:Producer>x</pdf:Producer>";
+        let few = PACKET.replace("<pdf:Producer>Writer 1.0</pdf:Producer>", &one.repeat(3));
+        let mut too_many = false;
+        let out = remove_all(&few, &["pdf:Producer"], &mut too_many).expect("removed");
+        assert!(!too_many && !out.contains("pdf:Producer"));
+        let many = PACKET.replace("<pdf:Producer>Writer 1.0</pdf:Producer>", &one.repeat(MAX_REMOVALS + 1));
+        let mut too_many = false;
+        assert_eq!(remove_all(&many, &["pdf:Producer"], &mut too_many), None);
+        assert!(too_many);
+    }
 
     #[test]
     fn unescape_rejects_signs_in_numeric_references() {
