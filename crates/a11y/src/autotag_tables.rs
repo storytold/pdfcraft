@@ -13,11 +13,11 @@
 //! left edge, a right edge or a centre to within [`ALIGN_EM`] font sizes, each column's cells
 //! average at most [`MAX_MEAN_CELL_CHARS`] characters, and no other text lies among its rows (a
 //! wrapped line, or text whose place is unknown, drawn between its cells); otherwise it stays
-//! paragraphs and is reported for review. A column of prose lines set on the rows' baselines beside
+//! paragraphs and is reported for review (as does a wordy column, below). A column of prose lines set on the rows' baselines beside
 //! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
 //! limit and left-aligned on those baselines look like cells, so a column whose cells average
 //! [`SENTENCE_WORDS`] words or more is skipped as possible prose and reported for review, unless
-//! the first row is a bold header; tables whose cells are one or two words are unaffected.
+//! the first row is a bold header; columns whose cells average under [`SENTENCE_WORDS`] words are unaffected.
 //! Two columns, one holding only bullets or item numbers, are a list, and lines of text in columns set less
 //! than [`NARROW_GUTTER_EM`] font sizes apart, in two or more columns, are columns of prose; both stay paragraphs.
 //! The first row is a header row when it is bold and the others are not, or when it is set apart
@@ -739,6 +739,20 @@ mod tests {
         // The same shape with one- and two-word cells is a table.
         let cells = ["Red apple", "Green pear", "Plum"];
         let content: String = (0..3).map(|i| row("F1", ys[i], &[72.0, 330.0, 440.0], &[cells[i], nums[i], "Red"])).collect();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().map(|f| (f.columns, f.not_a_table)), Some((3, None)));
+    }
+
+    #[test]
+    fn a_bold_header_keeps_a_table_with_a_wordy_column() {
+        // Every cell of the first column is four words, past the sentence limit, but the bold
+        // first row says this is a table.
+        let cells = ["Red and green apple", "Green and sweet pear", "Dark purple winter plum"];
+        let nums = ["12", "7", "30"];
+        let mut content = row("F2", 700.0, &[72.0, 330.0, 440.0], &["Description", "Count", "Colour"]);
+        for i in 0..3 {
+            content.push_str(&row("F1", 686.0 - 14.0 * i as f64, &[72.0, 330.0, 440.0], &[cells[i], nums[i], "Red"]));
+        }
         let found = table_candidates(&page(&content, "")).unwrap();
         assert_eq!(found.first().map(|f| (f.columns, f.not_a_table)), Some((3, None)));
     }
