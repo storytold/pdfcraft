@@ -2090,6 +2090,20 @@ fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
     assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
 }
 
+/// A document whose objects could not be read (opened read-only) has not been looked at, so the
+/// recognized-text check refuses every page instead of reporting each as holding none.
+#[test]
+fn checking_recognized_text_of_a_document_without_an_editor_refuses_every_page() {
+    use crate::ocr::remove::PageOutcome;
+    let (mut s, id) = session_with(2);
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let report = s.check_recognized_text(id, &[]).unwrap();
+    assert_eq!(report.pages.len(), 2);
+    assert!(report.pages.iter().all(|p| p.outcome == PageOutcome::Refused), "{report:?}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.

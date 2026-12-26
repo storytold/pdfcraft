@@ -2725,6 +2725,87 @@ fn pdf_of(bodies: &[String]) -> Vec<u8> {
     out
 }
 
+/// #10481: compare the two structural readers directly. Calling inspect alone would
+/// silently exercise the same fallback twice. Each panel has known content so two
+/// empty results cannot pass as agreement.
+#[test]
+fn compare_repaired_cos_with_the_inspection_fallback() {
+    fn read(doc: &dyn Structure) -> (Vec<ObjectId>, DocInfo) {
+        let reader = Inspector::new(doc);
+        let mut info = DocInfo {
+            pages: (1..=2)
+                .map(|n| PageInfo { width: 200.0, height: 300.0, crop: [0.0, 0.0, 200.0, 300.0], rotation: 0, label: n.to_string() })
+                .collect(),
+            ..Default::default()
+        };
+        reader.fill(&mut info);
+        (reader.page_ids, info)
+    }
+
+    fn check((pages, info): (Vec<ObjectId>, DocInfo), case: &str) {
+        assert_eq!(pages, [(3, 0), (4, 0)], "{case}");
+        assert_eq!(info.outline.len(), 1, "{case}");
+        let bookmark = &info.outline[0];
+        assert_eq!((bookmark.title.as_str(), bookmark.page), ("End", Some(1)), "{case}");
+        assert_eq!(info.links.len(), 1, "{case}");
+        assert_eq!(info.links[0].page, 0, "{case}");
+        assert_eq!(info.links[0].target, LinkTarget::Page(1, DestView::Fit), "{case}");
+        assert_eq!(info.attachments.len(), 1, "{case}");
+        let file = &info.attachments[0];
+        assert_eq!((file.name.as_str(), file.size), ("note.txt", Some(3)), "{case}");
+    }
+
+    let pdf = String::from_utf8(pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 8 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".into(),
+        "<< /Title (End) /Parent 5 0 R /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 20 40 40] /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Filespec /F (note.txt) /EF << /F 9 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 3 >>\nstream\nabc\nendstream".into(),
+    ]))
+    .unwrap();
+    let (body, table) = pdf.split_once("xref\n").unwrap();
+    let (_, trailer) = table.split_once("trailer\n").unwrap();
+    let (before_offset, _) = pdf.split_once("startxref\n").unwrap();
+    for (case, damaged, expect_both) in [
+        ("bad startxref", format!("{before_offset}startxref\n999999\n%%EOF\n"), true),
+        ("missing table", format!("{body}trailer\n{trailer}"), true),
+        ("missing startxref", format!("{before_offset}%%EOF\n"), true),
+        ("truncated table", format!("{body}xref\n0 10\n0000000000 65535 f \ntrailer\n{trailer}"), false),
+        ("broken previous revision", pdf.replace("/Size 10", "/Size 10 /Prev 999999"), true),
+        ("missing trailer", body.to_string(), false),
+    ] {
+        let bytes = Arc::new(damaged.into_bytes());
+        let repaired = LazyStructure::repaired_for_test(bytes.clone());
+        check(read(&repaired), case);
+        assert!(!repaired.failed(), "{case}");
+        // Report the fallback's gaps without requiring future readers to keep them.
+        let fallback = Document::load_mem_with_options(&bytes, super::core::load_options(None));
+        match fallback {
+            Ok(doc) => {
+                let (pages, info) = read(&doc);
+                eprintln!(
+                    "{case}: lopdf found {} pages, {} bookmarks, {} links, {} attachments",
+                    pages.len(),
+                    info.outline.len(),
+                    info.links.len(),
+                    info.attachments.len()
+                );
+                if expect_both || !pages.is_empty() {
+                    check((pages, info), case);
+                }
+            }
+            Err(err) => {
+                eprintln!("{case}: lopdf could not open the file: {err}");
+                assert!(!expect_both, "{case}: {err}");
+            }
+        }
+    }
+}
+
 /// A one-page file whose outline is `items` (objects 5, 6, … in order).
 fn outline_file(items: &[String]) -> Vec<u8> {
     let mut bodies = vec![
