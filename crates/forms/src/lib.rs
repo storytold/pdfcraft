@@ -167,6 +167,9 @@ pub struct Field {
     /// Text: the text. Check box / radio: the selected state (none when off). Choice: the
     /// selected export values.
     pub value: Vec<String>,
+    /// Whether `/V` is a stream that was not read (past the value stream budget or undecodable),
+    /// so `value` is empty even though the file still holds a value.
+    pub value_unread: bool,
     pub default: Vec<String>,
     pub flags: u32,
     pub max_len: Option<usize>,

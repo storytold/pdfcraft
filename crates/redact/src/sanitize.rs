@@ -1212,6 +1212,21 @@ fn drop_page_annotations(doc: &mut Document, which: &[Hidden], fields: bool) -> 
     Ok(())
 }
 
+/// Whether widget dictionary `d` has a usable normal appearance stream matching what flattening
+/// draws (`/AP /N` stream, or the selected `/AS` state stream in an `/AP /N` state dict).
+fn has_normal_appearance(doc: &Document, d: &Dict) -> bool {
+    let Some(ap) = d.get(b"AP").map(|o| doc.resolve(o)) else { return false };
+    let Some(n) = ap.as_dict().and_then(|a| a.get(b"N")).cloned() else { return false };
+    match &n {
+        Object::Ref(r) if matches!(&*doc.get(*r), Object::Stream(_)) => true,
+        _ => {
+            let states = doc.resolve(&n);
+            let Some(state) = d.name(b"AS") else { return false };
+            states.as_dict().and_then(|s| s.get(state)).and_then(Object::as_ref).is_some_and(|r| matches!(&*doc.get(r), Object::Stream(_)))
+        }
+    }
+}
+
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With
 /// `every_page`, every page's annotation list is rewritten even when no chosen category changes
 /// it, as removal did before it skipped that work; tests compare the two.
@@ -1235,6 +1250,17 @@ pub(crate) fn remove_counted(
     // widgets included) leaves the structure tree too.
     let listed_before = if annotations { listed_annotations(doc) } else { std::collections::HashSet::new() };
     if fields {
+        let unread = pdfcraft_forms::fields(doc)
+            .into_iter()
+            .filter(|f| f.value_unread && f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| has_normal_appearance(doc, d))))
+            .map(|f| f.name)
+            .collect::<Vec<_>>();
+        if let Some(first) = unread.first() {
+            return Err(RedactError::Refused(format!(
+                "{} form field(s) (starting with {first:?}) have no appearance and their value could not be read, so flattening them would drop their values",
+                unread.len()
+            )));
+        }
         // Fields without appearances get one first, so their values stay visible.
         pdfcraft_forms::redraw_fields(doc, |doc, f| f.widgets.iter().any(|w| !doc.get(w.obj).as_dict().is_some_and(|d| d.contains(b"AP"))))?;
         let n = pdfcraft_model::pages(doc).len();

@@ -7328,6 +7328,123 @@ fn removing_form_fields_removes_acroform_even_without_terminal_fields() {
     assert!(doc.full_save_required());
 }
 
+/// Removing form fields must refuse to flatten a field that has no appearance when its `/V`
+/// stream went unread (e.g. after earlier fields spent the form's value-stream decode budget),
+/// instead of silently dropping the value and reporting success (#10476).
+#[test]
+fn removing_form_fields_refuses_unread_value_without_appearance() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (Visible) Tj ET", "", Vec::new());
+    let shared_dv = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), &vec![b'x'; 1 << 20])));
+    let late_value = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), b"VISIBLE_VALUE")));
+    let mut fields = Vec::new();
+    let mut annots = Vec::new();
+    for i in 0..64 {
+        let mut d = Dict::new();
+        d.set(b"FT".to_vec(), Object::name("Tx"));
+        d.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(format!("pad{i}"))));
+        d.set(b"DV".to_vec(), Object::Ref(shared_dv));
+        fields.push(Object::Ref(doc.add(Object::Dict(d))));
+    }
+    let mut late = Dict::new();
+    late.set(b"Type".to_vec(), Object::name("Annot"));
+    late.set(b"Subtype".to_vec(), Object::name("Widget"));
+    late.set(b"FT".to_vec(), Object::name("Tx"));
+    late.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::literal("late")));
+    late.set(b"V".to_vec(), Object::Ref(late_value));
+    late.set(b"Rect".to_vec(), Object::Array([10, 200, 150, 220].into_iter().map(Object::Int).collect()));
+    let late_ref = doc.add(Object::Dict(late));
+    fields.push(Object::Ref(late_ref));
+    annots.push(Object::Ref(late_ref));
+    let mut af = Dict::new();
+    af.set(b"Fields".to_vec(), Object::Array(fields));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), Object::Array(annots))).unwrap();
+
+    let err = remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap_err();
+    assert!(matches!(err, RedactError::Refused(ref msg) if msg.contains("late")), "unexpected error: {err:?}");
+    assert!(doc.get(doc.root().unwrap()).as_dict().is_some_and(|d| d.contains(b"AcroForm")));
+    assert_eq!(annots_of(&doc, &pdfcraft_model::pages(&doc).swap_remove(0).dict).len(), 1);
+}
+
+/// An unread `/V` stream does not block flattening when the widget already carries an appearance
+/// stream, because flattening preserves that existing appearance.
+#[test]
+fn removing_form_fields_allows_unread_value_with_appearance() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (Visible) Tj ET", "", Vec::new());
+    let late_value = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+        {
+            let mut d = Dict::new();
+            d.set(b"Filter".to_vec(), Object::name("NoSuchFilter"));
+            d
+        },
+        b"unreadable".to_vec(),
+    )));
+    let ap_stream = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(
+        {
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Form"));
+            d.set(b"BBox".to_vec(), Object::Array([0, 0, 140, 20].into_iter().map(Object::Int).collect()));
+            d
+        },
+        b"0 g",
+    )));
+    let mut ap = Dict::new();
+    ap.set(b"N".to_vec(), Object::Ref(ap_stream));
+    let mut late = Dict::new();
+    late.set(b"Type".to_vec(), Object::name("Annot"));
+    late.set(b"Subtype".to_vec(), Object::name("Widget"));
+    late.set(b"FT".to_vec(), Object::name("Tx"));
+    late.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::literal("late")));
+    late.set(b"V".to_vec(), Object::Ref(late_value));
+    late.set(b"Rect".to_vec(), Object::Array([10, 200, 150, 220].into_iter().map(Object::Int).collect()));
+    late.set(b"AP".to_vec(), Object::Dict(ap));
+    let late_ref = doc.add(Object::Dict(late));
+    let mut af = Dict::new();
+    af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(late_ref)]));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(late_ref)]))).unwrap();
+
+    let done = remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap();
+    assert_eq!(done, [(Hidden::FormFields, 1)]);
+}
+
+/// An empty `/AP <<>>` dictionary has no usable normal appearance stream for flattening, so a
+/// field whose `/V` stream went unread must still be refused.
+#[test]
+fn removing_form_fields_refuses_unread_value_with_empty_appearance_dict() {
+    use crate::sanitize::{Hidden, remove_hidden};
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (Visible) Tj ET", "", Vec::new());
+    let late_value = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(
+        {
+            let mut d = Dict::new();
+            d.set(b"Filter".to_vec(), Object::name("NoSuchFilter"));
+            d
+        },
+        b"unreadable".to_vec(),
+    )));
+    let mut late = Dict::new();
+    late.set(b"Type".to_vec(), Object::name("Annot"));
+    late.set(b"Subtype".to_vec(), Object::name("Widget"));
+    late.set(b"FT".to_vec(), Object::name("Tx"));
+    late.set(b"T".to_vec(), Object::String(pdfcraft_cos::PdfString::literal("empty_ap")));
+    late.set(b"V".to_vec(), Object::Ref(late_value));
+    late.set(b"Rect".to_vec(), Object::Array([10, 200, 150, 220].into_iter().map(Object::Int).collect()));
+    late.set(b"AP".to_vec(), Object::Dict(Dict::new()));
+    let late_ref = doc.add(Object::Dict(late));
+    let mut af = Dict::new();
+    af.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(late_ref)]));
+    doc.update_dict(doc.root().unwrap(), |d| d.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+    doc.update_dict(ObjRef::new(3, 0), |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(late_ref)]))).unwrap();
+
+    let err = remove_hidden(&mut doc, &[Hidden::FormFields]).unwrap_err();
+    assert!(matches!(err, RedactError::Refused(ref msg) if msg.contains("empty_ap")), "unexpected error: {err:?}");
+    assert!(doc.get(doc.root().unwrap()).as_dict().is_some_and(|d| d.contains(b"AcroForm")));
+    assert_eq!(annots_of(&doc, &pdfcraft_model::pages(&doc).swap_remove(0).dict).len(), 1);
+}
+
 /// Removing hidden text cleans the structure tree as redaction does: the elements describing the
 /// removed text lose their descriptions, and a reference into a rewritten Form points at the copy.
 #[test]

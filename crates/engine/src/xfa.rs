@@ -2071,6 +2071,7 @@ mod tests {
             obj,
             kind,
             value: value.iter().map(|v| (*v).to_owned()).collect(),
+            value_unread: false,
             default: Vec::new(),
             flags: 0,
             max_len: None,
