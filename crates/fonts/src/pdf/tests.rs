@@ -2372,3 +2372,134 @@ fn widths_the_font_declares_are_told_from_fallbacks() {
     assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
     assert!(cid(&mut doc, Some(500)).width_declared(2));
 }
+
+/// Build an sfnt holding only a `cmap` table with the given `(platform, encoding, subtable_bytes)`
+/// entries.
+fn sfnt_with_cmap_subtables(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut cmap = Vec::new();
+    be16(&mut cmap, 0);
+    be16(&mut cmap, subtables.len() as u16);
+    let mut offset = 4 + 8 * subtables.len() as u32;
+    for (platform, encoding, bytes) in subtables {
+        be16(&mut cmap, *platform);
+        be16(&mut cmap, *encoding);
+        cmap.extend_from_slice(&offset.to_be_bytes());
+        offset += bytes.len() as u32;
+    }
+    for (_, _, bytes) in subtables {
+        cmap.extend(bytes);
+    }
+    let mut out = vec![0, 1, 0, 0];
+    be16(&mut out, 1);
+    out.extend([0; 6]);
+    out.extend_from_slice(b"cmap");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&28u32.to_be_bytes());
+    out.extend_from_slice(&(cmap.len() as u32).to_be_bytes());
+    out.extend(cmap);
+    out
+}
+
+/// A format-0 Macintosh Roman (1, 0) subtable mapping single-byte codes to glyph IDs.
+fn mac_format0_subtable(entries: &[(u8, u8)]) -> Vec<u8> {
+    let mut t = Vec::new();
+    for n in [0u16, 262, 0] {
+        t.extend_from_slice(&n.to_be_bytes());
+    }
+    let mut ids = [0u8; 256];
+    for &(code, gid) in entries {
+        ids[usize::from(code)] = gid;
+    }
+    t.extend(ids);
+    t
+}
+
+/// A format-4 cmap subtable mapping each `(codepoint, gid)` pair.
+fn format4_subtable(entries: &[(u16, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let segments: Vec<(u16, u16)> = entries.iter().copied().chain([(0xFFFF, 0)]).collect();
+    let count = segments.len() as u16;
+    let mut t = Vec::new();
+    for n in [4u16, 16 + 8 * count, 0, 2 * count, 2, 0, 0] {
+        be16(&mut t, n);
+    }
+    segments.iter().for_each(|&(c, _)| be16(&mut t, c));
+    be16(&mut t, 0);
+    segments.iter().for_each(|&(c, _)| be16(&mut t, c));
+    segments.iter().for_each(|&(c, g)| be16(&mut t, if c == 0xFFFF { 1 } else { g.wrapping_sub(c) }));
+    segments.iter().for_each(|_| be16(&mut t, 0));
+    t
+}
+
+/// #10682 case 1: for a non-symbolic font, a code with no encoding character must not fall back to
+/// its raw byte in (1, 0) or (3, 1) cmap subtables; only a Windows Symbol (3, 0) table is consulted
+/// for raw bytes, while symbolic fonts keep the existing fallback.
+#[test]
+fn simple_glyph_does_not_read_raw_byte_in_non_symbol_tables_without_encoding_char() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let empty_encoding = HashMap::new();
+    let lookup = |program: &[u8], code: u32, nonsymbolic: bool| {
+        let face = skrifa::FontRef::new(program).unwrap();
+        simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &empty_encoding, code, nonsymbolic).map(|g| g.to_u32())
+    };
+    let mac_and_unicode = sfnt_with_cmap_subtables(&[(1, 0, mac_format0_subtable(&[(0x41, 1)])), (3, 1, format4_subtable(&[(0x0041, 1)]))]);
+    assert_eq!(lookup(&mac_and_unicode, 0x41, true), None);
+    assert_eq!(lookup(&mac_and_unicode, 0x41, false), Some(1));
+
+    let with_symbol = sfnt_with_cmap_subtables(&[
+        (1, 0, mac_format0_subtable(&[(0x41, 1)])),
+        (3, 1, format4_subtable(&[(0x0041, 1)])),
+        (3, 0, format4_subtable(&[(0xF041, 7)])),
+    ]);
+    assert_eq!(lookup(&with_symbol, 0x41, true), Some(7));
+}
+
+/// #10682 case 2: a non-symbolic subset with only a (3, 1) Unicode cmap mapping A at 0x0041 and
+/// `/Differences [65 /eacute]` must not credit code 0x41 with A's glyph or encode `é` as 0x41.
+#[test]
+fn simple_glyph_rejects_raw_byte_fallback_in_unicode_only_nonsymbolic_subset() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let program = sfnt_with_cmap_subtables(&[(3, 1, format4_subtable(&[(0x0041, 1), (0x0042, 2)]))]);
+    let face = skrifa::FontRef::new(&program).unwrap();
+    let eacute_enc = HashMap::from([(0x41u32, "é".to_string()), (0x42u32, "B".to_string())]);
+    assert_eq!(simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &eacute_enc, 0x41, true), None);
+    assert_eq!(simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &eacute_enc, 0x42, true).map(|g| g.to_u32()), Some(2));
+
+    let make_subset = |program: &[u8], diff_eacute: bool| {
+        let mut doc = Document::new_empty();
+        let stream = doc.add(Object::Stream(Stream::flate(Dict::new(), program)));
+        let descriptor = Dict::from_iter([(b"Flags".to_vec(), Object::Int(32)), (b"FontFile2".to_vec(), Object::Ref(stream))]);
+        let mut encoding = Dict::from_iter([(b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding"))]);
+        if diff_eacute {
+            encoding.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(65), Object::name("eacute")]));
+        }
+        let f = font(
+            &mut doc,
+            vec![
+                ("Subtype", Object::name("TrueType")),
+                ("BaseFont", Object::name("ABCDEF+UnicodeOnly")),
+                ("Encoding", Object::Dict(encoding)),
+                ("FirstChar", Object::Int(65)),
+                ("Widths", Object::Array(vec![Object::Int(500), Object::Int(500)])),
+                ("FontDescriptor", Object::Dict(descriptor)),
+            ],
+        );
+        Metrics::from_dict(&doc, &f)
+    };
+
+    let m = make_subset(&program, true);
+    assert_eq!(m.text_of(0x41).as_deref(), Some("é"));
+    assert_eq!(m.encode("é"), None);
+    assert_eq!(m.encode("B").as_deref(), Some(&[0x42][..]));
+
+    // Control: when only code 65 is present and remapped to /eacute, the readable (3, 1) table
+    // still settles that the subset lacks `é`.
+    let single_a = sfnt_with_cmap_subtables(&[(3, 1, format4_subtable(&[(0x0041, 1)]))]);
+    let m_single = make_subset(&single_a, true);
+    assert_eq!(m_single.text_of(0x41).as_deref(), Some("é"));
+    assert_eq!(m_single.encode("é"), None);
+
+    // Control: when code 65 remains A, it still encodes as 0x41.
+    assert_eq!(make_subset(&single_a, false).encode("A").as_deref(), Some(&[0x41][..]));
+}
