@@ -4,6 +4,129 @@ use super::*;
 use craft::pages::ui::PlacedPage;
 use craft::ui::primitives::textures::{LoadFailure, Revision, TextureState, TextureStore, TextureStoreOptions};
 
+/// #5141: a selection becomes the search phrase on one line; white space alone, or a selection too
+/// long to be a search, is none.
+#[test]
+fn a_selection_is_a_search_phrase_on_one_line() {
+    assert_eq!(super::find::find_phrase("sample"), Some("sample".into()));
+    assert_eq!(super::find::find_phrase("  two\n  lines \t here "), Some("two lines here".into()));
+    assert_eq!(super::find::find_phrase(" \n\t "), None);
+    assert_eq!(super::find::find_phrase(""), None);
+    let limit = "a".repeat(200);
+    assert_eq!(super::find::find_phrase(&limit), Some(limit.clone()));
+    assert_eq!(super::find::find_phrase(&format!("{limit}b")), None, "past the limit");
+    // Counted in characters, not bytes.
+    assert!(super::find::find_phrase(&"é".repeat(200)).is_some());
+    // No space where the page search reads none at a line end, and one where it reads one.
+    assert_eq!(super::find::find_phrase("装置の検知\n機構です"), Some("装置の検知機構です".into()));
+    assert_eq!(super::find::find_phrase("Mitar\u{AD}\nbeiter"), Some("Mitar\u{AD}beiter".into()));
+    assert_eq!(super::find::find_phrase("exam-\nple"), Some("exam- ple".into()));
+}
+
+/// Three one-page-at-a-time pages whose text, already read, is the word "needle".
+fn needle_view() -> DocView {
+    text_view("needle")
+}
+
+/// Three one-page-at-a-time pages whose text, already read, is `text` on one line.
+fn text_view(text: &str) -> DocView {
+    let info = DocInfo { pages: vec![page_info(); 3], ..Default::default() };
+    let mut v = DocView::new(DocId(1), &info, ViewDefaults { display: PageDisplay::Single, continuous: false, ..Default::default() }, true);
+    let glyphs: Vec<_> = text
+        .chars()
+        .enumerate()
+        .map(|(i, c)| {
+            let (x0, x1) = (20.0 + 10.0 * i as f32, 30.0 + 10.0 * i as f32);
+            let quad = [[x0, 112.0], [x1, 112.0], [x1, 100.0], [x0, 100.0]];
+            pdfcraft_render::TextGlyph { text: c.to_string(), rect: [x0, 100.0, x1, 112.0], quad, direction: [1.0, 0.0] }
+        })
+        .collect();
+    let len = glyphs.len();
+    let text = std::sync::Arc::new(PageText { glyphs, line_of: vec![0; len], space_before: vec![false; len], truncated: false });
+    for page in 0..3 {
+        v.session.texts.insert(page, text.clone());
+    }
+    v
+}
+
+/// #5141: a selection's search starts from the page the reader is on now, not from the page an
+/// earlier search began on.
+#[test]
+fn find_for_a_selection_searches_from_the_page_the_reader_is_on() {
+    let mut v = needle_view();
+    v.open_find();
+    v.find.as_mut().unwrap().query = "need".into();
+    v.rerun_find();
+    assert_eq!(v.find.as_ref().unwrap().matches.from(), Some(0), "the earlier search began on page 1");
+    v.view.current = 2;
+    v.select_text(2, 0, 5);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "needle");
+    assert_eq!(f.matches.from(), Some(2));
+    assert_eq!(f.matches.current_match().map(|m| m.page), Some(2));
+}
+
+/// #5141: in a view that shows two pages the selection can be on another page than the current one;
+/// the search starts from the selection's.
+#[test]
+fn find_for_a_selection_searches_from_the_selections_page() {
+    let mut v = needle_view();
+    v.select_text(1, 0, 5);
+    assert_eq!(v.current(), 0);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.matches.from(), Some(1));
+    assert_eq!(f.matches.current_match().map(|m| m.page), Some(1));
+}
+
+/// #5141: a selection already taken as the search is not taken again over what was typed since,
+/// until the selection changes.
+#[test]
+fn find_for_a_selection_keeps_a_search_typed_since() {
+    let mut v = needle_view();
+    v.select_text(0, 0, 3);
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "need");
+    v.find.as_mut().unwrap().query = "needle".into();
+    v.rerun_find();
+    v.find_step(true);
+    let current = v.find.as_ref().unwrap().matches.current();
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "needle");
+    assert_eq!(f.matches.current(), current);
+    // A different selection is taken.
+    v.select_text(0, 0, 1);
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "ne");
+}
+
+/// #5141: the search runs on each page alone, so a selection across pages is no phrase: the bar
+/// opens with the last search.
+#[test]
+fn find_for_a_selection_across_pages_keeps_the_last_search() {
+    let mut v = needle_view();
+    v.open_find();
+    v.find.as_mut().unwrap().query = "ed".into();
+    v.rerun_find();
+    v.session.text.selection = Some(craft::pages::ui::TextSelection::new(0, craft::pages::ui::TextSpan::run(0, 1, 5)));
+    assert!(v.selected_text().is_some_and(|t| t.contains('\n')), "the selection reads across both pages");
+    v.open_find_for_selection();
+    assert_eq!(v.find.as_ref().unwrap().query, "ed");
+}
+
+/// #5141: the match that covers the selection is the current one, not the first on its page.
+#[test]
+fn find_for_a_selection_starts_at_the_selected_match() {
+    let mut v = text_view("abc abc");
+    v.select_text(0, 4, 6);
+    v.open_find_for_selection();
+    let f = v.find.as_ref().unwrap();
+    assert_eq!(f.query, "abc");
+    assert_eq!(f.matches.current_match().map(|m| (m.page, m.range.clone())), Some((0, 4..7)));
+}
+
 #[test]
 fn typed_zoom_percentages_parse() {
     for (typed, zoom) in [("150", 1.5), ("150%", 1.5), (" 62.5 % ", 0.625), ("6400%", 64.0)] {
@@ -695,6 +818,166 @@ fn fox_pages_pdf() -> Vec<u8> {
     bytes
 }
 
+/// The fox document open in an app whose text layers are read as on the web: no lanes, the canvas pass reads one
+/// itself. `wakes` counts the passes the reads ask for.
+fn web_text_app(wakes: Option<Arc<std::sync::atomic::AtomicUsize>>) -> PdfCraftApp {
+    use craft::host::{InlineJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let wake = wakes.map_or_else(Wake::none, |wakes| {
+        Wake::new(move || {
+            wakes.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+        })
+    });
+    app.views[0].session.text_queue = Some(JobQueue::new(Arc::new(InlineJobs), wake, QueueOptions { lanes: 0, ..Default::default() }));
+    app
+}
+
+/// On the web Find reaches every page, a page per pass with no other input: the page in view is read in the pass that
+/// shows it, a page scrolled into view goes before the search's older demand, and each read asks for the next pass.
+#[test]
+fn inline_text_layers_wake_find_one_page_at_a_time() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+
+    let wakes = Arc::new(AtomicUsize::new(0));
+    let mut app = web_text_app(Some(wakes.clone()));
+    let view = &mut app.views[0];
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let pages = view.page_count;
+    let (visible, rest) = text_demand(view, 0..1, false);
+    view.want_text(&app.session, &visible, &rest, true);
+    assert!(view.has_page_text(0), "the page in view is read in the pass that shows it");
+    assert!(!view.has_page_text(1), "a pass reads one page");
+    let asked = wakes.load(Ordering::Relaxed);
+    assert!(asked > 0, "the read asks for the next pass");
+    // Scrolled to the last page: it goes before the second page, which the search asked for first.
+    let (visible, rest) = text_demand(view, pages - 1..pages, false);
+    view.want_text(&app.session, &visible, &rest, true);
+    assert!(view.has_page_text(pages - 1) || view.session.text_failed.contains(&(pages - 1)), "the page scrolled into view is read next");
+    assert!(!view.has_page_text(1), "the search's older demand waits");
+    assert!(wakes.load(Ordering::Relaxed) > asked, "each read asks for the next pass");
+    for _ in 2..pages {
+        let (visible, rest) = text_demand(view, pages - 1..pages, false);
+        view.want_text(&app.session, &visible, &rest, true);
+    }
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "Find completes across all pages, including the blank one");
+}
+
+#[test]
+fn page_invalidation_does_not_revive_an_inline_text_layer() {
+    let mut app = web_text_app(None);
+    let view = &mut app.views[0];
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "the inline layer is already installed before later canvas actions");
+
+    view.page_changed(0);
+    assert!(!view.has_page_text(0), "the edit invalidated the installed layer");
+    view.want_text(&app.session, &[], &[], true);
+    assert!(!view.has_page_text(0), "the next pass cannot restore the invalidated layer without demanding it again");
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "fresh demand re-extracts the invalidated layer");
+}
+
+/// The web's reads share one renderer; after an edit a page is read from the document as it is now, not as the
+/// renderer first opened it.
+#[test]
+fn web_text_layers_read_the_edited_document() {
+    let ctx = &egui::Context::default();
+    let mut app = web_text_app(None);
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    assert!(app.views[0].session.texts.get(&0).is_some_and(|t| !t.glyphs.is_empty()), "the first page holds its word");
+    // The two pages with text go: the blank one is the first page now.
+    assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0, 1] }));
+    let view = &mut app.views[0];
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0) || view.session.text_failed.contains(&0), "the first page is read again");
+    assert!(view.session.texts.get(&0).is_none_or(|t| t.glyphs.is_empty()), "the read took the edited document");
+}
+
+/// Natively the canvas pass reads no layer itself: the lanes do, and their layers still reach Find.
+#[test]
+fn native_text_layers_still_submit_all_find_demand_to_workers() {
+    use craft::host::{ManualJobs, Wake};
+
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "fox.pdf", None, fox_pages_pdf()).unwrap();
+    let view = &mut app.views[0];
+    let jobs = Arc::new(ManualJobs::new());
+    view.session.text_queue = Some(JobQueue::new(jobs.clone(), Wake::none(), QueueOptions { lanes: 1, ..Default::default() }));
+    view.open_find();
+    view.find.as_mut().unwrap().query = "fox".into();
+    view.rerun_find();
+    let (visible, rest) = text_demand(view, 0..1, false);
+    view.want_text(&app.session, &visible, &rest, false);
+    assert!(view.session.texts.is_empty() && view.session.text_failed.is_empty(), "the pass read nothing itself");
+    jobs.run_all();
+    view.want_text(&app.session, &visible, &rest, false);
+    assert!((0..view.page_count).all(|p| view.has_page_text(p)), "every page Find asked for was read");
+    assert_eq!(view.find.as_ref().unwrap().matches.len(), 2, "the lanes' layers reach Find");
+}
+
+/// The fox document's app as on the web (text layers and copies run by the app, a page per pass), with what reaches
+/// its clipboard.
+fn web_copy_app() -> (PdfCraftApp, Arc<std::sync::Mutex<Vec<String>>>) {
+    use craft::host::{InlineJobs, Wake};
+    use craft::platform::clipboard::{Clipboard, EventClipboard, TEXT};
+
+    let mut app = web_text_app(None);
+    let copied: Arc<std::sync::Mutex<Vec<String>>> = Arc::default();
+    let record = copied.clone();
+    app.clipboard = Clipboard::new(EventClipboard::new(
+        || 0,
+        move |flavors| {
+            let text = flavors.iter().find(|f| f.mime == TEXT).map(|f| String::from_utf8_lossy(&f.data).into_owned());
+            record.lock().unwrap().extend(text);
+            Ok(0)
+        },
+    ));
+    app.text_copies = JobQueue::new(Arc::new(InlineJobs), Wake::none(), QueueOptions { lanes: 0, ..Default::default() });
+    app.text_copies_inline = true;
+    (app, copied)
+}
+
+/// Runs passes' ends until the clipboard gets something, at most one per page; how many it took.
+fn passes_to_clipboard(app: &mut PdfCraftApp, copied: &std::sync::Mutex<Vec<String>>) -> usize {
+    let ctx = egui::Context::default();
+    let mut passes = 0;
+    while copied.lock().unwrap().is_empty() && passes < app.views[0].page_count {
+        app.drain_text_copies(&ctx);
+        passes += 1;
+    }
+    passes
+}
+
+/// On the web, Copy after Select All of a document whose pages are not read yet reaches the clipboard: the app reads
+/// a page per pass and puts the whole text there once the last is read.
+#[test]
+fn web_copy_of_select_all_on_unread_pages_reaches_the_clipboard() {
+    let (mut app, copied) = web_copy_app();
+    app.views[0].session.all_text = true;
+    assert!(app.views[0].session.texts.is_empty(), "no page is read yet");
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    let passes = passes_to_clipboard(&mut app, &copied);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "the whole document's text, once");
+    assert!(passes > 1, "no pass read the whole document");
+}
+
+/// On the web, Copy of a selection across pages, one of them not read yet, reaches the clipboard with each page's part.
+#[test]
+fn web_copy_of_a_selection_across_an_unread_page_reaches_the_clipboard() {
+    let (mut app, copied) = web_copy_app();
+    app.views[0].want_text(&app.session, &[0], &[], true);
+    assert!(app.views[0].has_page_text(0) && !app.views[0].has_page_text(1));
+    app.views[0].session.text.selection = Some(TextSelection::new(0, craft::pages::ui::TextSpan::run(0, 1, 2)));
+    assert!(app.views[0].selection_waits_for_text().is_some(), "the selection waits for its second page");
+    assert!(app.execute(&egui::Context::default(), "edit.copy"));
+    passes_to_clipboard(&mut app, &copied);
+    assert_eq!(copied.lock().unwrap().as_slice(), ["fox\nfox"], "both pages' parts");
+}
+
 /// Replace all rewrites the matches of every page in one undo step, and a page whose text was
 /// read but holds no match (the third) neither takes part in the step nor stops it.
 #[test]
@@ -740,4 +1023,222 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     h.state_mut().undo(&egui::Context::default());
     let doc = h.state().session.get(id).unwrap();
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
+}
+
+/// A one-page PDF with a text field `log` holding "old", and a link that runs `script`.
+fn script_link_pdf(script: &str) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (old) /DV (dflt) /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// Runs the pending script to its end, as the frame passes would.
+fn finish_script(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.script_pending.is_some() && std::time::Instant::now() < deadline {
+        app.poll_script_dialog(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.script_pending.is_none(), "the script finished");
+}
+
+fn log_value(app: &PdfCraftApp, id: pdfcraft_engine::DocId) -> Vec<String> {
+    app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone()
+}
+
+/// A link's chained actions come after the link's own script (ISO 32000-2 §12.6.2): a chained form
+/// reset waits until the script has ended, then resets what the script set, in one step, and the
+/// script's result is not dropped as stale (the reset leaves the field at its default, not at the
+/// script's value).
+#[test]
+fn a_link_script_keeps_its_result_when_a_chained_reset_edits_the_document() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.script_pending.is_some(), "the script started");
+    assert!(app.views[index].session.pending_edit.is_none(), "the reset is held while the script runs");
+    assert_eq!(log_value(&app, id), ["old"], "nothing has reset the field yet");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"], "the reset came after the script's own change");
+}
+
+/// A script that fails does not hold its chain back: the chained reset still runs, once.
+#[test]
+fn a_chained_reset_runs_when_the_links_script_fails() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("throw 'x';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"]);
+}
+
+/// An edit already waiting at the click (a pop-up's text committed by it) lands before the link's
+/// script starts, not after it: it is not held out of the document while the script runs.
+#[test]
+fn a_waiting_edit_lands_before_the_links_script_starts() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    app.views[index].session.pending_edit =
+        Some(pdfcraft_engine::Edit::SetFieldValue { name: "log".into(), value: pdfcraft_engine::FieldValue::Text("typed".into()) });
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.script_pending.is_some(), "the script started");
+    assert!(app.views[index].session.pending_edit.is_none(), "the waiting edit is not held back");
+    assert_eq!(log_value(&app, id), ["typed"], "the edit is in the document while the script runs");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"], "the chained reset still comes after the script");
+}
+
+/// A click refused because another script is running runs none of the link's chained actions, and
+/// leaves the running script's result alone.
+#[test]
+fn a_refused_script_click_runs_no_chained_actions() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    app.start_link_script(id, 0, 0);
+    assert!(app.script_pending.is_some(), "the first script started");
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.views[index].session.pending_edit.is_none(), "no reset was queued");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["ran"], "the running script's result was kept");
+}
+
+/// One page with an empty signature field `Approver`; `flags` is its `/Ff`.
+fn signature_field_pdf(flags: u32) -> Vec<u8> {
+    format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Sig /T (Approver) /Ff {flags} /Rect [20 20 280 80] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF"
+    )
+    .into_bytes()
+}
+
+/// A click on an unsigned field asks for a Digital ID, unless the field is read-only: the signer
+/// refuses that one, so its entry in the Signatures panel opens instead (#9440).
+#[test]
+fn a_read_only_signature_field_opens_its_panel_entry_instead_of_signing() {
+    for (flags, read_only) in [(0, false), (1, true)] {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "form.pdf", None, signature_field_pdf(flags)).unwrap();
+        let listed = app.session.get(app.views[0].id).unwrap().signatures.iter().map(|s| (s.field.clone(), s.read_only)).collect::<Vec<_>>();
+        assert_eq!(listed, [("Approver".to_string(), read_only)], "the fixture's listing");
+        app.views[0].session.sign.field = Some("Approver".into());
+        finish_sign_requests(&mut app, &ctx, 0, QuickTool::Select, None);
+        let panel = crate::side_panels::state(&app)["side_panel"].as_str().map(str::to_owned);
+        assert_eq!(app.sign_draft.is_some(), !read_only, "read-only {read_only}: signing starts only on a field that can be signed");
+        assert_eq!(app.sig_open.is_open(&"Approver".to_string()), read_only, "read-only {read_only}: the panel entry opens");
+        assert_eq!(panel.as_deref() == Some("Signatures"), read_only, "read-only {read_only}: the Signatures panel shows, not {panel:?}");
+    }
+}
+
+#[test]
+fn view_history_restores_scroll_position_and_pending_destinations() -> Result<(), Box<dyn std::error::Error>> {
+    use craft::pages::PageSpacing;
+    use craft::pages::ui::view::GoTo;
+
+    let info = DocInfo { pages: vec![page_info(); 5], ..Default::default() };
+    let mut v = DocView::new(DocId(1), &info, ViewDefaults::default(), true);
+    let gap = 14.0_f64;
+    v.spacing = Some(PageSpacing { gap, margin: 14.0, side: 12.0, white_space_pad: 12.0, seam: 1.0 });
+    v.viewport = Rect::from_min_size(pos2(0.0, 40.0), vec2(800.0, 600.0));
+    v.view.current = 0;
+    v.session.placed = vec![PlacedPage::new(0, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 - 300.0), vec2(600.0, 1000.0)), 1.0, (0.0, 1000.0))];
+
+    // Leaving a scrolled page records its exact scroll fraction (`0.3`) and restores it on Back.
+    v.go_to_page(2);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 0);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 0, fraction }) if (fraction - 0.3).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 0 at fraction ~0.3, got {other:?}").into()),
+    }
+
+    // Pending `/XYZ` and `/FitR` destinations preserve their exact `GoTo` across view history,
+    // including across zoom changes before drawing (no stale cached geometry).
+    v.go_to_dest(2, DestView::Xyz { left: None, top: Some(300.0), zoom: None }, &info);
+    let expected_xyz = v.view.go_to.ok_or("expected pending GoTo after XYZ")?;
+    assert!(matches!(expected_xyz, GoTo::Corner { page: 2, .. }));
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 0);
+    assert!(v.view_history(true));
+    assert_eq!(v.view.current, 2);
+    assert_eq!(v.view.go_to, Some(expected_xyz));
+
+    v.go_to_dest(3, DestView::FitR { rect: [0.0, 200.0, 100.0, 300.0] }, &info);
+    let expected_fitr = v.view.go_to.ok_or("expected pending GoTo::Rect after FitR")?;
+    assert!(matches!(expected_fitr, GoTo::Rect { page: 3, .. }));
+    v.view.zoom = 9.0;
+    v.view.fit = Fit::None;
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 2);
+    assert!(v.view_history(true));
+    assert_eq!(v.view.current, 3);
+    assert_eq!(v.view.go_to, Some(expected_fitr));
+
+    // A short interior page (100 pt) below `viewport.top() + gap` keeps its finite signed fraction (< -1.0).
+    v.view.go_to = None;
+    v.view.current = 1;
+    v.session.placed = vec![PlacedPage::new(1, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 + 236.0), vec2(600.0, 100.0)), 1.0, (0.0, 100.0))];
+    v.go_to_page(4);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 1);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 1, fraction }) if (fraction - (-2.36)).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 1 at unclamped fraction ~-2.36, got {other:?}").into()),
+    }
+
+    // Direct push to `pub back` with no matching `back_places` keeps later recorded places intact.
+    v.back.clear();
+    v.back_places.clear();
+    v.forward.clear();
+    v.forward_places.clear();
+    v.back.push(1);
+    v.view.go_to = None;
+    v.view.current = 2;
+    v.session.placed = vec![PlacedPage::new(2, Rect::from_min_size(pos2(100.0, 40.0 + gap as f32 - 300.0), vec2(600.0, 1000.0)), 1.0, (0.0, 1000.0))];
+    v.go_to_page(4);
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 2);
+    match v.view.go_to {
+        Some(GoTo::Top { page: 2, fraction }) if (fraction - 0.3).abs() < 1e-5 => {}
+        other => return Err(format!("expected page 2 at fraction ~0.3 after external back push, got {other:?}").into()),
+    }
+    assert!(v.view_history(false));
+    assert_eq!(v.view.current, 1);
+    assert_eq!(v.view.go_to, Some(GoTo::Top { page: 1, fraction: 0.0 }));
+    Ok(())
 }

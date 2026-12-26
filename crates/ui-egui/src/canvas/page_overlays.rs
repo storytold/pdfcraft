@@ -49,6 +49,8 @@ pub(crate) enum LinkEvent {
     Follow {
         /// Where the link goes.
         target: LinkTarget,
+        /// The actions its `/Next` entries chain after it (ISO 32000-2 §12.6.2), in order.
+        next: Vec<LinkTarget>,
         /// The page and index of a link whose action is JavaScript.
         javascript: Option<(usize, usize)>,
     },
@@ -157,6 +159,18 @@ impl<'a> PageLinks<'a> {
         let placed = self.pages.iter().find(|placed| placed.page == press.page)?;
         self.on_page(placed).read(press)
     }
+
+    /// What Enter on the focused link part `owner` of `page` does: what a click on it does under Select, and what a
+    /// double click on it does under the Link tool.
+    pub(crate) fn activate(&self, owner: Owner, page: usize) -> Option<LinkEvent> {
+        let placed = self.pages.iter().find(|placed| placed.page == page)?;
+        let on_page = self.on_page(placed);
+        match (self.mode, owner) {
+            (LinkMode::Follow, _) => on_page.follow(owner),
+            (LinkMode::Edit, Owner::Link { index }) => Some(LinkEvent::Select { page, index, clicks: 2 }),
+            (LinkMode::Edit, _) => None,
+        }
+    }
 }
 
 impl LinksOnPage<'_> {
@@ -167,11 +181,12 @@ impl LinksOnPage<'_> {
         }
     }
 
+    /// The links a click follows, each a Tab stop so Enter follows it from the keyboard too.
     fn follow_parts(&self, out: &mut Vec<PagePart>) {
         for link in self.info.links.iter().filter(|l| l.page == self.page) {
             let tip = self.unobstructed.then(|| target_label(self.info, &link.target));
             for shape in self.link_shapes(link) {
-                out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()));
+                out.push(link_part(Owner::Link { index: link.index }, self.page, shape, tip.clone()).focusable());
             }
         }
         if !self.text_links {
@@ -190,12 +205,13 @@ impl LinksOnPage<'_> {
                     self.xf.norm_to_screen(r[2] / self.xf.pw, r[3] / self.xf.ph),
                 );
                 if rect.is_finite() {
-                    out.push(link_part(Owner::TextLink { index }, self.page, HitShape::Rect(rect), tip.clone()));
+                    out.push(link_part(Owner::TextLink { index }, self.page, HitShape::Rect(rect), tip.clone()).focusable());
                 }
             }
         }
     }
 
+    /// The Link tool's links, each a Tab stop: the one with the focus is selected, and Enter edits it.
     fn edit_parts(&self, out: &mut Vec<PagePart>) {
         for item in self.engine.iter().filter(|l| l.page == self.page) {
             // A margin round each, so a thin link can be picked; a press off the page is no page's.
@@ -208,7 +224,7 @@ impl LinksOnPage<'_> {
                 .then(|| self.info.links.iter().find(|l| l.page == self.page && l.index == item.index))
                 .flatten()
                 .map(|l| target_label(self.info, &l.target));
-            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip));
+            out.push(link_part(Owner::Link { index: item.index }, self.page, HitShape::Rect(rect), tip).focusable());
         }
     }
 
@@ -249,21 +265,32 @@ impl LinksOnPage<'_> {
         }
         let primary = start.button == PointerButton::Primary;
         match (self.mode, press.owner) {
-            (LinkMode::Follow, Owner::Link { index }) if primary && self.follows() => {
-                let link = self.info.links.iter().find(|l| l.page == self.page && l.index == index)?;
-                let javascript = matches!(link.target, LinkTarget::JavaScript(_)).then_some((link.page, link.index));
-                Some(LinkEvent::Follow { target: link.target.clone(), javascript })
-            }
-            // A web or email address written as page text (#4207): the same click, the same check and
-            // confirmation on opening.
-            (LinkMode::Follow, Owner::TextLink { index }) if primary && self.follows() => {
-                let (_, found) = self.session.text_links.get(&self.page)?;
-                let uri = found.get(index)?.uri.clone();
-                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), javascript: None })
-            }
+            (LinkMode::Follow, Owner::Link { .. } | Owner::TextLink { .. }) if primary => self.follow(press.owner),
             (LinkMode::Edit, Owner::Link { index }) if primary => Some(LinkEvent::Select { page: self.page, index, clicks: start.clicks }),
             (LinkMode::Follow | LinkMode::Edit, Owner::Link { index }) if start.button == PointerButton::Secondary => {
                 Some(LinkEvent::Context { page: self.page, index })
+            }
+            _ => None,
+        }
+    }
+
+    /// Following `owner`, a link or a web or email address written as page text (#4207), on this page: what a
+    /// click on it and Enter on its Tab stop both do, with the same check and confirmation on opening.
+    fn follow(&self, owner: Owner) -> Option<LinkEvent> {
+        if !self.follows() {
+            return None;
+        }
+        match owner {
+            Owner::Link { index } => {
+                let link = self.info.links.iter().find(|l| l.page == self.page && l.index == index)?;
+                let javascript = matches!(link.target, LinkTarget::JavaScript(_)).then_some((link.page, link.index));
+                Some(LinkEvent::Follow { target: link.target.clone(), next: link.next.clone(), javascript })
+            }
+            Owner::TextLink { index } => {
+                let (_, found) = self.session.text_links.get(&self.page)?;
+                let uri = found.get(index)?.uri.clone();
+                // No annotation and no `/Next` chain: only its address is followed.
+                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), next: Vec::new(), javascript: None })
             }
             _ => None,
         }
@@ -329,14 +356,13 @@ pub(crate) fn overlay_parts(
     if !shown {
         return out;
     }
-    let (info, form) = (&doc.info, &doc.form);
-    let empty = sign_tabs(&doc.signatures, form, page, can_fill);
+    let info = &doc.info;
+    let empty = sign_tabs(&doc.signatures, &doc.form, page, can_fill);
     if empty.is_empty() {
         return out;
     }
     let width = SignTabMetrics::new(tl!("Sign")).show_at(ui, Rect::from_min_size(xf.rect.min, Vec2::ZERO)).width;
-    for (name, [x0, y0, x1, y1]) in empty {
-        let Some(field) = form.iter().position(|f| f.name == name) else { continue };
+    for (_, [x0, y0, x1, y1], field) in empty {
         let on_screen = xf.user_rect(info, page, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
         let Some(tab) = sign_tab_on_page(on_screen, xf.rect, width) else { continue };
         out.parts.push(
@@ -479,6 +505,10 @@ pub(crate) struct PageOverlays<'a> {
     /// Acrobat's "Highlight existing fields".
     #[prop]
     highlight_fields: bool,
+    /// The validation badges over signed signature widgets; Preferences can turn them off, leaving the
+    /// signer's artwork uncovered (#4221).
+    #[prop]
+    signature_badges: bool,
     /// Snapshot's kept area on this page (view space): outlined until another tool or drag replaces it.
     #[prop]
     kept_area: Option<[f32; 4]>,
@@ -499,7 +529,19 @@ impl<'a> PageOverlays<'a> {
         compare: &'a [(usize, [f32; 4], Color32)],
         flash: &'a mut Option<(usize, [f32; 4], f64)>,
     ) -> Self {
-        PageOverlays { common: Common::new(), page, xf, doc, tabs, compare, flash, highlight_fields: false, kept_area: None, picked: None }
+        PageOverlays {
+            common: Common::new(),
+            page,
+            xf,
+            doc,
+            tabs,
+            compare,
+            flash,
+            highlight_fields: false,
+            signature_badges: true,
+            kept_area: None,
+            picked: None,
+        }
     }
 }
 
@@ -566,7 +608,9 @@ impl Component for PageOverlays<'_> {
         for tab in self.tabs {
             paint_sign_tab(&draw, tab, style);
         }
-        self.paint_badges(&draw, style);
+        if self.signature_badges {
+            self.paint_badges(&draw, style);
+        }
     }
 
     fn access(&self, access: &mut Access, _: &Cx<'_, Self>) {

@@ -1,4 +1,6 @@
-use super::annotations::{FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES};
+use super::annotations::{
+    FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
+};
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
@@ -21,13 +23,21 @@ pub(super) fn load_options(password: Option<&str>) -> LoadOptions {
 /// but must still catch an edit that produced something the viewer cannot display, so the
 /// caller can roll it back. Never panics: parser crashes are caught and reported.
 pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize) -> Result<(), OpenError> {
-    let pdf = crate::backend::open(bytes, password)?;
-    let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()))
-        .map_err(|p| OpenError::Invalid(format!("the page tree could not be read: {}", crate::raster::panic_message(&p))))?;
+    let pages = page_count(bytes, password)?;
     if pages != expected {
         return Err(OpenError::Invalid(format!("the edit changed the page count from {expected} to {pages}")));
     }
     Ok(())
+}
+
+/// How many pages the renderer finds in `bytes`, without the full [`inspect`]; for a caller that
+/// words its own refusal when the count is not the one it expects, apart from a file that doesn't
+/// open ([`check_pages`] reports both as [`OpenError::Invalid`]). Never panics: parser crashes are
+/// caught and reported.
+pub fn page_count(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<usize, OpenError> {
+    let pdf = crate::backend::open(bytes, password)?;
+    catch_unwind(AssertUnwindSafe(|| pdf.pages().len()))
+        .map_err(|p| OpenError::Invalid(format!("the page tree could not be read: {}", crate::raster::panic_message(&p))))
 }
 
 /// Inspect a document. Fails only if the renderer itself cannot open the file (or needs a
@@ -151,6 +161,14 @@ pub(super) struct Inspector<'a> {
     /// The first page widget naming each field as its `/Parent`, built when a field has no widget
     /// among its `/Kids`.
     pub(super) parent_widgets: OnceCell<HashMap<ObjectId, ObjectId>>,
+    /// What is left of [`MAX_DOCUMENT_CHAIN_ACTIONS`]: the `/Next` actions all links of the
+    /// document may read together, which many links can share one long chain of.
+    pub(super) chain_budget: Cell<usize>,
+    /// What is left of [`MAX_FIELD_REFERENCE_STEPS`]: the dictionaries all hide and reset-form
+    /// actions of the document may visit together to name the fields they reference.
+    pub(super) field_walk_budget: Cell<usize>,
+    /// Set when either of the two work budgets above ran out, so a link lost actions to it.
+    pub(super) link_work_limit_hit: Cell<bool>,
 }
 
 /// Bytes of field and layer text one inspection reads and keeps together.
@@ -171,6 +189,9 @@ impl<'a> Inspector<'a> {
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
             parent_widgets: OnceCell::new(),
+            chain_budget: Cell::new(MAX_DOCUMENT_CHAIN_ACTIONS),
+            field_walk_budget: Cell::new(MAX_FIELD_REFERENCE_STEPS),
+            link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
         if let Some(tree) =
