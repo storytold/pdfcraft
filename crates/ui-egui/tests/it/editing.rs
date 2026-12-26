@@ -5672,9 +5672,15 @@ fn the_format_panel_takes_any_scale_and_character_spacing() {
     let bytes = h.state().session.save_bytes(id).unwrap();
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "reference.pdf", None, fixture(1)).expect("opens");
-    let style = pdfcraft_engine::BlockStyle { scale: Some(250.0), char_spacing: Some(-2.0), ..Default::default() };
-    let ctx_h = h.ctx.clone();
-    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::EditTextBlock { page: 0, block: 0, text: "Page 1".into(), style }));
+    // The panel applies each typed value as its own edit, so the spacing arrives without a scale of
+    // its own and holds its points against the 250 % the run keeps: the reference does the same.
+    for style in [
+        pdfcraft_engine::BlockStyle { scale: Some(250.0), ..Default::default() },
+        pdfcraft_engine::BlockStyle { char_spacing: Some(-2.0), ..Default::default() },
+    ] {
+        let ctx_h = h.ctx.clone();
+        assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::EditTextBlock { page: 0, block: 0, text: "Page 1".into(), style }));
+    }
     let ctx_h = h.ctx.clone();
     h.state_mut().open_bytes(&ctx_h, "saved.pdf", None, bytes.as_ref().clone()).expect("the saved file opens");
     h.run_steps(3);
