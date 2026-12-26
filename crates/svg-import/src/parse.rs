@@ -28,8 +28,8 @@ fn limits(tree_depth: usize) -> Limits {
 pub(super) fn parse(bytes: &[u8], tree_depth: usize) -> Result<(usvg::Tree, SvgImportNotes), SvgImportError> {
     let limits = limits(tree_depth);
     let text = tree::text(bytes, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
-    expand::check(&text)?;
     let checked = tree::preflight(&text, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
+    expand::check(&text, limits.xml_nodes)?;
     let mut notes = SvgImportNotes::default();
     for (name, count) in checked.unsupported_elements() {
         let feature = match name {

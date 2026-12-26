@@ -246,7 +246,36 @@ fn a_drawing_nested_past_the_limit_is_refused_not_walked() {
 #[test]
 fn entity_bombs_are_refused() {
     let bomb = r#"<?xml version="1.0"?><!DOCTYPE svg [<!ENTITY a "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"><!ENTITY b "&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;&a;"><!ENTITY c "&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;&b;"><!ENTITY d "&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;&c;"><!ENTITY e "&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;&d;"><!ENTITY f "&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;&e;">]><svg xmlns="http://www.w3.org/2000/svg" width="10" height="10"><text>&f;</text></svg>"#;
-    assert!(import(bomb.as_bytes()).is_err());
+    let err = import(bomb.as_bytes()).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("entities expand")), "{err:?}");
+}
+
+#[test]
+fn a_harmless_doctype_is_accepted() {
+    let plain = svg("<rect width='10' height='10'/>");
+    assert!(import(&plain).is_ok());
+    let doctype = r#"<?xml version="1.0"?><!DOCTYPE svg PUBLIC "-//W3C//DTD SVG 1.1//EN" "http://www.w3.org/Graphics/SVG/1.1/DTD/svg11.dtd">"#;
+    let with = format!("{doctype}{}", String::from_utf8(plain).unwrap());
+    let done = import(with.as_bytes());
+    assert!(done.is_ok(), "{:?}", done.err());
+}
+
+#[test]
+fn the_entity_limit_fires_before_the_use_scan_reads_the_document() {
+    // Past the entity limit (84 MB) and past the `use` limit: the entity error must be the one
+    // reported, because the bounded preflight comes first.
+    let mut doctype = String::from(r#"<!ENTITY a "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa">"#);
+    for (prev, next) in ["abcd".chars().zip("bcde".chars())].into_iter().flatten() {
+        doctype.push_str(&format!(r#"<!ENTITY {next} "{}">"#, format!("&{prev};").repeat(32)));
+    }
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        body.push_str(&format!(r#"<g id="g{level}">{}</g>"#, format!(r##"<use href="#g{}"/>"##, level - 1).repeat(10)));
+    }
+    body.push_str(r##"<use href="#g12"/><desc>&e;</desc>"##);
+    let text = format!("<?xml version=\"1.0\"?><!DOCTYPE svg [{doctype}]>{HEAD}{body}</svg>");
+    let err = import(text.as_bytes()).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("entities expand")), "{err:?}");
 }
 
 #[test]
@@ -545,6 +574,46 @@ fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
 }
 
 #[test]
+fn the_expansion_scan_builds_no_xml_tree_past_the_node_limit() {
+    let text = format!("{}{}</svg>", String::from_utf8_lossy(&svg("")).trim_end_matches("</svg>"), "<g/>".repeat(600));
+    assert!(super::expand::check(&text, 500).is_err());
+    assert!(super::expand::check(&text, 100_000).is_ok());
+}
+
+#[test]
+fn the_unprefixed_href_decides_what_a_use_expands_to_whatever_the_attribute_order() {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g><g id="empty"/>"#);
+    for level in 1..=7 {
+        let uses = format!(r##"<use xlink:href="#g{}" href="#empty"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g7"/>"##);
+    let head = HEAD.replace("<svg ", r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" "#);
+    let done = import(format!("{head}{body}</svg>").as_bytes());
+    assert!(done.is_ok(), "{:?}", done.err());
+}
+
+/// A `use` fan-out of twelve levels, each `use` written as `attrs` with `{t}` the target id.
+fn use_bomb(attrs: &str) -> Vec<u8> {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        let uses = format!("<use {}/>", attrs.replace("{t}", &format!("g{}", level - 1))).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g12"/>"##);
+    let head = HEAD.replace("<svg ", r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" "#);
+    format!("{head}{body}</svg>").into_bytes()
+}
+
+#[test]
+fn use_bombs_are_refused_however_the_reference_is_written() {
+    for (what, attrs) in [("xlink:href alone", r##"xlink:href="#{t}""##), ("space before the #", r##"href=" #{t}""##)] {
+        let err = import(&use_bomb(attrs)).unwrap_err();
+        assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{what}: {err:?}");
+    }
+}
+
+#[test]
 fn a_modest_use_fan_out_still_imports() {
     let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
     for level in 1..=3 {
@@ -560,4 +629,52 @@ fn without_a_worker_the_shallow_depth_limit_refuses_deep_nesting() {
     let deep = format!("{}<rect width=\"1\" height=\"1\"/>{}", r#"<g opacity="0.9">"#.repeat(40), "</g>".repeat(40));
     assert!(run(&svg(&deep), parse::SHALLOW).is_err());
     assert!(run(&svg(&deep), parse::DEEP).is_ok());
+}
+
+#[test]
+fn placing_a_drawing_leaves_a_font_the_page_already_has_as_pchelv() {
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name("Courier"));
+    let mut fonts = Dict::new();
+    fonts.set(b"PCHelv".to_vec(), Object::Dict(font.clone()));
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    let mut doc = page_with([0.0, 0.0, 300.0, 400.0], &[(b"Resources", Object::Dict(res))]);
+    let imported = import(&svg("<rect width='200' height='100'/>")).unwrap();
+    place_svg(&mut doc, 0, None, &imported).unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    let fonts = doc.resolve(res.get(b"Font").unwrap()).as_dict().cloned().unwrap();
+    let kept = doc.resolve(fonts.get(b"PCHelv").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(kept.name(b"BaseFont"), Some(&b"Courier"[..]));
+    assert!(page_content(&doc).contains("/PCSvg Do"));
+    let xo = doc.resolve(res.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    assert!(xo.get(b"PCSvg").is_some());
+}
+
+/// A `use` fan-out of twelve levels over a base group. `id_tab` puts a tab at the end of every
+/// id, and `href_tab` at the end of every reference.
+fn tabbed_fan_out(id_tab: bool, href_tab: bool) -> Vec<u8> {
+    let (id_end, ref_end) = (if id_tab { "&#9;" } else { "" }, if href_tab { "&#9;" } else { "" });
+    let mut body = format!(r#"<g id="g0{id_end}"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        let uses = format!(r##"<use href="#g{}{ref_end}"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}{id_end}">{uses}</g>"#));
+    }
+    body.push_str(&format!(r##"<use href="#g12{ref_end}"/>"##));
+    svg(&body)
+}
+
+#[test]
+fn a_tab_belongs_to_the_id_a_use_names_as_it_does_for_usvg() {
+    // Ids and references both end in a tab: the fan-out is real and must be refused, though a
+    // trimmed reference would name no element at all.
+    let err = import(&tabbed_fan_out(true, true)).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
+    // A tab on the references only names no element, so usvg draws nothing for those uses: the
+    // drawing is small and must not be refused.
+    let done = import(&tabbed_fan_out(false, true));
+    assert!(done.is_ok(), "{:?}", done.err());
 }

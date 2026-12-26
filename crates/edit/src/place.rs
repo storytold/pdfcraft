@@ -600,6 +600,16 @@ pub fn stamp_with_fonts(
     stamp_sized(doc, page, tag, plan, make, false)
 }
 
+/// [`stamp`] for content that names no font of its own (a drawing): the page's resources are
+/// left as they are, so a font the page already has under `/PCHelv` or any other name survives.
+/// The caller registers whatever the content draws with.
+pub fn stamp_content_only(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
+    let all = page_list(doc);
+    check(&[page], all.len())?;
+    check_on_top(doc, &all[page])?;
+    place_tagged_sized(doc, &all[page], tag, content, false, false)
+}
+
 /// [`stamp`] for the boxes of an applied redaction. The content under the marks is already gone,
 /// so a page too large to check for open marked content (see [`stamp`]) still takes the box, with
 /// the original content wrapped whole, rather than failing the whole redaction.
