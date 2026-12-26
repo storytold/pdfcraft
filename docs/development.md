@@ -165,25 +165,29 @@ original and download a copy through the same browser or mail app that showed th
 Leave the default viewer and security settings unchanged.
 
 1. Before opening the download, check it in Terminal if you want to record whether it
-   has a quarantine attribute. Replace the example path with the file’s absolute path.
-   Write it as it is, without adding quotes or backslashes: the shell takes that line
-   literally, including dollar signs and quotes. This prints only the result, without
-   the download source or file name.
+   has a quarantine attribute. Paste this function into Terminal once. It takes the
+   file as an argument, so the path is never part of the shell code. This prints only
+   the result, without the download source or file name.
 
    ```sh
-   IFS= read -r pdf <<'PATH_END'
-   /Users/yourname/Downloads/sample.pdf
-   PATH_END
-   if attributes=$(xattr "$pdf" 2>/dev/null); then
-       if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
-           echo "Quarantine attribute present"
+   check_quarantine() {
+       if attributes=$(xattr "$1" 2>/dev/null); then
+           if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
+               echo "Quarantine attribute present"
+           else
+               echo "No quarantine attribute listed"
+           fi
        else
-           echo "No quarantine attribute listed"
+           echo "Could not read attributes"
        fi
-   else
-       echo "Could not read attributes"
-   fi
+   }
    ```
+
+   Then type `check_quarantine` followed by a space, and drag the PDF from Finder onto
+   the Terminal window. Terminal inserts the path already escaped for the shell, so it
+   reaches the function as one argument. Check that the line shows the path you expect
+   before pressing Return. Do not type or paste the path yourself, and skip this check
+   for a file whose name you did not choose.
 
 2. Compare double-clicking the local original and the download in Finder. Record the
    app that opens each file (**Get Info → Open with** shows it; one file can differ from
