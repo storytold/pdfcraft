@@ -2,8 +2,9 @@
 //! how it survives a restart, and how documents open with it.
 
 use crate::support::AppHarness as _;
+use egui::accesskit::Role;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT as _, Queryable};
 use pdfcraft_render::ReadingColors;
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -330,5 +331,83 @@ fn reading_colours_seed_on_open() {
     h.run_steps(1);
     for view in &h.state().views {
         assert_eq!(h.state().session.reading_colors(view.id), Some(ReadingColors::default()));
+    }
+}
+
+/// Preferences open over a document, with Custom reading colours chosen and the Text colour's
+/// swatch pressed, by a click or `by_keyboard`: the colour picker is open.
+fn text_colour_picker(by_keyboard: bool) -> Harness<'static, PdfCraftApp> {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf()).expect("opens");
+            app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    pick_reading_colours(&mut h, "Custom");
+    h.get_by_role_and_label(Role::ColorWell, "Text").scroll_to_me();
+    h.run_steps(3);
+    if by_keyboard {
+        h.get_by_role_and_label(Role::ColorWell, "Text").focus();
+        h.run_steps(2);
+        assert!(h.get_by_role_and_label(Role::ColorWell, "Text").is_focused(), "the swatch takes the focus");
+        h.key_press(egui::Key::Enter);
+    } else {
+        h.get_by_role_and_label(Role::ColorWell, "Text").click();
+    }
+    h.run_steps(4);
+    h
+}
+
+/// The open colour picker, a dialog named by the row it was opened from.
+fn picker<'h>(h: &'h Harness<'static, PdfCraftApp>) -> Option<egui_kittest::Node<'h>> {
+    h.query_by_role_and_label(Role::Dialog, "Text")
+}
+
+// #10210: the picker opened from Preferences took no clicks, so the custom colour never changed.
+#[test]
+fn custom_reading_colour_is_picked_in_the_colour_picker() {
+    let mut h = text_colour_picker(false);
+    let before = h.state().reading_colors.params.expect("custom colours").text;
+    let area = picker(&h).expect("the colour picker opened").get_by_role_and_label(Role::Slider, "Saturation and brightness X");
+    assert!(!area.accesskit_node().is_disabled(), "the picker's colour area takes input");
+    area.click();
+    h.run_steps(3);
+    picker(&h).expect("a click in the area keeps the picker open").get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(picker(&h).is_none(), "OK closes the picker");
+    assert!(h.query_by_role_and_label(Role::Dialog, "Preferences").is_some(), "OK in the picker leaves Preferences open");
+    let after = h.state().reading_colors.params.expect("custom colours").text;
+    assert_ne!(after, before, "the picked colour is the custom text colour");
+    // Preferences apply live: the open document reads with the new colour too.
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.reading_colors(id), Some(h.state().reading_colors));
+    let swatch = h.get_by_role_and_label(Role::ColorWell, "Text").value();
+    assert_eq!(swatch.as_deref(), Some(format!("#{:02x}{:02x}{:02x}", after[0], after[1], after[2]).as_str()), "the row shows it");
+}
+
+// Opened from the keyboard, the picker takes the focus, and Cancel or Escape close it without a
+// change, handing the focus back to the swatch that opened it.
+#[test]
+fn colour_picker_closes_by_cancel_and_escape_and_gives_focus_back() {
+    for close in ["Cancel", "Escape"] {
+        let mut h = text_colour_picker(true);
+        let before = h.state().reading_colors;
+        let dialog = picker(&h).expect("the colour picker opened");
+        assert!(dialog.query_by(|n| n.is_focused()).is_some(), "{close}: the focus moves into the picker");
+        if close == "Cancel" {
+            dialog.get_by_label("Cancel").click();
+        } else {
+            h.key_press(egui::Key::Escape);
+        }
+        h.run_steps(4);
+        assert!(picker(&h).is_none(), "{close} closes the picker");
+        assert!(h.query_by_role_and_label(Role::Dialog, "Preferences").is_some(), "{close}: Preferences stays open");
+        assert_eq!(h.state().reading_colors, before, "{close} keeps the colour");
+        assert!(h.get_by_role_and_label(Role::ColorWell, "Text").is_focused(), "{close}: the focus is back on the swatch");
     }
 }

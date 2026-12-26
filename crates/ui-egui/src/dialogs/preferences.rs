@@ -39,6 +39,8 @@ pub struct PreferencesSession {
     host: DialogHost,
     /// The colours the picker answered, waiting for `Prefs::nested` to write them into the draft.
     answers: Answers,
+    /// The control that had the focus when the picker opened, which takes it back once the picker has closed.
+    opener: Option<egui::Id>,
     /// The AI Integrations page, where the window lets agents in.
     #[cfg(not(target_arch = "wasm32"))]
     agents: Option<AgentsPart>,
@@ -217,6 +219,7 @@ impl PreferencesSession {
             selection: SelectionChange::default(),
             host: DialogHost::new(),
             answers: Answers::default(),
+            opener: None,
             #[cfg(not(target_arch = "wasm32"))]
             agents: app.agents_page_state().map(AgentsPart::new),
         }
@@ -417,10 +420,13 @@ impl PdfCraftApp {
             agents.refresh(self);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        let PreferencesSession { state, draft, selection, host, answers, agents } = &mut session;
+        let PreferencesSession { state, draft, selection, host, answers, opener, agents } = &mut session;
         #[cfg(target_arch = "wasm32")]
-        let PreferencesSession { state, draft, selection, host, answers } = &mut session;
+        let PreferencesSession { state, draft, selection, host, answers, opener } = &mut session;
         let ctx = ui.ctx().clone();
+        // The window keeps its body disabled through the pass the picker closes in, so the focus cannot go back to
+        // the swatch then; it goes back in the next pass, once the body has shown the swatch enabled.
+        let picker_closed = host.is_empty();
         let output = {
             #[cfg_attr(target_arch = "wasm32", allow(unused_mut))]
             let mut prefs = Prefs::new(self, draft, selection, host, answers, &ctx);
@@ -436,7 +442,11 @@ impl PdfCraftApp {
                 .embedded()
                 .show(ui, &mut prefs)
         };
+        if picker_closed && let Some(id) = opener.take() {
+            craft::ui::runtime::focus::request(&ctx, craft::ui::runtime::focus::FocusTarget::Id(id));
+        }
         if let Some(request) = output.pick_color {
+            *opener = ctx.memory(|memory| memory.focused());
             let answers = Arc::clone(answers);
             let key = request.key.clone();
             self.open_colour_picker(PickerHost::Window(host), request, move |_, _, colour| {
@@ -874,8 +884,17 @@ impl PreferencesModel for Prefs<'_> {
         }
     }
 
+    /// Runs the colour picker the window opened and writes the colour it answered into the draft.
     fn nested(&mut self, ui: &mut Ui) {
-        self.host.run(ui);
+        // The window disables its body while the picker is open, and a picker shown in that body took no input
+        // (#10210). Shown from a root `Ui` of its own it takes input, and still stacks over the window, the layer whose
+        // body opens it.
+        let builder = egui::UiBuilder::new().layer_id(ui.layer_id()).max_rect(ui.max_rect());
+        let mut own = Ui::new(ui.ctx().clone(), ui.scope_id().with("nested-dialogs"), builder);
+        self.host.run(&mut own);
+        for (then, colour) in self.app.colour_picks.take_answers(self.host) {
+            then(self.app, self.ctx, colour);
+        }
         let answered = self.answers.lock().map(|mut queue| std::mem::take(&mut *queue)).unwrap_or_default();
         for (key, colour) in answered {
             self.set_color(&key, colour);
