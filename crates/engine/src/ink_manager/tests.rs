@@ -319,9 +319,7 @@ fn a_page_whose_content_cannot_be_read_refuses_a_conversion_the_other_pages_coul
 }
 
 #[test]
-fn a_page_whose_content_cannot_be_read_does_not_stop_an_ink_nothing_paints_with() {
-    // Silver is defined on the unreadable page, but converting it is still refused: what is on that page is unknown.
-    // An ink with no unreadable content at all is the no-op `a_step_that_changes_nothing_is_dropped_instead_of_failing_the_run` keeps.
+fn an_alias_plans_even_when_a_page_cannot_be_read() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("broken.pdf", None, Arc::new(two_gold_pages(true)), None).expect("opens");
     let alias = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")]));

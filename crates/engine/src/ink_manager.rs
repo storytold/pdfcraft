@@ -160,8 +160,8 @@ impl Session {
     ///
     /// [`EditError::ReadOnly`] when the document can't be edited, [`EditError::Invalid`] with the
     /// reason when the document is signed, its permissions don't allow changing it (or, for a
-    /// conversion, its comments and form fields), the
-    /// choices are refused, or a step can't be run completely or would leave a chosen ink alone.
+    /// conversion, its comments and form fields), the choices are refused, or a step can't be run
+    /// completely or would leave a chosen ink alone.
     pub fn plan_ink_choices(&self, id: DocId, choices: &InkChoices) -> Result<InkPlan, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
