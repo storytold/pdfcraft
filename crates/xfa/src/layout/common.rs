@@ -303,13 +303,13 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
-/// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
-/// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
-/// date: the raw value stands then.
+/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+/// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     let first = picture.split('|').next()?.trim();
+    if first.starts_with("datetime.") {
+        return predefined_datetime(first, raw);
+    }
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {
         return None;
@@ -329,6 +329,25 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     }
     let shown = iso_to_pattern(raw, &pattern);
     (shown != raw).then_some(shown)
+}
+
+/// Built-in en_US combined pictures (XFA 3.3, pp. 1155–1156). Long and full require
+/// a zone name. Only format local values here, so no zone is lost or invented.
+fn predefined_datetime(picture: &str, raw: &str) -> Option<String> {
+    let output = match picture {
+        "datetime.short{}" => "%-m/%-d/%y %-I:%M %p",
+        "datetime.medium{}" | "datetime.default{}" => "%b %-d, %Y %-I:%M:%S %p",
+        _ => return None,
+    };
+    let input = match raw.len() {
+        19 => "%Y-%m-%dT%H:%M:%S",
+        16 => "%Y-%m-%dT%H:%M",
+        15 => "%Y%m%dT%H%M%S",
+        13 => "%Y%m%dT%H%M",
+        _ => return None,
+    };
+    let local = chrono::NaiveDateTime::parse_from_str(raw, input).ok()?;
+    (local.format(input).to_string() == raw).then(|| local.format(output).to_string())
 }
 
 /// The native PDF action a button's click script amounts to (a reset, print, save or link),

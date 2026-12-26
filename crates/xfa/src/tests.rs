@@ -1755,6 +1755,27 @@ fn datasets_parse_into_a_tree_and_som_paths_find_their_nodes() {
     assert!(parse_datasets("<xdp:xdp xmlns:xdp=\"x\"/>").is_none());
 }
 
+#[test]
+fn predefined_datetime_pictures_show_both_parts_of_a_local_value() {
+    let shown = crate::formatted_value;
+    let raw = "2024-02-29T13:05:09";
+    assert_eq!(shown("datetime.short{}|datetime.medium{}", raw).as_deref(), Some("2/29/24 1:05 PM"));
+    assert_eq!(shown("datetime.medium{}", raw).as_deref(), Some("Feb 29, 2024 1:05:09 PM"));
+    assert_eq!(shown("datetime.default{}", "20240229T130509"), shown("datetime.medium{}", raw));
+    for invalid in [
+        "2023-02-29T13:05:09",
+        "2024-02-29T24:05:09",
+        "2024-02-29",
+        "13:05:09",
+        "2024-02-29T13:05:09Z",
+        " 2024-02-29T13:05:09",
+        "2024-02-29T13:05:09 ",
+    ] {
+        assert_eq!(shown("datetime.short{}", invalid), None, "{invalid}");
+    }
+    assert_eq!(shown("datetime.long{}", raw), None, "no zone name available");
+}
+
 /// ISO dates convert to and from the date patterns fields show; text that isn't a date is left
 /// alone or refused.
 #[test]
