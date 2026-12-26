@@ -232,18 +232,23 @@ fn the_merge_dialog_is_modal_and_opening_another_document_waits_until_it_is_clos
     from_row_menu(&mut h, "Red", MERGE);
     h.get_by_role_and_label(Role::CheckBox, "Green").click();
     h.run_steps(2);
-    let second = build(&objects(ORDER));
-    h.state_mut().open_bytes(&egui::Context::default(), "second.pdf", None, second).unwrap();
-    h.run_steps(6);
-    h.get_by_label("Merge these layers into it");
+    let path = std::env::temp_dir().join(format!("pdfcraft-merge-modal-{}.pdf", std::process::id()));
+    std::fs::write(&path, build(&objects(ORDER))).unwrap();
+    h.state_mut().open_path(path.to_str().unwrap());
+    // Long enough for the background open to finish: it still waits for the dialog.
+    for _ in 0..40 {
+        std::thread::sleep(std::time::Duration::from_millis(25));
+        h.run_steps(1);
+    }
+    h.get_by_role_and_label(Role::CheckBox, "Green");
     assert_eq!(h.state().views.len(), 1, "the second document is held while the dialog is up");
     let first = h.state().views[0].id;
     assert_eq!(h.state().session.get(first).unwrap().info.layers.len(), 2);
     assert_eq!(h.state().session.get(first).unwrap().can_undo(), None);
     h.get_by_label("Cancel").click();
-    h.run_steps(30);
-    assert!(h.query_by_label("Merge these layers into it").is_none(), "Cancel closed the dialog");
-    assert_eq!(h.state().views.len(), 2, "the held document opens once the dialog is closed");
+    crate::support::wait_until(&mut h, "the held document", |app| app.views.len() == 2);
+    assert!(h.query_by_role_and_label(Role::CheckBox, "Green").is_none(), "Cancel closed the dialog");
+    let _ = std::fs::remove_file(&path);
     assert_eq!(h.state().session.get(first).unwrap().info.layers.len(), 2, "cancelled: nothing merged");
 }
 
