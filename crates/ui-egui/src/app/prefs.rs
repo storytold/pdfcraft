@@ -108,7 +108,8 @@ impl PdfCraftApp {
     /// fails is logged: the preferences stay in the app and the next save tries again.
     pub(crate) fn save_settings(&mut self) {
         let snapshot = self.settings_snapshot();
-        if let Some(store) = self.settings.as_mut() {
+        if let Some(store) = &self.settings {
+            let mut store = store.lock();
             store.set(snapshot);
             if let Err(e) = store.flush() {
                 log::warn!("the preferences could not be written: {e}");
@@ -277,7 +278,7 @@ impl PdfCraftApp {
 
     /// Hands the app the settings store it saves the preferences to from now on (the launch opens it).
     pub fn attach_settings(&mut self, store: settings::Store) {
-        self.settings = Some(store);
+        self.settings = Some(craft::settings::SharedSettings::new(store));
     }
 
     /// Applies settings the store or an import produced. A value that is absent keeps what the app

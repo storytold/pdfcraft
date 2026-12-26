@@ -359,6 +359,129 @@ fn watermark_and_background_dialogs() {
     assert_eq!(marks(&h).len(), 2);
 }
 
+fn name_watermark_preset(h: &mut Rig, command: &str, name: &str) {
+    // The child dialog's name is entered using the keyboard.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, command).click();
+    h.steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").focus();
+    h.steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.steps(1);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Name").type_text(name);
+    h.steps(1);
+    h.key_press(egui::Key::Enter);
+    h.steps(4);
+}
+
+#[test]
+fn watermark_presets_survive_restart_with_source_and_appearance() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-watermark-presets-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let store = || pdfcraft_ui_egui::settings::Store::open_with(craft::settings::OpenOptions::new(craft::settings::Location::Dir(dir.clone()))).0;
+    let mut image = std::io::Cursor::new(Vec::new());
+    image::DynamicImage::ImageRgba8(image::RgbaImage::from_pixel(2, 2, image::Rgba([255, 0, 0, 255])))
+        .write_to(&mut image, image::ImageFormat::Png)
+        .unwrap();
+    let png = image.into_inner();
+    let source_pdf = content_fixture();
+    let files = Arc::new(craft::host::ScriptedFiles::answering([
+        craft::host::Picked::Contents(vec![("seal.png".into(), png.clone())]),
+        craft::host::Picked::Contents(vec![("source.pdf".into(), source_pdf.clone())]),
+    ]));
+    let mut h = harness_with_files(FIXTURE.to_vec(), files);
+    h.state_mut().attach_settings(store());
+    assert!(h.execute("edit.watermark"));
+    h.steps(2);
+    let kind = MarkKind::Watermark;
+    for (key, value) in [
+        ("wm.text", json!("Review copy")),
+        ("wm.fit", json!(false)),
+        ("wm.size", json!(42)),
+        ("marks.wm.colour", json!([1.0, 0.0, 0.0])),
+        ("wm.rotation", json!(-45)),
+        ("wm.opacity", json!(55)),
+        ("wm.behind", json!("above")),
+        ("wm.offset.0", json!(15)),
+        ("wm.offset.1", json!(-10)),
+    ] {
+        set_field(&mut h, kind, key, value);
+    }
+    name_watermark_preset(&mut h, "Save preset…", "Review");
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "File").click();
+    h.steps(2);
+    h.get_by_label("Browse…").click();
+    h.steps(3);
+    set_field(&mut h, kind, "file.scale", json!(45));
+    set_field(&mut h, kind, "wm.opacity", json!(40));
+    name_watermark_preset(&mut h, "Save preset…", "Small seal");
+    h.get_by_label("Browse…").click();
+    h.steps(3);
+    set_field(&mut h, kind, "file.page", json!(2));
+    name_watermark_preset(&mut h, "Save preset…", "Letterhead");
+    h.get_by_label("Cancel").click();
+    h.steps(3);
+    assert!(marks(&h).is_empty(), "saving a preset does not edit the document");
+    drop(h);
+
+    // Reopen with an empty file picker and a different target range.
+    let mut h = harness();
+    h.state_mut().attach_settings(store());
+    assert!(h.execute("edit.watermark"));
+    h.steps(3);
+    let range = PageRange { scope: PageScope::Range, from: 2, to: Some(2), subset: Subset::All };
+    set_range(&mut h, kind, range.clone());
+    set_field(&mut h, kind, "preset", json!("Review"));
+    let f = fields(&h, kind);
+    assert_eq!(f.text("source"), Some("text"));
+    assert_eq!(f.text("wm.text"), Some("Review copy"));
+    assert_eq!(f.bool("wm.fit"), Some(false));
+    assert_eq!(f.number("wm.size"), Some(42.0));
+    assert_eq!(f.number("wm.rotation"), Some(-45.0));
+    assert!((f.number("wm.opacity").unwrap() - 55.0).abs() < 1e-8);
+    assert_eq!(f.number("wm.offset.0"), Some(15.0));
+    assert_eq!(f.number("wm.offset.1"), Some(-10.0));
+    assert_eq!(h.state().marks_draft.wm.color, [1.0, 0.0, 0.0]);
+    assert_eq!(PageRangeOptions::value(&f, "range"), Some(range));
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(marks(&h), [kind]);
+
+    assert!(h.execute("edit.watermark.update"));
+    h.steps(3);
+    set_field(&mut h, kind, "preset", json!("Letterhead"));
+    let f = fields(&h, kind);
+    assert_eq!(f.bool("file.is_pdf"), Some(true));
+    assert_eq!(f.int("file.page"), Some(2));
+    assert_eq!(h.state().marks_draft.file.as_ref().unwrap().1.as_slice(), source_pdf);
+    name_watermark_preset(&mut h, "Rename preset…", "Second page");
+    assert_eq!(fields(&h, kind).text("preset"), Some("Second page"));
+    h.get_by_label("Delete preset").click();
+    h.steps(3);
+    assert_eq!(h.state().marks_draft.file.as_ref().unwrap().1.as_slice(), source_pdf, "deleting a preset keeps the current draft");
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().dialogs.set_json_field(&ctx, dialog_of(kind), "preset", json!("Second page")).is_err());
+    set_field(&mut h, kind, "preset", json!("Small seal"));
+    let f = fields(&h, kind);
+    assert_eq!(f.text("source"), Some("file"));
+    assert_eq!(f.text("file.path"), Some("seal.png"));
+    assert_eq!(f.bool("file.is_pdf"), Some(false));
+    assert_eq!(f.number("file.scale"), Some(45.0));
+    assert_eq!(f.number("wm.opacity"), Some(40.0));
+    let (name, bytes) = h.state().marks_draft.file.as_ref().unwrap();
+    assert_eq!(name, "seal.png");
+    assert_eq!(bytes.as_slice(), png);
+    wait_for(&mut h, "the saved seal", one_mark);
+    h.get_by_label("OK").click();
+    h.steps(4);
+    assert!(!is_open(&h));
+    assert_eq!(marks(&h), [kind]);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().can_undo(), Some("Update watermark"));
+    drop(h);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn multiline_watermark_keeps_dialog_controls_visible() {
     let mut h = harness();
