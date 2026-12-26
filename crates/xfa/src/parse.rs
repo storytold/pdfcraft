@@ -245,6 +245,52 @@ fn parse_relevant(s: Option<&str>) -> (Option<bool>, Option<String>) {
     (print, other)
 }
 
+/// Explicit XFA config views, applied before creating template objects (XFA 3.3 pp. 69–70).
+#[derive(Default)]
+struct ActiveViews(std::collections::BTreeSet<String>);
+
+impl ActiveViews {
+    fn from_xdp(root: XmlNode) -> Result<Self, XfaError> {
+        // Only the config packet in the XDP envelope may choose a view, never a data node.
+        if root.tag_name().name() != "xdp" {
+            return Ok(Self::default());
+        }
+        let config = children(root, "config").find(|n| n.tag_name().namespace().is_none_or(|ns| ns.contains("/schema/xci/")));
+        let relevant = config.and_then(|c| child(c, "common")).and_then(|c| child(c, "template")).and_then(|t| child(t, "relevant"));
+        let Some(relevant) = relevant else { return Ok(Self::default()) };
+        let text = text_of(relevant);
+        if text.len() >= MAX_TEXT {
+            return Err(XfaError::TooLarge("the config relevant view list is too long".into()));
+        }
+        let mut views = std::collections::BTreeSet::new();
+        for token in text.split_whitespace() {
+            if token.starts_with('-') {
+                return Err(XfaError::Malformed("the config relevant view list contains an exclusion".into()));
+            }
+            views.insert(token.to_string());
+            if views.len() > 64 {
+                return Err(XfaError::TooLarge("the config names more than 64 relevant views".into()));
+            }
+        }
+        Ok(Self(views))
+    }
+
+    fn includes(&self, n: XmlNode) -> bool {
+        self.0.is_empty()
+            || n.attribute("relevant").unwrap_or_default().split_whitespace().all(|token| {
+                if let Some(excluded) = token.strip_prefix('-') {
+                    !self.0.contains(excluded)
+                } else {
+                    self.0.contains(token.strip_prefix('+').unwrap_or(token))
+                }
+            })
+    }
+
+    fn value<'a>(&self, n: XmlNode<'a>) -> Option<XmlNode<'a>> {
+        children(n, "value").find(|v| self.includes(*v))
+    }
+}
+
 /// `rotate` as quarter turns (XFA 3.3: degrees counter-clockwise, a multiple of 90, `deg` optional):
 /// anything else leaves the object as it stands.
 fn quarter_turns(rotate: Option<&str>) -> u8 {
@@ -256,10 +302,10 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
 }
 
 /// What element `n` shares with every container and leaf ([`Common`]).
-fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
+fn parse_common(n: XmlNode, warnings: &mut Vec<String>, views: &ActiveViews) -> Common {
     let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
     Common {
-        props: std::sync::Arc::new(parse_props(n, warnings)),
+        props: std::sync::Arc::new(parse_props(n, warnings, views)),
         name: n.attribute("name").map(str::to_string).filter(|s| !s.is_empty()),
         id: n.attribute("id").map(str::to_string),
         x: attr_measure(n, "x"),
@@ -274,7 +320,7 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         max_h: attr_measure(n, "maxH"),
         presence: Presence::parse(n.attribute("presence")),
         relevant,
-        relevant_other,
+        relevant_other: if views.0.is_empty() { relevant_other } else { None },
         margin: parse_margin(child(n, "margin")),
         border: parse_border(child(n, "border")),
         font: parse_font(child(n, "font")),
@@ -426,7 +472,7 @@ fn items_prop(n: XmlNode, b: &mut PropBudget) -> Option<Prop> {
 /// [`MAX_ITEM_LISTS`] `items` as lists (see [`items_prop`]), `extras` only as the object's own, the XHTML
 /// of `exData` not at all, and of `value` only its content element's tag and attributes (the
 /// data is the object's value, read elsewhere).
-fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
+fn parse_props(n: XmlNode, warnings: &mut Vec<String>, views: &ActiveViews) -> Props {
     /// The property elements under `n`, whose tag is `within` (empty for the object itself):
     /// `extras` in the object and inside one (forms keep named values there), `script` in a
     /// `validate` or a `calculate` (XFA 3.3 p. 880, p. 641, p. 827).
@@ -444,7 +490,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
         })
     }
     /// `n` as a property, `depth` below the object; `bare`: its tag and attributes only.
-    fn prop(n: XmlNode, depth: usize, bare: bool, b: &mut PropBudget) -> Option<Prop> {
+    fn prop(n: XmlNode, depth: usize, bare: bool, b: &mut PropBudget, views: &ActiveViews) -> Option<Prop> {
         if depth > MAX_PROP_DEPTH || b.elements == 0 {
             b.cut = true;
             return None;
@@ -478,7 +524,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
             }
             return Some(p);
         }
-        let mut kids = elements(n, p.tag.as_str()).peekable();
+        let mut kids = elements(n, p.tag.as_str()).filter(|c| c.tag_name().name() != "value" || views.includes(*c)).peekable();
         if kids.peek().is_none() {
             // The element's own text only: not that of children left out (an `extras`, a
             // `script`), and no more than the budget holds.
@@ -510,7 +556,7 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
                     continue;
                 }
             }
-            match prop(k, depth + 1, content_only, b) {
+            match prop(k, depth + 1, content_only, b, views) {
                 Some(c) => p.children.push(c),
                 None => break,
             }
@@ -526,12 +572,12 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     let bulky = |c: &XmlNode| matches!(c.tag_name().name(), "desc" | "extras");
     let first = elements(n, "").filter(|c| PROP_TAGS.contains(&c.tag_name().name()) && !bulky(c));
     let mut lists = 0usize;
-    for c in first.chain(elements(n, "").filter(bulky)) {
+    for c in first.chain(elements(n, "").filter(bulky)).filter(|c| c.tag_name().name() != "value" || views.includes(*c)) {
         let p = if c.tag_name().name() == "items" && lists < MAX_ITEM_LISTS {
             lists += 1;
             items_prop(c, &mut b)
         } else {
-            prop(c, 1, false, &mut b)
+            prop(c, 1, false, &mut b, views)
         };
         match p {
             Some(p) => out.push(p),
@@ -764,7 +810,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
     Value::Empty
 }
 
-fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Caption> {
+fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>, views: &ActiveViews) -> Option<Caption> {
     let n = n?;
     Some(Caption {
         placement: match n.attribute("placement") {
@@ -778,7 +824,7 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         // the caption's reserve).
         reserve: attr_measure(n, "reserve").filter(|r| *r > 0.0),
         presence: Presence::parse(n.attribute("presence")),
-        value: parse_value(child(n, "value"), warnings),
+        value: parse_value(views.value(n), warnings),
         font: parse_caption_font(child(n, "font")),
         para: parse_para(child(n, "para")),
     })
@@ -832,7 +878,7 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
 
 /// A `<field>` element as the model's [`Field`]: its widget kind, caption, value, items,
 /// pictures (edit and data), scripts and access.
-fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
+fn parse_field(n: XmlNode, warnings: &mut Vec<String>, views: &ActiveViews) -> Field {
     let ui = child(n, "ui");
     let ui_el = ui.and_then(|u| u.children().find(|c| c.is_element() && c.tag_name().name() != "extras" && c.tag_name().name() != "picture"));
     let kind = match ui_el.map(|e| e.tag_name().name()) {
@@ -848,7 +894,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         Some("passwordEdit") => Ui::PasswordEdit,
         Some(_) => Ui::Unknown,
     };
-    let value_el = child(n, "value");
+    let value_el = views.value(n);
     let max_chars = value_el
         .and_then(|v| child(v, "text"))
         .and_then(|t| t.attribute("maxChars"))
@@ -882,7 +928,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
     Field {
-        common: parse_common(n, warnings),
+        common: parse_common(n, warnings, views),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
@@ -890,7 +936,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
-        caption: parse_caption(child(n, "caption"), warnings),
+        caption: parse_caption(child(n, "caption"), warnings, views),
         value: parse_value(value_el, warnings),
         items,
         item_values,
@@ -959,14 +1005,15 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
     Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
 }
 
-fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
+fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize, views: &ActiveViews) -> PageSet {
     let mut areas = Vec::new();
-    for pa in children(n, "pageArea") {
+    for pa in children(n, "pageArea").filter(|p| views.includes(*p)) {
         let medium = child(pa, "medium");
         let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
         let long = medium.and_then(|m| attr_measure(m, "long")).unwrap_or(792.0).clamp(1.0, 14_400.0);
         let (width, height) = if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) };
         let mut content: Vec<Rect> = children(pa, "contentArea")
+            .filter(|c| views.includes(*c))
             .map(|c| {
                 Rect::new(
                     attr_measure(c, "x").unwrap_or(0.0),
@@ -978,6 +1025,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
             .take(MAX_CONTENT_AREAS + 1)
             .collect();
         let content_names: Vec<(Option<String>, Option<String>)> = children(pa, "contentArea")
+            .filter(|c| views.includes(*c))
             .take(MAX_CONTENT_AREAS)
             .map(|c| (c.attribute("name").map(str::to_string), c.attribute("id").map(str::to_string)))
             .collect();
@@ -995,7 +1043,7 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         if content.is_empty() {
             content.push(Rect::new(0.0, 0.0, width, height));
         }
-        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
+        let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned, views)).collect();
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
         let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
@@ -1013,9 +1061,9 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         });
     }
     // Nested page sets: take their areas too.
-    for ps in children(n, "pageSet") {
+    for ps in children(n, "pageSet").filter(|p| views.includes(*p)) {
         if depth < MAX_DEPTH {
-            areas.extend(parse_page_set(ps, warnings, depth + 1).areas);
+            areas.extend(parse_page_set(ps, warnings, depth + 1, views).areas);
         }
     }
     PageSet { areas }
@@ -1024,16 +1072,16 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
 /// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
 /// on from its container, in place of its own.
-fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>) -> Subform {
-    let common = parse_common(n, warnings);
+fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layout: Option<Layout>, views: &ActiveViews) -> Subform {
+    let common = parse_common(n, warnings, views);
     let layout = set_layout.unwrap_or_else(|| Layout::parse(n.attribute("layout")));
     let mut children_out = Vec::new();
     let mut page_set = None;
-    for c in n.children().filter(|c| c.is_element()) {
+    for c in n.children().filter(|c| c.is_element() && views.includes(*c)) {
         match c.tag_name().name() {
-            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1)),
+            "pageSet" => page_set = Some(parse_page_set(c, warnings, depth + 1, views)),
             _ => {
-                if let Some(node) = parse_node(c, warnings, depth + 1, layout) {
+                if let Some(node) = parse_node(c, warnings, depth + 1, layout, views) {
                     children_out.push(node);
                 }
             }
@@ -1102,31 +1150,31 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
 /// with what it holds), or `None` for anything else and past [`MAX_DEPTH`] levels. What can't be
 /// read faithfully is noted in `warnings`. `parent`: the layout of the container `c` is in, which
 /// a `subformSet` takes on.
-fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout) -> Option<Node> {
-    if depth > MAX_DEPTH {
+fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layout, views: &ActiveViews) -> Option<Node> {
+    if depth > MAX_DEPTH || !views.includes(c) {
         return None;
     }
     Some(match c.tag_name().name() {
-        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth, None))),
+        "subform" => Node::Subform(Box::new(parse_subform(c, warnings, depth, None, views))),
         // A set of related subforms is transparent to layout (XFA 3.3 p. 357): its members are laid out
         // as its container lays out its own children, at their own positions in a positioned one. In a
         // table or a row they go one under another.
         "subformSet" => {
             let layout = if matches!(parent, Layout::Table | Layout::Row) { Layout::Tb } else { parent };
-            let mut set = parse_subform(c, warnings, depth, Some(layout));
+            let mut set = parse_subform(c, warnings, depth, Some(layout), views);
             set.set = true;
             Node::Subform(Box::new(set))
         }
         "area" => Node::Area(Box::new(Area {
-            common: parse_common(c, warnings),
-            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned)).collect(),
+            common: parse_common(c, warnings, views),
+            children: c.children().filter(|k| k.is_element()).filter_map(|k| parse_node(k, warnings, depth + 1, Layout::Positioned, views)).collect(),
         })),
-        "field" => Node::Field(Box::new(parse_field(c, warnings))),
-        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
+        "field" => Node::Field(Box::new(parse_field(c, warnings, views))),
+        "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings, views), value: parse_value(views.value(c), warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
-            common: parse_common(c, warnings),
+            common: parse_common(c, warnings, views),
             layout: Layout::parse(c.attribute("layout")),
-            fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
+            fields: children(c, "field").filter(|f| views.includes(*f)).map(|f| parse_field(f, warnings, views)).collect(),
             tooltip: child(c, "assist").and_then(|a| child(a, "toolTip")).map(text_of).map(|t| t.trim().to_string()).filter(|t| !t.is_empty()),
             scripts: parse_events(c),
             required: must_be_filled(child(c, "validate")),
@@ -1375,6 +1423,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let doc = crate::xml::Document::parse_with_options(xml, opts()).map_err(|e| XfaError::Malformed(format!("template XML: {e}")))?;
     let root = doc.root_element();
+    let views = ActiveViews::from_xdp(root)?;
     // The XDP's config packet has a <template> element too: the one we want is in the
     // xfa-template namespace, or at least has a subform in it.
     let is_template = |n: &XmlNode| {
@@ -1404,11 +1453,13 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         }
         None => template,
     };
-    let sf = children(template, "subform").next().ok_or_else(|| XfaError::Malformed("the template has no root subform".into()))?;
-    let mut root_sf = parse_subform(sf, &mut warnings, 0, None);
+    let sf = children(template, "subform")
+        .find(|s| views.includes(*s))
+        .ok_or_else(|| XfaError::Malformed("the template has no root subform in the active views".into()))?;
+    let mut root_sf = parse_subform(sf, &mut warnings, 0, None, &views);
     if root_sf.page_set.is_none() {
         // A page set may sit beside the root subform.
-        root_sf.page_set = child(template, "pageSet").map(|ps| parse_page_set(ps, &mut warnings, 0));
+        root_sf.page_set = children(template, "pageSet").find(|p| views.includes(*p)).map(|ps| parse_page_set(ps, &mut warnings, 0, &views));
     }
     // The form packet beside the template holds the state the form was saved in.
     let saved = root

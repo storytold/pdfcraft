@@ -1140,6 +1140,59 @@ fn relevant_template() -> String {
     )
 }
 
+#[test]
+fn configured_relevant_views_filter_objects_before_binding_and_events() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<config xmlns="http://www.xfa.org/schema/xci/3.0/"><common><template><relevant>invoice manager</relevant></template></common></config>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+ <subform name="form" layout="tb">
+  <pageSet relevant="invoice"><pageArea name="invoice"><medium short="8in" long="10in"/>
+   <draw name="receiptHeader" relevant="receipt" w="2in" h="20pt"><value><text>receipt header</text></value></draw>
+  </pageArea></pageSet>
+  <pageSet relevant="receipt"><pageArea name="receipt"><medium short="3in" long="4in"/></pageArea></pageSet>
+  <field name="amount" relevant="receipt" w="2in" h="20pt"><ui><textEdit/></ui><value><text>excluded</text></value>
+   <event activity="initialize"><script>1</script></event></field>
+  <field name="amount" relevant="invoice +manager -receipt" w="2in" h="20pt"><ui><textEdit/></ui><value><text>default</text></value>
+   <event activity="initialize"><script>2</script></event></field>
+  <field name="all" w="2in" h="20pt"><ui><textEdit/></ui><value><text>all</text></value></field>
+  <field name="negative" relevant="-manager" w="2in" h="20pt"><ui><textEdit/></ui></field>
+  <field name="missingPositive" relevant="invoice receipt" w="2in" h="20pt"><ui><textEdit/></ui></field>
+  <subform name="excluded" relevant="receipt" layout="tb">
+   <field name="nested" w="2in" h="20pt"><ui><textEdit/></ui><event activity="initialize"><script>3</script></event></field>
+  </subform>
+  <field name="valueFiltered" w="2in" h="20pt"><ui><textEdit/></ui><value relevant="receipt"><text>discarded default</text></value></field>
+ </subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount>37</amount><negative>retain</negative></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let children = &live.root.children;
+    assert_eq!(children.iter().filter(|n| n.name == "amount").count(), 1);
+    let amount = children.iter().find(|n| n.name == "amount").unwrap();
+    assert_eq!((amount.som.as_str(), amount.value.as_str()), ("form[0].amount[0]", "37"));
+    assert!(children.iter().all(|n| !["negative", "missingPositive", "excluded"].contains(&n.name.as_str())));
+    let value_filtered = children.iter().find(|n| n.name == "valueFiltered").unwrap();
+    assert_eq!(value_filtered.value, "");
+    assert!(value_filtered.props.elements.iter().all(|p| p.tag != "value"));
+    assert_eq!(live.events.iter().map(|e| e.script.as_str()).collect::<Vec<_>>(), ["2"]);
+    let form = layout_xml(xml).unwrap();
+    let page = &form.pages[0];
+    assert_eq!(page.area.as_deref(), Some("invoice"));
+    assert_eq!(widgets(page).iter().map(|w| w.name.as_str()).collect::<Vec<_>>(), ["amount", "all", "valueFiltered"]);
+    assert!(!texts(page).iter().any(|t| t.contains("receipt header")));
+    assert!(!form.warnings.iter().any(|w| w.contains("other than print")), "{:?}", form.warnings);
+    assert_eq!(data.value_at(&[("form".into(), 0), ("negative".into(), 0)]).as_deref(), Some("retain"));
+
+    // An empty config list includes every object, as does a template without a config packet.
+    let all = xml.replace("invoice manager</relevant>", "</relevant>");
+    let (tpl, _) = parse(&all).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    assert_eq!(live.root.children.iter().filter(|n| n.name == "amount").count(), 2);
+    assert!(live.root.children.iter().any(|n| n.name == "excluded"));
+}
+
 /// `relevant` decides printing (`+print` prints even what its presence hides on screen, `-print`
 /// never prints) and presence decides the screen, inside containers too: a field's widget says
 /// where it shows, and a draw shown only on screen or only in print is wrapped as such. A token
