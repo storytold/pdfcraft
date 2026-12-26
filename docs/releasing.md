@@ -74,7 +74,9 @@ deliberately.
 **OCR models:** desktop packaging stages the Scan & OCR models (#103).
 The packaging scripts call `stage_models` (`packaging/env.sh`; `package.ps1` on Windows), which runs `cargo xtask models` to fetch every `kind = "model"` file in `ATTRIBUTION.toml` and verify its SHA-256.
 The current detection and recognition files are `text-detection.onnx` and `text-recognition.onnx`.
-Each model ships with its licence text and the directory's `ATTRIBUTION.txt`, so packaging needs the network.
+Each model ships with its licence text and the directory's `ATTRIBUTION.txt`, so packaging needs the network, or `PDFCRAFT_ASSET_CACHE`.
+A build box without network sets `PDFCRAFT_ASSET_CACHE` to the absolute path of a directory that `cargo xtask models DIR` filled on a connected machine: the xtask copies each file from there instead of downloading it, still verified by SHA-256.
+The path must be absolute because the packaging scripts run the xtask from the repository root, where a relative path would be looked up.
 Upstream announced the legacy RTEN download URLs' brownout in [ocrs #282](https://github.com/robertknight/ocrs/issues/282) on 2026-10-27 and directs consumers to the ONNX models.
 
 Runtime discovery prefers a complete ONNX detection/recognition pair within each directory, then a complete legacy `text-detection.rten` / `text-recognition.rten` pair.
