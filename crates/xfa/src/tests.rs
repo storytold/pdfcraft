@@ -741,6 +741,75 @@ fn dynamic_rendering_is_read_from_the_configuration_only() {
     assert!(required("<config><acrobat><acrobat7><dynamicRender>required</dynamicRender></acrobat7></acrobat></config>"), "a bare config packet");
 }
 
+#[test]
+fn laid_out_text_and_widgets_have_parent_tree_entries_on_their_new_pages() {
+    let xml = template(2);
+    let (tpl, _) = parse(&xml).unwrap();
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    let root = doc.root().unwrap();
+    let stale = doc.add(Object::Dict(Dict::new()));
+    doc.update_dict(root, |d| d.set(b"StructTreeRoot".to_vec(), Object::Ref(stale))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut previous = stale;
+    for pass in 0..2 {
+        if pass != 0 {
+            rerender(&mut doc, &tpl).unwrap();
+        }
+        let catalog = doc.get(root);
+        let catalog = catalog.as_dict().unwrap();
+        assert_eq!(catalog.get(b"MarkInfo").unwrap().as_dict().unwrap().get(b"Marked"), Some(&Object::Bool(true)));
+        let tree = catalog.get(b"StructTreeRoot").unwrap().as_ref().unwrap();
+        assert_ne!(tree, previous);
+        previous = tree;
+        let tree = doc.get(tree);
+        let tree = tree.as_dict().unwrap();
+        let document = doc.resolve(tree.get(b"K").unwrap());
+        let elements = document.as_dict().unwrap().get(b"K").unwrap().as_array().unwrap();
+        let parents = doc.resolve(tree.get(b"ParentTree").unwrap());
+        let nums = parents.as_dict().unwrap().get(b"Nums").unwrap().as_array().unwrap();
+        let lookup = |key| nums.chunks_exact(2).find(|p| p[0].as_int() == Some(key)).map(|p| &p[1]).unwrap();
+        let pages = doc.resolve(catalog.get(b"Pages").unwrap());
+        let kids = pages.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+        let mut found_widget = false;
+        for page in kids {
+            let p = doc.resolve(page);
+            let p = p.as_dict().unwrap();
+            assert_eq!(p.name(b"Tabs"), Some(b"S".as_slice()));
+            let stream = doc.resolve(p.get(b"Contents").unwrap());
+            let Object::Stream(stream) = &*stream else { panic!("content stream") };
+            let content = String::from_utf8_lossy(&stream.decoded().unwrap()).into_owned();
+            let spans = lookup(p.int(b"StructParents").unwrap()).as_array().unwrap();
+            assert!(!spans.is_empty());
+            assert_eq!(content.matches("/MCID ").count(), spans.len());
+            for (index, span) in spans.iter().enumerate() {
+                assert!(content.contains(&format!("/MCID {index}>> BDC")));
+                assert!(elements.contains(span));
+                let element = doc.resolve(span);
+                let element = element.as_dict().unwrap();
+                assert_eq!(element.get(b"Pg"), Some(page));
+                assert_eq!(element.int(b"K"), Some(index as i64));
+            }
+            for widget in p.get(b"Annots").and_then(Object::as_array).into_iter().flatten() {
+                let annotation = doc.resolve(widget);
+                let annotation = annotation.as_dict().unwrap();
+                if annotation.name(b"Subtype") != Some(b"Widget") {
+                    continue;
+                }
+                let form = lookup(annotation.int(b"StructParent").unwrap());
+                found_widget = true;
+                assert!(elements.contains(form));
+                let form = doc.resolve(form);
+                let form = form.as_dict().unwrap();
+                assert_eq!(form.name(b"S"), Some(b"Form".as_slice()));
+                let objr = form.get(b"K").unwrap().as_dict().unwrap();
+                assert_eq!(objr.get(b"Obj"), Some(widget));
+                assert_eq!(objr.get(b"Pg"), Some(page));
+            }
+        }
+        assert!(found_widget);
+    }
+}
+
 /// Laying a dynamic form out into its PDF replaces the placeholder page with the template's pages
 /// and adds its fields (a radio group once), keeps the XFA packets and `/NeedsRendering` for Adobe's
 /// viewers, writes each `/DR` font as an object of its own, and marks the form so it isn't laid out
