@@ -117,7 +117,7 @@ impl PdfCraftApp {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use craft::ui::dialog::UnsavedChangesDialog;
+    use craft::ui::dialog::HostedUnsavedChangesDialog;
     use egui_kittest::Harness;
     use egui_kittest::kittest::Queryable;
     use pdfcraft_engine::{Edit, Session};
@@ -225,7 +225,7 @@ mod tests {
         h.run_steps(1);
         h.state_mut().panic_next = None;
         h.run_steps(2);
-        assert!(h.state().dialogs.is_open::<UnsavedChangesDialog>(), "the save question is asked");
+        assert!(h.state().dialogs.is_open::<HostedUnsavedChangesDialog>(), "the save question is asked");
     }
 
     #[test]
