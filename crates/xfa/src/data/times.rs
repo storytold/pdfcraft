@@ -10,14 +10,37 @@ pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 
+/// A standalone time clause and its optional explicit locale (XFA 3.3, pp. 1153–1155).
+/// Recognize the time category even when its symbols need a fallback in the editor.
+fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
+    let first = crate::picture::alternatives(picture).into_iter().next()?;
+    let (qualifier, body) = first.trim().strip_prefix("time")?.split_once('{')?;
+    let locale = match qualifier.trim() {
+        "" => None,
+        q => {
+            let code = q.strip_prefix('(')?.strip_suffix(')')?;
+            if code.split('_').any(|part| part.is_empty() || !part.bytes().all(|b| b.is_ascii_alphanumeric())) {
+                return None;
+            }
+            Some(code)
+        }
+    };
+    let (body, rest) = body.split_once('}')?;
+    rest.trim().is_empty().then_some((locale, body))
+}
+
 /// The Acrobat time pattern (`AFTime_FormatEx` letters: `h`/`hh` and `H`/`HH` hours, `M`/`MM`
 /// minutes, `s`/`ss` seconds, `tt` AM or PM) of an XFA time picture clause such as
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
-    let first = crate::picture::alternatives(picture).into_iter().next()?;
-    let inner = first.trim().strip_prefix("time")?.trim_start().strip_prefix('{')?.strip_suffix('}')?;
+    let (locale, inner) = time_clause(picture)?;
+    // Numeric components use the separators written in the picture. The widget only
+    // knows English AM/PM, so never substitute those for another locale's markers.
+    if inner.contains('A') && locale.is_some_and(|code| !matches!(code, "en" | "en_US")) {
+        return None;
+    }
     let chars: Vec<char> = inner.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -51,9 +74,7 @@ pub(crate) fn is_time_field(f: &Field) -> bool {
 /// Whether the first alternative of `picture` is a time clause alone (`time{…}`), not a date and
 /// time picture such as `time{HH:MM} date{YYYY-MM-DD}`, which stays a date field.
 fn is_time_picture(picture: &str) -> bool {
-    let Some(first) = crate::picture::alternatives(picture).into_iter().next() else { return false };
-    let Some(body) = first.trim().strip_prefix("time").map(str::trim_start).and_then(|b| b.strip_prefix('{')) else { return false };
-    body.split_once('}').is_some_and(|(_, after)| after.trim().is_empty())
+    time_clause(picture).is_some()
 }
 
 /// The pattern a time field is typed in: its edit picture's, else its display picture's, else
@@ -155,6 +176,26 @@ mod tests {
         // Symbols this doesn't read, and pictures that aren't time pictures.
         for p in ["time{HH:MM:SS.FFF}", "time{k:MM}", "time{HH:MM Z}", "date{YYYY-MM-DD}", "time{MM:SS}", "HH:MM", "date{YYYYMMDD}|time{HH:MM}"] {
             assert_eq!(time_letters(p), None, "{p}");
+        }
+    }
+
+    #[test]
+    fn qualified_time_pictures_keep_their_edit_and_display_patterns() {
+        let field = Field {
+            ui: Ui::DateTimeEdit,
+            picture: Some("time(fr_FR){HH.MM.SS}|time{HHMM}".into()),
+            display_picture: Some("time(en_US){h:MM A}".into()),
+            ..Default::default()
+        };
+        assert!(is_time_field(&field));
+        let edit = time_pattern(&field);
+        let canonical = pattern_to_canonical("14.03.05", &edit).unwrap();
+        let display = time_letters(field.display_picture.as_deref().unwrap()).unwrap();
+        assert_eq!(canonical_to_pattern(&canonical, &display), "2:03 PM");
+        assert_eq!(time_letters("time(ja_JP){h:MM A}"), None, "no localized meridiem available");
+        for bad in ["time(){HH:MM}", "time(fr_FR{HH:MM}", "time(fr_FR){HH:MM} date{YYYY}"] {
+            assert!(!is_time_picture(bad), "{bad}");
+            assert_eq!(time_letters(bad), None);
         }
     }
 

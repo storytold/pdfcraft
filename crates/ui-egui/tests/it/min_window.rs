@@ -167,3 +167,132 @@ fn the_stacked_notice_keeps_its_buttons_in_view() {
     }
     assert!(!unlock.intersects(settings), "the buttons do not overlap: {unlock:?} {settings:?}");
 }
+
+/// A document with Tools and page thumbnails open, plus Comments and Layers when requested, each in its own column.
+fn with_panels(size: egui::Vec2, columns: usize) -> Harness<'static, PdfCraftApp> {
+    use craft::behavior::dock::{Action, DockPlacement, Permissions, Target};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+    let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, fixture(3)).unwrap();
+        app.set_option(&egui::Context::default(), "panel", "pages").unwrap();
+        if columns >= 3 {
+            app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+            let to = Target::at(PanelId::Tools, DockPlacement::column(true));
+            std::sync::Arc::make_mut(&mut app.dock)
+                .apply(Action::move_panel(PanelId::Pages, to), false, |_| Permissions::ALL)
+                .expect("the thumbnails take a column beside the tools");
+            app.set_option(&egui::Context::default(), "panel", "pages").unwrap();
+        }
+        if columns >= 4 {
+            let to = Target::at(PanelId::Pages, DockPlacement::column(true));
+            std::sync::Arc::make_mut(&mut app.dock)
+                .apply(Action::move_panel(PanelId::Layers, to), false, |_| Permissions::ALL)
+                .expect("layers take a column beside the thumbnails");
+            app.set_option(&egui::Context::default(), "panel", "layers").unwrap();
+        }
+        app
+    });
+    h.run_steps(8);
+    h
+}
+
+/// The rects of the Tools panel, the pages, and the other open panels.
+fn panel_rects(h: &Harness<'static, PdfCraftApp>) -> (egui::Rect, egui::Rect, Vec<egui::Rect>) {
+    let tools = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
+    let page = h.get_by_role_and_label(Role::Canvas, "Pages").rect();
+    let side = ["Page thumbnails", "Comments", "Layers"]
+        .into_iter()
+        .flat_map(|label| h.query_all_by_role_and_label(Role::TabPanel, label).map(|n| n.rect()))
+        .collect();
+    (tools, page, side)
+}
+
+/// The least width a panel may be cut to in a small window.
+const HARD_FLOOR: f32 = 48.0;
+
+/// Open panels share a small window with the pages: no panel is drawn over another or over the pages, nothing leaves
+/// the window, the pages keep a usable width and each panel keeps room to show something.
+fn assert_pages_keep_their_room(h: &Harness<'static, PdfCraftApp>, window: f32, panels: usize) {
+    let (tools, page, side) = panel_rects(h);
+    assert_eq!(side.len(), panels - 1, "the open panels are found: {side:?}");
+    let all: Vec<egui::Rect> = [tools, page].into_iter().chain(side).collect();
+    for (i, a) in all.iter().enumerate() {
+        assert!(a.left() >= -1.0 && a.right() <= window + 1.0, "a panel leaves the {window} wide window: {a:?}");
+        for b in &all[i + 1..] {
+            let overlap = a.right().min(b.right()) - a.left().max(b.left());
+            assert!(overlap <= 1.0, "two panels overlap by {overlap}: {a:?} {b:?} in {all:?}");
+        }
+    }
+    assert!(page.width() >= (0.4 * window).min(320.0) - 1.0, "the pages are a sliver of the {window} wide window: {page:?}");
+    for (i, panel) in all.iter().enumerate().filter(|(i, _)| *i != 1) {
+        assert!(panel.width() >= HARD_FLOOR - 1.0, "panel {i} is crushed in the {window} wide window: {panel:?}");
+    }
+}
+
+/// What the harness draws, kept for looking at (`PDFCRAFT_SHOTS=dir`).
+fn save_render(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
+    if let Some(dir) = std::env::var_os("PDFCRAFT_SHOTS") {
+        h.render().expect("the render").save(std::path::Path::new(&dir).join(name)).expect("the screenshot is saved");
+    }
+}
+
+#[test]
+fn open_panels_leave_the_pages_a_usable_width_in_a_small_window() {
+    for columns in [2, 3] {
+        for width in [700.0, 560.0, MIN_WINDOW_SIZE[0]] {
+            let mut h = with_panels(egui::vec2(width, 520.0), columns);
+            assert_pages_keep_their_room(&h, width, columns);
+            save_render(&mut h, &format!("after4_kittest_{width}_columns{columns}.png"));
+        }
+    }
+}
+
+#[test]
+fn four_columns_leave_room_for_the_page_at_480_points() {
+    let h = with_panels(egui::vec2(480.0, 520.0), 4);
+    let (tools, page, side) = panel_rects(&h);
+    assert_eq!(side.len(), 3, "the open side panels are found: {side:?}");
+    assert!(page.width() > 0.0, "the page keeps some width: {page:?}");
+    for panel in [tools].into_iter().chain(side) {
+        let overlap = panel.right().min(page.right()) - panel.left().max(page.left());
+        assert!(overlap <= 1.0, "the panel overlaps the page by {overlap}: {panel:?} {page:?}");
+    }
+}
+
+#[test]
+fn a_wide_window_keeps_the_saved_narrow_tools_width() {
+    use craft::behavior::Axis;
+    use craft::behavior::dock::{Column, DockEdge, Group, Layout, Node, SplitSize, Workspace};
+    use pdfcraft_ui_egui::side_panels::PanelId;
+
+    let mut h = harness(egui::vec2(1400.0, 900.0));
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "doc.pdf", None, fixture(3)).unwrap();
+    let width = 53.0;
+    let tools = Column::new(vec![Group::new(vec![PanelId::Tools], 0)]).with_width(width);
+    let root = Node::split(Axis::X, SplitSize::Ratio(0.2), Node::dock(DockEdge::Start, vec![tools]), Node::tabs(vec![PanelId::Document], 0));
+    let saved = serde_json::to_string(&Workspace::new(Layout::new(Some(root), Vec::new()))).expect("save the dock");
+    h.state_mut().dock = std::sync::Arc::new(serde_json::from_str(&saved).expect("restore the dock"));
+    h.run_steps(8);
+    let tools = h.get_by_role_and_label(Role::TabPanel, "All tools").rect();
+    assert!((tools.width() - width).abs() <= 1.0, "the Tools panel keeps its saved width of {width}: {tools:?}");
+}
+
+#[test]
+fn shrinking_the_window_makes_the_panels_give_way_and_widening_it_gives_the_room_back() {
+    let mut h = with_panels(egui::vec2(1400.0, 800.0), 3);
+    let (_, _, wide) = panel_rects(&h);
+    h.set_size(egui::vec2(560.0, 520.0));
+    h.run_steps(8);
+    assert_pages_keep_their_room(&h, 560.0, 3);
+    h.set_size(egui::vec2(1400.0, 800.0));
+    h.run_steps(8);
+    let (_, _, again) = panel_rects(&h);
+    assert!(
+        wide.iter().zip(&again).all(|(was, now)| now.width() >= was.width() - 1.0) && wide.len() == again.len(),
+        "the panels keep their widths once the room is back: {wide:?} then {again:?}"
+    );
+}
