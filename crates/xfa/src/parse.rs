@@ -910,6 +910,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
+        reset_text: None,
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
@@ -1421,7 +1422,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         if let Some(p) = saved_root.attribute("presence") {
             root_sf.common.presence = Presence::parse(Some(p));
         }
-        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
+        let single = root_sf.occur.max == Some(1) && saved_root.attribute("name").is_none_or(|name| Some(name) == sf.attribute("name"));
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"), single);
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1550,12 +1552,37 @@ fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
     }
 }
 
+/// An unbound note has no dataset node. Keep the original value for reset,
+/// even if the saved text is explicitly empty. Never restore a truncated note.
+fn saved_note(saved: XmlNode, f: &mut Field) {
+    if !f.data_unbound || f.ui != Ui::TextEdit || f.numeric || !matches!(f.value, Value::Empty | Value::Text(_)) {
+        return;
+    }
+    let Some(node) = child(saved, "value").and_then(|v| child(v, "text")) else { return };
+    let mut text = String::new();
+    for c in node.children() {
+        if c.is_element() {
+            return;
+        }
+        if c.is_text()
+            && let Some(part) = c.text()
+        {
+            if text.len().saturating_add(part.len()) > MAX_TEXT {
+                return;
+            }
+            text.push_str(part);
+        }
+    }
+    f.reset_text = Some(f.value.plain().unwrap_or_default());
+    f.value = Value::Text(text);
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool, single: bool) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1579,13 +1606,13 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1, auto);
+                apply_saved_state(&mut s.children, c, depth + 1, auto, single && s.occur.max == Some(1));
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1, auto);
+                apply_saved_state(&mut a.children, c, depth + 1, auto, single);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1595,6 +1622,10 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                     f.access = a;
                 }
                 if auto && c.tag_name().name() == "field" {
+                    // A shared template must never copy one record's note to every row.
+                    if single {
+                        saved_note(c, f);
+                    }
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
                 }
                 // A caption a script changed (a button's label, say) is saved as plain text.

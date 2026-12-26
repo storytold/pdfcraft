@@ -766,7 +766,7 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
             if matches!(f.ui, crate::model::Ui::Button | crate::model::Ui::Signature | crate::model::Ui::ImageEdit) {
                 return None;
             }
-            Some(f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default())
+            Some(f.default_plain().map(|v| f.saved_value(v.trim())).unwrap_or_default())
         }
         Node::ExclGroup(g) => Some(
             g.fields
@@ -921,7 +921,7 @@ pub fn embedded_fields(tpl: &Template) -> Vec<(String, String)> {
     crate::data::fields_with_ids(tpl)
         .into_iter()
         .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, f)| (som, f.value.plain().unwrap_or_default()))
+        .map(|(_, som, f)| (som, f.default_plain().unwrap_or_default()))
         .collect()
 }
 

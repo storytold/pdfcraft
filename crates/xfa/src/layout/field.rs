@@ -207,8 +207,8 @@ impl Layouter<'_> {
         let data_value: Option<String> =
             self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         // A choice list's default is a saved value too.
-        let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
-        let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let template_default = f.default_plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
+        let plain_value = data_value.clone().or_else(|| if f.reset_text.is_some() { f.value.plain() } else { template_default.clone() });
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));

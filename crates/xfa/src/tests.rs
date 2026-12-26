@@ -9595,3 +9595,34 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
 }
+
+#[test]
+fn saved_unbound_notes_reopen_without_changing_the_reset_default() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"<field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Prompt</text></value></field>
+        <field name="clear" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Old</text></value></field>
+        <field name="bound" w="2in" h="20pt"><ui><textEdit/></ui><value><text>Original</text></value></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <field name="notes"><value><text>Follow<!-- split --> up</text></value></field>
+        <field name="clear"><value><text/></value></field>
+        <field name="bound"><value><text>Other</text></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let fields = widgets(&form.pages[0]);
+    assert_eq!(fields[0].value.as_deref(), Some("Follow up"));
+    assert_eq!(fields[0].default.as_deref(), Some("Prompt"));
+    assert!(fields[1].value.as_deref().unwrap_or_default().is_empty());
+    assert_eq!(fields[2].value.as_deref(), Some("Original"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let path = "form[0].notes[0]";
+    assert_eq!(node_at(&tree.root, path).unwrap().value, "Follow up");
+    assert_eq!(crate::script::reset_default(&tpl, path).as_deref(), Some("Prompt"));
+    let manual = layout_xml(&xml.replace("auto", "manual")).unwrap();
+    assert_eq!(widgets(&manual.pages[0])[0].value.as_deref(), Some("Prompt"));
+}
