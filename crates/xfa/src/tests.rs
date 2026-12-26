@@ -1173,6 +1173,52 @@ fn relevant_and_presence_say_where_fields_and_draws_show() {
     assert!(warned[0].contains("-screen"), "{warned:?}");
 }
 
+#[test]
+fn legacy_plus_print_honours_the_original_version_and_explicit_overrides() {
+    let base = relevant_template().replacen("</pageSet>", r#"</pageSet><field name="button" w="2in" h="0.3in" relevant="-print"><ui><button/></ui><caption><value><text>Go</text></value></caption></field>"#, 1);
+    let with_pi = |version: &str, flags: &str| {
+        base.replacen(
+            "<subform name=\"form\"",
+            &format!("<?originalXFAVersion http://www.xfa.org/schema/xfa-template/{version}/ {flags}?><subform name=\"form\""),
+            1,
+        )
+    };
+    let with_config = |xml: &str, flag: &str| {
+        xml.replace("</xdp:xdp>", &format!("<config xmlns=\"http://www.xfa.org/schema/xci/3.3/\"><present><behaviorOverride>{flag}</behaviorOverride></present></config></xdp:xdp>"))
+    };
+    let old = with_pi("2.4", "");
+    let off = with_pi("2.4", "LegacyPlusPrint:0");
+    let new_on = with_pi("3.3", "unknown:1 LegacyPlusPrint:1");
+    let nested = base.replacen("<pageSet>", "<?originalXFAVersion http://www.xfa.org/schema/xfa-template/2.1/?><pageSet>", 1);
+    let trailing = base.replacen("</template>", "<?originalXFAVersion http://www.xfa.org/schema/xfa-template/2.4/?></template>", 1);
+    let screen = Views { screen: true, print: false };
+    for (xml, legacy) in [
+        (old.clone(), true),
+        (trailing, true),
+        (off.clone(), false),
+        (new_on.clone(), true),
+        (with_config(&new_on, "LegacyPlusPrint:0"), false),
+        (with_config(&off, "LegacyPlusPrint:1"), true),
+        (with_pi("3.3", ""), false),
+        (nested, false),
+    ] {
+        let form = layout_xml(&xml).unwrap();
+        let widgets = widgets(&form.pages[0]);
+        let views = |name| widgets.iter().find(|widget| widget.name == name).map(|w| w.views);
+        assert_eq!(views("screenOnly"), Some(if legacy { Views::ALL } else { screen }));
+        assert_eq!(views("inScreenBox"), Some(if legacy { Views::ALL } else { screen }));
+        assert_eq!(views("button"), Some(screen), "push buttons retain their own relevant attribute");
+        assert_eq!(views("printOnly"), (!legacy).then_some(Views { screen: false, print: true }));
+        let page = &form.pages[0];
+        let screen_draw = page.items.iter().find_map(|i| match i {
+            Item::Text(s) if s.text.contains("screenDraw") => Some(Views::ALL),
+            Item::Only { views, item } if matches!(item.as_ref(), Item::Text(s) if s.text.contains("screenDraw")) => Some(*views),
+            _ => None,
+        });
+        assert_eq!(screen_draw, Some(if legacy { Views::ALL } else { screen }));
+    }
+}
+
 /// The buttons of an exclusion group show where each one's own `relevant` and presence say,
 /// inside what the group says, as other fields do; a view other than print is warned about.
 #[test]

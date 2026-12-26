@@ -255,6 +255,101 @@ fn quarter_turns(rotate: Option<&str>) -> u8 {
     turns.filter(|t| t.fract() == 0.0).map_or(0, |t| t as u8 % 4)
 }
 
+/// The last explicit value of the legacy print flag in a compatibility instruction or override.
+fn legacy_print_flag(flags: &str) -> Option<bool> {
+    flags.split_whitespace().rev().find_map(|token| match token {
+        "LegacyPlusPrint:1" => Some(true),
+        "LegacyPlusPrint:0" => Some(false),
+        _ => None,
+    })
+}
+
+/// The shared DOM retains element ranges and leaves out processing instructions. Read the
+/// events of the already validated template, before prototype expansion can remove its
+/// instruction, and take the first one that is a direct child of the template, wherever it sits
+/// among the template's children. A similarly named instruction inside a subform or a data
+/// packet is unrelated.
+fn original_print_flag(template: &str) -> bool {
+    use craft_xml::Event;
+    let options = craft_xml::Options { doctype: craft_xml::Doctype::Reject, ..Default::default() };
+    let mut events = options.events(template.as_bytes());
+    if !matches!(events.next(), Ok(Some(Event::Start { .. }))) {
+        return false;
+    }
+    let mut depth = 1usize;
+    while let Ok(Some(event)) = events.next() {
+        match event {
+            Event::Start { .. } => depth += 1,
+            Event::End { .. } => {
+                depth -= 1;
+                if depth == 0 {
+                    break;
+                }
+            }
+            Event::Pi { target, data } if depth == 1 && target == "originalXFAVersion" => {
+                let version = data.split_whitespace().next().unwrap_or_default();
+                let legacy = matches!(
+                    version.strip_prefix("http://www.xfa.org/schema/xfa-template/").and_then(|v| v.strip_suffix('/')),
+                    Some("2.1" | "2.2" | "2.3" | "2.4")
+                );
+                return legacy_print_flag(&data).unwrap_or(legacy);
+            }
+            _ => {}
+        }
+    }
+    false
+}
+
+/// The configuration can set or clear the flag independently of the template's instruction.
+fn legacy_plus_print(xml: &str, root: XmlNode, template: XmlNode) -> bool {
+    let config = (root.tag_name().name() == "xdp")
+        .then(|| child(root, "config"))
+        .flatten()
+        .and_then(|n| child(n, "present"))
+        .and_then(|n| child(n, "behaviorOverride"));
+    config.and_then(|n| legacy_print_flag(&text_of(n))).unwrap_or_else(|| xml.get(template.range()).is_some_and(original_print_flag))
+}
+
+/// LegacyPlusPrint disregards `relevant` on objects other than push buttons. Presence and the
+/// original property attributes are retained. The layout then uses the ordinary presence rule.
+fn apply_legacy_print(form: &mut Subform) {
+    fn clear(common: &mut Common) {
+        common.relevant = None;
+        common.relevant_other = None;
+    }
+    fn field(field: &mut Field) {
+        if field.ui != Ui::Button {
+            clear(&mut field.common);
+        }
+    }
+    fn nodes(children: &mut [Node]) {
+        for node in children {
+            match node {
+                Node::Subform(form) => apply_legacy_print(form),
+                Node::Area(area) => {
+                    clear(&mut area.common);
+                    nodes(&mut area.children);
+                }
+                Node::Draw(draw) => clear(&mut draw.common),
+                Node::Field(f) => field(f),
+                Node::ExclGroup(group) => {
+                    clear(&mut group.common);
+                    for f in &mut group.fields {
+                        field(f);
+                    }
+                }
+            }
+        }
+    }
+    clear(&mut form.common);
+    nodes(&mut form.children);
+    if let Some(pages) = &mut form.page_set {
+        for page in &mut pages.areas {
+            nodes(&mut page.items);
+        }
+    }
+}
+
 /// What element `n` shares with every container and leaf ([`Common`]).
 fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
     let (relevant, relevant_other) = parse_relevant(n.attribute("relevant"));
@@ -1389,6 +1484,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     } else {
         root.children().find(is_template).ok_or_else(|| XfaError::Malformed("no <template> element".into()))?
     };
+    let legacy_print = legacy_plus_print(xml, root, template);
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
     let (expanded, mut warnings) = crate::proto::expand(template);
@@ -1419,6 +1515,9 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             root_sf.common.presence = Presence::parse(Some(p));
         }
         apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
+    }
+    if legacy_print {
+        apply_legacy_print(&mut root_sf);
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
