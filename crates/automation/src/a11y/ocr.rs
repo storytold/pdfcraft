@@ -1,6 +1,25 @@
 use super::{Args, Automation, Result, ToolError, Value, child, failed, json, with_warnings, write_atomic};
 
 impl Automation {
+    #[cfg(target_os = "macos")]
+    pub(crate) fn ocr_install_tesseract(&self, a: &Args) -> Result<Value> {
+        if self.has_file_roots() {
+            return Err(ToolError::InvalidArgs(
+                "system software installation is unavailable when automation file roots are configured; use the desktop command instead".into(),
+            ));
+        }
+        if !a.opt_bool("confirm")?.unwrap_or(false) {
+            return Err(ToolError::InvalidArgs("set confirm to true to install Tesseract with Homebrew".into()));
+        }
+        let result = pdfcraft_engine::ocr::install_tesseract().map_err(failed)?;
+        Ok(json!({
+            "installed": result.installed,
+            "path": result.path,
+            "executable_runnable": result.executable_runnable,
+            "language_data_available": result.language_data_available,
+        }))
+    }
+
     /// The settings every OCR tool shares: dpi, language, the engine/strategy choice, the four
     /// preprocessing flags, the skip flags and the output mode — each named exactly as its tool
     /// schema says. An unknown engine, strategy or mode is an honest error, never a silent
