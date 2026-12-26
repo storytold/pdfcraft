@@ -20,7 +20,8 @@ pub type PagePicture = (usize, pdfcraft_edit::PageImage);
 /// The topmost of `pictures` under user-space point `at` (`[x, y]`). `pictures` is bottom first,
 /// as [`Document::page_pictures_job`] lists them, so the last one that holds `at` wins.
 pub fn picture_at(pictures: &[PagePicture], at: [f64; 2]) -> Option<&PagePicture> {
-    pictures.iter().rev().find(|(_, image)| image.contains(at))
+    let mut windings = pdfcraft_edit::ClipWindings::new();
+    pictures.iter().rev().find(|(_, image)| image.contains_with(at, &mut windings))
 }
 
 /// The pictures on `page`, bottom first: raster images, and Form artwork that holds one.
@@ -57,8 +58,9 @@ impl Document {
     /// [`Document::page_images`]: a raster image, or Form artwork that holds one.
     pub fn page_image_at(&self, page: usize, at: [f64; 2]) -> Option<usize> {
         let editor = self.editor.as_ref()?;
+        let mut windings = pdfcraft_edit::ClipWindings::new();
         self.page_images(page).iter().rposition(|i| {
-            i.contains(at)
+            i.contains_with(at, &mut windings)
                 && match (i.is_form, i.object) {
                     (false, Some(_)) => self.image_shows_at(i, at),
                     (true, Some(form)) => picture_in_form(&editor.cos, form).is_some(),

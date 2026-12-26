@@ -462,6 +462,9 @@ pub(crate) fn row_break(c: char) -> bool {
     matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{001C}'..='\u{001E}' | '\u{2028}' | '\u{2029}')
 }
 
+/// Bytes of candidate lines [`wrap`] measures in all before it stops wrapping.
+const MAX_WRAP_MEASURED: usize = 64 << 20;
+
 /// Greedy word wrapping to `width` with `advance` giving a string's width. Each `\n` starts a
 /// new line. A row may also end inside a word of Chinese or Japanese text ([`crate::linebreak`]);
 /// those pieces join without a space. Every white-space character is written as one space, so
@@ -471,7 +474,16 @@ pub(crate) fn row_break(c: char) -> bool {
 /// one because the next word did not fit, rather than because of a newline; the number is how
 /// many separator characters stood where that wrap fell (0 for a Chinese/Japanese word split,
 /// which has no space of its own; meaningless when the bool is false).
+///
+/// Every piece measures the whole line so far, so a row whose pieces never reach `width` (an
+/// advance of zero or less, from a negative character spacing) costs the square of its length.
+/// The text measured is bounded by [`MAX_WRAP_MEASURED`]; past it the rest of the text is laid
+/// out without wrapping, so no text is dropped.
 pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec<(String, bool, usize)> {
+    wrap_within(text, width, advance, MAX_WRAP_MEASURED)
+}
+
+fn wrap_within(text: &str, width: f64, advance: impl Fn(&str) -> f64, mut measurable: usize) -> Vec<(String, bool, usize)> {
     let mut out = Vec::new();
     for row in text.split('\n') {
         let mut line = String::new();
@@ -493,7 +505,15 @@ pub(super) fn wrap(text: &str, width: f64, advance: impl Fn(&str) -> f64) -> Vec
             for (i, piece) in crate::linebreak::pieces(word).into_iter().enumerate() {
                 let candidate = if i == 0 { format!("{line}{spaces}{piece}") } else { format!("{line}{piece}") };
                 // A row holding only the spaces that indent it doesn't wrap before its first word.
-                if line.chars().any(|c| c != ' ') && advance(&candidate) > width {
+                let too_wide = || advance(&candidate) > width;
+                let fits_not = match measurable.checked_sub(candidate.len()) {
+                    Some(left) if line.chars().any(|c| c != ' ') => {
+                        measurable = left;
+                        too_wide()
+                    }
+                    _ => false,
+                };
+                if fits_not {
                     out.push((std::mem::take(&mut line), soft, wrap_gap));
                     soft = true;
                     // A mid-word piece (i > 0) had no separator of its own; the first piece of a
@@ -597,4 +617,29 @@ pub struct RangeStyle {
     /// Text rise (`Ts`, §9.3.7) in points, positive up: the range draws on a raised or lowered
     /// baseline, as superscript or subscript, with its characters and font unchanged.
     pub rise: Option<f64>,
+}
+
+#[cfg(test)]
+mod wrap_budget_tests {
+    use super::wrap_within;
+
+    /// Measuring is bounded: past the budget a row is not wrapped further, and no text is lost.
+    #[test]
+    fn wrapping_stops_measuring_past_its_budget_and_keeps_all_text() {
+        let text = "ab ".repeat(2000);
+        let measured = std::cell::Cell::new(0usize);
+        let advance = |s: &str| {
+            measured.set(measured.get() + s.len());
+            s.len() as f64
+        };
+        let lines = wrap_within(&text, 10.0, advance, 1 << 30);
+        assert!(lines.len() > 100, "a narrow width wraps");
+        let budget = 20_000;
+        measured.set(0);
+        let lines = wrap_within(&text, 1e9, advance, budget);
+        assert_eq!(lines.len(), 1);
+        assert!(measured.get() <= budget, "{} bytes measured", measured.get());
+        let all: String = wrap_within(&text, 10.0, advance, budget).into_iter().map(|(l, ..)| l).collect::<Vec<_>>().join(" ");
+        assert_eq!(all.split_whitespace().count(), 2000, "no word is dropped");
+    }
 }
