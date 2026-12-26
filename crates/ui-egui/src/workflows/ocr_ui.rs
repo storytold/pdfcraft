@@ -29,7 +29,7 @@ pub enum OcrPages {
 
 /// The dialog's choices (kept between runs, as in Acrobat). The Recognize Text dialog, the OCR
 /// Verify screen and the batch options all read and write this one draft, and it is what the
-/// preferences persist: language, output mode, the four preprocessing flags, engine, strategy
+/// preferences persist: language, dictionary choice, output mode, the four preprocessing flags, engine, strategy
 /// and the three skip flags — never review edits, verified flags or the selection.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrDraft {
@@ -37,6 +37,8 @@ pub struct OcrDraft {
     pub from: usize,
     pub to: usize,
     pub language: String,
+    /// Ask Tesseract to skip its built-in dictionaries while keeping the selected character model.
+    pub disable_dictionaries: bool,
     /// "Downsample to" resolution.
     pub dpi: u32,
     /// Also recognize pages that already have text (pictures on them; their text isn't added again).
@@ -70,6 +72,7 @@ impl Default for OcrDraft {
             from: 1,
             to: 1,
             language: "en".into(),
+            disable_dictionaries: false,
             dpi: 300,
             text_pages: false,
             engine: EngineChoice::default(),
@@ -93,6 +96,7 @@ impl OcrDraft {
         OcrSettings {
             dpi: self.dpi as f32,
             language: self.language.clone(),
+            disable_dictionaries: self.disable_dictionaries,
             engine: self.engine,
             strategy: self.strategy,
             auto_rotate: self.auto_rotate,
@@ -123,6 +127,9 @@ impl OcrDraft {
             // default, not as "Primary only" (which would never bring in the second engine).
             self.strategy = self.engine.default_strategy();
         }
+        if let Some(on) = v["disable_dictionaries"].as_bool() {
+            self.disable_dictionaries = on;
+        }
         if let Some(m) = v["output_mode"].as_str() {
             self.output_mode = OutputMode::parse(m);
         }
@@ -149,6 +156,7 @@ impl OcrDraft {
     pub fn to_pref(&self) -> serde_json::Value {
         serde_json::json!({
             "language": self.language,
+            "disable_dictionaries": self.disable_dictionaries,
             "engine": self.engine.name(),
             "strategy": strategy_id(self.strategy),
             "output_mode": self.output_mode.name(),
@@ -283,6 +291,7 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     let mut f = DialogFields::new();
     f.set("pages", PageRangeOptions::field_value(&page_range_of(d, count)));
     f.set("language", d.language.clone());
+    f.set("disable_dictionaries", d.disable_dictionaries);
     f.set("engine", d.engine.name().to_string());
     f.set("strategy", strategy_id(d.strategy).to_string());
     f.set("output_mode", d.output_mode.name().to_string());
@@ -331,6 +340,7 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
         d.dpi = dpi;
     }
     for (key, flag) in [
+        ("disable_dictionaries", &mut d.disable_dictionaries),
         ("text_pages", &mut d.text_pages),
         ("auto_rotate", &mut d.auto_rotate),
         ("deskew", &mut d.deskew),
@@ -403,6 +413,13 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
         Param::section(tl!("Settings")),
         Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
         engine_row,
+        #[cfg(not(target_arch = "wasm32"))]
+        flag(
+            "disable_dictionaries",
+            tl!("Turn off Tesseract dictionaries"),
+            Some(tl!("For technical text, keep the selected language model without matching words to a dictionary. The built-in engine already works this way.")),
+        )
+        .enabled_when_in("engine", [EngineChoice::Auto.name(), EngineChoice::Tesseract.name()]),
         Param::new(
             "strategy",
             tl!("Combine engines"),
@@ -1711,6 +1728,23 @@ mod tests {
         assert!(run(OcrSettings::default().low_confidence_threshold).contains("1 low-confidence word(s)"), "the default flags a 40% word");
         assert!(run(40.0).contains("1 low-confidence word(s)"), "at the threshold counts");
         assert!(!run(30.0).contains("low-confidence"), "a lower threshold leaves the word alone: {}", run(30.0));
+    }
+
+    #[test]
+    fn dictionary_choice_survives_the_dialog_and_saved_preferences() {
+        let mut d = OcrDraft::default();
+        assert!(!d.settings().disable_dictionaries);
+        let mut fields = fields_from(&d, 1);
+        fields.set("engine", "tesseract");
+        fields.set("disable_dictionaries", true);
+        draft_from(&mut d, &fields, 1);
+        let mut restored = OcrDraft::default();
+        restored.apply_pref(&d.to_pref());
+        let settings = restored.settings();
+        assert!(settings.disable_dictionaries);
+        assert_eq!(settings.engine, EngineChoice::Tesseract);
+        assert_eq!(settings.language, "en");
+        assert_eq!(fields_from(&restored, 1).bool("disable_dictionaries"), Some(true));
     }
 
     /// The remembered output folder survives the preferences round trip; an absent or empty

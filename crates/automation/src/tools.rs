@@ -95,6 +95,11 @@ fn ocr_language() -> Value {
     json!({ "type": "string", "description": "Document language (default en): one code, or up to 8 joined by + (en+fr) to read a page that mixes them. The engine must read every code of a set, or nothing is read; ocr_engines lists each engine's languages." })
 }
 
+/// Dictionary matching is independent of the character model.
+fn ocr_disable_dictionaries() -> Value {
+    json!({ "type": "boolean", "description": "Turn off Tesseract's built-in dictionaries for technical text (default false). The language still selects the character model. The built-in ocrs engine already reads without dictionaries." })
+}
+
 /// The `engine` argument of the recognize tools: a built-in engine or an add-on's name.
 fn ocr_engine() -> Value {
     json!({ "type": "string", "description": "Which engine reads the pages (default ocrs): ocrs, tesseract, auto (ocrs first and tesseract as the second engine, combined by strategy; only the engines that can run take part, and it reads the languages of its first engine), or the name of an OCR add-on (ocr_engines). A named add-on that is missing or cannot run is an error; no other engine reads in its place." })
@@ -1681,6 +1686,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to recognise (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600, "description": "Resolution pages are read at (default 300; a scanned page is read at most at its own resolution)." },
                     "language": ocr_language(),
+                    "disable_dictionaries": ocr_disable_dictionaries(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"], "description": "How two engines' readings combine: primary = the first engine alone; confidence = the second engine joins when the first reading's mean confidence is under 70 or unknown; rover = both always read, merged. Default: confidence with engine auto, primary otherwise." },
@@ -1707,6 +1713,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "pages": pages("to read (default: all)"),
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": ocr_language(),
+                    "disable_dictionaries": ocr_disable_dictionaries(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },
@@ -1735,6 +1742,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "folder": { "type": "string" },
                     "dpi": { "type": "number", "minimum": 72, "maximum": 600 },
                     "language": ocr_language(),
+                    "disable_dictionaries": ocr_disable_dictionaries(),
                     "engine": ocr_engine(),
                     "model": ocr_model(),
                     "strategy": { "type": "string", "enum": ["primary", "confidence", "rover"] },

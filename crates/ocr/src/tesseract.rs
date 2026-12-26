@@ -662,6 +662,20 @@ impl TesseractCli {
     }
 }
 
+/// Only fixed switches may reach the program. Tesseract reads options before the TSV config.
+fn reading_args<'a>(png: &'a str, lang: &'a str, disable_dictionaries: bool) -> Vec<&'a str> {
+    let mut args = vec![png, "stdout", "-l", lang];
+    if disable_dictionaries {
+        for setting in
+            ["load_system_dawg=0", "load_freq_dawg=0", "load_unambig_dawg=0", "load_punc_dawg=0", "load_number_dawg=0", "load_bigram_dawg=0"]
+        {
+            args.extend(["-c", setting]);
+        }
+    }
+    args.push("tsv");
+    args
+}
+
 impl Recognizer for TesseractCli {
     fn id(&self) -> &'static str {
         "tesseract"
@@ -713,8 +727,15 @@ impl Recognizer for TesseractCli {
             set_private(&mut f);
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
-        // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let (tsv, stderr) = self.run_capture(&[&png_path.to_string_lossy(), "stdout", "-l", &lang, "tsv"], self.timeout, self.max_output)?;
+        let png_path = png_path.to_string_lossy();
+        let args = reading_args(&png_path, &lang, options.disable_dictionaries);
+        let (tsv, stderr) = self.run_capture(&args, self.timeout, self.max_output)?;
+        // Some versions warn and continue when a setting is unknown.
+        if options.disable_dictionaries
+            && stderr.lines().any(|line| line.contains("_dawg") && (line.contains("not found") || line.contains("Could not set option")))
+        {
+            return Err(OcrError::Recognize("Tesseract could not turn off its dictionaries. Update Tesseract or allow dictionary matching.".into()));
+        }
         let unloaded = unloaded_packs(&lang, &stderr);
         if !unloaded.is_empty() {
             return Err(OcrError::Recognize(format!(
@@ -1261,9 +1282,27 @@ mod tests {
         TesseractCli::new(path)
     }
 
+    #[test]
+    fn dictionaries_are_disabled_only_on_request_and_keep_the_language_packs() {
+        let plain = ["page.png", "stdout", "-l", "eng+fra", "tsv"];
+        assert_eq!(reading_args("page.png", "eng+fra", false), plain);
+        let args = reading_args("page.png", "eng+fra", true);
+        assert_eq!(&args[..4], &plain[..4]);
+        assert_eq!(args.last(), Some(&"tsv"));
+        for kind in ["system", "freq", "unambig", "punc", "number", "bigram"] {
+            let switch = format!("load_{kind}_dawg=0");
+            assert!(args.windows(2).any(|pair| pair == ["-c", &switch]), "{switch}");
+        }
+        let dir = TempDir::create().unwrap();
+        let t = stand_in(&dir, "Warning: The parameter 'load_freq_dawg' was not found.");
+        let image = OcrImage::new(2, 2, vec![255; 16]).unwrap();
+        let options = RecognizeOptions { disable_dictionaries: true, ..Default::default() };
+        assert!(t.recognize(&image, &options).unwrap_err().to_string().contains("dictionaries"));
+    }
+
     fn read_with(t: &TesseractCli, language: &str) -> Result<Vec<Line>, OcrError> {
         let image = OcrImage::new(2, 2, vec![255; 16]).unwrap();
-        t.recognize(&image, &RecognizeOptions { language: language.into() })
+        t.recognize(&image, &RecognizeOptions { language: language.into(), ..Default::default() })
     }
 
     #[test]

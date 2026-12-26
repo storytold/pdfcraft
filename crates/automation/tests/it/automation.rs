@@ -11046,6 +11046,28 @@ fn initial_view_through_tools() {
 }
 
 #[test]
+fn ocr_words_can_read_without_tesseract_dictionaries() {
+    let dir = workdir("ocr-no-dictionaries");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({"from": "text", "text": "Technical reference ZX247"}))["doc"].as_u64().unwrap();
+    let mut args = json!({"doc": doc, "engine": "tesseract", "force_ocr": true, "disable_dictionaries": "yes"});
+    assert!(matches!(a.call("ocr_words", &args), Err(ToolError::InvalidArgs(_))));
+    let status = ok(&mut a, "ocr_engines", json!({}));
+    if !status["engines"].as_array().unwrap().iter().any(|e| {
+        e["name"] == "tesseract" && e["runnable"] == true && e["languages"].as_array().is_some_and(|codes| codes.iter().any(|code| code == "en"))
+    }) {
+        eprintln!("skipped reading: Tesseract with English is not installed");
+        return;
+    }
+    ok(&mut a, "doc_export_images", json!({ "doc": doc, "folder": "scan", "dpi": 150, "pages": [1] }));
+    let png = std::fs::read_dir(dir.join("scan")).unwrap().next().unwrap().unwrap().path();
+    args["doc"] = ok(&mut a, "doc_create", json!({ "from": "images", "paths": [png.to_string_lossy()] }))["doc"].clone();
+    args["disable_dictionaries"] = json!(true);
+    let words = ok(&mut a, "ocr_words", args);
+    assert!(words["words"].as_u64().unwrap() >= 2, "{words}");
+}
+
+#[test]
 fn ocr_tools_make_a_scan_searchable() {
     let dir = workdir("ocr");
     let mut a = auto(&dir);
