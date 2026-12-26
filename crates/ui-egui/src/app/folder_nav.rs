@@ -7,7 +7,67 @@ use crate::state::FolderStepDone;
 #[cfg(not(target_arch = "wasm32"))]
 use craft::host::queue::Priority;
 
+/// Whether a text field has the keys, as the runtime's key stage defines typing: a craft text stop
+/// (an editor part included) or an egui text edit.
+#[cfg(not(target_arch = "wasm32"))]
+fn text_has_keys(ctx: &egui::Context) -> bool {
+    ctx.text_edit_focused()
+        || craft::ui::runtime::focus::focused_rec(ctx).is_some_and(|rec| rec.stop.text || rec.stop.keys.owner == craft::behavior::OwnerClass::Text)
+}
+
 impl PdfCraftApp {
+    /// Steps to the next or previous PDF on Ctrl+Shift+→ / ← before the runtime routes the key.
+    /// The page view claims the arrows with Cmd and Ctrl (alone or with Shift) as page-turn nudges,
+    /// focused or with nothing focused, so the key stage gives the press to the canvas and never
+    /// offers the chord to the catalog's keymap. The command's own bindings (the user's overrides
+    /// included) are matched here; a text field, dialog or covering screen keeps the key, as the
+    /// keymap leaves it to a text field (`in_text` false).
+    pub(crate) fn take_folder_nav_keys(&mut self, ctx: &egui::Context, raw: &mut egui::RawInput) {
+        #[cfg(not(target_arch = "wasm32"))]
+        {
+            use craft::keymap::{Chord, Platform, PressKind};
+            use craft::ui::runtime::commands::{CommandRef, bindings};
+            const NEXT: &str = "file.open_next_in_folder";
+            const PREVIOUS: &str = "file.open_previous_in_folder";
+            if self.covers_pages() || text_has_keys(ctx) {
+                return;
+            }
+            let platform = Platform::of_egui(ctx.os());
+            let chords = |id: &str| -> Vec<Chord> {
+                bindings(ctx, &CommandRef::new(id))
+                    .into_iter()
+                    .filter(|binding| binding.trigger.press == PressKind::Single)
+                    .map(|binding| binding.trigger.chord)
+                    .collect()
+            };
+            let next = chords(NEXT);
+            let previous = chords(PREVIOUS);
+            let mut step: Option<&'static str> = None;
+            raw.events.retain(|event| {
+                let egui::Event::Key { key, pressed, repeat, modifiers, .. } = event else { return true };
+                let hit = |chords: &[Chord]| chords.iter().any(|chord| craft::keymap::egui::matches(chord, *key, modifiers, platform));
+                let command = if hit(&next) {
+                    Some(NEXT)
+                } else if hit(&previous) {
+                    Some(PREVIOUS)
+                } else {
+                    None
+                };
+                let Some(command) = command else { return true };
+                // A held key's repeats go with the press, without stepping on.
+                if *pressed && !*repeat && step.is_none() {
+                    step = Some(command);
+                }
+                false
+            });
+            if let Some(command) = step {
+                self.execute(ctx, command);
+            }
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = (ctx, raw);
+    }
+
     /// Start a step to the next PDF in the active document's folder (`forward`) or the previous one.
     pub(crate) fn step_folder(&mut self, forward: bool) {
         #[cfg(not(target_arch = "wasm32"))]

@@ -125,16 +125,11 @@ pub(crate) fn catalog(mac: bool, windows: bool) -> Result<AppCatalog, CommandDef
 fn second_chords(id: &str) -> Vec<Chord> {
     let alt = Mods { alt: true, ..Mods::default() };
     let cmd = Mods { cmd: true, ..Mods::default() };
-    let cmd_shift = Mods { cmd: true, shift: true, ..Mods::default() };
     match id {
         "view.previous_view" => vec![Chord::new(alt, Key::Left)],
         "view.next_view" => vec![Chord::new(alt, Key::Right)],
         "view.previous_page" => vec![Chord::new(cmd, Key::PageUp)],
         "view.next_page" => vec![Chord::new(cmd, Key::PageDown)],
-        // The registry labels these Ctrl+Shift+→ / ←, which the keymap has no parse for by symbol;
-        // bind the arrow keys here as the page-step chords above do.
-        "file.open_previous_in_folder" => vec![Chord::new(cmd_shift, Key::Left)],
-        "file.open_next_in_folder" => vec![Chord::new(cmd_shift, Key::Right)],
         _ => Vec::new(),
     }
 }
