@@ -1869,6 +1869,25 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
 }
 
+#[test]
+fn non_interactive_date_defaults_follow_the_display_picture() {
+    let shown = |date: &str, display: &str, bind: &str| {
+        let field = format!(
+            r#"<field name="due" access="nonInteractive" w="3in" h="0.4in">
+            <ui><dateTimeEdit/><picture>date{{MM/DD/YYYY}}</picture></ui>
+            <value><date>{date}</date></value>{display}{bind}</field>"#
+        );
+        let xdp = one_area_form(r#"layout="tb""#, &field);
+        texts(&layout_xml(&xdp).unwrap().pages[0]).concat()
+    };
+    let display = "<format><picture>date{DD.MM.YYYY}</picture></format>";
+    let bind = r#"<bind match="once"><picture>date{DDMMYYYY}</picture></bind>"#;
+    assert_eq!(shown("2026-10-18", display, bind), "18.10.2026");
+    assert_eq!(shown("20261018", display, r#"<bind match="none"/>"#), "18.10.2026");
+    assert_eq!(shown("20261018", "", bind), "10/18/2026");
+    assert_eq!(shown("pending", display, bind), "pending");
+}
+
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
 /// the template's default, and a date in its display pattern. It used to draw the default.
 #[test]
