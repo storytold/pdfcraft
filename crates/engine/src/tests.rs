@@ -7712,6 +7712,48 @@ fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_p
 }
 
 #[test]
+fn javascript_is_default_checked_uses_actual_widget_order_and_agrees_with_reset() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R 10 0 R] >>")
+        .obj("<< /FT /Btn /T (accept) /DV /Yes /V /Off /Kids [6 0 R] >>")
+        .obj("<< /FT /Btn /T (choice) /Ff 32768 /V /C /DV /B /Opt [(Unused) (Same) (Same) (Other)] /Kids [7 0 R 8 0 R 9 0 R 10 0 R] >>")
+        .obj("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /Off /Rect [20 160 35 175] /P 3 0 R /AP << /N << /Yes 11 0 R /Off 12 0 R >> >> >>")
+        .obj("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [20 100 35 115] /P 3 0 R >>")
+        .obj("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [60 100 75 115] /P 3 0 R /AP << /N << /A 11 0 R /Off 12 0 R >> >> >>")
+        .obj("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [100 100 115 115] /P 3 0 R /AP << /N << /B 11 0 R /Off 12 0 R >> >> >>")
+        .obj("<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /C /Rect [140 100 155 115] /P 3 0 R /AP << /N << /C 11 0 R /Off 12 0 R >> >> >>")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 15 15]", "0 g 2 2 10 10 re f")
+        .stream("/Type /XObject /Subtype /Form /BBox [0 0 15 15]", "q Q")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("buttons.pdf", None, Arc::new(pdf), None).unwrap();
+    let script = "var a = getField('accept'), r = getField('choice'); [a.isDefaultChecked(0),r.isDefaultChecked(0),r.isDefaultChecked(1),r.isDefaultChecked(2),r.isDefaultChecked(3)].join(',');";
+    let result = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(
+        result.result.as_deref(),
+        Some("true,false,false,true,false"),
+        "the missing appearance still occupies widget zero and duplicate export values are separate states"
+    );
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty);
+    assert_eq!(doc.undo_depth(), 0);
+    let check = doc.form.iter().find(|f| f.name == "accept").unwrap();
+    let radio = doc.form.iter().find(|f| f.name == "choice").unwrap();
+    assert!(!check.widget_on(0) && radio.widget_on(3));
+    s.apply(id, Edit::ResetForm { names: None }).unwrap();
+    let doc = s.get(id).unwrap();
+    let check = doc.form.iter().find(|f| f.name == "accept").unwrap();
+    let radio = doc.form.iter().find(|f| f.name == "choice").unwrap();
+    assert!(check.widget_on(0));
+    assert_eq!((0..radio.widgets.len()).map(|i| radio.widget_on(i)).collect::<Vec<_>>(), [false, false, true, false]);
+    let reopened = s.open("saved.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+    assert_eq!(s.run_javascript(reopened, script, None).unwrap().result.as_deref(), result.result.as_deref());
+}
+
+#[test]
 fn javascript_invalid_field_colour_array_is_refused_without_partial_changes() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();

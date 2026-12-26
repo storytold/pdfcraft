@@ -317,6 +317,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.object_id = Some(field_object_id(f.obj));
     s.default = f.default.clone();
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
+    s.default_checked = default_button_snapshot(f, s.default_known);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
     s.display = display(doc, f);
@@ -380,6 +381,29 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         icon != s.icon
     });
     s
+}
+
+/// Capture per-widget default state only for buttons whose PDF default is known.
+fn default_button_snapshot(field: &Field, known: bool) -> Option<std::sync::Arc<[bool]>> {
+    if !known {
+        return None;
+    }
+    pdfcraft_forms::default_button_checks(field).map(|checks| checks.collect::<Vec<_>>().into())
+}
+
+/// Repeated radio on states can keep the currently selected widget on when reset. Check the
+/// live form's choice on cached callbacks even when its `/V` string hasn't changed.
+fn default_buttons_match(state: &pdfcraft_js::FieldState, field: &Field) -> bool {
+    // The usual case: no default, so filling a value cannot change the checks.
+    if state.default.is_empty() && field.default.is_empty() {
+        return true;
+    }
+    let checks = state.default_known.then(|| pdfcraft_forms::default_button_checks(field)).flatten();
+    match (state.default_checked.as_deref(), checks) {
+        (Some(old), Some(new)) => old.iter().copied().eq(new),
+        (None, None) => true,
+        _ => false,
+    }
 }
 
 /// The changes a script made, against the fields as they were.
@@ -496,6 +520,7 @@ impl JsRunner {
                     || state.value != field.value
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
+                    || !default_buttons_match(state, field)
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -504,6 +529,9 @@ impl JsRunner {
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                        if !default_buttons_match(state, field) {
+                            state.default_checked = default_button_snapshot(field, state.default_known);
+                        }
                     }
                 }
             }
@@ -528,6 +556,9 @@ impl JsRunner {
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                if !default_buttons_match(&state, field) {
+                    state.default_checked = default_button_snapshot(field, state.default_known);
+                }
                 state
             })
             .collect();
@@ -2294,6 +2325,31 @@ mod snapshot_review_tests {
         let moved = runner.callback_fields(cos, &fields[..1]);
         assert_ne!(moved[0].rect, updated[0].rect);
         assert_eq!(runner.snapshot_fields.len(), 1);
+    }
+
+    #[test]
+    fn cached_default_check_state_tracks_exclusive_radio_widget_selection() {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>")
+            .obj("<< /FT /Btn /T (r) /Ff 32768 /DV /Yes /V /Yes /Kids [5 0 R 6 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /Yes /Rect [20 20 35 35] /P 3 0 R /AP << /N << /Yes 7 0 R /Off 8 0 R >> >> >>")
+            .obj("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /AS /Off /Rect [50 20 65 35] /P 3 0 R /AP << /N << /Yes 7 0 R /Off 8 0 R >> >> >>")
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 15 15]", "q Q")
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 15 15]", "q Q")
+            .build();
+        let cos = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf)).unwrap();
+        let mut fields = pdfcraft_forms::fields(&cos);
+        let mut runner = JsRunner::new(&cos, "radio.pdf", false);
+        let before = runner.callback_fields(&cos, &fields);
+        assert_eq!(before[0].default_checked.as_deref(), Some(&[true, false][..]));
+        fields[0].widgets[0].state = Some("Off".into());
+        fields[0].widgets[1].state = Some("Yes".into());
+        let after = runner.callback_fields(&cos, &fields);
+        assert_eq!(before[0].value, after[0].value, "the field's state name is unchanged");
+        assert_eq!(before[0].default_checked.as_deref(), Some(&[true, false][..]));
+        assert_eq!(after[0].default_checked.as_deref(), Some(&[false, true][..]));
     }
 
     /// A callback reuses the previous callback's snapshot, patching only values that changed,
