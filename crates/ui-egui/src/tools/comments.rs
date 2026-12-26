@@ -363,11 +363,30 @@ pub fn color32(c: Rgb) -> Color32 {
     Color32::from_rgb(b(c[0]), b(c[1]), b(c[2]))
 }
 
+/// How actions beside a text selection are displayed.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
+#[serde(rename_all = "kebab-case")]
+pub enum SelectionBarStyle {
+    #[default]
+    Icons,
+    Text,
+    IconsAndText,
+}
+
+impl SelectionBarStyle {
+    pub(crate) const CHOICES: [(Self, &'static str); 3] = [(Self::Icons, "icons"), (Self::Text, "text"), (Self::IconsAndText, "icons-and-text")];
+
+    pub(crate) fn from_key(key: &str) -> Option<Self> {
+        Self::CHOICES.iter().find(|(_, name)| *name == key).map(|(style, _)| *style)
+    }
+}
+
 /// Commenting preferences shared by every document (author, per-tool styles, pin).
 #[derive(Clone, Debug)]
 pub struct CommentPrefs {
     /// `/T` of new comments (Acrobat: Preferences ▸ Identity, default the login name).
     pub author: String,
+    pub selection_bar_style: SelectionBarStyle,
     styles: Vec<(CommentTool, Style)>,
     /// The font size of new text boxes and callouts (Make Properties Default).
     font_sizes: Vec<(CommentTool, f64)>,
@@ -383,6 +402,7 @@ impl Default for CommentPrefs {
     fn default() -> Self {
         Self {
             author: login_name(),
+            selection_bar_style: SelectionBarStyle::default(),
             styles: ALL.iter().map(|t| (*t, Style::default_for(&t.sample()))).collect(),
             font_sizes: ALL.iter().filter_map(|t| t.default_font_size().map(|s| (*t, s))).collect(),
             pinned: false,
