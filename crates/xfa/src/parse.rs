@@ -1443,16 +1443,52 @@ fn parse_access(a: Option<&str>) -> Option<Access> {
     })
 }
 
+/// The elements and bytes of `props` that count against [`MAX_OBJECT_PROPS`] and
+/// [`MAX_OBJECT_PROP_BYTES`], as [`parse_props`] charges them: not the entries of the first
+/// [`MAX_ITEM_LISTS`] item lists, nor the text of a script.
+fn props_cost(props: &Props) -> (usize, usize) {
+    fn attr_bytes(attrs: &[(String, String)]) -> usize {
+        attrs.iter().map(|(k, v)| k.len() + v.len()).sum()
+    }
+    fn cost(p: &Prop, list: bool) -> (usize, usize) {
+        let text = if p.tag == "script" { 0 } else { p.text.as_deref().map_or(0, str::len) };
+        let own = (1, p.tag.len() + attr_bytes(&p.attrs) + text);
+        let children: &[Prop] = if list { &[] } else { &p.children };
+        children.iter().map(|c| cost(c, false)).fold(own, |a, b| (a.0 + b.0, a.1 + b.1))
+    }
+    let mut lists = 0usize;
+    let mut total = (0, attr_bytes(&props.attrs));
+    for p in &props.elements {
+        let list = p.tag == "items" && lists < MAX_ITEM_LISTS;
+        lists += usize::from(list);
+        let (elements, bytes) = cost(p, list);
+        total = (total.0 + elements, total.1 + bytes);
+    }
+    total
+}
+
 /// A saved plain tooltip replaces the template text for the widget and for
 /// scripts. An explicit empty toolTip clears it. Preserve assist's other children.
+/// Text past [`MAX_OBJECT_PROP_BYTES`], or that would take the object's properties past
+/// their limits, leaves the template's.
 fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<String>) {
     let Some(node) = child(saved, "assist").and_then(|a| child(a, "toolTip")) else { return };
     if node.children().any(|c| c.is_element()) {
         return;
     }
-    let text = text_of(node);
+    // Measured as saved, before trimming: cut text could pass for an empty tooltip.
+    let mut text = String::new();
+    for t in node.children().filter(|c| c.is_text()).filter_map(|c| c.text()) {
+        if text.len().saturating_add(t.len()) > MAX_OBJECT_PROP_BYTES {
+            return;
+        }
+        text.push_str(t);
+    }
     let text = text.trim();
-    if text.len() > MAX_OBJECT_PROP_BYTES {
+    let present = common.props.elements.iter().find(|p| p.tag == "assist").is_some_and(|a| a.children.iter().any(|p| p.tag == "toolTip"));
+    // Without a toolTip property there is none to clear for scripts.
+    if text.is_empty() && !present {
+        *tooltip = None;
         return;
     }
     fn property<'a>(list: &'a mut Vec<Prop>, tag: &str) -> &'a mut Prop {
@@ -1462,10 +1498,32 @@ fn saved_tooltip(saved: XmlNode, common: &mut Common, tooltip: &mut Option<Strin
         });
         &mut list[i]
     }
-    *tooltip = (!text.is_empty()).then(|| text.to_string());
-    let props = std::sync::Arc::make_mut(&mut common.props);
+    let text = (!text.is_empty()).then(|| text.to_string());
+    let mut props = (*common.props).clone();
     let assist = property(&mut props.elements, "assist");
-    property(&mut assist.children, "toolTip").text = tooltip.as_deref().map(std::sync::Arc::from);
+    property(&mut assist.children, "toolTip").text = text.as_deref().map(std::sync::Arc::from);
+    let (elements, bytes) = props_cost(&props);
+    if elements > MAX_OBJECT_PROPS || bytes > MAX_OBJECT_PROP_BYTES {
+        return;
+    }
+    *tooltip = text;
+    common.props = std::sync::Arc::new(props);
+}
+
+/// The saved tooltips of an exclusion group's fields (`saved`: the group's element), matched by
+/// name and position among the same-named.
+fn saved_member_tooltips(saved: XmlNode, fields: &mut [Field]) {
+    let mut by_name: std::collections::HashMap<&str, std::collections::VecDeque<XmlNode>> = std::collections::HashMap::new();
+    for c in children(saved, "field") {
+        if let Some(name) = c.attribute("name").filter(|n| !n.is_empty()) {
+            by_name.entry(name).or_default().push_back(c);
+        }
+    }
+    for f in fields {
+        if let Some(c) = f.common.name.as_deref().and_then(|n| by_name.get_mut(n)).and_then(|same| same.pop_front()) {
+            saved_tooltip(c, &mut f.common, &mut f.tooltip);
+        }
+    }
 }
 
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
@@ -1529,6 +1587,7 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
             Node::ExclGroup(g) => {
                 if auto && c.tag_name().name() == "exclGroup" {
                     saved_tooltip(c, &mut g.common, &mut g.tooltip);
+                    saved_member_tooltips(c, &mut g.fields);
                 }
                 if let Some(p) = presence {
                     g.common.presence = p;

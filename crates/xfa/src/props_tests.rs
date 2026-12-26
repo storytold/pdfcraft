@@ -240,3 +240,24 @@ fn a_template_past_the_packet_limit_is_refused_before_parsing() {
     let at = format!("{head}{}{tail}", "a".repeat(limit - head.len() - tail.len()));
     assert!(crate::parse(&at).is_ok(), "a template at the limit is parsed");
 }
+
+/// A saved tooltip is restored up to the object's property limits; one that would pass them
+/// leaves the template's, for the widget and for scripts.
+#[test]
+fn a_saved_tooltip_keeps_the_property_limits() {
+    let restored = |edges: usize, saved: &str| {
+        let body = format!(r#"<field name="f"><border>{}</border></field>"#, "<edge/>".repeat(edges));
+        let xml = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{}<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="f"><assist><toolTip>{saved}</toolTip></assist></field></subform></form></xdp:xdp>"#,
+            template(&body).replace(r#"layout="tb">"#, r#"layout="tb" restoreState="auto">"#)
+        );
+        let (f, _) = first_field(&xml);
+        let scripts = f.common.props.elements.iter().any(|p| p.tag == "assist");
+        (f.tooltip.is_some(), scripts)
+    };
+    // The border, its edges, then the two elements the tooltip adds.
+    assert_eq!(restored(MAX_OBJECT_PROPS - 3, "Tip"), (true, true));
+    assert_eq!(restored(MAX_OBJECT_PROPS - 2, "Tip"), (false, false));
+    // Within the text limit by itself, past it with the tags beside it.
+    assert_eq!(restored(0, &"x".repeat(MAX_OBJECT_PROP_BYTES)), (false, false));
+}
