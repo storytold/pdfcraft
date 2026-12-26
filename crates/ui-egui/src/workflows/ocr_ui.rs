@@ -1104,12 +1104,22 @@ impl PdfCraftApp {
         let skipped = found.len() - read;
         // The guard refuses a result that no longer fits its document (the user edited, or
         // redacted, while the worker was out); its reason says so.
+        let step_before = self.session.get(doc).and_then(|d| d.undo_step());
         match self.session.apply_ocr_checked(doc, &found, &guard) {
             Ok(words) => {
                 if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
                     && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
                 {
                     view.document_changed(ctx, &info);
+                }
+                // Edit's own step is marked, by its identity in the history (a run that found
+                // nothing wrote no step). Marks of steps no document holds any more are let go.
+                let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);
+                if automatic && let Some(step) = step {
+                    let session = &self.session;
+                    let held = |s: pdfcraft_engine::HistoryStep| self.views.iter().any(|v| session.get(v.id).is_some_and(|d| d.holds_step(s)));
+                    self.auto_ocr_steps.retain(|&s| held(s));
+                    self.auto_ocr_steps.push(step);
                 }
                 // An automatic run that found nothing (a page that has text of its own) says nothing.
                 if automatic && words == 0 {
@@ -1288,6 +1298,17 @@ mod tests {
         crate::notices::texts(app, &egui::Context::default()).join("; ")
     }
 
+    /// What Undo (or Redo) says: the notices it alone posts.
+    fn said(app: &mut PdfCraftApp, ctx: &egui::Context, undo: bool) -> String {
+        app.posted_notices.clear();
+        if undo {
+            app.undo(ctx)
+        } else {
+            app.redo(ctx)
+        }
+        posted(app)
+    }
+
     /// A page of one confident word.
     fn one_word_page(confidence: Option<f32>, notes: Vec<String>) -> OcrPage {
         let word = pdfcraft_engine::ocr::PlacedWord {
@@ -1420,6 +1441,106 @@ mod tests {
         app.mode = Mode::Read;
         app.poll_ocr(&egui::Context::default());
         assert!(label(&app).is_some(), "one undo step was added");
+    }
+    /// #6655: Undo of the recognition Edit ran by itself says how to get the text back (Edit won't
+    /// read the page again), and Redo still does. Undo of a recognition the user asked for, or of
+    /// any other step, says only what it undid. The result is made up, so no OCR models are needed.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_how_to_get_it_back() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        // As `auto_ocr_scanned_page` starts it: the page is marked read.
+        app.views[0].auto_ocr_tried.insert(0);
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        let id = app.active_ids().unwrap().1;
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+        assert_eq!(found(&mut app), None, "Edit still doesn't read the page again by itself");
+        let redone = said(&mut app, &ctx, false);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "Redo brings it back");
+        assert_eq!(redone, "Redid Recognize text");
+
+        // A recognition the user asked for, at the same place in the history, is an ordinary step.
+        app.undo(&ctx);
+        finish_made_up_ocr(&mut app, &jobs, false, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), "Undid Recognize text");
+
+        // So is any other step.
+        let mut app = app_with(scan());
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
+        assert_eq!(said(&mut app, &ctx, true), "Undid Insert blank page");
+    }
+
+    const OCR_UNDO_HINT: &str = "Scan & OCR ▸ Recognize text";
+    /// The whole notice, word for word: its parts alone could say the opposite.
+    const OCR_UNDO_NOTICE: &str = "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.";
+
+    /// A finished recognition of page 0 with one made-up word (the `n`th, placed lower each time,
+    /// so each run adds a word of its own), as Edit (`automatic`) or the user started it, landed on
+    /// the active document.
+    fn finish_made_up_ocr(app: &mut PdfCraftApp, jobs: &ManualJobs, automatic: bool, n: u16) {
+        let doc = app.active_ids().unwrap().1;
+        let word = pdfcraft_engine::ocr::PlacedWord {
+            text: format!("scanned{n}"),
+            origin: [72.0, 700.0 - 20.0 * f64::from(n)],
+            across: [60.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: None,
+            source: "ocrs".into(),
+        };
+        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
+        app.ocr_run = Some(run_of(app, automatic, false));
+        deliver(app, jobs, doc, Ok(vec![page]));
+        app.poll_ocr(&egui::Context::default());
+    }
+
+    /// #6655: Edit's recognition is still known once the history is full and its oldest steps are
+    /// dropped, which moves every step down a place; two of them at the limit are both known.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_so_with_a_full_history() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        let title = |n: usize| Edit::SetInfo { key: "Title".into(), value: format!("T{n}") };
+        // A full history, the recognition its last step.
+        for n in 0..99 {
+            app.session.apply(id, title(n)).unwrap();
+        }
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        let depth = app.session.get(id).unwrap().undo_depth();
+        // One more step drops the oldest.
+        app.session.apply(id, title(1000)).unwrap();
+        let ordinary = said(&mut app, &ctx, true);
+        assert!(!ordinary.contains(OCR_UNDO_HINT), "{ordinary}");
+        assert_eq!(app.session.get(id).unwrap().undo_depth(), depth - 1, "the recognition moved down a place");
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+
+        // Two of Edit's recognitions while the history is full: both say so.
+        app.redo(&ctx);
+        finish_made_up_ocr(&mut app, &jobs, true, 1);
+        assert_eq!(app.session.get(id).unwrap().undo_depth(), depth, "the history is full");
+        for _ in 0..2 {
+            assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+            assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+        }
+    }
+
+    /// #6655: Undo in a second view of the document (split view) says it too.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_so_in_a_split_view() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        app.toggle_split(&ctx);
+        assert_eq!((app.views.len(), app.active), (2, Some(1)), "the second view is the active one");
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
     }
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and

@@ -47,6 +47,11 @@ fn scan() -> Vec<u8> {
     s.create_from_images(&[("scan.png".into(), png)]).unwrap().to_vec()
 }
 
+/// A one-page PDF of real text, no picture.
+fn text_page() -> Vec<u8> {
+    Session::new().create_from_text("t", "Real text, no picture").unwrap().to_vec()
+}
+
 #[test]
 fn recognize_text_dialog_adds_searchable_text() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
@@ -325,6 +330,38 @@ fn editing_a_scan_with_an_earlier_recognition_asks_before_reading_it_again() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Recognize text"));
     let after = text(&h);
     assert!(!after.contains("earlier words") && after.contains("scanned"), "the new words replaced the old layer: {after:?}");
+}
+
+/// #6655: undoing the recognition Edit ran by itself leaves the scan without editable text, and
+/// Edit won't read it again, so the notice says how to get it back.
+#[test]
+fn undoing_edits_own_recognition_says_how_to_get_the_text_back() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let mut h = edit_harness(scan());
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Recognize text"));
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(
+        notice(&h),
+        "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again."
+    );
+}
+
+/// #6655: undoing any other step says only what it undid. This needs no OCR models.
+#[test]
+fn undoing_a_plain_step_says_only_what_it_undid() {
+    let mut h = edit_harness(text_page());
+    let id = h.state().active_ids().unwrap().1;
+    h.state_mut().session.apply(id, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
+    h.undo();
+    h.run_steps(2);
+    assert_eq!(notice(&h), "Undid Insert blank page");
 }
 
 /// The Edit tab (its tool panel) turns Edit on without picking Edit text & images, and Acrobat's
