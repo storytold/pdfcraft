@@ -239,8 +239,8 @@ fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
     use egui::accesskit::Role;
     use pdfcraft_ui_egui::i18n::{self, Lang};
 
-    // English-only builds still exercise the LTR row. Release builds also embed Arabic.
-    for lang in [Some(Lang::EN), Lang::from_code("ar")].into_iter().flatten() {
+    // English-only builds still exercise the LTR row. Release builds also exercise taller Thai labels and the mirrored Arabic row.
+    for lang in [Some(Lang::EN), Lang::from_code("th"), Lang::from_code("ar")].into_iter().flatten() {
         let mut h = harness(|app| {
             for name in ["first.pdf", "last.pdf"] {
                 app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
@@ -254,6 +254,9 @@ fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
         let label = i18n::tr_id(lang, "file.open", "Open…");
         let label = label.strip_suffix('…').map_or(label, str::trim_end);
         let open = h.get_by_role_and_label(Role::Button, label).rect();
+        let discord = h.get_by_role_and_label(Role::Button, "Discord").rect();
+        assert!((open.height() - discord.height()).abs() <= 1.0, "{}: Open {open:?} vs Discord {discord:?}", lang.code());
+        assert!((open.center().y - discord.center().y).abs() <= 1.0, "{}: Open {open:?} vs Discord {discord:?}", lang.code());
         let gap = if lang.rtl() { last.left() - open.right() } else { open.left() - last.right() };
         assert!(gap >= 0.0 && gap < open.width(), "{}: Open {open:?} must follow the last tab {last:?}", lang.code());
     }
