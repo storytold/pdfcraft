@@ -7746,6 +7746,57 @@ fn cropped_image_corner_resize_keeps_opposite_corner_and_scales_crop() {
     assert_eq!(reopened.get(re).unwrap().page_images(0), h.state().session.get(id).unwrap().page_images(0));
 }
 
+/// Shift, alone or with Ctrl, keeps a picture's proportions while a corner is dragged off its
+/// diagonal (#10898).
+#[test]
+fn shift_keeps_an_images_proportions_while_a_corner_is_dragged() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 1100.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "clipped.pdf", None, clipped_artwork_with_labels_drawn(true)).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.state_mut().views[0].view.fit = pdfcraft_ui_egui::canvas::Fit::Page;
+    assert!(h.execute("view.layout.single"));
+    h.run_steps(3);
+    let page = h.state().views[0].page_screen_rect(0).unwrap();
+    let at = |x: f64, y: f64| egui::pos2(page.left() + x as f32 / 200.0 * page.width(), page.top() + (300.0 - y as f32) / 300.0 * page.height());
+    let p = at(95.0, 195.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(h.state().views[0].session.image_selection.is_some());
+    let id = h.state().views[0].id;
+    let shown = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(id).unwrap().page_images(0)[0].visible_rect.unwrap();
+    for modifiers in [Modifiers::SHIFT, Modifiers::COMMAND | Modifiers::SHIFT] {
+        let before = shown(&h);
+        let (from, to) = (at(before[2], before[3]), at(before[2] - 40.0, before[3] - 5.0));
+        h.event(egui::Event::ModifiersChanged(modifiers));
+        h.hover_at(from);
+        h.run_steps(1);
+        h.drag_at(from);
+        h.run_steps(1);
+        for k in 1..=4 {
+            h.hover_at(from + (to - from) * (k as f32 / 4.0));
+            h.run_steps(1);
+        }
+        h.drop_at(to);
+        h.run_steps(1);
+        h.event(egui::Event::ModifiersChanged(Modifiers::NONE));
+        h.run_steps(3);
+        let after = shown(&h);
+        let scale = |i: usize| (after[i + 2] - after[i]) / (before[i + 2] - before[i]);
+        assert!(scale(0) < 0.95, "the drag resized the picture: {before:?} to {after:?}");
+        assert!((scale(0) - scale(1)).abs() < 1e-3, "{modifiers:?} keeps the proportions: {before:?} to {after:?}");
+    }
+}
+
 /// While a corner is dragged, the image's pixels are drawn in the blue frame, not left at their
 /// old size until release (#1671).
 #[test]

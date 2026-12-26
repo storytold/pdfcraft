@@ -1,7 +1,7 @@
 # Editing existing images and figures
 
 In **Edit a PDF → Edit text and images**, click a figure to select it. Drag the selected
-figure to move it, drag a corner to resize it proportionally, or press Delete to remove
+figure to move it, drag a corner to resize it proportionally (Shift keeps the proportions too), or press Delete to remove
 that placement. The context menu also rotates or flips it. Changes support undo and
 survive saving/reopening. For single-figure transforms, a clipping path exclusive to one image moves and resizes
 together with its pixels, including nested graphics states, intervening state operators
