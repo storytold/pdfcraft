@@ -394,7 +394,7 @@ impl<'d> Forms<'d> {
     /// What the XObject `name` (looked up in `scope`) draws in text rendering mode `mode` (a form
     /// starts from the state it is drawn in), `depth` forms deep, and how many of `scope`'s scopes
     /// that depends on ([`ALL_SCOPES`]). Past [`MAX_DEPTH`] or [`MAX_VISITS`], or a form that
-    /// does not decode whole, counts as [`UNREAD`].
+    /// does not decode whole (damaged partway too), counts as [`UNREAD`].
     fn text_of(&mut self, scope: &Scope<'_>, name: &[u8], mode: i64, depth: usize) -> (FormText, usize) {
         let doc = self.doc;
         let Some((entry, out)) = scope.find(name) else { return (NO_TEXT, ALL_SCOPES) };
@@ -420,8 +420,6 @@ impl<'d> Forms<'d> {
         let (found, inner_reach) = if depth >= MAX_DEPTH || self.visits > MAX_VISITS {
             (UNREAD, 0)
         } else {
-            // A form damaged partway gives what decoded before the damage: what follows it is
-            // unknown, so a form read from part of its content is not taken for all of it.
             match self.budget.decode_with_damage(doc, stream, usize::MAX) {
                 Ok((data, false)) => {
                     // A form without `/XObject` resources of its own looks names up where it is drawn.
@@ -436,6 +434,7 @@ impl<'d> Forms<'d> {
                     let properties = own_properties.as_deref().and_then(Object::as_dict).unwrap_or(&page_properties);
                     self.read_form(&inner, properties, &data, mode, depth)
                 }
+                // Damaged partway: what decoded is not all the form draws.
                 Ok((_, true)) | Err(_) => (UNREAD, 0),
             }
         };

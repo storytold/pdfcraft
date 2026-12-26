@@ -223,6 +223,22 @@ fn invisible_text_in_a_stream_damaged_partway_stays() {
     assert_eq!(kept.raw, damaged.raw, "stored as it was");
 }
 
+/// A form damaged partway after invisible shows still draws what follows the damage, so the page
+/// keeps its `Do` for it.
+#[test]
+fn a_form_damaged_partway_is_still_drawn() {
+    let mut doc = page("/Layer Do", &[("Layer", "")]);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::None);
+    let mut damaged = crate::tests::damaged_flate(b"BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET\n", b"BT /F1 9 Tf 0 Tr 10 600 Td (after) Tj ET");
+    for (key, value) in [("Type", "XObject"), ("Subtype", "Form")] {
+        damaged.dict.set(key.as_bytes().to_vec(), Object::name(value));
+    }
+    doc.set(pdfcraft_cos::ObjRef::new(7, 0), damaged);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
+    assert!(remove_invisible_text(&mut doc, 0).is_err());
+    assert!(content(&doc).contains("/Layer Do"));
+}
+
 /// Invisible text in a stream read whole stays too when another of the page's streams isn't: what
 /// that one holds isn't known, and invisible text in it would stay beside the new words.
 #[test]
@@ -236,21 +252,6 @@ fn invisible_text_beside_a_stream_not_read_whole_stays() {
     doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(second)]))).unwrap();
     assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
     assert!(remove_invisible_text(&mut doc, 0).is_err());
-}
-
-/// A form damaged partway is read from only part of its content: invisible text in what decoded
-/// doesn't make it a form of only invisible text, and the form stays drawn.
-#[test]
-fn a_form_damaged_partway_is_not_taken_off_for_what_was_read() {
-    let mut doc = page("/Layer Do", &[("Layer", "")]);
-    let layer = pdfcraft_cos::ObjRef::new(7, 0);
-    let mut damaged = crate::tests::damaged_flate(b"BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET\n", b"0 0 10 10 re f");
-    damaged.dict.set(b"Type".to_vec(), Object::name("XObject"));
-    damaged.dict.set(b"Subtype".to_vec(), Object::name("Form"));
-    doc.set(layer, damaged);
-    assert_eq!(invisible_text(&doc, 0), InvisibleText::Stays);
-    assert!(remove_invisible_text(&mut doc, 0).is_err());
-    assert!(content(&doc).contains("/Layer Do"), "the form is still drawn");
 }
 
 /// A form that holds only invisible text is no longer drawn, whether it sets the mode itself or
