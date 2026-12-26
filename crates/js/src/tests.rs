@@ -298,6 +298,33 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn adbc_reports_unsupported_database_calls() {
+    let script = r#"var results = [];
+        var options = { get cDSN() { throw 'read connection details'; } };
+        try { ADBC.getDataSourceList(); } catch(e) { results.push(e.name + ':' + e.message); }
+        try { ADBC.newConnection(options); } catch(e) { results.push(e.name + ':' + e.message); }
+        results.join('|');"#;
+    let o = go(script, &Event::doc("Open"));
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let x = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(o.error, None);
+    assert_eq!(x.error, None);
+    assert_eq!(
+        o.result.as_deref(),
+        Some("NotSupportedError:PdfCraft does not support ADBC.getDataSourceList|NotSupportedError:PdfCraft does not support ADBC.newConnection")
+    );
+    assert_eq!(x.result, o.result);
+    assert!(o.requests.is_empty() && x.effects.is_empty());
+}
+
+#[test]
+fn adbc_allows_script_variables() {
+    let o = go("var ADBC = 7; ADBC", &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("7"));
+}
+
+#[test]
 fn util_printf_zero_pads_hexadecimal_fields() {
     let o = go("util.printf('%04x|%4x|%02x|%04x|%04s', 255, 255, 4096, 0, 'xy')", &Event::doc("Console"));
     assert_eq!(o.error, None);
