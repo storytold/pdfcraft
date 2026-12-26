@@ -1,7 +1,7 @@
 //! One script engine for a whole form event. Every script of the event runs on one thread
-//! (with the script stack), each in a fresh JavaScript context on a fresh copy of the form as
-//! the caller holds it, so scripts can't see each other's variables or objects and a script
-//! that failed halfway leaves no state behind in the engine; what a script changed (up to its
+//! (with the script stack), each on a fresh copy of the form as the caller holds it.
+//! JavaScript contexts are fresh. FormCalc shares scalar variables and functions within the
+//! event, publishing bindings only after a successful run. What a script changed (up to its
 //! error, when it failed) reaches the next one only through the caller, which applies the
 //! effects and sends the form as it then is. Before,
 //! every script also got a thread of its own and the caller rebuilt the form for each: a form
@@ -47,7 +47,7 @@ pub struct Script {
 /// Run `s` here: a fresh context (JavaScript) or interpreter (FormCalc) on its copy of the
 /// form. `started` is called once the engine is ready for the script (its context built), so
 /// a time limit on the script runs from then, not from when it was asked for.
-fn run_script(s: Script, doc: &XfaDoc, started: &dyn Fn()) -> XfaOutcome {
+fn run_script(s: Script, doc: &XfaDoc, globals: &mut crate::formcalc::Globals, started: &dyn Fn()) -> XfaOutcome {
     // Tests make the engine slow to be ready, to see that the time isn't the script's.
     #[cfg(test)]
     let started = &|| {
@@ -60,7 +60,7 @@ fn run_script(s: Script, doc: &XfaDoc, started: &dyn Fn()) -> XfaOutcome {
     if s.formcalc {
         // FormCalc has no engine to start: its time (and its own deadline) begins at once.
         started();
-        return crate::formcalc::run_formcalc_at(&s.source, &s.event, doc, s.root, true, s.limits, Some(s.timeout));
+        return crate::formcalc::run_formcalc_at(&s.source, &s.event, doc, s.root, Some(globals), s.limits, Some(s.timeout));
     }
     if let Some(why) = crate::refuse(&s.source) {
         started();
@@ -172,9 +172,10 @@ mod native {
                     crate::xfa::warm_up();
                     // The caller is gone when a send fails: nothing to report then.
                     let _ = reply.send(Reply::Ready);
+                    let mut globals = crate::formcalc::Globals::default();
                     while let Ok(s) = inbox.recv() {
                         let started = reply.clone();
-                        let o = run_script(*s, &doc, &move || {
+                        let o = run_script(*s, &doc, &mut globals, &move || {
                             let _ = started.send(Reply::Started);
                         });
                         let _ = reply.send(Reply::Outcome(Box::new(o)));
@@ -286,11 +287,12 @@ mod native {
     /// The scripts of one event, run here (no threads on wasm: a script's own limits bound it).
     pub struct XfaSession {
         doc: XfaDoc,
+        globals: crate::formcalc::Globals,
     }
 
     impl XfaSession {
         pub fn new(doc: XfaDoc) -> XfaSession {
-            XfaSession { doc }
+            XfaSession { doc, globals: Default::default() }
         }
 
         /// No engine to start on wasm: nothing to scale.
@@ -303,7 +305,7 @@ mod native {
         }
 
         pub fn run(&mut self, script: Script) -> XfaOutcome {
-            run_script(script, &self.doc, &|| {})
+            run_script(script, &self.doc, &mut self.globals, &|| {})
         }
     }
 
