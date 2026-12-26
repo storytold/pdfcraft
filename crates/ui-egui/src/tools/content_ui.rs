@@ -91,8 +91,13 @@ pub struct TextDraft {
     /// The content stream of the item being retyped, which names it when `index` has moved
     /// ([`ContentView::follow_item`]).
     item: Option<ObjRef>,
-    /// The object of the page the box is on, which names it when `page` has moved.
-    page_obj: Option<ObjRef>,
+    /// The document's pages when the box last looked ([`TextDraft::follow_page`]): the one at `page` is
+    /// the box's, and names it when it has moved.
+    pages: Vec<ObjRef>,
+    /// The item as the box last saw it on the page: what `style` has otherwise was set in the box.
+    seen: AddedText,
+    /// An alignment was picked in the box and is not on the page yet.
+    align_picked: bool,
     /// Display space.
     pub rect: [f64; 4],
     pub text: String,
@@ -126,7 +131,20 @@ impl TextDraft {
     /// `text` in `style`: nothing selected, no focus requested, and an Undo history that starts at `text`.
     pub fn new(page: usize, index: Option<usize>, rect: [f64; 4], text: String, style: AddedText) -> TextDraft {
         let history = TypingHistory::new(Typed::of(text.clone(), None, style.aligns.clone()));
-        TextDraft { page, index, item: None, page_obj: None, rect, text, style, focus: false, selection: None, history }
+        TextDraft {
+            page,
+            index,
+            item: None,
+            pages: Vec::new(),
+            seen: style.clone(),
+            align_picked: false,
+            rect,
+            text,
+            style,
+            focus: false,
+            selection: None,
+            history,
+        }
     }
 
     /// A box that retypes `text`, the added item `index` on `page` whose content stream is `item`.
@@ -136,22 +154,87 @@ impl TextDraft {
 
     /// The box, knowing which of `doc`'s pages it is on when pages are added, removed or moved.
     pub(crate) fn on_page_of(mut self, doc: &Document) -> TextDraft {
-        self.page_obj = doc.page_objects().and_then(|pages| pages.get(self.page).copied());
+        self.pages = doc.page_objects().unwrap_or_default();
         self
     }
 
     /// Points `page` at the box's page again. False when that page is gone: the box is then on the
     /// page that took its place.
     fn follow_page(&mut self, doc: &Document) -> bool {
-        let Some(obj) = self.page_obj else { return true };
+        let Some(obj) = self.pages.get(self.page).copied() else { return true };
         let Some(pages) = doc.page_objects() else { return true };
-        if pages.get(self.page) == Some(&obj) {
-            return true;
-        }
-        let now = pages.iter().position(|page| *page == obj);
-        self.page = now.unwrap_or(self.page.min(pages.len().saturating_sub(1)));
-        self.page_obj = pages.get(self.page).copied();
+        let now = if pages.get(self.page) == Some(&obj) { Some(self.page) } else { pages.iter().position(|page| *page == obj) };
+        let before = std::mem::replace(&mut self.pages, pages);
+        self.page = now.unwrap_or_else(|| {
+            // Pages before it can be gone too: it was after those that are left. With none left at all the
+            // pages were renumbered, which says nothing of where it was.
+            let kept = |page: &&ObjRef| self.pages.contains(page);
+            let at = if before.iter().any(|page| kept(&page)) { before.iter().take(self.page).filter(kept).count() } else { self.page };
+            at.min(self.pages.len().saturating_sub(1))
+        });
         now.is_some()
+    }
+
+    /// Takes over what changed in the box's item, which is `now`, since the box last saw it: its place, and
+    /// its look except what was set in the box and is not on the page yet. The text is left to the caller.
+    fn follow_look(&mut self, now: &AddedText) {
+        let seen = std::mem::replace(&mut self.seen, now.clone());
+        // What is chosen together is kept or replaced together.
+        let font = |t: &AddedText| (t.family, t.bold, t.italic, t.font_resource.clone());
+        if font(&self.style) == font(&seen) {
+            (self.style.family, self.style.bold, self.style.italic, self.style.font_resource) = font(now);
+        }
+        if (self.style.color, self.style.ink) == (seen.color, seen.ink) {
+            (self.style.color, self.style.ink) = (now.color, now.ink);
+        }
+        if self.style.size == seen.size {
+            self.style.size = now.size;
+        }
+        if self.style.char_spacing == seen.char_spacing {
+            self.style.char_spacing = now.char_spacing;
+        }
+        // The box's alignments are those of its own text, so they stay unless others were picked for the item.
+        let picked = now.align != seen.align || now.aligns != carried_aligns(&seen, &now.text);
+        if picked && !self.align_picked {
+            (self.style.align, self.style.aligns) = (now.align, carried_aligns(now, &self.text));
+            self.history.pick_align();
+        }
+        self.follow_rect(now.rect);
+    }
+
+    /// Puts the box where its item is now, `now`. A box that grew with its typing stays as wide.
+    fn follow_rect(&mut self, now: [f64; 4]) {
+        let was = std::mem::replace(&mut self.style.rect, now);
+        if was == now {
+            return;
+        }
+        if !self.has_unapplied_typing() {
+            self.rect = now;
+            return;
+        }
+        let (width, least) = (self.rect[2] - self.rect[0], now[2] - now[0]);
+        let width = if width > was[2] - was[0] + 1.0e-3 { width.max(least) } else { least };
+        let rect = [now[0], now[1], now[0] + width, now[3]];
+        self.rect = pdfcraft_engine::added_text_rect(&AddedText { text: self.text.clone(), rect, ..self.style.clone() });
+    }
+
+    /// Whether the look of the box's item, `now`, is the box's: nothing set in the box is left to apply.
+    fn look_is_on_page(&self, now: &AddedText) -> bool {
+        let aligns = pdfcraft_engine::paragraph_align::remap(&self.text, &now.text, &self.style.aligns);
+        *now == AddedText { text: now.text.clone(), rect: now.rect, aligns, ..self.style.clone() }
+    }
+
+    /// Gives the box the look `style`; its `text` and `rect` stay what the page has.
+    pub(crate) fn restyle(&mut self, style: AddedText) {
+        self.align_picked |= style.align != self.style.align || style.aligns != self.style.aligns;
+        self.style = AddedText { text: std::mem::take(&mut self.style.text), rect: self.style.rect, ..style };
+    }
+
+    /// The page has `now`, which the open box wrote there itself. The aligns stay those of the text in the box.
+    pub(crate) fn written(&mut self, now: AddedText) {
+        self.align_picked = false;
+        self.seen = now.clone();
+        self.style = AddedText { aligns: std::mem::take(&mut self.style.aligns), ..now };
     }
 
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
@@ -295,7 +378,7 @@ pub(crate) enum ItemLost {
 impl ContentView {
     /// Points the open box at its item again after another view of the document may have changed
     /// the page: a deletion moves the items after it, and the old index names another one (#10971).
-    /// Pages that move take their boxes along.
+    /// Pages that move take their boxes along, and the box takes over the item's new place and look.
     ///
     /// `Some` when what was typed no longer belongs where it was going, for the caller to stop and
     /// say so. The text stays in its box, which is then ready to be applied again. A box with
@@ -316,10 +399,18 @@ impl ContentView {
         let lost = match found {
             Some((index, now)) => {
                 d.index = Some(index);
-                if now.text == d.style.text || now.text.trim_end() == d.text.trim_end() {
+                d.follow_look(now);
+                if now.text == d.style.text {
                     return None;
                 }
-                (d.style.text, d.style.rect) = (now.text.clone(), now.rect);
+                if now.text.trim_end() == d.text.trim_end() {
+                    // The page has what was typed: only spaces at the end differ, which are not saved.
+                    if d.look_is_on_page(now) {
+                        (d.style.text, d.rect) = (d.text.clone(), now.rect);
+                    }
+                    return None;
+                }
+                d.style.text.clone_from(&now.text);
                 ItemLost::Retyped
             }
             None => {
@@ -565,6 +656,13 @@ pub fn default_style() -> AddedText {
 
 fn on_page(added: &[Added], page: usize) -> Vec<(usize, &Added)> {
     added.iter().filter(|a| a.page == page).enumerate().collect()
+}
+
+/// The alignments of `from`'s rows for `text`, a retyped version of its text: row by row when both have as
+/// many, whichever rows were typed in.
+fn carried_aligns(from: &AddedText, text: &str) -> Vec<Option<pdfcraft_engine::TextAlign>> {
+    use pdfcraft_engine::paragraph_align::{count, remap};
+    if count(&from.text) == count(text) { from.aligns.clone() } else { remap(&from.text, text, &from.aligns) }
 }
 
 /// The index and text of the added text on `page` with content stream `item`, last seen at `index`.
@@ -1881,6 +1979,25 @@ mod tests {
         assert_eq!(index(&[item(0, other), item(0, shared), item(1, shared)]), Some(1));
         assert_eq!(index(&[item(0, shared), item(1, shared)]), Some(0));
         assert_eq!(index(&[item(0, other), item(1, shared)]), None);
+    }
+
+    /// A full save followed by Undo can leave none of the page objects a box knew: its page number is then
+    /// all there is to go by, as far as there are pages.
+    #[test]
+    fn a_box_keeps_its_page_number_when_every_page_was_renumbered() {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        for at in 1..4 {
+            assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at, width: 200.0, height: 300.0 }));
+        }
+        let doc = app.session.get(app.views[0].id).unwrap();
+        for (page, expected) in [(2, 2), (5, 3)] {
+            let mut draft = TextDraft::new(page, None, [20.0, 50.0, 180.0, 70.0], "Typed".into(), default_style());
+            draft.pages = (1000..1006).map(|num| ObjRef { num, generation: 0 }).collect();
+            assert!(!draft.follow_page(doc));
+            assert_eq!(draft.page, expected);
+        }
     }
 
     // PLAN: these fixtures still build `PdfCraftApp::for_unit_tests()`; moving them onto `with_host` with an

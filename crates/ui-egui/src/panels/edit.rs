@@ -376,8 +376,7 @@ impl PdfCraftApp {
         let Some(view) = self.views.get_mut(index) else { return };
         let Some(d) = view.session.content.draft.as_mut() else { return };
         let committed = d.style.clone();
-        // `text` and `rect` stay what the page has; the rest is the new style.
-        d.style = pdfcraft_engine::AddedText { text: committed.text.clone(), rect: committed.rect, ..style };
+        d.restyle(style);
         d.focus = true;
         self.text_font_page = d.style.font_resource.as_ref().map(|_| (view.id, d.page));
         self.text_style = pdfcraft_engine::AddedText { text: String::new(), rect: [0.0; 4], aligns: Vec::new(), ..d.style.clone() };
@@ -418,8 +417,7 @@ impl PdfCraftApp {
         if let Some(now) = written
             && let Some(d) = self.views.get_mut(index).and_then(|v| v.session.content.draft.as_mut())
         {
-            // What the page has now. The aligns stay those of the text in the box.
-            d.style = pdfcraft_engine::AddedText { aligns: std::mem::take(&mut d.style.aligns), ..now };
+            d.written(now);
             // The page has the box's text: its typing history restarts from it, even when the
             // restyle left the text as it was, so a Redo can't put undone typing back.
             let now = crate::edit_text_ui::Typed::of(d.text.clone(), d.selection, d.style.aligns.clone());

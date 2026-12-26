@@ -226,7 +226,6 @@ impl TypingHistory {
 
     /// An alignment was picked: the alignments of the texts the box showed are stale, and a step
     /// follows the edit on the current ones instead, so Undo never takes back the pick.
-    #[cfg(test)]
     pub(crate) fn pick_align(&mut self) {
         self.seen.clear();
     }

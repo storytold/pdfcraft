@@ -792,6 +792,143 @@ fn an_untouched_text_box_does_not_undo_another_views_typing() {
     }
 }
 
+/// Added text `index` of page 1.
+fn added_text(app: &crate::PdfCraftApp, index: usize) -> pdfcraft_engine::AddedText {
+    match &app.session.get(app.views[0].id).unwrap().added()[index].content {
+        pdfcraft_engine::AddedContent::Text(text) => text.clone(),
+        other => panic!("{other:?}"),
+    }
+}
+
+/// Makes added text `index` of page 1 `text` through tab `tab`, as the Format panel does.
+fn update_text(app: &mut crate::PdfCraftApp, ctx: &egui::Context, tab: usize, index: usize, text: pdfcraft_engine::AddedText) {
+    app.active = Some(tab);
+    let content = pdfcraft_engine::AddedContent::Text(text);
+    assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::UpdateContent { page: 0, index, content }));
+    app.settle_panes(ctx);
+}
+
+/// The other view restyles and moves the text a box holds, retyping it too or not: applying the box
+/// changes the words alone.
+#[test]
+fn a_text_box_takes_over_the_look_and_place_another_view_gave_its_text() {
+    use pdfcraft_engine::{AddedText, FontFamily, TextAlign};
+    for text in ["B", "Theirs"] {
+        let ctx = egui::Context::default();
+        let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+        retype(&mut app, other, 1, "Mine");
+        let look = AddedText { family: FontFamily::Times, size: 20.0, color: [1.0, 0.0, 0.0], align: TextAlign::Center, ..added_text(&app, 1) };
+        // One line, 1.2 times the size high.
+        update_text(&mut app, &ctx, tab, 1, AddedText { text: text.into(), rect: [40.0, 100.0, 190.0, 124.0], ..look });
+        let theirs = added_text(&app, 1);
+        assert_eq!((theirs.text.as_str(), theirs.size), (text, 20.0));
+
+        let id = app.views[other].id;
+        assert!(app.commit_typing_in(&ctx, id));
+        let now = added_text(&app, 1);
+        assert!(now.rect.iter().zip(theirs.rect).all(|(a, b)| (a - b).abs() < 1.0e-3), "{:?} is not {:?}", now.rect, theirs.rect);
+        assert_eq!(now, AddedText { text: "Mine".into(), rect: now.rect, ..theirs });
+    }
+}
+
+/// Rows with alignments of their own: typing in the other view leaves the box's rows as they are, and an
+/// alignment picked there reaches them, whichever rows were typed in.
+#[test]
+fn a_text_box_keeps_its_rows_alignments_unless_another_view_picked_others() {
+    use pdfcraft_engine::{AddedText, TextAlign};
+    let (left, center, right) = (TextAlign::Left, Some(TextAlign::Center), Some(TextAlign::Right));
+    // The item and its rows, the box's typing and rows, then what the other view makes of the item, and the rows expected.
+    for (text, rows, mine, my_rows, theirs, align, their_rows, expected) in [
+        // Typing there, with the box's rows as many or one more.
+        ("A\nB", vec![None, right], "A\nB typed", vec![None, right], "A2\nB", left, vec![None, right], vec![None, right]),
+        ("A\nB", vec![None, right], "Ax\nBy\nC", vec![None, right, right], "A2\nB", left, vec![None, right], vec![None, right, right]),
+        // An alignment picked there, for all rows or for the first.
+        ("A\nB\nC", vec![None, None, right], "Ax\nB\nCy", vec![None, None, right], "A\nB\nC", TextAlign::Center, vec![], vec![]),
+        ("A\nB", vec![None, right], "Ax\nBy", vec![None, right], "A\nB", left, vec![center, right], vec![center, right]),
+    ] {
+        let ctx = egui::Context::default();
+        let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+        let item = AddedText { text: text.into(), aligns: rows, ..added_text(&app, 1) };
+        update_text(&mut app, &ctx, tab, 1, item.clone());
+        assert_eq!(added_text(&app, 1).aligns, item.aligns);
+        retype(&mut app, other, 1, mine);
+        app.views[other].session.content.draft.as_mut().unwrap().style.aligns = my_rows;
+        update_text(&mut app, &ctx, tab, 1, AddedText { text: theirs.into(), align, aligns: their_rows, ..item });
+
+        let id = app.views[other].id;
+        assert!(app.commit_typing_in(&ctx, id));
+        let now = added_text(&app, 1);
+        assert_eq!((now.text.as_str(), now.align, now.aligns), (mine, align, expected));
+    }
+}
+
+/// A look picked in a box whose text can't be written yet is not on the page. It is kept when the
+/// other view restyles the text, whose other changes the box takes over.
+#[test]
+fn a_look_set_in_a_refused_text_box_outlives_another_views_restyle() {
+    use pdfcraft_engine::{AddedText, TextAlign};
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    retype(&mut app, other, 1, "\u{4e2d}");
+    app.active = Some(other);
+    let style = AddedText { size: 30.0, align: TextAlign::Right, ..added_text(&app, 1) };
+    app.restyle_draft(&ctx, other, style);
+    assert_eq!(added_text(&app, 1).size, 12.0, "the character can't be drawn, so nothing is written");
+
+    let theirs = AddedText { size: 20.0, color: [1.0, 0.0, 0.0], align: TextAlign::Center, ..added_text(&app, 1) };
+    update_text(&mut app, &ctx, tab, 1, theirs);
+    let style = &app.views[other].session.content.draft.as_ref().expect("the box stays open").style;
+    assert_eq!((style.size, style.align, style.color), (30.0, TextAlign::Right, [1.0, 0.0, 0.0]));
+
+    // Corrected to the very words the other view then types, the box still has its look to apply.
+    app.views[other].session.content.draft.as_mut().unwrap().text = "Same".into();
+    let theirs = AddedText { text: "Same".into(), ..added_text(&app, 1) };
+    update_text(&mut app, &ctx, tab, 1, theirs);
+    assert!(app.asks_before_closing(other));
+    let id = app.views[other].id;
+    assert!(app.commit_typing_in(&ctx, id));
+    let now = added_text(&app, 1);
+    assert_eq!((now.text.as_str(), now.size, now.align), ("Same", 30.0, TextAlign::Right));
+}
+
+/// A size picked in the box and written to the page is the page's: the size the other view picks after
+/// it wins.
+#[test]
+fn a_look_the_text_box_wrote_gives_way_to_a_later_one() {
+    use pdfcraft_engine::AddedText;
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    retype(&mut app, other, 1, "Mine");
+    app.active = Some(other);
+    let style = AddedText { size: 30.0, ..added_text(&app, 1) };
+    app.restyle_draft(&ctx, other, style);
+    app.settle_panes(&ctx);
+    assert_eq!((added_text(&app, 1).text.as_str(), added_text(&app, 1).size), ("Mine", 30.0));
+    app.views[other].session.content.draft.as_mut().expect("the box stays open").text = "Mine again".into();
+
+    let theirs = AddedText { size: 20.0, ..added_text(&app, 1) };
+    update_text(&mut app, &ctx, tab, 1, theirs);
+    let id = app.views[other].id;
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!((added_text(&app, 1).text.as_str(), added_text(&app, 1).size), ("Mine again", 20.0));
+}
+
+/// The other view types what a box already holds: nothing is left to apply, so closing the box's view
+/// does not ask about it.
+#[test]
+fn typing_the_other_view_put_on_the_page_no_longer_counts_as_unsaved() {
+    let ctx = egui::Context::default();
+    for typed in ["Same", "Same "] {
+        let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+        retype(&mut app, other, 1, typed);
+        assert!(app.asks_before_closing(other));
+        let theirs = pdfcraft_engine::AddedText { text: "Same".into(), ..added_text(&app, 1) };
+        update_text(&mut app, &ctx, tab, 1, theirs);
+        assert!(!app.asks_before_closing(other), "{typed:?}");
+        assert_eq!(added_texts(&app), ["A", "Same", "C"]);
+    }
+}
+
 /// An edit made through one view starts the other afresh: the text typed in a box open there stays
 /// in the box, which still names its own item. Revert discards it, as it does all typing.
 #[test]
@@ -889,6 +1026,30 @@ fn a_text_box_follows_its_page_when_the_other_view_moves_or_deletes_it() {
         assert!(app.commit_typing_in(&ctx, id));
         assert_eq!(added_texts(&app), ["Typed"]);
     }
+}
+
+/// The other view deletes a box's page together with an earlier one: the box goes to the page that took
+/// its page's place, not to the one that has its old number.
+#[test]
+fn a_text_box_goes_to_the_next_page_when_an_earlier_one_is_deleted_with_its_own() {
+    use pdfcraft_engine::Edit;
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    app.active = Some(tab);
+    for at in 1..6 {
+        assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at, width: 200.0, height: 300.0 }));
+    }
+    app.settle_panes(&ctx);
+    let doc = app.session.get(app.views[tab].id).unwrap();
+    let next = doc.page_objects().unwrap()[4];
+    let draft = crate::content_ui::TextDraft::new(3, None, [20.0, 50.0, 180.0, 70.0], "Typed".into(), crate::content_ui::default_style());
+    app.views[other].session.content.draft = Some(draft.on_page_of(doc));
+
+    assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![1, 3] }));
+    app.settle_panes(&ctx);
+    let page = app.views[other].session.content.draft.as_ref().expect("the box stays open").page;
+    assert_eq!(page, 2);
+    assert_eq!(app.session.get(app.views[tab].id).unwrap().page_objects().unwrap()[page], next);
 }
 
 /// Marks the text "B" of [`three_texts_in_two_views`] for redaction, through the first view.
