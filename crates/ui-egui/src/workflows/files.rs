@@ -116,23 +116,23 @@ pub struct ExtractOptions {
     /// The pages to extract as typed ranges, 1-based ("1-5, 8, 11-13") (#3593). Empty means the
     /// selected pages (or the current one); the dialog opens with it empty.
     pub pages: String,
+    /// Whether to keep all, odd or even physical page numbers.
+    pub subset: pdfcraft_engine::print::Subset,
 }
 
 /// The pages to extract (0-based, in the order typed, each once) from a document of `count`
 /// pages: the typed ranges in `text`, or `selected` when none are typed. Says what is wrong with
 /// a range that can't be read or takes no page.
-pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -> Result<Vec<usize>, String> {
-    if text.trim().is_empty() {
-        return Ok(selected);
-    }
-    match pdfcraft_engine::print::select_pages(count, Some(text), &[], pdfcraft_engine::print::Subset::All, false) {
-        Ok(p) if p.is_empty() => Err(tl!("No pages selected").to_string()),
-        Ok(p) => {
-            let mut seen = std::collections::HashSet::new();
-            Ok(p.into_iter().filter(|page| seen.insert(*page)).collect())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+pub(crate) fn pages_to_extract(text: &str, selected: &[usize], count: usize, subset: pdfcraft_engine::print::Subset) -> Result<Vec<usize>, String> {
+    let result = if text.trim().is_empty() {
+        pdfcraft_engine::print::select_listed(count, selected, subset, false)
+    } else {
+        pdfcraft_engine::extract_page_range(count, text, subset)
+    };
+    result.map_err(|error| match error {
+        pdfcraft_engine::print::PrintError::NoPages => tl!("No pages selected").to_string(),
+        _ => error.to_string(),
+    })
 }
 
 /// A file name's last component ("file.pdf" when the path has none).
@@ -491,7 +491,7 @@ impl PdfCraftApp {
             return;
         }
         let Some((i, id)) = self.active_ids() else { return };
-        let pages = match pages_to_extract(&opts.pages, self.views[i].target_pages(), self.views[i].page_count()) {
+        let pages = match pages_to_extract(&opts.pages, &self.views[i].target_pages(), self.views[i].page_count(), opts.subset) {
             Ok(pages) => pages,
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);

@@ -15,6 +15,7 @@ use craft::ui::contract::{
     Bind, CollectionEvent, DropAt, DropKind, DropPlace, ListDrag, Props as _, ReorderRule, RowPreview, Show as _, ShowCollection as _,
     ShowContainer as _, Sizing,
 };
+use craft::ui::display::Divider;
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{Menu, MenuItem};
 use craft::ui::popover::Popover;
@@ -506,7 +507,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
                     if MenuItem::new(tl!("New group").to_string()).show(ui).ran {
                         chosen = Some(Action::AddToNewGroup(tab));
                     }
-                    ui.separator();
+                    Divider::horizontal().show(ui);
                     for g in &app.tab_groups {
                         if MenuItem::new(group_label(g)).show(ui).ran {
                             chosen = Some(Action::AddToGroup { tab, group_id: g.id });
@@ -516,7 +517,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             }
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         // Pinning (Edge standard)
         let pin_label = if is_pinned { tl!("Unpin tab") } else { tl!("Pin tab") }.to_string();
@@ -529,7 +530,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
             chosen = Some(Action::Duplicate(tab));
         }
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         if MenuItem::new(tl!("Close Tab").to_string()).show(ui).ran {
             chosen = Some(Action::Close(tab));
@@ -543,14 +544,14 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
         if MenuItem::new(tl!("Reopen Closed Tab").to_string()).enabled(can_reopen).show(ui).ran {
             chosen = Some(Action::Reopen);
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(tl!("Split right").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: false });
         }
         if MenuItem::new(tl!("Split down").to_string()).show(ui).ran {
             chosen = Some(Action::Split { tab, down: true });
         }
-        ui.separator();
+        Divider::horizontal().show(ui);
         if MenuItem::new(reveal_label.clone()).enabled(CAN_REVEAL && path.is_some()).show(ui).ran
             && let Some(id) = doc
         {
