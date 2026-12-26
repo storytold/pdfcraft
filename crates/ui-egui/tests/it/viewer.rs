@@ -1676,6 +1676,45 @@ fn an_earlier_revision_opens_from_document_properties() {
 }
 
 #[test]
+fn advanced_search_scrolls_long_results_with_the_wheel() {
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "long.pdf", None, fixture(24)).unwrap();
+    let i = h.state().active.unwrap();
+    assert!(h.execute("edit.advanced_search"));
+    h.run_steps(2);
+    h.state_mut().views[i].find.as_mut().unwrap().query = "pages".into();
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(20);
+    while std::time::Instant::now() < deadline {
+        h.run_steps(2);
+        if h.state().views[i].find.as_ref().is_some_and(|f| f.matches.len() == 24) {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    h.run_steps(3);
+    h.get_by_label("24 instances");
+    let row = h.get_by_label_contains("Page 4 pages PAGE").rect();
+    let query = h.get_by_label("Whole words only").rect();
+    h.event(egui::Event::PointerMoved(row.center()));
+    h.run_steps(2);
+    for _ in 0..3 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -2000.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(12);
+    }
+    assert_eq!(h.get_by_label("Whole words only").rect(), query, "the search options stay in place");
+    h.get_by_label_contains("Page 24 pages PAGE").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[i].current(), 23, "the last result should be reachable");
+}
+
+#[test]
 fn advanced_search_lists_results_with_context() {
     let mut h = harness();
     let i = h.state().active.unwrap();

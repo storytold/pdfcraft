@@ -119,7 +119,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let out = List::<Hit>::new(tl!("Search results").to_string())
         .select(SelectMode::Single)
         .selection(Bind::given(current))
-        .natural_height(true)
+        // The dock clips the panel. Let the list scroll below the fixed query and options.
+        .natural_height(false)
         .show_items(ui, &results, &mut |key, _| match key {
             Hit::Page(p) => {
                 // The page's label (iv, A-1), as the page box and the other panels show it.
