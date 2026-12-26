@@ -4816,11 +4816,11 @@ title = "Rich-text field values"
 area = "F"
 tier = "P2"
 milestone = "M6"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["form_fill", "form_fields"]
+evidence = ["crates/forms/src/tests.rs::a_rich_fill_draws_each_run_in_its_face", "crates/forms/src/tests.rs::a_plain_edit_keeps_the_rich_formatting", "crates/forms/src/tests.rs::a_rich_value_that_says_something_else_is_not_drawn", "crates/forms/src/tests.rs::each_run_style_reaches_the_drawing", "crates/forms/src/tests.rs::rich_values_the_standard_fonts_cannot_draw_are_drawn_plain", "crates/forms/src/richtext/tests.rs::written_values_read_back_the_same", "crates/forms/src/richtext/tests.rs::an_edit_keeps_the_styles_around_it", "crates/automation/tests/it/automation.rs::form_fill_keeps_rich_text_formatting"]
+notes = "Headless only: form_fill takes {rich: <body>…</body>} (/V gets its plain text, the field gains the RichText flag), form_fields shows rich_value and default_style, and a plain fill restyles the existing /RV around what changed instead of removing it. Appearances draw each run in the standard-14 face, size, colour, underline, strikethrough, baseline shift and stretch it asks for, paragraph by paragraph. Limits: only the PDF 1.5 markup (p, span, b, i and the Table 225 properties; other markup keeps its text unstyled); font families other than the standard 14 fall back to /DS, then the /DA font, and a /DA font that is not one of the standard 14 makes the field draw plain; characters outside WinAnsi, password and comb fields, and shown text the rich value doesn't say (a Format script's output) draw plain. No rich editing in the GUI yet: the in-place editor edits the plain text and keeps the formatting around the edit. /DS before /DA when both style a run (RichStylePrecedence, not yet a setting)."
 
 [[feature]]
 id = "form.af-number"

@@ -111,6 +111,10 @@ pub enum EditNotice {
     /// said the file conforms to PDF/A or PDF/UA: each claim was written back in a packet of its
     /// own, or lost (see [`RedactionIdentification`](crate::RedactionIdentification)).
     RedactionIdentification(pdfcraft_redact::Identification),
+    /// A fill left these text fields (by name) as plain text: they held a rich value, or were
+    /// given one, and the new text could not keep its formatting (too long to write as rich text,
+    /// say).
+    RichTextLost { fields: Vec<String> },
 }
 
 /// The standards whose identification `id` has as `claim`: "PDF/A", "PDF/UA" or both, joined.
@@ -130,6 +134,10 @@ impl std::fmt::Display for EditNotice {
                     "{which} {} changed after the background was added, so {own} own white backdrop was not turned back on (it looks the same on white paper)",
                     page_runs(pages)
                 )
+            }
+            EditNotice::RichTextLost { fields } => {
+                let names: Vec<String> = fields.iter().map(|n| format!("{n:?}")).collect();
+                write!(f, "form field {}: saved as plain text, its rich text formatting could not be kept", names.join(", "))
             }
             EditNotice::RedactionElsewhere(e) => elsewhere_text(e, f),
             EditNotice::RedactionIdentification(id) => {
@@ -867,6 +875,19 @@ impl Document {
         let e = self.editor.as_ref()?;
         let f = self.form.iter().find(|f| f.name == name)?;
         matches!(f.kind, FormFieldKind::CheckBox | FormFieldKind::Radio).then(|| pdfcraft_forms::check_style(&e.cos, f))
+    }
+
+    /// Text field `name`'s rich value (`/RV`) and default style (`/DS`), when it has one.
+    pub fn field_rich_value(&self, name: &str) -> Option<pdfcraft_forms::richtext::FieldRichValue> {
+        let f = self.form.iter().find(|f| f.name == name)?;
+        self.rich_value_of(f)
+    }
+
+    /// The rich value (`/RV`) and default style (`/DS`) of `field` itself, one of [`Self::form`]:
+    /// a field that shares its name with another is read on its own object.
+    pub fn rich_value_of(&self, field: &pdfcraft_forms::Field) -> Option<pdfcraft_forms::richtext::FieldRichValue> {
+        let e = self.editor.as_ref()?;
+        pdfcraft_forms::richtext::field_rich_value(&e.cos, field)
     }
 
     /// Whether text field `name`'s value is cut off by its box at the field's font size (#4018):

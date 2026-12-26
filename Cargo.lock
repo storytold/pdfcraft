@@ -6677,6 +6677,7 @@ dependencies = [
 name = "pdfcraft-forms"
 version = "0.23.1"
 dependencies = [
+ "craft-xml",
  "hayro-syntax",
  "pdfcraft-content",
  "pdfcraft-cos",

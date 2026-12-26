@@ -851,3 +851,22 @@ fn walk(
 pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {
     dict.get(b"Ff").and_then(|value| doc.resolve(value).as_int()).and_then(|value| u32::try_from(value).ok())
 }
+
+/// The `/Ff` of the field `obj` as the document holds it now, inherited through `/Parent`;
+/// `fallback` when none is set.
+pub(crate) fn current_flags(doc: &Document, obj: ObjRef, fallback: u32) -> u32 {
+    let mut at = Some(obj);
+    for _ in 0..64 {
+        let Some(r) = at else { break };
+        let o = doc.get(r);
+        let Some(d) = o.as_dict() else { break };
+        if let Some(ff) = field_flags(doc, d) {
+            return ff;
+        }
+        at = match d.get(b"Parent") {
+            Some(Object::Ref(p)) => Some(*p),
+            _ => None,
+        };
+    }
+    fallback
+}

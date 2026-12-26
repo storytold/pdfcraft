@@ -18229,6 +18229,151 @@ fn page_scale_lists_a_shared_scale_and_reuses_a_match() {
     assert_eq!(undone["shared"][0]["measure"], shared, "undo gives the page its shared scale back: {undone}");
 }
 
+/// #2188: `form_fill` takes a rich value: `/V` gets its plain text and `form_fields` shows the
+/// rich value and flag; a later plain fill keeps the formatting of the words it leaves alone.
+#[test]
+fn form_fill_keeps_rich_text_formatting() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let dir = workdir("form-rich");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Pay <b>now</b> please</p></body>";
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert_eq!(f["value"], "Pay now please");
+    assert_eq!(f["rich_text"], true);
+    assert!(f["rich_value"].as_str().is_some_and(|rv| rv.contains("<b>now</b>")), "{f}");
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": "Pay now, please" } }));
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert_eq!(f["value"], "Pay now, please");
+    let rv = f["rich_value"].as_str().unwrap_or_default();
+    // The span holding the untouched word is still bold.
+    let at = rv.find("now").unwrap_or(0);
+    let span = rv[..at].rfind("<span").map_or("", |open| &rv[open..at]);
+    // The span still open at the word, not an earlier one that closed before it.
+    assert!(span.contains("font-weight:700") && !span.contains("</span>"), "the untouched word stays bold: {rv}");
+    let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": "<div>x</div>" } } }));
+    assert!(bad.is_err(), "a value that isn't rich text is refused");
+}
+
+/// A rich fill that uses markup the field cannot keep is reported, not silent.
+#[test]
+fn form_fill_reports_rich_markup_it_drops() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 6 0 R >> >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>",
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+    ];
+    let dir = workdir("form-rich-warn");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let rich = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>a <strong>b</strong></p></body>";
+    let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+    assert!(out.to_string().contains("rich text not applied"), "{out}");
+}
+
+/// A radio button carrying the RichText flag bit is not reported as rich text.
+#[test]
+fn form_fields_do_not_report_radios_as_rich_text() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>",
+        "<< /Fields [5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 33587200 /T (pick) /V /Off /AS /Off /Rect [10 250 30 270] /P 3 0 R >>",
+    ];
+    let dir = workdir("form-radio-rich");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let f = &ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0];
+    assert!(f.get("rich_text").is_none_or(|v| v != &json!(true)), "{f}");
+}
+
+const RICH_NS: &str = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+
+/// Opens a form with the widgets `fields` (objects 6.., all in the AcroForm) and returns its handle.
+fn rich_form_doc(a: &mut Automation, dir: &std::path::Path, fields: &[String]) -> u64 {
+    let refs: Vec<String> = (0..fields.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", refs.join(" ")),
+        format!("<< /Fields [{}] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>", refs.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".to_owned(),
+    ];
+    objs.extend(fields.iter().cloned());
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    std::fs::write(dir.join("form.pdf"), pdf_of(&refs)).unwrap();
+    ok(a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap()
+}
+
+/// A rich value takes only `rich`: a misspelt property fails loudly.
+#[test]
+fn form_fill_rejects_unknown_properties_in_a_rich_value() {
+    let dir = workdir("form-rich-unknown");
+    let mut a = auto(&dir);
+    let doc = rich_form_doc(&mut a, &dir, &["<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /Rect [10 250 310 268] /P 3 0 R >>".into()]);
+    let rich = format!("<body {RICH_NS}><p>x</p></body>");
+    let bad = a.call("form_fill", &json!({ "doc": doc, "values": { "note": { "rich": rich, "font_szie": 20 } } }));
+    assert!(matches!(bad, Err(ToolError::InvalidArgs(_))), "{bad:?}");
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": { "rich": rich } } }));
+}
+
+/// Each row of `form_fields` shows the rich value of its own field, though two share a name.
+#[test]
+fn form_fields_read_each_rich_value_from_its_own_field() {
+    let dir = workdir("form-rich-dup");
+    let mut a = auto(&dir);
+    let one = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (a) /RV (<body {RICH_NS}><p><b>a</b></p></body>) /Rect [10 250 110 268] /P 3 0 R >>"
+    );
+    let two = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /V (b) /RV (<body {RICH_NS}><p><i>b</i></p></body>) /Rect [10 200 110 218] /P 3 0 R >>"
+    );
+    let doc = rich_form_doc(&mut a, &dir, &[one, two]);
+    let out = ok(&mut a, "form_fields", json!({ "doc": doc }));
+    let rows: Vec<(String, String)> = out["fields"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|f| (f["value"].as_str().unwrap_or_default().to_owned(), f["rich_value"].as_str().unwrap_or_default().to_owned()))
+        .collect();
+    assert_eq!(rows.len(), 2, "{out}");
+    for (value, rv) in &rows {
+        let tag = if value == "a" { "<b>" } else { "<i>" };
+        assert!(rv.contains(tag), "{value:?} shows {rv}");
+    }
+}
+
+/// A plain fill that cannot keep a field's formatting says so.
+#[test]
+fn form_fill_reports_formatting_it_could_not_keep() {
+    let dir = workdir("form-rich-lost");
+    let mut a = auto(&dir);
+    let field = format!(
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /Ff 4096 /T (note) /V (abc) /RV (<body {RICH_NS}><p><b>abc</b></p></body>) /Rect [10 250 310 268] /P 3 0 R >>"
+    );
+    let doc = rich_form_doc(&mut a, &dir, &[field]);
+    let kept = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": "abd" } }));
+    assert!(!kept.to_string().contains("rich text formatting"), "{kept}");
+    let many = format!("{}x", "\n".repeat(75_000));
+    let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "note": many } }));
+    assert!(out.to_string().contains("rich text formatting could not be kept"), "{out}");
+}
+
 /// Compare ▸ Overlay through the tool: the two pages as one PNG, the shared ink black and each
 /// revision's own in its colour; the newer revision's change is an unsaved edit, which shows.
 #[test]

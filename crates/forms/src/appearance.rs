@@ -105,6 +105,9 @@ pub struct TextBox {
     password: bool,
     /// A comb field: its cells, not its width, bound it (`/MaxLen`).
     comb: bool,
+    /// The field's rich value, when it is drawn in its runs' own sizes and faces: what fits is
+    /// then decided by laying the runs out as the appearance does.
+    rich: Option<crate::richtext::RichLayout>,
 }
 
 /// The [`TextBox`] widget `w` of text field `f` lays its value out in.
@@ -124,6 +127,11 @@ pub fn text_box(doc: &Document, f: &Field, w: &Widget) -> TextBox {
         multiline,
         password: f.has(flags::PASSWORD),
         comb: f.is_comb(),
+        rich: {
+            let area = crate::richtext::Area { width: place.layout_w, height: place.layout_h, pad, border: pad - 2.0, quadding: 0 };
+            let text = f.value.first().map_or("", String::as_str);
+            crate::richtext::RichLayout::new(doc, f, text, &da, &area, crate::richtext::RichStylePrecedence::default())
+        },
     }
 }
 
@@ -135,6 +143,10 @@ impl TextBox {
     pub fn fits(&self, text: &str) -> bool {
         if self.comb || text.is_empty() {
             return true;
+        }
+        // Text the rich drawing can't show is drawn plain, so it is measured plain.
+        if let Some(rich) = self.rich.as_ref().filter(|_| pdfcraft_fonts::first_undrawable(text).is_none()) {
+            return rich.fits(text);
         }
         let shown: String = if self.password { "*".repeat(text.chars().count()) } else { text.to_string() };
         // The font the appearance would choose for this text, and whether the bundled Inter face
@@ -183,8 +195,10 @@ impl TextBox {
         if self.fits(after) {
             return (after.to_string(), p + inserted.len());
         }
-        // The longest of the insertion's first `from..=to` characters that fits, halving: in one
-        // font a longer text is never narrower. `None` when even `from` doesn't fit.
+        // The longest of the insertion's first `from..=to` characters that fits, halving. In plain
+        // text a longer one is never narrower; with rich text an inserted character that takes
+        // a smaller style can narrow it, so this may keep a little less than the most that fits (never
+        // more). `None` when even `from` doesn't fit.
         let longest = |from: usize, to: usize| -> Option<usize> {
             if from > to || !self.fits(&with(from)) {
                 return None;
@@ -810,27 +824,26 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
     if f.widgets.iter().all(held) { None } else { shaped_text::thai_refusal(text) }
 }
 
+/// The Format event's output for a one-value text field or combo box: what is shown, not what
+/// is stored. `None` when nothing formats it.
+fn formatted_value(doc: &Document, f: &Field, wd: &Dict, values: &[String], format: bool) -> Option<String> {
+    let [value] = values else { return None };
+    if !format || !matches!(f.kind, crate::FieldKind::Text | crate::FieldKind::Combo) || f.actions.format == crate::af::Format::None {
+        return None;
+    }
+    let shown = f.actions.format_value(value);
+    // Month and weekday names in the date language that no font here can draw ("окт." in
+    // Helvetica) are drawn in English rather than as `?` (#5303).
+    let dated = matches!(f.actions.format, crate::af::Format::Date(_) | crate::af::Format::Time(_));
+    Some(if !dated || draws(doc, f, wd, &shown) { shown } else { f.actions.format_value_in(value, &crate::af::ENGLISH_DATE_NAMES) })
+}
+
 /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
 fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>, Option<Overflow>) {
     let wobj = doc.get(w.obj);
     let wd = wobj.as_dict().cloned().unwrap_or_default();
-    // The Format event: what is shown, not what is stored.
-    let formatted: Vec<String>;
-    let values = if format
-        && matches!(f.kind, crate::FieldKind::Text | crate::FieldKind::Combo)
-        && values.len() == 1
-        && f.actions.format != crate::af::Format::None
-    {
-        let shown = f.actions.format_value(&values[0]);
-        // Month and weekday names in the date language that no font here can draw ("окт." in
-        // Helvetica) are drawn in English rather than as `?` (#5303).
-        let english = || f.actions.format_value_in(&values[0], &crate::af::ENGLISH_DATE_NAMES);
-        let dated = matches!(f.actions.format, crate::af::Format::Date(_) | crate::af::Format::Time(_));
-        formatted = vec![if !dated || draws(doc, f, &wd, &shown) { shown } else { english() }];
-        &formatted[..]
-    } else {
-        values
-    };
+    let formatted = formatted_value(doc, f, &wd, values, format);
+    let values = formatted.as_ref().map_or(values, std::slice::from_ref);
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
     let (width, height) = (place.layout_w, place.layout_h);
@@ -882,6 +895,11 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     let pad = 2.0 + bw;
     let inner_w = (width - 2.0 * pad).max(1.0);
     let q = wd.get(b"Q").and_then(|o| doc.resolve(o).as_int()).unwrap_or(f.quadding);
+    let area = crate::richtext::Area { width, height, pad, border: bw, quadding: q };
+    if let Some(rich) = crate::richtext::draw_field(doc, f, &text, &da, &area, crate::richtext::RichStylePrecedence::default()) {
+        let overflow = rich.overflow.filter(|_| !text.is_empty());
+        return (form_xobject(place, rich.fonts, &c, bw, width, height, &rich.body), None, overflow);
+    }
     // The lines to draw (where, and what), drawn once all are known: their Thai shares fonts.
     let mut shown: Vec<(f64, f64, String)> = Vec::new();
     let mut show = |x: f64, y: f64, text: &str| {
@@ -994,22 +1012,24 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         }
     }
     let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, thai, latin);
+    let mut ops = format!("BT\n/{} {} Tf\n{}\n", font_name, n(size), da.color).into_bytes();
+    ops.extend(body);
+    ops.extend_from_slice(b"ET\n");
+    let stream = form_xobject(place, fonts, &c, bw, width, height, &ops);
+    // Nothing drawn is nothing cut, however small the box.
+    let overflow = overflow.filter(|_| !text.is_empty());
+    (stream, unencodable, overflow)
+}
+
+/// A text field's appearance stream: the frame `c` (border width `bw`) and the text operators
+/// `ops`, clipped inside the border, with font resources `fonts`.
+fn form_xobject(place: Placement, fonts: Dict, c: &str, bw: f64, width: f64, height: f64, ops: &[u8]) -> Stream {
     // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
     // changes), discarding what came before it (issues #1613, #633). The background and border
     // therefore go inside the marked-content block too, so a redraw keeps them with the text.
-    let mut content = format!(
-        "/Tx BMC\nq\n{c}{} {} {} {} re W n\nBT\n/{} {} Tf\n{}\n",
-        n(bw),
-        n(bw),
-        n(width - 2.0 * bw),
-        n(height - 2.0 * bw),
-        font_name,
-        n(size),
-        da.color
-    )
-    .into_bytes();
-    content.extend(body);
-    content.extend_from_slice(b"ET\nQ\nEMC\n");
+    let mut content = format!("/Tx BMC\nq\n{c}{} {} {} {} re W n\n", n(bw), n(bw), n(width - 2.0 * bw), n(height - 2.0 * bw)).into_bytes();
+    content.extend_from_slice(ops);
+    content.extend_from_slice(b"Q\nEMC\n");
     let mut res = Dict::new();
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     let mut d = Dict::new();
@@ -1017,9 +1037,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     d.set(b"Subtype".to_vec(), Object::name("Form"));
     set_form_box(&mut d, place);
     d.set(b"Resources".to_vec(), Object::Dict(res));
-    // Nothing drawn is nothing cut, however small the box.
-    let overflow = overflow.filter(|_| !text.is_empty());
-    (Stream::flate(d, &content), unencodable, overflow)
+    Stream::flate(d, &content)
 }
 
 /// The text operators for the `shown` lines (where each starts, and what it says) at `size`, in

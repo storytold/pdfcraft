@@ -8896,3 +8896,499 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }
+
+const RICH_NOTE: &str = "<body xmlns=\"http://www.w3.org/1999/xhtml\"><p>Due <b>today</b></p><p><span style=\"font-family:Times;font-style:italic\">signed</span></p></body>";
+
+/// #2188: a rich value is stored beside its plain text and drawn run by run, each in its own face.
+#[test]
+fn a_rich_fill_draws_each_run_in_its_face() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "notes");
+    assert_eq!(f.value, ["Due today\nsigned"]);
+    assert!(f.has(flags::RICH_TEXT));
+    let shown = ap(&doc, &f.widgets[0]);
+    assert!(shown.contains("HelveticaBold") && shown.contains("TimesItalic"), "{shown}");
+    let plain = field(&all, "name");
+    assert!(!ap_after_fill(&mut doc, plain, "Ada").contains("Bold"), "plain fields draw as before");
+}
+
+fn ap_after_fill(doc: &mut Document, f: &Field, v: &str) -> String {
+    set_value(doc, &f.name, &FieldValue::Text(v.into())).unwrap();
+    let all = fields(doc);
+    ap(doc, &field(&all, &f.name).widgets[0])
+}
+
+/// A plain edit keeps the formatting of what it leaves alone, in `/RV` and on screen.
+#[test]
+fn a_plain_edit_keeps_the_rich_formatting() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let shown = ap_after_fill(&mut doc, field(&all, "notes"), "Due today!\nsigned");
+    assert!(shown.contains("HelveticaBold") && shown.contains("TimesItalic"), "{shown}");
+    let all = fields(&doc);
+    let rv = richtext::field_rich_value(&doc, field(&all, "notes")).unwrap().rv;
+    assert!(richtext::parse(&rv, None).unwrap().iter().any(|r| r.text.contains("today") && r.style.weight.is_some_and(|w| w >= 600)), "{rv}");
+}
+
+/// A plain edit whose line breaks are CR LF still keeps `/RV`: it says the same text.
+#[test]
+fn a_plain_edit_with_crlf_breaks_keeps_the_rich_value() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    set_value(&mut doc, "notes", &FieldValue::Text("Due today!\r\nsigned".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "notes")).is_some());
+}
+
+/// Shown text the rich value doesn't say (a Format script's output) is drawn plain, not from
+/// the stale formatting.
+#[test]
+fn a_rich_value_that_says_something_else_is_not_drawn() {
+    let mut doc = fixture();
+    set_value(&mut doc, "notes", &FieldValue::Rich(RICH_NOTE.into())).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "notes");
+    let s = appearance::field_appearance(&doc, f, &f.widgets[0], &["$12.00".into()]);
+    let shown = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(!shown.contains("Bold") && shown.contains("12.00"), "{shown}");
+}
+
+const XHTML: &str = "xmlns=\"http://www.w3.org/1999/xhtml\"";
+
+/// A one-field form: text field `r` with `keys` (its `/Rect`, `/Ff`, `/RV`, …) beside a
+/// standard `/Helv` and a non-standard `/Gar` in `/DR`.
+fn rich_form(keys: &[&str]) -> Document {
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Fields [7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R /Gar 6 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /Garamond /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    objs.push(format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (r) /P 3 0 R {} >>", keys.join(" ")));
+    document(&objs)
+}
+
+/// Field `r`'s appearance content when it shows `value`.
+fn rich_drawn(doc: &Document, value: &str) -> String {
+    let all = fields(doc);
+    let f = field(&all, "r");
+    let s = appearance::field_appearance(doc, f, &f.widgets[0], &[value.into()]);
+    String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+}
+
+/// The x and y of each `Tm` in `content`.
+fn text_origins(content: &str) -> Vec<(f64, f64)> {
+    let words: Vec<&str> = content.split_whitespace().collect();
+    words.windows(7).filter(|w| w[6] == "Tm").filter_map(|w| Some((w[4].parse().ok()?, w[5].parse().ok()?))).collect()
+}
+
+/// #2188: size, colour, underline, strike-through, rise and stretch each change how a run is
+/// drawn.
+#[test]
+fn each_run_style_reaches_the_drawing() {
+    let rv = format!(
+        "/RV (<body {XHTML}><p>a <span style=\"font-size:14pt;color:#ff0000\">big</span> <span style=\"text-decoration:underline\">under</span> \
+         <span style=\"text-decoration:line-through\">struck</span> <span style=\"vertical-align:3pt\">up</span> \
+         <span style=\"font-stretch:condensed\">narrow</span></p></body>)"
+    );
+    let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+    let shown = rich_drawn(&doc, "a big under struck up narrow");
+    assert!(shown.contains("14 Tf") && shown.contains("10 Tf"), "the big run is larger: {shown}");
+    assert!(shown.contains("1 0 0 rg"), "the red run is red: {shown}");
+    assert!(shown.matches(" re f").count() >= 2, "underline and strike-through are drawn: {shown}");
+    assert!(shown.contains("3 Ts"), "the raised run is raised: {shown}");
+    assert!(shown.split_whitespace().collect::<Vec<_>>().windows(2).any(|w| w[1] == "Tz" && w[0].parse::<f64>().is_ok_and(|z| z < 100.0)), "{shown}");
+}
+
+/// A centred paragraph starts further right than the same text left-aligned.
+#[test]
+fn a_centred_rich_paragraph_moves_right() {
+    let start = |style: &str| {
+        let rv = format!("/RV (<body {XHTML}><p{style}>middle</p></body>)");
+        let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+        text_origins(&rich_drawn(&doc, "middle")).first().map_or(0.0, |o| o.0)
+    };
+    assert!(start(" style=\"text-align:center\"") > start("") + 50.0);
+}
+
+/// In a multiline field, rich text wider than the box wraps onto more lines.
+#[test]
+fn rich_text_wraps_in_a_multiline_field() {
+    let rv = format!("/RV (<body {XHTML}><p>one <b>two</b> three four five six seven</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 60 200] /Ff 4096", &rv]);
+    let shown = rich_drawn(&doc, "one two three four five six seven");
+    let mut ys: Vec<f64> = text_origins(&shown).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert!(ys.len() > 2 && shown.contains("HelveticaBold"), "{ys:?} {shown}");
+}
+
+/// `/DS` gives a run what it leaves unset; what the run sets wins.
+#[test]
+fn the_default_style_fills_what_a_run_leaves_unset() {
+    let doc = rich_form(&[
+        "/Rect [0 0 400 30]",
+        "/DS (font-family:Times; font-size:16pt)",
+        &format!("/RV (<body {XHTML}><p>serif <span style=\"font-family:Courier\">mono</span></p></body>)"),
+    ]);
+    let shown = rich_drawn(&doc, "serif mono");
+    assert!(shown.contains("TimesRoman") && shown.contains("Courier") && shown.contains("16 Tf"), "{shown}");
+    assert!(!shown.contains("Helvetica"), "the /DA font is not used: {shown}");
+}
+
+/// Where the standard fonts can't draw the field as its rich value says (a password or comb
+/// field, characters outside WinAnsi, a run left in a non-standard `/DA` font), it is drawn plain.
+#[test]
+fn rich_values_the_standard_fonts_cannot_draw_are_drawn_plain() {
+    let bold = |rv_text: &str, keys: &[&str], value: &str| {
+        let rv = format!("/RV (<body {XHTML}><p><b>{rv_text}</b></p></body>)");
+        let mut all = vec!["/Rect [0 0 400 30]", rv.as_str()];
+        all.extend_from_slice(keys);
+        rich_drawn(&rich_form(&all), value).contains("HelveticaBold")
+    };
+    assert!(bold("abc", &[], "abc"), "the control draws rich");
+    assert!(!bold("abc", &["/Ff 8192"], "abc"), "password");
+    assert!(!bold("abc", &["/Ff 16777216 /MaxLen 5"], "abc"), "comb");
+    assert!(!bold("\u{3042}", &[], "\u{3042}"), "outside WinAnsi");
+    assert!(!bold("abc", &["/DA (/Gar 10 Tf 0 g)"], "abc"), "non-standard /DA font");
+}
+
+/// A twin text field (same name, separate field) shows the source's rich value with its
+/// default style and flag.
+#[test]
+fn a_twin_text_field_shows_the_same_rich_text() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /DS (font-size:14pt) /Rect [50 700 300 730] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /Rect [50 600 300 630] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "dup", &FieldValue::Rich(format!("<body {XHTML}><p>a <b>b</b></p></body>"))).unwrap();
+    let all = fields(&doc);
+    let twin = all.iter().find(|f| f.obj == pdfcraft_cos::ObjRef::new(7, 0)).unwrap();
+    assert!(twin.has(flags::RICH_TEXT));
+    assert_eq!(richtext::field_rich_value(&doc, twin).and_then(|r| r.ds).as_deref(), Some("font-size:14pt"));
+    let shown = ap(&doc, &twin.widgets[0]);
+    assert!(shown.contains("HelveticaBold") && shown.contains("14 Tf"), "{shown}");
+}
+
+/// A near-1 MiB rich value at a vanishing size draws in bounded time and output.
+#[test]
+fn a_huge_tiny_rich_value_draws_bounded() {
+    let text = "a ".repeat(400_000);
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:0.001pt\">{text}</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 300 100] /Ff 4096", &rv]);
+    let shown = rich_drawn(&doc, text.trim_end());
+    assert!(shown.len() < text.len() * 4, "{}", shown.len());
+}
+
+/// A run that sets no weight or slant keeps the face its family names; one that sets them wins.
+#[test]
+fn a_run_keeps_the_face_its_family_names() {
+    let rv = format!(
+        "/RV (<body {XHTML}><p><span style=\"font-family:Helvetica-Bold\">a</span><span style=\"font-family:Helvetica-Bold;font-weight:normal\">b</span></p></body>)"
+    );
+    let doc = rich_form(&["/Rect [0 0 400 30]", &rv]);
+    let shown = rich_drawn(&doc, "ab");
+    assert!(shown.contains("/HelveticaBold ") && shown.contains("/Helvetica "), "{shown}");
+}
+
+/// A word wider than a multiline field is split between characters rather than clipped.
+#[test]
+fn an_oversized_word_wraps_between_characters() {
+    let rv = format!("/RV (<body {XHTML}><p>WWWWWWWWWWWWWWWWWWWWWWWW</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 60 200] /Ff 4096", &rv]);
+    let mut ys: Vec<f64> = text_origins(&rich_drawn(&doc, "WWWWWWWWWWWWWWWWWWWWWWWW")).iter().map(|o| o.1).collect();
+    ys.dedup();
+    // 60pt wide holds a handful of 'W' at 10pt: 24 of them take at least four lines.
+    assert!(ys.len() >= 4 && ys.len() <= 24, "{ys:?}");
+}
+
+/// One huge word in a very narrow field wraps to a bounded number of lines.
+#[test]
+fn a_huge_word_in_a_narrow_field_wraps_to_bounded_lines() {
+    let word = "W".repeat(100_000);
+    let rv = format!("/RV (<body {XHTML}><p>{word}</p></body>)");
+    let v = format!("/V ({word})");
+    let doc = rich_form(&["/Rect [0 0 1 30] /Ff 4096", &v, &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    let Some(appearance::Overflow::Tall { lines, .. }) = appearance::value_overflow(&doc, f, &f.widgets[0]) else {
+        panic!("expected a tall overflow");
+    };
+    assert!(lines < 10_000, "{lines}");
+}
+
+/// Text raised out of the widget is an overflow, as text too big for it is.
+#[test]
+fn raised_text_outside_the_widget_overflows() {
+    let rv = format!("/RV (<body {XHTML}><p><span style=\"vertical-align:300pt\">x</span></p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 30] /V (x)", &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(appearance::value_overflow(&doc, f, &f.widgets[0]).is_some());
+}
+
+/// A line under a large one clears its descenders.
+#[test]
+fn a_small_line_clears_the_large_line_above() {
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:100pt\">A</p><p style=\"font-size:10pt\">B</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 400] /Ff 4096", &rv]);
+    let ys: Vec<f64> = text_origins(&rich_drawn(&doc, "A\nB")).iter().map(|o| o.1).collect();
+    assert!(ys.len() == 2 && ys[0] - ys[1] > 25.0, "{ys:?}");
+}
+
+/// A plain edit with characters XML cannot hold leaves no `/RV` that disagrees with `/V`.
+#[test]
+fn a_plain_edit_with_xml_forbidden_characters_drops_the_rich_value() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text("a\u{1}bc".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+    assert_eq!(field(&all, "r").value, ["a\u{1}bc"]);
+}
+
+/// A plain edit whose rich value would exceed the reader's limit drops it instead of keeping one
+/// that cannot be read back.
+#[test]
+fn a_plain_edit_too_big_for_a_rich_value_drops_it() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text("&".repeat(210_000))).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+}
+
+/// A twin with its own default style takes the source's absence of one.
+#[test]
+fn a_twin_loses_a_default_style_the_source_lacks() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /Rect [50 700 300 730] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (dup) /DS (font-size:30pt) /Rect [50 600 300 630] /P 3 0 R >>".into(),
+    ];
+    let mut doc = document(&objs);
+    set_value(&mut doc, "dup", &FieldValue::Rich(format!("<body {XHTML}><p>a</p></body>"))).unwrap();
+    let twin = doc.get(pdfcraft_cos::ObjRef::new(7, 0)).as_dict().cloned().unwrap();
+    assert!(twin.get(b"DS").is_none());
+}
+
+/// A flag a Validate script sets while a plain field is filled with a rich value is kept beside
+/// the RichText flag.
+#[test]
+fn a_rich_fill_keeps_the_flags_a_script_set() {
+    struct Lock;
+    impl Scripts for Lock {
+        fn run(&mut self, _event: FieldEvent, _script: &str, _target: &Field, value: &str, _fields: &[Field], _doc: &Document) -> ScriptResult {
+            ScriptResult {
+                rc: true,
+                value: value.into(),
+                value_set: false,
+                changes: vec![FieldChange { name: "name".into(), read_only: Some(true), ..Default::default() }],
+                message: None,
+            }
+        }
+    }
+    let mut doc = fixture();
+    set_field_script(&mut doc, "name", "validate", Some("lock")).unwrap();
+    set_value_with(&mut doc, "name", &FieldValue::Rich(format!("<body {XHTML}><p>Ada</p></body>")), &mut Lock).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "name");
+    assert!(f.has(flags::RICH_TEXT) && f.read_only(), "{:#x}", f.flags);
+}
+
+/// a password field holds no rich text, however it is filled or cleared.
+#[test]
+fn a_password_field_keeps_no_rich_value() {
+    let rv = format!("/RV (<body {XHTML}><p>hunter2</p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 8192", "/V (hunter2)", &rv]);
+    assert!(set_value(&mut doc, "r", &FieldValue::Rich(format!("<body {XHTML}><p>secret</p></body>"))).is_err());
+    set_value(&mut doc, "r", &FieldValue::Text("typed".into())).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none(), "a typed password is not copied into /RV");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 8192", "/V (hunter2)", &rv]);
+    clear_password_values(&mut doc).unwrap();
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(richtext::field_rich_value(&doc, f).is_none() && f.value.iter().all(String::is_empty), "{:?}", f.value);
+}
+
+/// long family lists and oversized strings are bounded.
+#[test]
+fn oversized_font_families_and_styles_are_bounded() {
+    let families = (0..5000).map(|i| format!("F{i}")).collect::<Vec<_>>().join(",");
+    let rv = format!("<body {XHTML}><p style=\"font-family:{families}\">x</p></body>");
+    let runs = richtext::parse(&rv, None).unwrap();
+    let back = richtext::to_xhtml(&runs);
+    assert!(back.len() < 4096, "{}", back.len());
+    let ds = format!("font-family:{}", "a,".repeat(richtext::MAX_DS_BYTES));
+    let parsed = richtext::parse_filled(&format!("<body {XHTML}><p>x</p></body>"), Some(&ds)).unwrap();
+    assert!(parsed.ignored.iter().any(|i| i.contains("too long")), "{:?}", parsed.ignored);
+}
+
+/// a word that changes style part-way wraps as one word.
+#[test]
+fn a_word_that_changes_style_wraps_whole() {
+    let rv = format!("/RV (<body {XHTML}><p>aaaa H<b>ello</b></p></body>)");
+    let doc = rich_form(&["/Rect [0 0 52 200] /Ff 4096", &rv]);
+    let origins = text_origins(&rich_drawn(&doc, "aaaa Hello"));
+    let top = origins.iter().map(|o| o.1).fold(f64::MIN, f64::max);
+    let first_line = origins.iter().filter(|o| (o.1 - top).abs() < 0.01).count();
+    assert_eq!(first_line, 1, "the whole word moves down, not its first letter: {origins:?}");
+}
+
+/// an automatic-size field draws a long rich value inside its box.
+#[test]
+fn an_auto_size_rich_field_fits_its_box() {
+    let text = "word ".repeat(40);
+    let rv = format!("/RV (<body {XHTML}><p>{text}</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 100 30] /Ff 4096 /DA (/Helv 0 Tf 0 g)", &rv]);
+    let shown = rich_drawn(&doc, text.trim());
+    let size: f64 = shown.split_whitespace().collect::<Vec<_>>().windows(2).find(|w| w[1] == "Tf").and_then(|w| w[0].parse().ok()).unwrap_or(99.0);
+    let mut ys: Vec<f64> = text_origins(&shown).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert!(ys.len() as f64 * size <= 30.0, "{} lines of {size}pt overflow the box: {shown}", ys.len());
+}
+
+/// a /DA face the form carries itself is not swapped for a standard face.
+#[test]
+fn an_embedded_form_font_draws_plain() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Fields [7 0 R] /DA (/Emb 10 Tf 0 g) /DR << /Font << /Emb 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Arial /FontDescriptor 6 0 R >>".into(),
+        "<< /Type /FontDescriptor /FontName /ABCDEF+Arial /FontFile2 8 0 R >>".into(),
+        format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (r) /P 3 0 R /Rect [0 0 400 30] /RV (<body {XHTML}><p>abc</p></body>) >>"),
+        "<< /Length 0 >>".into(),
+    ];
+    let doc = document(&objs);
+    let shown = rich_drawn(&doc, "abc");
+    assert!(!shown.contains("/Helvetica"), "{shown}");
+}
+
+/// a `\r` in a rich value breaks the line when drawn.
+#[test]
+fn a_carriage_return_breaks_the_line() {
+    let rv = format!("/RV (<body {XHTML}><p>one&#xD;<b>two</b>&#xD;three</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 400 100] /Ff 4096", &rv]);
+    let mut ys: Vec<f64> = text_origins(&rich_drawn(&doc, "one\ntwo\nthree")).iter().map(|o| o.1).collect();
+    ys.dedup();
+    assert_eq!(ys.len(), 3, "{ys:?}");
+}
+
+/// the writer escapes a carriage return and drops what XML cannot hold.
+#[test]
+fn rich_text_writes_xml_safe_characters() {
+    let runs = vec![richtext::Run { text: "a\u{b}b\rc".into(), style: Default::default(), paragraph: 0 }];
+    let out = richtext::to_xhtml(&runs);
+    assert!(!out.contains('\r') && !out.contains('\u{b}') && out.contains("&#xD;"), "{out:?}");
+}
+
+/// both orders of the `font` shorthand read the size.
+#[test]
+fn the_font_shorthand_reads_its_size_in_either_order() {
+    for style in ["font: bold 14pt Helvetica", "font: 14pt/16pt Helvetica", "font: italic bold 14pt serif"] {
+        let runs = richtext::parse(&format!("<body {XHTML}><p style=\"{style}\">x</p></body>"), None).unwrap();
+        assert_eq!(runs[0].style.size_pt, Some(14.0), "{style}");
+    }
+}
+
+/// a fill with an unknown entity is refused.
+#[test]
+fn a_fill_with_an_unknown_entity_is_refused() {
+    let rv = format!("<body {XHTML}><p>a&nbsp;b</p></body>");
+    assert!(richtext::parse_filled(&rv, None).is_err());
+    assert!(richtext::parse(&rv, None).is_ok());
+}
+
+/// `<br>` breaks a line.
+#[test]
+fn a_br_breaks_the_line() {
+    let rv = format!("<body {XHTML}><p>a<br/>b</p></body>");
+    let runs = richtext::parse(&rv, None).unwrap();
+    assert!(richtext::flat_text(&runs, richtext::FlatText::ParagraphLines).contains('\n'));
+}
+
+/// a field that fits only under its rich sizes is judged by them.
+#[test]
+fn a_do_not_scroll_rich_field_is_measured_in_its_runs_sizes() {
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:4pt\">abcdefghij</p></body>)");
+    let doc = rich_form(&["/Rect [0 0 30 14] /Ff 8388608", "/V (abcdefghij)", &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    let tb = appearance::text_box(&doc, f, &f.widgets[0]);
+    assert!(tb.fits("abcdefghij"), "4pt text fits 30pt wide");
+    assert!(!tb.fits(&"abcdefghij".repeat(4)), "but forty characters do not");
+}
+
+/// An edit the rich drawing cannot show is drawn plain, so it is measured plain: it is not
+/// refused for a box the plain drawing fills, and not let through one the plain drawing overflows.
+#[test]
+fn an_edit_drawn_plain_is_measured_plain() {
+    let rv = format!("/RV (<body {XHTML}><p><span style=\"font-size:4pt\">aaaa</span></p></body>)");
+    let tb_in = |rect: &str| {
+        let doc = rich_form(&[rect, "/DA (/Helv 20 Tf 0 g) /V (aaaa)", &rv]);
+        let all = fields(&doc);
+        let f = field(&all, "r");
+        let tb = appearance::text_box(&doc, f, &f.widgets[0]);
+        (tb.fits("aaaa"), tb.fits("aaaa\u{416}"))
+    };
+    // Roomy: the plain drawing at 20 pt holds it.
+    assert_eq!(tb_in("/Rect [0 0 400 40]"), (true, true));
+    // 30 pt wide: four a's at 4 pt fit, but the plain drawing at 20 pt does not hold five characters.
+    assert_eq!(tb_in("/Rect [0 0 30 40]"), (true, false));
+}
+
+/// A line raised into the border of a multi-line field is outside what the appearance clips to.
+#[test]
+fn raised_text_in_the_border_of_a_multiline_field_overflows() {
+    let rv = |rise: &str| format!("/RV (<body {XHTML}><p><span style=\"vertical-align:{rise}\">x</span></p></body>)");
+    let boxed = "/Rect [0 0 400 30] /Ff 4096 /MK << /BC [0] >> /BS << /W 2 >> /V (x)";
+    let overflow = |rise: &str| {
+        let doc = rich_form(&[boxed, &rv(rise)]);
+        let all = fields(&doc);
+        let f = field(&all, "r");
+        appearance::value_overflow(&doc, f, &f.widgets[0]).is_some()
+    };
+    assert!(!overflow("0pt"));
+    assert!(overflow("4pt"), "the glyph top is past the clip");
+}
+
+/// Lines the layout limits leave out are reported as an overflow, not silently dropped.
+#[test]
+fn text_left_out_by_the_line_limit_overflows() {
+    let word = "W".repeat(40_000);
+    let rv = format!("/RV (<body {XHTML}><p style=\"font-size:1pt\">{word}</p></body>)");
+    let v = format!("/V ({word})");
+    let doc = rich_form(&["/Rect [0 0 4 100000] /Ff 4096", &v, &rv]);
+    let all = fields(&doc);
+    let f = field(&all, "r");
+    assert!(matches!(appearance::value_overflow(&doc, f, &f.widgets[0]), Some(appearance::Overflow::Tall { .. })));
+}
+
+/// A plain edit that adds more blank paragraphs than a rich value is written with drops the rich
+/// value, so `/RV` never says fewer paragraphs than `/V`.
+#[test]
+fn a_plain_edit_with_more_blank_paragraphs_than_a_rich_value_holds_drops_it() {
+    let rv = format!("/RV (<body {XHTML}><p><b>abc</b></p></body>)");
+    let mut doc = rich_form(&["/Rect [0 0 400 30] /Ff 4096 /V (abc)", &rv]);
+    set_value(&mut doc, "r", &FieldValue::Text(format!("{}x", "\n".repeat(75_000)))).unwrap();
+    let all = fields(&doc);
+    assert!(richtext::field_rich_value(&doc, field(&all, "r")).is_none());
+    assert_eq!(field(&all, "r").value[0].len(), 75_001);
+}

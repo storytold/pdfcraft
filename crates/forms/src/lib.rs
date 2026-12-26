@@ -9,8 +9,10 @@
 //! - [`reset`]: Acrobat's Clear form (back to `/DV`).
 //! - [`table`]: a table of text fields, laid out and named before any of it is added.
 //!
-//! Not yet: JavaScript actions (format, keystroke, validate, calculate — M6.4/M6.5) and rich text
-//! values (`/RV`, which is removed when a value is set so it can't contradict `/V`).
+//! - [`richtext`]: rich text values (`/RV`, `/DS`): read, written, kept in step with `/V` and
+//!   drawn in the field's appearance.
+//!
+//! Not yet: JavaScript actions (format, keystroke, validate, calculate — M6.4/M6.5).
 
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
@@ -22,6 +24,7 @@ pub mod appearance;
 mod author;
 mod calc_order;
 pub mod detect;
+pub mod richtext;
 mod scripting;
 pub mod table;
 pub use actions::{FieldAction, Trigger, field_action_chains, field_actions, set_field_actions, widget_scripts};
@@ -379,6 +382,9 @@ impl Field {
 #[derive(Clone, Debug, PartialEq)]
 pub enum FieldValue {
     Text(String),
+    /// Text field: a rich text value (`<body>…</body>`, ISO 32000-1 §12.7.3.4). `/V` gets its
+    /// plain text and the field gains the RichText flag.
+    Rich(String),
     /// Check box: checked or not.
     Check(bool),
     /// Radio group: the on-state to select (`None`: none selected). Of radio buttons sharing that
