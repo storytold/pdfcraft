@@ -1212,6 +1212,52 @@ fn printer_options_are_read_off_the_gui_thread_and_a_dead_read_offers_nothing() 
     h.get_by_label("This printer offers no settings of its own.");
 }
 
+/// A document that allows only low-resolution printing prints its pages as pictures at the low
+/// resolution; the notice says so and why, instead of leaving a blurry print unexplained (#6268).
+#[test]
+fn printing_a_low_resolution_document_says_what_it_was_held_to() {
+    let bytes = low_resolution_form();
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "low.pdf", None, bytes).unwrap();
+    });
+    h.open();
+    h.pick(None);
+    h.ok();
+    h.run_steps(4);
+    assert!(h.files.file(Path::new(&out(0))).is_some(), "saved");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.starts_with("Saved the print-ready PDF to"), "{notice}");
+    assert!(notice.contains("the lowest at 150 dpi. The document allows only low-resolution printing."), "{notice}");
+
+    // Sent to a printer, the spooler's notice says the same once the job is done.
+    record_spooler(&mut h);
+    list_printers(&mut h, &["Test_Queue"]);
+    h.open();
+    h.settle();
+    h.pick(Some("Test_Queue"));
+    h.settle();
+    h.ok();
+    h.run_print();
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.starts_with("Sent to Test_Queue (") && notice.contains("the lowest at 150 dpi. The document allows only"), "{notice}");
+}
+
+/// The form, encrypted to allow printing at low resolution only (bit 12 clear).
+fn low_resolution_form() -> Vec<u8> {
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        // Bit 12 clear: printing, at low resolution only.
+        permissions: -1 ^ (1 << 11),
+        encrypt_metadata: true,
+        seed: [3; 32],
+    })
+    .unwrap();
+    pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+}
+
 /// A document whose security forbids printing (#2669) says so before the dialog opens, and the
 /// top bar's Print button is disabled, instead of the dialog refusing on confirm.
 #[test]

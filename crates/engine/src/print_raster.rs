@@ -8,6 +8,7 @@
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
 use pdfcraft_create::ImageResolution;
+use pdfcraft_print::report::{LimitKind, Lowered, Picture, PrintReport, Step, lowered_by, snapped};
 use pdfcraft_print::{Content, Raster};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderRequest};
 
@@ -20,7 +21,22 @@ use crate::{Document, guard, print_layer_states};
 /// the resolution every page is rendered at, so all pages keep their source size in the
 /// shared-resolution image document.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
+    rasterize_reported(doc, pages, raster, content, Some(raster.dpi), &mut PrintReport::default())
+}
+
+/// [`rasterize`], recording each page's picture in `report`: `asked` is the resolution the
+/// person chose (`None` when the pages would have printed as vectors), above `raster.dpi` when a
+/// document that allows only low-resolution printing capped it.
+pub(crate) fn rasterize_reported(
+    doc: &Document,
+    pages: &[usize],
+    raster: &Raster,
+    content: Content,
+    asked: Option<f64>,
+    report: &mut PrintReport,
+) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi.clamp(72.0, 600.0);
+    let asked = asked.map_or(f64::INFINITY, |a| a.clamp(72.0, 600.0));
     let src = doc.export_source();
     let mut config = src.config.clone();
     // The copy below holds only what prints, so the viewer's own comment hiding plays no part.
@@ -48,13 +64,27 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         scale = scale.min(pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32));
     }
     let scale = if scale.is_finite() { scale } else { (dpi / 72.0) as f32 };
-    let dpi = f64::from(scale) * 72.0;
+    let raw = f64::from(scale) * 72.0;
+    // The scale is an `f32`: a page drawn at the resolution asked reads as that resolution
+    // in the report. Placement keeps the raw value, or a capped page would change size.
+    let page_dpi = snapped(raw, dpi);
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
     for &page in pages {
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
         }
+        report.pictures.push(Picture {
+            step: Step::AsImage,
+            index: page,
+            asked: asked.is_finite().then_some(asked),
+            used: page_dpi,
+            lowered: lowered_by(asked, page_dpi, dpi, Lowered::Renderer, Lowered::Permission),
+            width: r.width,
+            height: r.height,
+        });
+        report.charge(LimitKind::RendererPixels, u64::from(r.width) * u64::from(r.height), pdfcraft_render::MAX_PIXELS as u64);
+        report.charge(LimitKind::RendererSide, u64::from(r.width.max(r.height)), pdfcraft_render::MAX_SIDE as u64);
         let mut rgba = r.rgba.to_vec();
         on_paper(&mut rgba, raster);
         // App-managed colour: the picture's values become the printer's, so it is placed as
@@ -64,7 +94,7 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         }
         images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
     }
-    let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
+    let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(raw)).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
 

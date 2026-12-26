@@ -9,6 +9,7 @@ use std::sync::Arc;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::host::{Jobs, Wake};
 use craft::print::ui::HostedPrint;
+use pdfcraft_engine::print::report::PrintReport;
 use pdfcraft_engine::print::{self, Binding, BookletSubset, Content, Layout, Orientation, PageOrder, SizeMode, Subset, spool};
 
 use crate::PdfCraftApp;
@@ -16,6 +17,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+pub(crate) mod notice;
 mod setups;
 mod sheet;
 
@@ -104,7 +106,7 @@ pub(crate) struct PrintTasks {
     two_sided: JobQueue<String, Option<bool>>,
     /// The jobs being spooled, by ticket.
     #[cfg(not(target_arch = "wasm32"))]
-    jobs: JobQueue<u64, Result<String, String>>,
+    jobs: JobQueue<u64, (Result<String, String>, PrintReport)>,
     /// The jobs being spooled, oldest first.
     #[cfg(not(target_arch = "wasm32"))]
     running: Vec<RunningPrint>,
@@ -125,9 +127,9 @@ pub(crate) struct PrintTasks {
     /// to download instead.
     #[cfg(target_arch = "wasm32")]
     web_failed: std::sync::Arc<std::sync::Mutex<Vec<String>>>,
-    /// The last browser print's PDF and name, for that fallback.
+    /// The last browser print's PDF, name and what the PDF holds, for that fallback.
     #[cfg(target_arch = "wasm32")]
-    web_last: Option<(String, std::sync::Arc<Vec<u8>>)>,
+    web_last: Option<(String, std::sync::Arc<Vec<u8>>, PrintReport)>,
 }
 
 impl PrintTasks {
@@ -463,7 +465,8 @@ impl PdfCraftApp {
             let Some(at) = self.print_tasks.running.iter().position(|r| r.ticket == done.key) else { continue };
             let finished = self.print_tasks.running.remove(at);
             ended = true;
-            self.report_print_job(&finished.printer, done.result);
+            let (result, report) = done.result;
+            self.report_print_job(&finished.printer, result, &report);
         }
         match self.print_tasks.running.first() {
             Some(oldest) => {
@@ -530,11 +533,13 @@ impl PdfCraftApp {
         queue.submit(name, Priority::VISIBLE, move |_| pdfcraft_engine::guard(|| source(&asked)).unwrap_or(None));
     }
 
-    /// Report the outcome of a finished print job to the user.
-    fn report_print_job(&mut self, printer: &str, result: Result<String, String>) {
+    /// Report the outcome of a finished print job to the user, with what `report` says it did
+    /// to the resolution.
+    fn report_print_job(&mut self, printer: &str, result: Result<String, String>, report: &PrintReport) {
+        let told = notice::report_notice(report).unwrap_or_default();
         match result {
-            Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)])),
-            Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)])),
+            Ok(msg) if msg.is_empty() => self.notify(crate::i18n::fmt(tl!("Sent to {printer}"), &[("printer", printer)]) + &told),
+            Ok(msg) => self.notify(crate::i18n::fmt(tl!("Sent to {printer}: {msg}"), &[("printer", printer), ("msg", &msg)]) + &told),
             Err(e) => self.notify_error(e),
         }
     }
@@ -570,14 +575,15 @@ impl PdfCraftApp {
         // `settings` words its errors for the person already.
         let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
         let name = doc.name.clone();
-        let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        let mut report = PrintReport::default();
+        let bytes = self.session.print_pdf_reported(id, &settings, None, &mut report).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
             Some(printer) if printer == crate::web_print::BROWSER_PRINTER => {
                 let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
                 let sheets = print::layout(&sizes, &settings).map_err(|e| e.to_string())?;
-                self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect())
+                self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect(), report)
             }
             Some(printer) => {
                 let mut job = self.print_draft.job(&name);
@@ -587,9 +593,9 @@ impl PdfCraftApp {
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }
-                self.send_to_printer(printer, bytes, job)
+                self.send_to_printer(printer, bytes, job, report)
             }
-            None => self.save_print_pdf(&name, bytes),
+            None => self.save_print_pdf(&name, bytes, report),
         }?;
         // What this printer printed with is what it starts with next time (#2001).
         if to_printer {
@@ -603,7 +609,7 @@ impl PdfCraftApp {
     /// the progress card counts the sheets as they reach the spooler, and the spooler's answer
     /// arrives as a notice.
     #[cfg(not(target_arch = "wasm32"))]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, mut job: spool::Job, mut report: PrintReport) -> Result<PrintStart, String> {
         let ticket = self.print_tasks.next_ticket;
         self.print_tasks.next_ticket = ticket.wrapping_add(1);
         let count = Arc::new(super::job_count::JobCount::default());
@@ -617,17 +623,18 @@ impl PdfCraftApp {
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS (v4)
                 // drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
-                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
-                match &spooler {
+                let bytes = pdfcraft_engine::spooler::spooler_copy_reported(bytes, &mut job, flatten, &mut report);
+                let sent = match &spooler {
                     Some(submit) => submit(&bytes, &job),
                     None => spool::submit_with_progress(&bytes, &job, &mut |sent, sheets| {
                         progress.set(sent, sheets);
                         wake.wake();
                     })
                     .map_err(|e| e.to_string()),
-                }
+                };
+                (sent, report)
             })
-            .unwrap_or_else(|_| Err("the print job stopped unexpectedly".into()))
+            .unwrap_or_else(|_| (Err("the print job stopped unexpectedly".into()), PrintReport::default()))
         });
         self.print_tasks.running.push(RunningPrint { ticket, printer: printer.clone(), count });
         self.show_print_progress(&printer, None);
@@ -636,9 +643,9 @@ impl PdfCraftApp {
 
     /// A browser has no spooler: `submit` answers at once.
     #[cfg(target_arch = "wasm32")]
-    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job) -> Result<PrintStart, String> {
+    fn send_to_printer(&mut self, printer: String, bytes: Vec<u8>, job: spool::Job, report: PrintReport) -> Result<PrintStart, String> {
         let msg = spool::submit(&bytes, &job).map_err(|e| e.to_string())?;
-        self.report_print_job(&printer, Ok(msg));
+        self.report_print_job(&printer, Ok(msg), &report);
         Ok(PrintStart::Sent)
     }
 
@@ -646,8 +653,8 @@ impl PdfCraftApp {
     /// print-ready `bytes`), a sheet a frame in [`PdfCraftApp::poll_print`]. A print still being
     /// prepared is replaced. The dialog closes at once.
     #[cfg(target_arch = "wasm32")]
-    fn print_in_browser(&mut self, name: String, bytes: Vec<u8>, sheets: Vec<(f64, f64)>) -> Result<PrintStart, String> {
-        let job = crate::web_print::WebPrintJob::new(bytes, sheets, name)?;
+    fn print_in_browser(&mut self, name: String, bytes: Vec<u8>, sheets: Vec<(f64, f64)>, report: PrintReport) -> Result<PrintStart, String> {
+        let job = crate::web_print::WebPrintJob::new(bytes, sheets, name, report)?;
         let n = job.total().to_string();
         self.print_tasks.web_job = Some(job);
         self.notify_fmt("Preparing {n} sheets for printing…", &[("n", &n)]);
@@ -677,9 +684,12 @@ impl PdfCraftApp {
         let Some(mut job) = self.print_tasks.web_job.take() else { return };
         let html = job.html();
         let urls = job.take_urls();
-        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone()));
+        self.print_tasks.web_last = Some((job.name.clone(), job.pdf.clone(), job.pdf_report().clone()));
         match crate::web_print::print_in_iframe(&html, urls, self.print_tasks.web_failed.clone(), self.wake.clone()) {
-            Ok(()) => self.notify_tr("Opening the browser's print dialog…"),
+            Ok(()) => {
+                let told = notice::report_notice(job.report()).unwrap_or_default();
+                self.notify(tl!("Opening the browser's print dialog…").to_string() + &told);
+            }
             Err(e) => self.web_print_failed(&e),
         }
     }
@@ -688,7 +698,7 @@ impl PdfCraftApp {
     /// print-ready PDF as a download instead, so the work isn't lost.
     #[cfg(target_arch = "wasm32")]
     fn web_print_failed(&mut self, error: &str) {
-        let Some((name, pdf)) = self.print_tasks.web_last.take() else {
+        let Some((name, pdf, pdf_report)) = self.print_tasks.web_last.take() else {
             self.notify_error(error);
             return;
         };
@@ -697,9 +707,7 @@ impl PdfCraftApp {
         // PLAN: assumed `Files::write(&self, path: &Path, bytes: &[u8]) -> Result<(), E: Display>` (SH-C35; a browser downloads under the file name).
         match self.host.files().write(std::path::Path::new(&file), &pdf, craft::host::WriteIntent::SaveAs) {
             // `false`: no host page took the bytes, so the browser downloaded them.
-            Ok(false) => {
-                self.notify_fmt("Couldn't print from the browser ({e}); downloaded {name} to print instead", &[("e", error), ("name", &file)])
-            }
+            Ok(false) => self.notify(crate::web_print::downloaded_instead(error, &file, &pdf_report)),
             Ok(true) | Err(_) => self.notify_error(error),
         }
     }
@@ -707,7 +715,7 @@ impl PdfCraftApp {
     /// Print ▸ Save as PDF on the desktop: ask where, and write on a later frame. The write
     /// answers the dialog's held OK; a cancelled pick gives the OK back with the settings kept.
     #[cfg(not(target_arch = "wasm32"))]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>, report: PrintReport) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let request = craft::host::PickRequest::save("print").file_name(format!("{stem} (print).pdf")).filter("PDF", &["pdf"]);
         self.pick_file(request, None, move |app, _, picked| {
@@ -723,7 +731,9 @@ impl PdfCraftApp {
                     }
                     Some(path) => match app.host.files().write(&path, &bytes, craft::host::WriteIntent::SaveAs) {
                         Ok(_) => {
-                            app.notify_fmt("Saved the print-ready PDF to {path}", &[("path", &path.display().to_string())]);
+                            let told = notice::report_notice(&report).unwrap_or_default();
+                            let saved = crate::i18n::fmt(tl!("Saved the print-ready PDF to {path}"), &[("path", &path.display().to_string())]);
+                            app.notify(saved + &told);
                             Ok(())
                         }
                         Err(e) => {
@@ -744,14 +754,15 @@ impl PdfCraftApp {
     /// Print ▸ Save as PDF in a browser: download it, as Save does (#170). There is no folder to
     /// choose and no file system to write to.
     #[cfg(target_arch = "wasm32")]
-    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>) -> Result<PrintStart, String> {
+    fn save_print_pdf(&mut self, name: &str, bytes: Vec<u8>, report: PrintReport) -> Result<PrintStart, String> {
         let stem = name.trim_end_matches(".pdf").trim_end_matches(".PDF");
         let file = format!("{stem} (print).pdf");
         match self.host.files().write(std::path::Path::new(&file), &bytes, craft::host::WriteIntent::SaveAs) {
             Ok(taken_by_host) => {
                 // Only a browser download is announced here; a host page that took the bytes says its own.
                 if !taken_by_host {
-                    self.notify_fmt("Downloaded {name}", &[("name", &file)]);
+                    let told = notice::report_notice(&report).unwrap_or_default();
+                    self.notify(crate::i18n::fmt(tl!("Downloaded {name}"), &[("name", &file)]) + &told);
                 }
                 Ok(PrintStart::Sent)
             }
@@ -1019,7 +1030,7 @@ mod tests {
 
         let before = outcomes(&mut app).len();
         count.set(3, 3);
-        app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| Ok(String::new()));
+        app.print_tasks.jobs.submit(0, Priority::VISIBLE, |_| (Ok(String::new()), PrintReport::default()));
         jobs.run_all();
         app.poll_print();
         assert!(card(&mut app).is_none() && app.print_tasks.running.is_empty());
@@ -1029,7 +1040,7 @@ mod tests {
 
         // A job the spooler refuses ends its card too, and says why.
         app.print_tasks.running.push(RunningPrint { ticket: 1, printer: "Office".into(), count: Arc::new(crate::JobCount::default()) });
-        app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| Err("the spooler refused the job".into()));
+        app.print_tasks.jobs.submit(1, Priority::VISIBLE, |_| (Err("the spooler refused the job".into()), PrintReport::default()));
         jobs.run_all();
         app.poll_print();
         assert!(card(&mut app).is_none() && app.print_tasks.running.is_empty());

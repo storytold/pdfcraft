@@ -15260,6 +15260,30 @@ fn printing_with_printer_marks_through_tools() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// `doc_print`'s report: a print as image at a resolution the pages fit is not lowered; a
+/// document that allows only low-resolution printing is, and the report says why, per page.
+#[test]
+fn doc_print_reports_when_and_why_it_lowered_the_resolution() {
+    let dir = workdir("print-report");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "1", "as_image": true, "dpi": 150, "path": "image.pdf" }));
+    assert_eq!((r["report"]["route"].as_str(), r["report"]["lowered"].as_bool()), (Some("file"), Some(false)), "{r}");
+    let picture = &r["report"]["pictures"][0];
+    assert_eq!((picture["page"].as_u64(), picture["dpi"].as_f64()), (Some(1), picture["asked_dpi"].as_f64()), "drawn as asked: {r}");
+    ok(&mut a, "doc_protect", json!({ "doc": doc, "permissions_password": "boss", "printing": "low" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "low.pdf" }));
+    let mut b = auto(&dir);
+    let low = ok(&mut b, "doc_open", json!({ "path": "low.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut b, "doc_print", json!({ "doc": low, "pages": "1", "path": "low-print.pdf" }));
+    let report = &r["report"];
+    assert_eq!(report["lowered"], true, "{r}");
+    let picture = &report["pictures"][0];
+    assert_eq!((picture["lowered_by"].as_str(), picture["asked_dpi"].is_null()), (Some("permission"), true), "{r}");
+    assert!(picture["dpi"].is_number() && report["lowest_dpi"] == picture["dpi"], "{r}");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Marks on a protected document: low-resolution-only printing refuses the marks, since it
 /// prints as pictures; no printing at all is the permission error, not the marks one.
 #[test]
