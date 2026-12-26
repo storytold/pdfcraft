@@ -312,27 +312,30 @@ impl<'a> Walker<'a> {
     fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
         if node.kind == Some(NodeKind::Field)
             && let Some(f) = self.pending_fields.pop_front()
+            && let Some(p) = script_display_picture(f)
         {
-            // Only a date-time field shows a time through its picture. Use the same fallback
-            // as its page when the display picture is missing or unsupported.
-            let picture = if crate::data::is_time_field(f) {
-                Some(crate::data::time_display_picture(f))
-            } else {
-                f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
-            };
-            if let Some(p) = picture {
-                if !self.charge_bytes(p.len()) {
-                    return false;
-                }
-                if let Some(shown) = crate::formatted_value(&p, &node.value)
-                    && !self.charge_bytes(shown.len())
-                {
-                    return false;
-                }
-                node.display_picture = Some(p);
+            if !self.charge_bytes(p.len()) {
+                return false;
             }
+            if let Some(shown) = crate::formatted_value(&p, &node.value)
+                && !self.charge_bytes(shown.len())
+            {
+                return false;
+            }
+            node.display_picture = Some(p);
         }
         node.children.iter_mut().all(|child| self.reserve_pictures(child))
+    }
+
+    /// Drop the queue entries of the fields of a node that is not part of the form returned,
+    /// so the queue stays aligned with the tree and they take none of the allowance.
+    fn skip_queued_fields(&mut self, node: &FormNode) {
+        if node.kind == Some(NodeKind::Field) {
+            self.pending_fields.pop_front();
+        }
+        for child in &node.children {
+            self.skip_queued_fields(child);
+        }
     }
 
     /// A value the data holds as scripts read it: a date the field's data picture writes in
@@ -534,12 +537,12 @@ pub(crate) fn form_tree_with_byte_limit(
             }
         }
     }
-    // Visit fields in creation order, including any earlier instances of a repeating root.
-    for node in nodes.iter_mut().chain(std::iter::once(&mut root_node)) {
-        if !w.reserve_pictures(node) {
-            break;
-        }
+    // Earlier instances of a repeating root are dropped: their queued fields come first in
+    // creation order, so leave them out and reserve only for the instance returned.
+    for node in &nodes {
+        w.skip_queued_fields(node);
     }
+    w.reserve_pictures(&mut root_node);
     LiveForm { root: root_node, events: w.events, truncated: w.truncated }
 }
 
@@ -914,13 +917,25 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
+/// The display picture a script's snapshot formats the field's value through, if it has one.
+/// Only a date-time field shows a time through its picture; the same fallback as its page
+/// applies when the display picture is missing or unsupported.
+fn script_display_picture(f: &Field) -> Option<String> {
+    if crate::data::is_time_field(f) {
+        Some(crate::data::time_display_picture(f))
+    } else {
+        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+    }
+}
+
 /// Give the field at `som` in `live`, and every other field bound to the same data node (a
 /// field inside an area shares its node with one outside, since areas are left out of data
 /// paths), the value [`form_tree`] would give it from `data` now, so a value change needs no
 /// rebuild of the tree. The walk follows the data path only (through areas and unnamed
 /// containers, which have no data segment), so it costs the depth, not the form. `None`: a
 /// node bound there is not a plain field the tree can refresh alone (a radio button, an
-/// exclusion group, an object the template doesn't have): rebuild the tree.
+/// exclusion group, an object the template doesn't have), or a field whose value changes
+/// has a display picture, whose reserved bytes depend on the value: rebuild the tree.
 pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
@@ -963,6 +978,11 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
             let f = crate::data::template_field(tpl, &c.som)?;
             let value = Walker::plain_field_value(tpl, data, f, &c.som);
             if c.value != value {
+                // A picture was reserved (or left out) for the value the tree was built with;
+                // the new one may format longer, or fit where the old one did not.
+                if script_display_picture(f).is_some() {
+                    return None;
+                }
                 c.value = value;
                 *changed = true;
             }
