@@ -13693,6 +13693,51 @@ fn doc_info_lists_the_layer_order_tree() {
     );
 }
 
+/// `doc_info` with `layers_page` also lists the layers that page draws on: the position, name
+/// and state `layers` gives them, in the document's layer order, with the groups no page draws on
+/// (and a page outside the document) left out or refused.
+#[test]
+fn doc_info_lists_the_layers_of_one_page() {
+    let dir = workdir("layers-of-a-page");
+    let (first, second) = ("/OC /A BDC 0 0 10 10 re f EMC", "/OC /B BDC 0 0 10 10 re f EMC");
+    let streams = [first, second].map(|body| format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R 8 0 R 9 0 R] /D << /OFF [8 0 R] >> >> >>",
+        "<< /Type /Pages /Kids [3 0 R 5 0 R] /Count 2 /MediaBox [0 0 100 100] >>",
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /A 7 0 R >> >> >>",
+        &streams[0],
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Properties << /B 8 0 R >> >> >>",
+        &streams[1],
+        "<< /Type /OCG /Name (A) >>",
+        "<< /Type /OCG /Name (B) >>",
+        "<< /Type /OCG /Name (C) >>",
+    ]);
+    std::fs::write(dir.join("pages.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "pages.pdf" }))["doc"].as_u64().unwrap();
+    let names = |v: &Value| v.as_array().unwrap().iter().map(|l| l["name"].as_str().unwrap().to_owned()).collect::<Vec<_>>();
+
+    let whole = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    assert_eq!(names(&whole["layers"]), ["A", "B", "C"]);
+    assert!(whole.get("layers_on_page").is_none(), "the page's list is only given when asked for");
+
+    let one = ok(&mut a, "doc_info", json!({ "doc": doc, "layers_page": 1 }));
+    assert_eq!(one["layers_on_page"]["page"], 1);
+    assert_eq!(one["layers_on_page"]["complete"], true);
+    assert_eq!(names(&one["layers_on_page"]["layers"]), ["A"]);
+    assert_eq!(one["layers_on_page"]["layers"][0]["layer"], 1);
+
+    let two = ok(&mut a, "doc_info", json!({ "doc": doc, "layers_page": 2 }));
+    assert_eq!(names(&two["layers_on_page"]["layers"]), ["B"]);
+    assert_eq!(two["layers_on_page"]["layers"][0]["layer"], 2);
+    assert_eq!(two["layers_on_page"]["layers"][0]["visible"], false, "the state the Layers panel shows");
+
+    for page in [0, 3] {
+        let refused = a.call("doc_info", &json!({ "doc": doc, "layers_page": page }));
+        assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "page {page} is outside the document");
+    }
+}
+
 mod close_argument_tests {
     use super::*;
     use std::sync::atomic::{AtomicU64, Ordering};

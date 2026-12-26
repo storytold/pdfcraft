@@ -5,6 +5,7 @@ use super::edit::{EditCtx, check_permission, run_edit};
 use super::*;
 use pdfcraft_render::{Layer, LayerOp, OpenError, ReadingColors};
 
+mod page_layers;
 mod print_marks;
 
 /// A minimal `n`-page document; page `i` shows "Page i+1".

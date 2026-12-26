@@ -74,6 +74,9 @@ impl Automation {
                 let doc = self.doc(&a)?;
                 let mut out = info(doc, &box_pages.into_iter().collect());
                 out["document"] = self.with_save_in_place(doc, out["document"].take());
+                if let Some(page) = a.opt_int("layers_page")? {
+                    out["layers_on_page"] = self.layers_on_page(&a, page)?;
+                }
                 out
             }
             "doc_close" => self.doc_close(&a)?,

@@ -6599,6 +6599,7 @@ dependencies = [
  "craft-image-codecs",
  "craft-tiff",
  "getrandom 0.4.3",
+ "hayro-syntax",
  "icu_properties",
  "idna",
  "image",
