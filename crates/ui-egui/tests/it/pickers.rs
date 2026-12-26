@@ -523,6 +523,22 @@ fn extract_pages_takes_the_page_ranges_typed_in_the_dialog() {
     assert_eq!(texts_of(h.state(), 0), ["Page 3", "Page 4", "Page 5"]);
 }
 
+/// Extract filters physical page numbers after the typed range is expanded.
+#[test]
+fn extract_pages_filters_the_typed_range_by_physical_page_number() {
+    let mut h = harness(&[6]);
+    open_extract(&mut h, Extract { pages: Some("2-4, 6"), ..Default::default() });
+    h.get_by_label("Subset");
+    let ctx = h.ctx.clone();
+    let dialog = craft::ui::dialog::dialog_id("page.extract");
+    h.state_mut().dialogs.set_json_field(&ctx, dialog, "subset", serde_json::json!("odd")).unwrap();
+    h.steps(2);
+    h.get_by_label("1 page selected.");
+    confirm_extract(&mut h);
+    assert_eq!(texts_of(h.state(), 1), ["Page 3"]);
+    assert_eq!(pages(h.state(), 0), 6);
+}
+
 #[test]
 fn a_cancelled_folder_pick_extracts_and_deletes_nothing() {
     let mut h = harness(&[3]);
