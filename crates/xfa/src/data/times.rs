@@ -155,24 +155,6 @@ mod tests {
     use super::*;
 
     #[test]
-    fn time_pictures_become_acrobat_time_patterns() {
-        assert_eq!(time_letters("time{h:MM A}").as_deref(), Some("h:MM tt"));
-        assert_eq!(time_letters("time{HH:MM:SS}").as_deref(), Some("HH:MM:ss"));
-        assert_eq!(time_letters("time{hh.MM}").as_deref(), Some("hh.MM"));
-        assert_eq!(time_letters("time{HH:MM}|time{HHMM}").as_deref(), Some("HH:MM"), "the first alternative");
-        // The general pattern parser accepts these literals, but XFA picture conversion does not
-        // emit them as widget formats: unsupported pictures fall back to the canonical pattern.
-        assert_eq!(pattern_to_canonical("09m05S30", "HHmMMSss").as_deref(), Some("09:05:30"));
-        assert_eq!(time_letters("time{HHmMMSss}"), None);
-        let unsupported = Field { picture: Some("time{HHmMMSss}".into()), ..Field::default() };
-        assert_eq!(time_pattern(&unsupported), CANONICAL_TIME);
-        // Symbols this doesn't read, and pictures that aren't time pictures.
-        for p in ["time{HH:MM:SS.FFF}", "time{k:MM}", "time{HH:MM Z}", "date{YYYY-MM-DD}", "time{MM:SS}", "HH:MM", "date{YYYYMMDD}|time{HH:MM}"] {
-            assert_eq!(time_letters(p), None, "{p}");
-        }
-    }
-
-    #[test]
     fn invalid_time_suffixes_stay_visible_and_do_not_match_a_formatted_time() {
         let pattern = "h:MM tt";
         for value in [
@@ -192,6 +174,24 @@ mod tests {
         }
         for value in ["14:30", "143000.123Z", "143000-0130", "14:30:00.250+01:30", "14:30:00-01"] {
             assert!(shows_data_time(value, "2:30 PM", pattern), "{value}");
+        }
+    }
+
+    #[test]
+    fn time_pictures_become_acrobat_time_patterns() {
+        assert_eq!(time_letters("time{h:MM A}").as_deref(), Some("h:MM tt"));
+        assert_eq!(time_letters("time{HH:MM:SS}").as_deref(), Some("HH:MM:ss"));
+        assert_eq!(time_letters("time{hh.MM}").as_deref(), Some("hh.MM"));
+        assert_eq!(time_letters("time{HH:MM}|time{HHMM}").as_deref(), Some("HH:MM"), "the first alternative");
+        // The general pattern parser accepts these literals, but XFA picture conversion does not
+        // emit them as widget formats: unsupported pictures fall back to the canonical pattern.
+        assert_eq!(pattern_to_canonical("09m05S30", "HHmMMSss").as_deref(), Some("09:05:30"));
+        assert_eq!(time_letters("time{HHmMMSss}"), None);
+        let unsupported = Field { picture: Some("time{HHmMMSss}".into()), ..Field::default() };
+        assert_eq!(time_pattern(&unsupported), CANONICAL_TIME);
+        // Symbols this doesn't read, and pictures that aren't time pictures.
+        for p in ["time{HH:MM:SS.FFF}", "time{k:MM}", "time{HH:MM Z}", "date{YYYY-MM-DD}", "time{MM:SS}", "HH:MM", "date{YYYYMMDD}|time{HH:MM}"] {
+            assert_eq!(time_letters(p), None, "{p}");
         }
     }
 
