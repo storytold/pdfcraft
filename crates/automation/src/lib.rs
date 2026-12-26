@@ -93,12 +93,17 @@ struct OcrReview {
 pub(crate) struct ListingEffect {
     pub(crate) doc: DocId,
     pub(crate) page: usize,
+    /// The listing it moved a number of ([`Listing::id`]): a later listing of the page has
+    /// numbers of its own, which this never moves.
+    pub(crate) listing: u64,
     pub(crate) slot: usize,
     pub(crate) before: BlockKey,
     pub(crate) after: BlockKey,
 }
 
 pub(crate) struct Listing {
+    /// Which `text_paragraphs` listing this is: none shares one.
+    pub(crate) id: u64,
     /// The (page object, save epoch) identities the listing is valid under: the one it was taken
     /// with, plus the ones a full save re-stamped it onto, so an undo back past that save finds
     /// the original pair again. A listing never moves to another page object within one epoch.
@@ -158,6 +163,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// The last id a listing was given ([`Listing::id`]).
+    last_listing: u64,
 }
 
 impl Default for Automation {
@@ -182,6 +189,7 @@ impl Automation {
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            last_listing: 0,
         }
     }
 

@@ -212,7 +212,10 @@ impl Automation {
         }
         let page_object = self.session.get(doc).and_then(|d| d.page_objects()).and_then(|pages| pages.get(page).copied());
         let save_generation = self.session.get(doc).map_or(0, |d| d.save_generation());
-        self.listed.insert((doc, page), Listing { stamps: vec![(page_object, save_generation)], keys: blocks.iter().map(BlockKey::of).collect() });
+        self.last_listing += 1;
+        let id = self.last_listing;
+        self.listed
+            .insert((doc, page), Listing { id, stamps: vec![(page_object, save_generation)], keys: blocks.iter().map(BlockKey::of).collect() });
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -271,7 +274,7 @@ impl Automation {
         for effect in ordered.filter(|e| e.doc == doc) {
             let page_object = pages.as_ref().and_then(|p| p.get(effect.page).copied());
             let Some(listing) = self.listed.get_mut(&(doc, effect.page)) else { continue };
-            if !listing.names(page_object, save, false) {
+            if listing.id != effect.listing || !listing.names(page_object, save, false) {
                 continue;
             }
             let (from, to) = if forward { (&effect.before, &effect.after) } else { (&effect.after, &effect.before) };
@@ -311,6 +314,7 @@ impl Automation {
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
         let step = self.session.get(doc).and_then(|d| d.undo_step());
         let Some(listing) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        let listing_id = listing.id;
         let keys = &mut listing.keys;
         let slot = usize::try_from(k).ok().and_then(|k| k.checked_sub(1));
         if let (Some(edited), Some(slot)) = (edited, slot)
@@ -321,7 +325,7 @@ impl Automation {
                 let before = std::mem::replace(key, after.clone());
                 // Remember the move under the step this edit made, for undo and redo to replay.
                 if let Some(step) = step {
-                    self.listing_effects.entry(step).or_default().push(crate::ListingEffect { doc, page, slot, before, after });
+                    self.listing_effects.entry(step).or_default().push(crate::ListingEffect { doc, page, listing: listing_id, slot, before, after });
                 }
             }
         }
@@ -398,6 +402,10 @@ impl Automation {
         self.renderers.remove(&id);
         self.texts.remove(&id);
         self.listed.retain(|(d, _), _| *d != id);
+        self.listing_effects.retain(|_, effects| {
+            effects.retain(|e| e.doc != id);
+            !effects.is_empty()
+        });
         self.evicted.remove(&id);
         self.ocr_reviews.remove(&id);
         Ok(json!({ "closed": id.0 }))

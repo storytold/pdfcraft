@@ -116,6 +116,37 @@ fn undoing_a_page_replaced_in_place_does_not_rebind_its_numbers() {
     assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
 }
 
+/// A page listed again after an edit has numbers of its own: undoing the edit doesn't move them
+/// with the earlier listing's record, so the number that named the edited text is refused.
+#[test]
+fn undoing_an_edit_from_before_a_relisting_does_not_move_the_new_numbers() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Alpha edited." }));
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+    let stale = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Wrong." }));
+    assert!(matches!(stale, Err(ToolError::InvalidArgs(_))), "number 1 named \"Alpha edited.\", which is gone: {stale:?}");
+    assert_eq!(page_texts(&a, doc), ["Alpha.", "Bravo."]);
+}
+
+/// Closing a document drops what its edits recorded about its listed numbers.
+#[test]
+fn closing_a_document_drops_its_listing_effects() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    let other = a.session.open("q.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    for d in [doc, other] {
+        json(&mut a, "text_paragraphs", json!({ "doc": d.0, "page": 1 }));
+        json(&mut a, "text_edit", json!({ "doc": d.0, "page": 1, "paragraph": 1, "text": "Alpha edited." }));
+    }
+    json(&mut a, "doc_close", json!({ "doc": doc.0, "discard_changes": true }));
+    assert!(a.listing_effects.values().flatten().all(|e| e.doc == other), "the closed document's effects are gone");
+    assert!(a.listing_effects.values().flatten().any(|e| e.doc == other), "the open document keeps its effects");
+}
+
 /// A line edit that makes a listed number stale doesn't advance it, and neither does redoing
 /// that edit after an undo.
 #[test]
