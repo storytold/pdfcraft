@@ -431,10 +431,12 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                 if overlap * 2.0 >= tw.min(th) {
                     return Err(PrintError::Invalid("the overlap is larger than the tile".into()));
                 }
-                let (sw, sh) = (d.0 * s, d.1 * s);
+                let sh = d.1 * s;
                 let (stepx, stepy) = (tw - overlap, th - overlap);
-                let nx = poster_tiles(sw, overlap, stepx);
-                let ny = poster_tiles(sh, overlap, stepy);
+                // Decide the grid from the same page dimensions as the preview. Keep the
+                // original precision for placement and clipping on the resulting sheets.
+                let nx = poster_tiles(f64::from(d.0 as f32) * s, overlap, stepx);
+                let ny = poster_tiles(f64::from(d.1 as f32) * s, overlap, stepy);
                 // The counts saturate at usize::MAX for a huge scale, so their product can overflow.
                 if nx.checked_mul(ny).is_none_or(|n| n > 1024) {
                     return Err(PrintError::Invalid("the poster would need more than 1024 sheets".into()));

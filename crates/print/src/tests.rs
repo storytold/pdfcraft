@@ -389,6 +389,18 @@ fn poster_margins_follow_the_oriented_sheet() {
 }
 
 #[test]
+fn poster_preview_and_output_agree_at_a_rounded_page_boundary() {
+    let mut job = settings(vec![0], Layout::Poster { scale: 107.0, overlap: 8.0, cut_marks: false });
+    job.paper = PAPERS.iter().find(|(name, _)| *name == "A4").unwrap().1;
+    job.orientation = Orientation::Portrait;
+    let height = 1498.86;
+    let preview = layout(&[(100.0, f64::from(height as f32))], &job).unwrap();
+    let output = layout(&[(100.0, height)], &job).unwrap();
+    assert_eq!(output.len(), preview.len());
+    assert!(layout(&[(100.0, height + 1.0)], &job).unwrap().len() > output.len());
+}
+
+#[test]
 fn posters_tile_with_overlap() {
     // A 200×300 page at 400% = 800×1200 on Letter with 18 pt margins (576×756 tiles), overlap 36.
     let sheets = layout(&[(200.0, 300.0)], &settings(vec![0], Layout::Poster { scale: 400.0, overlap: 36.0, cut_marks: true })).unwrap();
