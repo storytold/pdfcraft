@@ -16,6 +16,7 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod properties_paper;
 mod setups;
 mod sheet;
 
@@ -54,6 +55,8 @@ pub type PrinterPapersSource = std::sync::Arc<dyn Fn(&str) -> Vec<spool::Paper> 
 pub type Spooler = std::sync::Arc<dyn Fn(&[u8], &spool::Job) -> Result<String, String> + Send + Sync>;
 /// A per-job driver dialog, replaceable by a host test.
 pub type DriverDialog = std::sync::Arc<dyn Fn(&mut spool::Job, Option<isize>) -> Result<bool, String> + Send + Sync>;
+/// Where the paper a driver's settings print on comes from: the printer's device context unless a test stands in.
+pub type DriverPaperSource = std::sync::Arc<dyn Fn(&spool::DriverSettings) -> Option<spool::Paper> + Send + Sync>;
 
 /// The system spooler's printers, as the desktop app's [`PrinterSource`]: its queues only, with
 /// no driver asked anything, so the list never waits on a printer (#2192).
