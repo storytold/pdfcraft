@@ -1151,10 +1151,11 @@ impl PdfCraftApp {
                         Ok(None) => false,
                         Err(_) => return None,
                     }),
-                    // Without a preserved marker, require this app's last-write ownership (the
-                    // clipboard still holds the exact flavor this app wrote) rather than text
-                    // equality alone: another application may have copied the same text.
-                    None => Some(self.clipboard.holds_ours()),
+                    // Without a preserved marker, text equality does not show who owns the
+                    // clipboard now (another application may have copied the same text): require
+                    // the backend to confirm current ownership as well as this app's last write,
+                    // and refuse the compensating write when the backend cannot tell.
+                    None => Some(self.clipboard.backend_mut().owns() == Some(true) && self.clipboard.holds_ours()),
                 }
             }
             ObjectClipMark::Picture { hash, marker } => {
@@ -1804,5 +1805,19 @@ mod review_tests {
         // A backend that can't tell who owns the clipboard doesn't authorize it from the pixels.
         probe.state().owner = None;
         assert_eq!(app.clipboard_holds_mark(&mark), Some(false));
+    }
+
+    /// Without a preserved marker, text equal to this app's last write doesn't show it still owns
+    /// the clipboard either: a backend that can't tell refuses the rollback.
+    #[test]
+    fn a_markerless_text_needs_current_ownership_to_be_rolled_back() {
+        let (mut app, probe) = app_on_icon("copied words");
+        let mark = ObjectClipMark::Text { text: "copied words".to_string(), marker: None };
+        probe.state().owner = Some(true);
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(true));
+        probe.state().owner = Some(false);
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(false));
+        probe.state().owner = None;
+        assert_eq!(app.clipboard_holds_mark(&mark), Some(false), "the recorded text flavor alone doesn't authorize it");
     }
 }
