@@ -1965,6 +1965,8 @@ fn ordinal_date_pictures_round_trip_through_xfa_data() {
         ("j/yyyy", "2023-03-01", "60/2023"),
         ("yyjjj", "2000-12-31", "00366"),
         ("jyyyy", "2024-01-03", "32024"),
+        ("jyyyyjjj", "2024-02-29", "602024060"),
+        ("yyyy-mm-mm-dd jjj", "2024-02-29", "2024-02-02-29 060"),
     ] {
         assert_eq!(crate::data::iso_to_data(iso.into(), Some(pattern)), data);
         assert_eq!(pattern_to_iso(data, pattern).as_deref(), Some(iso));
@@ -1977,6 +1979,19 @@ fn ordinal_date_pictures_round_trip_through_xfa_data() {
         assert_eq!(pattern_to_iso(disagreeing, "yyyy-mm-dd jjj"), None);
     }
     assert_eq!(pattern_to_iso("2024-060 (61)", "yyyy-jjj (j)"), None);
+    // A repeated month, day or year that disagrees with an earlier one is refused, named months included.
+    for (text, pattern, iso) in [
+        ("2024-01-02-29 060", "yyyy-mm-mm-dd jjj", None),
+        ("2024-02-02-29 060", "yyyy-mm-mm-dd jjj", Some("2024-02-29")),
+        ("2024-29-28 060", "yyyy-dd-dd jjj", None),
+        ("2024-29-29 060", "yyyy-dd-dd jjj", Some("2024-02-29")),
+        ("2024 Jan 02 060", "yyyy mmm mm jjj", None),
+        ("2024 Feb 02 060", "yyyy mmm mm jjj", Some("2024-02-29")),
+        ("2024 23 060", "yyyy yy jjj", None),
+        ("2024 24 060", "yyyy yy jjj", Some("2024-02-29")),
+    ] {
+        assert_eq!(pattern_to_iso(text, pattern).as_deref(), iso, "{text}");
+    }
     assert_eq!(iso_to_pattern("2023-02-29", "yyyy-jjj"), "2023-02-29");
 }
 
