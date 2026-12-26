@@ -1,7 +1,7 @@
 //! The Edit text tool on the canvas background: an area selection of the page's objects, and the keys of
 //! what is selected (arrows move it, Delete removes it, Escape lets go).
 
-use craft::behavior::press::PressState;
+use craft::behavior::press::{PressPhase, PressState};
 use craft::behavior::{CancelReason, Cursor, CursorIcon};
 use craft::pages::ui::PlacedPage;
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
@@ -38,6 +38,11 @@ impl<'a> EditTextTool<'a> {
         press: &'a PressState,
         geo: PageGeometry<'a>,
     ) -> Self {
+        // An area selection follows the pages as they scroll under a still pointer.
+        session.objects.marquee.follow(placed, geo.rotation);
+        if let PressPhase::DragStart { pos, .. } | PressPhase::Drag { pos, .. } = &press.phase {
+            session.objects.marquee.drag(*pos);
+        }
         Self { session, doc, info, placed, press, geo, button_held: false }
     }
 
@@ -46,6 +51,14 @@ impl<'a> EditTextTool<'a> {
     pub(crate) fn button_held(mut self, held: bool) -> Self {
         self.button_held = held;
         self
+    }
+
+    /// The area selection's rectangle on screen while the press drags.
+    fn swept(&self) -> Option<egui::Rect> {
+        if !matches!(self.press.phase, PressPhase::DragStart { .. } | PressPhase::Drag { .. }) {
+            return None;
+        }
+        self.session.objects.marquee.current().map(|(_, rect)| rect)
     }
 
     /// Something is selected that an arrow moves or Delete removes.
@@ -63,6 +76,7 @@ impl<'a> EditTextTool<'a> {
 
 impl CanvasTool for EditTextTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
+        self.session.objects.marquee.cancel();
         if self.session.objects.input_blocked() {
             return ToolAction::Ignored;
         }
@@ -78,6 +92,10 @@ impl CanvasTool for EditTextTool<'_> {
         }
         let edit = object_ui::begin_marquee(self.session, pointer.mods);
         self.queue(edit);
+        if let Some(placed) = self.placed.iter().find(|p| p.page == page) {
+            let at = self.press.phase.start().map_or(pointer.pos, |start| start.origin);
+            self.session.objects.marquee.press(placed, at, self.geo.rotation);
+        }
         ToolAction::Claimed
     }
 
@@ -87,12 +105,17 @@ impl CanvasTool for EditTextTool<'_> {
         if self.session.objects.input_blocked() {
             return;
         }
-        if let Some(start) = self.press.phase.start() {
-            object_ui::end_marquee(self.session, self.doc, self.info, start, pointer.mods, pointer.pos, self.geo);
+        self.session.objects.marquee.drag(pointer.pos);
+        if let Some(swept) = self.session.objects.marquee.release(0.0)
+            && let Some(start) = self.press.phase.start()
+        {
+            object_ui::end_marquee(self.session, self.doc, self.info, swept, start.clicks, pointer.mods, self.geo);
         }
     }
 
-    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {}
+    fn cancel(&mut self, _reason: CancelReason, _cx: &mut ToolContext<'_>) {
+        self.session.objects.marquee.cancel();
+    }
 
     fn claims(&self) -> ToolClaims {
         if self.has_selection() { ToolClaims::NONE.deletes().nudges() } else { ToolClaims::NONE }
@@ -145,7 +168,7 @@ impl CanvasTool for EditTextTool<'_> {
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
-        let Some(rect) = object_ui::marquee_rect(&self.press.phase) else { return };
+        let Some(rect) = self.swept() else { return };
         crate::prepare::tool::marquee_fill(draw, cx, rect);
     }
 
@@ -154,6 +177,6 @@ impl CanvasTool for EditTextTool<'_> {
     }
 
     fn cursor(&self, _cx: &ToolContext<'_>) -> Cursor {
-        if object_ui::marquee_rect(&self.press.phase).is_some() { Cursor::System(CursorIcon::Crosshair) } else { Cursor::System(CursorIcon::Default) }
+        if self.swept().is_some() { Cursor::System(CursorIcon::Crosshair) } else { Cursor::System(CursorIcon::Default) }
     }
 }

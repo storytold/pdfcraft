@@ -7,7 +7,7 @@ use craft::behavior::CursorIcon;
 use craft::behavior::hit::HitShape;
 use craft::behavior::item_marquee::MarqueeSelect;
 use craft::behavior::kurbo::BezPath;
-use craft::behavior::press::{PressPhase, PressStart};
+use craft::behavior::press::PressPhase;
 use craft::keymap::Mods;
 use craft::pages::ui::{PageBody, PlacedPage};
 use craft::ui::canvas_controls::SelectionOutline;
@@ -54,6 +54,8 @@ pub(crate) struct ObjectSelection {
     select_paragraph: Option<(usize, usize)>,
     /// Modifiers held when a marquee drag started, so releasing Shift before the mouse button still extends.
     marquee_mods: Mods,
+    /// The area selection being dragged: its start stays on its page point while the view scrolls.
+    pub(crate) marquee: crate::canvas::PageBoxDrag,
     /// The editable objects and the image-to-added mapping of one page at one edit generation,
     /// for callers that ask on every repaint (the level buttons): rebuilding the inventory per
     /// frame parses the page again.
@@ -439,15 +441,7 @@ pub(crate) fn begin_marquee(session: &mut PageSession, mods: Mods) -> Option<Edi
     edit
 }
 
-/// The swept rectangle on screen while the press `phase` drags, whatever it started from.
-pub(crate) fn marquee_rect(phase: &PressPhase) -> Option<Rect> {
-    match phase {
-        PressPhase::DragStart { start, pos, .. } | PressPhase::Drag { start, pos, .. } => Some(Rect::from_two_pos(start.origin, *pos)),
-        _ => None,
-    }
-}
-
-/// The area selection that began at `start` ends at `pos`: what it swept becomes the selection as its mode
+/// The area selection ends: what it `swept` (a page and a rectangle on screen) becomes the selection as its mode
 /// says (Shift adds, ⌘ or Ctrl toggles, none replaces), when it is over 3 points each way. A smaller sweep
 /// (a click) sweeps nothing: it clears the selection, or with Shift or ⌘ leaves it as it was. A double click
 /// within 3 points clears. More than [`MAX_MOVE_OBJECTS`] keeps the selection and says so.
@@ -455,12 +449,13 @@ pub(crate) fn end_marquee(
     session: &mut PageSession,
     doc: &Document,
     info: &DocInfo,
-    start: PressStart,
+    swept: (usize, Rect),
+    clicks: u32,
     mods: Mods,
-    pos: Pos2,
     geo: PageGeometry<'_>,
 ) {
-    let Some((page, xf)) = session.page_xforms(geo).into_iter().find(|(_, xf)| xf.rect.contains(start.origin)) else { return };
+    let (page, swept) = swept;
+    let Some((_, xf)) = session.page_xforms(geo).into_iter().find(|(on, _)| *on == page) else { return };
     let start_mods = std::mem::take(&mut session.objects.marquee_mods);
     let mods = Mods {
         shift: start_mods.shift || mods.shift,
@@ -469,10 +464,10 @@ pub(crate) fn end_marquee(
         alt: start_mods.alt || mods.alt,
     };
     let base = session.objects.selection().filter(|(on, _)| *on == page).map(|(_, targets)| targets).unwrap_or_default();
-    let mut sweep = MarqueeSelect::begin(start.origin, mods, base);
-    sweep.update(pos);
+    let mut sweep = MarqueeSelect::begin(swept.min, mods, base);
+    sweep.update(swept.max);
     let rect = sweep.rect();
-    if start.clicks >= 2 && rect.min.distance(rect.max) <= 3.0 {
+    if clicks >= 2 && rect.min.distance(rect.max) <= 3.0 {
         session.objects.clear();
         return;
     }
