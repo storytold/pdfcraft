@@ -3959,7 +3959,8 @@ fn opening_a_paragraph_leaves_the_page_as_it_is() {
         egui::pos2(page.left() + block[2] as f32 * k, page.top() + (300.0 - block[1] as f32) * k),
     );
     // Click the text body: the width control owns the band around its edges.
-    let at = r.center();
+    // Click between the eighth and ninth Courier glyphs so the caret stays in the excluded band.
+    let at = egui::pos2(r.left() + r.width() * 8.0 / 17.0, r.center().y);
     h.hover_at(at);
     h.run_steps(2);
     let before = h.render().unwrap();
@@ -4397,6 +4398,23 @@ fn save_live_shot(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     if let Ok(image) = h.render() {
         let _ = image.save(dir.join(name));
     }
+}
+
+/// #10957: the first click opens the editor and places the caret on the clicked row.
+#[test]
+fn opening_click_places_the_caret_inside_the_first_row() {
+    let pdf = letter_text("BT /F1 12 Tf 14.4 TL 72 700 Td (Alpha first row.) Tj T* (Alpha next row.) Tj ET");
+    let mut h = open_letter("click.pdf", pdf);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(3);
+    click_page(&mut h, 100.0, 704.0);
+    let original = h.state().views[0].session.line_editor.as_ref().unwrap().text.clone();
+    assert!(original.contains("Alpha next row."));
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(3);
+    let text = &h.state().views[0].session.line_editor.as_ref().unwrap().text;
+    let at = text.find('X').unwrap();
+    assert!(at > 0 && at < "Alpha first row.".len(), "{text}");
 }
 
 /// Live editor: a repeated step with no TL opens as one paragraph, and adding a row
@@ -5738,7 +5756,8 @@ fn selected_text_formatting_keeps_the_rest_of_the_paragraph_and_reopens() {
     h.run_steps(1);
     h.drop_at(at);
     h.run_steps(4);
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    // Move to the end of the line from the clicked word before selecting the final digit.
+    h.key_press(Key::End);
     h.run_steps(1);
     h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
     h.run_steps(2);
@@ -11299,7 +11318,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     assert!(text.contains("Paragraph"), "text is {text}");
 
     // Select the 12 pt paragraph text "Paragraph" via keyboard selection in the TextEdit
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
     h.run_steps(1);
     for _ in 0.."Paragraph".len() {
         h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
@@ -11328,7 +11347,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
 
     // With the selection collapsed to a caret the panel shows the whole block: Mixed, because
     // Heading is Helvetica and Paragraph is Times.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
     h.run_steps(2);
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some(""), "whole block has mixed fonts");
@@ -12806,4 +12825,84 @@ fn a_modified_click_away_from_a_cropped_picture_applies_its_crop() {
         let visible = h.state().session.get(doc_id).unwrap().page_images(0)[0].visible_rect.unwrap();
         assert!(keep.iter().zip(visible).all(|(a, b)| (a - b).abs() < 0.5), "{mods:?}: the crop is applied: {visible:?}");
     }
+}
+
+/// Pages of 612 × 400 points, each with its own content, for switching between pages that are on screen together.
+fn short_pages(bodies: &[&str]) -> Vec<u8> {
+    let kids: String = (0..bodies.len()).map(|i| format!("{} 0 R ", 4 + i * 2)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        format!("<< /Type /Pages /Kids [{kids}] /Count {} >>", bodies.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    for (i, body) in bodies.iter().enumerate() {
+        objs.push(format!(
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 400] /Contents {} 0 R /Resources << /Font << /F1 3 0 R >> >> >>",
+            5 + i * 2
+        ));
+        objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
+    }
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// #10957: a switching click that waits a frame still places the caret where it was made when the
+/// page scrolls before the editor opens.
+#[test]
+fn waiting_click_keeps_its_place_on_a_page_that_scrolls() {
+    let other = "BT /F1 12 Tf 72 300 Td (Other page.) Tj ET";
+    let two_rows = "BT /F1 12 Tf 14.4 TL 72 300 Td (Alpha first row.) Tj T* (Alpha next row.) Tj ET";
+    let mut h = open_letter("switch.pdf", short_pages(&[other, two_rows, other, other, other]));
+    h.state_mut().quick_tool = pdfcraft_ui_egui::QuickTool::AddText;
+    h.run_steps(3);
+    let screen = |h: &Harness<'static, PdfCraftApp>, page: usize, x: f32, y: f32| {
+        let r = h.state().views[0].page_screen_rect(page).expect("the page is on screen");
+        egui::pos2(r.left() + x / 612.0 * r.width(), r.top() + (400.0 - y) / 400.0 * r.height())
+    };
+    let first = screen(&h, 0, 90.0, 304.0);
+    click_at(&mut h, first);
+    h.event(egui::Event::Text("Y".into()));
+    h.run_steps(3);
+    // Under Add text a click on a paragraph's side handle is the width frame's, which comes after the
+    // pass has looked for a waiting paragraph, so this one waits for the next frame. The click is just
+    // inside the right edge, at the end of the first row.
+    let right = h.state().session.get(h.state().views[0].id).unwrap().text_blocks(1)[0].rect[2] as f32;
+    let at = screen(&h, 1, right, 304.0) - egui::vec2(2.0, 0.0);
+    h.hover_at(at);
+    h.run_steps(2);
+    h.drag_at(at);
+    h.run_steps(1);
+    // Nothing promises a second pass in the click's frame, so the wait here lasts until the next frame.
+    h.ctx.options_mut(|o| o.max_passes = std::num::NonZeroUsize::MIN);
+    // The release alone, in one frame: `drop_at` runs more than one.
+    h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.step();
+    assert!(h.state().views[0].session.line_editor.is_none(), "the clicked paragraph waits for the next frame");
+    let before = h.state().views[0].page_screen_rect(1).unwrap().top();
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -120.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Trackpad,
+    });
+    h.run_steps(8);
+    let moved = before - h.state().views[0].page_screen_rect(1).unwrap().top();
+    assert!(moved > 40.0, "the page scrolled: {moved}");
+    h.event(egui::Event::Text("X".into()));
+    h.run_steps(3);
+    let text = &h.state().views[0].session.line_editor.as_ref().expect("the clicked paragraph is open").text;
+    let at = text.find('X').unwrap();
+    assert_eq!(at, "Alpha first row.".len(), "{text}");
 }
