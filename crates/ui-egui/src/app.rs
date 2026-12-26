@@ -294,6 +294,7 @@ impl PdfCraftApp {
             rail_side: craft::behavior::DockSide::End,
             rail_controls_top: false,
             session: Session::new(),
+            read_aloud: Default::default(),
             status_captions_lang: None,
             views: Vec::new(),
             closed_tabs: Vec::new(),
@@ -950,6 +951,7 @@ impl PdfCraftApp {
         }
         self.reopen_returned_rename(ctx);
         self.settle_presign(ctx);
+        self.poll_read_aloud(ctx);
         self.sync_titles(ctx);
     }
 
@@ -994,6 +996,7 @@ impl PdfCraftApp {
         }
         // Dialogs and notices show in full screen too: a refused field value or a failed save must be seen.
         dialogs::show(self, ui);
+        crate::read_aloud::show(self, &ctx);
         crate::notices::show(self, ui);
         // A notice or progress change made after the notices' turn (a finished job's result) is posted next pass: ask for it.
         if !self.posted_notices.is_empty() || !self.progress_requests.is_empty() {

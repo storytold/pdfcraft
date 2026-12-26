@@ -63,6 +63,7 @@ mod session;
 pub mod signature_image;
 pub mod signature_scan;
 mod sources;
+pub mod speech;
 pub mod spooler;
 mod stamp_preview;
 pub mod suggest_outline;

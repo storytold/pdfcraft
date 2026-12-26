@@ -50,7 +50,7 @@ update the numbers.
 | 8 | Office export weak, Office import basic | file format | 55–100 | [file-format-parity.md](file-format-parity.md) |
 | 9 | No Preflight; PDF/A partial; PDF/X and PDF/UA absent | standards | 65–115 | [pdf-spec-parity.md](pdf-spec-parity.md) |
 | 10 | Signatures: no PKCS #11, timestamp servers or online revocation | feature, hardware | 40–70 | [pdf-spec-parity.md](pdf-spec-parity.md) |
-| 11 | Accessibility: checker only, no tagging tools | feature | 40–70 | [target-app-parity.md](target-app-parity.md) |
+| 11 | Accessibility: broader tagging, semantic reading order and keyboard operation | feature | 40–70 | [target-app-parity.md](target-app-parity.md) |
 | 12 | No measured fidelity harness against Acrobat | quality | (in 2) | [target-app-parity.md](target-app-parity.md) |
 | 13 | Performance budgets and lazy loading of very large files | performance | 25–45 | this file |
 | 14 | Arabic RTL unqualified end to end; no Hindi, Indonesian, Korean | localization | 25–45 | [localization-parity.md](localization-parity.md) |
@@ -59,7 +59,7 @@ update the numbers.
 | 17 | Certificate security and other protect gaps | feature, spec | 15–30 | [pdf-spec-parity.md](pdf-spec-parity.md) |
 | 18 | Print production tools absent | feature | 25–45 | [target-app-parity.md](target-app-parity.md) |
 | 19 | Preferences mostly missing | UI/UX | 15–25 | [ui-parity.md](ui-parity.md) |
-| 20 | Scanners, GPU page rendering, pen pressure, Read Out Loud | hardware | 25–50 | [hardware-parity.md](hardware-parity.md) |
+| 20 | Scanners, GPU page rendering, pen pressure, remaining speech platform validation | hardware | 25–50 | [hardware-parity.md](hardware-parity.md) |
 | 21 | Compare: filters by Acrobat's finer kinds of change, page ranges, scanned documents | feature | 8–16 | [target-app-parity.md](target-app-parity.md) |
 | 22 | PDF 2.0 extras, linearization, Arlington validation | spec | 20–35 | [pdf-spec-parity.md](pdf-spec-parity.md) |
 | 23 | Local AI provider (summarize, ask, alt text, redaction suggestions) | AI | 20–40 | [target-app-parity.md](target-app-parity.md) |
@@ -246,15 +246,16 @@ update the numbers.
 
 ### 11. Accessibility: only text-only automatic structure creation
 
-- **Missing:** apply auto-tag proposals to marked content and a valid parent tree, tag fields
-  into structure trees with unusual layouts (only a direct Document root with a direct
-  ParentTree Nums array is extended),
-  visual Tags, Order and Content panels, Reading Order tool, table editor, Make Accessible action,
-  Read Out Loud; full keyboard operation of PdfCraft itself and a screen-reader audit.
+- **Missing:** mixed-content automatic tagging, tag fields into structure trees with unusual
+  layouts (only a direct Document root with a direct ParentTree Nums array is extended),
+  Order and Content panels, Reading Order tool, table editor, Make Accessible action,
+  semantic reading order for local Read Out Loud; full keyboard operation of PdfCraft itself and
+  a screen-reader audit.
 - **Evidence:** all 32 checker rules, figure alt text, tag property and sibling order edits, and
   a bounded auto-tag preview exist. Apply writes valid structure and parent-tree links for
   text-only files, tagging headings by size and weight and marking running headers and footers
-  as pagination artifacts; it refuses mixed content and existing tags;
+  as pagination artifacts; it refuses mixed content and existing tags. Local Read Out Loud uses
+  extracted page text and supports Windows, macOS and Linux;
   `a11y.keyboard-only` (P0) planned, `a11y.app-screen-reader` partial.
 - **Impact:** most untagged files still need another editor to build their structure; PdfCraft itself is
   not yet usable without a mouse.
@@ -395,10 +396,13 @@ update the numbers.
   Documents and view, Identity, Fill & Sign, JavaScript.
 - **Estimate:** 15–25 h. **Doc:** [ui-parity.md](ui-parity.md).
 
-### 20. Scanners, GPU page rendering, pen pressure, Read Out Loud
+### 20. Scanners, GPU page rendering, pen pressure, remaining speech platform validation
 
 - **Missing:** TWAIN/WIA/ICA/SANE scanning; GPU-accelerated page rendering (pages are rasterized on
-  the CPU and uploaded); pressure-sensitive ink; platform text-to-speech.
+  the CPU and uploaded); pressure-sensitive ink; physical macOS playback validation and FreeBSD/web
+  playback.
+- **Done:** local Windows, macOS and Linux speech implementation; physical Linux playback and
+  pause/resume/Stop tested (see [Read out loud](read-aloud.md)).
 - **Estimate:** 25–50 h; scanners need hardware. **Doc:** [hardware-parity.md](hardware-parity.md).
 
 ### 21. Compare: filters by Acrobat's finer kinds of change, page ranges, scanned documents
@@ -464,3 +468,7 @@ update the numbers.
 | 2026-10-10 | minor | Removed the alpha markers: with the cross-app gate rule, gaps 1 and 8 are partial sub-cases, not blockers; stage alpha |
 | 2026-10-10 | minor | Marked the alpha blockers (gap 1 and the Office part of gap 8) after the core-workflow gate put the stage at pre-alpha |
 | 2026-10-10 | major | Created. Ranked 24 gaps from the 2026-10-10 re-measure, the open GitHub issues and the former ROADMAP.md §Where we're lacking and where we're going (renderer, hardening, fidelity, editing, Pro workflows, 1.0 polish), which this file replaces |
+
+### Read out loud
+
+Local reading uses Windows WinRT, macOS system voices or Linux espeak-ng. The viewer and CLI/MCP expose bounded page selection and playback controls. Semantic reading order, physical macOS playback validation and FreeBSD/web playback remain open. See [Read out loud](read-aloud.md).
