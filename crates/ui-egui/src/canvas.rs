@@ -1783,14 +1783,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     if cx.editing_content {
         page_overlays::PageDraft::new(&session.content).show_at(ui, body.rect);
         let geo = cx.geometry(body);
-        let added_hovered = match parts_out.hovered {
-            Some((Owner::Added { index }, page)) => Some((page, index)),
-            _ => None,
-        };
         let edits = [
             crate::edit_text_ui::picture_controls(ui, body, session, cx.doc, cx.info, geo),
             crate::object_ui::object_controls(ui, body, session, cx.info, parts_out.press.as_slice(), geo),
-            crate::content_ui::content_controls(ui, body, session, cx.doc, added_hovered, cx.view_key),
+            crate::content_ui::content_controls(ui, body, session, cx.doc, cx.view_key),
             crate::edit_text_ui::paragraph_controls(ui, body, session, cx.doc, parts_out, geo, cx.tool == QuickTool::AddText),
         ];
         // One edit per pass, the first control's that made one, as each control's own `or` keeps its first.
@@ -1864,7 +1860,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let pick = (map.doc_len(env.hit_reach()), map.doc_len(env.tokens.size.icon.md));
         let pointer = ui.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down()));
         let hover = comments::Hover { pointer, redact: cx.redact_hover, pick, allowed: cx.allowed };
-        comments::show(ui, body, session, cx.rotation, cx.info, cx.prefs, cx.tool, hover);
+        comments::show(ui, body, session, cx.rotation, cx.info, cx.prefs, hover);
     }
     if cx.calc_order {
         let hovered = match &parts_out.hovered {

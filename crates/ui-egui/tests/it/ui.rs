@@ -3008,6 +3008,32 @@ fn page_size_hint_stays_visible_under_a_stationary_pointer() {
     }
 }
 
+/// The badge is a layer over the page, so showing it does not lay the window out again: one layout a frame while the
+/// pointer moves under it. It shows in the first frame the pointer is in its zone, where it stays.
+#[test]
+fn page_size_hint_shows_in_place_at_once_and_lays_the_window_out_once_a_frame() {
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "page-size.pdf", None, FIXTURE.to_vec()).unwrap();
+    });
+    let area = h.state().views[0].viewport_rect();
+    let zone = area.left_bottom() + egui::vec2(80.0, -80.0);
+    for _ in 0..2 {
+        support::input::native_input(&mut h, [egui::Event::PointerMoved(area.center_top() + egui::vec2(60.0, 60.0))]);
+        assert!(page_size_badge(&h).is_none(), "no badge outside its zone");
+        support::input::one_frame(&mut h, [egui::Event::PointerMoved(zone)]);
+        let first = page_size_badge(&h).expect("the badge shows in the first frame");
+        h.run_steps(4);
+        assert_eq!(page_size_badge(&h), Some(first), "the badge stays where it first showed");
+        let passes: Vec<usize> = (0..8)
+            .map(|step| {
+                support::input::one_frame(&mut h, [egui::Event::PointerMoved(zone + egui::vec2(step as f32 * 3.0, 0.0))]);
+                support::passes(&h)
+            })
+            .collect();
+        assert!(passes.iter().all(|&n| n == 1), "layouts per frame under the badge: {passes:?}");
+    }
+}
+
 /// #9968: the badge is painted only. A press on its text takes no focus and a Hand drag from it
 /// still moves the page.
 #[test]

@@ -3,6 +3,7 @@ use craft::pages::ui::PageBody;
 use craft::theme::variant::Tone;
 use craft::ui::contract::Show as _;
 use craft::ui::notices::{Notice as Bar, NoticeAction, NoticeIcon, NoticeLayout};
+use craft::ui::primitives::HostStyle;
 
 use super::{DocView, Pos2, Rect, SnapshotKind};
 
@@ -43,9 +44,18 @@ pub(super) fn page_size_hint(ui: &mut egui::Ui, body: &PageBody<'_>, page: &pdfc
         .interactable(false)
         .fade_in(false)
         .show(ctx, |ui| {
+            // egui hides an Area the first time, while it finds its size: run that frame again, so the badge shows in it.
+            if ui.is_sizing_pass() {
+                ui.ctx().request_discard("the page size badge found its size");
+            }
             ui.set_max_size(corner.size());
             ui.with_layout(egui::Layout::bottom_up(egui::Align::Min), |ui| {
-                Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
+                // The Area is a layer of its own, not content of the panel it is shown from. The host scope says so to
+                // the framework, which would otherwise lay the window out again every other frame the badge shows.
+                let id = ui.unique_id().with("card");
+                HostStyle::of(ui).show(ui, id, |ui| {
+                    Bar::new(Tone::Neutral, text).layout(NoticeLayout::Card).icon(NoticeIcon::None).show(ui);
+                });
             });
         });
 }

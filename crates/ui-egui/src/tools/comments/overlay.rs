@@ -1,11 +1,10 @@
-use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
+use craft::behavior::kurbo::{Point, Rect as DocRect, Size};
 use craft::behavior::{Input, Sense};
 use craft::pages::ui::PageBody;
 use craft::review::annotate::pick_at;
 use craft::review::ui::annotate::{AnnotationOverlay, BodyPaint};
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationId, AnnotationKind, HandleRule};
 use craft::ui::canvas::ToolContext;
-use craft::ui::canvas_controls::{HoverOutline, HoverShape};
 use craft::ui::contract::{Access, Common, Component, Cx, MeasureCx, PaintUi, Role, Show as _};
 use craft::ui::primitives::{Draw, PaintShape, StrokeWidth, TextRun};
 use craft::ui::style::{ComponentStyle, DataColor, Metrics, StyleColor, StyleCx};
@@ -30,23 +29,11 @@ pub(crate) struct Hover {
     pub allowed: bool,
 }
 
-/// Paints the page's comments: the annotation overlay over the pages `body` places, the outline of the comment a
-/// press under the pointer would take, and a redaction mark's fill while the pointer is over it, as Acrobat's does,
-/// so the marked area reads before anything is applied.
-#[allow(clippy::too_many_arguments)]
-pub(crate) fn show(
-    ui: &mut egui::Ui,
-    body: &PageBody<'_>,
-    session: &PageSession,
-    rotation: u16,
-    info: &DocInfo,
-    prefs: &CommentPrefs,
-    tool: QuickTool,
-    hover: Hover,
-) {
+/// Paints the page's comments: the annotation overlay over the pages `body` places, and a redaction mark's fill while
+/// the pointer is over it, as Acrobat's does, so the marked area reads before anything is applied.
+pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, rotation: u16, info: &DocInfo, prefs: &CommentPrefs, hover: Hover) {
     let map = PageMap::new(info, body.pages, rotation, body.view);
     let all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);
-    let reached = bridge::annotations(info, &map, tool, hover.allowed);
     let markers = bridge::markers(info, &map, hover.pick.1);
     let in_flight = session.comments.tool.in_flight();
     let selected: Vec<AnnotationId> = session
@@ -88,30 +75,7 @@ pub(crate) fn show(
         {
             RedactionHover::new(redact_areas(&map, info, page_of, index), redaction_fill(hover.redact)).show_at(ui, body.rect);
         }
-        let shape = under
-            .filter(|a| !selected.contains(&a.id) && matches!(tool, QuickTool::Select | QuickTool::Fill(_)) && reached.iter().any(|r| r.id == a.id))
-            .map(|a| hover_shape(a, &markers, icon_side));
-        HoverOutline::new(tl!("Comment under the pointer"), shape).show(ui);
     }
-}
-
-/// The outline of `a`: the lines of a text markup, else its extent, with the marker of a commented markup.
-// PLAN: the same shape `bridge::parts` gives its page part, which it does not expose; pdf-comments-w7 to share one.
-fn hover_shape(a: &Marked, markers: &[(AnnotationId, DocRect)], icon_side: f64) -> HoverShape {
-    if !a.kind.is_markup() {
-        return HoverShape::Rect(a.extent(icon_side));
-    }
-    let mut path = BezPath::new();
-    for quad in a.points.chunks(4) {
-        let (min, max) = quad.iter().fold((Point::new(f64::MAX, f64::MAX), Point::new(f64::MIN, f64::MIN)), |(lo, hi), p| {
-            (Point::new(lo.x.min(p.x), lo.y.min(p.y)), Point::new(hi.x.max(p.x), hi.y.max(p.y)))
-        });
-        path.extend(DocRect::new(min.x, min.y, max.x, max.y).path_elements(0.1));
-    }
-    for (_, r) in markers.iter().filter(|(m, _)| *m == a.id) {
-        path.extend(r.path_elements(0.1));
-    }
-    HoverShape::Path(path)
 }
 
 /// A released drawing still waiting for its page raster, as an annotation under `id`.

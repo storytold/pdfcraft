@@ -5906,3 +5906,58 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
     }
     attachment_page_menu_row();
 }
+
+/// The rectangles of the Comments header's buttons.
+fn header_buttons(h: &Harness<'static, PdfCraftApp>) -> [egui::Rect; 4] {
+    ["Search comments", "Filter comments", "More options", "Close Comments"].map(|name| h.get_by_role_and_label(Role::Button, name).rect())
+}
+
+/// An open Comments panel at rest costs one layout a frame: its header takes the width it was measured with. The header's
+/// buttons keep to the panel's end, beside each other, in the first frame that shows them and in every frame of a
+/// window being resized.
+#[test]
+fn an_open_comments_panel_lays_the_window_out_once_a_frame() {
+    use pdfcraft_ui_egui::RightPanel;
+
+    let mut h = harness(|_| {});
+    h.state_mut().choose_right_panel(Some(RightPanel::Comments));
+    h.step();
+    let first = header_buttons(&h);
+    h.run_steps(6);
+    assert_eq!(first, header_buttons(&h), "the first frame of the panel shows its buttons in their places");
+    let passes: Vec<usize> = (0..8)
+        .map(|_| {
+            h.step();
+            support::passes(&h)
+        })
+        .collect();
+    assert!(passes.iter().all(|&n| n == 1), "layouts per frame at rest: {passes:?}");
+    for width in [1390.0, 1330.0, 1200.0, 1100.0, 1250.0, 1400.0] {
+        h.set_size(egui::vec2(width, 900.0));
+        h.step();
+        let resizing = header_buttons(&h);
+        h.run_steps(4);
+        assert_eq!(resizing, header_buttons(&h), "the buttons of a window {width} wide");
+        assert!(resizing.windows(2).all(|pair| pair[0].max.x <= pair[1].min.x), "{resizing:?} at {width}");
+    }
+}
+
+/// A pointer moving over a page, beside a comment and onto it, costs one layout a frame.
+#[test]
+fn moving_the_pointer_over_a_page_lays_the_window_out_once_a_frame() {
+    let mut h = selected_red_rectangle();
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.state_mut().views[0].session.comments.clear_selection();
+    h.hover_at(at(&h, 250.0, 180.0));
+    h.run_steps(6);
+    for (what, y) in [("beside the comment", 180.0), ("over the comment", 70.0)] {
+        let passes: Vec<usize> = (0..8)
+            .map(|step| {
+                let to = at(&h, 90.0 + step as f32, y);
+                support::input::one_frame(&mut h, [egui::Event::PointerMoved(to)]);
+                support::passes(&h)
+            })
+            .collect();
+        assert!(passes.iter().all(|&n| n == 1), "layouts per frame {what}: {passes:?}");
+    }
+}
