@@ -3383,6 +3383,38 @@ trailer << /Root 1 0 R >>
     assert_eq!(replies(&mut a), [("COVER".into(), vec![]), ("SECOND".into(), vec!["ANSWER".to_string(), "LATER".to_string()])]);
 }
 
+/// The comment list stops at its size bound, so an id that is unique among the listed comments
+/// can still be another's: it is refused, at open and after an edit reads the list again.
+#[test]
+fn an_id_shared_with_a_comment_past_the_list_bound_is_refused() {
+    const FILLERS: usize = 65;
+    let dir = workdir("repeated-id-past-bound");
+    // Object 5 is the last page's comment; 6 is one 1 MiB string every filler's text refers to.
+    let fillers: Vec<String> = (0..FILLERS).map(|i| format!("{} 0 R", 8 + i)).collect();
+    let note = |name: &str, contents: &str| format!("<< /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM ({name}) /Contents {contents} >>");
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [7 0 R {}] >>", fillers.join(" ")),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".to_owned(),
+        note("twin", "(LAST)"),
+        format!("({})", "x".repeat(1 << 20)),
+        note("twin", "(FIRST)"),
+    ];
+    objs.extend((0..FILLERS).map(|i| note(&format!("filler-{i}"), "6 0 R")));
+    std::fs::write(dir.join("long.pdf"), pdf_of(&objs.iter().map(String::as_str).collect::<Vec<_>>())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "long.pdf" }))["doc"].as_u64().unwrap();
+    for _ in 0..2 {
+        let last = ok(&mut a, "comment_list", json!({ "doc": doc, "page": 2 }));
+        assert!(last["comments"].as_array().unwrap().is_empty(), "the second twin is past the bound");
+        let refused = err(&mut a, "comment_delete", json!({ "doc": doc, "id": "twin" }));
+        assert!(refused.to_string().contains("several comments"), "{refused}");
+        // An edit by an id of its own goes through, and reads the list again.
+        ok(&mut a, "comment_lock", json!({ "doc": doc, "id": "filler-0" }));
+    }
+}
+
 /// A status or checkmark belongs to the annotation its `/IRT` names: one set on a reply is not
 /// its comment's, as the Comments panel shows it, and is reported on the reply. One whose
 /// annotation can't be found is not a comment of its own.

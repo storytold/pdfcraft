@@ -850,6 +850,13 @@ impl Document {
         Some(SecuritySummary { method: method.into(), owner: h.auth() == pdfcraft_cos::Auth::Owner && !pending, permissions, pending })
     }
 
+    /// Whether two or more comments of the document have the id (`/NM`) `name`, including comments
+    /// the list (`info.annotations`) stops short of at its size bound. `false` for a document
+    /// that can't be read for editing, which takes no comment change.
+    pub fn comment_name_is_shared(&self, name: &str) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_annot::name_is_shared(&e.cos, name))
+    }
+
     /// Comment properties of the comment at `(page, index)` (Comment Properties dialog).
     pub fn comment_props(&self, page: usize, index: usize) -> Option<pdfcraft_annot::Props> {
         self.editor.as_ref().and_then(|e| pdfcraft_annot::props(&e.cos, page, index))
