@@ -132,17 +132,7 @@ impl Layouter<'_> {
             // A nameless or `match="none"` field takes no part in data binding: its text is the
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
-            let labels = |v: &str| {
-                v.lines()
-                    .map(|one| {
-                        // A saved value that matches as written wins over one that
-                        // matches only once the spaces around the data are dropped.
-                        let at = f.item_values.iter().position(|s| s == one).or_else(|| f.item_values.iter().position(|s| s == one.trim()));
-                        at.and_then(|i| f.items.get(i)).map_or(one, String::as_str)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
+            let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
             // A time's pattern, as its widget would show it: the display picture's, else the one
             // it is typed in.
             let time = crate::data::is_time_field(f)

@@ -1,3 +1,5 @@
+use std::cell::{Cell, RefCell};
+
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
@@ -5,7 +7,7 @@ use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_w
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
 /// as the field shows it (a multi-select list's picks on separate lines), else the default.
-pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource> {
+pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
@@ -21,20 +23,27 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
         } else {
             None
         };
-        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture };
-        src.value = src.shown(data_value(data, &src.path));
+        let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
+        let mut src =
+            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
+        src.value = src.shown(src.data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
     out
 }
 
 /// What an embedded field shows: see [`collect_values`].
-pub(super) struct EmbedSource {
+pub(crate) struct EmbedSource<'t> {
+    pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     pub(super) default: String,
     /// The value of its first instance, as shown.
     pub(super) value: String,
     picture: Option<EmbedPicture>,
+    /// A list's `value` with its saved values shown as labels, as far as the largest budget an
+    /// embed has asked: made on the first embed, so a long saved value is not scanned again for
+    /// each span that embeds the field (see [`EmbedSource::first_labelled`]).
+    labelled: RefCell<Option<LabelCache>>,
 }
 
 enum EmbedPicture {
@@ -43,7 +52,137 @@ enum EmbedPicture {
     Time(String),
 }
 
-impl EmbedSource {
+/// A list's labelled value as far as one budget took it.
+struct LabelCache {
+    text: String,
+    /// The budget `text` was made for: `text` is the first bytes of the whole, to a character
+    /// boundary at or below it.
+    budget: usize,
+    /// `text` is the whole of the value as shown, not cut by `budget`.
+    complete: bool,
+}
+
+/// Saved choices in display order. The first matching saved value wins; a saved value with no
+/// label of its own (the saved list is longer than the shown one) is kept, without a label,
+/// so that it still matches as written and keeps what it matched.
+pub(super) struct ChoiceLabels<'t>(HashMap<&'t str, Option<&'t str>>);
+
+impl<'t> ChoiceLabels<'t> {
+    pub(super) fn new(f: &'t super::Field) -> Self {
+        let mut labels = HashMap::new();
+        for (i, code) in f.item_values.iter().enumerate() {
+            labels.entry(code.as_str()).or_insert(f.items.get(i).map(String::as_str));
+        }
+        Self(labels)
+    }
+
+    /// The label of the item the saved value `code` names: one that matches as written wins
+    /// over one that matches only once the spaces around the data are dropped.
+    fn label(&self, code: &str) -> Option<&'t str> {
+        self.0.get(code).or_else(|| self.0.get(code.trim())).copied().flatten()
+    }
+
+    /// `value`'s saved values, one per line, shown as their labels, one per line; unknown picks
+    /// (and saved values with no label) stay as they are, bounded as in [`Self::display`].
+    pub(super) fn lines(&self, value: &str, max: usize) -> String {
+        self.substitute(value, max, false)
+    }
+
+    /// As [`Self::lines`], for text that shows the value as it is stored: a line with no label
+    /// keeps its line ending, byte for byte.
+    pub(super) fn display(&self, value: &str, max: usize) -> String {
+        self.substitute(value, max, true)
+    }
+
+    /// As [`Self::display`], and whether all of `value` was shown (false when `max` cut it).
+    fn display_checked(&self, value: &str, max: usize) -> (String, bool) {
+        self.substitute_checked(value, max, true)
+    }
+
+    /// At most `max` bytes. Bound expansion while substituting long labels.
+    fn substitute(&self, value: &str, max: usize, keep_ends: bool) -> String {
+        self.substitute_checked(value, max, keep_ends).0
+    }
+
+    /// [`Self::substitute`], and whether it reached the end of `value`.
+    fn substitute_checked(&self, value: &str, max: usize, keep_ends: bool) -> (String, bool) {
+        // Appends at most what `max` leaves of `s`; false when `s` was cut.
+        fn push(out: &mut String, s: &str, max: usize) -> bool {
+            let part = crate::text::prefix(s, max.saturating_sub(out.len()));
+            out.push_str(part);
+            part.len() == s.len()
+        }
+        let mut out = String::new();
+        let mut done = true;
+        let mut rows = value.split_inclusive('\n').peekable();
+        while let Some(raw) = rows.next() {
+            if out.len() >= max {
+                done = false;
+                break;
+            }
+            let code = raw.strip_suffix('\n').map_or(raw, |c| c.strip_suffix('\r').unwrap_or(c));
+            let more = rows.peek().is_some();
+            let whole = match self.label(code) {
+                Some(label) => push(&mut out, label, max) && (!more || push(&mut out, "\n", max)),
+                None if keep_ends => push(&mut out, raw, max),
+                None => push(&mut out, code, max) && (!more || push(&mut out, "\n", max)),
+            };
+            if !whole {
+                done = false;
+                break;
+            }
+        }
+        (out, done)
+    }
+}
+
+impl EmbedSource<'_> {
+    /// The first instance's value as a list shows it, cut to `max` bytes; `None` for a field
+    /// that is not a list with saved values. What is kept is no more than the largest `max`
+    /// asked so far, and all the fields' kept results together take at most
+    /// [`super::MAX_LABEL_CACHE`] bytes (`retained` counts them): past that the result is made
+    /// for this ask only. A cut result is made again for an ask beyond the budget it was made for.
+    pub(crate) fn first_labelled(&self, max: usize, retained: &Cell<usize>) -> Option<String> {
+        let labels = self.labels.as_ref()?;
+        let max = max.min(crate::text::MAX_EMBEDDED);
+        let mut kept = self.labelled.borrow_mut();
+        // What was made for a budget of `budget` bytes holds every byte an ask of `max <= budget`
+        // can take; a cut result can be shorter than its budget (a character did not fit).
+        if let Some(k) = kept.as_ref().filter(|k| k.complete || max <= k.budget) {
+            return Some(crate::text::prefix(&k.text, max).to_string());
+        }
+        let (text, complete) = labels.display_checked(&self.value, max);
+        let old = kept.as_ref().map_or(0, |k| k.text.len());
+        let total = retained.get().saturating_sub(old).saturating_add(text.len());
+        if total > super::MAX_LABEL_CACHE {
+            return Some(text);
+        }
+        retained.set(total);
+        let out = text.clone();
+        *kept = Some(LabelCache { text, budget: max, complete });
+        Some(out)
+    }
+
+    /// The value the data holds at `path` for this field, unless it is blank: a list's saved
+    /// values keep their spaces (they may be part of a saved value; [`ChoiceLabels`] tries them
+    /// as written first), only the blank lines around them and the line ending after the last
+    /// go; any other value is trimmed.
+    pub(super) fn data_value(&self, data: Option<&DataNode>, path: &DataPath) -> Option<String> {
+        if self.labels.is_none() {
+            return data_value(data, path);
+        }
+        let all = data.and_then(|d| d.value_at(path))?;
+        let (mut start, mut end, mut at) = (None, 0, 0);
+        for line in all.split_inclusive('\n') {
+            if !line.trim().is_empty() {
+                start.get_or_insert(at);
+                end = at + line.trim_end_matches(['\r', '\n']).len();
+            }
+            at += line.len();
+        }
+        all.get(start?..end).map(str::to_string)
+    }
+
     /// What the field shows for the data's value `data` (the default without one).
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {

@@ -350,6 +350,120 @@ fn embedded_fields_are_known_by_the_data_paths_scripts_write() {
 }
 
 #[test]
+fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><subform name="row" layout="tb"><occur min="1" max="-1" initial="3"/>
+<field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Red</text><text>Blue</text></items><items save="1"><text>R</text><text>B</text></items>
+<value><text>B</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/></p>
+</body></exData></value></draw></subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<row><pick><value>R</value><value>other</value></pick></row><row><pick> B </pick></row><row/>
+</form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    // Spans are in layout order, so what follows each "Pick" is that row's text.
+    let rendered = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join("|");
+    let rows: Vec<&str> = rendered.split("Pick").skip(1).collect();
+    assert_eq!(rows.len(), 3, "{rendered}");
+    assert!(rows[0].contains("Red") && rows[0].contains("other") && !rows[0].contains("Blue"), "{rendered}");
+    for row in &rows[1..] {
+        assert!(row.contains("Blue") && !row.contains("Red") && !row.contains("other"), "{rendered}");
+    }
+}
+
+/// A saved value with spaces keeps them for the lookup, as the static field does: the data's
+/// `Y ` names the second item, not the first.
+#[test]
+fn embedded_choice_matches_a_saved_value_with_spaces_from_the_data() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Plain</text><text>Spaced</text></items><items save="1"><text>Y</text><text>Y </text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>Y </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Spaced") && !rendered.contains("Plain"), "{rendered}");
+}
+
+/// Indented data puts blank lines and spaces around a saved value: the pick is the value, and
+/// the line of spaces after it is no pick (here it would show the label of the blank saved value).
+#[test]
+fn embedded_choice_ignores_blank_lines_around_the_data_value() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Red</text><text>Choose one</text></items><items save="1"><text>R</text><text></text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>
+  R
+  </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let rendered = form.pages.iter().flat_map(texts).collect::<String>();
+    assert!(rendered.contains("Red") && !rendered.contains("Choose one"), "{rendered}");
+}
+
+/// A text block that has nearly spent its embedded-text budget asks for a few bytes of a list's
+/// label: a letter that does not fit leaves the cut text shorter than the ask. The next block
+/// has a budget of its own: it gets the whole label, and a repeat of the small ask still gets
+/// the small cut.
+#[test]
+fn a_label_cut_inside_a_letter_is_made_again_for_a_larger_ask() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<field id="pick" presence="hidden"><ui><choiceList/></ui><items><text>é</text></items><items save="1"><text>E</text></items><value><text>E</text></value></field>
+</subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let values = crate::layout::common::collect_values(&tpl, None);
+    let pick = &values["pick"];
+    let kept = std::cell::Cell::new(0);
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""), "`é` is two bytes");
+    assert_eq!(pick.first_labelled(2, &kept).as_deref(), Some("é"));
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""));
+    assert_eq!(pick.first_labelled(usize::MAX, &kept).as_deref(), Some("é"));
+}
+
+/// Rendered text of one embedded choice field with the given saved values and template default.
+fn embedded_choice_text(save: &str, default: &str) -> String {
+    let xml = format!(
+        r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList open="multiSelect"/></ui>
+<items><text>Label</text></items><items save="1">{save}</items><value><text>{default}</text></value></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>"##
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let form = crate::layout::layout(&tpl, None).unwrap();
+    form.pages.iter().flat_map(texts).collect::<String>()
+}
+
+#[test]
+fn embedded_choice_keeps_a_saved_value_that_has_no_label() {
+    // `Y ` is saved but has no label; `Y` is the first item's. The default matches `Y ` as
+    // written, so it is not replaced by the label of `Y`.
+    let rendered = embedded_choice_text("<text>Y</text><text>Y </text>", "Y ");
+    assert!(!rendered.contains("Label"), "{rendered}");
+    assert!(rendered.contains("Pick Y"), "{rendered}");
+    assert!(embedded_choice_text("<text>Y</text><text>Y </text>", "Y").contains("Pick Label"));
+}
+
+#[test]
+fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
+    let rendered = embedded_choice_text("<text>X</text>", "R&#13;&#10;B&#10;");
+    assert!(rendered.contains("R\r\nB\n"), "{rendered:?}");
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
