@@ -6273,6 +6273,23 @@ evidence = ["crates/sign/tests/it/pdf.rs::signing_with_keychain_identities", "cr
 notes = "Security framework identities (RSA PKCS #1 v1.5, ECDSA P-256/P-384) listed with the digital IDs in Sign with a Digital ID; the key never leaves the Keychain (ExternalKey); keychain:<fingerprint|name> for agents. The test uses a throwaway keychain file (run with --ignored)"
 
 [[feature]]
+id = "sign.default-digital-id"
+title = "Choose a default digital ID for signing"
+area = "H"
+tier = "P1"
+milestone = "M9"
+status = "shipped"
+commands = ["sign.default_id", "sign.digital", "sign.certify", "sign.certify_invisible"]
+tools = []
+evidence = [
+    "crates/ui-egui/tests/it/signing.rs::signing_starts_on_the_default_digital_id_and_on_none_when_it_is_not_listed",
+    "crates/ui-egui/tests/it/signing.rs::the_default_digital_id_is_chosen_and_cleared_from_the_keyboard_without_signing",
+    "crates/ui-egui/tests/it/signing.rs::an_unavailable_default_can_be_cleared_even_without_any_usable_ids",
+    "crates/ui-egui/tests/it/signing.rs::the_default_checkbox_follows_the_selected_id_and_saves_the_choice_independently_of_signing",
+]
+notes = "Unset until chosen. Sign ▸ Default digital ID… sets or clears the preference without a document. The checkbox in Sign with a Digital ID changes it immediately, even if signing is cancelled. The picker marks and selects the matching file path or OS certificate reference. If that entry is missing from the list or marked unusable, a notice explains why nothing is selected. No Default clears the choice even with an empty list. This only affects the picker. The sign_document tool takes an explicit ID."
+
+[[feature]]
 id = "sign.windows-cert-store"
 title = "Sign with the Windows certificate store"
 area = "H"

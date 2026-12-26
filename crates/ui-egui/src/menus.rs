@@ -222,6 +222,7 @@ const SIGN: &[&str] = &[
     "sign.certify",
     "sign.certify_invisible",
     "form.add.signature",
+    "sign.default_id",
     SEP,
     "sign.validate",
     "sign.panel",

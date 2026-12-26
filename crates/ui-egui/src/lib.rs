@@ -635,6 +635,8 @@ pub struct PdfCraftApp {
     pub(crate) presign: Option<(DocId, usize)>,
     /// Digital ID files the user has created or added.
     pub digital_ids: Vec<DigitalIdEntry>,
+    /// The preferred [`DigitalIdEntry::path`] (a file path or OS certificate reference).
+    pub default_digital_id: Option<String>,
     /// Signatures panel: expanded entries (field names).
     pub sig_open: craft::ui::list::OpenSet<String>,
     /// Accessibility Checker: options, the last check, and rules skipped by hand.
