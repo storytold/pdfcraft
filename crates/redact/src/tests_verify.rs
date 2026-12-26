@@ -630,6 +630,19 @@ fn text_that_cannot_be_decoded_makes_a_region_unverifiable() {
 }
 
 #[test]
+fn letters_a_font_maps_to_spaces_leave_a_region_unverifiable() {
+    // The page shows (SECRET), and the font's /ToUnicode says each letter is a space.
+    let cmap = b"/CIDInit /ProcSet findresource begin 1 begincmap 1 begincodespacerange <00> <FF> endcodespacerange 5 beginbfchar <53> <0020> <45> <0020> <43> <0020> <52> <0020> <54> <0020> endbfchar endcmap end";
+    let spec = Spec { extra: vec![stream("", cmap)], ..Spec::default() };
+    let mut doc = open(build_with(b"BT /F1 10 Tf 10 200 Td (SECRET) Tj ET", spec));
+    doc.update_dict(ObjRef::new(5, 0), |font| font.set(b"ToUnicode".to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+    mark(&mut doc, &[[150.0, 20.0, 200.0, 40.0]]);
+    let (_, proof) = run(&mut doc);
+    assert_eq!(proof.entries[0].status, Status::Unverifiable, "{}", proof.to_text());
+    assert!(!proof.passed());
+}
+
+#[test]
 fn removed_text_of_an_undecodable_font_is_swept_by_its_codes() {
     let content = b"BT /F2 10 Tf 10 100 Td <0041004200430044> Tj ET";
     let mut doc = open(build_with(content, opaque_spec()));

@@ -556,7 +556,7 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
         processed.push((done.ops, done.changed));
     }
     if scope.mode == Mode::Apply {
-        clean_replacements(doc, resources, &original, &walk.clipped, &mut processed, scope.report);
+        clean_replacements(doc, resources, &original, &walk.clipped, scope.keep.is_some(), &mut processed, scope.report);
     }
     walk.out.streams = processed.into_iter().zip(comment_edges).map(|((ops, changed), edges)| changed.then(|| piece_bytes(&ops, edges))).collect();
     walk.out
@@ -1127,12 +1127,14 @@ impl Walk {
 }
 
 /// Strip `/ActualText` (and `/Alt`, `/E`, `/T`) from the marked content around anything redaction
-/// removed, changed or `clipped`: the words they name may be among what is gone.
+/// removed, changed or `clipped`: the words they name may be among what is gone. When keeping an
+/// area (`keeps`), also from content that shows nothing, whose place can't be told.
 fn clean_replacements(
     doc: &Document,
     resources: &Dict,
     original: &[Op],
     clipped: &HashSet<usize>,
+    keeps: bool,
     processed: &mut [(Vec<Op>, bool)],
     report: &mut Report,
 ) {
@@ -1140,7 +1142,7 @@ fn clean_replacements(
     let unchanged: HashSet<usize> =
         processed.iter().flat_map(|(ops, _)| ops).filter(|op| originals.get(&op.span.start) == Some(op)).map(|op| op.span.start).collect();
     let mut stack = Vec::new();
-    let mut affected = HashSet::new();
+    let mut affected = if keeps { keep::undrawn_blocks(original) } else { HashSet::new() };
     for op in original {
         match op.op.as_slice() {
             b"BDC" | b"BMC" => stack.push(op.span.start),
@@ -1160,7 +1162,7 @@ fn clean_replacements(
     let properties = res_dict(doc, resources, b"Properties");
     for (ops, changed) in processed {
         for op in ops {
-            if !op.is("BDC") || !affected.contains(&op.span.start) {
+            if !(op.is("BDC") || op.is("DP")) || !affected.contains(&op.span.start) {
                 continue;
             }
             // The property list is the last operand, as the renderer reads it.
@@ -1623,7 +1625,8 @@ fn xobject(
                 (Ok(m), Ok(bbox)) => bbox.is_some_and(|b| scope.hits(m.then(&gs.ctm).bbox(b))),
                 _ => true,
             };
-            if !scope.hits(unit) && !framed {
+            // Keeping an area takes only what is known to be inside, and this isn't.
+            if scope.keep.is_none() && !scope.hits(unit) && !framed {
                 return None;
             }
             if scope.mode == Mode::Verify {

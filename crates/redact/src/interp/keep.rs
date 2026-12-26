@@ -51,6 +51,43 @@ pub(super) fn strips_under(keep: [f64; 4], strips: &[[f64; 4]], b: [f64; 4]) -> 
     if under.is_empty() { vec![0] } else { under }
 }
 
+/// Whether an operand of a text operator has a character to show.
+fn holds_text(operand: &Object) -> bool {
+    let shows = |o: &Object| o.as_string().is_some_and(|s| !s.bytes.is_empty());
+    shows(operand) || operand.as_array().is_some_and(|items| items.iter().any(shows))
+}
+
+/// The marked content (and marked points) nothing is painted in, by where each starts. A block
+/// that is never closed counts as one unless something is painted after it.
+pub(super) fn undrawn_blocks(ops: &[Op]) -> HashSet<usize> {
+    let (mut open, mut undrawn) = (Vec::new(), HashSet::new());
+    for op in ops {
+        match op.op.as_slice() {
+            b"BDC" | b"BMC" => {
+                open.push(op.span.start);
+                undrawn.insert(op.span.start);
+            }
+            b"DP" => {
+                undrawn.insert(op.span.start);
+            }
+            b"EMC" => {
+                open.pop();
+            }
+            b"Tj" | b"TJ" | b"'" | b"\"" if !op.operands.iter().any(holds_text) => {}
+            b"Tj" | b"TJ" | b"'" | b"\"" | b"Do" | b"sh" | b"BI" | b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                // Around a block already painted in, so are the rest: deep nesting stays linear.
+                for start in open.iter().rev() {
+                    if !undrawn.remove(start) {
+                        break;
+                    }
+                }
+            }
+            _ => {}
+        }
+    }
+    undrawn
+}
+
 /// A path met by its painting operator.
 pub(super) struct Painted {
     pub(super) op: Op,

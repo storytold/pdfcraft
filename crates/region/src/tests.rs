@@ -242,6 +242,7 @@ fn cut(bytes: Vec<u8>) -> Vec<u8> {
 fn composed_transforms_cannot_carry_content_past_the_cut() {
     let step = "1 0 0 1 5000000 0 cm";
     let shown = |inner: &str| format!("BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET q {step} {step} {inner} Q");
+    let huge = format!("1{}", "0".repeat(30));
     let form = ("/Type /XObject /Subtype /Form /BBox [0 0 200 20] /Matrix [1 0 0 1 5000000 0]", "BT /F1 10 Tf 0 5 Td (FARSECRET) Tj ET");
     let text = "BT /F1 14 Tf 30 300 Td (FARSECRET) Tj ET";
     let pixels = ("/Type /XObject /Subtype /Image /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "FARSECRET");
@@ -250,6 +251,10 @@ fn composed_transforms_cannot_carry_content_past_the_cut() {
         (
             "a scale",
             page_with(&format!("BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET q 10000 0 0 10000 0 0 cm 10000 0 0 10000 0 0 cm {text} Q"), "", &[]),
+        ),
+        (
+            "text too far out for a number",
+            page_with(&format!("BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET q {} {text} Q", format!("{huge} 0 0 {huge} 0 0 cm ").repeat(11)), "", &[]),
         ),
         ("a form", page_with(&shown("/X Do"), "/XObject << /X 7 0 R >>", &[form])),
         ("an image", page_with(&shown("90 0 0 90 0 300 cm /X Do"), "/XObject << /X 7 0 R >>", &[pixels])),
@@ -356,6 +361,14 @@ fn content_outside_is_found_wherever_the_page_draws_it_from() {
             "",
             vec![],
         ),
+        ("replacement text for nothing", format!("{inside} /Span << /ActualText (FARSECRET) >> BDC EMC"), "", vec![]),
+        ("replacement text at a point", format!("{inside} /Span << /ActualText (FARSECRET) >> DP"), "", vec![]),
+        (
+            "an object of an unknown kind",
+            format!("{inside} q 1 0 0 1 50 50 cm /X Do Q"),
+            "/XObject << /X 7 0 R >>",
+            vec![("/Type /XObject /Subtype /Unknown", far)],
+        ),
         (
             "replacement text in a property list",
             format!("{inside} /Span /P1 BDC BT /F1 14 Tf 30 200 Td (a) Tj 270 0 Td (b) Tj ET EMC"),
@@ -406,4 +419,25 @@ fn shapes_and_shadings_across_the_edge_do_not_refuse_the_export() {
         assert!(res.as_dict().unwrap().contains(used.as_bytes()), "{what}: its resource stays");
         assert!(!contains(&saved_text(&out), "30 90 300 40"), "{what}");
     }
+}
+
+#[test]
+fn replacement_text_for_words_that_stay_is_kept() {
+    let block = "/P << /MCID 0 >> BDC /Span << /ActualText (SPOKENWORD) >> BDC BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET EMC EMC";
+    assert!(contains(&cut(page_with(block, "", &[])), "SPOKENWORD"));
+}
+
+#[test]
+fn resources_inherited_from_the_page_tree_stay_with_what_draws_with_them() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> /XObject << /X 6 0 R >> >> >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R >>")
+        .stream("", "BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET")
+        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
+        .stream("/Subtype /Image /Width 9 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", "FARSECRET")
+        .build();
+    let saved = cut(src);
+    assert!(contains(&saved, "INSIDEWORD") && contains(&saved, "Helvetica"));
+    assert!(!contains(&saved, "FARSECRET"));
 }

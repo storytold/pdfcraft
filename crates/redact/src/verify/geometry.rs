@@ -34,6 +34,9 @@ pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
+    /// Whether the regions are what surrounds a kept area. A shading there was given a clip to
+    /// the area, so its clip box is believed; under a mark every unclipped shading counts.
+    keeps: bool,
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
@@ -44,11 +47,11 @@ pub(super) struct Geo<'a> {
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
 /// images with pixels there, paths and shadings not clipped away from there.
-pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx) -> Vec<(usize, Finding)> {
+pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx, keeps: bool) -> Vec<(usize, Finding)> {
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let mut geo = Geo { doc, ctx, regions, keeps, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     geo.run(&data, &res, Gs { ctm: Matrix::IDENTITY, holes: Vec::new(), clip: None }, 0);
     geo.appearances(page, &res);
@@ -177,9 +180,9 @@ impl Geo<'_> {
                     }
                 }
                 b"sh" => {
-                    let shown = gs.clip.unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
+                    let shown = gs.clip.filter(|_| self.keeps).unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
                     for i in 0..self.regions.len() {
-                        if self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01)) && self.unclipped(i, shown, &gs) {
+                        if (!self.keeps || self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01))) && self.unclipped(i, shown, &gs) {
                             self.report(i, Finding::Shading);
                         }
                     }

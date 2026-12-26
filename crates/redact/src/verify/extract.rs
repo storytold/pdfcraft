@@ -30,6 +30,8 @@ pub(super) struct Extracted {
     pub(super) glyph_ops: usize,
     /// Glyph-carrying operators whose text could not be decoded.
     pub(super) undecodable_ops: usize,
+    /// Those of them whose every code is known to be white space.
+    pub(super) blank_ops: usize,
     /// Per region asked about: glyphs whose centre this extractor places inside it.
     pub(super) shown_in: Vec<usize>,
     /// Glyph-carrying operators drawn where this extractor can't place them (tiling patterns,
@@ -596,8 +598,9 @@ impl Extractor<'_> {
             b"TJ" => op.back(0).and_then(Object::as_array).map(|a| a.iter().collect()).unwrap_or_default(),
             _ => op.operands.last().into_iter().collect(),
         };
-        // Whether some text was read: white space counts when every code of it is known.
         let mut any_text = false;
+        // Whether every code shown is known, so that text without a letter is white space.
+        let (mut codes_shown, mut all_known) = (false, true);
         for it in items {
             if let Some(n) = it.as_f64() {
                 let d = -n / 1000.0 * gs.size;
@@ -610,7 +613,9 @@ impl Extractor<'_> {
             push_squashed(&mut self.out.text, &t);
             push_squashed(&mut self.out.raw, &latin1(&s.bytes));
             let codes = font.dec.split(&s.bytes);
-            any_text |= !squash(&t).is_empty() || (!codes.is_empty() && codes.iter().all(|(_, text)| text.is_some()));
+            any_text |= !squash(&t).is_empty();
+            codes_shown |= !codes.is_empty();
+            all_known &= codes.iter().all(|(_, text)| text.is_some());
             for (code, text) in codes {
                 let w = font.width(code);
                 let space = text.as_deref().is_some_and(|t| t == " ");
@@ -639,6 +644,7 @@ impl Extractor<'_> {
             self.out.glyph_ops += 1;
             if !any_text {
                 self.out.undecodable_ops += 1;
+                self.out.blank_ops += usize::from(codes_shown && all_known);
             }
             if !placed {
                 self.out.unplaced += 1;
