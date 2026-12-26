@@ -264,6 +264,11 @@ impl Walker<'_> {
         self.ov.access.get(som).cloned().unwrap_or_else(|| access_name(a).to_string())
     }
 
+    /// The access a script set on the container named `name` at `som`, else open.
+    fn container_access(&self, name: Option<&str>, som: &str) -> String {
+        name.and_then(|_| self.ov.access.get(som)).cloned().unwrap_or_else(|| "open".into())
+    }
+
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
@@ -356,7 +361,7 @@ impl Walker<'_> {
                             value: String::new(),
                             numeric: false,
                             presence: self.presence(sf.common.name.as_deref(), &som, sf.common.presence),
-                            access: "open".into(),
+                            access: self.container_access(sf.common.name.as_deref(), &som),
                             repeatable: sf.occur.max != Some(1),
                             occur_min: sf.occur.min,
                             occur_max: sf.occur.max,
@@ -378,7 +383,7 @@ impl Walker<'_> {
                         som: som.clone(),
                         kind: Some(NodeKind::Area),
                         presence: self.presence(a.common.name.as_deref(), &som, a.common.presence),
-                        access: "open".into(),
+                        access: self.container_access(a.common.name.as_deref(), &som),
                         occur_min: 1,
                         occur_max: Some(1),
                         index: sib,
@@ -424,7 +429,7 @@ impl Walker<'_> {
                         kind: Some(NodeKind::ExclGroup),
                         value: self.keep_value(selected.unwrap_or_default()),
                         presence: self.presence(Some("group"), &som, g.common.presence),
-                        access: "open".into(),
+                        access: self.container_access(Some("group"), &som),
                         occur_min: 1,
                         occur_max: Some(1),
                         index: sib,
