@@ -344,7 +344,9 @@ impl Layouter<'_> {
             return 0.0;
         }
         let bound = self.data.filter(|_| if f.access == Access::NonInteractive { f.binds_data() } else { f.common.name.is_some() });
-        let value = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
+        let data = bound.and_then(|d| d.value_at(&data_path(self.tpl, &ctx.som))).filter(|t| !t.trim().is_empty()).map(Value::Text);
+        let source = data.as_ref().unwrap_or(&f.value);
+        let value = super::field::formatted_text(f, source).or_else(|| source.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         // Beside a caption the text has what the caption leaves; a widget's text has 2pt of
         // padding on each side, a non-interactive field's (drawn as text) none, so it wraps

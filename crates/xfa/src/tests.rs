@@ -9470,3 +9470,27 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn non_interactive_text_shows_date_and_time_pictures_for_data_and_defaults() {
+    let xdp = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="day" access="nonInteractive" w="3in" h="0.4in">
+            <ui><textEdit/></ui><value><text>2025-01-03</text></value><format><picture>date{YYYYMMDD}</picture></format>
+        </field>
+        <field name="clock" access="nonInteractive" w="3in" h="0.4in">
+            <ui><textEdit/></ui><value><text>09:30:00</text></value><format><picture>time{h:MM A}</picture></format>
+        </field>"#,
+    );
+    let (tpl, _) = parse(&xdp).unwrap();
+    let shown = |day: &str, clock: &str| {
+        let data = parse_datasets(&format!(
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+            <form><day>{day}</day><clock>{clock}</clock></form></xfa:data></xfa:datasets>"#
+        ));
+        texts(&layout(&tpl, data.as_ref()).unwrap().pages[0]).concat()
+    };
+    assert_eq!(shown("2026-10-20", "14:05:29"), ["20261020", "2:05 PM"].concat());
+    assert_eq!(shown("", ""), ["20250103", "9:30 AM"].concat());
+    assert_eq!(shown("pending", "25:05:29"), ["pending", "25:05:29"].concat());
+}
