@@ -66,6 +66,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.run_steps(4);
     assert!(h.execute("ocr.recognize"));
     h.run_steps(2);
+    h.get_by_label("Current page (1)");
     h.get_by_label("Document language");
     h.get_by_label("Output");
     if !pdfcraft_engine::ocr::available() {
