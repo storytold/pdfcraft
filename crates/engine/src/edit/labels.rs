@@ -54,6 +54,8 @@ pub const EDIT_LABELS: &[&str] = &[
     "Measure area",
     "Measure radius",
     "Measure diameter",
+    "Add centre line",
+    "Add centre mark",
     "Set measurement scale",
     "Add measurement group",
     "Rename measurement group",
@@ -242,6 +244,10 @@ impl Edit {
                 pdfcraft_measure::Kind::Angle => "Measure angle",
                 pdfcraft_measure::Kind::Radius => "Measure radius",
                 pdfcraft_measure::Kind::Diameter => "Measure diameter",
+            }),
+            Edit::AddCentreGeometry(c) => Label::of(match c.geometry {
+                pdfcraft_measure::centre::Geometry::Line { .. } => "Add centre line",
+                pdfcraft_measure::centre::Geometry::Mark(_) => "Add centre mark",
             }),
             Edit::SetMeasurementScale { .. } => Label::of("Set measurement scale"),
             Edit::MeasurementGroup(g) => Label::of(match g {
