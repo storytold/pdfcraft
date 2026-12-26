@@ -207,6 +207,13 @@ impl Layouter<'_> {
         let Some(cap) = f.caption.as_ref().filter(|c| c.presence.occupies() && c.placement != Placement::Inline) else {
             return check;
         };
+        if let Value::Image { data, .. } = &cap.value {
+            let width = crate::image::size(data).map_or(0.0, |(w, _)| f64::from(w));
+            return match cap.placement {
+                Placement::Top | Placement::Bottom => check.max(width),
+                _ => check + cap.reserve.unwrap_or(width),
+            };
+        }
         // The 2pt matches `caption_reserve`'s room for a caption without a reserve.
         let text = || self.natural_width(&cap.value, &ctx.font.apply(&cap.font), &ctx.para.apply(&cap.para)).map_or(0.0, |t| t + 2.0);
         match cap.placement {
@@ -259,6 +266,20 @@ impl Layouter<'_> {
             return None;
         }
         let placement = if cap.placement == Placement::Inline { Placement::Left } else { cap.placement };
+        if let Value::Image { data, .. } = &cap.value {
+            let reserve = cap.reserve.unwrap_or_else(|| {
+                crate::image::size(data).map_or(0.0, |(w, h)| {
+                    let w = f64::from(w);
+                    match placement {
+                        // Without an explicit reserve, use the picture's natural pixel dimensions
+                        // as points, scaling down to the available width when necessary.
+                        Placement::Top | Placement::Bottom => f64::from(h) * (inner_w / w).min(1.0),
+                        _ => w.min(inner_w * 0.6),
+                    }
+                })
+            });
+            return Some((placement, reserve));
+        }
         let font = ctx.font.apply(&cap.font);
         let para = outer_para.apply(&cap.para);
         let reserve = cap.reserve.unwrap_or_else(|| match placement {
@@ -311,6 +332,9 @@ impl Layouter<'_> {
                     None => r.min(inner_w),
                 };
                 let cap = f.caption.as_ref().map(|c| {
+                    if let Value::Image { data, .. } = &c.value {
+                        return crate::image::size(data).map_or(0.0, |(iw, ih)| w.max(0.0) * f64::from(ih) / f64::from(iw));
+                    }
                     let rich = match &c.value {
                         Value::Rich(r) => r.clone(),
                         other => text::plain(&other.plain().unwrap_or_default()),

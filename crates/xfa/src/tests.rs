@@ -2072,6 +2072,55 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+/// A separate image caption reserves its own strip and becomes a picture on the page.
+#[test]
+fn field_image_captions_fit_their_strip_and_reserve_space() {
+    use base64::Engine;
+    let encoded = base64::engine::general_purpose::STANDARD.encode(tiny_bmp(false));
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="left" w="100pt" h="30pt"><ui><textEdit/></ui><caption placement="left" reserve="20pt"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+<field name="right" w="100pt" h="30pt"><ui><textEdit/></ui><caption placement="right" reserve="20pt"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+<field name="top" w="100pt"><ui><textEdit/></ui><caption placement="top"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+<field name="side" w="100pt"><ui><textEdit/></ui><caption placement="left"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+<field name="invisible" w="100pt" h="30pt"><ui><textEdit/></ui><caption presence="invisible" placement="bottom" reserve="10pt"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+<field name="hidden" w="100pt" h="30pt"><ui><textEdit/></ui><caption presence="hidden" placement="bottom" reserve="10pt"><value><image contentType="image/bmp">{encoded}</image></value></caption></field>
+</subform></template></xdp:xdp>"#
+    );
+    let form = layout_xml(&xml).unwrap();
+    let page = &form.pages[0];
+    let images: Vec<_> = page
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Image { rect, .. } => Some(rect),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(images.len(), 4, "visible captions have a laid-out image");
+    let fields = widgets(page);
+    let field = |name| fields.iter().find(|f| f.name == name).unwrap().rect;
+    for r in &images {
+        assert!(r.w > 0.0 && r.h > 0.0 && (r.w - r.h * 2.0).abs() < 0.01, "fit preserves the image shape: {r:?}");
+    }
+    assert!(images[0].right() <= field("left").x + 0.01);
+    assert!(images[1].x >= field("right").right() - 0.01);
+    assert!((field("left").w - field("right").w).abs() < 0.01);
+    assert!(images[2].bottom() <= field("top").y + 0.01 && field("top").h > 0.0);
+    assert!(images[3].right() <= field("side").x + 0.01 && field("side").w > 0.0);
+    assert!(field("invisible").h < field("hidden").h, "only the invisible caption keeps its reserve");
+
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    assert!(
+        doc.object_numbers().into_iter().any(|num| {
+            matches!(&*doc.get(pdfcraft_cos::ObjRef { num, generation: 0 }), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Image"))
+        }),
+        "the visible caption is written as an image XObject"
+    );
+}
+
 /// A date field's data picture (`<bind><picture>`) is how its value is written in the data:
 /// `due` keeps `20261018` there and shows `10/18/2026`. The stored text used to be shown as it
 /// was, because the data was taken to hold ISO dates only.
