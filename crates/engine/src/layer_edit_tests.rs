@@ -167,3 +167,39 @@ fn undoing_a_batch_that_also_adds_a_layer_restores_the_default_shown() {
     let shown: Vec<_> = d.config.layers.iter().map(|l| (l.0, l.1, l.2)).collect();
     assert!(shown.contains(&(4, 0, true)) && !shown.contains(&(4, 0, false)), "{shown:?}");
 }
+
+/// A layer hidden and then deleted comes back hidden when the deletion is undone, and stays so
+/// through redo and a second undo.
+#[test]
+fn undoing_a_delete_brings_the_layer_back_with_the_view_it_had() {
+    let (mut s, id) = open(two_layers("", ""));
+    s.set_layer_visible(id, 0, false);
+    s.apply(id, Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }).unwrap();
+    for _ in 0..2 {
+        s.undo(id).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!(d.info.layers.iter().map(|l| (l.id, l.visible)).collect::<Vec<_>>(), [((4, 0), false), ((5, 0), true)]);
+        s.redo(id).unwrap();
+    }
+}
+
+/// After a full save renumbers the objects, undo and redo follow the layers by name: the one the
+/// user hid stays the hidden one, whatever numbers the old graph gave the layers.
+#[test]
+fn undo_and_redo_after_a_full_save_keep_each_layers_visibility() {
+    let (mut s, id) = open(two_layers("", ""));
+    s.apply(id, Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }).unwrap();
+    s.set_layer_visible(id, 0, false);
+    let saved = s.save_full_bytes(id).unwrap();
+    s.mark_saved(id, saved, None).unwrap();
+    for _ in 0..2 {
+        s.undo(id).unwrap();
+        let d = s.get(id).unwrap();
+        let hidden: Vec<_> = d.info.layers.iter().filter(|l| !l.visible).map(|l| l.name.clone()).collect();
+        assert_eq!(hidden, ["Doors"], "{:?}", d.info.layers.iter().map(|l| (l.id, &l.name, l.visible)).collect::<Vec<_>>());
+        s.redo(id).unwrap();
+        let d = s.get(id).unwrap();
+        let hidden: Vec<_> = d.info.layers.iter().filter(|l| !l.visible).map(|l| l.name.clone()).collect();
+        assert_eq!(hidden, ["Doors"]);
+    }
+}

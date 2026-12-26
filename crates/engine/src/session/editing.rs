@@ -572,12 +572,13 @@ impl Session {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
         let (label, prev, keys, scope, lineage) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let related = bases_related(editor.cos.bytes(), prev.bytes());
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         editor.redo.push((label.clone(), current, current_keys, scope, current_lineage));
         Self::adopt_keys(doc);
-        let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| Self::refresh_restored(doc, scope, related)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
                 && let Some((label, current, current_keys, scope, current_lineage)) = ed.redo.pop()
@@ -612,12 +613,13 @@ impl Session {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
         let (label, next, keys, scope, lineage) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let related = bases_related(editor.cos.bytes(), next.bytes());
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
         editor.undo.push((label.clone(), current, current_keys, scope, current_lineage));
         Self::adopt_keys(doc);
-        let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
+        let refreshed = guard(|| Self::refresh_restored(doc, scope, related)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
                 && let Some((label, current, current_keys, scope, current_lineage)) = ed.undo.pop()
@@ -662,20 +664,13 @@ impl Session {
         }
     }
 
-    /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. The history survives a
-    /// full save, which renumbers the objects, so the graph may name the layers by other numbers
-    /// than the open document's: the user's layer choices then follow their layers by name, as
-    /// after the save itself, and the layer list is read again whatever `scope` was. A layer set
-    /// that only gained or lost layers, in order, is a delete, merge or their undo, not a
-    /// renumbering; no edit renumbers and changes the layer set in one step.
-    fn refresh_restored(doc: &mut Document, scope: Scope) -> Result<(), EditError> {
-        let renumbered = !doc.info.layers.is_empty()
-            && doc.editor.as_ref().is_some_and(|e| {
-                let restored = layer_ids(&e.cos);
-                let shown: Vec<(u32, u16)> = doc.info.layers.iter().map(|l| l.id).collect();
-                restored != shown && !is_subsequence(&restored, &shown) && !is_subsequence(&shown, &restored)
-            });
-        if renumbered { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
+    /// [`Self::refresh_scoped`] for a graph undo or redo just brought back. `related` says the
+    /// graph shares its base file with the one it replaced, so both number the layers alike and
+    /// the user's choices follow the numbers. After a full save the history still holds graphs on
+    /// the earlier file, whose numbers may belong to other layers: the choices then follow the
+    /// layers by name, as after the save itself, and the layer list is read again.
+    fn refresh_restored(doc: &mut Document, scope: Scope, related: bool) -> Result<(), EditError> {
+        if !related && !doc.info.layers.is_empty() { Self::refresh_renumbered(doc) } else { Self::refresh_scoped(doc, scope) }
     }
 
     /// Rebuild the working bytes and the view data that `scope` may have changed. Metadata edits
@@ -938,8 +933,16 @@ impl Session {
                     && old.initial == l.initial
                 {
                     l.visible = old.visible;
+                } else if let Some((_, _, shown)) = doc.gone_layer_views.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
+                    l.visible = *shown;
                 }
             }
+            // A layer that left the list keeps its choice for when an undo or redo brings it back.
+            for old in doc.info.layers.iter().filter(|o| !info.layers.iter().any(|l| l.id == o.id)) {
+                doc.gone_layer_views.retain(|(id, _, _)| *id != old.id);
+                doc.gone_layer_views.push((old.id, old.initial, old.visible));
+            }
+            doc.gone_layer_views.truncate(256);
             // The renderer is told the shown states too, or the page would follow the file and the
             // eye not.
             if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
@@ -1008,28 +1011,10 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     }
 }
 
-/// The optional content groups `cos` lists as layers, in order (what the inspection reads: a group
-/// listed twice is one layer, and one that is not a dictionary is none).
-fn layer_ids(cos: &pdfcraft_cos::Document) -> Vec<(u32, u16)> {
-    let props =
-        cos.trailer().get(b"Root").map(|r| cos.resolve(r)).and_then(|r| r.as_dict().and_then(|r| r.get(b"OCProperties").map(|p| cos.resolve(p))));
-    let groups = props.as_deref().and_then(|p| p.as_dict()).and_then(|p| p.get(b"OCGs").map(|g| cos.resolve(g)));
-    let mut ids: Vec<(u32, u16)> = Vec::new();
-    for group in groups.as_deref().and_then(|g| g.as_array()).into_iter().flatten() {
-        let Some(id) = group.as_ref().map(|id| (id.num, id.generation)) else { continue };
-        if cos.resolve(group).as_dict().is_some() && !ids.contains(&id) {
-            ids.push(id);
-        }
-    }
-    ids
-}
-
-/// Whether `small` is `big` with some entries left out, in order: one list is a layer set that
-/// grew or shrank (a layer deleted or merged, or that edit undone) rather than the same layers
-/// under other numbers.
-fn is_subsequence(small: &[(u32, u16)], big: &[(u32, u16)]) -> bool {
-    let mut rest = big.iter();
-    small.iter().all(|id| rest.any(|b| b == id))
+/// Whether two working graphs stand on the same file, or one on the file the other's save
+/// appended to, so their object numbers mean the same things.
+fn bases_related(a: &Arc<Vec<u8>>, b: &Arc<Vec<u8>>) -> bool {
+    Arc::ptr_eq(a, b) || a.starts_with(b.as_slice()) || b.starts_with(a.as_slice())
 }
 
 /// Give `new`, the layers of a file whose objects were renumbered, the visibility the user chose on
