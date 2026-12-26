@@ -8,18 +8,18 @@ use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_full};
 use pdfcraft_layers::{ContentPolicy, LayerError, delete_layer, merge_layers, properties, set_properties};
 use pdfcraft_testkit::Pdf;
 
-fn at(num: u32) -> ObjRef {
+pub(super) fn at(num: u32) -> ObjRef {
     ObjRef { num, generation: 0 }
 }
 
-fn bytes(doc: &Document) -> Vec<u8> {
+pub(super) fn bytes(doc: &Document) -> Vec<u8> {
     write_full(doc, &SaveOptions::default()).unwrap()
 }
 
 /// One page drawing `contents` as its content streams (objects 4 and on), then layers One and
 /// Two (the next two objects, bound as /L1 and /L2), then `extra` objects (a stream when it has
 /// content). `config` is the default configuration's extra entries, `annots` the page's `/Annots`.
-fn build(contents: &[&str], config: &str, annots: &str, extra: &[(&str, Option<&str>)]) -> (Document, ObjRef, ObjRef) {
+pub(super) fn build(contents: &[&str], config: &str, annots: &str, extra: &[(&str, Option<&str>)]) -> (Document, ObjRef, ObjRef) {
     let n = u32::try_from(contents.len()).unwrap();
     let (one, two) = (4 + n, 5 + n);
     let refs: String = (4..4 + n).map(|i| format!("{i} 0 R ")).collect();
@@ -40,7 +40,7 @@ fn build(contents: &[&str], config: &str, annots: &str, extra: &[(&str, Option<&
     (Document::open(Arc::new(pdf.build())).unwrap(), at(one), at(two))
 }
 
-fn stream_text(doc: &Document, num: u32) -> String {
+pub(super) fn stream_text(doc: &Document, num: u32) -> String {
     let object = doc.get(at(num));
     let Object::Stream(s) = &*object else { panic!("object {num} is a stream") };
     String::from_utf8(s.decoded().unwrap().to_vec()).unwrap()

@@ -88,7 +88,8 @@ impl State<'_> {
     }
 
     fn section_start(&mut self, op: &Op) {
-        let marks = op.operands.len() == 2 && op.name(0) == Some(b"OC") && op.name(1).is_some_and(|n| self.names.props.contains(n));
+        // As a reader takes them: from the end, ignoring any operand before the two.
+        let marks = op.name_back(1) == Some(b"OC") && op.name_back(0).is_some_and(|n| self.names.props.contains(n));
         self.open.push(marks);
         if marks {
             self.cut(op, b" ");
@@ -106,7 +107,7 @@ impl State<'_> {
         match op.op.as_slice() {
             b"q" => self.carry.render_modes.push(self.carry.render_mode),
             b"Q" => self.carry.render_mode = self.carry.render_modes.pop().unwrap_or(self.carry.render_mode),
-            b"Tr" => self.carry.render_mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
+            b"Tr" => self.carry.render_mode = op.back(0).and_then(Object::as_int).unwrap_or(0),
             // A shown string that starts a new line sets the text position too.
             b"BT" | b"ET" | b"Td" | b"TD" | b"Tm" | b"T*" | b"'" | b"\"" => self.carry.moved = false,
             _ => {}
@@ -117,7 +118,7 @@ impl State<'_> {
     fn remove_drawing(&mut self, op: &Op) -> Result<(), Refusal> {
         let keyword = op.op.as_slice();
         let inside = self.inside();
-        if matches!(keyword, b"Do") && op.name(0).is_some_and(|n| self.names.xobjects.contains(n)) {
+        if matches!(keyword, b"Do") && op.last_name().is_some_and(|n| self.names.xobjects.contains(n)) {
             self.cut(op, b" ");
             self.done.calls = self.done.calls.saturating_add(1);
             return Ok(());
@@ -183,6 +184,9 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     if remove && parsed.ambiguous_images > 0 {
         return Err("the end of an inline image is unclear");
     }
+    if remove && (parsed.skipped > 0 || ends_with_operands(data, &parsed)) {
+        return Err("part of it can't be read, or an operator waits in the next stream for operands it ends with");
+    }
     let mut st = State { names, remove, open: Vec::new(), carry: std::mem::take(carry), edits: Vec::new(), done: Scrubbed::default() };
     for op in &parsed.ops {
         match op.op.as_slice() {
@@ -211,6 +215,21 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     Ok(Some((out, st.done)))
 }
 
+/// Whether `data` has anything after its last operator but blanks and comments: operands whose
+/// operator is not in this stream.
+fn ends_with_operands(data: &[u8], parsed: &pdfcraft_content::Parsed) -> bool {
+    let end = parsed.ops.last().map_or(0, |o| o.span.end);
+    let mut rest = data.get(end..).unwrap_or_default().iter();
+    while let Some(b) = rest.next() {
+        match b {
+            b'\0' | b'\t' | b'\n' | b'\x0C' | b'\r' | b' ' => {}
+            b'%' => rest = rest.as_slice().splitn(2, |c| matches!(c, b'\n' | b'\r')).nth(1).unwrap_or_default().iter(),
+            _ => return true,
+        }
+    }
+    false
+}
+
 /// The text rendering mode and saved modes a page's content streams hand to each other.
 #[derive(Default)]
 pub(crate) struct ClipScan {
@@ -227,7 +246,7 @@ pub(crate) fn calls_under_clip(data: &[u8], state: &mut ClipScan) -> bool {
             b"q" if state.saved.len() < MAX_SAVED => state.saved.push(state.mode),
             b"q" => return true,
             b"Q" => state.mode = state.saved.pop().unwrap_or(state.mode),
-            b"Tr" => state.mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
+            b"Tr" => state.mode = op.back(0).and_then(Object::as_int).unwrap_or(0),
             b"Do" if (4..=7).contains(&state.mode) => return true,
             _ => {}
         }

@@ -137,10 +137,11 @@ fn scan_pages(doc: &Document, layers: &BTreeSet<ObjRef>, pages: Option<Vec<pdfcr
     let Some(pages) = pages else {
         return Err(LayerError::Damaged("the page tree is too big to read every page".into()));
     };
-    let mut walk = Walk { doc, layers, plan: Plan::default(), scopes: 0 };
+    let mut walk = Walk { doc, layers, plan: Plan::default(), scopes: 0, shared: BTreeMap::new(), reads: crate::actions::MAX_READ };
     for page in pages {
         walk.page(page.obj, &page.dict)?;
     }
+    crate::actions::check_document(doc, layers, &mut walk.reads)?;
     Ok(walk.plan)
 }
 
@@ -157,14 +158,22 @@ struct Walk<'a> {
     layers: &'a BTreeSet<ObjRef>,
     plan: Plan,
     scopes: usize,
+    /// The names in each indirect resource dictionary pages hold, so pages that share one read it once.
+    shared: BTreeMap<ObjRef, Names>,
+    /// What is left to read of actions and bookmarks.
+    reads: usize,
 }
 
 impl Walk<'_> {
     fn page(&mut self, page: ObjRef, dict: &Dict) -> Result<(), LayerError> {
-        let resources = dict.get(b"Resources").and_then(|r| self.dict_of(r));
+        let entry = dict.get(b"Resources");
+        let resources = entry.and_then(|r| self.dict_of(r));
         let names = match (self.resources_owner(page)?, resources) {
-            (Some(owner), Some(res)) => self.resources(owner, &res, 0)?,
-            _ => Names::default(),
+            (Some(owner), Some(res)) => self.page_resources(owner, entry.and_then(Object::as_ref), &res)?,
+            (None, Some(_)) => {
+                return Err(LayerError::Damaged("a page's resources can't be traced up its page tree".into()));
+            }
+            (_, None) => Names::default(),
         };
         let streams = self.refs_of(dict.get(b"Contents"))?;
         for stream in &streams {
@@ -173,7 +182,23 @@ impl Walk<'_> {
         if !streams.is_empty() {
             self.plan.sequences.push(streams);
         }
-        self.annotations(page, dict)
+        crate::actions::check_all(self.doc, self.layers, dict.get(b"AA"), &mut self.reads)?;
+        self.annotations(page, dict, &names)
+    }
+
+    /// The names in a page's resources. Pages that hold the same indirect dictionary share one
+    /// reading of it, and one scope.
+    fn page_resources(&mut self, owner: ObjRef, held: Option<ObjRef>, resources: &Dict) -> Result<Names, LayerError> {
+        if let Some(known) = held.and_then(|h| self.shared.get(&h)) {
+            let known = known.clone();
+            self.plan.owners.entry(owner).or_insert_with(|| known.clone());
+            return Ok(known);
+        }
+        let names = self.resources(owner, resources, 0)?;
+        if let Some(held) = held {
+            self.shared.insert(held, names.clone());
+        }
+        Ok(names)
     }
 
     fn dict_of(&self, value: &Object) -> Option<Dict> {
@@ -349,36 +374,65 @@ impl Walk<'_> {
         self.register(form, &names)
     }
 
-    fn annotations(&mut self, page: ObjRef, dict: &Dict) -> Result<(), LayerError> {
-        for annot in self.refs_of(dict.get(b"Annots"))? {
-            let object = self.doc.get(annot);
-            let Some(a) = object.as_dict() else { continue };
-            let found = hit(self.doc, self.layers, a.get(b"OC"))?;
-            self.keep_rule(found);
-            let own = found != Hit::No;
-            let (mut on_layer, mut off_layer) = (0usize, 0usize);
-            if let Some(ap) = a.get(b"AP").and_then(|x| self.dict_of(x)) {
-                for key in [&b"N"[..], b"R", b"D"] {
-                    for form in self.appearance_streams(ap.get(key))? {
-                        if self.oc_hit(form)? {
-                            on_layer = on_layer.saturating_add(1);
-                        } else {
-                            off_layer = off_layer.saturating_add(1);
-                        }
-                        self.form(form, &Names::default(), 1)?;
+    /// The page's annotations. One written directly in `/Annots` can't be edited there, so it is
+    /// refused when it sits on a layer.
+    fn annotations(&mut self, page: ObjRef, dict: &Dict, names: &Names) -> Result<(), LayerError> {
+        let Some(list) = dict.get(b"Annots") else { return Ok(()) };
+        let items = match &*self.doc.resolve(list) {
+            Object::Array(items) => {
+                too_many(items.len())?;
+                items.clone()
+            }
+            _ => return Ok(()),
+        };
+        for item in &items {
+            match item {
+                Object::Ref(annot) => {
+                    let object = self.doc.get(*annot);
+                    if let Some(a) = object.as_dict() {
+                        self.annotation(page, Some(*annot), a, names)?;
                     }
                 }
+                Object::Dict(a) => self.annotation(page, None, a, names)?,
+                _ => {}
             }
-            // An appearance on a layer hides the annotation with it.
-            if own || on_layer > 0 {
-                self.plan.annots.push((page, annot));
+        }
+        Ok(())
+    }
+
+    /// One annotation: `at` is its object, or `None` when it is written directly in the page's list.
+    /// An appearance without `/Resources` is drawn with the page's, `names`.
+    fn annotation(&mut self, page: ObjRef, at: Option<ObjRef>, a: &Dict, names: &Names) -> Result<(), LayerError> {
+        crate::actions::check(self.doc, self.layers, a.get(b"A"), &mut self.reads)?;
+        crate::actions::check_all(self.doc, self.layers, a.get(b"AA"), &mut self.reads)?;
+        let found = hit(self.doc, self.layers, a.get(b"OC"))?;
+        self.keep_rule(found);
+        let own = found != Hit::No;
+        let (mut on_layer, mut off_layer) = (0usize, 0usize);
+        if let Some(ap) = a.get(b"AP").and_then(|x| self.dict_of(x)) {
+            for key in [&b"N"[..], b"R", b"D"] {
+                for form in self.appearance_streams(ap.get(key))? {
+                    if self.oc_hit(form)? {
+                        on_layer = on_layer.saturating_add(1);
+                    } else {
+                        off_layer = off_layer.saturating_add(1);
+                    }
+                    self.form(form, names, 1)?;
+                }
             }
-            if own {
-                self.plan.own_oc.insert(annot);
-            }
-            if !own && on_layer > 0 && off_layer > 0 {
-                self.plan.mixed.insert(annot);
-            }
+        }
+        // An appearance on a layer hides the annotation with it.
+        if !own && on_layer == 0 {
+            return Ok(());
+        }
+        let Some(annot) = at else {
+            return Err(LayerError::Damaged("an annotation on a layer is written directly in its page's /Annots, where it can't be edited".into()));
+        };
+        self.plan.annots.push((page, annot));
+        if own {
+            self.plan.own_oc.insert(annot);
+        } else if off_layer > 0 {
+            self.plan.mixed.insert(annot);
         }
         Ok(())
     }
