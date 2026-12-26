@@ -32,6 +32,7 @@
 //! no Unix sockets on Windows, and calling Winsock directly would need `unsafe`, which the
 //! workspace forbids.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 use std::time::Duration;
@@ -72,6 +73,8 @@ pub struct Server {
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
     intake: Mutex<Option<FileIntake>>,
+    /// No window will open delivered files any more ([`Server::close`]). Shared with the socket thread.
+    closed: Arc<AtomicBool>,
 }
 
 impl Server {
@@ -86,7 +89,7 @@ impl Server {
             }
         });
         let (intake, sender) = FileIntake::new(wake);
-        (Self { ctx, intake: Mutex::new(Some(intake)) }, sender)
+        (Self { ctx, intake: Mutex::new(Some(intake)), closed: Arc::default() }, sender)
     }
 
     /// The intake the UI drains every frame. Files that arrived before the window existed are in
@@ -97,6 +100,19 @@ impl Server {
         let _ = self.ctx.set(ctx.clone());
         let taken = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take();
         taken.unwrap_or_else(|| FileIntake::new(Wake::none()).0)
+    }
+
+    /// Stop taking files: the window failed for good and the process only waits on the error
+    /// dialog (`start_failure`) before it exits. Later launches get no `ok`, so they fall back to
+    /// a window of their own as for any failed hand-off. Without this, a file double-clicked while
+    /// the dialog is up was confirmed and then never opened.
+    pub fn close(&self) {
+        self.closed.store(true, Ordering::SeqCst);
+        // Still here only when no window ever took it.
+        let waiting = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take().map(|intake| intake.take()).unwrap_or_default();
+        if !waiting.is_empty() {
+            log::warn!("single instance: handed-over files were never opened: {waiting:?}");
+        }
     }
 }
 
@@ -362,9 +378,10 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
     let (server, sender) = Server::new();
+    let closed = Arc::clone(&server.closed);
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
-            let result = stream.and_then(|s| receive(&s, &sender));
+            let result = stream.and_then(|s| receive(&s, &sender, &closed));
             if let Err(e) = result {
                 log::warn!("single instance: a launch's request failed ({e})");
                 // Don't spin if accepting keeps failing.
@@ -383,7 +400,7 @@ fn serve(listener: UnixListener) -> Claim {
 
 /// Read one launch's request, queue its files and confirm.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn receive(stream: &UnixStream, sender: &IntakeSender) -> std::io::Result<()> {
+fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &AtomicBool) -> std::io::Result<()> {
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
@@ -394,6 +411,10 @@ fn receive(stream: &UnixStream, sender: &IntakeSender) -> std::io::Result<()> {
         return Ok(());
     }
     let (paths, combine) = parse_request(&line).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request"))?;
+    if closed.load(Ordering::SeqCst) {
+        // Hang up without `ok`, so the launch opens its own window.
+        return Ok(());
+    }
     deliver(sender, paths, combine);
     let mut writer = stream;
     writer.write_all(b"ok\n")
@@ -534,6 +555,22 @@ mod tests {
         // A launch with options keeps its own window and doesn't take over the socket.
         assert!(matches!(claim_at(&path, &[text("b.pdf")], false, false), Claim::Alone));
         assert!(intake.take().is_empty());
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn once_closed_a_launch_opens_its_own_window_and_its_files_are_not_taken() {
+        // The window failed and the error dialog is up: a file double-clicked now must not be
+        // confirmed and then lost.
+        let path = socket("closed");
+        let Claim::Primary(first) = claim_at(&path, &[], true, false) else { panic!("the first launch listens") };
+        let intake = first.connect(&egui::Context::default());
+        first.close();
+        let file = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
+        assert!(matches!(claim_at(&path, &[file("a.pdf")], true, false), Claim::Alone));
+        // A --combine launch (#585) is refused the same way.
+        assert!(matches!(claim_at(&path, &[file("c.pdf")], true, true), Claim::Alone));
+        assert!(intake.take().is_empty(), "nothing queued for a window that won't open it");
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
