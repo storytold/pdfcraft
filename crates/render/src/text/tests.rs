@@ -2145,6 +2145,30 @@ fn many_column_paragraphs_order_in_bounded_time() {
     assert!(text == expected, "the first R reads after {:?} lines, not 1000", text.find('R').map(|i| i / 2));
 }
 
+/// #10475: a word drawn left of the one before it starts a segment of its own, so a page whose words are drawn last
+/// to first has a segment for every word, and nearly all of them merge. Each merge must not test every pair of
+/// segments again: the pair tests grow with the lines, not with their cube.
+#[test]
+fn words_drawn_last_to_first_merge_with_pair_tests_in_proportion_to_the_lines() {
+    let pair_tests = |lines: u16| {
+        let mut v = Vec::new();
+        for l in 0..lines {
+            for w in (0..12u16).rev() {
+                word(&mut v, "word", 10.0 + 30.0 * f32::from(w), 10.0 + 14.0 * f32::from(l), 6.0);
+            }
+        }
+        SEGMENT_PAIRS.with(|n| n.set(0));
+        let text = layout(v).plain_text();
+        let line = ["word"; 12].join(" ");
+        assert!(text == vec![line; usize::from(lines)].join("\n"), "the words don't read as {lines} lines in order");
+        SEGMENT_PAIRS.with(std::cell::Cell::get)
+    };
+    let (few, many) = (pair_tests(10), pair_tests(80));
+    // Eight times the lines, with room to spare: testing every pair again after each merge takes hundreds of times
+    // as many.
+    assert!(many < few * 16, "{few} pair tests for 10 lines, {many} for 80");
+}
+
 #[test]
 fn tracked_text_keeps_letters_together() {
     let mut v = Vec::new();
