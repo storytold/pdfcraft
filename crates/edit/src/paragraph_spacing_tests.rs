@@ -219,6 +219,24 @@ fn a_later_width_wraps_at_the_chosen_line_spacing() {
     }
 }
 
+/// An OCR phrase is written in one size, so a chosen line spacing is a multiple of that one, not of its first word's.
+#[test]
+fn a_line_spacing_of_an_ocr_phrase_is_a_multiple_of_the_size_it_is_drawn_in() {
+    let source = "BT 3 Tr /F1 8 Tf 15 TL 72 700 Td (One ) Tj /F1 10 Tf (two ) Tj (three ) Tj (four five six seven) Tj ET";
+    let spaced = |width: Option<f64>| text::BlockStyle { line_spacing: Some(1.5), width, ..Default::default() };
+    let narrower = text::BlockStyle { width: Some(60.0), ..Default::default() };
+    for styles in [vec![spaced(None), narrower], vec![spaced(Some(60.0))]] {
+        let mut doc = page(source);
+        for style in &styles {
+            text::rewrite_block(&mut doc, 0, 0, Some("One two three four five six seven"), style).unwrap();
+            doc = reopen(&doc);
+        }
+        let mut rows: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().map(|line| line.rect[1]).collect();
+        rows.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+        assert!(rows.len() > 2 && rows.windows(2).all(|pair| (pair[0] - pair[1] - 15.0).abs() < 0.5), "{} edits: {rows:?}", styles.len());
+    }
+}
+
 /// A chosen line spacing is a multiple of the new size, not of the size the text had, also when all of it is selected.
 #[test]
 fn a_line_spacing_is_a_multiple_of_the_new_size() {

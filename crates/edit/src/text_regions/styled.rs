@@ -2216,7 +2216,8 @@ pub(crate) fn rewrite_styled_block(
         source_leading * spacing.growth(block.rows.len().saturating_sub(1))
     };
     let sized_step = size.map(|size| row_step(style, size, leading));
-    let spaced_step = style.line_spacing.map(|_| row_step(style, size.unwrap_or(first.size), leading));
+    // An OCR phrase is drawn in one size, whatever its words had.
+    let spaced_step = style.line_spacing.map(|_| row_step(style, size.or(phrase_size).unwrap_or(first.size), leading));
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
     let largest = block
@@ -2231,7 +2232,8 @@ pub(crate) fn rewrite_styled_block(
     let pitch = leading.max(row_step(style, largest, leading)).max(largest * LINE_EM);
     let widest = measured.iter().copied().fold(width, f64::max);
     let top = first.origin.baseline - first.rise();
-    let placed = spacing.place_rows(rows.len(), top, |anchor| sized_step.unwrap_or_else(|| row_step(style, anchor.size, leading)));
+    let placed =
+        spacing.place_rows(rows.len(), top, |anchor| sized_step.unwrap_or_else(|| row_step(style, phrase_size.unwrap_or(anchor.size), leading)));
     let lowest = placed.iter().copied().fold(top, f64::min);
     let reach = crate::Reach {
         rect: source_block.rect,
