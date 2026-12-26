@@ -1800,8 +1800,8 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
 }
 
-/// Only a date-time field shows its value through the display picture, so only it hands scripts a
-/// picture for `formattedValue`: a text field with the same picture shows, and gives, its value.
+/// A time shows through its picture only in a date-time field, so a text field hands scripts no
+/// time picture for `formattedValue`. A date picture stays on every field.
 #[test]
 fn only_date_time_fields_keep_a_display_picture_for_scripts() {
     let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
@@ -1810,12 +1810,35 @@ fn only_date_time_fields_keep_a_display_picture_for_scripts() {
  <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
  <field name="clock" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
  <field name="note" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>14:05:29</text></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="day" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
+ <field name="plain" w="1in" h="0.3in"><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
 </subform>
 </template>"##;
     let (tpl, _) = parse(xdp).unwrap();
     let root = form_tree(&tpl, None, &Overrides::default()).root;
     let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
-    assert_eq!(pictures, [Some("time{h:MM A}"), None]);
+    assert_eq!(pictures, [Some("time{h:MM A}"), None, Some("date{YYYYMMDD}"), Some("date{YYYYMMDD}")]);
+}
+
+/// A non-interactive time field is drawn as text, in the display picture its widget would show
+/// (and scripts read), from the data or else the template's default.
+#[test]
+fn non_interactive_times_are_drawn_in_their_display_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="start" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="end" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time>09:30:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><start>14:05:29</start></form1></xfa:data></xfa:datasets>"#,
+    );
+    let drawn = texts(&layout(&tpl, data.as_ref()).unwrap().pages[0]).concat();
+    assert!(drawn.contains("2:05 PM") && drawn.contains("9:30 AM"), "{drawn}");
+    assert!(!drawn.contains("14:05") && !drawn.contains("09:30"), "{drawn}");
 }
 
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
