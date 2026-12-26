@@ -135,7 +135,7 @@ pub struct InkPlan {
     pub edit: Option<Edit>,
     /// The aliases that change something, in the order they run.
     pub aliases: Vec<AliasStep>,
-    /// Aliased inks that no colour space names any more or still: nothing to change for them.
+    /// Aliases dropped because they would change no colour space.
     pub unchanged: Vec<String>,
     /// What converting changes; `None` when no conversion was chosen or none converts anything.
     pub converted: Option<SpotsConverted>,

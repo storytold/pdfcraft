@@ -53,7 +53,7 @@ fn names(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
 }
 
 fn choose(h: &mut Harness<'static, PdfCraftApp>, ink: &str, what: &str) {
-    h.get_by_label(&format!("What to do with {ink}")).click();
+    h.get_by_label(&format!("Prints as, {ink}")).click();
     h.run_steps(2);
     h.get_by_label(what).click();
     h.run_steps(2);

@@ -104,6 +104,9 @@ impl InkManagerDialog {
         if let Some(why) = &self.blocked {
             return Some(why.clone());
         }
+        if self.signed {
+            return Some(tl!("The document is signed, so its inks can't be changed.").to_string());
+        }
         let list = self.list.as_ref()?;
         if !list.complete {
             return Some(tl!("The inks could not all be listed, so nothing can be changed safely.").to_string());
@@ -206,7 +209,7 @@ fn choice(ui: &mut Ui, list: &InkList, name: &str, draft: &mut Draft, editable: 
     for (i, t) in to.iter().enumerate() {
         entries.push(Entry::new(i + 2, crate::i18n::fmt(tl!("Print as {ink}"), &[("ink", t)])));
     }
-    let label = crate::i18n::fmt(tl!("What to do with {ink}"), &[("ink", name)]);
+    let label = crate::i18n::fmt(tl!("Prints as, {ink}"), &[("ink", name)]);
     ui.add_enabled_ui(editable, |ui| {
         if let Some(picked) = Select::new(label, Bind::given(at), &entries).show(ui).value().copied() {
             let next = match picked {
@@ -359,7 +362,7 @@ impl PdfCraftApp {
         let plan = match self.session.plan_ink_choices(id, choices) {
             Ok(plan) => plan,
             Err(e) => {
-                self.notify(e.to_string());
+                self.notify_error(e);
                 return;
             }
         };
@@ -370,7 +373,7 @@ impl PdfCraftApp {
         if self.apply_edit(ctx, edit) {
             let aliased = plan.aliases.len().to_string();
             let converted = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
-            self.notify_fmt("Ink Manager: {a} inks renamed, {c} colours converted to process colour", &[("a", &aliased), ("c", &converted)]);
+            self.notify_fmt("Ink Manager: {a} aliased, {c} converted to process colour", &[("a", &aliased), ("c", &converted)]);
         }
     }
 }
