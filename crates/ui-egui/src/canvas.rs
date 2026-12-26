@@ -1121,7 +1121,7 @@ fn finish_sign_requests(
         && let Some((page, area)) = app.views[index].session.area_pick
     {
         match choice {
-            crate::zoom_snap::AreaChoice::Print => app.open_print_area(page, area),
+            crate::zoom_snap::AreaChoice::Print => app.open_print_area(ctx, page, area),
             crate::zoom_snap::AreaChoice::Save => app.save_snapshot_image(ctx, index, page, area),
         }
     }
@@ -2666,7 +2666,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
             view.rotation = (view.rotation % 360 + 90) % 360;
         }
         Some(PageMenuAction::Print) => {
-            app.open_print();
+            app.commit_and_open_print(ctx);
         }
         Some(PageMenuAction::SelectTool) => {
             app.quick_tool = QuickTool::Select;

@@ -434,6 +434,40 @@ fn list_printers(h: &mut Rig, names: &[&str]) {
     h.state_mut().default_paper_source = Some(Arc::new(|_| None));
 }
 
+/// Text still being typed in an added text box is printed: Print puts it in the document before the
+/// dialog shows its preview, and OK does the same for a box opened since (#10895).
+#[test]
+fn an_open_text_box_is_in_the_preview_and_the_print() {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    let jobs = record_spooler(&mut h);
+    let type_text = |h: &mut Rig, text: &str| {
+        let draft = pdfcraft_ui_egui::TextDraft::new(0, None, [20.0, 200.0, 220.0, 220.0], text.into(), Default::default());
+        h.state_mut().views[0].session.content.draft = Some(draft);
+    };
+    let texts = |h: &Rig| -> Vec<String> {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        doc.added()
+            .iter()
+            .filter_map(|a| match &a.content {
+                pdfcraft_engine::AddedContent::Text(t) => Some(t.text.clone()),
+                _ => None,
+            })
+            .collect()
+    };
+    type_text(&mut h, "Before the dialog");
+    h.open();
+    h.settle();
+    assert!(h.is_open());
+    assert_eq!(texts(&h), ["Before the dialog"], "the preview draws the typed text");
+
+    type_text(&mut h, "Behind the dialog");
+    assert!(h.state_mut().print_now(&egui::Context::default()).is_ok());
+    assert_eq!(texts(&h), ["Before the dialog", "Behind the dialog"], "the printed document has both texts");
+    h.settle();
+    assert_eq!(jobs.lock().unwrap().len(), 1, "the job reached the printer");
+}
+
 #[test]
 fn current_print_page_saves_the_viewed_page_when_labels_restart() {
     // Five distinct painted pages, labelled i, ii, iii, 1, 2.

@@ -46,6 +46,14 @@ fn settings_of(d: &PrintDraft, looking: bool) -> Settings {
 }
 
 impl PdfCraftApp {
+    /// Open the Print dialog with what's typed in a form field or open text box already in the document,
+    /// so its preview shows it (#10895).
+    pub(crate) fn commit_and_open_print(&mut self, ctx: &egui::Context) {
+        if self.active_ids().is_some_and(|(_, id)| self.commit_typing_in(ctx, id)) {
+            self.open_print();
+        }
+    }
+
     /// Open the Print dialog, preselecting the default printer and reading papers in the background.
     pub fn open_print(&mut self) {
         let Some((i, id)) = self.active_ids() else { return };
