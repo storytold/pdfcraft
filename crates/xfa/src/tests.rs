@@ -27,6 +27,40 @@ fn texts(page: &Page) -> Vec<String> {
     page.items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s.text.clone()) } else { None }).collect()
 }
 
+#[test]
+fn rich_text_ignores_unknown_subtrees_and_keeps_known_container_content() {
+    let body = r##"<draw name="note" w="7in"><value><exData contentType="text/html">
+<html xmlns="http://www.w3.org/1999/xhtml" xmlns:q="urn:foreign" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <head><title>HiddenTitle</title><style>HiddenStylesheet</style></head>
+ <body><p>Visible <sup>Superscript</sup> and <sub>Subscript</sub>.
+ <unknown><b>HiddenNestedText</b><a href="https://example.com/hidden">HiddenLink</a><span xfa:embed="#hiddenField"/></unknown>
+ <style>HiddenStyle</style><q:span>ForeignSpan</q:span><a href="https://example.com/visible">VisibleLink</a></p>
+ <ul><li>ListContent</li></ul><div><font>LegacyContainer</font></div></body>
+</html></exData></value></draw>"##;
+    let xdp = one_area_form(r#"layout="tb""#, body);
+    let form = layout_xml(&xdp).unwrap();
+    let page = &form.pages[0];
+    let shown = texts(page).join(" ");
+    for visible in ["Visible", "Superscript", "Subscript", "VisibleLink", "ListContent", "LegacyContainer"] {
+        assert!(shown.contains(visible), "missing {visible}: {shown}");
+    }
+    for hidden in ["HiddenTitle", "HiddenStylesheet", "HiddenNestedText", "HiddenLink", "HiddenStyle", "ForeignSpan"] {
+        assert!(!shown.contains(hidden), "unexpected {hidden}: {shown}");
+    }
+    let links: Vec<&str> = page
+        .items
+        .iter()
+        .filter_map(|i| match i {
+            Item::Text(s) => s.link.as_deref(),
+            _ => None,
+        })
+        .collect();
+    assert!(links.contains(&"https://example.com/visible"));
+    assert!(!links.contains(&"https://example.com/hidden"));
+    let (tpl, _) = parse(&xdp).unwrap();
+    assert!(!tpl.embedded.contains("hiddenField"));
+}
+
 /// Measurements in points, inches, millimeters and centimeters convert to points; per XFA 3.3
 /// §Measurements (p. 36–38), a bare number is inches in template attributes (`measure`) and
 /// points in rich-text CSS (`measure_css`); an `em` length, a non-number or a NaN is `None`.
