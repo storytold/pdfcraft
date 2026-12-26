@@ -447,6 +447,34 @@ fn type_text_box(r: &mut Rig, page: usize) {
     r.state_mut().views[0].session.content.draft = Some(draft);
 }
 
+#[test]
+fn office_export_waits_for_a_destination_before_committing_typing() {
+    use pdfcraft_engine::compare::OfficeFormat;
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    let doc = h.state().views[0].id;
+    let generation = |r: &Rig| r.state().session.get(doc).unwrap().edit_generation();
+    let before = generation(&h);
+    h.state_mut().export_office_dialog(&ctx, OfficeFormat::Docx);
+    assert_eq!(generation(&h), before, "the document is untouched while choosing a path");
+    h.answer(Picked::Cancelled);
+    assert_eq!(generation(&h), before);
+    assert!(h.state().views[0].session.content.draft.is_some());
+}
+
+#[test]
+fn office_export_drops_a_destination_for_a_changed_document() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
+    let path = std::path::PathBuf::from("/out/doc0.html");
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert!(h.files.file(&path).is_none());
+    assert!(support::shown_notice(&h).is_some());
+}
+
 /// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
 /// can delete the pages it took, so there the text would be gone from both documents.
 #[test]
