@@ -173,10 +173,13 @@ fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<()
     }
     report.annotations_dropped = tidy::annotation_count(out);
     let mut clean = out.clone();
+    let widgets = tidy::widget_count(out);
+    let mut fell_back = false;
     let removed = match remove_hidden(&mut clean, &REMOVED) {
         // Removing form fields draws them first, so a field that can't be drawn stops it as it
         // stopped the flattening. The fields leave the page either way: hidden, none is drawn.
         Err(e) if !matches!(e, RedactError::NothingToApply) => {
+            fell_back = true;
             clean = out.clone();
             tidy::hide_widgets(&mut clean).map_err(RegionError::Prepare)?;
             report.flatten_error.get_or_insert_with(|| e.to_string());
@@ -185,7 +188,15 @@ fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<()
         done => done,
     };
     report.hidden_removed = match removed {
-        Ok(done) => done.into_iter().map(|(h, n)| (h.label(), n)).collect(),
+        Ok(done) => {
+            // Removing form fields drew them first; the ones the page still listed were not drawn
+            // until now, and are the page's content, not annotations dropped.
+            if !fell_back && done.iter().any(|(h, _)| *h == Hidden::FormFields) {
+                report.flattened = report.flattened.saturating_add(widgets);
+                report.annotations_dropped = report.annotations_dropped.saturating_sub(widgets);
+            }
+            done.into_iter().map(|(h, n)| (h.label(), n)).collect()
+        }
         Err(RedactError::NothingToApply) => return Ok(()),
         Err(e) => return Err(RegionError::Prepare(e.to_string())),
     };
