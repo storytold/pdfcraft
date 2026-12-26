@@ -673,6 +673,9 @@ fn install_runtime(
 ) -> Result<(), String> {
     use craft::host::target::{Backend, ShellInfo};
     use craft::ui::InstallSpec;
+    // Moving a window changes nothing it shows, so a move runs no pass. On Windows the system's move
+    // loop runs on this thread and waited for each pass, so a dragged window trailed the pointer.
+    cc.egui_ctx.set_window_move_needs_pass(false);
     let ctx = cc.egui_ctx.clone();
     let system = craft::ui::runtime::env::SystemReader::start(move || ctx.request_repaint());
     #[cfg(target_os = "windows")]
