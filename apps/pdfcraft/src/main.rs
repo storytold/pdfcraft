@@ -245,6 +245,30 @@ fn portable() -> bool {
     pdfcraft_ui_egui::settings::resolution().rule == craft::settings::Rule::Portable
 }
 
+/// An MSI opt-out belongs to the installed executable, not to another copy run by this account.
+#[cfg(any(test, target_os = "windows"))]
+fn installed_update_check_disabled(executable: &std::path::Path, location: &str) -> bool {
+    let Some(folder) = executable.parent().and_then(std::path::Path::to_str) else { return false };
+    let path = std::path::Path::new(location);
+    let location = if path.has_root() && path.parent().is_none() { location } else { location.trim_end_matches(['\\', '/']) };
+    !location.is_empty() && folder.eq_ignore_ascii_case(location)
+}
+
+#[cfg(target_os = "windows")]
+fn installed_update_check_policy() -> bool {
+    use winsafe::{HKEY, RegistryValue, co::RRF};
+    let Ok(executable) = std::env::current_exe() else { return false };
+    [HKEY::CURRENT_USER, HKEY::LOCAL_MACHINE].iter().any(|root| {
+        let value = root.RegGetValue(Some(r"Software\PdfCraft"), Some("DisableUpdateCheck"), RRF::RT_REG_SZ);
+        matches!(value, Ok(RegistryValue::Sz(folder)) if installed_update_check_disabled(&executable, &folder))
+    })
+}
+
+#[cfg(not(target_os = "windows"))]
+fn installed_update_check_policy() -> bool {
+    false
+}
+
 /// Move the settings and crash-recovery folders of the app's former name, PrintCraft, to the new
 /// name once, so an upgrade keeps recent files, preferences and unsaved work. Best effort: a
 /// folder is left alone when the new one already exists or the move fails. A portable copy leaves
@@ -809,7 +833,7 @@ fn app_creator<'a>(
             // winit's focus sends to the whole system (#10340).
             app.raise_window = window_raise::raiser(window);
         }
-        app.set_startup_update_check(!is_nightly());
+        app.set_startup_update_check(!is_nightly() && !installed_update_check_policy());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());
         app.two_sided_source = Some(pdfcraft_ui_egui::system_two_sided());
         app.os_key_store_ids = cfg!(any(target_os = "macos", target_os = "windows"));
