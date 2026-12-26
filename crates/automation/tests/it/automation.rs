@@ -18053,6 +18053,57 @@ fn converting_a_spot_ink_to_process_through_the_tool() {
     }
 }
 
+/// The Ink Manager tool applies aliases and a conversion as one undo step, refuses choices that
+/// are not one coherent run without changing anything, and leaves out a step that changes nothing.
+#[test]
+fn managing_inks_through_the_tool_is_one_undo_step() {
+    let content = "/G cs 1 scn 0 0 50 50 re f /N cs 1 scn 60 0 50 50 re f";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /N [/Separation /Navy /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
+    ];
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let dir = workdir("manage-inks");
+    std::fs::write(dir.join("inks.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inks.pdf" }))["doc"].as_u64().unwrap();
+    let names = |a: &mut Automation| -> Vec<String> {
+        let r = ok(a, "print_inks", json!({ "doc": doc }));
+        r["inks"].as_array().unwrap().iter().map(|i| i["name"].as_str().unwrap().to_owned()).collect()
+    };
+    let before = names(&mut a);
+    for bad in [
+        json!({ "aliases": [{ "from": "Gold", "to": "Gold" }] }),
+        json!({ "aliases": [{ "from": "Gold", "to": "Navy" }, { "from": "Navy", "to": "Gold" }] }),
+        json!({ "aliases": [{ "from": "Gold", "to": "Navy" }, { "from": "Navy", "to": "Black" }] }),
+        json!({ "aliases": [{ "from": "Gold", "to": "Black" }], "convert": ["Gold"] }),
+        json!({ "aliases": [{ "from": "Gold", "to": "Rose" }] }),
+        json!({ "aliases": [{ "from": "Black", "to": "Gold" }] }),
+        json!({ "convert": ["Rose"] }),
+        json!({}),
+    ] {
+        let mut args = bad.clone();
+        args["doc"] = json!(doc);
+        assert!(matches!(a.call("doc_manage_inks", &args), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    assert_eq!(names(&mut a), before, "refused choices change nothing");
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["document"]["dirty"], false);
+    // Silver is defined but nothing paints with it, so converting it changes nothing and is left out.
+    let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "aliases": [{ "from": "Gold", "to": "Black" }], "convert": ["Navy", "Silver"] }));
+    assert_eq!(r["undo"], "Ink Manager", "{r}");
+    assert!(r["converted"].as_u64() > Some(0) && r["aliased"].as_array().is_some_and(|x| x.len() == 1), "{r}");
+    let after = names(&mut a);
+    assert!(!after.iter().any(|n| n == "Gold") && after.iter().any(|n| n == "Black"), "{after:?}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(names(&mut a), before, "one undo takes the whole run back");
+    let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "convert": ["Silver"] }));
+    assert!(r["undo"].is_null() && r["converted"] == 0, "nothing to change makes no edit, and the conversion reports 0: {r}");
+    assert!(r["notes"].is_array() && r["overprint_changed"].is_array(), "with its notes: {r}");
+}
+
 #[test]
 fn copying_a_field_through_tools() {
     let dir = workdir("copy-field");

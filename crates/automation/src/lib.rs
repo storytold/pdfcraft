@@ -25,6 +25,7 @@ mod forms;
 mod hairlines;
 mod layers;
 mod links;
+mod manage_inks;
 #[cfg(feature = "mcp")]
 pub mod mcp;
 mod measure;
