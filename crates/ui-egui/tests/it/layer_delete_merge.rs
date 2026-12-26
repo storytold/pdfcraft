@@ -347,7 +347,7 @@ fn the_commands_act_on_the_selected_layer_without_the_mouse_menu() {
     assert_eq!(names(&h), ["Green"]);
 }
 
-fn with_permissions(permissions: u32) -> Harness<'static, PdfCraftApp> {
+fn with_permissions(permissions: i32) -> Harness<'static, PdfCraftApp> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(build(&objects(ORDER)))).unwrap();
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
