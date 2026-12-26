@@ -122,6 +122,11 @@ impl DataNode {
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
+    /// The field's text without any literal separators from its text bind picture.
+    pub(crate) fn field_value_at(&self, field: &Field, path: &DataPath) -> Option<String> {
+        self.value_at(path).map(|v| values::unbind_text(field, v))
+    }
+
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
     pub(crate) fn holds_picks(&self) -> bool {
         !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")

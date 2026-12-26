@@ -1,7 +1,39 @@
 use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
 use super::path::{data_path, parse_datasets, som_to_path};
 use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
-use super::{DataPath, Dict, Document, ObjRef, Object, Template};
+use super::{DataPath, Dict, Document, Field, ObjRef, Object, Template, Ui, template_field};
+
+/// A fixed-digit text bind picture such as `text{999-99-9999}`. Only single literal
+/// separators between digit groups are supported. Leave other pictures entirely alone.
+fn digit_picture(field: &Field) -> Option<&str> {
+    if field.ui != Ui::TextEdit {
+        return None;
+    }
+    let pattern = field.data_picture.as_deref()?.strip_prefix("text{")?.strip_suffix('}')?;
+    let mut groups = pattern.split(['-', '/', '.', ' ']);
+    groups.all(|g| !g.is_empty() && g.bytes().all(|b| b == b'9')).then_some(pattern)
+}
+
+/// Strip literal separators only when the complete dataset value matches. In particular
+/// this never interprets a part number as a number, which would lose leading zeroes.
+pub(super) fn unbind_text(field: &Field, mut value: String) -> String {
+    if let Some(pattern) = digit_picture(field)
+        && pattern.len() == value.len()
+        && pattern.bytes().zip(value.bytes()).all(|(p, b)| if p == b'9' { b.is_ascii_digit() } else { b == p })
+    {
+        value.retain(|c| c.is_ascii_digit());
+    }
+    value
+}
+
+fn bind_text(field: &Field, value: &str) -> Option<String> {
+    let pattern = digit_picture(field)?;
+    if !value.bytes().all(|b| b.is_ascii_digit()) || pattern.bytes().filter(|&b| b == b'9').count() != value.len() {
+        return None;
+    }
+    let mut digits = value.chars();
+    pattern.chars().map(|p| if p == '9' { digits.next() } else { Some(p) }).collect()
+}
 
 /// What a field holds, for writing the datasets.
 #[derive(Clone, Debug, PartialEq)]
@@ -203,7 +235,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // Read the original data once, only for time fields and formatted text.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -225,7 +257,11 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),
                     None => t.clone(),
                 },
-                None => t.clone(),
+                // Keep an unedited value that was already plain digits in the data.
+                None => match tpl.and_then(|tpl| template_field(tpl, &som)).and_then(|field| bind_text(field, t)) {
+                    Some(bound) if data().as_ref().and_then(|d| d.text_at(&path)) != Some(t.as_str()) => bound,
+                    _ => t.clone(),
+                },
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
@@ -260,13 +296,16 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
-        let Some(text) = data.value_at(&path) else { continue };
-        let text = text.as_str();
+        let Some(raw) = data.value_at(&path) else { continue };
+        let text = raw.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
-                None => text.to_string(),
+                None => match tpl.and_then(|tpl| template_field(tpl, &som)) {
+                    Some(f) => unbind_text(f, raw),
+                    None => raw,
+                },
             }),
             FieldData::Check(_) => {
                 let (on, _) = items_of(doc, f);

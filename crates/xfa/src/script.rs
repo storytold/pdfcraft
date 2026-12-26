@@ -280,7 +280,8 @@ impl<'a> Walker<'a> {
     fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value =
+            self.data.and_then(|d| d.field_value_at(f, &data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
             (Some(selected), _) => {
@@ -354,7 +355,7 @@ impl<'a> Walker<'a> {
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value = data.and_then(|d| d.field_value_at(f, &data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         match data_value {
             Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),

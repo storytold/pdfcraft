@@ -2345,6 +2345,40 @@ fn field_data(doc: &Document) -> Vec<FieldDatum> {
 }
 
 #[test]
+fn text_bind_picture_separators_belong_only_to_the_data() {
+    // A synthetic part code, including a leading zero that numeric conversion would lose.
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r#"<field name="part" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{999-99-9999}</picture></bind></field>
+           <field name="plain" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{99-99}</picture></bind></field>
+           <field name="other" w="2in" h="0.3in"><ui><textEdit/></ui><bind><picture>text{99-99}</picture></bind></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+        <form><part>012-34-5678</part><plain>0123</plain><other>12/X3</other></form></xfa:data></xfa:datasets></xdp:xdp>"#,
+    );
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    let part = fields.iter_mut().find(|f| f.name == "part").unwrap();
+    assert_eq!(part.data, FieldData::Text("012345678".into()));
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(node_at(&live.root, "form[0].part[0]").unwrap().value, "012345678");
+
+    part.data = FieldData::Text("987650012".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    let saved = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(saved.contains("<part>987-65-0012</part>"));
+    assert!(saved.contains("<plain>0123</plain>"), "an untouched code without separators stays as written");
+    assert!(saved.contains("<other>12/X3</other>"), "a mismatched value stays as written");
+    let values = read_values(&doc, &fields);
+    assert!(values.contains(&("part".into(), FieldData::Text("987650012".into()))));
+}
+
+#[test]
 fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     let mut doc = Document::open(Arc::new(shell(&template_with_data(1, DATA)))).unwrap();
     render_into(&mut doc).unwrap();
