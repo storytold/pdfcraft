@@ -296,12 +296,12 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
     if columns.len() == 2 && markers.iter().any(|&m| m) {
         return Err("a column of bullets or item numbers beside one of text is a list");
     }
-    if !bold_header(rows) && words.iter().zip(&edges).any(|(&w, e)| e.len() >= MIN_ROWS && w as f64 >= SENTENCE_WORDS * e.len() as f64) {
-        return Err("a column of sentence-like lines may be prose beside the table");
-    }
     let extents: Vec<(f64, f64)> = columns.iter().map(|c| (c.0, c.1)).collect();
     if narrow_prose(&extents, &printed, &edges, median) {
         return Err("its columns are lines of text set close together");
+    }
+    if !bold_header(rows) && words.iter().zip(&edges).any(|(&w, e)| e.len() >= MIN_ROWS && w as f64 >= SENTENCE_WORDS * e.len() as f64) {
+        return Err("a column of sentence-like lines may be prose beside the table");
     }
     Ok(Grid { rows: cells, header: header(rows) })
 }
