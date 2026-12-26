@@ -616,7 +616,7 @@ fn use_bombs_are_refused_however_the_reference_is_written() {
 #[test]
 fn a_use_bomb_without_any_namespace_is_refused_by_the_expansion_scan() {
     let text = String::from_utf8(use_bomb(r##"href="#{t}""##)).expect("utf8").replacen(r#" xmlns="http://www.w3.org/2000/svg""#, "", 1);
-    assert!(!text.contains(r#"xmlns=""#), "{text}");
+    assert!(!text.contains("2000/svg"), "{text}");
     let err = super::expand::check(&text, 500_000).unwrap_err();
     assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
 }
