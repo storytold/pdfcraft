@@ -6,6 +6,7 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 mod wayland;
 
 use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
+use crate::state::CopyStep;
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
 /// ([`PdfCraftApp::offer_clip_content`]) and copies go out through egui's platform output, which
@@ -114,21 +115,42 @@ impl PdfCraftApp {
         }
     }
 
-    /// A newer copy wins over a whole-document copy still reading its pages: drops the waiting
-    /// job and cancels the running one.
+    /// A newer copy supersedes older whole-document copies, including results waiting for the clipboard.
     pub(crate) fn cancel_text_copies(&self) {
         self.text_copies.reprioritize(|_, _| None);
+        while self.text_copies.try_recv().is_some() {}
+    }
+
+    /// Queues `job`, the copy of document `id`'s text: run whole on a lane, or a page read at a
+    /// time when the app runs it itself ([`Self::drain_text_copies`]).
+    fn submit_text_copy(&self, id: DocId, job: DocumentCopyJob) {
+        let reads = if self.text_copies_inline { 1 } else { usize::MAX };
+        self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.run(cancel, reads).unwrap_or(CopyStep::Done(String::new())));
     }
 
     /// Takes the whole-document copies whose pages are read and puts their text on the clipboard.
     /// A text field's or an image's copy this frame, and the document closing, drop it instead
-    /// (called at the end of the frame, so it sees this frame's copies).
+    /// (called at the end of the frame, so it sees this frame's copies). Without lanes (the web)
+    /// it first runs the waiting copy for one page read; a copy with pages left goes on in the next
+    /// pass, which the finished run's wake asks for. So a copy that reads one page at most
+    /// reaches the clipboard in the pass of the Copy itself.
     pub(crate) fn drain_text_copies(&mut self, ctx: &egui::Context) {
         let copied = ctx.output(|o| o.commands.iter().any(|c| matches!(c, egui::OutputCommand::CopyText(_) | egui::OutputCommand::CopyImage(_))));
         let open = |views: &[crate::DocView], doc: &DocId| views.iter().any(|v| v.id == *doc);
+        if self.text_copies_inline && !copied {
+            self.text_copies.run_inline(1);
+        }
         while let Some(done) = self.text_copies.try_recv() {
-            if !copied && open(&self.views, &done.key) && !done.result.is_empty() {
-                self.put_text(&done.result);
+            let wanted = !copied && open(&self.views, &done.key);
+            match done.result {
+                CopyStep::Done(text) if wanted && !text.is_empty() => {
+                    if let Some(clip) = &mut self.page_clipboard {
+                        clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                    }
+                    self.put_text(&text);
+                }
+                CopyStep::More(job) if wanted => self.submit_text_copy(done.key, *job),
+                CopyStep::Done(_) | CopyStep::More(_) => {}
             }
         }
         let views = &self.views;
@@ -410,8 +432,10 @@ impl PdfCraftApp {
 
     /// Paste copied comments (`text`, XFDF from the system clipboard, or else the app's
     /// clipboard) into tab `i`. With `at` (a page and a user-space point, from the page's menu)
-    /// the bundle is placed at once, centred there; otherwise it hangs on the pointer as one
-    /// bundle until a click places it (`view.comments.paste`), so a copy never lands on its
+    /// the bundle is placed at once, centred there. Otherwise, on a current page that none of the
+    /// copies came from and that holds the bundle, they are placed at once where they were on
+    /// theirs, so the same markup repeats across pages (#7404); else the bundle hangs on the
+    /// pointer until a click places it (`view.comments.paste`), so a copy never lands on its
     /// original and a bundle from a large page goes where it fits on a small one. The copies are
     /// selected once placed (see `apply_edit`).
     pub fn paste_comments(&mut self, ctx: &egui::Context, i: usize, text: Option<String>, at: Option<(usize, [f64; 2])>) -> bool {
@@ -431,10 +455,26 @@ impl PdfCraftApp {
             self.notify_tr("The clipboard holds no comments");
             return false;
         };
+        let current = view.current();
+        let in_place = doc.info.pages.get(current).is_some_and(|p| {
+            let [x0, y0, x1, y1] = p.crop.map(f64::from);
+            bounds[0] >= x0.min(x1) && bounds[1] >= y0.min(y1) && bounds[2] <= x0.max(x1) && bounds[3] <= y0.max(y1)
+        }) && !pdfcraft_engine::comment_pages(&xfdf).contains(&current);
         match at {
             Some((page, [x, y])) => {
                 let offset = [x - (bounds[0] + bounds[2]) / 2.0, y - (bounds[1] + bounds[3]) / 2.0];
                 self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page, offset: Some(offset) })
+            }
+            None if in_place => {
+                let pasted = self.apply_edit(ctx, pdfcraft_engine::Edit::PasteComments { xfdf, page: current, offset: None });
+                if pasted {
+                    // A bundle still on the pointer from an earlier paste goes, as a hung paste replaces it.
+                    if let Some(view) = self.views.get_mut(i) {
+                        view.session.comments.paste = None;
+                    }
+                    self.notify_tr("Pasted in the same place as the originals");
+                }
+                pasted
             }
             None => {
                 let Some(view) = self.views.get_mut(i) else { return false };
@@ -468,12 +508,15 @@ impl PdfCraftApp {
                 _ => DocumentCopyJob::of(v, doc),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
-            self.text_copies.submit(id, Priority::BACKGROUND, move |cancel| job.text(cancel).unwrap_or_default());
+            self.submit_text_copy(id, job);
             return true;
         }
         let Some(text) = v.selected_text().filter(|text| !text.is_empty()) else { return false };
         if !self.may_copy(id) {
             return false;
+        }
+        if let Some(clip) = &mut self.page_clipboard {
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
         let html = self
             .views

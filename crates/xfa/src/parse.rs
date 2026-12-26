@@ -544,9 +544,27 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
     Props { attrs, elements: out }
 }
 
+/// An explicit URI embed (XFA 3.3 p. 1222) can name a document, even when it
+/// looks like a bare field id. Only follow local fragments. Accept the older
+/// dot document marker as for template prototypes (p. 227).
+fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
+    let attr = node.attributes().find(|a| a.name() == "embed")?;
+    let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
+    if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
+        return Some(attr.value().trim_start_matches('#').to_string());
+    }
+    let id = attr.value().trim().split_once('#').and_then(|(doc, id)| {
+        (matches!(doc, "" | ".") && !id.is_empty() && !id.contains(['#', '(', ')']) && !id.contains(char::is_whitespace)).then_some(id)
+    });
+    if id.is_none() {
+        *skipped_uri = true;
+    }
+    id.map(str::to_string)
+}
+
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
-fn parse_rich(body: XmlNode) -> RichText {
+fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
     #[derive(Clone, Default)]
     struct Style {
         bold: Option<bool>,
@@ -580,7 +598,7 @@ fn parse_rich(body: XmlNode) -> RichText {
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
     /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, skipped_uri: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -617,7 +635,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
                     explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, depth + 1);
+                    walk(c, &styled(style, c.attribute("style")), out, explicit, skipped_uri, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
                     explicit.push(false);
@@ -641,8 +659,7 @@ fn parse_rich(body: XmlNode) -> RichText {
                         }
                         _ => {}
                     }
-                    let embed = c.attributes().find(|a| a.name() == "embed").map(|a| a.value().trim_start_matches('#').to_string());
-                    if let Some(e) = embed {
+                    if let Some(e) = embedded_id(c, skipped_uri) {
                         push_run(
                             out,
                             explicit,
@@ -658,9 +675,9 @@ fn parse_rich(body: XmlNode) -> RichText {
                             },
                         );
                     }
-                    walk(c, &st, out, explicit, depth + 1);
+                    walk(c, &st, out, explicit, skipped_uri, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, depth + 1),
+                _ => walk(c, style, out, explicit, skipped_uri, depth + 1),
             }
         }
     }
@@ -675,7 +692,11 @@ fn parse_rich(body: XmlNode) -> RichText {
     }
     let mut out = RichText::default();
     let mut explicit = Vec::new();
-    walk(body, &Style::default(), &mut out, &mut explicit, 0);
+    let mut skipped_uri = false;
+    walk(body, &Style::default(), &mut out, &mut explicit, &mut skipped_uri, 0);
+    if skipped_uri {
+        warnings.push("a rich text URI does not point to a local field id and was left out".into());
+    }
     // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
     let mut cleaned: Vec<Paragraph> = Vec::new();
     for (i, p) in out.paragraphs.into_iter().enumerate() {
@@ -701,7 +722,7 @@ fn parse_value(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Value {
                 let html = c.attribute("contentType").is_some_and(|t| t.contains("html")) || child(c, "body").is_some();
                 if html {
                     let body = child(c, "body").unwrap_or(c);
-                    return Value::Rich(parse_rich(body));
+                    return Value::Rich(parse_rich(body, warnings));
                 }
                 return Value::Text(text_of(c));
             }
@@ -758,9 +779,24 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         reserve: attr_measure(n, "reserve").filter(|r| *r > 0.0),
         presence: Presence::parse(n.attribute("presence")),
         value: parse_value(child(n, "value"), warnings),
-        font: parse_font(child(n, "font")),
+        font: parse_caption_font(child(n, "font")),
         para: parse_para(child(n, "para")),
     })
+}
+
+/// A caption's `<font>`. A caption without one is drawn in its field's font, colour included
+/// (see `draw_field`). A `<font>` of its own that names no colour draws the caption's text
+/// black, not in the field's colour: "In the absence of a fill element the object is drawn
+/// without any fill, except for text which is drawn with a solid black fill" (XFA 3.3, the fill
+/// element). A `<fill>` with no `<color value>` (`<fill><linear/></fill>`, `<fill><color/></fill>`)
+/// names none either. What else that font leaves out (typeface, size, weight, …) is still the
+/// field's.
+fn parse_caption_font(n: Option<XmlNode>) -> FontSpec {
+    let mut spec = parse_font(n);
+    if n.is_some() && spec.color.is_none() {
+        spec.color = Some(Color::BLACK);
+    }
+    spec
 }
 
 /// The field's item lists: what is shown (the first `<items>` that is not the saved values,
@@ -871,6 +907,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         data_picture: child(n, "bind").and_then(|b| child(b, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         data_shared: child(n, "bind")
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
+        data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
         calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
@@ -1388,13 +1425,32 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
-    let mut tpl = Template { root: root_sf, page_roles, embedded, embedded_paths: Default::default(), cache: Default::default() };
-    let paths = crate::data::fields_with_ids(&tpl)
-        .into_iter()
-        .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, _)| crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect())
-        .collect();
+    let mut tpl = Template {
+        root: root_sf,
+        page_roles,
+        embedded,
+        embedded_paths: Default::default(),
+        drawn_paths: Default::default(),
+        cache: Default::default(),
+    };
+    let mut paths = std::collections::BTreeSet::new();
+    let mut drawn = std::collections::BTreeSet::new();
+    // Every field, not only those with an `id`: a field drawn as text needs none.
+    for (som, f) in crate::data::fields_with_som(&tpl) {
+        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        if !embedded && !f.draws_data_as_text() {
+            continue;
+        }
+        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        if embedded {
+            paths.insert(path.clone());
+        }
+        if f.draws_data_as_text() {
+            drawn.insert(path);
+        }
+    }
     tpl.embedded_paths = paths;
+    tpl.drawn_paths = drawn;
     Ok((tpl, warnings))
 }
 

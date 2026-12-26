@@ -2156,6 +2156,250 @@ fn deleting_the_last_kid_removes_the_emptied_ancestors_and_their_values() {
     assert!(fields(&doc).iter().any(|f| f.name == "outer.inner.b"));
 }
 
+/// A field a parent lists in `/Kids` but that carries no `/Parent` of its own is not conforming
+/// (ISO 32000-2 §12.7.4), yet the reader accepts it and lists it under its own `/T`. Delete Field
+/// used to report success while the listing `/Kids` kept it in the form (#8027).
+#[test]
+fn delete_field_removes_a_kid_that_has_no_parent_from_the_kids_that_list_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4
+        "<< /Fields [6 0 R] >>".into(),                                                      // 5
+        "<< /FT /Tx /T (pw) /Kids [4 0 R] >>".into(),                                        // 6
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "kid"), "the reader lists the parentless kid");
+    delete_field(&mut doc, "kid").unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert!(!all.iter().any(|f| f.name == "kid"), "the kid is gone from the form");
+}
+
+/// The listing owner need not be in `/Fields` itself: a nameless widget in `/Fields` can name it
+/// as its `/Parent`, and the reader follows that pointer up and lists the owner's parentless kid
+/// (`unlisted_root`, ISO 32000-2 §12.7.4.2). Delete Field used to clean only the `/Kids` of
+/// owners the `/Fields` tree reaches, so this owner kept the kid and it stayed in the form (#8027).
+#[test]
+fn delete_field_reaches_owners_only_a_widgets_parent_names() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                 // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 7 0 R] >>".into(),             // 3
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the widget W
+        "<< /Fields [4 0 R] >>".into(),                                             // 5
+        "<< /FT /Tx /T (pw) /Kids [4 0 R 7 0 R] >>".into(),                         // 6 the owner P, not in /Fields
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 60 180 90] /P 3 0 R >>".into(), // 7 the parentless kid K
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "kid"), "the reader lists the kid through the widget's parent");
+    delete_field(&mut doc, "kid").unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert!(!all.iter().any(|f| f.name == "kid"), "the kid is gone from the form");
+    assert!(all.iter().any(|f| f.name == "pw"), "the owner the widget names stays");
+}
+
+/// The cleanup walk used to visit at most 4096 owners, and its LIFO order visits the fields
+/// `/Fields` names after the first entry first: an owner named before 4096 others was the one
+/// node past the cap, its parentless kid stayed listed and Delete Field still reported success
+/// (#8027). The cap guarded against loops, which the seen set already does, so the cleanup walk
+/// now runs to the end of the tree.
+#[test]
+fn delete_field_cleans_the_owner_the_visit_cap_used_to_skip() {
+    // 1 catalog, 2 pages, 3 page, 4 AcroForm, 5 the owner, 6..=4101 the 4096 fields after it,
+    // 4102 the parentless kid its `/Kids` list.
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4102 0 R] >>".into(),
+        {
+            let mut af = String::from("<< /Fields [5 0 R");
+            for n in 6..=4101 {
+                af.push_str(&format!(" {n} 0 R"));
+            }
+            af.push_str("] >>");
+            af
+        },
+        "<< /FT /Tx /T (owner) /Kids [4102 0 R] >>".into(),                                  // 5
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4102
+    ];
+    objs.splice(5..5, (6..=4101).map(|n| format!("<< /FT /Tx /T (f{n}) >>")));
+    let mut doc = document(&objs);
+    assert!(fields(&doc).iter().any(|f| f.name == "kid"), "the reader lists the parentless kid");
+    delete_field(&mut doc, "kid").unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert!(!all.iter().any(|f| f.name == "kid"), "the kid is gone from the form");
+    assert_eq!(all.len(), 4097, "the owner, emptied by the deletion, and the 4096 fields after it stay");
+}
+
+/// A catalog without `/AcroForm` still has page widgets the reader adopts, and one can name an
+/// owner whose `/Kids` lists the deleted field. Delete Field used to stop at the missing form
+/// dictionary, so the kid stayed listed and the next read brought it back (#8027).
+#[test]
+fn delete_field_cleans_a_page_widgets_owner_when_the_catalog_has_no_acroform() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),                                               // 1, no /AcroForm
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),               // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                                 // 3
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the widget
+        "<< /FT /Tx /T (pw) /Kids [6 0 R] >>".into(),                                             // 5 the owner, not in /Fields
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 60 180 90] /P 3 0 R >>".into(),      // 6 the parentless kid
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "kid"), "the reader adopts the page widget and lists the kid");
+    delete_field(&mut doc, "kid").unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert!(!all.iter().any(|f| f.name == "kid"), "the kid is gone from the form");
+    assert!(all.iter().any(|f| f.name == "pw"), "the owner the widget names stays");
+}
+
+/// A parentless kid takes its `/FT` (and the other inheritable entries) from the owner whose
+/// `/Kids` lists it, the way the reader gives them. Moving it used to detach it from that listing
+/// without copying them, and its new `/Parent` supplied no `/FT`, so the moved field lost its
+/// type and disappeared from the form (#8027).
+#[test]
+fn moving_a_parentless_kid_keeps_what_the_owner_that_lists_it_gives_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                           // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),           // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                             // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(),  // 4 the parentless kid
+        "<< /Fields [6 0 R] >>".into(),                                                       // 5
+        "<< /FT /Tx /T (owner) /MaxLen 12 /Q 1 /DA (/Helv 9 Tf 0 g) /Kids [4 0 R] >>".into(), // 6 the owner that lists it
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "kid").expect("the reader lists the parentless kid");
+    assert_eq!((before.kind, before.max_len, before.quadding), (FieldKind::Text, Some(12), 1));
+    set_props(&mut doc, "kid", &FieldProps { name: Some("group.kid".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "group.kid").expect("the moved field stays in the form");
+        assert_eq!(moved.kind, FieldKind::Text, "the moved field keeps the /FT its listing owner gave it");
+        assert_eq!((moved.max_len, moved.quadding), (Some(12), 1), "and the other attributes it inherited");
+    }
+}
+
+/// A parentless kid whose listing owner is itself a parentless kid of a root keeps everything
+/// the reader gave it from both nodes in the `/Kids` chain. Moving it used to copy only the
+/// nearer owner's entries, so it lost the root's `/FT` and `/MaxLen` (#10019).
+#[test]
+fn moving_a_parentless_kid_keeps_what_the_whole_listing_chain_gives_it() {
+    for closer in [None, Some(3)] {
+        let max_len = closer.or(Some(5));
+        let inner = match closer {
+            Some(n) => format!("<< /T (middle) /MaxLen {n} /Kids [4 0 R] >>"),
+            None => "<< /T (middle) /Kids [4 0 R] >>".into(),
+        };
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the parentless kid
+            "<< /Fields [6 0 R] >>".into(),                                                      // 5
+            "<< /FT /Tx /T (root) /MaxLen 5 /Kids [7 0 R] >>".into(),                            // 6 the root that lists the middle
+            inner,                                                                               // 7 the parentless middle that lists the kid
+        ]);
+        let before = fields(&doc).into_iter().find(|f| f.name.ends_with("kid")).expect("the reader lists the nested parentless kid");
+        assert_eq!((before.kind, before.max_len), (FieldKind::Text, max_len), "the reader gives it the chain's type and limit");
+        set_props(&mut doc, &before.name, &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let moved = fields(doc).into_iter().find(|f| f.name == "h.kid").expect("the moved field stays in the form");
+            assert_eq!((moved.kind, moved.max_len), (FieldKind::Text, max_len), "the moved field keeps what the chain gave it");
+        }
+    }
+}
+
+/// A node listed both in `/Fields` and under its own parent is read through whichever comes
+/// first. Its parentless kid must keep that reading, not just what the back-pointer suggests.
+#[test]
+fn moving_a_parentless_kid_keeps_the_first_path_to_its_owner() {
+    for (roots, inherited) in [("6 0 R 7 0 R", true), ("7 0 R 6 0 R", false)] {
+        let mut doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(),
+            format!("<< /Fields [{roots}] >>"),
+            "<< /T (root) /FT /Tx /MaxLen 9 /V (moss) /Kids [7 0 R] >>".into(),
+            "<< /T (middle) /FT /Tx /Parent 6 0 R /Kids [4 0 R] >>".into(),
+        ]);
+        let before = fields(&doc);
+        let kid = field(&before, "kid");
+        assert_eq!(kid.max_len, inherited.then_some(9));
+        set_props(&mut doc, "kid", &FieldProps { name: Some("h.kid".into()), ..FieldProps::default() }).unwrap();
+        for doc in [&doc, &reopen(&doc)] {
+            let after = fields(doc);
+            let moved = field(&after, "h.kid");
+            assert_eq!((moved.max_len, &moved.value), (kid.max_len, &kid.value), "Fields [{roots}]");
+        }
+    }
+}
+
+/// A root the form lists in `/Fields` is read as a root even when another root's `/Kids` lists
+/// it, and that listing gives it nothing. Moving it must keep only its own data.
+#[test]
+fn moving_a_root_field_that_another_roots_kids_list_keeps_only_its_own_data() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                 // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 7 0 R] >>".into(),             // 3
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (left) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 root, listed by 6
+        "<< /Fields [4 0 R 6 0 R] >>".into(),                                       // 5
+        "<< /FT /Tx /T (right) /V (secret) /MaxLen 9 /Q 2 /Kids [4 0 R 7 0 R] >>".into(), // 6 root listing 4
+        "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [20 60 180 90] /P 3 0 R >>".into(), // 7 widget of 6
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "left").expect("left is a root field");
+    assert_eq!((before.max_len, before.quadding, before.value.is_empty()), (None, 0, true));
+    set_props(&mut doc, "left", &FieldProps { name: Some("g.left".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "g.left").expect("the moved field stays in the form");
+        assert_eq!((moved.max_len, moved.quadding), (None, 0), "nothing from the other root's listing");
+        assert!(moved.value.is_empty(), "no value from the other root");
+    }
+}
+
+/// Two owners listing the same parentless kid: the reader reads it under the first owner in
+/// `/Fields` order, so a move keeps what that owner gave it, not what the other owner has.
+#[test]
+fn moving_a_parentless_kid_that_two_owners_list_keeps_what_the_first_owner_gives_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                          // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),          // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                            // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the parentless kid
+        "<< /Fields [6 0 R 7 0 R] >>".into(),                                                // 5
+        "<< /FT /Tx /T (a) /V (mine) /MaxLen 5 /Kids [4 0 R] >>".into(),                     // 6 the owner read first
+        "<< /FT /Btn /T (b) /V /Yes /MaxLen 9 /Q 2 /Kids [4 0 R] >>".into(),                 // 7 the other owner
+    ]);
+    let before = fields(&doc).into_iter().find(|f| f.name == "a.kid" || f.name == "kid").expect("the reader lists the kid");
+    assert_eq!((before.kind, before.max_len, before.quadding), (FieldKind::Text, Some(5), 0));
+    let name = before.name.clone();
+    set_props(&mut doc, &name, &FieldProps { name: Some("g.kid".into()), ..FieldProps::default() }).unwrap();
+    for doc in [&doc, &reopen(&doc)] {
+        let moved = fields(doc).into_iter().find(|f| f.name == "g.kid").expect("the moved field stays in the form");
+        assert_eq!((moved.kind, moved.max_len, moved.quadding), (FieldKind::Text, Some(5), 0), "what the first owner gave it");
+        assert_eq!(moved.value, before.value);
+    }
+}
+
+/// A field whose `/Parent` names a node that doesn't list it, while another field's `/Kids` does:
+/// the reader reads it through the listing owner, so Delete Field takes it out of that `/Kids` too.
+#[test]
+fn delete_field_removes_a_kid_whose_stale_parent_does_not_list_it() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".into(),                 // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),                   // 3
+        "<< /Type /Annot /Subtype /Widget /T (kid) /Parent 6 0 R /Rect [20 20 180 50] /P 3 0 R >>".into(), // 4 the kid
+        "<< /Fields [6 0 R 7 0 R] >>".into(),                                       // 5
+        "<< /FT /Tx /T (x) >>".into(),                                              // 6 its /Parent, not listing it
+        "<< /FT /Tx /T (y) /Kids [4 0 R] >>".into(),                                // 7 the owner that lists it
+    ]);
+    assert!(fields(&doc).iter().any(|f| f.name == "x.kid"), "the reader lists the kid through y");
+    delete_field(&mut doc, "x.kid").unwrap();
+    let doc = reopen(&doc);
+    assert!(!fields(&doc).iter().any(|f| f.name == "x.kid"), "the kid is gone from the form");
+}
+
 /// A parent `MASTER` with kids `a` and `b` (each a field merged with its widget) and `e` (a field
 /// with two widget kids), and the top-level fields `c` and `d`.
 fn dotted_form() -> Document {
@@ -6486,6 +6730,82 @@ fn comb_fields_show_their_cells() {
     assert!(!plain.contains(" m ") && plain.contains("(A) Tj"), "{plain}");
 }
 
+/// The characters a generated appearance draws, each with the comb cell (of `cell` points) its
+/// `Tm` starts in, and how far the glyph sits off that cell's centre.
+fn comb_cells_drawn(shown: &str, cell: f64) -> Vec<(char, usize, f64)> {
+    shown
+        .lines()
+        .filter_map(|l| {
+            let (tm, rest) = l.split_once(" Tm (")?;
+            let x: f64 = tm.split_whitespace().nth(4)?.parse().ok()?;
+            let ch = rest.strip_suffix(") Tj")?.chars().next()?;
+            let w = pdfcraft_fonts::helvetica_width(&ch.to_string(), 12.0);
+            let i = (x / cell).floor() as usize;
+            Some((ch, i, x + w / 2.0 - cell * (i as f64 + 0.5)))
+        })
+        .collect()
+}
+
+/// ISO 32000-2 12.7.4.3 Table 228 (Q) and 12.7.5.3 Table 231 (Comb): the text of a comb field is
+/// laid out into its MaxLen combs as its quadding says. Left starts at the first comb, centred at
+/// comb ⌊(MaxLen − len) / 2⌋ and right-aligned at MaxLen − len, each character centred in its
+/// comb. A full field, and one whose value runs past MaxLen (only the first MaxLen characters are
+/// drawn), start at the first comb whatever the quadding, and a MaxLen of 0 is no comb field and
+/// draws its text whole.
+#[test]
+fn comb_fields_place_their_text_by_their_quadding() {
+    // Each widget is 100 x 20 pt with no border: ten 10 pt combs at /MaxLen 10.
+    let tx = |name: &str, q: &str, max: i32, v: &str, top: i32| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({name}) /DA (/Helv 12 Tf 0 g) /Ff {} /MaxLen {max} {q} /V ({v}) /Rect [50 {} 150 {top}] /P 3 0 R >>",
+            flags::COMB,
+            top - 20
+        )
+    };
+    let rows = [
+        ("left", "/Q 0", 10, "ABC"),
+        ("unset", "", 10, "ABC"),
+        ("centre", "/Q 1", 10, "ABC"),
+        ("centre-even", "/Q 1", 10, "ABCD"),
+        ("right", "/Q 2", 10, "ABC"),
+        ("full", "/Q 2", 10, "ABCDEFGHIJ"),
+        ("long", "/Q 1", 10, "ABCDEFGHIJKL"),
+        ("odd-q", "/Q 7", 10, "ABC"),
+        ("empty", "/Q 2", 10, ""),
+        ("zero", "/Q 2", 0, "ABC"),
+    ];
+    let refs: Vec<String> = (0..rows.len()).map(|i| format!("{} 0 R", i + 6)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", refs.join(" ")),
+        format!("<< /Fields [{}] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>", refs.join(" ")),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ];
+    objs.extend(rows.iter().enumerate().map(|(i, (name, q, max, v))| tx(name, q, *max, v, 780 - 30 * i as i32)));
+    let doc = document(&objs);
+    let cells_of = |name: &str| -> Vec<(char, usize)> {
+        let drawn = comb_cells_drawn(&saved_look(&doc, name), 10.0);
+        for (ch, i, off) in &drawn {
+            assert!(off.abs() < 0.01, "{name}: {ch} off the centre of comb {i} by {off}");
+        }
+        drawn.into_iter().map(|(ch, i, _)| (ch, i)).collect()
+    };
+    let from = |s: &str, first: usize| -> Vec<(char, usize)> { s.chars().enumerate().map(|(i, c)| (c, first + i)).collect() };
+    assert_eq!(cells_of("left"), from("ABC", 0));
+    assert_eq!(cells_of("unset"), from("ABC", 0));
+    assert_eq!(cells_of("odd-q"), from("ABC", 0), "an unknown quadding is left");
+    assert_eq!(cells_of("centre"), from("ABC", 3), "⌊(10 − 3) / 2⌋");
+    assert_eq!(cells_of("centre-even"), from("ABCD", 3));
+    assert_eq!(cells_of("right"), from("ABC", 7));
+    assert_eq!(cells_of("full"), from("ABCDEFGHIJ", 0));
+    assert_eq!(cells_of("long"), from("ABCDEFGHIJ", 0), "past MaxLen is not drawn");
+    assert!(cells_of("empty").is_empty());
+    // MaxLen 0: no combs, the value drawn whole.
+    let zero = saved_look(&doc, "zero");
+    assert!(zero.contains("(ABC) Tj"), "{zero}");
+}
+
 /// Check boxes and radio buttons with an `/MK` look and appearances of their own, in a form that
 /// sets `/NeedAppearances` (`need`) or not.
 fn mk_buttons(need: bool) -> Document {
@@ -6958,6 +7278,64 @@ fn a_radio_button_renamed_to_a_groups_name_joins_the_group() {
     set_value(&mut doc, "Group1", &FieldValue::Radio(Some("No".into()))).unwrap();
     let group = field(&fields(&doc), "Group1").clone();
     assert_eq!(group.widgets.iter().map(|w| w.state.clone()).collect::<Vec<_>>(), [Some("Off".into()), Some("No".into())]);
+}
+
+fn two_checkboxes() -> Document {
+    let mut doc = one_page();
+    for (x, name) in [(50.0, "Morning"), (80.0, "Afternoon")] {
+        add_field(&mut doc, 0, [x, 600.0, x + 14.0, 614.0], &NewField::CheckBox, Some(name)).unwrap();
+    }
+    doc
+}
+
+#[test]
+fn joining_checkboxes_keeps_distinct_export_values_and_one_selection_across_save() {
+    let mut doc = two_checkboxes();
+    set_props(&mut doc, "Morning", &FieldProps { export_value: Some((0, "AM".into())), ..Default::default() }).unwrap();
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    // Field Properties can commit the new name and export in one edit.
+    set_props(&mut doc, "Afternoon", &FieldProps { name: Some("Morning".into()), export_value: Some((0, "PM".into())), ..Default::default() })
+        .unwrap();
+    let mut doc = reopen(&doc);
+    let all = fields(&doc);
+    assert_eq!(all.len(), 1);
+    let group = field(&all, "Morning");
+    assert_eq!(group.kind, FieldKind::CheckBox);
+    assert_eq!((group.export_of(0), group.export_of(1)), (Some("AM"), Some("PM")));
+    assert!(group.widget_on(0) && !group.widget_on(1));
+    set_value(&mut doc, "Morning", &FieldValue::Text("PM".into())).unwrap();
+    let doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && group.widget_on(1));
+    assert_eq!(page_widgets(&doc), group.widgets.iter().map(|w| w.obj).collect::<Vec<_>>());
+}
+
+#[test]
+fn a_checkbox_named_first_can_be_given_its_own_export_after_joining() {
+    let mut doc = two_checkboxes();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    set_props(&mut doc, "Morning", &FieldProps { export_value: Some((1, "Late".into())), ..Default::default() }).unwrap();
+    set_value(&mut doc, "Morning", &FieldValue::Widget(1)).unwrap();
+    let group = field(&fields(&reopen(&doc)), "Morning").clone();
+    assert_ne!(group.export_of(0), group.export_of(1));
+    assert_eq!(group.export_of(1), Some("Late"));
+    assert!(!group.widget_on(0) && group.widget_on(1));
+}
+
+#[test]
+fn joined_checkboxes_with_the_same_explicit_export_still_toggle_together() {
+    let mut doc = two_checkboxes();
+    for name in ["Morning", "Afternoon"] {
+        set_props(&mut doc, name, &FieldProps { export_value: Some((0, "Same choice".into())), ..Default::default() }).unwrap();
+    }
+    set_value(&mut doc, "Morning", &FieldValue::Check(true)).unwrap();
+    rename_to(&mut doc, "Afternoon", "Morning").unwrap();
+    let mut doc = reopen(&doc);
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(group.widget_on(0) && group.widget_on(1));
+    set_value(&mut doc, "Morning", &FieldValue::Check(false)).unwrap();
+    let group = field(&fields(&doc), "Morning").clone();
+    assert!(!group.widget_on(0) && !group.widget_on(1));
 }
 
 /// Joining redraws only the buttons that moved: the group's own keep their appearances, which may
@@ -8194,7 +8572,7 @@ fn simple_calculation_counts_the_first_value_of_a_multiple_selection_list() {
 
 /// A page with open and close actions of its own (one script a stream), an animation's widget
 /// with page actions (one of them not a script), buttons acting on mouse down, and a screen
-/// annotation with a page-open action.
+/// annotation with page-open and page-close actions.
 fn page_actions_fixture() -> Document {
     document(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R] >> >>".into(), // 1
@@ -8204,19 +8582,23 @@ fn page_actions_fixture() -> Document {
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (step) /Rect [0 0 10 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (step\\(\\);) >> >> >>".into(), // 5
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (both) /Rect [20 0 30 10] /P 3 0 R /AA << /D << /S /JavaScript /JS (down\\(\\);) >> /U << /S /JavaScript /JS (up\\(\\);) >> >> >>".into(), // 6
         "<< /Length 7 >>\nstream\nclose()\nendstream".into(), // 7
-        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> >> >>".into(), // 8
+        "<< /Type /Annot /Subtype /Screen /Rect [0 0 1 1] /AA << /PO << /S /JavaScript /JS (screen\\(\\);) >> /PC << /S /JavaScript /JS (screen_close\\(\\);) >> /PI << /S /JavaScript /JS (screen_hide\\(\\);) >> >> >>".into(), // 8
     ])
 }
 
 #[test]
-fn page_scripts_are_the_pages_own_then_each_annotations_in_order() {
+fn page_scripts_open_the_page_first_and_close_its_annotations_first() {
     let doc = page_actions_fixture();
     let open = page_scripts(&doc, 0, PageEvent::Open);
     let got: Vec<(Option<&str>, &str)> = open.iter().map(|s| (s.field.as_deref(), s.script.as_str())).collect();
     assert_eq!(got, [(None, "page_open();"), (Some("anim"), "start();"), (Some("anim"), "start();"), (None, "screen();")]);
     let close = page_scripts(&doc, 0, PageEvent::Close);
     let got: Vec<(Option<&str>, &str)> = close.iter().map(|s| (s.field.as_deref(), s.script.trim())).collect();
-    assert_eq!(got, [(None, "close()"), (Some("anim"), "stop();")], "a URI action is not a script");
+    assert_eq!(
+        got,
+        [(Some("anim"), "stop();"), (None, "screen_close();"), (None, "screen_hide();"), (None, "close()")],
+        "a URI action is not a script"
+    );
     assert!(page_scripts(&doc, 1, PageEvent::Open).is_empty(), "no such page");
 }
 
@@ -8584,4 +8966,29 @@ fn a_transparent_borderless_multiline_field_pastes_onto_another_page_as_it_was()
     let (sa, ca) = (normal_look(&doc, s).unwrap(), normal_look(&doc, c).unwrap());
     assert_ne!(sa, ca);
     assert_eq!(doc.get(sa), doc.get(ca), "the source's appearance, not a redrawn one");
+}
+
+/// #10370: Properties sets alignment on the field, and a kid widget's own `/Q`, which the drawing reads first, takes
+/// the new alignment too, so the text moves.
+#[test]
+fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() {
+    let mut doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [5 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
+        "<< /FT /Tx /T (f) /Q 0 /V (AB) /Kids [6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Q 0 /Rect [50 760 150 780] /P 3 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+    ]);
+    let text_x = |doc: &Document| {
+        let look = saved_look(doc, "f");
+        let tm = pdfcraft_content::parse(look.as_bytes()).ops.into_iter().find(|op| op.is("Tm")).expect("the value is drawn");
+        tm.operands[4].as_f64().unwrap()
+    };
+    let left = text_x(&doc);
+    set_props(&mut doc, "f", &FieldProps { quadding: Some(2), ..FieldProps::default() }).unwrap();
+    let doc = reopen(&doc);
+    let right = text_x(&doc);
+    assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }

@@ -396,7 +396,8 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
 /// An ellipse inscribed in a rectangle, as four Bézier arcs.
 pub(super) fn ellipse(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     let k = 0.552_284_75;
-    let (cx, cy, rx, ry) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0);
+    // Halved before adding: two corners near a double's limit add up to infinity.
+    let (cx, cy, rx, ry) = (x0 / 2.0 + x1 / 2.0, y0 / 2.0 + y1 / 2.0, (x1 - x0) / 2.0, (y1 - y0) / 2.0);
     let (ox, oy) = (rx * k, ry * k);
     let mut s = format!("{} {} m\n", n(cx + rx), n(cy));
     for [a, b, c, d, e, f] in [

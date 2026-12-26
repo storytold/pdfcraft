@@ -229,6 +229,31 @@ fn texts_of(app: &PdfCraftApp, tab: usize) -> Vec<String> {
 }
 
 #[test]
+fn narrow_combine_toolbar_keeps_the_action_labels_visible() {
+    use pdfcraft_ui_egui::i18n::{Lang, has, tr};
+    let mut h = grid_of(vec![("a.pdf", fixture(1)), ("b.pdf", fixture(2))], vec2(580.0, 800.0));
+    for code in ["en", "th"] {
+        let lang = Lang::from_code(code);
+        if code == "th" && !lang.is_some_and(|lang| has(lang, "Unlock…")) {
+            continue;
+        }
+        let ctx = h.ctx.clone();
+        h.state_mut().set_option(&ctx, "language", code).unwrap();
+        h.run_steps(3);
+        for key in ["Combine", "Unlock…"] {
+            let label = lang.map_or(key, |lang| tr(lang, key));
+            let button = h.get_by_role_and_label(Role::Button, label).rect();
+            let text = h.output().shapes.iter().find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.job.text == label => Some((t.visual_bounding_rect(), s.clip_rect)),
+                _ => None,
+            });
+            let (ink, clip) = text.unwrap_or_else(|| panic!("missing {label} at {button:?}"));
+            assert!(button.contains_rect(ink) && clip.contains_rect(ink), "{label} {ink:?} in {button:?}, clip {clip:?}");
+        }
+    }
+}
+
+#[test]
 fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     let mut h = grid_of_pages(&[("a.pdf", 1), ("b.pdf", 2)]);
     assert_eq!(h.state().combine_view, CombineView::Grid);
@@ -240,7 +265,7 @@ fn combine_shows_a_grid_by_default_and_the_view_is_kept_in_the_settings() {
     h.get_by_label("List view").click();
     h.run_steps(2);
     assert_eq!(h.state().combine_view, CombineView::List);
-    h.get_by_label("File name");
+    h.get_by_role_and_label(Role::ColumnHeader, "File name");
     // Kept in the settings, and read back.
     let saved = h.state().settings_snapshot();
     let mut fresh = crate::control::new_app();
@@ -720,10 +745,10 @@ fn dragging_a_page_moves_that_page_even_between_another_files_pages() {
     let (p3, a) = (card(&h, &page_card(3, "b.pdf")), card(&h, "a.pdf"));
     drag(&mut h, p3.center(), a.center() - vec2(a.width() * 0.3, 0.0));
     assert_eq!(parts(&h), ["b.pdf:[0, 2]", "a.pdf:[0]", "b.pdf:[3, 1]", "c.pdf:[0]"]);
-    // A file's tile still moves its whole file, and a drop among a file's pages goes before that file.
+    // A file's tile moves the whole file into the exact gap, splitting the target part.
     let (cc, early) = (card(&h, "c.pdf"), card(&h, &page_card(3, "b.pdf")));
     drag(&mut h, cc.center(), early.center() - vec2(early.width() * 0.3, 0.0));
-    assert_eq!(names(&h), ["c.pdf", "b.pdf", "a.pdf", "b.pdf"], "before the file whose page it was dropped on");
+    assert_eq!(parts(&h), ["b.pdf:[0]", "c.pdf:[0]", "b.pdf:[2]", "a.pdf:[0]", "b.pdf:[3, 1]"]);
 }
 
 #[test]
@@ -960,3 +985,5 @@ fn a_settled_grid_asks_for_no_discard_pass() {
         assert_eq!(passes(&h) - before, frames, "expanded={expanded}: a settled frame runs one pass");
     }
 }
+
+mod insert_file;

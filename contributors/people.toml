@@ -206,6 +206,14 @@ sync_github_name = false
 [people.gmrmad1]
 real_name = "Madhav Agarwal"
 
+[people.marshiyar]
+display_name = "Arshiya"
+real_name = "Arshiya Rahgozar"
+sync_github_name = false
+
+[people.slafebre]
+real_name = "Sven Lafebre"
+
 [people.MarekSNowakowski]
 real_name = "Marek Nowakowski"
 display_name = "Marek Nowakowski"

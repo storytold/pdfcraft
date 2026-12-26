@@ -46,7 +46,7 @@ pub(crate) fn unit_kind(unit: Unit) -> UnitKind {
 }
 
 /// The unit's id in the unit choice row.
-fn unit_id(unit: Unit) -> &'static str {
+pub(crate) fn unit_id(unit: Unit) -> &'static str {
     match unit {
         Unit::Inches => "in",
         Unit::Millimetres => "mm",
@@ -221,6 +221,23 @@ fn note_body_end(ui: &egui::Ui, footer_top: f32) {
     }
 }
 
+fn preview_top_id(layer: egui::LayerId) -> egui::Id {
+    layer.id.with("page.boxes.preview_top")
+}
+
+/// Where the preview's row starts on screen. The sizing pass that measures the row lays the body out away from the
+/// screen, so the row is measured from the top the last pass that drew it found, or has no top (and so its least
+/// height) before one has.
+fn preview_top(ui: &egui::Ui) -> f32 {
+    let id = preview_top_id(ui.layer_id());
+    if ui.is_sizing_pass() {
+        return ui.ctx().data(|d| d.get_temp::<f32>(id)).unwrap_or(f32::NEG_INFINITY);
+    }
+    let top = ui.cursor().top();
+    ui.ctx().data_mut(|d| d.insert_temp(id, top));
+    top
+}
+
 /// Whether the body's end moved from `before` by enough to change the preview's slot, which is in whole points.
 fn body_end_moved(before: Option<f32>, end: f32) -> bool {
     before.is_none_or(|before| (before - end).abs() >= 0.5)
@@ -275,7 +292,7 @@ fn params(count: usize, current: usize, media: Option<[f64; 4]>, page_unit: f64)
                         // A row is laid out at the size it measured, so the room left is read from where the footer
                         // of the last pass found the body's end.
                         let end = ui.ctx().data(|d| d.get_temp::<f32>(body_end_id(ui.layer_id())));
-                        let left = end.map_or(f32::INFINITY, |end| end - ui.cursor().top());
+                        let left = end.map_or(f32::INFINITY, |end| end - preview_top(ui));
                         let aspect = preview_slot(ui.available_width(), left);
                         Picture::painter(label.clone(), aspect, move |cx, rect| paint_preview(cx, rect, media, margins, page_unit))
                             .extent(PictureSize::Fill)
@@ -350,12 +367,15 @@ impl PdfCraftApp {
         let media = page.map(|b| b[0]);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |fields| {
             // Resizable, so the preview, which fills the room under the fields, grows with it.
-            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit)).values(Bind::bound(fields)).shaped(|dialog| {
-                dialog
-                    .resizable(true)
-                    .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
-                    .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
-            })
+            ParamDialog::new(KEY, tl!("Set Page Boxes"), params(count, current, media, page_unit))
+                .caption_column(true)
+                .values(Bind::bound(fields))
+                .shaped(|dialog| {
+                    dialog
+                        .resizable(true)
+                        .overlay(|overlay| overlay.size(DIALOG_SIZE).min_size(DIALOG_LEAST))
+                        .footer(|ui, footer| note_body_end(ui, footer.dialog().rect.top()))
+                })
         });
         crate::dialogs::host::open(self, dialog);
     }
@@ -401,10 +421,49 @@ impl PdfCraftApp {
             d.range = range;
         }
         let pages = d.range.pages(count, current, &[]);
-        let edit = d.edit(pages, &user_units);
+        let edit = d.edit(pages.clone(), &user_units);
+        let media = d.which == PageBox::Media;
         d.seeded = None;
-        self.apply_edit(ctx, edit);
+        if self.apply_edit(ctx, edit) && media {
+            self.notify_boxes_outside(id, &pages);
+        }
     }
+
+    /// Tells the user which boxes on `pages` the media box just set does not contain, if any.
+    fn notify_boxes_outside(&mut self, id: DocId, pages: &[usize]) {
+        let checked = match self.session.get(id) {
+            Some(d) => d.boxes_outside_media(pages),
+            None => Err("the document can't be read".to_string()),
+        };
+        match checked {
+            Ok(found) => {
+                if let Some(text) = boxes_outside_text(&found) {
+                    self.notify(text);
+                }
+            }
+            Err(e) => {
+                self.notify(crate::i18n::fmt(tl!("The media box was set, but the boxes outside it could not be checked: {error}"), &[("error", &e)]))
+            }
+        }
+    }
+}
+
+/// The notice for the boxes `found` outside their page's media box: which boxes, on how many pages. `None` when none.
+fn boxes_outside_text(found: &[pdfcraft_engine::BoxOutside]) -> Option<String> {
+    if found.is_empty() {
+        return None;
+    }
+    let names: Vec<&str> = BOXES.iter().filter(|(b, ..)| found.iter().any(|f| f.which == *b)).map(|(.., name)| *name).collect();
+    let mut pages: Vec<usize> = found.iter().map(|f| f.page).collect();
+    pages.dedup();
+    let lang = crate::i18n::current();
+    let pages = crate::i18n::trn(lang, pages.len() as u64, "{n} page", "{n} pages");
+    Some(crate::i18n::fmt(
+        tl!(
+            "The media box does not contain the {boxes} on {pages}. They are kept as they were. Viewers cut each one to the media box, or show the crop box when none of it is inside."
+        ),
+        &[("boxes", &names.join(", ")), ("pages", &pages)],
+    ))
 }
 
 #[cfg(test)]

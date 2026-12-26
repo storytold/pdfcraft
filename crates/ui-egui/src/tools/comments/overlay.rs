@@ -1,4 +1,4 @@
-use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _};
+use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Shape as _, Size};
 use craft::behavior::{Input, Sense};
 use craft::pages::ui::PageBody;
 use craft::review::annotate::pick_at;
@@ -115,12 +115,18 @@ fn hover_shape(a: &Marked, markers: &[(AnnotationId, DocRect)], icon_side: f64) 
 }
 
 /// A released drawing still waiting for its page raster, as an annotation under `id`.
-fn settling_annotation(s: &Settling, prefs: &CommentPrefs, id: AnnotationId, map: &PageMap<'_>) -> Option<Marked> {
+pub(super) fn settling_annotation(s: &Settling, prefs: &CommentPrefs, id: AnnotationId, map: &PageMap<'_>) -> Option<Marked> {
     let kind = s.tool.kind()?;
     let style = prefs.style(s.tool);
     let points: Vec<Point> = s.points.iter().map(|p| map.to_doc(s.page, *p)).collect();
     let first = points.first()?;
-    let rect = points.iter().fold(DocRect::new(first.x, first.y, first.x, first.y), |r, p| r.union_pt(*p));
+    let mut rect = points.iter().fold(DocRect::new(first.x, first.y, first.x, first.y), |r, p| r.union_pt(*p));
+    let stroke_width = map.frame(s.page).map_or(style.width, |f| f.doc_len(style.width));
+    if kind == AnnotationKind::Oval {
+        // The overlay centres the stroke on the rect; the saved appearance strokes inside the dragged box.
+        let size = Size::new((rect.width() - stroke_width).max(0.0), (rect.height() - stroke_width).max(0.0));
+        rect = DocRect::from_center_size(rect.center(), size);
+    }
     let c = color32(style.color);
     let (strokes, points) = match kind {
         AnnotationKind::Ink | AnnotationKind::FreehandHighlight => (vec![points], Vec::new()),
@@ -136,7 +142,7 @@ fn settling_annotation(s: &Settling, prefs: &CommentPrefs, id: AnnotationId, map
         strokes,
         color: [c.r(), c.g(), c.b()],
         opacity: style.opacity as f32,
-        stroke_width: map.frame(s.page).map_or(style.width, |f| f.doc_len(style.width)),
+        stroke_width,
         text: String::new(),
         locked: true,
         aspect: None,

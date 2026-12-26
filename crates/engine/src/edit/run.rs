@@ -1,3 +1,4 @@
+use super::scale::scale_pages;
 use super::{
     AddedContent, Arc, Edit, EditError, FieldValue, ImageEdit, NewAnnotation, Shape, a11y, copy_image, decode_data_file, embed_image, fit_picture,
     image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
@@ -30,7 +31,6 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetBookmarkColor { .. }
         | Edit::SetBookmarkStyle { .. }
         | Edit::ImportBookmarks { .. }
-        | Edit::BookmarksFromStructure
         | Edit::NumberPages { .. } => {
             if p.assemble() {
                 Ok(())
@@ -40,7 +40,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         }
         // Creates bookmarks (assembly), and their titles are the document's text, copied out of it
         // (Table 22, bit 5), as an export of it would be.
-        Edit::BookmarksFromTextStyles { .. } => {
+        Edit::BookmarksFromTextStyles { .. } | Edit::BookmarksFromStructure => {
             if !p.assemble() {
                 Err(EditError::NotPermitted("page changes"))
             } else if !p.copy() {
@@ -75,7 +75,8 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::BorderColorAnnotation { .. }
         | Edit::BorderShapeAnnotation { .. }
         | Edit::SetAnnotationInfo { .. }
-        | Edit::SetMeasurementScale { .. } => {
+        | Edit::SetMeasurementScale { .. }
+        | Edit::MeasurementGroup(_) => {
             if p.annotate() {
                 Ok(())
             } else {
@@ -89,6 +90,17 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
                 Err(EditError::NotPermitted("filling in form fields"))
             }
         }
+        // An import brings in field values, comments or both, which Table 22 allows by their own
+        // bits: filling in existing fields (bit 9, or 6), comments (bit 6). Changes to the
+        // document (bit 4) allow either, as they always have here. It goes ahead when any of them
+        // is set, and what it brought in is checked once the file is read ([`check_import_permission`]).
+        Edit::ImportData { .. } => {
+            if p.modify() || p.fill_forms() || p.annotate() {
+                Ok(())
+            } else {
+                Err(EditError::NotPermitted("importing form data or comments"))
+            }
+        }
         Edit::Protect(_) | Edit::RemoveProtection => {
             if unrestricted(p) {
                 Ok(())
@@ -99,6 +111,14 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         // Converting the appearances of comments and form fields changes them too, which
         // content changes alone do not allow.
         Edit::ConvertColours { settings, .. } if settings.annotations && !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
+        // Scaling moves the comments on the pages with their content.
+        Edit::ScalePages { .. } if !(p.modify() && p.annotate()) => {
+            Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
+        }
+        // Spots in the appearances of comments and form fields are converted too.
+        Edit::ConvertSpotsToProcess { .. } if !(p.modify() && p.annotate()) => {
             Err(EditError::NotPermitted(if p.modify() { "comments" } else { "changes to the document" }))
         }
         // Converting to PDF/A takes the encryption off (PDF/A forbids it), so on an encrypted
@@ -117,6 +137,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::AddWatermark { .. }
         | Edit::AddBackground { .. }
         | Edit::RemoveMarks { .. }
+        | Edit::RemoveBates
         | Edit::AddField { .. }
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
@@ -130,7 +151,6 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::PasteObjects { .. }
         | Edit::ClearRedactions
         | Edit::RemoveHidden { .. }
-        | Edit::ImportData { .. }
         | Edit::AddLink { .. }
         | Edit::SetLink { .. }
         | Edit::DeleteLink { .. }
@@ -149,9 +169,11 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::SetCalculationOrder { .. }
         | Edit::SetInitialView(_)
         | Edit::FixHairlines { .. }
+        | Edit::RenameInk { .. }
         | Edit::AddAttachment { .. }
         | Edit::DeleteAttachment { .. }
         | Edit::ConvertColours { .. }
+        | Edit::ConvertSpotsToProcess { .. }
         | Edit::EditAttachmentDescription { .. }
         | Edit::AutoTagText
         | Edit::SetAltText { .. }
@@ -160,6 +182,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MoveTag { .. }
         | Edit::MarkDecorative { .. }
         | Edit::MarkTagArtifact { .. }
+        | Edit::MarkUntaggedArtifact { .. }
         | Edit::LayoutTableToBlocks { .. }
         | Edit::AddOcrText { .. }
         | Edit::EnhanceScan { .. }
@@ -172,7 +195,9 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::RegisterTextFont { .. }
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
-        | Edit::FlattenFillSign => {
+        | Edit::FlattenFillSign
+        // It changes the pages' content, not only which pages there are (Table 22, bit 4).
+        | Edit::ScalePages { .. } => {
             if p.modify() {
                 Ok(())
             } else {
@@ -181,6 +206,57 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         }
         Edit::Batch { edits, .. } => edits.iter().try_for_each(|e| check_permission(e, p)),
     }
+}
+
+/// Whether the opening password (`None`: no restrictions) allows what an import brought in
+/// (Table 22): field values need filling in forms (bits 9 or 6), comments need bit 6; changes to
+/// the document (bit 4) allow both, as [`check_permission`] allowed any import before it judged
+/// them apart. A file holding both is refused as a whole where either part is.
+fn check_import_permission(p: Option<&pdfcraft_cos::Permissions>, comments: bool, fields: bool) -> Result<(), EditError> {
+    let Some(p) = p else { return Ok(()) };
+    if comments && !(p.annotate() || p.modify()) {
+        return Err(EditError::NotPermitted("comments"));
+    }
+    if fields && !(p.fill_forms() || p.modify()) {
+        return Err(EditError::NotPermitted("filling in form fields"));
+    }
+    Ok(())
+}
+
+/// The comments on the document's pages when the opening password allows neither comments nor
+/// changes to the document (Table 22, bits 6 and 4), for [`keep_comments`]; `None` otherwise.
+pub(crate) fn comments_without_permission(
+    p: Option<&pdfcraft_cos::Permissions>,
+    doc: &pdfcraft_cos::Document,
+) -> Option<std::collections::HashSet<pdfcraft_cos::ObjRef>> {
+    p.filter(|p| !(p.annotate() || p.modify())).map(|_| page_comments(doc))
+}
+
+/// Refuses an edit that removed one of the comments `before` held ([`comments_without_permission`]).
+pub(crate) fn keep_comments(before: Option<std::collections::HashSet<pdfcraft_cos::ObjRef>>, doc: &pdfcraft_cos::Document) -> Result<(), EditError> {
+    match before {
+        Some(before) if !before.is_subset(&page_comments(doc)) => {
+            Err(EditError::NotPermitted("removing its comments, which laying the form out again for this data would do"))
+        }
+        _ => Ok(()),
+    }
+}
+
+/// The comments on the document's pages: every annotation in a page's `/Annots` other than a
+/// widget or a link, by object.
+fn page_comments(doc: &pdfcraft_cos::Document) -> std::collections::HashSet<pdfcraft_cos::ObjRef> {
+    let mut out = std::collections::HashSet::new();
+    for page in pdfcraft_model::pages(doc) {
+        let Some(annots) = page.dict.get(b"Annots").map(|a| doc.resolve(a)) else { continue };
+        for a in annots.as_array().map(Vec::as_slice).unwrap_or_default() {
+            let pdfcraft_cos::Object::Ref(r) = a else { continue };
+            let subtype = doc.get(*r).as_dict().and_then(|d| d.name(b"Subtype").map(<[u8]>::to_vec));
+            if !matches!(subtype.as_deref(), Some(b"Widget" | b"Link")) {
+                out.insert(*r);
+            }
+        }
+    }
+    out
 }
 
 /// What a comment import left out of comments it did import (an appearance it could not read),
@@ -199,6 +275,22 @@ fn note_skipped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report
         report.skipped.len(),
         if report.skipped.len() == 1 { "" } else { "s" },
         if report.skipped.len() == 1 { "it" } else { "them" },
+        shown.join("; ")
+    ));
+}
+
+/// The comments whose actions an import did not carry in (an action can run code or open a file),
+/// in the repair log as one line of their own: the comments themselves were imported.
+fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
+    let count = report.actions_dropped.len();
+    if count == 0 {
+        return;
+    }
+    let shown: Vec<String> = report.actions_dropped.iter().take(5).map(|s| skipped_text(s)).collect();
+    let more = if count > shown.len() { format!("; and {} more", count - shown.len()) } else { String::new() };
+    doc.note_repair(format!(
+        "didn't import the actions of {count} comment{} (an action can run code or open a file): {}{more}",
+        if count == 1 { "" } else { "s" },
         shown.join("; ")
     ));
 }
@@ -269,6 +361,7 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_answers: xfa::XfaAnswers,
     /// The form's scripts or new data laid it out again: its pages and widgets were replaced.
     pub(crate) xfa_relaid: bool,
+    pub(crate) xfa_instances_removed: Vec<String>,
     /// The edit took the XFA out of the form: what went with it, for the document's warnings.
     pub(crate) xfa_removed: Vec<String>,
     /// Pages in the document, for `xfa.layout.pageCount()`.
@@ -301,6 +394,9 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// What the opening password allows (`None`: no restrictions): an import is checked against
+    /// it by what it brought in ([`check_import_permission`]).
+    pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
 }
 
 impl EditCtx {
@@ -342,6 +438,7 @@ impl EditCtx {
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
             xfa_relaid: false,
+            xfa_instances_removed: Vec::new(),
             xfa_removed: Vec::new(),
             pages: 0,
             highlight: false,
@@ -356,6 +453,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            permissions: None,
         }
     }
 
@@ -371,7 +469,7 @@ impl EditCtx {
     }
 
     /// A fresh `/NM`: a random-looking UUID (version 4 layout) from a splitmix64 stream.
-    fn meta(&mut self) -> pdfcraft_annot::Meta {
+    pub(crate) fn meta(&mut self) -> pdfcraft_annot::Meta {
         let mut next = || {
             self.count += 1;
             let mut z = self.seed.wrapping_add(self.count.wrapping_mul(0x9E37_79B9_7F4A_7C15));
@@ -441,6 +539,7 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
         ImageEdit::Arrange(order) => pdfcraft_edit::ImageChange::Arrange(*order),
         ImageEdit::RemoveCrop => pdfcraft_edit::ImageChange::RemoveCrop,
         ImageEdit::Ungroup => pdfcraft_edit::ImageChange::Ungroup,
+        ImageEdit::Opacity(alpha) => pdfcraft_edit::ImageChange::Opacity(*alpha),
     };
     let page_model = pdfcraft_model::pages(doc)
         .into_iter()
@@ -473,7 +572,15 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
             if !((b.abs() < 1e-5 && c.abs() < 1e-5) || (a.abs() < 1e-5 && d.abs() < 1e-5)));
         let should_promote = has_active_crop
             || non_axis_transform
-            || matches!(change, ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete);
+            || matches!(
+                change,
+                ImageEdit::Crop(_)
+                    | ImageEdit::RemoveCrop
+                    | ImageEdit::RotateBy(_)
+                    | ImageEdit::Arrange(_)
+                    | ImageEdit::Delete
+                    | ImageEdit::Opacity(_)
+            );
 
         if should_promote {
             doc.update_dict(added_item.obj, |d| {
@@ -543,7 +650,13 @@ fn run_edit_page_image(doc: &mut pdfcraft_cos::Document, page: usize, index: usi
                 ai.image = new_image;
                 pdfcraft_edit::update_content(doc, page, added_idx, &AddedContent::Image(ai))?;
             }
-            ImageEdit::Crop(_) | ImageEdit::RemoveCrop | ImageEdit::RotateBy(_) | ImageEdit::Arrange(_) | ImageEdit::Delete | ImageEdit::Ungroup => {
+            ImageEdit::Crop(_)
+            | ImageEdit::RemoveCrop
+            | ImageEdit::RotateBy(_)
+            | ImageEdit::Arrange(_)
+            | ImageEdit::Delete
+            | ImageEdit::Ungroup
+            | ImageEdit::Opacity(_) => {
                 pdfcraft_edit::change_image(doc, page, index, &c)?;
             }
         }
@@ -592,6 +705,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::replace_pages(doc, pages, &src, src_pages)?;
         }
         Edit::SetPageBox { pages, which, spec } => pdfcraft_organize::set_page_box(doc, pages, *which, *spec)?,
+        Edit::ScalePages { pages, request } => {
+            // The marks an earlier redaction of this edit applied are in the page's old geometry;
+            // checked against the scaled page, they would miss what is under them. Fail closed.
+            if !cx.redaction_marks.is_empty() {
+                return Err(EditError::Invalid(
+                    "a batch that applies redactions can't also scale pages: the scaled pages can't be checked against the marks; the document was not changed"
+                        .into(),
+                ));
+            }
+            scale_pages(doc, pages, request.clone())?
+        }
         Edit::SetTransition { pages, spec } => pdfcraft_organize::set_transition(doc, pages, spec)?,
         Edit::InsertPagesFrom { name, bytes, pages, at, field_conflicts } => {
             let src = crate::sources::open_source_into(name, bytes, doc)?;
@@ -647,6 +771,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             measure::add(doc, m, &cx.meta())?;
         }
         Edit::SetMeasurementScale { page, bbox, name, scale } => measure::set_scale(doc, *page, *bbox, name, scale)?,
+        Edit::MeasurementGroup(g) => {
+            measure::groups::apply(doc, g, &cx.meta())?;
+        }
         Edit::AddAnnotation(a) => {
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }
@@ -658,6 +785,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
             note_skipped(doc, &report);
+            note_actions_dropped(doc, &report);
         }
         Edit::AddCustomStamp { page, rect, name, file, author, line } => {
             let src = mark_source(doc, file)?;
@@ -709,6 +837,17 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("no hairlines found on those pages".into())));
             }
         }
+        Edit::RenameInk { from, to } => {
+            let done = pdfcraft_edit::rename_ink(doc, from, to)?;
+            if !done.complete {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(format!(
+                    "the rename stopped at a limit or an object it couldn't read, so a colour space may still name the ink {from}; the document was not changed"
+                ))));
+            }
+            if done.spaces == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(format!("no colour space names the ink {from}"))));
+            }
+        }
         Edit::AddAttachment { name, bytes, description, mime } => {
             pdfcraft_organize::add_attachment(doc, name, bytes, description.as_deref(), mime.as_deref(), cx.date.as_deref())?;
         }
@@ -725,6 +864,22 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let done = pdfcraft_edit::convert_colours(doc, pages, settings, &mut recolour)?;
             if done.colours == 0 && done.images == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("nothing on those pages needed converting".into())));
+            }
+        }
+        Edit::ConvertSpotsToProcess { inks } => {
+            let done = pdfcraft_edit::convert_spots_to_process(doc, inks)?;
+            if done.converted() == 0 {
+                let why = done.refused.first().map_or_else(
+                    || "no spot ink to convert was found".to_owned(),
+                    |r| {
+                        if r.ink.is_empty() {
+                            format!("nothing was converted: {}", r.reason)
+                        } else {
+                            format!("nothing was converted: {} ({})", r.reason, r.ink)
+                        }
+                    },
+                );
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(why)));
             }
         }
         Edit::EditAttachmentDescription { key, description } => {
@@ -806,6 +961,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 time_scale: cx.xfa_time_scale,
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
+                instances_removed: &mut cx.xfa_instances_removed,
             };
             let ran = if matches!(activity.as_str(), "enter" | "exit") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
@@ -830,6 +986,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             if object.is_some_and(|object| !pdfcraft_forms::fields(doc).iter().any(|f| f.name == *name && f.obj == object)) {
                 return Err(EditError::Invalid("the selected image field is no longer available".into()));
+            }
+            // As filling a value does: a read-only field keeps its picture.
+            let read_only = |f: &pdfcraft_forms::Field| f.name == *name && f.read_only() && object.is_none_or(|object| f.obj == object);
+            if pdfcraft_forms::fields(doc).iter().any(read_only) {
+                return Err(pdfcraft_forms::FormError::ReadOnly(name.clone()).into());
             }
             let (img, _) = embed_image(doc, name, image)?;
             let px = match &*doc.get(img) {
@@ -979,6 +1140,9 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::MarkTagArtifact { object } => {
             a11y::mark_tag_artifact(doc, *object).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
+        Edit::MarkUntaggedArtifact { pages } => {
+            a11y::mark_untagged_artifacts(doc, pages).map_err(|e| EditError::Accessibility(e.to_string()))?;
+        }
         Edit::LayoutTableToBlocks { object } => {
             a11y::layout_table_to_blocks(doc, *object).map_err(|e| EditError::Accessibility(e.to_string()))?;
         }
@@ -1011,6 +1175,15 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let n = pdfcraft_model::pages(doc).len();
             if pdfcraft_edit::remove_marks(doc, &(0..n).collect::<Vec<_>>(), *kind)? == 0 {
                 return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid("there is nothing to remove".into())));
+            }
+        }
+        Edit::RemoveBates => {
+            let n = pdfcraft_model::pages(doc).len();
+            if pdfcraft_edit::remove_bates(doc, &(0..n).collect::<Vec<_>>())? == 0 {
+                return Err(EditError::Edit(pdfcraft_edit::EditError::Invalid(
+                    "there are no marked Bates numbers to remove (ones PdfCraft added as headers and footers without the Bates marker come off with Remove header & footer)"
+                        .into(),
+                )));
             }
         }
         Edit::AddText { page, text } => {
@@ -1094,6 +1267,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::ImportData { name, bytes } if bytes.starts_with(b"%PDF-") => {
+            check_import_permission(cx.permissions.as_ref(), true, false)?;
             let src = comment_source(bytes).map_err(|p| EditError::Source(format!("{name}: {p}")))?;
             import_pdf_comments(doc, &src)?;
         }
@@ -1104,6 +1278,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             match text {
                 Some(Ok(text)) if is_xfa_data_file(&text) => {
                     let expect_root = cx.xfa.as_ref().and_then(|t| t.root.common.name.clone());
+                    check_import_permission(cx.permissions.as_ref(), false, true)?;
                     let r = pdfcraft_xfa::import_data(doc, &text, expect_root.as_deref(), cx.xfa_datasets)
                         .map_err(|e| EditError::Write(e.to_string()))?;
                     cx.xfa_datasets = r.stream.or(cx.xfa_datasets);
@@ -1119,6 +1294,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     let mut data = doc.clone();
                     match pdfcraft_xfdf::import(&mut data, bytes) {
                         Ok(report) => {
+                            check_import_permission(cx.permissions.as_ref(), report.comments > 0, report.fields > 0 || !report.rejected.is_empty())?;
                             // The importer hands back what the form refused. When that is all the
                             // file gave, nothing was imported: say so, and leave the document
                             // (and its Undo and Redo) as it was.
@@ -1126,11 +1302,15 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                                 return Err(pdfcraft_xfdf::DataError::Refused(listed_names(&report.rejected)).into());
                             }
                             note_skipped(&mut data, &report);
+                            note_actions_dropped(&mut data, &report);
                             note_rejected(&mut data, &report);
                             *doc = data;
                         }
                         Err(e) if bytes[..bytes.len().min(1024)].windows(5).any(|w| w == b"%PDF-") => match comment_source(bytes) {
-                            Ok(src) => import_pdf_comments(doc, &src)?,
+                            Ok(src) => {
+                                check_import_permission(cx.permissions.as_ref(), true, false)?;
+                                import_pdf_comments(doc, &src)?
+                            }
                             Err(SourceProblem::Unreadable(_)) => return Err(e.into()),
                             Err(p) => return Err(EditError::Source(format!("{name}: {p}"))),
                         },
