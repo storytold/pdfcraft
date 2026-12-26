@@ -122,6 +122,14 @@ impl FieldState {
     }
 }
 
+/// Keys held during a widget pointer event.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct MouseModifiers {
+    /// Control, or Command on macOS.
+    pub modifier: bool,
+    pub shift: bool,
+}
+
 /// The event a script runs for.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Event {
@@ -136,6 +144,7 @@ pub struct Event {
     pub value: String,
     pub change: String,
     pub will_commit: bool,
+    pub modifiers: MouseModifiers,
 }
 
 impl Event {
@@ -149,6 +158,7 @@ impl Event {
             value: value.into(),
             change: String::new(),
             will_commit: true,
+            modifiers: MouseModifiers::default(),
         }
     }
 
@@ -162,6 +172,7 @@ impl Event {
             value: String::new(),
             change: String::new(),
             will_commit: false,
+            modifiers: MouseModifiers::default(),
         }
     }
 }

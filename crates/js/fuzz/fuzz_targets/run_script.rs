@@ -14,13 +14,6 @@ fuzz_target!(|data: &[u8]| {
         return;
     }
     let script = String::from_utf8_lossy(data).into_owned();
-    let event = Event {
-        name: "Keystroke".into(),
-        kind: "Field".into(),
-        target: Some("field1".into()),
-        value: "value".into(),
-        change: String::new(),
-        will_commit: true,
-    };
+    let event = Event::field("Keystroke", "field1", "value");
     let _outcome = run(&script, &event, &DocInfo::default(), &[], &[], Limits::default());
 });
