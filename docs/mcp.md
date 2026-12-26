@@ -46,7 +46,9 @@ above and in the client's configuration.
 Linux `.deb` and `.rpm` packages already install `/usr/bin/pdfcraft-cli`; those users
 can skip the source install. The [downloads list](../README.md#downloads) also includes
 standalone Linux CLI tarballs and a macOS CLI zip; a release build's `pdfcraft-cli` works
-the same from wherever you unpack it. Installing does not start or register a server:
+the same from wherever you unpack it, as long as the archive's `models/` folder stays beside
+it (OCR looks for it there). Copy the executable together with that folder into a directory on
+the client's `PATH`. Installing does not start or register a server:
 MCP remains opt-in and uses stdio only.
 
 ## Register
