@@ -375,7 +375,8 @@ impl XHost {
 
     /// Keep an exclusion group and its buttons one selection in the snapshot after node `i`,
     /// which held `was`, was written, so later reads and checks in the script see it: a button
-    /// holds its on value when picked, else nothing. The write's effect is the only one.
+    /// holds its on value when picked, else nothing. As the form reads data, blank text picks
+    /// nothing and spaces around a group's value are ignored. The write's effect is the only one.
     fn sync_group(&mut self, i: usize, was: &str) {
         let Some(n) = self.nodes.get(i) else { return };
         let (group, written) = match n.kind {
@@ -388,20 +389,21 @@ impl XHost {
         if let Some(button) = written {
             // A button with no on value is picked by any value.
             let on = super::props::on_value(self, button);
-            let picks = |value: &str| !value.is_empty() && (on.is_empty() || value == on);
+            let picks = |value: &str| !value.trim().is_empty() && (on.is_empty() || value == on);
             let value = n.value.clone();
-            // Writing anything else to a button that was not picked leaves the group as it is.
-            let selected = if picks(&value) {
-                value
-            } else if picks(was) {
-                String::new()
+            if picks(&value) {
+                self.show(group, value);
             } else {
-                return;
-            };
-            self.show(group, selected);
+                self.show(button, String::new());
+                // Such a write to a button that was not picked leaves the group as it is.
+                if !picks(was) {
+                    return;
+                }
+                self.show(group, String::new());
+            }
         }
         let Some(g) = self.nodes.get(group) else { return };
-        let (selected, buttons) = (g.value.clone(), Arc::clone(&g.children));
+        let (selected, buttons) = (g.value.trim().to_string(), Arc::clone(&g.children));
         for &button in buttons.iter().filter(|&&b| Some(b) != written) {
             let on = super::props::on_value(self, button);
             self.show(button, if on == selected { on } else { String::new() });

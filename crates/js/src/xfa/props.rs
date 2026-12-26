@@ -448,11 +448,13 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
 }
 
 /// A check or radio button's on value, else empty: the first entry of the list it shows, the
-/// first `<items>` that is not the saved values (as the form model reads it).
+/// first `<items>` that is not the saved values (as the form model reads it), with what the
+/// script wrote to the list and the entry.
 pub(crate) fn on_value(h: &XHost, node: usize) -> String {
-    let saved = |p: &XfaProp| p.attrs.iter().any(|(k, v)| (k == "save" && v == "1") || (k == "presence" && v == "hidden"));
-    let shown = template_children(h, node, "").iter().filter(|p| p.tag == "items").position(|p| !saved(p));
-    list_entries(h, node, shown.unwrap_or(0)).into_iter().next().map(|(_, text)| text).unwrap_or_default()
+    let saved = |list: &str| attr(h, node, list, "save").as_deref() == Some("1") || attr(h, node, list, "presence").as_deref() == Some("hidden");
+    let shown = (0..list_count(h, node)).find(|&i| !saved(&join("", "items", i))).unwrap_or(0);
+    let tag = list_entries(h, node, shown).into_iter().next().map_or_else(|| "text".to_string(), |(tag, _)| tag);
+    content(h, node, &join(&join("", "items", shown), &tag, 0))
 }
 
 /// How many `<items>` lists the field has: the list state's, else the template's.
@@ -840,8 +842,9 @@ pub(crate) fn node_mandatory(h: &XHost, node: usize) -> String {
     attr(h, node, "validate#0", "nullTest").unwrap_or_default()
 }
 
-/// An explicit required-value check (XFA 3.3 pp. 396, 881). A null error
-/// stops validation. Never report success for a test we did not perform.
+/// An explicit required-value check (XFA 3.3 pp. 396, 881). Blank text is null,
+/// as the form reads data. A null error stops validation. Never report success for a
+/// test we did not perform.
 pub(crate) fn exec_validate(_: &JsValue, _: &[JsValue], r: &JsObject, ctx: &mut Context) -> JsResult<JsValue> {
     use crate::{Message, MessageIcon};
     let (node, _) = prop_ref(r, ctx)?;
@@ -859,7 +862,7 @@ pub(crate) fn exec_validate(_: &JsValue, _: &[JsValue], r: &JsObject, ctx: &mut 
         at = n.parent.and_then(|p| h.nodes.get(p));
     }
     let level = node_mandatory(&h, node);
-    if field.value.is_empty() && matches!(level.as_str(), "error" | "warning") {
+    if field.value.trim().is_empty() && matches!(level.as_str(), "error" | "warning") {
         let mut text = node_message(&h, node, "nullTest");
         if text.trim().is_empty() {
             text = format!("{}: a value is required", field.name);

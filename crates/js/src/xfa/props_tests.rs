@@ -1041,13 +1041,15 @@ fn explicit_field_validation_checks_the_live_required_value_and_its_own_message(
         this.mandatory = "error";
         this.rawValue = "0";
         var filled = this.execValidate();
+        this.rawValue = "  ";
+        var blank = this.execValidate();
         this.mandatory = "disabled";
         this.rawValue = null;
-        [warned, filled, this.execValidate()].join("|")
+        [warned, filled, blank, this.execValidate()].join("|")
     "#,
         "plain",
     );
-    assert_eq!((o.error, o.result.as_deref()), (None, Some("true|true|true")));
+    assert_eq!((o.error, o.result.as_deref()), (None, Some("true|true|false|true")));
     let messages: Vec<_> = o
         .effects
         .iter()
@@ -1056,7 +1058,7 @@ fn explicit_field_validation_checks_the_live_required_value_and_its_own_message(
             _ => None,
         })
         .collect();
-    assert_eq!(messages, [("Enter a value", MessageIcon::Warning)]);
+    assert_eq!(messages, [("Enter a value", MessageIcon::Warning), ("Enter a value", MessageIcon::Error)]);
     let script_test = go_on(&form(), "this.rawValue = 1; typeof this.execValidate()", "styled");
     assert_eq!(script_test.result.as_deref(), Some("undefined"), "do not certify an unevaluated script");
 }
@@ -1079,13 +1081,28 @@ fn a_required_check_sees_the_selection_the_script_just_wrote_to_a_group_or_its_b
         this.a.rawValue = "A"; out.push(seen.call(this));
         this.b.rawValue = "B"; out.push(seen.call(this));
         this.a.rawValue = null; out.push(seen.call(this));
-        this.b.rawValue = "0"; out.push([this.rawValue, this.execValidate()].join());
+        this.b.rawValue = "0"; out.push(seen.call(this));
         this.rawValue = "A"; out.push(seen.call(this));
+        this.a.rawValue = "0"; out.push(seen.call(this));
+        this.rawValue = " B "; out.push([this.a.rawValue, this.b.rawValue].join());
+        this.rawValue = "  "; out.push(seen.call(this));
         this.rawValue = null; out.push(seen.call(this));
+        this.a.items.text.value = "Z"; this.a.rawValue = "Z"; out.push(seen.call(this));
         out.join(";")
     "#;
     let o = go_on(&root, script, "pick");
     assert_eq!(o.error, None);
-    let expected = ["A,A,,true,true,false", "B,,B,true,false,true", "B,,B,true,false,true", ",false", "A,A,,true,true,false", ",,,false,false,false"];
+    let expected = [
+        "A,A,,true,true,false",
+        "B,,B,true,false,true",
+        "B,,B,true,false,true",
+        ",,,false,false,false",
+        "A,A,,true,true,false",
+        ",,,false,false,false",
+        ",B",
+        "  ,,,false,false,false",
+        ",,,false,false,false",
+        "Z,Z,,true,true,false",
+    ];
     assert_eq!(o.result.as_deref(), Some(expected.join(";").as_str()));
 }
