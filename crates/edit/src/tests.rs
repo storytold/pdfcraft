@@ -14085,6 +14085,23 @@ fn formatting_part_of_a_vertical_column_is_refused_and_keeps_it() {
     assert!((r[1] - 660.0).abs() < 0.5 && (r[3] - 720.0).abs() < 0.5, "{r:?}");
 }
 
+/// A colour change splits a column into runs. Whole-paragraph edits must not lay them
+/// out horizontally or discard the individual colours when replacing text.
+#[test]
+fn whole_edits_of_a_multirun_vertical_column_keep_the_column_in_place() {
+    let original = vertical_page("BT /V1 20 Tf 500 720 Td <0041> Tj 1 0 0 rg <0042> Tj 0 g <0043> Tj ET");
+    let blocks = text::text_blocks(&original, 0).unwrap();
+    assert_eq!(blocks[0].text.replace(' ', ""), "ABC");
+    let before = write_full(&original, &SaveOptions::default()).unwrap();
+    let colour = text::BlockStyle { color: Some([0.0, 0.0, 1.0]), ..Default::default() };
+    for (draft, style) in [(None, colour), (Some("CBA"), text::BlockStyle::default())] {
+        let mut doc = original.clone();
+        let error = text::rewrite_block(&mut doc, 0, 0, draft, &style).unwrap_err();
+        assert!(error.to_string().contains("vertical text"), "{error}");
+        assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+    }
+}
+
 /// Gives `/V1` an embedded CMap that uses itself: which way its glyphs advance can't be known.
 fn make_cmap_cyclic(doc: &mut Document) {
     let cmap = doc.add(Object::Null);

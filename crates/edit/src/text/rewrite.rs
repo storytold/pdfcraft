@@ -361,18 +361,6 @@ fn choose_rewrite_path(
     if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
     }
-    // Vertical text (a `-V` or `WMode 1` CMap) advances down the page; the styled path lays runs
-    // out along page x and would turn a column into a squeezed row (#7280).
-    if !style.ranges.is_empty() || style.resource.is_some() {
-        for line in members {
-            let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned());
-            if let Some(font) = font
-                && vertical_encoding(doc, &font)?
-            {
-                return Err(EditError::Invalid("formatting part of vertical text, or choosing a document font for it, isn't supported yet".into()));
-            }
-        }
-    }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
             || pdfcraft_fonts::source_shaping::required(draft)
@@ -383,13 +371,32 @@ fn choose_rewrite_path(
     let source_requires_styled_path =
         has_special_text || registered_face || text.is_some_and(|draft| source_program_completes(doc, fonts, first, draft)) || has_multiple_runs;
     let explicit_styled_text = !style.ranges.is_empty() || style.resource.is_some();
-    Ok(RewriteDispatch {
-        upright,
-        use_styled_path: (upright || style.resource.is_some())
-            && !hebrew
-            && !visual_indic
-            && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none())),
-    })
+    let use_styled_path = (upright || style.resource.is_some())
+        && !hebrew
+        && !visual_indic
+        && (explicit_styled_text || (source_requires_styled_path && style.family.is_none() && style.bold.is_none()));
+    // The styled layout places runs along page x. Even a whole-paragraph edit can select it
+    // implicitly for a vertical column with several runs (#11077). Read each CMap only once.
+    if explicit_styled_text || (has_multiple_runs && use_styled_path) {
+        let mut checked = HashSet::new();
+        for line in members {
+            if !checked.insert(&line.font) {
+                continue;
+            }
+            let font = fonts.get(line.font.as_bytes()).map(|f| doc.resolve(f));
+            if let Some(font) = font.as_deref().and_then(Object::as_dict)
+                && vertical_encoding(doc, font)?
+            {
+                let message = if explicit_styled_text {
+                    "formatting part of vertical text, or choosing a document font for it, isn't supported yet"
+                } else {
+                    "editing vertical text with several styled runs isn't supported yet"
+                };
+                return Err(EditError::Invalid(message.into()));
+            }
+        }
+    }
+    Ok(RewriteDispatch { upright, use_styled_path })
 }
 
 /// The paragraph's text for writing back: explicit line breaks stay (#1443), and so does each typed
