@@ -30,6 +30,7 @@ pub mod mcp;
 mod measure;
 mod measure_groups;
 mod model3d;
+mod model_pick;
 mod model_render;
 mod ocr_engines;
 #[cfg(not(target_arch = "wasm32"))]
