@@ -1532,6 +1532,17 @@ fn an_empty_broken_or_huge_emf_changes_nothing_and_says_why() {
 }
 
 #[test]
+fn an_emf_missing_its_end_record_is_added_and_the_message_says_it_is_cut_short() {
+    let whole = synthetic_emf(&[]);
+    // The last record is the 20-byte end of file: without it the file stops after its shape.
+    let (h, dir) = pick_emf("edit.emf", "partial.emf", &whole[..whole.len() - 20]);
+    assert_eq!(emf_undo_label(h.state()).as_deref(), Some("Add EMF drawing"));
+    let said = support::shown_notice(&h).unwrap_or_default();
+    assert!(said.contains("partial.emf") && said.contains("cut short"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn a_broken_emf_is_refused_as_a_page_too() {
     let (h, dir) = pick_emf("page.insert_emf", "broken.emf", b"nothing here");
     assert_eq!(pages(h.state(), 0), 3);

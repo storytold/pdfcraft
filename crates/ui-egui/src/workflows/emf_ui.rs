@@ -42,19 +42,29 @@ impl PdfCraftApp {
         // A pick that arrives after the document changed is refused; the page is read when it
         // arrives.
         let target = self.pick_target(self.active_ids().map(|(_, id)| id));
-        self.pick_file(request, target, move |app, ctx, picked| {
-            let file = match picked {
-                #[cfg(not(target_arch = "wasm32"))]
-                Picked::Paths(paths) => paths.first().map(|p| read_emf(p)),
-                Picked::Contents(files) => files.into_iter().next().map(Ok),
-                _ => None,
-            };
-            match file {
-                Some(Ok((name, bytes))) => app.use_emf(ctx, then, name, bytes),
-                Some(Err(message)) => app.notify(message),
-                None => {}
+        // The web answers `Picked::Contents`, the desktop `Picked::Paths`; each arm acts on its own.
+        self.pick_file(request, target, move |app, ctx, picked| match picked {
+            #[cfg(not(target_arch = "wasm32"))]
+            Picked::Paths(paths) => {
+                if let Some(path) = paths.first() {
+                    app.emf_picked(ctx, then, read_emf(path));
+                }
             }
+            Picked::Contents(files) => {
+                if let Some(file) = files.into_iter().next() {
+                    app.emf_picked(ctx, then, Ok(file));
+                }
+            }
+            _ => {}
         });
+    }
+
+    /// Use the picked file, or say why it could not be read.
+    fn emf_picked(&mut self, ctx: &egui::Context, then: Use, file: Result<(String, Vec<u8>), String>) {
+        match file {
+            Ok((name, bytes)) => self.use_emf(ctx, then, name, bytes),
+            Err(message) => self.notify(message),
+        }
     }
 
     /// Draw or insert the picked file, and say what of it was left out.
@@ -123,13 +133,14 @@ fn left_out(notes: &EmfImportNotes) -> Option<String> {
     let skipped = count(vec![
         (notes.skipped_records as usize, tl!("parts the app does not understand").to_string()),
         (usize::from(notes.truncated), tl!("the end of a very large drawing").to_string()),
+        (usize::from(notes.cut_short), tl!("the end of the file, which is cut short").to_string()),
         (notes.dropped_images as usize, tl!("pictures that could not be read").to_string()),
         (notes.ignored_clips as usize, tl!("clipping areas").to_string()),
         (notes.dropped_items, tl!("shapes outside the drawing or over the limit").to_string()),
         (notes.text_skipped, tl!("text").to_string()),
     ]);
     let approximated = count(vec![
-        (notes.unplayed_raster_ops as usize, tl!("picture blending").to_string()),
+        (notes.unplayed_raster_ops as usize, tl!("picture blending, left out or drawn as a plain copy").to_string()),
         (notes.fonts_substituted, tl!("text in a similar font").to_string()),
         (notes.characters_replaced, tl!("characters shown as ?").to_string()),
     ]);
