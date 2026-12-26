@@ -371,6 +371,7 @@ impl Automation {
                 scale: a.opt_num("scale")?.unwrap_or(200.0),
                 overlap: a.opt_num("overlap")?.unwrap_or(18.0),
                 cut_marks: a.opt_bool("cut_marks")?.unwrap_or(true),
+                labels: a.opt_bool("labels")?.unwrap_or(false),
             },
             l => Layout::Size(print::names::parse_size_mode(l, 100.0).ok_or_else(|| bad(format!("unknown layout {l:?}")))?),
         };
@@ -460,7 +461,18 @@ impl Automation {
         if marks.is_some() && area.is_some() {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
         }
-        let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
+        let settings = print::Settings {
+            pages,
+            paper,
+            orientation,
+            layout,
+            content,
+            raster,
+            crops: Vec::new(),
+            area,
+            label_pages: Vec::new(),
+            label_template: String::new(),
+        };
         let allows = self.doc(a)?.allows_printing();
         let laid_out = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
         let sheets = laid_out.len();

@@ -860,6 +860,27 @@ mod tests {
         }
     }
 
+    /// Poster tile labels are worded in the interface language, English where there is no
+    /// translation, and the preview and the printed sheet get the same text.
+    #[test]
+    fn poster_labels_follow_the_interface_language() {
+        let draft = PrintDraft { handling: Handling::Poster, poster_labels: true, ..PrintDraft::default() };
+        let words = |settings: &print::Settings| print::layout(&[(200.0, 300.0)], settings).unwrap()[0].texts[0].text.clone();
+        let previous = crate::i18n::current();
+        let german = crate::i18n::fixture_lang(
+            "de",
+            "\tPage {page}: row {row} of {rows}, column {column} of {columns}\tSeite {page}: Zeile {row} von {rows}, Spalte {column} von {columns}\n",
+        );
+        crate::i18n::set_current(german);
+        let translated = draft.settings(1, &[]).unwrap();
+        crate::i18n::set_current(crate::i18n::fixture_lang("de", ""));
+        let untranslated = draft.settings(1, &[]).unwrap();
+        crate::i18n::set_current(previous);
+        assert_eq!(untranslated.label_template, print::POSTER_LABEL_ENGLISH, "the interface's English key is the print crate's default");
+        assert_eq!(words(&translated), "Seite 1: Zeile 1 von 1, Spalte 1 von 1");
+        assert_eq!(words(&untranslated), "Page 1: row 1 of 1, column 1 of 1", "English fallback");
+    }
+
     /// #5806: with Print as image, grayscale makes the pictures grey, so the job doesn't ask the
     /// driver for it as well; a driver that keeps no grayscale setting then still prints.
     #[test]

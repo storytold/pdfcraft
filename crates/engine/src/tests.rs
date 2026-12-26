@@ -13181,6 +13181,45 @@ fn marking_a_figure_decorative_keeps_other_page_streams() {
     assert_eq!(stream(&doc, figure_ref.num).dict.get(b"VendorKey").and_then(pdfcraft_cos::Object::as_int), Some(7));
 }
 
+/// Poster labels name the page of the document, also when Print as image has renumbered the
+/// pages into a picture document.
+#[test]
+fn poster_labels_keep_the_page_number_when_printing_as_image() {
+    let (s, id) = session_with(3);
+    let settings = print::Settings {
+        pages: vec![2],
+        layout: print::Layout::Poster { scale: 400.0, overlap: 18.0, cut_marks: false, labels: true },
+        raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None }),
+        ..Default::default()
+    };
+    let bytes = s.print_pdf(id, &settings).unwrap();
+    let mut s2 = Session::new();
+    let id2 = s2.open("print.pdf", None, Arc::new(bytes), None).unwrap();
+    let texts = page_texts(&s2, id2);
+    assert!(!texts.is_empty() && texts.iter().all(|t| t.starts_with("Page 3:")), "{texts:?}");
+}
+
+/// A caller's own label numbering survives Print as image: the label comes from the source page's
+/// entry in `label_pages`, and a page without an entry keeps its own number.
+#[test]
+fn poster_label_numbering_survives_printing_as_image() {
+    let (s, id) = session_with(3);
+    let settings = print::Settings {
+        pages: vec![2, 0, 2],
+        label_pages: vec![9, 10, 11],
+        layout: print::Layout::Poster { scale: 400.0, overlap: 18.0, cut_marks: false, labels: true },
+        raster: Some(print::Raster { dpi: 72.0, grayscale: false, black_only: false, colour: None }),
+        ..Default::default()
+    };
+    let bytes = s.print_pdf(id, &settings).unwrap();
+    let mut s2 = Session::new();
+    let id2 = s2.open("print.pdf", None, Arc::new(bytes), None).unwrap();
+    let texts = page_texts(&s2, id2);
+    assert!(texts.iter().any(|t| t.starts_with("Page 12:")), "{texts:?}");
+    assert!(texts.iter().any(|t| t.starts_with("Page 10:")), "{texts:?}");
+    assert!(texts.iter().all(|t| t.starts_with("Page 12:") || t.starts_with("Page 10:")), "{texts:?}");
+}
+
 /// Print as image (Acrobat's Advanced Print Setup): the print-ready PDF carries each page as a
 /// picture, the size of the page, with no text left to search; in grayscale the pictures are
 /// grey. A page used on several sheets is rendered once.

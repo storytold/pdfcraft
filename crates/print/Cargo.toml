@@ -10,6 +10,8 @@ workspace = true
 
 [dependencies]
 craft-cms = { workspace = true }
+# WinAnsiEncoding for the text drawn on a sheet (poster tile labels).
+craft-pdf = { workspace = true }
 craft-print = { workspace = true }
 log = { workspace = true }
 pdfcraft-cos = { workspace = true }
