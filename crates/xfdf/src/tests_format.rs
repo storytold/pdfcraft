@@ -521,7 +521,11 @@ fn pasted_note_bounds_match_the_kept_or_regenerated_appearance() {
     let inner = b64(
         r#"<DICT KEY="AP"><STREAM KEY="N"><ARRAY KEY="BBox"><INT VAL="0"/><INT VAL="0"/><INT VAL="100"/><INT VAL="50"/></ARRAY><DATA ENCODING="ASCII">0 0 100 50 re S</DATA></STREAM></DICT>"#,
     );
+    // A second `/N` entry replaces the stream on import, unless it is null.
+    let repeated = |second: &str| b64(&format!(r#"<DICT KEY="AP"><STREAM KEY="N"><DATA ENCODING="ASCII">q Q</DATA></STREAM>{second}</DICT>"#));
     for (xml, expected) in [
+        (appearance_xfdf(&repeated(r#"<NAME KEY="N" VAL="x"/>"#), "text"), [10.0, 40.0, 30.0, 60.0]),
+        (appearance_xfdf(&repeated(r#"<NULL KEY="N"/>"#), "text"), [10.0, 10.0, 110.0, 60.0]),
         (appearance_xfdf(&inner, "text"), [10.0, 10.0, 110.0, 60.0]),
         (appearance_xfdf("invalid base64!", "text"), [10.0, 40.0, 30.0, 60.0]),
         (appearance_xfdf("", "text").replace("<appearance></appearance>", ""), [10.0, 40.0, 30.0, 60.0]),
