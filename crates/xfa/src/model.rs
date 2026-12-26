@@ -639,6 +639,8 @@ pub struct Field {
     pub check_size: Option<f64>,
     pub check_round: bool,
     pub multiline: bool,
+    /// The text editor accepts styled input (XFA 3.3 p. 865).
+    pub allow_rich_text: bool,
     /// The field doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for one
     /// line, `vScrollPolicy="off"` for several): it takes no more text than it shows.
     pub no_scroll: bool,

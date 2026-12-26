@@ -313,6 +313,13 @@ impl Layouter<'_> {
             WidgetKind::Radio { on, .. } => vec![on.clone()],
             _ => Vec::new(),
         };
+        let rich_value = (f.ui == Ui::TextEdit && f.allow_rich_text).then(|| {
+            let rich = match &f.value {
+                Value::Rich(r) if data_value.is_none() => Some(r),
+                _ => None,
+            };
+            rich_value(value.as_deref().unwrap_or_default(), rich)
+        });
         self.fields += 1;
         self.push(Item::Widget(Box::new(Widget {
             rect,
@@ -327,6 +334,7 @@ impl Layouter<'_> {
             read_only,
             border,
             value,
+            rich_value,
             default,
             action,
             items,
@@ -337,6 +345,52 @@ impl Layouter<'_> {
             required: f.required,
         })))
     }
+}
+
+/// Make the initial PDF rich value from the runs we understand, never from untrusted
+/// markup. A bound value or a default normalized on the way to `/V` takes precedence
+/// over the original styled text (ISO 32000-1 §12.7.3.4).
+fn rich_value(plain: &str, template: Option<&crate::model::RichText>) -> String {
+    use crate::data::escape;
+    let mut out = String::from(r#"<body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:spec="2.0.2">"#);
+    if let Some(rich) = template.filter(|r| r.plain() == plain) {
+        for p in &rich.paragraphs {
+            out.push_str("<p>");
+            for run in &p.runs {
+                if run.text.is_empty() {
+                    continue;
+                }
+                let mut style = String::new();
+                if run.bold == Some(true) {
+                    style.push_str("font-weight:bold;");
+                }
+                if run.italic == Some(true) {
+                    style.push_str("font-style:italic;");
+                }
+                if run.underline == Some(true) {
+                    style.push_str("text-decoration:underline;");
+                }
+                if let Some(size) = run.size.filter(|s| s.is_finite() && *s > 0.0) {
+                    style.push_str(&format!("font-size:{size}pt;"));
+                }
+                let text = escape(&run.text).0;
+                if style.is_empty() {
+                    out.push_str(&text);
+                } else {
+                    out.push_str(&format!(r#"<span style="{style}">{text}</span>"#));
+                }
+            }
+            out.push_str("</p>");
+        }
+    } else {
+        for line in plain.split('\n') {
+            out.push_str("<p>");
+            out.push_str(&escape(line).0);
+            out.push_str("</p>");
+        }
+    }
+    out.push_str("</body>");
+    out
 }
 
 /// The room a caption without a reserve takes beside a check box: all the box leaves of a

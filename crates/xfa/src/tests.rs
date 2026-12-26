@@ -1370,6 +1370,49 @@ fn screen_only_and_print_only_objects_are_written_with_flags_and_layers() {
     assert!(ocgs.iter().all(|g| !doc.resolve(g).as_dict().unwrap().contains(crate::pdf::RELEVANT_KEY)));
 }
 
+#[test]
+fn rich_text_widgets_keep_styles_only_for_the_value_they_show() {
+    let field = |name: &str, ui: &str| {
+        format!(
+            r#"<field name="{name}" w="2in" h="0.5in"><ui>{ui}</ui>
+        <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p><b>A &amp; B</b></p><p><i>Next</i></p></body></exData></value></field>"#
+        )
+    };
+    let rich = r#"<textEdit multiLine="1" allowRichText="1"/>"#;
+    let body = [
+        field("styled", rich),
+        field("bound", rich),
+        field("plain", "<textEdit/>"),
+        field("off", r#"<textEdit allowRichText="0"/>"#),
+        field("numeric", r#"<numericEdit allowRichText="1"/>"#),
+    ]
+    .concat();
+    let xml = one_area_form(r#"layout="tb""#, &body).replace("</xdp:xdp>", r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><bound>&lt;new&gt; &amp; current</bound></form></xfa:data></xfa:datasets></xdp:xdp>"#);
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let fields = top_fields(&doc);
+    assert_eq!(fields.len(), 5);
+    for (name, field) in fields {
+        let flags = field.int(b"Ff").unwrap_or_default();
+        let enabled = matches!(name.as_str(), "styled" | "bound");
+        assert_eq!(flags & (1 << 25) != 0, enabled, "{name}");
+        let rv = field.get(b"RV").and_then(Object::as_string).map(|s| s.to_text());
+        assert_eq!(rv.is_some(), enabled, "{name}");
+        if let Some(rv) = rv {
+            let plain = field.get(b"V").unwrap().as_string().unwrap().to_text();
+            assert!(flags & (1 << 12) != 0);
+            assert!(crate::xml::Document::parse(&rv).is_ok(), "{rv}");
+            if name == "styled" {
+                assert_eq!(plain, "A & B\nNext");
+                assert!(rv.contains("font-weight:bold") && rv.contains("font-style:italic") && rv.contains("A &amp; B"), "{rv}");
+            } else {
+                assert_eq!(plain, "<new> & current");
+                assert!(rv.contains("&lt;new&gt; &amp; current") && !rv.contains("Next") && !rv.contains("bold"), "{rv}");
+            }
+        }
+    }
+}
+
 /// A field whose ui doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for
 /// one line, `vScrollPolicy="off"` for several) is written with DoNotScroll (`/Ff` bit 24), so it
 /// takes no more text than it shows; the other direction's policy, or the default, doesn't.

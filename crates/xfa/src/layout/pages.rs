@@ -26,7 +26,7 @@ fn widget_text_bytes(w: &Widget) -> usize {
         Some(Action::Url(s) | Action::Script(s)) => s.len(),
         _ => 0,
     };
-    [opt(&w.tooltip), opt(&w.value), opt(&w.default), opt(&w.display_date), w.name.len(), w.som.len(), kind, action]
+    [opt(&w.tooltip), opt(&w.value), opt(&w.rich_value), opt(&w.default), opt(&w.display_date), w.name.len(), w.som.len(), kind, action]
         .into_iter()
         .chain(w.items.iter().map(String::len))
         .fold(0usize, usize::saturating_add)

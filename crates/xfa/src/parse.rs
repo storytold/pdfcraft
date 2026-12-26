@@ -889,6 +889,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
+        allow_rich_text: ui_el.is_some_and(|e| e.tag_name().name() == "textEdit" && matches!(e.attribute("allowRichText"), Some("1" | "true"))),
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
         caption: parse_caption(child(n, "caption"), warnings),
         value: parse_value(value_el, warnings),

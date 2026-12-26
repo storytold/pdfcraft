@@ -251,6 +251,20 @@ impl FieldQueue {
     }
 }
 
+/// Keep the rich value alongside its plain equivalent and the reset value.
+fn write_text_values(w: &Widget, d: &mut Dict, flags: &mut i64) {
+    if let Some(v) = &w.value {
+        d.set(b"V".to_vec(), Object::String(PdfString::text(v)));
+    }
+    if let Some(v) = &w.default {
+        d.set(b"DV".to_vec(), Object::String(PdfString::text(v)));
+    }
+    if let Some(rv) = &w.rich_value {
+        *flags |= 1 << 25; // RichText (ISO 32000-1 Table 228)
+        d.set(b"RV".to_vec(), Object::String(PdfString::text(rv)));
+    }
+}
+
 impl Emitter<'_> {
     fn da(face: &Face) -> Vec<u8> {
         format!("/{} {} Tf {} rg", face.resource_name(), n(face.size), rgb(face.color)).into_bytes()
@@ -327,12 +341,7 @@ impl Emitter<'_> {
                 if q != 0 {
                     d.set(b"Q".to_vec(), Object::Int(q));
                 }
-                if let Some(v) = &w.value {
-                    d.set(b"V".to_vec(), Object::String(PdfString::text(v)));
-                }
-                if let Some(v) = &w.default {
-                    d.set(b"DV".to_vec(), Object::String(PdfString::text(v)));
-                }
+                write_text_values(w, d, &mut ff);
                 if let WidgetKind::Date(pattern) = &w.kind {
                     d.set(DATE_KEY.to_vec(), Object::Bool(true));
                     let mut aa = Dict::new();
