@@ -303,7 +303,38 @@ pub enum LinkTarget {
 pub enum RemoteDestination {
     Default,
     Page { page: usize, view: DestView },
-    Named(String),
+    Named(DestinationName),
+}
+
+/// Remote Go-To actions carry the original PDF token; an open parameter has only its text.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum DestinationName {
+    Text(String),
+    PdfName(Vec<u8>),
+    PdfString(Vec<u8>),
+}
+
+impl DestinationName {
+    /// The name displayed to the user or reported by automation.
+    pub fn text(&self) -> std::borrow::Cow<'_, str> {
+        match self {
+            Self::Text(text) => text.as_str().into(),
+            Self::PdfName(bytes) => String::from_utf8_lossy(bytes),
+            Self::PdfString(bytes) => super::navigation::text_string(bytes).into(),
+        }
+    }
+}
+
+impl From<String> for DestinationName {
+    fn from(text: String) -> Self {
+        Self::Text(text)
+    }
+}
+
+impl From<&str> for DestinationName {
+    fn from(text: &str) -> Self {
+        Self::Text(text.into())
+    }
 }
 
 /// What a set-layer-visibility action does to a layer.

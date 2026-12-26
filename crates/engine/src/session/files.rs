@@ -623,10 +623,24 @@ impl Session {
             return Err(EditError::NotPermitted("splitting the document"));
         }
         let n = pdfcraft_organize::page_count(src)?;
-        pdfcraft_organize::split_ranges(n, by)
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let extractor = pdfcraft_organize::Extractor::new(src)?;
+        self.split_indexed(&extractor, n, by)
+    }
+
+    /// Write every part with the same destination index, whether planned by page or by size.
+    fn split_indexed(
+        &self,
+        extractor: &pdfcraft_organize::Extractor<'_>,
+        count: usize,
+        by: &pdfcraft_organize::SplitBy,
+    ) -> Result<Vec<SplitPart>, EditError> {
+        pdfcraft_organize::split_ranges(count, by)
             .into_iter()
             .map(|r| {
-                let doc = pdfcraft_organize::extract_pages(src, &r.clone().collect::<Vec<_>>())?;
+                let doc = extractor.extract(&r.clone().collect::<Vec<_>>())?;
                 Ok((r.start + 1, r.end, self.write_new(&doc)?))
             })
             .collect()
@@ -641,17 +655,25 @@ impl Session {
             return Err(EditError::NotPermitted("splitting the document"));
         }
         let n = pdfcraft_organize::page_count(src)?;
+        if n == 0 {
+            return Ok(Vec::new());
+        }
+        let extractor = pdfcraft_organize::Extractor::new(src)?;
         let mut cuts = Vec::new();
         let mut used = 0usize;
         for p in 0..n {
-            let size = self.write_unchecked(&pdfcraft_organize::extract_pages(src, &[p])?)?.len();
+            let size = self.write_unchecked(&extractor.extract(&[p])?)?.len();
             if used > 0 && used + size > max_bytes {
                 cuts.push(p);
                 used = 0;
             }
             used += size;
         }
-        self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
+        // Estimates consume destination scans. Release their index before giving
+        // the final output its own bounded scan allowance.
+        drop(extractor);
+        let output = pdfcraft_organize::Extractor::new(src)?;
+        self.split_indexed(&output, n, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
     /// The document's object model, for copying its pages out: refused when its page tree is not

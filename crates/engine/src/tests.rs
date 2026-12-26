@@ -6004,6 +6004,40 @@ fn split_by_size_and_bookmarks_and_page_filters() {
     assert_eq!(filter_pages(info, &all, PageParity::Odd, PageOrientation::Portrait), [0, 2, 4]);
 }
 
+#[test]
+fn split_by_size_keeps_named_destinations_on_their_own_parts() {
+    use pdfcraft_cos::{Dict, Document, Object, PdfString, SaveOptions, write_full};
+
+    let mut source = Document::open(Arc::new(fixture(2))).unwrap();
+    let pages = pdfcraft_organize::pages(&source).unwrap();
+    let mut tree = Dict::new();
+    tree.set(
+        b"Names".to_vec(),
+        Object::Array(
+            [(b"intro".as_slice(), pages[0].obj), (b"results".as_slice(), pages[1].obj)]
+                .into_iter()
+                .flat_map(|(name, page)| {
+                    [Object::String(PdfString::literal(name.to_vec())), Object::Array(vec![Object::Ref(page), Object::name("Fit")])]
+                })
+                .collect(),
+        ),
+    );
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(tree));
+    source.update_dict(source.root().unwrap(), |root| root.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+
+    let mut session = Session::new();
+    let pdf = write_full(&source, &SaveOptions::default()).unwrap();
+    let id = session.open("named.pdf", None, Arc::new(pdf), None).unwrap();
+    let parts = session.split_by_size(id, 1).unwrap();
+    assert_eq!(parts.len(), 2);
+    for ((start, end, pdf), (page, own, other)) in parts.into_iter().zip([(1, "intro", "results"), (2, "results", "intro")]) {
+        assert_eq!((start, end), (page, page));
+        assert_eq!(pdfcraft_render::named_destination(pdf.clone(), None, own).map(|d| d.0), Some(0));
+        assert!(pdfcraft_render::named_destination(pdf, None, other).is_none());
+    }
+}
+
 /// A zoomed link follows its target page, not its number: deleting a page before the target keeps
 /// the link on that page at its zoom. Deleting the target page drops the link's destination, as
 /// for any link to a deleted page, and undo brings it back with its zoom.

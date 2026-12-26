@@ -2247,7 +2247,7 @@ fn links_read_embedded_go_to_actions_to_attached_pdfs() {
             // No /D: the document's default view.
             embedded(&annotation, RemoteDestination::Default, None),
             // /A by the annotation's /NM; a named destination in the target.
-            embedded(&annotation, RemoteDestination::Named("chapter".into()), None),
+            embedded(&annotation, RemoteDestination::Named(crate::DestinationName::PdfString(b"chapter".to_vec())), None),
             // /P by a named destination of this document.
             embedded(&annotation, RemoteDestination::Page { page: 0, view: DestView::Fit }, None),
             other(),
@@ -2479,7 +2479,7 @@ fn links_read_bounded_local_remote_go_to_actions() {
                 LinkTarget::RemoteGoTo {
                     launch: false,
                     file: "chapter.pdf".into(),
-                    destination: RemoteDestination::Named("chapter".into()),
+                    destination: RemoteDestination::Named(crate::DestinationName::PdfString(b"chapter".to_vec())),
                     new_window: None
                 }
             ),
@@ -2490,7 +2490,7 @@ fn links_read_bounded_local_remote_go_to_actions() {
                 LinkTarget::RemoteGoTo {
                     launch: false,
                     file: "chapter.pdf".into(),
-                    destination: RemoteDestination::Named("chapter".into()),
+                    destination: RemoteDestination::Named(crate::DestinationName::PdfName(b"chapter".to_vec())),
                     new_window: None
                 }
             ),
@@ -2831,7 +2831,7 @@ fn bookmark_actions_are_read_as_links_read_them() {
             ("Go to", Some(0), FitH { top: Some(300.0) }, None),
             ("Web", None, Top, Some(LinkTarget::Uri("https://example.org/manual".into()))),
             ("Other file", None, Top, remote(RemoteDestination::Page { page: 0, view: FitH { top: Some(200.0) } }, Some(true))),
-            ("Other file, named", None, Top, remote(RemoteDestination::Named("sec".into()), None)),
+            ("Other file, named", None, Top, remote(RemoteDestination::Named(crate::DestinationName::PdfString(b"sec".to_vec())), None)),
             (
                 "Launch",
                 None,

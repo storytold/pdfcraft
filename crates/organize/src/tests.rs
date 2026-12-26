@@ -1958,6 +1958,359 @@ fn named_destinations_are_resolved_to_the_copies() {
 }
 
 #[test]
+fn copied_named_link_resolves_indirect_action_subtype() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let action_type = source.add(Object::name("GoTo"));
+    let mut links = annots(&source, 0);
+    let dest = links[0].get(b"Dest").unwrap().clone();
+    links[0].remove(b"Dest");
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::Ref(action_type));
+    action.set(b"D".to_vec(), dest);
+    links[0].set(b"A".to_vec(), Object::Dict(action));
+    source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    let link = &annots(&out, 0)[0];
+    let action = out.resolve(link.get(b"A").unwrap());
+    let dest = action.as_dict().unwrap().get(b"D").and_then(Object::as_array).unwrap();
+    assert_eq!(dest[0].as_ref(), Some(pages(&out).unwrap()[1].obj));
+    let alone = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    assert!(!annots(&alone, 0)[0].contains(b"A"));
+}
+
+#[test]
+fn copied_goto_keeps_its_follow_up_uri() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /AA << /U 6 0 R >> /A << /S 4 0 R /D [3 0 R /Fit] /Next 5 0 R >> >>] >>".into(),
+            "/GoTo".into(),
+            "<< /S /URI /URI (https://example.com) /Next [6 0 R << /S /GoTo /D [3 0 R /Fit] >>] >>".into(),
+            "<< /S /GoToE /T << /R /C /P (appendix) /A 0 >> /D [0 /Fit] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let out = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    let links = annots(&out, 0);
+    let action = out.resolve(links[0].get(b"A").unwrap());
+    let action = action.as_dict().unwrap();
+    assert_eq!(action.get(b"D").unwrap().as_array().unwrap()[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+    let next = out.resolve(action.get(b"Next").expect("the follow-up action survives"));
+    let next = next.as_dict().unwrap();
+    assert_eq!(next.name(b"S"), Some(b"URI".as_slice()));
+    assert_eq!(next.get(b"URI").unwrap().as_string().unwrap().bytes, b"https://example.com");
+    let chain = next.get(b"Next").unwrap().as_array().unwrap();
+    assert!(out.resolve(&chain[0]).as_dict().is_none());
+    let target = chain[1].as_dict().unwrap().get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(target[0].as_ref(), Some(pages(&out).unwrap()[0].obj));
+    let aa = links[0].get(b"AA").unwrap().as_dict().unwrap();
+    assert!(out.resolve(aa.get(b"U").unwrap()).as_dict().is_none());
+}
+
+#[test]
+fn copied_additional_local_action_maps_named_destination() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let mut links = annots(&source, 0);
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("GoTo"));
+    action.set(b"D".to_vec(), links[0].get(b"Dest").unwrap().clone());
+    let action_ref = source.add(Object::Dict(action));
+    let mut additional = Dict::new();
+    additional.set(b"U".to_vec(), Object::Ref(action_ref));
+    links[0].set(b"AA".to_vec(), Object::Dict(additional));
+    source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    let link = &annots(&out, 0)[0];
+    let additional = out.resolve(link.get(b"AA").unwrap());
+    let action = out.resolve(additional.as_dict().unwrap().get(b"U").unwrap());
+    let dest = action.as_dict().unwrap().get(b"D").and_then(Object::as_array).unwrap();
+    assert_eq!(dest[0].as_ref(), Some(pages(&out).unwrap()[1].obj));
+}
+
+#[test]
+fn generic_import_keeps_local_additional_action_references() {
+    let mut source = Document::new_empty();
+    let mut target = Dict::new();
+    target.set(b"Type".to_vec(), Object::name("Page"));
+    let target = source.add(Object::Dict(target));
+    let mut action = Dict::new();
+    action.set(b"S".to_vec(), Object::name("GoTo"));
+    action.set(b"D".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
+    let action = source.add(Object::Dict(action));
+    let mut additional = Dict::new();
+    additional.set(b"U".to_vec(), Object::Ref(action));
+    let mut annot = Dict::new();
+    annot.set(b"Type".to_vec(), Object::name("Annot"));
+    annot.set(b"AA".to_vec(), Object::Dict(additional));
+    // A generic object import has no page-remapping context.
+    let mut dst = Document::new_empty();
+    let copied = import_value(&mut dst, &source, &Object::Dict(annot)).unwrap();
+    let additional = dst.resolve(copied.as_dict().unwrap().get(b"AA").unwrap());
+    let action = dst.resolve(additional.as_dict().unwrap().get(b"U").unwrap());
+    let dest = action.as_dict().expect("generic import preserves the action").get(b"D").unwrap().as_array().unwrap();
+    assert_eq!(dst.resolve(&dest[0]).as_dict().unwrap().name(b"Type"), Some(b"Page".as_slice()));
+    assert_eq!(dest[1].as_name(), Some(b"Fit".as_slice()));
+}
+
+#[test]
+fn copied_local_views_resolve_indirect_mode_and_coordinates() {
+    let mut source = doc_c();
+    let ps = pages(&source).unwrap();
+    let mode = source.add(Object::name("FitH"));
+    let top = source.add(Object::Int(123));
+    let mut links = annots(&source, 0);
+    links[0].set(b"Dest".to_vec(), Object::Array(vec![Object::Ref(ps[1].obj), Object::Ref(mode), Object::Ref(top)]));
+    source.update_dict(ps[0].obj, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    let expected = Object::Array(vec![Object::Ref(pages(&out).unwrap()[1].obj), Object::name("FitH"), Object::Int(123)]);
+    assert_eq!(annots(&out, 0)[0].get(b"Dest"), Some(&expected));
+}
+
+#[test]
+fn legacy_only_local_strings_are_resolved_without_substituting_a_modern_target() {
+    let mut source = doc_c();
+    let target_page = pages(&source).unwrap()[1].obj;
+    let root = source.root().unwrap();
+    // The string link in doc_c is retained, but this older source has only a legacy table.
+    source
+        .update_dict(root, |catalog| {
+            catalog.remove(b"Names");
+            let mut dests = Dict::new();
+            dests.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")]));
+            catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        })
+        .unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert_eq!(annots(&out, 0)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(pages(&out).unwrap()[1].obj));
+    let alone = full_roundtrip(&extract_pages(&source, &[0]).unwrap());
+    assert!(!annots(&alone, 0)[0].contains(b"Dest"));
+
+    // A current source with a separate modern namespace must not fall through
+    // to the legacy key just because the modern key is absent.
+    let mut tree = Dict::new();
+    tree.set(
+        b"Names".to_vec(),
+        Object::Array(vec![Object::String(PdfString::text("other")), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")])]),
+    );
+    let mut names = Dict::new();
+    names.set(b"Dests".to_vec(), Object::Dict(tree));
+    source.update_dict(root, |catalog| catalog.set(b"Names".to_vec(), Object::Dict(names))).unwrap();
+    let out = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert!(!annots(&out, 0)[0].contains(b"Dest"));
+}
+
+/// A named parent-page selector refers to the source catalog. Until the attachment
+/// can be bound to the copied page and annotation, do not publish an active selector
+/// built against a different catalog. Ordinary links and the source stay unchanged.
+#[test]
+fn new_copies_leave_unbound_embedded_parent_names_inactive() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /A << /S /GoToE /T << /R /C /P (appendix) /A 0 >> /D [0 /Fit] >> >> << /Subtype /Link /Rect [0 20 10 30] /A << /S /URI /URI (https://example.com) >> >>] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 10 10] /FS << /Type /Filespec /F (notes.txt) /EF << /F 6 0 R >> >> >>] >>".into(),
+            "<< /Names [(appendix) [4 0 R /Fit]] >>".into(),
+            "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let assert_inactive = |doc: &Document| {
+        let links = annots(doc, 0);
+        assert_eq!(links.len(), 2);
+        assert!(!links[0].contains(b"A"), "an unbound source parent name cannot remain an active action in the copy");
+        assert_eq!(doc.resolve(links[1].get(b"A").unwrap()).as_dict().unwrap().name(b"S"), Some(b"URI".as_slice()));
+    };
+    let copied = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    assert_inactive(&copied);
+    assert!(copied_destination(&copied, b"appendix", false).is_some(), "the catalog destination itself stays available");
+    assert_eq!(annots(&copied, 1)[0].name(b"Subtype"), Some(b"FileAttachment".as_slice()), "the attachment annotation is retained");
+    let other = doc_a();
+    assert_inactive(&full_roundtrip(&combine_selected(&[("Source", &source, Some(&[0])), ("Other", &other, None)]).unwrap()));
+    assert!(annots(&source, 0)[0].contains(b"A"), "the source link remains intact");
+}
+
+/// Read a saved destination from the relevant catalog table.
+fn copied_destination(doc: &Document, key: &[u8], legacy: bool) -> Option<Vec<Object>> {
+    let catalog = catalog(doc);
+    let value = if legacy {
+        doc.resolve(catalog.get(b"Dests")?).as_dict()?.get(key)?.clone()
+    } else {
+        let names = doc.resolve(catalog.get(b"Names")?);
+        let tree = doc.resolve(names.as_dict()?.get(b"Dests")?);
+        let names = doc.resolve(tree.as_dict()?.get(b"Names")?);
+        names.as_array()?.as_chunks::<2>().0.iter().find(|pair| pair[0].as_string().is_some_and(|name| name.bytes == key))?[1].clone()
+    };
+    doc.resolve(&value).as_array().cloned()
+}
+
+#[test]
+fn extract_and_split_keep_catalog_destinations_for_the_copied_pages() {
+    // Synthetic source with a nested name tree, a broken entry, and an indirect legacy
+    // destination whose view also contains a reference.
+    let src = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> /Dests 7 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Kids [6 0 R] >>".into(),
+            "<< /Limits [(chap2) (missing)] /Names [(chap2) [4 0 R /Fit] (missing) null] >>".into(),
+            "<< /first << /D 8 0 R >> >>".into(),
+            "[3 0 R /FitH 9 0 R]".into(),
+            "137".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+
+    let out = full_roundtrip(&extract_pages(&src, &[1, 0, 1]).unwrap());
+    let ps = pages(&out).unwrap();
+    assert_eq!(copied_destination(&out, b"chap2", false), Some(vec![Object::Ref(ps[0].obj), Object::name("Fit")]));
+    assert_eq!(copied_destination(&out, b"first", true), Some(vec![Object::Ref(ps[1].obj), Object::name("FitH"), Object::Int(137)]));
+    assert!(copied_destination(&out, b"missing", false).is_none());
+
+    let parts = split(&src, &SplitBy::PageCount(1)).unwrap();
+    let first = full_roundtrip(&parts[0]);
+    let second = full_roundtrip(&parts[1]);
+    assert!(copied_destination(&first, b"chap2", false).is_none());
+    assert!(copied_destination(&second, b"first", true).is_none());
+    assert_eq!(copied_destination(&first, b"first", true).unwrap()[0], Object::Ref(pages(&first).unwrap()[0].obj));
+    assert_eq!(copied_destination(&second, b"chap2", false).unwrap()[0], Object::Ref(pages(&second).unwrap()[0].obj));
+}
+
+#[test]
+fn extract_and_split_keep_the_source_binding_of_repeated_destination_keys() {
+    let src = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Kids [6 0 R 7 0 R] >>".into(),
+            "<< /Names [(chapter) [3 0 R /Fit]] >>".into(),
+            "<< /Names [(chapter) [4 0 R /Fit] (appendix) [4 0 R /Fit]] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let alone = full_roundtrip(&extract_pages(&src, &[1]).unwrap());
+    assert!(copied_destination(&alone, b"chapter", false).is_none(), "a later binding cannot replace the omitted first binding");
+    assert_eq!(copied_destination(&alone, b"appendix", false).unwrap()[0], Object::Ref(pages(&alone).unwrap()[0].obj));
+    let both = full_roundtrip(&extract_pages(&src, &[1, 0]).unwrap());
+    assert_eq!(copied_destination(&both, b"chapter", false).unwrap()[0], Object::Ref(pages(&both).unwrap()[1].obj));
+    let parts = split(&src, &SplitBy::PageCount(1)).unwrap();
+    let first = full_roundtrip(&parts[0]);
+    let second = full_roundtrip(&parts[1]);
+    assert_eq!(copied_destination(&first, b"chapter", false).unwrap()[0], Object::Ref(pages(&first).unwrap()[0].obj));
+    assert!(copied_destination(&second, b"chapter", false).is_none(), "the index must not retarget a repeated name");
+    assert_eq!(copied_destination(&second, b"appendix", false).unwrap()[0], Object::Ref(pages(&second).unwrap()[0].obj));
+}
+
+#[test]
+fn a_malformed_modern_key_does_not_bind_a_later_string_of_the_same_spelling() {
+    let source = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 5 0 R >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [<< /Subtype /Link /Rect [0 0 10 10] /Dest (chapter) >>] >>".into(),
+            "<< /Names [/chapter [3 0 R /Fit] (chapter) [4 0 R /Fit]] >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let both = full_roundtrip(&extract_pages(&source, &[0, 1]).unwrap());
+    // Modern name trees require string keys. Do not repair a malformed first
+    // key by promoting a different later binding.
+    assert!(copied_destination(&both, b"chapter", false).is_none());
+    assert!(!annots(&both, 1)[0].contains(b"Dest"));
+    let parts = split(&source, &SplitBy::PageCount(1)).unwrap();
+    let later = full_roundtrip(&parts[1]);
+    assert!(copied_destination(&later, b"chapter", false).is_none());
+    assert!(!annots(&later, 0)[0].contains(b"Dest"));
+}
+
+#[test]
+fn combine_keeps_the_first_target_of_a_shared_name_and_both_local_links() {
+    let src = doc_c();
+    let out = full_roundtrip(&combine(&[("First", &src), ("Second", &src)]).unwrap());
+    let ps = pages(&out).unwrap();
+    assert_eq!(copied_destination(&out, b"chap2", false).unwrap()[0], Object::Ref(ps[1].obj));
+    for (link_page, target_page) in [(0, 1), (2, 3)] {
+        assert_eq!(annots(&out, link_page)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(ps[target_page].obj));
+    }
+}
+
+#[test]
+fn combine_keeps_first_destination_in_each_catalog_table() {
+    let modern = doc_c();
+    let mut legacy = modern.clone();
+    let target_page = pages(&legacy).unwrap()[1].obj;
+    let root = legacy.root().unwrap();
+    legacy
+        .update_dict(root, |catalog| {
+            catalog.remove(b"Names");
+            let mut dests = Dict::new();
+            dests.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target_page), Object::name("Fit")]));
+            catalog.set(b"Dests".to_vec(), Object::Dict(dests));
+        })
+        .unwrap();
+    // The legacy clone names its dictionary key with a PDF name, not the modern link's string.
+    let link_page = pages(&legacy).unwrap()[0].obj;
+    let mut links = annots(&legacy, 0);
+    links[0].set(b"Dest".to_vec(), Object::name("chap2"));
+    legacy.update_dict(link_page, |page| page.set(b"Annots".to_vec(), Object::Array(links.into_iter().map(Object::Dict).collect()))).unwrap();
+
+    for (first, second, first_is_legacy) in [(&legacy, &modern, true), (&modern, &legacy, false)] {
+        let out = full_roundtrip(&combine(&[("First", first), ("Second", second)]).unwrap());
+        let ps = pages(&out).unwrap();
+        assert_eq!(copied_destination(&out, b"chap2", first_is_legacy).unwrap()[0], Object::Ref(ps[1].obj));
+        assert_eq!(copied_destination(&out, b"chap2", !first_is_legacy).unwrap()[0], Object::Ref(ps[3].obj));
+        for (link_page, target_page) in [(0, 1), (2, 3)] {
+            assert_eq!(annots(&out, link_page)[0].get(b"Dest").unwrap().as_array().unwrap()[0], Object::Ref(ps[target_page].obj));
+        }
+    }
+}
+
+#[test]
+fn grouped_combine_keeps_the_earliest_copied_target_in_each_table() {
+    let source = || {
+        let mut doc = doc_c();
+        let target = pages(&doc).unwrap()[1].obj;
+        let mut legacy = Dict::new();
+        legacy.set(b"chap2".to_vec(), Object::Array(vec![Object::Ref(target), Object::name("Fit")]));
+        doc.update_dict(doc.root().unwrap(), |root| root.set(b"Dests".to_vec(), Object::Dict(legacy))).unwrap();
+        doc
+    };
+    let (a, b) = (source(), source());
+    let out = full_roundtrip(&crate::combine_grouped(&[(0, "A", &a, Some(&[0])), (1, "B", &b, Some(&[1])), (0, "A", &a, Some(&[1]))]).unwrap());
+    let first_target = pages(&out).unwrap()[1].obj;
+    for legacy in [false, true] {
+        assert_eq!(copied_destination(&out, b"chap2", legacy).unwrap()[0], Object::Ref(first_target));
+    }
+}
+
+#[test]
+fn split_and_size_planning_reuse_the_source_destination_scan() {
+    let source = doc_c();
+    crate::import::take_destination_visits();
+    let parts = split(&source, &SplitBy::PageCount(1)).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 1, "both split parts share one catalog scan");
+    assert!(copied_destination(&parts[0], b"chap2", false).is_none());
+    assert_eq!(copied_destination(&parts[1], b"chap2", false).unwrap()[0], Object::Ref(pages(&parts[1]).unwrap()[0].obj));
+
+    // Reusing an extractor within a phase must not rescan an indexed catalog.
+    let extractor = Extractor::new(&source).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 1);
+    extractor.extract(&[0]).unwrap();
+    extractor.extract(&[1]).unwrap();
+    let planned = extractor.extract(&[0, 1]).unwrap();
+    assert_eq!(crate::import::take_destination_visits(), 0, "selections on one extractor share its source index");
+    assert_eq!(copied_destination(&planned, b"chap2", false).unwrap()[0], Object::Ref(pages(&planned).unwrap()[1].obj));
+}
+
+#[test]
 fn layers_are_registered_with_their_default_state() {
     let out = full_roundtrip(&extract_pages(&doc_c(), &[1]).unwrap());
     let props = out.resolve(catalog(&out).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
@@ -2003,6 +2356,7 @@ fn a_file_split_around_another_is_copied_once_with_one_bookmark() {
     // The link from C1 to C2 still works across A's pages between them.
     let link = &annots(&out, 0)[0];
     assert_eq!(link.get(b"Dest").and_then(|d| d.as_array()).expect("kept").first().and_then(|o| o.as_ref()), Some(ps[4].obj));
+    assert_eq!(copied_destination(&out, b"chap2", false).unwrap()[0], Object::Ref(ps[4].obj));
     // Its attachment once, not once per run.
     let names = out.resolve(catalog(&out).get(b"Names").unwrap()).as_dict().cloned().unwrap();
     let tree = out.resolve(names.get(b"EmbeddedFiles").unwrap()).as_dict().cloned().unwrap();

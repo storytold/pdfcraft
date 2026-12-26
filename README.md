@@ -202,12 +202,12 @@ Unsaved documents carry a dot on their tab, and closing or quitting asks before 
 **Extract** copies the pages you select into a new document. **Split** divides a document every *n* pages, or before the pages you choose.
 
 Nothing quietly disappears along the way:
-- links and named destinations are rewired to the copied pages;
+- links and named destinations follow their copied pages. When several files supply the same destination key, the first copied target keeps it within each catalog table. Embedded Go-To links selecting a parent page by name remain inactive in new copies until the attachment can be bound to its original source;
 - form fields stay interactive;
 - layers keep their on/off defaults;
 - attachments come along.
 
-Every page of a combined document renders pixel-identical to its source.
+Every page of a combined document renders pixel-identical to its source. Split jobs share a bounded destination-catalog work allowance across size estimates and final output. If that allowance is exhausted, the job is refused rather than silently dropping destinations; use smaller selections or separate Extract jobs.
 
 ```sh
 pdfcraft-cli combine report.pdf appendix.pdf --out combined.pdf

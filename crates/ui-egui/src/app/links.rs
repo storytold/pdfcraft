@@ -114,7 +114,7 @@ impl PdfCraftApp {
     /// Show the named destination `name` that an open looked up with its document (`found`), in the tab it just
     /// opened.
     #[cfg(not(target_arch = "wasm32"))]
-    pub(super) fn apply_looked_up_destination(&mut self, name: String, found: Option<(usize, pdfcraft_render::DestView)>) {
+    pub(super) fn apply_looked_up_destination(&mut self, name: pdfcraft_render::DestinationName, found: Option<(usize, pdfcraft_render::DestView)>) {
         if let Some(index) = self.views.len().checked_sub(1) {
             self.show_destination_at(index, found_destination(found, name));
         }
@@ -140,7 +140,7 @@ impl PdfCraftApp {
     /// Looks `name` up in document `id`. On the desktop the name tree is read off the UI thread:
     /// the lookup is a `named_destinations` job, shown by [`Self::poll_pending_destinations`], and
     /// this answers `None`. Elsewhere it is read here.
-    fn look_up_named_destination(&mut self, id: DocId, name: String) -> Option<pdfcraft_render::RemoteDestination> {
+    fn look_up_named_destination(&mut self, id: DocId, name: pdfcraft_render::DestinationName) -> Option<pdfcraft_render::RemoteDestination> {
         let doc = self.session.get(id)?;
         let (bytes, password) = (doc.bytes.clone(), doc.password.clone());
         #[cfg(not(target_arch = "wasm32"))]
@@ -148,13 +148,13 @@ impl PdfCraftApp {
             let looked_up = name.clone();
             // One job per document: the latest request replaces one still waiting.
             self.named_destinations.submit(id, craft::host::queue::Priority::VISIBLE, move |_| {
-                pdfcraft_render::named_destination(bytes, password.as_deref(), &looked_up)
+                pdfcraft_render::lookup_destination(bytes, password.as_deref(), &looked_up)
             });
             self.pending_destinations.push(PendingDestination { doc: id, name });
             None
         }
         #[cfg(target_arch = "wasm32")]
-        Some(found_destination(pdfcraft_render::named_destination(bytes, password.as_deref(), &name), name))
+        Some(found_destination(pdfcraft_render::lookup_destination(bytes, password.as_deref(), &name), name))
     }
 
     /// Show each named destination whose lookup has finished, in its document's tab.
@@ -229,7 +229,10 @@ impl PdfCraftApp {
 
 /// A named destination's lookup result as a destination to show: its page, or the name again when
 /// the document doesn't define it, which shows a warning.
-fn found_destination(found: Option<(usize, pdfcraft_render::DestView)>, name: String) -> pdfcraft_render::RemoteDestination {
+fn found_destination(
+    found: Option<(usize, pdfcraft_render::DestView)>,
+    name: pdfcraft_render::DestinationName,
+) -> pdfcraft_render::RemoteDestination {
     match found {
         Some((page, view)) => pdfcraft_render::RemoteDestination::Page { page, view },
         None => pdfcraft_render::RemoteDestination::Named(name),

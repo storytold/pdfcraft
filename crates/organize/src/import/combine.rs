@@ -1,19 +1,52 @@
 use super::carry::{Mark, add_outline, collect_attachments, kept_bookmarks, set_attachments, source_outline, write_outline_level};
+use super::destinations::{Destinations, SplitDestinations};
 use super::{Dict, Document, FieldConflicts, HashMap, HashSet, ObjRef, Object, OrganizeError, import_pages_mapped, rebuild};
 
 /// A new document containing copies of `pages` from `src` (Extract Pages / Split).
 /// Document information (title, author…) is carried over, and so is the print standard the
 /// source declares (PDF/X: its output intents and identification, #263), and the bookmarks that
-/// go to the copied pages.
+/// go to the copied pages, along with their named destinations.
 pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, OrganizeError> {
+    extract_using(src, pages, |copies| {
+        let mut destinations = Destinations::default();
+        destinations.collect(src, copies)?;
+        Ok(destinations)
+    })
+}
+
+/// Copies several independent selections from one source without rereading the destination
+/// catalog for each selection. Use this for Split and for its per-page size estimates.
+pub struct Extractor<'a> {
+    src: &'a Document,
+    destinations: SplitDestinations,
+}
+
+impl<'a> Extractor<'a> {
+    /// Share a bounded named-destination index for this extraction job.
+    pub fn new(src: &'a Document) -> Result<Self, OrganizeError> {
+        Ok(Self { src, destinations: SplitDestinations::new(src)? })
+    }
+
+    /// Copy the selected pages, their applicable names and the other extractable document data.
+    pub fn extract(&self, pages: &[usize]) -> Result<Document, OrganizeError> {
+        extract_using(self.src, pages, |copies| self.destinations.copied(self.src, copies))
+    }
+}
+
+fn extract_using(
+    src: &Document,
+    pages: &[usize],
+    destinations: impl FnOnce(&HashMap<ObjRef, ObjRef>) -> Result<Destinations, OrganizeError>,
+) -> Result<Document, OrganizeError> {
     let mut out = Document::new_empty();
     let mut labels = Vec::new();
     let mut has_labels = false;
     crate::labels::collect_page_labels(src, pages, 0, &mut labels, &mut has_labels)?;
     // One source: nothing to deduplicate. Its fields keep their names (a source with two
     // same-named field roots stays one field, as it was), so Extract and Split never rename.
-    let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge)?;
+    let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge, true)?;
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
+    destinations(&imported.page_map)?.write(&mut out)?;
     // The bookmarks of these pages come along, mapped to the copies (#4020).
     let outline = kept_bookmarks(source_outline(src, imported.page_map));
     if !outline.is_empty() {
@@ -71,7 +104,12 @@ pub fn split_ranges(page_count: usize, by: &SplitBy) -> Vec<std::ops::Range<usiz
 /// Split a document into several new documents.
 pub fn split(src: &Document, by: &SplitBy) -> Result<Vec<Document>, OrganizeError> {
     let n = crate::page_count(src)?;
-    split_ranges(n, by).into_iter().map(|r| extract_pages(src, &r.collect::<Vec<_>>())).collect()
+    let ranges = split_ranges(n, by);
+    if ranges.is_empty() {
+        return Ok(Vec::new());
+    }
+    let extractor = Extractor::new(src)?;
+    ranges.into_iter().map(|r| extractor.extract(&r.collect::<Vec<_>>())).collect()
 }
 
 /// What combining produced, beyond the document: the fields renamed to keep colliding names
@@ -123,6 +161,7 @@ pub struct Combiner {
     out: Document,
     marks: Vec<Mark>,
     attachments: Vec<(Vec<u8>, Object)>,
+    destinations: Destinations,
     labels: Vec<crate::LabelRange>,
     has_labels: bool,
     /// The first source's print standard, and what its pages brought along.
@@ -162,6 +201,7 @@ impl Combiner {
             out: Document::new_empty(),
             marks: Vec::new(),
             attachments: Vec::new(),
+            destinations: Destinations::default(),
             labels: Vec::new(),
             has_labels: false,
             standard: None,
@@ -178,6 +218,9 @@ impl Combiner {
 
     /// Add `src`'s `pages` (0-based, in that order; `None` for all of them) after the pages added so far,
     /// under a bookmark titled `title`. `src` need not outlive the call.
+    ///
+    /// Discard this builder if an add fails; it may already have copied part of the source.
+    /// The combined name tree cannot exceed the reader's destination-key allowance.
     pub fn add(&mut self, title: &str, src: &Document, pages: Option<&[usize]>) -> Result<(), OrganizeError> {
         let n = crate::page_count(src)?;
         let pages: Vec<usize> = match pages {
@@ -193,10 +236,11 @@ impl Combiner {
         let mut labels = self.labels.clone();
         let mut has_labels = self.has_labels;
         crate::labels::collect_page_labels(src, &pages, at, &mut labels, &mut has_labels)?;
-        let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts)?;
+        let imported = import_pages_mapped(&mut self.out, src, &pages, at, self.field_conflicts, true)?;
         self.labels = labels;
         self.has_labels = has_labels;
         self.renamed_fields.extend(imported.renamed_fields);
+        self.destinations.collect(src, &imported.page_map)?;
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
@@ -225,7 +269,7 @@ impl Combiner {
 
     /// [`Combiner::finish`] reporting what the combine renamed.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
-        let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, .. } = self;
+        let Combiner { mut out, marks, attachments, destinations, labels, has_labels, standard, agreed, renamed_fields, .. } = self;
         if let Some(first) = standard.filter(|_| agreed) {
             crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects)?;
         }
@@ -235,6 +279,7 @@ impl Combiner {
         crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
         add_outline(&mut out, &marks)?;
         set_attachments(&mut out, attachments)?;
+        destinations.write(&mut out)?;
         Ok(CombineOutcome { doc: out, renamed_fields })
     }
 }
@@ -285,18 +330,29 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         slices.push((at, file.pages.len(), pages.len()));
         file.pages.extend(pages);
     }
+    // Before copying each file as a group, assign its copies their eventual run positions.
+    let mut positions_by_file = vec![Vec::new(); files.len()];
+    let mut next = 0;
+    for &(file, _, len) in &slices {
+        positions_by_file[file].extend(next..next + len);
+        next += len;
+    }
+    let mut positions = HashMap::new();
     let mut out = Document::new_empty();
     let mut marks = Vec::new();
     let mut attachments = Vec::new();
+    let mut destinations = Destinations::default();
     let mut copies: Vec<Vec<ObjRef>> = Vec::with_capacity(files.len());
     let mut renamed_fields = Vec::new();
     let mut standard: Option<(crate::pdfx::PrintStandard, &Document, HashMap<ObjRef, ObjRef>)> = None;
     let mut agreed = true;
-    for (_, file) in &files {
+    for ((_, file), ranks) in files.iter().zip(positions_by_file) {
         let at = crate::page_count(&out)?;
-        let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
+        let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts, true)?;
+        positions.extend(imported.pages.iter().copied().zip(ranks));
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
+        destinations.collect_ranked(file.src, &imported.page_map, &positions)?;
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }
@@ -335,5 +391,6 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     add_outline(&mut out, &marks)?;
     set_attachments(&mut out, attachments)?;
+    destinations.write(&mut out)?;
     Ok(CombineOutcome { doc: out, renamed_fields })
 }

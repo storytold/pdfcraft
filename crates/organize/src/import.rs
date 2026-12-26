@@ -29,13 +29,16 @@ use crate::{INHERITABLE, OrganizeError, pages_root, rebuild, walk};
 mod carry;
 mod combine;
 mod copy;
+mod destinations;
+#[cfg(test)]
+pub(crate) use destinations::take_visits as take_destination_visits;
 mod fields;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
 pub use combine::{
-    CombineOutcome, Combiner, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with, combine_with,
-    extract_pages, split, split_ranges,
+    CombineOutcome, Combiner, Extractor, Run, SplitBy, combine, combine_grouped, combine_grouped_with, combine_selected, combine_selected_with,
+    combine_with, extract_pages, split, split_ranges,
 };
 pub(crate) use copy::{Copier, copy_object};
 use copy::{MAX_COPY_DEPTH, SKIP_ON_PAGE};
@@ -98,7 +101,7 @@ fn import_pages_registering(
     fields: Option<FieldConflicts>,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_copied(dst, src, src_pages, at, fields) {
+    let imported = match import_pages_copied(dst, src, src_pages, at, fields, false) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -138,7 +141,7 @@ pub fn insert_file_pages(
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
+    let imported = import_pages_mapped(dst, src, src_pages, at, conflicts, false)?;
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
     let outline = source_outline(src, imported.page_map);
@@ -236,8 +239,9 @@ fn import_pages_mapped(
     src_pages: &[usize],
     at: usize,
     conflicts: FieldConflicts,
+    preserve_catalog_names: bool,
 ) -> Result<Imported, OrganizeError> {
-    import_pages_copied(dst, src, src_pages, at, Some(conflicts))
+    import_pages_copied(dst, src, src_pages, at, Some(conflicts), preserve_catalog_names)
 }
 
 /// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
@@ -247,6 +251,7 @@ fn import_pages_copied(
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    preserve_catalog_names: bool,
 ) -> Result<Imported, OrganizeError> {
     let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
@@ -255,6 +260,7 @@ fn import_pages_copied(
     let mut existing = walk(dst)?;
     let root = pages_root(dst)?;
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
+    copier.rebuilding_catalog = preserve_catalog_names;
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages
         .iter()
@@ -289,6 +295,7 @@ fn import_pages_copied(
         let new = if repeat { dst.add(Object::Null) } else { new };
         let mut own = repeat.then(|| {
             let mut c = Copier::new(src, HashMap::new(), copier.pages.clone());
+            c.rebuilding_catalog = preserve_catalog_names;
             c.kept = copier.kept.clone();
             c
         });
@@ -466,17 +473,24 @@ fn resources_with_ancestors(src: &Document, page: &Dict) -> Option<Object> {
     merged.filter(|_| added).map(Object::Dict)
 }
 
-/// Look up a named destination in the source (`/Dests` dictionary or `/Names /Dests` tree).
-fn named_dest(src: &Document, name: &[u8]) -> Option<Object> {
+/// Match the renderer: a typed destination names its exact key in one table. Do not
+/// rewire a missing key to an independent target from the other table.
+fn named_dest(src: &Document, name: &[u8], legacy_name: bool) -> Option<Object> {
     let catalog = src.get(src.root()?).as_dict().cloned()?;
-    if let Some(dests) = catalog.get(b"Dests").map(|d| src.resolve(d))
-        && let Some(v) = dests.as_dict().and_then(|d| d.get(name))
-    {
-        return Some(src.resolve(v).as_ref().clone());
+    let legacy = || {
+        let dests = src.resolve(catalog.get(b"Dests")?);
+        Some(src.resolve(dests.as_dict()?.get(name)?).as_ref().clone())
+    };
+    if legacy_name {
+        return legacy();
     }
-    let names = src.resolve(catalog.get(b"Names")?);
-    let tree = names.as_dict()?.get(b"Dests")?.clone();
-    name_tree_lookup(src, &tree, name, 0, &mut HashSet::new())
+    // A legacy-only source can use a string to name its local destination.
+    // Once a modern table exists, stay within that namespace even when a key
+    // is absent; the other table might name an independent target.
+    let Some(names) = catalog.get(b"Names") else { return legacy() };
+    let names = src.resolve(names);
+    let Some(tree) = names.as_dict()?.get(b"Dests") else { return legacy() };
+    name_tree_lookup(src, tree, name, 0, &mut HashSet::new())
 }
 
 /// Name trees are read once per node: a node listed twice (or a cycle) is skipped.
@@ -490,10 +504,16 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
     let d = node.as_dict()?;
     if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
         for pair in names.chunks(2) {
-            if let [k, v] = pair
-                && src.resolve(k).as_string().is_some_and(|s| s.bytes == key)
-            {
-                return Some(src.resolve(v).as_ref().clone());
+            if let [k, v] = pair {
+                let key_object = src.resolve(k);
+                if key_object.as_string().is_some_and(|s| s.bytes == key) {
+                    return Some(src.resolve(v).as_ref().clone());
+                }
+                // The renderer tolerates a name in a string-keyed tree; do not bind
+                // a later string to that same raw key or publish the malformed key.
+                if key_object.as_name() == Some(key) {
+                    return Some(Object::Null);
+                }
             }
         }
     }
@@ -503,6 +523,14 @@ fn name_tree_lookup(src: &Document, node: &Object, key: &[u8], depth: u8, seen: 
 
 /// All (key, value) pairs of a name tree, in order, each node read once.
 pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, out: &mut Vec<(Vec<u8>, Object)>) {
+    visit_name_tree(src, node, depth, seen, &mut |key, value| {
+        if let Some(key) = key.as_string() {
+            out.push((key.bytes.clone(), value.clone()));
+        }
+    });
+}
+
+fn visit_name_tree(src: &Document, node: &Object, depth: u8, seen: &mut HashSet<ObjRef>, visit: &mut impl FnMut(&Object, &Object)) {
     if depth > 32 || node.as_ref().is_some_and(|r| !seen.insert(r)) {
         return;
     }
@@ -510,17 +538,19 @@ pub(crate) fn name_tree_entries(src: &Document, node: &Object, depth: u8, seen: 
     crate::work(1);
     let node = src.resolve(node);
     let Some(d) = node.as_dict() else { return };
-    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n)).and_then(|n| n.as_array().cloned()) {
-        for pair in names.chunks(2) {
-            if let [k, v] = pair
-                && let Some(k) = src.resolve(k).as_string()
-            {
-                out.push((k.bytes.clone(), v.clone()));
-            }
+    if let Some(names) = d.get(b"Names").map(|n| src.resolve(n))
+        && let Some(pairs) = names.as_array()
+    {
+        for [key, value] in pairs.as_chunks::<2>().0 {
+            visit(&src.resolve(key), value);
         }
     }
-    for k in d.get(b"Kids").map(|k| src.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default() {
-        name_tree_entries(src, &k, depth + 1, seen, out);
+    if let Some(kids) = d.get(b"Kids").map(|k| src.resolve(k))
+        && let Some(kids) = kids.as_array()
+    {
+        for k in kids {
+            visit_name_tree(src, k, depth + 1, seen, visit);
+        }
     }
 }
 

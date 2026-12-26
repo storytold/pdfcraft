@@ -800,19 +800,19 @@ impl<'a> Inspector<'a> {
                     let operands: [Option<f32>; 4] = std::array::from_fn(|i| items.get(i + 2).and_then(|o| self.resolve(o).as_float().ok()));
                     RemoteDestination::Page { page, view: DestView::from_operands(kind, &operands) }
                 }
-                Object::Name(name) if name.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
-                    let name = String::from_utf8_lossy(name).into_owned();
+                Object::Name(bytes) if bytes.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
+                    let name = String::from_utf8_lossy(bytes);
                     if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
                         return None;
                     }
-                    RemoteDestination::Named(name)
+                    RemoteDestination::Named(crate::DestinationName::PdfName(bytes.clone()))
                 }
                 Object::String(bytes, _) if bytes.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
                     let name = text_string(bytes);
                     if name.is_empty() || name.len() > MAX_REMOTE_DESTINATION_NAME_BYTES {
                         return None;
                     }
-                    RemoteDestination::Named(name)
+                    RemoteDestination::Named(crate::DestinationName::PdfString(bytes.clone()))
                 }
                 _ => return None,
             },

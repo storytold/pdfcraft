@@ -222,7 +222,7 @@ struct PendingOpen {
 #[cfg(not(target_arch = "wasm32"))]
 struct PendingDestination {
     doc: DocId,
-    name: String,
+    name: pdfcraft_render::DestinationName,
 }
 
 #[cfg(not(target_arch = "wasm32"))]

@@ -9120,6 +9120,30 @@ fn doc_open_reads_open_parameters_after_the_file_name() {
 }
 
 #[test]
+fn a_remote_typed_destination_removed_by_extraction_does_not_jump_to_the_other_table() {
+    let (base, root) = sandbox("extract-typed-destination");
+    let target = "/Dests << /chapter [6 0 R /Fit] >> /Names << /Dests << /Names [(chapter) [8 0 R /Fit]] >> >>";
+    std::fs::write(root.join("manual.pdf"), fixture_with(3, target)).unwrap();
+    let mut a = auto(&root);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "manual.pdf" }))["doc"].as_u64().unwrap();
+    // The legacy destination is on omitted page 2; the tree's key survives on copied page 3.
+    ok(&mut a, "page_extract", json!({ "doc": doc, "pages": [1, 3], "out": "part.pdf", "open": false }));
+    for (number, token, retained) in [(1, "/chapter", false), (2, "(chapter)", true)] {
+        let path = format!("source{number}.pdf");
+        std::fs::write(root.join(&path), remote_link_pdf("part.pdf", Some(token))).unwrap();
+        let source = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+        assert_eq!(opened["destination_applied"], retained, "{token}: {opened}");
+        if retained {
+            assert_eq!(opened["destination"]["page"], 2);
+        } else {
+            assert!(opened["warning"].as_str().is_some_and(|text| text.contains("named destination")), "{opened}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(base);
+}
+
+#[test]
 fn local_gotor_link_open_applies_destinations_and_honors_root() {
     let root = local_gotor_fixtures();
     let mut a = auto(&root);
@@ -9142,7 +9166,9 @@ fn local_gotor_fixtures() -> PathBuf {
     std::fs::write(root.join("sub/escape.pdf"), remote_link_pdf("../../outside/secret.pdf", Some("[0 /Fit]"))).unwrap();
     std::fs::write(root.join("named.pdf"), remote_link_pdf("target.pdf", Some("(chapter)"))).unwrap();
     std::fs::write(root.join("named-target.pdf"), fixture_with(3, NAMED_DESTS)).unwrap();
-    std::fs::write(root.join("named-found.pdf"), remote_link_pdf("named-target.pdf", Some("(chapter)"))).unwrap();
+    std::fs::write(root.join("named-found.pdf"), remote_link_pdf("named-target.pdf", Some("/chapter"))).unwrap();
+    // An otherwise valid link using the other table must not jump to the legacy key.
+    std::fs::write(root.join("named-wrong-table.pdf"), remote_link_pdf("named-target.pdf", Some("(chapter)"))).unwrap();
     std::fs::write(root.join("range.pdf"), remote_link_pdf("target.pdf", Some("[99 /Fit]"))).unwrap();
     std::fs::write(root.join("url.pdf"), remote_link_pdf("https://example.org/target.pdf", Some("[0 /Fit]"))).unwrap();
     std::fs::write(root.join("missing-source.pdf"), remote_link_pdf("does-not-exist.pdf", Some("[0 /Fit]"))).unwrap();
@@ -9183,12 +9209,33 @@ fn assert_absolute_gotor_policy(a: &mut Automation) {
 }
 
 fn assert_unapplied_gotor_destinations(a: &mut Automation) {
-    for (source_path, warning) in [("named.pdf", "named destination"), ("range.pdf", "out of range")] {
+    for (source_path, warning) in [("named.pdf", "named destination"), ("named-wrong-table.pdf", "named destination"), ("range.pdf", "out of range")]
+    {
         let source = ok(a, "doc_open", json!({ "path": source_path }))["doc"].as_u64().unwrap();
         let opened = ok(a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
         assert_eq!(opened["destination_applied"], false);
         assert!(opened["warning"].as_str().unwrap().contains(warning), "{opened}");
     }
+}
+
+#[test]
+fn named_gotor_and_open_parameters_distinguish_catalog_collisions() {
+    let (base, root) = sandbox("named-gotor-catalogs");
+    let target = "/Dests << /chapter [6 0 R /Fit] >> /Names << /Dests << /Names [(chapter) [8 0 R /Fit]] >> >>";
+    std::fs::write(root.join("manual.pdf"), fixture_with(3, target)).unwrap();
+    let mut a = auto(&root);
+    for (number, token, page) in [(1, "/chapter", 2), (2, "(chapter)", 3)] {
+        let path = format!("source{number}.pdf");
+        std::fs::write(root.join(&path), remote_link_pdf("manual.pdf", Some(token))).unwrap();
+        let source = ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap();
+        let opened = ok(&mut a, "link_open", json!({ "doc": source, "page": 1, "index": 1 }));
+        assert_eq!(opened["destination_applied"], true, "{opened}");
+        assert_eq!(opened["destination"], json!({ "kind": "named", "name": "chapter", "page": page, "view": { "kind": "fit" } }));
+    }
+    let opened = ok(&mut a, "doc_open", json!({ "path": "manual.pdf#nameddest=chapter" }));
+    assert_eq!(opened["destination_applied"], false, "{opened}");
+    assert!(opened["warning"].as_str().unwrap().contains("named destination"), "{opened}");
+    let _ = std::fs::remove_dir_all(base);
 }
 
 fn assert_named_gotor_destination(a: &mut Automation) {

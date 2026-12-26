@@ -62,11 +62,26 @@ pub(crate) struct Copier<'a> {
     /// only kids a copied field keeps (see `fields_on`). `None` keeps every kid. Shared, so the
     /// copiers made for a repeated page or an action don't each copy it.
     pub(super) kept: Option<Rc<HashSet<ObjRef>>>,
+    /// A rebuilt catalog cannot safely bind an embedded action's named parent,
+    /// including actions reached through /AA or /Next.
+    pub(super) rebuilding_catalog: bool,
+    copying_action: bool,
 }
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None }
+        Copier {
+            src,
+            depth: 0,
+            map,
+            pages,
+            annots: Vec::new(),
+            fields: Vec::new(),
+            ocgs: Vec::new(),
+            kept: None,
+            rebuilding_catalog: false,
+            copying_action: false,
+        }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -99,13 +114,19 @@ impl<'a> Copier<'a> {
         if !matches!(o, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_)) {
             return Ok(o.clone());
         }
-        if self.acts_on_none(o) {
+        if self.acts_on_none(o) || (self.rebuilding_catalog && matches!(o, Object::Dict(d) if self.has_named_embedded_parent(d))) {
             return Ok(Object::Null);
         }
         self.descend()?;
         let copied = match o {
             Object::Ref(r) => self.copy_ref(dst, *r).map(Object::Ref),
             Object::Array(a) => a.iter().map(|x| self.copy_value(dst, x, None)).collect::<Result<Vec<_>, _>>().map(Object::Array),
+            Object::Dict(d)
+                if self.copying_action
+                    && d.get(b"S").is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if n.as_slice() == b"GoTo")) =>
+            {
+                self.copy_goto(dst, d)
+            }
             Object::Dict(d) => self.copy_dict(dst, d, this).map(Object::Dict),
             // Opened without the password its embedded files need, the source holds their data
             // encrypted: copied into another document, it would read as the file.
@@ -123,11 +144,28 @@ impl<'a> Copier<'a> {
         copied
     }
 
+    /// Rebind local destinations before copying the remaining entries. Following /D
+    /// through the ordinary copier could bring an omitted page along via /Next.
+    fn copy_goto(&mut self, dst: &mut Document, action: &Dict) -> Result<Object, OrganizeError> {
+        let Some(dest) = action.get(b"D").and_then(|target| self.map_dest(&self.src.resolve(target))) else {
+            return Ok(Object::Null);
+        };
+        let mut entries = action.clone();
+        entries.remove(b"D");
+        entries.remove(b"S");
+        let mut copied = self.copy_dict(dst, &entries, None)?;
+        copied.set(b"S".to_vec(), Object::name("GoTo"));
+        copied.set(b"D".to_vec(), dest);
+        Ok(Object::Dict(copied))
+    }
+
     fn copy_dict(&mut self, dst: &mut Document, d: &Dict, this: Option<ObjRef>) -> Result<Dict, OrganizeError> {
         let is_annot = d.name(b"Type") == Some(b"Annot") || (d.contains(b"Subtype") && d.contains(b"Rect") && !d.contains(b"Type"));
         let is_field = d.contains(b"FT") || (d.contains(b"T") && d.contains(b"Kids"));
         // A form action lists the fields it submits, resets or hides.
-        let lists_fields = matches!(d.name(b"S"), Some(b"SubmitForm" | b"ResetForm" | b"Hide"));
+        let lists_fields = d.get(b"S").is_some_and(
+            |s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if matches!(n.as_slice(), b"SubmitForm" | b"ResetForm" | b"Hide")),
+        );
         let mut out = Dict::new();
         for (k, v) in d.iter() {
             if is_annot && SKIP_ON_ANNOT.contains(&k.as_slice()) {
@@ -136,6 +174,15 @@ impl<'a> Copier<'a> {
             // Destinations are rewritten afterwards (they may target pages copied later).
             if is_annot && (k.as_slice() == b"Dest" || k.as_slice() == b"A") {
                 out.set(k.clone(), v.clone());
+                continue;
+            }
+            // Only page imports remap additional actions before they enter the shared
+            // copy map. Generic imports preserve ordinary referenced objects.
+            if is_annot && k.as_slice() == b"AA" && !self.pages.is_empty() {
+                let was_copying_action = std::mem::replace(&mut self.copying_action, true);
+                let copied = self.copy_value(dst, v, None);
+                self.copying_action = was_copying_action;
+                out.set(k.clone(), copied?);
                 continue;
             }
             if is_field
@@ -197,7 +244,12 @@ impl<'a> Copier<'a> {
             Object::Dict(d) => Some(d),
             _ => None,
         };
-        let Some(a) = action.filter(|a| matches!(a.name(b"S"), Some(b"ResetForm" | b"SubmitForm"))) else { return false };
+        let Some(a) = action.filter(|a| {
+            a.get(b"S")
+                .is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if matches!(n.as_slice(), b"ResetForm" | b"SubmitForm")))
+        }) else {
+            return false;
+        };
         if a.get(b"Flags").and_then(|f| self.src.resolve(f).as_int()).is_some_and(|f| f & 1 != 0) {
             return false;
         }
@@ -219,22 +271,34 @@ impl<'a> Copier<'a> {
             return None;
         }
         match dest {
-            Object::Name(n) => self.map_dest_depth(&named_dest(self.src, n)?, depth + 1),
-            Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes)?, depth + 1),
+            Object::Name(n) => self.map_dest_depth(&named_dest(self.src, n, true)?, depth + 1),
+            Object::String(s) => self.map_dest_depth(&named_dest(self.src, &s.bytes, false)?, depth + 1),
             Object::Ref(_) => self.map_dest_depth(&self.src.resolve(dest), depth + 1),
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
-            Object::Array(a) => {
-                let page = a.first()?.as_ref()?;
-                let new_page = *self.pages.get(&page)?;
-                let mut a = a.clone();
-                a[0] = Object::Ref(new_page);
-                Some(Object::Array(a))
-            }
+            Object::Array(_) => super::destinations::copied_view(self.src, dest, &self.pages),
             _ => None,
         }
     }
 
-    /// Rewrite `/P`, `/Dest` and GoTo actions on copied annotations.
+    /// A named parent-page selector in an embedded GoTo cannot yet be rebound to its
+    /// original attachment through catalog assembly and later page reordering. Keep
+    /// the link inactive rather than interpreting the source name in a new catalog.
+    fn has_named_embedded_parent(&self, action: &Dict) -> bool {
+        !action.contains(b"F")
+            && action.get(b"S").is_some_and(|s| matches!(self.src.resolve(s).as_ref(), Object::Name(n) if n.as_slice() == b"GoToE"))
+            && action.get(b"T").is_some_and(|target| {
+                let target = self.src.resolve(target);
+                target.as_dict().is_some_and(|t| {
+                    t.get(b"R").is_some_and(|r| matches!(self.src.resolve(r).as_ref(), Object::Name(n) if n.as_slice() == b"C"))
+                        && !t.contains(b"N")
+                        && !t.contains(b"T")
+                        && t.get(b"P").is_some_and(|p| self.src.resolve(p).as_string().is_some())
+                })
+            })
+    }
+
+    /// Rewrite `/P`, `/Dest` and GoTo actions on copied annotations. When a new
+    /// destination catalog is assembled, never leave an unbound embedded parent name active.
     pub(crate) fn fix_annotations(&mut self, dst: &mut Document, annot_pages: &HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
         for &a in &std::mem::take(&mut self.annots) {
             let src_dict = dst.get(a).as_dict().cloned();
@@ -255,29 +319,21 @@ impl<'a> Copier<'a> {
             if let Some(action) = d.get(b"A").cloned() {
                 let action = self.src.resolve(&action);
                 if let Some(ad) = action.as_dict() {
-                    if ad.name(b"S") == Some(b"GoTo") {
-                        let target = ad.get(b"D").map(|x| self.src.resolve(x));
-                        match target.and_then(|t| self.map_dest(&t)) {
-                            Some(nd) => {
-                                let mut na = Dict::new();
-                                na.set(b"S".to_vec(), Object::name("GoTo"));
-                                na.set(b"D".to_vec(), nd);
-                                d.set(b"A".to_vec(), Object::Dict(na));
-                            }
-                            None => {
-                                d.remove(b"A");
-                            }
+                    // Share the page mapping with chained actions, without cloning it for each link.
+                    let mut c = Copier {
+                        kept: self.kept.clone(),
+                        rebuilding_catalog: self.rebuilding_catalog,
+                        copying_action: true,
+                        ..Copier::new(self.src, std::mem::take(&mut self.map), std::mem::take(&mut self.pages))
+                    };
+                    let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
+                    self.map = c.map;
+                    self.pages = c.pages;
+                    match copied? {
+                        Object::Null => {
+                            d.remove(b"A");
                         }
-                    } else if self.acts_on_none(&action) {
-                        d.remove(b"A");
-                    } else {
-                        // Other actions (URI, Launch, JavaScript…) carry no page references. The
-                        // copier lends its map out and takes it back with the new copies in it,
-                        // so actions sharing an object share its one copy.
-                        let mut c = Copier { kept: self.kept.clone(), ..Copier::new(self.src, std::mem::take(&mut self.map), HashMap::new()) };
-                        let copied = c.copy_value(dst, &Object::Dict(ad.clone()), None);
-                        self.map = c.map;
-                        d.set(b"A".to_vec(), copied?);
+                        action => d.set(b"A".to_vec(), action),
                     }
                 }
             }

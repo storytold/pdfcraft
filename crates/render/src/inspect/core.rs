@@ -143,6 +143,8 @@ pub(super) struct Inspector<'a> {
     /// Named destinations (`/Names /Dests` tree), keyed by raw string bytes, built once.
     /// Looking each name up by walking the tree was O(links × names): minutes on manuals.
     pub(super) named: HashMap<Vec<u8>, &'a Object>,
+    /// Whether the bounded index proves that its keys are unique and none were skipped.
+    pub(super) named_complete: bool,
     /// The page of each annotation (the first page that lists it), built when a field's widget
     /// has no `/P`. Searching every page's `/Annots` for each such field was O(fields ×
     /// annotations): a second on a form of 8,000 fields.
@@ -183,6 +185,7 @@ impl<'a> Inspector<'a> {
             page_ids,
             page_index,
             named: HashMap::new(),
+            named_complete: true,
             annotation_pages: OnceCell::new(),
             annotation_names: OnceCell::new(),
             annotation_name_budget: Cell::new(MAX_ANNOTATION_NAME_INDEX_BYTES),
@@ -194,11 +197,15 @@ impl<'a> Inspector<'a> {
             link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
-        if let Some(tree) =
-            doc.catalog().ok().and_then(|c| c.get(b"Names").ok()).and_then(|o| me.dict(o)).and_then(|n| n.get(b"Dests").ok()).and_then(|o| me.dict(o))
-        {
-            let mut key_budget = MAX_LINK_ATTACHMENT_TEXT_BYTES;
-            me.name_tree_raw(tree, &mut HashSet::new(), 0, &mut named, &mut key_budget);
+        if let Some(names) = doc.catalog().ok().and_then(|catalog| catalog.get(b"Names").ok()) {
+            me.named_complete = me.dict(names).is_some_and(|names| {
+                names.get(b"Dests").ok().is_none_or(|tree| {
+                    me.dict(tree).is_some_and(|tree| {
+                        let mut key_budget = pdfcraft_cos::MAX_NAMED_DESTINATION_KEY_BYTES;
+                        me.name_tree_raw(tree, &mut HashSet::new(), 0, &mut named, &mut key_budget)
+                    })
+                })
+            });
         }
         me.named = named;
         me
