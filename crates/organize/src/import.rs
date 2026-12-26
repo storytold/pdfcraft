@@ -111,7 +111,10 @@ fn import_pages_registering(
     };
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
-    crate::labels::shift_for_inserted(dst, imported.at, imported.pages.len())?;
+    // Replace Pages (no fields registered) deletes its copies again, so the labels stay put.
+    if fields.is_some() {
+        crate::labels::shift_for_inserted(dst, imported.at, imported.pages.len())?;
+    }
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
 }
 

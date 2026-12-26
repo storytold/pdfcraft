@@ -400,8 +400,13 @@ pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Resul
         return Err(invalid_label("range start pages must be unique"));
     }
     check_spans(&sorted, page_count(doc)?)?;
+    write_label_tree(doc, root, &sorted)
+}
+
+/// Write `sorted` (sorted by start page, each start once) as the document's `/PageLabels` number tree.
+fn write_label_tree(doc: &mut Document, root: ObjRef, sorted: &[LabelRange]) -> Result<(), OrganizeError> {
     let mut nums = Vec::new();
-    for r in &sorted {
+    for r in sorted {
         let mut spec = Dict::new();
         if let Some(s) = r.style.name() {
             spec.set(b"S".to_vec(), Object::name(s));
@@ -454,8 +459,10 @@ pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Resul
 /// a range starting at `at` or later starts `count` pages later and keeps its first number. The new
 /// pages join the range of the page before them and continue its numbering; pages inserted before
 /// the first page get plain 1, 2, 3, which is what a page with no range shows, so the tree still
-/// labels page 0 (ISO 32000-2 §12.4.2). A tree that can't be read is left as it is: the insert
-/// still goes ahead.
+/// labels page 0 (ISO 32000-2 §12.4.2). Labels never stop an insert: the ranges are the document's
+/// own, written back without the strict checks of an edit, so a label that doesn't fit (one that
+/// already did not, or a new page numbered past 32 bits) shows its physical number, as it does when
+/// read. A tree that can't be read, or that would grow past what can be read back, is left as it is.
 pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) -> Result<(), OrganizeError> {
     let Ok(old) = checked_ranges(doc) else { return Ok(()) };
     if count == 0 || old.iter().all(|r| r.start < at) {
@@ -466,7 +473,11 @@ pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) ->
         ranges.push(default_range());
     }
     ranges.extend(old.iter().map(|r| LabelRange { start: if r.start >= at { r.start.saturating_add(count) } else { r.start }, ..r.clone() }));
-    set_page_label_ranges(doc, &ranges)
+    let Some(root) = doc.root() else { return Ok(()) };
+    if !written_tree_fits(ranges.len()) || ranges.iter().any(|r| i64::try_from(r.start).is_err()) {
+        return Ok(());
+    }
+    write_label_tree(doc, root, &ranges)
 }
 
 /// Acrobat's "Number pages": label pages `from..=to` (0-based) with `style`, `prefix` and
