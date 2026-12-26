@@ -360,6 +360,44 @@ fn watermark_and_background_dialogs() {
 }
 
 #[test]
+fn watermark_applies_to_non_contiguous_page_ranges() {
+    let mut h = harness();
+    assert!(h.execute("edit.watermark"));
+    h.steps(2);
+    type_into(&mut h, WATERMARK_TEXT, "DRAFT");
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Specify multiple page ranges").focus();
+    h.steps(1);
+    h.key_press(egui::Key::Space);
+    h.steps(2);
+    assert!(ok_disabled(&h), "an empty explicit selection must not apply a watermark");
+    set_field(&mut h, MarkKind::Watermark, "wm.page_ranges", json!("1, 4"));
+    assert!(ok_disabled(&h), "a range outside this document cannot be applied");
+    set_field(&mut h, MarkKind::Watermark, "wm.page_ranges", json!(""));
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Page ranges").focus();
+    h.steps(1);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Page ranges").accesskit_node().is_focused());
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Page ranges").type_text("3, 1, 3");
+    h.key_press(egui::Key::Tab);
+    h.steps(3);
+    h.get_by_label("Applies to 2 pages");
+    assert_eq!(pager(&h).0, 1);
+    press_step(&mut h, "Next");
+    assert_eq!(pager(&h).0, 3, "the preview skips unselected pages");
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Add Watermark").get_by_label("OK").click();
+    h.steps(3);
+    assert!(!is_open(&h));
+    let state = h.state();
+    let doc = state.session.get(state.views[0].id).unwrap();
+    let cos = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    let marked: Vec<_> = pdfcraft_model::pages(&cos)
+        .iter()
+        .enumerate()
+        .filter_map(|(i, p)| cos.get(p.obj).as_dict().is_some_and(|d| d.contains(b"Contents")).then_some(i))
+        .collect();
+    assert_eq!(marked, [0, 2], "only the requested pages gain content");
+}
+
+#[test]
 fn multiline_watermark_keeps_dialog_controls_visible() {
     let mut h = harness();
     assert!(h.execute("edit.watermark"));

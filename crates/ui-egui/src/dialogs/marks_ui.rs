@@ -9,7 +9,7 @@ use std::sync::{Arc, Mutex};
 use craft::behavior::CanvasTransform;
 use craft::host::queue::{JobQueue, Priority, QueueOptions, QueueOrder};
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
-use craft::pages::{PageRange, PageScope, Subset};
+use craft::pages::{PageRange, PageScope, Subset, parse_pages};
 use craft::ui::choice::Segmented;
 use craft::ui::contract::{Bind, Entry, Props, Show, ShowContainer};
 use craft::ui::dialog::{DialogResult, StackDialog, dialog_id};
@@ -129,6 +129,9 @@ impl MarksDraft {
     /// page whose backdrop was replaced shows none and the checkbox stays hidden, and a choice
     /// left off from an earlier dialog would hide the background again unseen.
     pub fn opened(&mut self, kind: MarkKind) {
+        if kind != MarkKind::Watermark {
+            self.custom_page_ranges = None;
+        }
         if kind == MarkKind::Background {
             self.bg.replace_backdrop = true;
         }
@@ -168,6 +171,8 @@ pub struct MarksDraft {
     pub wm: Watermark,
     pub bg: Background,
     pub range: PageRange,
+    /// Watermark page numbers and ranges (1-based), when the explicit list is selected.
+    pub custom_page_ranges: Option<String>,
     /// Replace existing marks of this kind (Update).
     pub replace: bool,
     /// Update: the headers and footers in the document, to pick the one to change (#5785).
@@ -206,6 +211,7 @@ impl Default for MarksDraft {
             wm: Watermark::default(),
             bg: Background::default(),
             range: PageRange::default(),
+            custom_page_ranges: None,
             replace: false,
             header_footers: Vec::new(),
             older_pages: Vec::new(),
@@ -373,6 +379,9 @@ impl MarksDraft {
     /// The pages (0-based) OK applies to, in a document of `count` pages: those of the header
     /// and footer being updated while its range is kept, else those the range selects.
     pub fn pages(&self, count: usize, current: usize, selection: &[usize]) -> Vec<usize> {
+        if let Some(text) = &self.custom_page_ranges {
+            return parse_pages(text, count).unwrap_or_default();
+        }
         match self.chosen_pages() {
             Some(pages) if self.replace && self.range_kept => pages.iter().copied().filter(|&p| p < count).collect(),
             _ => self.range.pages(count, current, selection),
@@ -609,6 +618,8 @@ fn opening_fields(d: &MarksDraft, kind: MarkKind, m: &MarginUnits) -> DialogFiel
             f.set("file.is_pdf", FieldValue::Bool(d.file.as_ref().is_some_and(|x| x.1.starts_with(b"%PDF"))));
             f.set("file.page", FieldValue::Int(d.file_page as i64));
             if kind == MarkKind::Watermark {
+                f.set("wm.custom_ranges", FieldValue::Bool(d.custom_page_ranges.is_some()));
+                f.set("wm.page_ranges", FieldValue::Text(d.custom_page_ranges.clone().unwrap_or_default()));
                 f.set("file.scale", FieldValue::Number(d.wm.scale * 100.0));
                 f.set(WATERMARK_TEXT_KEY, FieldValue::Text(d.wm.text.clone()));
                 f.set("wm.fit", FieldValue::Bool(d.fit));
@@ -644,6 +655,13 @@ fn source_id(kind: MarkKind, use_file: bool) -> &'static str {
 fn read_fields(d: &mut MarksDraft, f: &DialogFields, kind: MarkKind, m: &MarginUnits) {
     if let Some(range) = PageRangeOptions::value(f, "range") {
         d.range = range;
+    }
+    if kind == MarkKind::Watermark {
+        if let Some(custom) = f.bool("wm.custom_ranges") {
+            d.custom_page_ranges = custom.then(|| f.text("wm.page_ranges").unwrap_or_default().to_owned());
+        }
+    } else {
+        d.custom_page_ranges = None;
     }
     match kind {
         MarkKind::HeaderFooter => {
@@ -741,7 +759,12 @@ fn notes_of(kind: MarkKind, d: &MarksDraft, has_file: bool, g: &Geometry, select
             MarkKind::PrinterMarks => true,
         }
         && applies > 0;
-    Notes { ready, reason: refused.map(|c| crate::content_ui::undrawable_message(c).to_string()), applies }
+    let reason = if d.custom_page_ranges.is_some() && applies == 0 {
+        Some(tl!("Enter valid page numbers or ranges within the document, for example 1-3, 5.").to_string())
+    } else {
+        refused.map(|c| crate::content_ui::undrawable_message(c).to_string())
+    };
+    Notes { ready, reason, applies }
 }
 
 /// What the rows need to know about the document, fixed while the dialog is open.
@@ -934,7 +957,14 @@ fn rows(kind: MarkKind, g: &Geometry, which: Option<&[(String, String)]>) -> Vec
     // Production's Background and Watermark put the range on one line with no page count; Header & Footer keeps
     // Acrobat's rows.
     let choices = if matches!(kind, MarkKind::Background | MarkKind::Watermark) { PageRangeChoices::Line } else { PageRangeChoices::Acrobat };
-    rows.push(PageRangeOptions::param("range", tl!("Page Range Options"), g.count, g.current, choices));
+    let range = PageRangeOptions::param("range", tl!("Page Range Options"), g.count, g.current, choices);
+    if kind == MarkKind::Watermark {
+        rows.push(Param::new("wm.custom_ranges", tl!("Specify multiple page ranges"), ParamKind::bool(false)));
+        rows.push(range.visible_when("wm.custom_ranges", false));
+        rows.push(Param::new("wm.page_ranges", tl!("Page ranges"), ParamKind::text("")).hint("1-3, 5").visible_when("wm.custom_ranges", true));
+    } else {
+        rows.push(range);
+    }
     rows
 }
 
@@ -1506,12 +1536,12 @@ impl PdfCraftApp {
         };
         let range_left = fields.bool("hf.range_kept") == Some(true) && !d.range_kept;
 
-        if let Some(step) = step {
-            let shown = shown_preview(&d.pages(count, current, &selection), &mut d.preview, current);
-            let forward = step == PagerStep::Next;
-            d.preview = step_preview(&d.pages(count, current, &selection), shown, forward).or(d.preview);
-        }
         let pages = d.pages(count, current, &selection);
+        if let Some(step) = step {
+            let shown = shown_preview(&pages, &mut d.preview, current);
+            let forward = step == PagerStep::Next;
+            d.preview = step_preview(&pages, shown, forward).or(d.preview);
+        }
         let target = shown_preview(&pages, &mut d.preview, current);
         let size = doc.info.pages.get(target).map(|p| (f64::from(p.width), f64::from(p.height)));
         let back = step_preview(&pages, target, false);
@@ -1572,6 +1602,10 @@ impl PdfCraftApp {
             return;
         }
         let edit = edit(&self.marks_draft, kind, count, current, &selection);
+        if matches!(&edit, Edit::AddWatermark { pages, .. } if pages.is_empty()) {
+            self.notify_tr("Select at least one valid page for the watermark.");
+            return;
+        }
         self.apply_edit(ctx, edit);
     }
 
