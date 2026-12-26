@@ -230,11 +230,17 @@ fn layout_size(sizes: &[(f64, f64)], pages: &[usize], settings: &Settings, mode:
             SizeMode::Custom(pct) if pct.is_finite() && pct > 0.0 => pct / 100.0,
             SizeMode::Custom(_) => return Err(PrintError::Invalid("the scale must be more than 0%".into())),
         };
-        let sheet = [0.0, 0.0, size.0, size.1];
+        // At actual size, manual orientation anchors the page to the top left. Centering in a
+        // page-sized cell there also handles selections, whose display-space origin can differ.
+        let cell = if mode == SizeMode::Actual && settings.orientation != Orientation::Auto {
+            [0.0, size.1 - d.1, d.0, size.1]
+        } else {
+            [0.0, 0.0, size.0, size.1]
+        };
         // An area is placed as a page of its size would be, and clipped to it.
         let placed = match area {
-            Some(a) => place_crop(p, a, sheet, s, 0),
-            None => place_in(p, d, sheet, s, false),
+            Some(a) => place_crop(p, a, cell, s, 0),
+            None => place_in(p, d, cell, s, false),
         };
         sheets.push(Sheet { size, placed: vec![placed], ..Sheet::default() });
     }
