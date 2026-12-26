@@ -250,15 +250,16 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
         u32::try_from(u64::from(hf.start_number) + k as u64).map_err(|_| EditError::Invalid("the header page numbers are too large".into()))
     };
     let bates_of = |k: usize| bates0.checked_add(k as u64).ok_or_else(|| EditError::Invalid("the Bates numbers are too large".into()));
-    // Every Thai line drawn on any page (a Bates prefix may join a template's Thai), for its fonts.
+    // Every line drawn on any page that needs a fallback face (a Bates prefix may join one),
+    // for its fonts.
     let mut thai_lines = std::collections::BTreeSet::new();
-    if hf.text.iter().any(|t| t.chars().any(is_thai)) {
+    if hf.text.iter().any(|t| t.chars().any(|c| is_thai(c) || super::text::needs_japanese(c))) {
         for k in 0..pages.len() {
             let (number, bates) = (number_of(k)?, bates_of(k)?);
             thai_lines.extend(hf.text.iter().flat_map(|t| expand(t, number, count, bates, cx).lines().map(str::to_owned).collect::<Vec<_>>()));
         }
     }
-    let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str))?;
+    let thai = MarkText::new(doc, &all, pages, thai_lines.iter().map(String::as_str), hf.font)?;
     for (k, &i) in pages.iter().enumerate() {
         let page = &all[i];
         let (number, bates) = (number_of(k)?, bates_of(k)?);
@@ -357,8 +358,8 @@ impl Slots<'_> {
             let line_h = size * 1.2;
             for (li, line) in lines.iter().enumerate() {
                 // Centred and right-aligned text is placed by its width in the chosen face.
-                let face = |s: &str, size: f64| hf.font.width(s, size, false, false);
-                let tw = thai_width(line, size, face);
+                let face = |s: &str, _size: f64| hf.font.width(s, size, false, false);
+                let tw = self.thai.width(line, size, |s| face(s, size));
                 let x = match slot % 3 {
                     0 => left,
                     1 => (w - tw) / 2.0,
@@ -435,7 +436,11 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
     }
     let opacity = wm.opacity.clamp(0.0, 1.0);
     let lines: Vec<&str> = text.lines().collect();
-    let thai = if wm.source.is_none() { MarkText::new(doc, &page_list(doc), pages, lines.iter().copied())? } else { MarkText::default() };
+    let thai = if wm.source.is_none() {
+        MarkText::new(doc, &page_list(doc), pages, lines.iter().copied(), crate::added::Family::Helvetica)?
+    } else {
+        MarkText::default()
+    };
     for &i in pages {
         let page = page_list(doc)[i].clone();
         let (w, h) = page.display_size(doc);
@@ -556,11 +561,19 @@ pub fn remove_bates(doc: &mut Document, pages: &[usize]) -> Result<usize, EditEr
     let mut had: Vec<(usize, HeaderFooter)> = Vec::new();
     for &i in pages {
         for o in all.get(i).map(|p| content_list(doc, p)).unwrap_or_default() {
-            if is_bates(doc, &o)
-                && let Some(s) = recorded_settings(doc, &o)
-                && !had.iter().any(|(p, h)| *p == i && *h == s)
-            {
-                had.push((i, s));
+            if is_bates(doc, &o) {
+                // Removing the Bates stream also has to strip its slots from the settings the
+                // remaining streams of this mark record. In a build that can't read them (for
+                // example a CJK template without the fallback font), leaving the old template
+                // would let a later Update draw the removed numbers again.
+                let Some(s) = recorded_settings(doc, &o) else {
+                    return Err(EditError::Invalid(
+                        "this header and footer records settings this build can't read, so its Bates numbers can't be removed safely".into(),
+                    ));
+                };
+                if !had.iter().any(|(p, h)| *p == i && *h == s) {
+                    had.push((i, s));
+                }
             }
         }
     }

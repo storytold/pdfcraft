@@ -1,6 +1,15 @@
-use pdfcraft_fonts::shaped_text::{Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, thai_message, thai_pieces};
+use pdfcraft_fonts::shaped_text::{
+    Piece, ShapedFonts, clusters, first_undrawable_in_line, is_thai, pieces_width, thai_message, thai_pieces, thai_width,
+};
 
+use super::text::{MAX_TYPE3_GLYPHS, Type3Fallback, cjk_drawable, is_variation_selector, mark_type3_font, needs_japanese};
 use super::{Dict, Document, EditError, Object, Rgb, added};
+
+/// A character the CJK Type 3 fallback draws, including a variation selector (no outline of
+/// its own, but a glyph slot in the fallback's font).
+fn is_cjk(ch: char) -> bool {
+    needs_japanese(ch) || is_variation_selector(ch)
+}
 
 /// The Thai of a header, footer or text watermark, drawn from the Thai face as Add text draws it:
 /// Type 3 fonts added to the document once and to each page the mark goes on, beside the page
@@ -8,6 +17,8 @@ use super::{Dict, Document, EditError, Object, Rgb, added};
 #[derive(Default)]
 pub(crate) struct MarkText {
     shaped: ShapedFonts,
+    /// The CJK fallback of `text_edit`, for Han text a standard font can't draw.
+    cjk: Option<Type3Fallback>,
     /// The fonts, by the resource names the marked pages give them.
     fonts: Dict,
 }
@@ -21,10 +32,13 @@ impl MarkText {
         all: &[pdfcraft_model::Page],
         pages: &[usize],
         lines: impl IntoIterator<Item = &'a str>,
+        family: added::Family,
     ) -> Result<Self, EditError> {
+        let lines = lines.into_iter().collect::<Vec<_>>();
         let thai = |line: &str| thai_pieces(line).map_err(|e| EditError::Invalid(thai_message(e, line)));
-        let pieces = lines.into_iter().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
-        if pieces.is_empty() {
+        let pieces = lines.iter().copied().filter(|l| l.chars().any(is_thai)).map(thai).collect::<Result<Vec<_>, _>>()?;
+        let cjk_text: String = lines.iter().copied().flat_map(|l| l.chars()).filter(|c| is_cjk(*c)).collect();
+        if pieces.is_empty() && cjk_text.is_empty() {
             return Ok(Self::default());
         }
         let mut taken = Dict::new();
@@ -34,16 +48,30 @@ impl MarkText {
             }
         }
         let mut fonts = Dict::new();
+        let cjk = if cjk_text.is_empty() {
+            None
+        } else {
+            // Name the generated fonts against every marked page's fonts, but only keep the new
+            // ones: `add_to` must not add a page's other fonts to the other pages.
+            let mut reserved = taken.clone();
+            let fallback = mark_type3_font(doc, &mut reserved, &cjk_text, family, MAX_TYPE3_GLYPHS)?;
+            for (name, font) in reserved.iter() {
+                if taken.get(name).is_none() {
+                    fonts.set(name.clone(), font.clone());
+                }
+            }
+            Some(fallback)
+        };
         let shaped =
             ShapedFonts::new(clusters(pieces.iter().map(Vec::as_slice)), pdfcraft_fonts::shaped_glyph, &taken, &mut fonts, "PCTh", &mut |o| {
                 Object::Ref(doc.add(o))
             })
             .map_err(|(e, c)| EditError::Invalid(thai_message(e, &c.text)))?;
-        Ok(Self { shaped, fonts })
+        Ok(Self { shaped, cjk, fonts })
     }
 
-    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai from the fonts,
-    /// the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
+    /// Show `line` inside `BT … ET` from `x` on baseline `y` at `size`: its Thai and CJK from the
+    /// fonts, the rest in the page font `latin` (selected when `current` is `None`), `width` wide.
     #[allow(clippy::too_many_arguments)]
     pub(crate) fn show(
         &self,
@@ -56,10 +84,86 @@ impl MarkText {
         width: impl Fn(&str) -> f64,
         current: &mut Option<usize>,
     ) {
-        let plain = || vec![Piece::Latin(line.into())];
-        // `new` shaped every line drawn, so this shapes.
-        let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+        let Some(cjk) = self.cjk.as_ref().filter(|_| line.chars().any(is_cjk)) else {
+            let plain = || vec![Piece::Latin(line.into())];
+            // `new` shaped every line drawn, so this shapes.
+            let pieces = if self.fonts.is_empty() || !line.chars().any(is_thai) { plain() } else { thai_pieces(line).unwrap_or_else(|_| plain()) };
+            self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+            return;
+        };
+        // Draw the runs in order, advancing a pen by the width each run takes. A CJK run uses
+        // the fallback's own advance, so centred and right-aligned marks stay aligned.
+        let mut pen = x;
+        let mut start = 0;
+        for (i, ch) in line.char_indices() {
+            if is_cjk(ch) {
+                if start < i {
+                    self.show_plain(out, &line[start..i], pen, y, size, latin, &width, current);
+                    pen += self.plain_width(&line[start..i], size, &width);
+                }
+                let Some(&(fi, code)) = cjk.codes.get(&ch) else { continue };
+                let Some(name) = cjk.names.get(fi) else { continue };
+                out.extend(format!("/{name} {} Tf 1 0 0 1 {} {} Tm ", n(size), n(pen), n(y)).bytes());
+                out.extend(pdfcraft_fonts::literal(&[code]));
+                out.extend_from_slice(b" Tj\n");
+                pen += cjk.width(ch).unwrap_or(0.0) * size;
+                // The next plain run must select `latin` again, whatever shaped font was set.
+                *current = Some(usize::MAX);
+                start = i + ch.len_utf8();
+            }
+        }
+        if start < line.len() {
+            self.show_plain(out, &line[start..], pen, y, size, latin, &width, current);
+        }
+    }
+
+    /// Draw a run with no CJK in it, as [`Self::show`] did before CJK support.
+    #[allow(clippy::too_many_arguments)]
+    fn show_plain(
+        &self,
+        out: &mut Vec<u8>,
+        run: &str,
+        x: f64,
+        y: f64,
+        size: f64,
+        latin: &str,
+        width: &impl Fn(&str) -> f64,
+        current: &mut Option<usize>,
+    ) {
+        let plain = || vec![Piece::Latin(run.into())];
+        let pieces = if self.fonts.is_empty() || !run.chars().any(is_thai) { plain() } else { thai_pieces(run).unwrap_or_else(|_| plain()) };
         self.shaped.show_line(out, &pieces, x, y, size, latin, pdfcraft_fonts::win_ansi, width, current);
+    }
+
+    /// The width of a run with no CJK, for the pen in [`Self::show`].
+    fn plain_width(&self, run: &str, size: f64, width: &impl Fn(&str) -> f64) -> f64 {
+        if run.chars().any(is_thai) {
+            thai_pieces(run).map_or_else(|_| width(run), |pieces| pieces_width(&pieces, size, 0.0, |s, _| width(s)))
+        } else {
+            width(run)
+        }
+    }
+
+    /// The width `show` draws `line`, so centred and right-aligned marks are placed by it.
+    pub(crate) fn width(&self, line: &str, size: f64, width: impl Fn(&str) -> f64) -> f64 {
+        let Some(cjk) = self.cjk.as_ref().filter(|_| line.chars().any(is_cjk)) else {
+            return thai_width(line, size, |s, _| width(s));
+        };
+        let mut total = 0.0;
+        let mut start = 0;
+        for (i, ch) in line.char_indices() {
+            if is_cjk(ch) {
+                if start < i {
+                    total += self.plain_width(&line[start..i], size, &width);
+                }
+                total += cjk.width(ch).unwrap_or(0.0) * size;
+                start = i + ch.len_utf8();
+            }
+        }
+        if start < line.len() {
+            total += self.plain_width(&line[start..], size, &width);
+        }
+        total
     }
 
     /// Add the fonts to `page`'s own resources.
@@ -141,7 +245,23 @@ impl HeaderFooter {
     /// `expand`'s output is, covers every page (and a `\r` that would be drawn is refused too).
     /// The dialog asks this too, so its preview never offers text that applying refuses (#2013).
     pub fn first_undrawable(&self) -> Option<char> {
-        self.text.iter().flat_map(|t| t.lines()).find_map(first_undrawable_in_line)
+        // One face draws all the CJK of a mark, so check the whole mark, not each box or page.
+        let all: String = self.text.iter().flat_map(|t| t.chars()).filter(|c| is_cjk(*c)).collect();
+        let cjk_ok = cjk_drawable(&all, self.font);
+        self.text.iter().flat_map(|t| t.lines()).find_map(|line| {
+            // Han and kana come from the same Type 3 fallback `text_edit` uses; a line it
+            // can't draw still has a character to report. Other scripts keep the old rule.
+            let thai_fails = line.chars().any(is_thai) && thai_pieces(line).is_err();
+            line.chars().find(|c| {
+                if is_thai(*c) {
+                    thai_fails
+                } else if is_cjk(*c) {
+                    !cjk_ok
+                } else {
+                    !pdfcraft_fonts::win_ansi_encodable(*c)
+                }
+            })
+        })
     }
 
     /// The room the header and the footer take at the top and the bottom of a page, in points:
