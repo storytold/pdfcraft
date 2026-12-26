@@ -9,6 +9,8 @@ use super::{DataPath, HashMap, MAX_NODES, XFA_DATA_NS};
 pub(super) enum Op<'a> {
     /// Put these values in (adding nodes as needed).
     Values(&'a [Want]),
+    /// Apply the default data description after a field save.
+    Required(&'a str),
     /// Take the node at this path out.
     Remove(&'a DataPath),
     /// Make these nodes the whole content of the `xfa:data` element (an import).
@@ -103,10 +105,91 @@ fn xfa_prefix(n: crate::xml::Node) -> Option<String> {
     n.namespaces().find(|ns| ns.uri() == XFA_DATA_NS).and_then(|ns| ns.name()).filter(|p| !p.is_empty()).map(str::to_string)
 }
 
+const DD: &str = "http://ns.adobe.com/data-description/";
+
+/// Insert missing mandatory attributes in document order without shifting the rest
+/// of the packet once per instance. Only plain names declared on the skeleton are
+/// eligible (XFA 3.3 pp. 999–1000). Never copy markup from the list itself.
+struct Required<'a> {
+    src: &'a str,
+    cursor: usize,
+    out: String,
+    work: usize,
+}
+
+impl Required<'_> {
+    fn visit(&mut self, data: crate::xml::Node, model: crate::xml::Node, depth: usize) -> Option<()> {
+        if depth > super::MAX_DEPTH {
+            return None;
+        }
+        // A wide description or long attribute list can apply to many repeated rows.
+        let mut children = HashMap::new();
+        for c in model.children() {
+            self.work = self.work.checked_sub(1)?;
+            if !c.is_element() || c.tag_name().namespace().is_some() {
+                continue;
+            }
+            let name = c.tag_name().name();
+            self.work = self.work.checked_sub(name.len())?;
+            children.entry(name).or_insert(c);
+        }
+        for child in data.children().filter(|n| n.is_element() && n.tag_name().namespace().is_none()) {
+            let Some(&rule) = children.get(child.tag_name().name()) else { continue };
+            self.work = self.work.checked_sub(rule.attributes().len())?;
+            if let Some(list) = rule.attribute((DD, "reqAttrs")) {
+                self.work = self.work.checked_sub(list.len())?;
+                let mut names: std::collections::HashSet<_> = list.split_ascii_whitespace().collect();
+                for a in child.attributes().filter(|a| a.namespace().is_none()) {
+                    names.remove(a.name());
+                }
+                let at = child.range().start.checked_add(1 + child.tag_name().name().len())?;
+                for a in rule.attributes().filter(|a| a.namespace().is_none()) {
+                    self.work = self.work.checked_sub(a.name().len())?;
+                    if names.contains(a.name()) {
+                        self.out.push_str(self.src.get(self.cursor..at)?);
+                        self.cursor = at;
+                        self.out.push(' ');
+                        self.out.push_str(a.name());
+                        self.out.push_str("=\"\"");
+                    }
+                }
+            }
+            self.visit(child, rule, depth + 1)?;
+        }
+        Some(())
+    }
+}
+
+fn required_attributes(src: &str, shift: usize, ds: crate::xml::Node, root: &str, warnings: &mut Vec<String>) -> Merged {
+    let Some(model) = ds.children().find(|n| {
+        n.is_element() && n.tag_name().namespace() == Some(DD) && n.tag_name().name() == "dataDescription" && n.attribute("name") == Some(root)
+    }) else {
+        return Merged::Unchanged;
+    };
+    let Some(data) = ds.children().find(|n| n.is_element() && n.tag_name().name() == "data" && n.tag_name().namespace() == Some(XFA_DATA_NS)) else {
+        return Merged::Unchanged;
+    };
+    let mut writer = Required { src, cursor: shift, out: String::new(), work: super::build::MAX_NEW_NAME_BYTES };
+    if writer.visit(data, model, 0).is_none() {
+        warnings.push("The XFA data description exceeded the limit for writing required attributes".into());
+        return Merged::Failed;
+    }
+    if writer.out.is_empty() {
+        return Merged::Unchanged;
+    }
+    let end = if shift == 0 { src.len() } else { src.len().saturating_sub(WRAP_CLOSE.len()) };
+    let Some(rest) = src.get(writer.cursor..end) else { return Merged::Failed };
+    writer.out.push_str(rest);
+    Merged::Changed(writer.out)
+}
+
 fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merged {
+    if matches!(op, Op::Required(_)) && !text.contains("reqAttrs") {
+        return Merged::Unchanged;
+    }
     let wants: &[Want] = match op {
         Op::Values(w) => w,
-        Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) => &[],
+        Op::Remove(_) | Op::ReplaceData(_) | Op::Picture(..) | Op::Required(_) => &[],
     };
     // Fresh data, where none exists yet (declared with the `xfa` prefix).
     let fresh_children = |warnings: &mut Vec<String>| match op {
@@ -139,6 +222,9 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
         .descendants()
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(XFA_DATA_NS))
         .or_else(|| parsed.descendants().find(|n| is(n, "datasets")));
+    if let Op::Required(root) = op {
+        return datasets.map_or(Merged::Unchanged, |ds| required_attributes(src, shift, ds, root, warnings));
+    }
     let mut edits = Vec::new();
     let mut data = None;
     match datasets {
@@ -177,6 +263,7 @@ fn merge(text: &str, within: Within, op: Op, warnings: &mut Vec<String>) -> Merg
     }
     if let Some(data) = data {
         match op {
+            Op::Required(_) => return Merged::Unchanged,
             Op::Values(w) => merge_values(src, data, w, &mut edits, warnings),
             Op::ReplaceData(nodes) => {
                 // Everything between the start and end tags; `<xfa:data/>` opens up. Written
