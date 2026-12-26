@@ -17,6 +17,7 @@ mod find_text;
 mod form_bulk;
 mod hostile_args;
 mod image_opacity;
+mod linearized_save;
 mod link_javascript;
 mod list_selection;
 mod model_3d;

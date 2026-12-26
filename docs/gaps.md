@@ -414,7 +414,7 @@ update the numbers.
 ### 22. PDF 2.0 extras, linearization, Arlington validation
 
 - **Missing:** UTF-8 text strings, associated files (`/AF`), document parts, structure namespaces;
-  linearized save (Fast Web View); deterministic save; structural validation against the Arlington
+  a desktop control for linearized save (Fast Web View; the tool and CLI write it); deterministic save; structural validation against the Arlington
   model.
 - **Estimate:** 20–35 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 

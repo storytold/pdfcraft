@@ -1757,7 +1757,7 @@ fn files_for_combine_are_made_into_pdfs_and_pdfs_pass_through() {
     assert!(matches!(err, EditError::Source(m) if m.starts_with("archive.zip: this file type can't be converted")));
 }
 
-fn protected(user: &str, owner: &str, permissions: i32) -> Arc<Vec<u8>> {
+pub(crate) fn protected(user: &str, owner: &str, permissions: i32) -> Arc<Vec<u8>> {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(2))).unwrap();
     doc.set_encryption_legacy(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
@@ -12971,7 +12971,7 @@ fn an_edited_rebuilt_file_reaching_two_generations_is_saved_before_it_is_signed_
 
 /// A one-page document whose only signature field is signed and named with `len` bytes. The
 /// signature field walk reads names of up to 4096 bytes and passes longer ones over.
-fn signed_field_named(len: usize) -> Vec<u8> {
+pub(crate) fn signed_field_named(len: usize) -> Vec<u8> {
     pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
@@ -12982,7 +12982,7 @@ fn signed_field_named(len: usize) -> Vec<u8> {
 }
 
 /// A PDF of `objs`, numbered from 1, with a cross-reference table.
-fn pdf_of(objs: &[String]) -> Vec<u8> {
+pub(crate) fn pdf_of(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
