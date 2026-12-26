@@ -836,7 +836,7 @@ fn apply_paragraph(ctx: &egui::Context, app: &mut PdfCraftApp, ed: &mut LineEdit
                     changed = true;
                 }
                 FontPick::Resource(resource) => {
-                    ed.font_resource = Some(resource);
+                    ed.choose_resource(resource);
                     changed = true;
                 }
                 FontPick::Family(f) => {

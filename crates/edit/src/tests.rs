@@ -11797,6 +11797,23 @@ fn a_range_weight_is_checked_against_the_range_resource() {
     }
 }
 
+/// A range's standard family that its own font resource is not in is a family conflict: the
+/// refusal says so instead of sending the caller to pick a weight and slant it already matches.
+#[test]
+fn a_range_family_the_range_resource_is_not_in_is_named_as_a_family_conflict() {
+    let mut doc = styled_text_page("Helvetica");
+    let before = page_content_bytes(&doc, 0);
+    let mut range = weight_range(None, None, Some("F4"));
+    range.family = Some((crate::added::Family::Times, false, false));
+    let style = BlockStyle { ranges: vec![range], ..Default::default() };
+    let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style) else {
+        panic!("a Times range must not be drawn in the Helvetica F4");
+    };
+    assert!(message.contains("F4") && message.contains("standard family"), "{message}");
+    assert!(!message.contains("weight and slant"), "{message}");
+    assert_eq!(page_content_bytes(&doc, 0), before, "a refused range changes nothing");
+}
+
 /// #7275 review: when the paragraph's resource already has the weight a range asks for, the
 /// source's non-standard family plays no part; a resource without it is still refused.
 #[test]

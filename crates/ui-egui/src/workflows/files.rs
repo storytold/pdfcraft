@@ -364,8 +364,8 @@ impl PdfCraftApp {
                 if let Some(mut ed) = self.views.get(index).and_then(|v| v.session.line_editor.clone()).filter(|ed| ed.page == page) {
                     // The font just loaded is the one the user wants: apply it to the paragraph, as
                     // choosing it from the document-font menu does, instead of only registering it (#2591).
-                    if resource.is_some() {
-                        ed.font_resource = resource;
+                    if let Some(resource) = resource {
+                        ed.choose_resource(resource);
                         self.apply_line_format(ctx, index, ed);
                     }
                 } else if let Some(resource) = resource {

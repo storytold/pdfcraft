@@ -1108,6 +1108,14 @@ fn apply_range_styles<'a>(
                         && italic.is_none_or(|italic| italic == face.style.italic);
                     if has {
                         Ok(true)
+                    } else if range.resource.is_some() && family.is_some_and(|family| face.family != Some(family)) {
+                        Err(EditError::Invalid(format!(
+                            "The selected font {resource:?} is not in the requested standard family. Remove the font choice or select a standard family without choosing a page font."
+                        )))
+                    } else if range.resource.is_some() {
+                        Err(EditError::Invalid(format!(
+                            "The selected font {resource:?} does not have the requested style. Choose a font with that weight and slant, or select a standard family."
+                        )))
                     } else {
                         Err(EditError::Invalid(format!(
                             "a range's font, bold or italic cannot change {whose} font resource {resource:?}: set font_resource on the range to a font of that face"
