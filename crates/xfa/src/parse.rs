@@ -103,7 +103,13 @@ fn image_text_of(n: XmlNode) -> Option<Vec<u8>> {
 }
 
 fn text_of(n: XmlNode) -> String {
+    text_of_checked(n).0
+}
+
+/// The text of `n` as [`text_of`] reads it, and whether it was cut at [`MAX_TEXT`].
+fn text_of_checked(n: XmlNode) -> (String, bool) {
     let mut s = String::new();
+    let mut cut = false;
     for d in n.descendants() {
         if d.is_text()
             && let Some(t) = d.text()
@@ -111,11 +117,12 @@ fn text_of(n: XmlNode) -> String {
             s.push_str(t);
             if s.len() > MAX_TEXT {
                 s.truncate(s.char_indices().take_while(|(i, _)| *i < MAX_TEXT).last().map_or(0, |(i, c)| i + c.len_utf8()));
+                cut = true;
                 break;
             }
         }
     }
-    s
+    (s, cut)
 }
 
 fn parse_margin(n: Option<XmlNode>) -> Margin {
@@ -1029,13 +1036,14 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
 /// and tell the caller that the condition could not be evaluated.
 fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
     let Some(script) = child(b, "script") else { return true };
-    let source = text_of(script);
+    let (source, cut) = text_of_checked(script);
     let code = source.trim();
-    if code.is_empty() {
+    if code.is_empty() && !cut {
         return true;
     }
     let kind = script.attribute("contentType").unwrap_or("application/x-formcalc").trim();
-    if script.attribute("runAt") != Some("server") {
+    // A script cut short is not the whole expression, so it is not read as a constant.
+    if !cut && script.attribute("runAt") != Some("server") {
         if kind.eq_ignore_ascii_case("application/x-javascript")
             || kind.eq_ignore_ascii_case("text/javascript")
             || kind.eq_ignore_ascii_case("application/javascript")

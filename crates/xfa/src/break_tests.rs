@@ -369,8 +369,25 @@ fn false_breaks_leave_the_next_condition_in_charge_of_the_target_and_mode() {
     let laid = layout_xml(&form(&body, "")).unwrap();
     assert_eq!(names(&laid), [vec!["before", "inside", "after"]]);
     assert!(left_of(&laid, 0, "inside").unwrap() > left_of(&laid, 0, "before").unwrap());
+    let inside = left_of(&laid, 0, "inside").unwrap();
+    assert!((inside - 5.5 * 72.0).abs() < 0.01, "inside is in the area with id right: {inside}");
     assert_eq!(left_of(&laid, 0, "after"), left_of(&laid, 0, "inside"));
     assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+}
+
+#[test]
+fn a_break_condition_cut_short_is_not_read_as_a_constant() {
+    for tag in ["breakBefore", "breakAfter"] {
+        let script = format!("false{};true", " ".repeat((1 << 20) + 1));
+        let body = format!(
+            r#"{}<subform layout="tb"><{tag} targetType="pageArea"><script contentType="application/x-javascript">{script}</script></{tag}>{}</subform>"#,
+            field("first"),
+            field("second")
+        );
+        let laid = layout_xml(&form(&body, "")).unwrap();
+        assert_ne!(names(&laid), [vec!["first", "second"]], "{tag}: the break is kept");
+        assert!(laid.warnings.iter().any(|w| w.contains("break condition")), "{tag}: {:?}", laid.warnings);
+    }
 }
 
 #[test]
