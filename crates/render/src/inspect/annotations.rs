@@ -314,6 +314,12 @@ impl<'a> Inspector<'a> {
             };
             let in_reply_to = d.get(b"IRT").ok().and_then(|o| self.dict(o)).and_then(|p| self.text(p, b"NM"));
             let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
+            // Only a reply sets a state (ISO 32000-2 §12.5.6.3: a state change's `/IRT` refers to
+            // the annotation it sets), so a note of its own with `/StateModel` (which some editors
+            // write on every note) or `/State` is a comment. `/IRT` counts as written, a direct
+            // null being none (§7.3.9), so a state reply whose comment is gone stays one (keep in
+            // step with `pdfcraft_annot::summaries`).
+            let replies = d.get(b"IRT").is_ok_and(|o| !matches!(o, Object::Null));
             let fill_sign = self.is_fill_sign(d, &subtype);
             // Keep in step with `pdfcraft_annot::summaries`.
             let key: &[u8] = if subtype == "Line" { b"L" } else { b"Vertices" };
@@ -371,7 +377,7 @@ impl<'a> Inspector<'a> {
                 rect,
                 color,
                 index,
-                state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
+                state: if replies { state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()) } else { None },
                 quads,
                 locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
                 intent: self.name(d, b"IT"),

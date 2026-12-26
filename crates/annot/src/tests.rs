@@ -310,6 +310,38 @@ fn a_state_model_without_a_state_is_the_default_state() {
     assert_eq!(list(&doc, 0)[fresh].reference(b"IRT"), annots(&doc, p)[0].as_ref());
 }
 
+/// #11203: only a reply sets a state (ISO 32000-2 §12.5.6.3). A note of its own with
+/// `/StateModel` or `/State`, as some editors write on every note, or with `/IRT null`, has none,
+/// for the reader as for the writer: Bob's second status on it replies to his first. A state reply
+/// whose comment is gone keeps its state.
+#[test]
+fn a_note_without_irt_has_no_state() {
+    let mut doc = fixture();
+    let note = add_annotation(&mut doc, &new(0, Shape::Note { at: [100.0, 100.0], icon: NoteIcon::Comment }), &meta("n")).unwrap();
+    let accepted = add_annotation(&mut doc, &new(0, Shape::Note { at: [200.0, 100.0], icon: NoteIcon::Comment }), &meta("a")).unwrap();
+    let orphan = add_reply(&mut doc, 0, 0, "", "Bob", &meta("o")).unwrap();
+    let p = page_refs(&doc).unwrap()[0];
+    let at = |doc: &Document, i: usize| annots(doc, p)[i].as_ref().unwrap();
+    doc.update_dict(at(&doc, note), |d| d.set(b"StateModel".to_vec(), PdfString::text("Review"))).unwrap();
+    doc.update_dict(at(&doc, accepted), |d| {
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"State".to_vec(), PdfString::text("Accepted"));
+        d.set(b"IRT".to_vec(), Object::Null);
+    })
+    .unwrap();
+    doc.update_dict(at(&doc, orphan), |d| {
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d.set(b"IRT".to_vec(), Object::Ref(ObjRef::new(999, 0)));
+    })
+    .unwrap();
+    let state = |doc: &Document, i: usize| summaries(doc).into_iter().find(|s| s.index == i).unwrap().state;
+    assert_eq!((state(&doc, note), state(&doc, accepted)), (None, None));
+    assert!(state(&doc, orphan).is_some(), "a state reply whose comment is gone");
+    let first = set_review_state(&mut doc, 0, note, ReviewState::Accepted, "Bob", &meta("s1")).unwrap();
+    let second = set_review_state(&mut doc, 0, note, ReviewState::Rejected, "Bob", &meta("s2")).unwrap();
+    assert_eq!(list(&doc, 0)[second].reference(b"IRT"), Some(at(&doc, first)));
+}
+
 /// A third change replies to the second, not the first; and Bob's status on another comment
 /// is never the one his next change on this comment replies to.
 #[test]

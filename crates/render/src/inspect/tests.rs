@@ -1298,6 +1298,38 @@ fn a_reply_finds_its_comment_through_a_reference_chain_and_a_shared_array() {
     }
 }
 
+/// #11203: only a reply sets a state (ISO 32000-2 §12.5.6.3), so a note of its own with
+/// `/StateModel` or `/State`, as some editors write on every note, or with `/IRT null`, is a
+/// comment, and a status set on it is listed. A state reply whose comment is gone is still no
+/// comment.
+#[test]
+fn a_note_without_irt_is_a_comment_whatever_its_state() {
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >> endobj\n\
+             4 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (review model) /StateModel (Review) >> endobj\n\
+             5 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (accepted) /StateModel (Review) /State (Accepted) >> endobj\n\
+             6 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (null) /StateModel (Marked) /IRT null >> endobj\n\
+             7 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /Contents (orphan) /StateModel (Review) /IRT 99 0 R >> endobj\n\
+             8 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 1 1] /T (Bob) /StateModel (Review) /State (Rejected) /IRT 4 0 R /F 30 >> endobj\n\
+             trailer << /Root 1 0 R >>\n%%EOF";
+    let mut doc = Document::load_mem(pdf.as_bytes()).expect("loads");
+    let mut saved = Vec::new();
+    doc.save_to(&mut saved).expect("saves");
+    let lazy = LazyStructure::new(Arc::new(saved), None).expect("opens");
+    let page = PageInfo { width: 200.0, height: 200.0, crop: [0.0, 0.0, 200.0, 200.0], rotation: 0, label: String::new() };
+    for reader in [&doc as &dyn Structure, &lazy] {
+        let mut info = DocInfo { pages: vec![page.clone()], ..Default::default() };
+        Inspector::new(reader).fill(&mut info);
+        let notes = &info.annotations;
+        let mut comments: Vec<&str> = notes.iter().filter(|a| a.is_comment()).filter_map(|a| a.contents.as_deref()).collect();
+        comments.sort_unstable();
+        assert_eq!(comments, ["accepted", "null", "review model"], "{notes:?}");
+        let note = notes.iter().find(|a| a.contents.as_deref() == Some("review model")).expect("listed");
+        assert_eq!(ReviewStates::new(notes).statuses(note), [("Bob", "Rejected")]);
+    }
+}
+
 /// A conversion rejected as too long, or trimmed short or to nothing, still spends the raw
 /// length, so a string many entries share is converted only a few times.
 #[test]
