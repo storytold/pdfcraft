@@ -286,7 +286,8 @@ pub fn rotate_pages(doc: &mut Document, indices: &[usize], degrees: i64) -> Resu
 pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), OrganizeError> {
     let all = walk(doc)?;
     check(indices, all.len())?;
-    let keep: Vec<(ObjRef, Dict)> = all.iter().enumerate().filter(|(i, _)| !indices.contains(i)).map(|(_, p)| p.clone()).collect();
+    let deleted: std::collections::HashSet<usize> = indices.iter().copied().collect();
+    let keep: Vec<(ObjRef, Dict)> = all.iter().enumerate().filter(|(i, _)| !deleted.contains(i)).map(|(_, p)| p.clone()).collect();
     if keep.is_empty() {
         return Err(OrganizeError::WouldRemoveAllPages);
     }
@@ -295,7 +296,8 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
     // The deleted pages go for good: bookmarks, links and widgets that still point at one would
     // otherwise keep it, with its content, in the saved file. Their form widgets leave the form,
     // and bookmarks and links that went to them lose that destination.
-    let gone: Vec<ObjRef> = all.iter().map(|(r, _)| *r).filter(|r| !keep.iter().any(|(k, _)| k == r)).collect();
+    let kept: std::collections::HashSet<ObjRef> = keep.iter().map(|(k, _)| *k).collect();
+    let gone: Vec<ObjRef> = all.iter().map(|(r, _)| *r).filter(|r| !kept.contains(r)).collect();
     // A widget a kept page still lists stays in the form: one signature widget can sit in the
     // /Annots of every page (a signature placed on all pages), and a page shows the
     // annotations its /Annots lists (ISO 32000-2 §7.7.3.3, Table 31), so the field stays among
@@ -358,7 +360,7 @@ fn page_annots(doc: &Document, page: ObjRef) -> Vec<Object> {
 /// A bookmark left with no destination and no surviving children is removed from the outline; one
 /// with surviving children stays as a heading for them.
 fn drop_destinations_to(doc: &mut Document, gone: &[ObjRef], keep: &[(ObjRef, Dict)]) -> Result<(), OrganizeError> {
-    let dead_names = drop_named_destinations(doc, gone)?;
+    let dead_names: HashSet<Vec<u8>> = drop_named_destinations(doc, gone)?.into_iter().collect();
     let mut holders = outline::items(doc);
     let outline_items: HashSet<ObjRef> = holders.iter().copied().collect();
     for (p, _) in keep {

@@ -6777,6 +6777,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-model",
  "pdfcraft-oracle",
+ "tempfile",
  "thiserror 2.0.21",
 ]
 

@@ -32,7 +32,7 @@ pub fn add_attachment(
     if name.is_empty() {
         return Err(OrganizeError::Invalid("the attachment needs a file name".into()));
     }
-    let mut all = entries(doc);
+    let mut all = entries_whole(doc)?;
     let taken: Vec<String> = all.iter().map(|(k, _)| PdfString::literal(k.clone()).to_text()).collect();
     let mut key = name.clone();
     let mut n = 2;
@@ -75,7 +75,7 @@ pub fn add_attachment(
 /// Remove the document-level attachment whose name-tree key is `key`. The embedded stream is
 /// left for the writer's garbage collection, as with every other removal.
 pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeError> {
-    let mut all = entries(doc);
+    let mut all = entries_whole(doc)?;
     let before = all.len();
     all.retain(|(k, _)| PdfString::literal(k.clone()).to_text() != key);
     if all.len() == before {
@@ -87,7 +87,7 @@ pub fn delete_attachment(doc: &mut Document, key: &str) -> Result<(), OrganizeEr
 /// Set or clear the description of a document-level attachment without replacing its file
 /// specification or embedded stream.
 pub fn set_attachment_description(doc: &mut Document, key: &str, description: Option<&str>) -> Result<(), OrganizeError> {
-    let mut all = entries(doc);
+    let mut all = entries_whole(doc)?;
     let Some((_, value)) = all.iter_mut().find(|(name, _)| PdfString::literal(name.clone()).to_text() == key) else {
         return Err(OrganizeError::Invalid(format!("there is no attachment named {key}")));
     };
@@ -115,19 +115,34 @@ pub fn set_attachment_description(doc: &mut Document, key: &str, description: Op
     Ok(())
 }
 
-/// The `/EmbeddedFiles` entries (key, file specification), in tree order.
+/// The `/EmbeddedFiles` entries (key, file specification), in tree order, as far as the tree
+/// reader's limits go (for listing).
 pub(crate) fn entries(doc: &Document) -> Vec<(Vec<u8>, Object)> {
+    read_entries(doc).0
+}
+
+/// Every `/EmbeddedFiles` entry, for rewriting the tree: an error when the tree is too large to
+/// read whole, since writing back the part that was read would drop the rest.
+pub(crate) fn entries_whole(doc: &Document) -> Result<Vec<(Vec<u8>, Object)>, OrganizeError> {
+    match read_entries(doc) {
+        (all, true) => Ok(all),
+        (_, false) => Err(OrganizeError::Invalid("the document has too many attachments to change them safely".into())),
+    }
+}
+
+/// The `/EmbeddedFiles` entries, and whether the tree was read whole.
+fn read_entries(doc: &Document) -> (Vec<(Vec<u8>, Object)>, bool) {
     let Some(tree) = doc
         .root()
         .and_then(|r| doc.get(r).as_dict().cloned())
         .and_then(|c| c.get(b"Names").map(|n| doc.resolve(n)))
         .and_then(|n| n.as_dict().and_then(|d| d.get(b"EmbeddedFiles").cloned()))
     else {
-        return Vec::new();
+        return (Vec::new(), true);
     };
     let mut out = Vec::new();
-    name_tree_entries(doc, &tree, 0, &mut std::collections::HashSet::new(), &mut out);
-    out
+    let whole = name_tree_entries(doc, &tree, 0, &mut crate::import::Seen::new(), &mut out);
+    (out, whole)
 }
 
 /// Drop `/EmbeddedFiles` from the catalog's `/Names` (and `/Names` itself when nothing is left).

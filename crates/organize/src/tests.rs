@@ -2569,6 +2569,22 @@ fn bookmarks_name_their_pages_through_every_kind_of_destination() {
     assert_eq!(listed, ["Named@Some(0)", "GoTo@Some(1)", "Appendix@Some(1)", "Hi@Some(1)", "Padded@None"]);
 }
 
+/// A destination tree whose `/Kids` names an array as a node, and that array again as another
+/// node's `/Kids`, still finds the destination in it.
+#[test]
+fn a_destination_under_a_kids_array_named_as_a_node_is_found() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R /Names << /Dests << /Kids [6 0 R << /Kids 6 0 R >>] >> >> >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Outlines /First 5 0 R /Last 5 0 R /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Title (Named) /Parent 3 0 R /Dest (intro) >>".into(),
+        "[<< /Names [(intro) [4 0 R /Fit]] >>]".into(),
+    ];
+    let d = open(build(&objs, "/Root 1 0 R"));
+    assert_eq!(crate::bookmarks(&d)[0].page, Some(0));
+}
+
 /// Only a go-to's `/D` is a page of this document. A remote go-to's names a page or destination of
 /// the other file (ISO 32000-2 §12.6.4.3), so `[1 /Fit]` there is not this file's page 2, and a
 /// destination name is not looked up here; neither is any other action's `/D`. An action without
@@ -4235,8 +4251,9 @@ fn extract_still_prunes_separate_resources_when_many_pages_share_a_type3_font() 
 #[test]
 fn extract_type3_shared_xobjects_matches_poppler_pixels() {
     let pdftoppm = pdfcraft_oracle::or_skip!(pdfcraft_oracle::pdftoppm());
-    let dir = std::env::temp_dir().join(format!("pdfcraft-type3-extract-{}", std::process::id()));
-    std::fs::create_dir_all(&dir).unwrap();
+    // A fresh private directory: a predictable shared path could be prepared by another user.
+    let tmp = tempfile::tempdir().unwrap();
+    let dir = tmp.path();
     let fixtures = [
         doc_type3_shared_xobjects("<< /XObject 6 0 R >>"),
         doc_type3_shared_xobjects("5 0 R"),
@@ -4260,7 +4277,7 @@ fn extract_type3_shared_xobjects_matches_poppler_pixels() {
         assert!(before.iter().filter(|&&v| v < 200).count() > 2500, "the source contains a drawn glyph");
         assert_eq!(after, before, "extraction must keep every rendered pixel in fixture {i}");
     }
-    std::fs::remove_dir_all(dir).unwrap();
+    tmp.close().unwrap();
 }
 
 /// A page listed twice whose widget's field keeps `/Kids` as an array object of its own: the
@@ -5344,6 +5361,170 @@ fn contents_pieces_join_with_a_space_across_a_trailing_comment() {
     let mut ctrl_names = xobject_names(&extracted_ctrl, 0);
     ctrl_names.sort();
     assert_eq!(ctrl_names, [b"ImHidden".to_vec(), b"ImShown".to_vec()]);
+}
+
+/// Many attachments of one name are numbered in one pass: each duplicate resumes after the last
+/// number handed out instead of trying every number below it again (CodeRabbit).
+#[test]
+fn duplicate_attachment_names_are_numbered_in_linear_work() {
+    let mut dst = Document::new_empty();
+    let entries: Vec<(Vec<u8>, Object)> = (0..2_000).map(|_| (b"a.txt".to_vec(), Object::Null)).collect();
+    crate::import::set_attachments(&mut dst, entries).unwrap();
+    let names = crate::attachment_keys(&dst);
+    assert_eq!(names.len(), 2_000);
+    let mut seen = std::collections::HashSet::new();
+    assert!(names.iter().all(|n| seen.insert(n.clone())), "names are unique");
+}
+
+/// A name tree whose nodes share one indirect `/Kids` array of direct children reads it once,
+/// not once per node: a cyclic or shared array would otherwise be read exponentially often.
+#[test]
+fn a_shared_name_tree_kids_array_is_read_once() {
+    let mut doc = Document::new_empty();
+    let mut leaf = Dict::new();
+    leaf.set(b"Names".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal(b"k".to_vec())), Object::Int(1)]));
+    let kids = doc.add(Object::Array(vec![Object::Dict(leaf); 1]));
+    // 30 levels of nodes, each pointing at the same array of 2 direct nodes that point back at it.
+    let mut node = Dict::new();
+    node.set(b"Kids".to_vec(), Object::Ref(kids));
+    let inner = Object::Dict(node.clone());
+    doc.set(kids, Object::Array(vec![inner.clone(), inner]));
+    let mut out = Vec::new();
+    crate::take_work();
+    crate::import::name_tree_entries(&doc, &Object::Dict(node), 0, &mut crate::import::Seen::new(), &mut out);
+    assert!(crate::take_work() <= 4, "the shared array was read again");
+}
+
+/// The same for the import's name-tree walk: a shared `/Kids` array first met past the depth
+/// limit is read again from a shallower node.
+#[test]
+fn a_shared_name_tree_kids_array_first_met_deep_is_read_again_shallower() {
+    let mut doc = Document::new_empty();
+    let mut leaf = Dict::new();
+    leaf.set(b"Names".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal(b"deep".to_vec())), Object::Int(7)]));
+    let shared = doc.add(Object::Array(vec![Object::Dict(leaf)]));
+    let mut node = Dict::new();
+    node.set(b"Kids".to_vec(), Object::Ref(shared));
+    // The innermost node sits at depth 32: it reads the array, whose entries are past the limit.
+    for _ in 0..31 {
+        let mut up = Dict::new();
+        up.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(node)]));
+        node = up;
+    }
+    let mut near = Dict::new();
+    near.set(b"Kids".to_vec(), Object::Ref(shared));
+    let mut root = Dict::new();
+    root.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(node), Object::Dict(near)]));
+    let mut out = Vec::new();
+    crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out);
+    assert_eq!(out, vec![(b"deep".to_vec(), Object::Int(7))]);
+}
+
+/// A direct child of a shared indirect `/Kids` array, read at depth 32 (its own `/Kids` cut), lists
+/// its `/Names` once when a shallower node reads the array again, and that revisit still reaches
+/// the `/Kids` the limit cut.
+#[test]
+fn a_shared_kids_array_lists_a_direct_childs_names_once() {
+    let key = |k: &[u8]| Object::String(pdfcraft_cos::PdfString::literal(k.to_vec()));
+    let mut doc = Document::new_empty();
+    let mut below = Dict::new();
+    below.set(b"Names".to_vec(), Object::Array(vec![key(b"below"), Object::Int(2)]));
+    let mut child = Dict::new();
+    child.set(b"Names".to_vec(), Object::Array(vec![key(b"child"), Object::Int(1)]));
+    child.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(below)]));
+    let shared = doc.add(Object::Array(vec![Object::Dict(child)]));
+    let mut node = Dict::new();
+    node.set(b"Kids".to_vec(), Object::Ref(shared));
+    // The innermost node sits at depth 31: the array's child at depth 32 is read, its kids are cut.
+    for _ in 0..30 {
+        let mut up = Dict::new();
+        up.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(node)]));
+        node = up;
+    }
+    let mut near = Dict::new();
+    near.set(b"Kids".to_vec(), Object::Ref(shared));
+    let mut root = Dict::new();
+    root.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(node), Object::Dict(near)]));
+    let mut out = Vec::new();
+    crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out);
+    out.sort_by(|a, b| a.0.cmp(&b.0));
+    assert_eq!(out, vec![(b"below".to_vec(), Object::Int(2)), (b"child".to_vec(), Object::Int(1))]);
+}
+
+/// A `/Kids` entry naming an array (no node) doesn't keep that array from being read as another
+/// node's `/Kids`: the leaf in it is still found.
+#[test]
+fn a_kids_array_named_as_a_node_is_still_read_as_kids() {
+    let mut doc = Document::new_empty();
+    let mut leaf = Dict::new();
+    leaf.set(b"Names".to_vec(), Object::Array(vec![Object::String(pdfcraft_cos::PdfString::literal(b"k".to_vec())), Object::Int(1)]));
+    let shared = doc.add(Object::Array(vec![Object::Dict(leaf)]));
+    let mut node = Dict::new();
+    node.set(b"Kids".to_vec(), Object::Ref(shared));
+    let mut root = Dict::new();
+    root.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(shared), Object::Dict(node)]));
+    let mut out = Vec::new();
+    assert!(crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out));
+    assert_eq!(out, vec![(b"k".to_vec(), Object::Int(1))]);
+}
+
+/// A `/Names` array of unusable keys shared by many leaves is not examined without end: every
+/// pair counts against the read's limit, and the read says it stopped short.
+#[test]
+fn a_shared_names_array_of_unusable_keys_is_examined_within_a_limit() {
+    let mut doc = Document::new_empty();
+    let pairs = doc.add(Object::Array(vec![Object::Int(1); 4_000]));
+    let mut leaf = Dict::new();
+    leaf.set(b"Names".to_vec(), Object::Ref(pairs));
+    let mut root = Dict::new();
+    root.set(b"Kids".to_vec(), Object::Array(vec![Object::Dict(leaf); 1_000]));
+    let mut out = Vec::new();
+    let whole = crate::import::name_tree_entries(&doc, &Object::Dict(root), 0, &mut crate::import::Seen::new(), &mut out);
+    assert!(!whole, "the read stopped at its limit");
+    assert!(out.is_empty());
+}
+
+/// An attachment tree too large to read whole is not rewritten from the part that was read:
+/// adding or removing an attachment is refused and every attachment stays.
+#[test]
+fn an_attachment_tree_past_the_read_limits_is_not_rewritten() {
+    let mut d = doc_a();
+    let entries: Vec<(Vec<u8>, Object)> =
+        (0..=crate::import::MAX_NAME_TREE_ENTRIES).map(|i| (format!("{i:06}").into_bytes(), Object::Null)).collect();
+    crate::import::set_attachments(&mut d, entries).unwrap();
+    let tree = |d: &Document| {
+        let names = d.resolve(d.get(d.root().unwrap()).as_dict().unwrap().get(b"Names").unwrap());
+        names.as_dict().unwrap().get(b"EmbeddedFiles").cloned()
+    };
+    let before = tree(&d);
+    assert!(crate::add_attachment(&mut d, "new.txt", b"x", None, None, None).is_err());
+    assert!(crate::delete_attachment(&mut d, "000000").is_err());
+    assert_eq!(tree(&d), before, "the tree was rewritten");
+}
+
+/// A long title shared by many bookmarks is decoded once per listing, not once per bookmark.
+#[test]
+fn a_shared_bookmark_title_is_decoded_once() {
+    let n = 50;
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".into(),
+        "<< /Type /Pages /Kids [4 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        format!("<< /Type /Outlines /First 6 0 R /Last {} 0 R /Count {n} >>", 5 + n),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "(  Shared title  )".into(),
+    ];
+    for i in 0..n {
+        let id = 6 + i;
+        let prev = if i > 0 { format!(" /Prev {} 0 R", id - 1) } else { String::new() };
+        let next = if i + 1 < n { format!(" /Next {} 0 R", id + 1) } else { String::new() };
+        objs.push(format!("<< /Title 5 0 R /Parent 3 0 R{prev}{next} >>"));
+    }
+    let d = open(build(&objs, "/Root 1 0 R"));
+    crate::take_work();
+    let listed = crate::bookmarks(&d);
+    assert!(crate::take_work() < n, "the title was decoded per bookmark");
+    assert_eq!(listed.len(), n);
+    assert!(listed.iter().all(|b| b.title == "Shared title"));
 }
 
 /// Intro (closed, red bold, at a point) > [Part (italic, FitH), Figure (FitR)], then Results.
