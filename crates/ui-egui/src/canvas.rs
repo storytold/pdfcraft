@@ -390,7 +390,8 @@ pub struct PageSession {
     /// The box a click switched to while another paragraph was being edited: it opens once the
     /// queued edit has applied, so its index and geometry come from the document it now is (#2022).
     /// It is held as the paragraph's text and box, not an index: the edit can regroup the page.
-    pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey, egui::Pos2)>,
+    /// The click is held in the page's user space, so the page may move meanwhile (#10957).
+    pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey, [f64; 2])>,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
     pub(crate) objects: crate::object_ui::ObjectSelection,

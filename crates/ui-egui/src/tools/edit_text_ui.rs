@@ -41,6 +41,7 @@ mod layout;
 
 pub(crate) use background::TextBackground;
 use draft::{ParagraphCover, ParagraphText};
+use image::screen_to_user;
 pub use image::{CropMode, ImageAction, ImageSelection};
 pub(crate) use image::{
     PictureMenu, delete_picture, flip_user_axis, picture_context, picture_controls, picture_menu, picture_parts, picture_press, user_to_screen,
@@ -304,8 +305,8 @@ pub struct LineEditor {
     max_width: f32,
     /// Current screen-space size. Recomputed from the current page transform before painting.
     size: f32,
-    /// Screen position of the opening click until the editor lays out its text (#10957).
-    opening_click: Option<Pos2>,
+    /// Where the opening click was, in the page's user space, until the editor lays out its text (#10957).
+    opening_click: Option<[f64; 2]>,
     /// Take the keyboard focus on the next frame.
     pub focus: bool,
     /// The Format text panel's values, and what the paragraph had (to send only changes).
@@ -926,8 +927,10 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
         return None;
     }
     let PressPhase::Release { start, pos, click, .. } = &press.phase else { return None };
+    let xf = session.page_xform(page, geo)?;
     if *click {
-        return open_by_click(session, doc, page, block, geo, *pos);
+        let (x, y) = screen_to_user(&xf, &doc.info, page, *pos);
+        return open_by_click(session, doc, page, block, geo, [x, y]);
     }
     if !movable(session, page) {
         return None;
@@ -935,7 +938,6 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     let delta = *pos - start.origin;
     // Translation must keep the selected source operators. Rewriting unchanged text
     // would also remove unrelated paragraphs that now overlap this one (#594).
-    let xf = session.page_xform(page, geo)?;
     doc.info.pages.get(page)?;
     let blocks = blocks_of(session, doc, page);
     let b = paragraph_box(&xf, &doc.info, page, blocks.get(block)?);
@@ -952,14 +954,15 @@ pub(crate) fn paragraph_press(session: &mut PageSession, doc: &pdfcraft_engine::
     })
 }
 
-/// A click on paragraph `block` of `page`.
+/// A click on paragraph `block` of `page`, at `at` in the page's user space: the paragraph may open in
+/// a later frame, when the page has scrolled or zoomed.
 fn open_by_click(
     session: &mut PageSession,
     doc: &pdfcraft_engine::Document,
     page: usize,
     block: usize,
     geo: PageGeometry<'_>,
-    at: Pos2,
+    at: [f64; 2],
 ) -> Option<Edit> {
     let blocks = page_blocks(session, doc, page);
     session.image_selection = None;
@@ -990,7 +993,7 @@ fn open_by_click(
 
 /// Open `block` on `page` in the inline editor. The box's geometry and source are read from the
 /// document's current inventory.
-fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>, at: Pos2) {
+fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page: usize, block: usize, geo: PageGeometry<'_>, at: [f64; 2]) {
     session.pending_text_open = None;
     let blocks = page_blocks(session, doc, page);
     let (Some(l), Some(xf)) = (blocks.get(block), session.page_xform(page, geo)) else { return };
@@ -1142,7 +1145,7 @@ fn open_waiting(
         && let at = user_to_screen(&xf, &doc.info, page, x, y)
         && let Some(block) = boxes.iter().rposition(|b| b.contains(at))
     {
-        open_editor(session, doc, page, block, geo, at);
+        open_editor(session, doc, page, block, geo, [x, y]);
     }
 }
 
@@ -1212,7 +1215,7 @@ fn width_frame(
     page: usize,
     framed: Option<(usize, &pdfcraft_engine::TextBlock, Rect)>,
     geo: PageGeometry<'_>,
-    clicked: &mut Option<(usize, Pos2)>,
+    clicked: &mut Option<(usize, [f64; 2])>,
 ) -> Option<Edit> {
     let info = &doc.info;
     let xf = session.page_xform(page, geo)?;
@@ -1241,7 +1244,8 @@ fn width_frame(
         && let at = body.view.to_screen(point)
         && b.contains(at)
     {
-        *clicked = Some((block, at));
+        let (x, y) = screen_to_user(&xf, info, page, at);
+        *clicked = Some((block, [x, y]));
     }
     let after = output.edit.events.iter().find_map(|event| match event {
         EditEvent::Commit { after, .. } | EditEvent::Set { after, .. } => Some(*after),
@@ -1506,7 +1510,8 @@ fn editor_session(
         let mut host = ParagraphHost { ctx: &ctx, ed: &mut *ed, faces: &faces, view: body.view, scale, width, origin, galley: None };
         // The page handled the opening press before the editor existed. Hit-test it
         // once with the same layout used for subsequent clicks.
-        if let Some(at) = host.ed.opening_click.take() {
+        if let Some([x, y]) = host.ed.opening_click.take() {
+            let at = user_to_screen(&xf, info, page, x, y);
             selection = TextSelection::caret_at(host.galley().cursor_from_pos(at - origin).index.0.min(len));
         }
         selection_before = selection;

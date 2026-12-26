@@ -108,7 +108,7 @@ pub(crate) fn user_to_screen(xf: &PageXform, info: &DocInfo, page: usize, x: f64
     xf.norm_to_screen(v[0] / xf.pw, v[1] / xf.ph)
 }
 
-fn screen_to_user(xf: &PageXform, info: &DocInfo, page: usize, pt: Pos2) -> (f64, f64) {
+pub(super) fn screen_to_user(xf: &PageXform, info: &DocInfo, page: usize, pt: Pos2) -> (f64, f64) {
     let (vx, vy) = xf.screen_to_view(pt);
     let Some(p) = info.pages.get(page) else { return (0.0, 0.0) };
     let u = p.view_to_user(vx, vy);
