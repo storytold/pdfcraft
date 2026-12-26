@@ -5807,6 +5807,42 @@ fn trailing_spaces_do_not_shift_centered_or_right_aligned_text() {
     assert!((left_edge("right", "TITLE   ") - (36.0 + w - ink)).abs() < 1e-6);
 }
 
+#[test]
+fn justified_draws_fill_the_line_but_only_justify_all_fills_the_last() {
+    let width = pdfcraft_fonts::helvetica_width("three four", 10.0) + 4.0;
+    let right = 36.0 + width;
+    let line_ends = |spans: &[text::Span]| {
+        let mut lines: Vec<(f64, f64)> = Vec::new();
+        for span in spans {
+            let end = span.x + span.face.width(span.text.trim_end_matches(' '));
+            match lines.last_mut() {
+                Some((baseline, previous)) if *baseline == span.baseline => *previous = previous.max(end),
+                _ => lines.push((span.baseline, end)),
+            }
+        }
+        lines.into_iter().map(|(_, end)| end).collect::<Vec<_>>()
+    };
+    let content = "one two three four  ";
+    let left = line_ends(&draw_spans(&one_draw(content, width, "left")));
+    assert_eq!(left.len(), 2);
+    let justify = line_ends(&draw_spans(&one_draw(content, width, "justify")));
+    assert_eq!(justify.len(), 2);
+    assert!((justify[0] - right).abs() < 1e-6 && justify[0] > left[0], "{justify:?}");
+    assert!((justify[1] - left[1]).abs() < 1e-6, "the final line stays ragged: {justify:?}");
+    let all = line_ends(&draw_spans(&one_draw(content, width, "justifyAll")));
+    assert_eq!(all.len(), 2);
+    assert!(all.iter().all(|end| (end - right).abs() < 1e-6), "{all:?}");
+
+    let rich = rich_draw_form(&format!("{width}pt"), "one <b>two</b> three four").replace("<p>", r#"<p style="text-align:justify-all">"#);
+    let spans = draw_spans(&rich);
+    assert!(spans.iter().any(|span| span.face.bold && span.text == "two"));
+    assert!(line_ends(&spans).iter().all(|end| (end - right).abs() < 1e-6), "{spans:?}");
+    assert_eq!(draw_spans(&one_draw("single", width, "justifyAll")), draw_spans(&one_draw("single", width, "left")));
+    // Both lines end a distinct paragraph, so neither should be stretched by ordinary justify.
+    let paragraphs = "one two\nthree four";
+    assert_eq!(draw_spans(&one_draw(paragraphs, width, "justify")), draw_spans(&one_draw(paragraphs, width, "left")));
+}
+
 /// `ready` is two events: `ref="$layout"` is layout:ready (`layoutReady`), anything else stays
 /// form:ready (`ready`), in the template and in the live form; page numbering is recognized.
 /// A field's page-number role comes from its layout:ready scripts, also when a form:ready script
