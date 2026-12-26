@@ -1,4 +1,4 @@
-//! Edit a PDF ▸ Add EMF drawing and Organize ▸ Insert EMF as page: pick a `.emf` file and hand it
+//! Edit PDF ▸ Add content ▸ EMF drawing and Pages ▸ Insert EMF as page…: pick a `.emf` file and hand it
 //! to the engine's `PlaceEmf` and `InsertEmfPage` edits, one undo step each.
 
 use craft::host::{PickRequest, Picked};
@@ -100,13 +100,19 @@ impl PdfCraftApp {
 fn refusal(name: &str, error: &EmfImportError) -> String {
     let args = [("name", name)];
     match error {
-        EmfImportError::TooLarge { .. } => i18n::fmt(tl!("{name} is too large to be a drawing (over 64 MB)."), &args),
+        EmfImportError::TooLarge { .. } => too_large(name),
         EmfImportError::TooComplex { .. } | EmfImportError::TooManyObjects { .. } => {
             i18n::fmt(tl!("{name} is too detailed to add to a page."), &args)
         }
         EmfImportError::BadSize(..) => i18n::fmt(tl!("{name} has no size that can be drawn."), &args),
         _ => i18n::fmt(tl!("{name} is not a readable EMF drawing; it may be damaged or another kind of file."), &args),
     }
+}
+
+/// The refusal for a file past the importer's size limit.
+fn too_large(name: &str) -> String {
+    let limit = format!("{} MB", MAX_INPUT_BYTES >> 20);
+    i18n::fmt(tl!("{name} is too large to be a drawing (over {limit})."), &[("name", name), ("limit", &limit)])
 }
 
 /// What the importer skipped or approximated, in plain words, or `None` when it carried it all.
@@ -142,9 +148,8 @@ fn left_out(notes: &EmfImportNotes) -> Option<String> {
 fn read_emf(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "drawing.emf".into());
     let limit = MAX_INPUT_BYTES as u64;
-    let too_large = || i18n::fmt(tl!("{name} is too large to be a drawing (over 64 MB)."), &[("name", &name)]);
     if std::fs::metadata(path).is_ok_and(|m| m.len() > limit) {
-        return Err(too_large());
+        return Err(too_large(&name));
     }
     // Read one byte past the cap so a file that grew since the check is still refused.
     let read = std::fs::File::open(path).and_then(|f| {
@@ -152,7 +157,7 @@ fn read_emf(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
         std::io::Read::read_to_end(&mut std::io::Read::take(f, limit + 1), &mut bytes).map(|_| bytes)
     });
     match read {
-        Ok(bytes) if bytes.len() as u64 > limit => Err(too_large()),
+        Ok(bytes) if bytes.len() as u64 > limit => Err(too_large(&name)),
         Ok(bytes) => Ok((name, bytes)),
         Err(e) => Err(i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &name), ("e", &e.to_string())])),
     }

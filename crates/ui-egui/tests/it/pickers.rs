@@ -1431,7 +1431,9 @@ fn pick_emf(command: &str, name: &str, bytes: &[u8]) -> (Rig, std::path::PathBuf
 
 #[test]
 fn add_emf_draws_on_the_current_page_in_one_undo_step() {
+    let before = emf_doc_bytes(harness(&[3]).state());
     let (mut h, dir) = pick_emf("edit.emf", "mark.emf", &synthetic_emf(&[]));
+    assert!(emf_doc_bytes(h.state()).len() > before.len(), "the drawing is in the document");
     assert_eq!(pages(h.state(), 0), 3, "a drawing on a page adds no page");
     assert_eq!(emf_undo_label(h.state()).as_deref(), Some("Add EMF drawing"));
     let said = support::shown_notice(&h).expect("the user is told it was added");
@@ -1572,7 +1574,7 @@ fn a_document_that_forbids_changes_refuses_an_emf_drawing() {
             h.steps(2);
             h.answer(Picked::Paths(vec![file.clone()]));
             let said = support::shown_notice(&h).unwrap_or_default();
-            assert!(!said.starts_with("Added"), "{command}: a refused drawing is not reported as added: {said}");
+            assert!(!said.is_empty() && !said.starts_with("Added"), "{command}: a refused drawing says so and is not reported as added: {said:?}");
         }
         assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
         assert_eq!(emf_undo_label(h.state()), None, "{command}: nothing was drawn");
