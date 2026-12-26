@@ -113,6 +113,12 @@ fn cases() -> Vec<Case> {
             applied: |a| a.default_mode == Mode::Sign,
         },
         Case {
+            name: "default tool",
+            page: "Documents and view",
+            edit: |h| choose(h, "Default tool", "Hand"),
+            applied: |a| a.default_tool == pdfcraft_ui_egui::DefaultTool::Hand,
+        },
+        Case {
             name: "layout and continuous on the active view",
             page: "Documents and view",
             edit: |h| {

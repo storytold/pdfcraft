@@ -160,6 +160,7 @@ impl PdfCraftApp {
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
             default_mode: Some(self.default_mode),
+            default_tool: Some(self.default_tool),
             default_layout: Some(canvas::display_token(self.view_defaults.display, self.view_defaults.continuous).to_string()),
             combine_columns: Some(self.combine_columns.clone()),
             combine_view: Some(self.combine_view.as_str().to_string()),
@@ -411,6 +412,11 @@ impl PdfCraftApp {
         }
         if let Some(mode) = s.default_mode {
             self.default_mode = mode;
+        }
+        // The saved default tool is also the tool PdfCraft starts with.
+        if let Some(tool) = s.default_tool {
+            self.default_tool = tool;
+            self.quick_tool = tool.quick_tool();
         }
         if let Some((layout, continuous)) = s.default_layout.as_deref().and_then(canvas::parse_display_token) {
             (self.view_defaults.display, self.view_defaults.continuous) = (layout, continuous);

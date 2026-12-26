@@ -1441,6 +1441,67 @@ fn opening_into_read_mode_puts_the_tool_down() {
     assert_eq!(h.state().quick_tool, QuickTool::Select, "no tool stays active behind the hidden toolbar");
 }
 
+/// With Hand as the default tool (#6235), Read mode puts the tool in use down to the Hand tool, not
+/// to Select: entering it from another tool, from an editing tool, and opening a document into it.
+#[test]
+fn read_mode_puts_the_tool_down_to_the_default_tool() {
+    use pdfcraft_ui_egui::{DefaultTool, Mode, QuickTool};
+    let mut h = harness(|app| {
+        app.default_tool = DefaultTool::Hand;
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    for tool in ["highlight", "select", "edit-text"] {
+        h.set_option("quick", tool).unwrap();
+        run_command(&mut h, "view.read_mode");
+        h.run_steps(3);
+        assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Hand), "Read mode from {tool}");
+        run_command(&mut h, "view.read_mode");
+        h.run_steps(2);
+        assert_eq!(h.state().mode, Mode::AllTools);
+    }
+    h.set_option("quick", "select").unwrap();
+    h.set_option("default-mode", "read").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "again.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(3);
+    assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Hand), "opened into Read mode");
+}
+
+/// In full screen a click turns the page, so Read mode entered there keeps the Select tool; the
+/// default tool (Hand) is the one given back when full screen ends, not the tool in use before it.
+#[test]
+fn read_mode_in_full_screen_keeps_select_and_gives_back_the_default_tool() {
+    use pdfcraft_ui_egui::{DefaultTool, Mode, QuickTool};
+    let mut h = harness(|app| {
+        app.default_tool = DefaultTool::Hand;
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens");
+    });
+    h.set_option("quick", "highlight").unwrap();
+    h.state_mut().set_full_screen(true);
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    run_command(&mut h, "view.read_mode");
+    h.run_steps(3);
+    assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Select), "a click still turns the page");
+    h.state_mut().set_full_screen(false);
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Hand, "the reading tool comes back, not the highlighter");
+
+    // Hand picked during full screen: Read mode still gives Select there, so a click turns the page.
+    run_command(&mut h, "view.read_mode");
+    h.run_steps(2);
+    assert_eq!(h.state().mode, Mode::AllTools);
+    h.state_mut().set_full_screen(true);
+    h.run_steps(2);
+    h.set_option("quick", "hand").unwrap();
+    run_command(&mut h, "view.read_mode");
+    h.run_steps(3);
+    assert_eq!((h.state().mode, h.state().quick_tool), (Mode::Read, QuickTool::Select), "Hand picked in full screen");
+    h.state_mut().set_full_screen(false);
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, QuickTool::Hand);
+}
+
 /// A pane closed in Read mode stays closed on the way out: leaving Read mode doesn't bring back the
 /// pane saved on the way in, and closing Comments keeps its close preference.
 #[test]
@@ -2372,6 +2433,40 @@ fn explicit_mode_overrides_default_before_and_after_open() {
             assert_eq!(app.default_mode, Mode::Edit);
         }
     }
+}
+
+/// The default tool (#6235) is saved, and it is the tool PdfCraft starts with; a saved value other
+/// than select or hand leaves Select.
+#[test]
+fn the_default_tool_is_saved_and_starts_the_app() {
+    use pdfcraft_ui_egui::{DefaultTool, QuickTool};
+    for tool in [DefaultTool::Select, DefaultTool::Hand] {
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.default_tool = tool;
+        let mut restored = crate::control::new_app();
+        restored.set_option(&egui::Context::default(), "language", "en").unwrap();
+        restored.apply_settings(&app.settings_snapshot());
+        assert_eq!((restored.default_tool, restored.quick_tool), (tool, tool.quick_tool()));
+    }
+    for json in ["{}", r#"{"default_tool": null}"#, r#"{"default_tool": 5}"#, r#"{"default_tool": "highlight"}"#] {
+        let mut app = crate::control::new_app();
+        app.apply_settings(&pdfcraft_ui_egui::settings::import_json(json).0);
+        assert_eq!((app.default_tool, app.quick_tool), (DefaultTool::Select, QuickTool::Select), "{json}");
+    }
+}
+
+/// Preferences ▸ Default tool sets the default tool and leaves the tool in use as it is (#6235).
+#[test]
+fn preferences_sets_the_default_tool() {
+    use pdfcraft_ui_egui::{DefaultTool, QuickTool};
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap());
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+    pick_preference(&mut h, Some("Documents and view"), "Default tool", "Hand");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    assert_eq!(h.state().default_tool, DefaultTool::Hand);
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "the tool in use stays");
 }
 
 /// Preferences ▸ Animation effects: the system's animation setting until the user chooses On or

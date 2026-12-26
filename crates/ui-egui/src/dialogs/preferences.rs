@@ -25,7 +25,7 @@ use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
 use crate::i18n::{self, Lang};
 use crate::scroll_speed::ScrollSpeed;
-use crate::state::Mode;
+use crate::state::{DefaultTool, Mode};
 use crate::ui_scale;
 use crate::units::Unit;
 
@@ -248,6 +248,7 @@ struct PrefsDraft {
     /// The custom colours, kept while a preset or Off is chosen so Custom brings them back.
     custom_reading_params: Option<pdfcraft_render::ReadingParams>,
     default_mode: Mode,
+    default_tool: DefaultTool,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
     full_screen_escape_exits: bool,
@@ -291,6 +292,7 @@ impl PrefsDraft {
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
             custom_reading_params: if app.reading_colors.mode_name() == "custom" { app.reading_colors.params } else { app.custom_reading_colors },
             default_mode: app.default_mode,
+            default_tool: app.default_tool,
             view_defaults: app.view_defaults,
             full_screen_fill: app.full_screen_fill,
             full_screen_escape_exits: app.full_screen_escape_exits,
@@ -339,6 +341,7 @@ impl PrefsDraft {
             custom_reading_colors: false,
             custom_reading_params: None,
             default_mode: Mode::AllTools,
+            default_tool: DefaultTool::Select,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
             full_screen_escape_exits: true,
@@ -584,6 +587,10 @@ fn mode_table<'a>() -> Table<'a, Mode> {
     ]
 }
 
+fn tool_table<'a>() -> Table<'a, DefaultTool> {
+    vec![(DefaultTool::Select, "select", tl!("Select")), (DefaultTool::Hand, "hand", tl!("Hand"))]
+}
+
 fn layout_table<'a>() -> Table<'a, PageDisplay> {
     vec![(PageDisplay::Single, "single", tl!("Single page")), (PageDisplay::TwoUp, "two-up", tl!("Two-page view"))]
 }
@@ -730,6 +737,7 @@ impl PreferencesModel for Prefs<'_> {
                 }
             }
             ("view.mode", PrefValue::Choice(id)) => d.default_mode = lookup(&mode_table(), &id).unwrap_or(d.default_mode),
+            ("view.tool", PrefValue::Choice(id)) => d.default_tool = lookup(&tool_table(), &id).unwrap_or(d.default_tool),
             ("view.layout", PrefValue::Choice(id)) => d.view_defaults.display = lookup(&layout_table(), &id).unwrap_or(d.view_defaults.display),
             ("view.continuous", PrefValue::Bool(v)) => d.view_defaults.continuous = v,
             ("view.gaps", PrefValue::Bool(v)) => d.view_defaults.page_gaps = v,
@@ -847,6 +855,7 @@ impl PreferencesModel for Prefs<'_> {
             }
             "documents" => {
                 d.default_mode = fresh.default_mode;
+                d.default_tool = fresh.default_tool;
                 d.view_defaults = fresh.view_defaults;
                 d.full_screen_fill = fresh.full_screen_fill;
                 d.full_screen_escape_exits = fresh.full_screen_escape_exits;
@@ -956,6 +965,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.set_reading_colors(d.reading_colors);
         self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
         self.app.default_mode = d.default_mode;
+        self.app.default_tool = d.default_tool;
         self.app.view_defaults = d.view_defaults;
         self.app.full_screen_fill = d.full_screen_fill;
         self.app.full_screen_escape_exits = d.full_screen_escape_exits;
@@ -1103,6 +1113,8 @@ impl Prefs<'_> {
         let rows = vec![
             choice_row("view.mode", tl!("Default workspace mode"), d.default_mode, &mode_table())
                 .help(tl!("Used when opening PDFs. An explicit launch or control mode takes precedence for the session.")),
+            choice_row("view.tool", tl!("Default tool"), d.default_tool, &tool_table())
+                .help(tl!("The tool PdfCraft starts with, and the one Read mode uses (full screen keeps Select). Applies from the next start, or when you next switch to Read. V and H still switch.")),
             RowSpec::new("view.form_reminder", tl!("Show form field reminder"), RowKind::Bool(d.show_form_field_reminder)),
             choice_row("view.layout", tl!("Default page display"), v.display, &layout_table()),
             RowSpec::new("view.continuous", tl!("Continuous scrolling"), RowKind::Bool(v.continuous)),

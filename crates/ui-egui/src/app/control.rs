@@ -1,6 +1,6 @@
 use super::{
-    DocView, Mode, PdfCraftApp, PropsTab, QuickTool, RightPanel, canvas, combine_ui, comments, dialogs, export_ui, fill_sign, i18n, measure_ui,
-    prepare, scroll_speed, ui_scale,
+    DefaultTool, DocView, Mode, PdfCraftApp, PropsTab, QuickTool, RightPanel, canvas, combine_ui, comments, dialogs, export_ui, fill_sign, i18n,
+    measure_ui, prepare, scroll_speed, ui_scale,
 };
 
 /// The agent folders an agent's request leaves in force while the input it queued is handled.
@@ -115,6 +115,11 @@ impl PdfCraftApp {
                 self.set_motion(motion);
             }
             ("panel", _) => {
+                // As `choose_right_panel`: a pane chosen in Read mode replaces the one saved on
+                // the way in, so leaving Read mode doesn't bring back one closed here.
+                if self.mode == Mode::Read {
+                    self.right_before_read = None;
+                }
                 let panel = match value {
                     "comments" => Some(RightPanel::Comments),
                     "bookmarks" => Some(RightPanel::Bookmarks),
@@ -144,6 +149,9 @@ impl PdfCraftApp {
             }
             ("default-mode", _) => {
                 self.default_mode = Mode::parse(value).ok_or("default-mode must be all, read, edit, convert or sign")?;
+            }
+            ("default-tool", _) => {
+                self.default_tool = DefaultTool::parse(value).ok_or("default-tool must be select or hand")?;
             }
             ("form-reminder", _) => {
                 self.show_form_field_reminder = match value {
