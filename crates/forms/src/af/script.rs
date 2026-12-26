@@ -303,6 +303,62 @@ pub(super) fn call(js: &str, name: &str) -> Option<Vec<Arg>> {
     first_call(js, &[name]).map(|(_, args)| args)
 }
 
+/// Recognize a single literal call, allowing comments, whitespace and empty statements. A
+/// keystroke that uses the AF name in a larger script must still reach the JavaScript engine.
+fn sole_literal_call(js: &str) -> Option<&str> {
+    use super::calc::Js;
+    let (tokens, comments) = js_tokens(js);
+    // The lexer stops at unterminated comments; they cannot be part of a preset script.
+    if comments.iter().any(|r| r.end == js.len() && js.as_bytes().get(r.start.saturating_sub(2)..r.start) == Some(b"/*")) {
+        return None;
+    }
+    let mut tokens = tokens.iter().skip_while(|(_, t)| *t == Js::Punct(';'));
+    let (name, Js::Ident) = tokens.next()? else { return None };
+    let name = js.get(name.clone())?;
+    let (open, Js::Punct('(')) = tokens.next()? else { return None };
+    let mut p = Parser { s: js.as_bytes(), i: open.end, depth: 0 };
+    p.list(b')')?;
+    loop {
+        p.ws();
+        match p.s.get(p.i) {
+            None => return Some(name),
+            Some(b';') => p.i += 1,
+            _ => return None,
+        }
+    }
+}
+
+fn native_keystroke_name(name: &str) -> bool {
+    matches!(
+        name,
+        "AFNumber_Keystroke"
+            | "AFPercent_Keystroke"
+            | "AFDate_KeystrokeEx"
+            | "AFDate_Keystroke"
+            | "AFTime_KeystrokeEx"
+            | "AFTime_Keystroke"
+            | "AFSpecial_Keystroke"
+            | "AFSpecial_KeystrokeEx"
+    )
+}
+
+/// A plain Acrobat keystroke helper uses the native format's input checks as before. Extra code
+/// or expressions in the call's arguments require the JavaScript engine.
+pub(crate) fn native_keystroke(js: &str) -> bool {
+    sole_literal_call(js).is_some_and(native_keystroke_name)
+}
+
+/// Whether a custom script calls one of the AF keystroke helpers the native format provides.
+/// Keep the corresponding native input checks while those functions are missing in JavaScript.
+pub(crate) fn contains_native_keystroke(js: &str) -> bool {
+    use super::calc::Js;
+    let (tokens, _) = js_tokens(js);
+    tokens.windows(2).any(|pair| match pair {
+        [(name, Js::Ident), (_, Js::Punct('('))] => js.get(name.clone()).is_some_and(native_keystroke_name),
+        _ => false,
+    })
+}
+
 pub fn parse_format(js: &str) -> Option<Format> {
     const NAMES: [&str; 8] = [
         "AFNumber_Format",
@@ -514,6 +570,39 @@ mod tests {
             assert_eq!(parse_validate(script), None);
         }
         assert_eq!(parse_validate(r#"AFRange_Validate(false, "1e500", false, "NaN")"#), Some(Validate::Range { min: None, max: None }));
+    }
+
+    #[test]
+    fn native_keystrokes_are_only_plain_literal_helper_calls() {
+        for js in [
+            r#"AFNumber_Keystroke(2, 0, 0, 0, "", true);"#,
+            "/* leading */ ; AFPercent_Keystroke (2, 1) ; // trailing",
+            r#"AFDate_KeystrokeEx("dd/mm/yyyy");"#,
+            "AFTime_Keystroke(1);",
+            r#"AFSpecial_KeystrokeEx("999-99-9999")"#,
+        ] {
+            assert!(native_keystroke(js), "{js}");
+        }
+        for js in [
+            "if (enabled) AFPercent_Keystroke(2, 1);",
+            "AFPercent_Keystroke(2, 1); event.value = 1;",
+            "AFPercent_Keystroke(customDecimals, 1);",
+            "this.AFPercent_Keystroke(2, 1);",
+            "AFPercent_Keystroke(2, 1); AFPercent_Keystroke(1, 0);",
+            "AFPercent_Keystroke(2, 1); /* unfinished",
+            "AFPercent_Keystroke(2, 1); \"unfinished",
+            "event.rc = false;",
+        ] {
+            assert!(!native_keystroke(js), "{js}");
+        }
+    }
+
+    #[test]
+    fn mixed_keystroke_helpers_keep_the_native_fallback() {
+        assert!(contains_native_keystroke("AFPercent_Keystroke(customDecimals, 1); event.value = 2;"));
+        assert!(contains_native_keystroke("if (event.value) AFNumber_Keystroke(2, 0, 0, 0, '', true);"));
+        assert!(!contains_native_keystroke("// AFPercent_Keystroke(2, 1);\nevent.value = 'AFNumber_Keystroke(2)';"));
+        assert!(!contains_native_keystroke("if (event.value === 'stop') event.rc = false;"));
     }
 
     #[test]

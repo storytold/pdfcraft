@@ -7592,6 +7592,48 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn a_custom_keystroke_runs_alongside_a_native_number_format() {
+    let mut s = Session::new();
+    let id = s.open("weight.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    s.apply(
+        id,
+        Edit::AddField { page: 0, rect: [20.0, 100.0, 180.0, 122.0], kind: NewField::Text { multiline: false }, name: Some("weight".into()) },
+    )
+    .unwrap();
+    let field = "weight".to_string();
+    let format = r#"AFNumber_Format(2, 0, 0, 0, "", true);"#;
+    let keystroke = r#"if (event.value === "stop") event.rc = false; else if (event.value === "too big") event.value = "500"; else if (event.value.endsWith(" kg")) event.value = event.value.slice(0, -3);"#;
+    let validate = "AFRange_Validate(false, 0, true, 100);";
+    for (event, source) in [("format", format), ("keystroke", keystroke), ("validate", validate)] {
+        s.apply(id, Edit::SetFieldScript { name: field.clone(), event: event.into(), script: Some(source.into()) }).unwrap();
+    }
+    let value = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == field).unwrap().value.clone();
+    let set = |text: &str| Edit::SetFieldValue { name: field.clone(), value: FieldValue::Text(text.into()) };
+    let actions = &s.get(id).unwrap().form.iter().find(|f| f.name == field).unwrap().actions;
+    assert!(matches!(actions.format, pdfcraft_forms::af::Format::Number { .. }));
+    assert_eq!(actions.scripts.keystroke.as_deref(), Some(keystroke));
+    s.apply(id, set("12 kg")).unwrap();
+    assert_eq!(value(&s), ["12"], "the custom keystroke receives and can replace the original input");
+    assert!(page_texts(&s, id)[0].contains("12.00"));
+    assert!(s.apply(id, set("stop")).is_err());
+    assert_eq!(value(&s), ["12"], "the custom keystroke's refusal is respected");
+    assert!(s.apply(id, set("too big")).is_err());
+    assert_eq!(value(&s), ["12"], "native Validate checks the script's replacement value");
+    s.apply(id, set("free")).unwrap();
+    assert_eq!(value(&s), ["free"], "a custom keystroke may accept text the native format would refuse");
+    s.set_javascript(false);
+    assert!(s.apply(id, set("12 kg")).is_err(), "with JavaScript off the native fallback remains");
+    s.apply(id, set("15")).unwrap();
+    assert_eq!(value(&s), ["15"]);
+    s.set_javascript(true);
+    let mixed = r#"AFNumber_Keystroke(2, 0, 0, 0, "", true); event.value += " kg";"#;
+    s.apply(id, Edit::SetFieldScript { name: field.clone(), event: "keystroke".into(), script: Some(mixed.into()) }).unwrap();
+    let actions = &s.get(id).unwrap().form.iter().find(|f| f.name == field).unwrap().actions;
+    assert_eq!(actions.scripts.keystroke.as_deref(), Some(mixed));
+    assert!(s.apply(id, set("free")).is_err(), "mixed AF keystrokes retain the native fallback until the helper is available");
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]
