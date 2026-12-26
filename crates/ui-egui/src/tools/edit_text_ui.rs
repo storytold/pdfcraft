@@ -417,6 +417,7 @@ impl LineEditor {
             || self.look != self.look0
             || self.extras != self.extras0
             || self.family_chosen
+            || self.font_resource.is_some()
             || self.size_chosen
             || !self.rise.is_empty()
     }
@@ -1967,6 +1968,7 @@ mod tests {
         ed.selection = Some(TextSelection::new(0, 3));
         ed.choose_family(pdfcraft_engine::FontFamily::Times);
         ed.choose_resource("F4".into());
+        assert!(ed.has_changes(), "a pending page font is a change Save must still apply");
         let style = ed.style();
         let range = &style.ranges[0];
         assert_eq!(range.resource.as_deref(), Some("F4"));
