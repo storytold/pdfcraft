@@ -11295,7 +11295,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
     assert!(text.contains("Paragraph"), "text is {text}");
 
     // Select the 12 pt paragraph text "Paragraph" via keyboard selection in the TextEdit
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
     h.run_steps(1);
     for _ in 0.."Paragraph".len() {
         h.key_press_modifiers(Modifiers::SHIFT, Key::ArrowLeft);
@@ -11324,7 +11324,7 @@ fn format_panel_shows_selection_size_and_updates_after_font_applied() {
 
     // With the selection collapsed to a caret the panel shows the whole block: Mixed, because
     // Heading is Helvetica and Paragraph is Times.
-    h.key_press_modifiers(Modifiers::COMMAND, Key::ArrowRight);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::End);
     h.run_steps(2);
     let font_node = h.get_by_role_and_label(Role::ComboBox, "Font family");
     assert_eq!(font_node.value().as_deref(), Some(""), "whole block has mixed fonts");
