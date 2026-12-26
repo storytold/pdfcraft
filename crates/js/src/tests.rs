@@ -993,6 +993,37 @@ fn scripts_cannot_compile_code_from_strings() {
     }
 }
 
+#[test]
+fn collab_calls_allow_a_script_to_fall_back_in_both_realms() {
+    let script = r#"
+        var refused = [];
+        for (var method of ["addStateModel", "removeStateModel", "documentToStream"]) {
+            try {
+                Collab[method]({ get cName() { throw "read options"; } });
+            } catch (e) {
+                if (e instanceof Error && e.name === "NotSupportedError" && e.message.includes("Collab." + method))
+                    refused.push(method);
+            }
+        }
+        refused.join(",")
+    "#;
+    let acro = go(script, &Event::doc("Open"));
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let dynamic = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(acro.error, None);
+    assert_eq!(dynamic.error, None);
+    assert_eq!(acro.result.as_deref(), Some("addStateModel,removeStateModel,documentToStream"));
+    assert_eq!(dynamic.result, acro.result);
+    assert!(acro.requests.is_empty() && dynamic.effects.is_empty());
+}
+
+#[test]
+fn uncaught_collab_error_names_the_call_without_echoing_arguments() {
+    let out = go("Collab.removeStateModel('private review')", &Event::doc("Console"));
+    let error = out.error.as_deref().unwrap_or_default();
+    assert!(error.contains("Collab.removeStateModel") && !error.contains("private review"), "{out:?}");
+}
+
 mod xfa_model {
     use crate::xfa::*;
     use crate::{Limits, Message, MessageButtons, MessageIcon};
@@ -1065,6 +1096,47 @@ mod xfa_model {
         let ev = XfaEvent { activity: activity.into(), target: target.into(), ..Default::default() };
         let doc = XfaDoc { file_name: "f.pdf".into(), page: 1, page_count: 3, ..Default::default() };
         run_xfa(script, &ev, &doc, &form(), Limits::default())
+    }
+
+    #[test]
+    fn a_field_named_collab_does_not_replace_the_collab_refusal() {
+        let mut root = form();
+        root.children[0].children.push(field("Collab", "form1[0].page1[0].Collab[0]", "kept", false));
+        let ev = XfaEvent { activity: "initialize".into(), target: "form1[0].page1[0]".into(), ..Default::default() };
+        let script = r#"
+            var name = "none";
+            try { Collab.removeStateModel("x"); } catch (e) { name = e.name; }
+            name + "|" + xfa.resolveNode("form1[0].page1[0].Collab[0]").rawValue
+        "#;
+        let out = run_xfa(script, &ev, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("NotSupportedError|kept"));
+    }
+
+    #[test]
+    fn a_repeatable_subform_named_collab_keeps_its_instance_manager() {
+        let mut root = form();
+        let collab = |i: usize| XfaNode {
+            name: "Collab".into(),
+            som: format!("form1[0].page1[0].Collab[{i}]"),
+            kind: Some(XfaKind::Subform),
+            repeatable: true,
+            occur_min: 1,
+            occur_max: None,
+            index: i,
+            ..Default::default()
+        };
+        root.children[0].children.push(collab(0));
+        root.children[0].children.push(collab(1));
+        let ev = XfaEvent { activity: "initialize".into(), target: "form1[0].page1[0]".into(), ..Default::default() };
+        let script = r#"
+            var name = "none";
+            try { Collab.removeStateModel("x"); } catch (e) { name = e.name; }
+            name + "|" + _Collab.count
+        "#;
+        let out = run_xfa(script, &ev, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("NotSupportedError|2"));
     }
 
     #[test]
