@@ -668,6 +668,21 @@ fn tabbed_fan_out(id_tab: bool, href_tab: bool) -> Vec<u8> {
 }
 
 #[test]
+fn a_use_in_a_foreign_namespace_is_not_followed_as_usvg_ignores_it() {
+    // The same fan-out as above, but every `use` is `x:use`: usvg never follows those, so the
+    // drawing is small and must not be refused.
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        let uses = format!(r##"<x:use href="#g{}"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<x:use href="#g12"/>"##);
+    let doc = String::from_utf8(svg(&body)).expect("utf8").replacen("<svg ", r#"<svg xmlns:x="urn:other" "#, 1);
+    let done = import(doc.as_bytes());
+    assert!(done.is_ok(), "{:?}", done.err());
+}
+
+#[test]
 fn a_tab_belongs_to_the_id_a_use_names_as_it_does_for_usvg() {
     // Ids and references both end in a tab: the fan-out is real and must be refused, though a
     // trimmed reference would name no element at all.
