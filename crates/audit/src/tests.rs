@@ -1360,10 +1360,10 @@ fn withheld_covered_text_is_not_assembled() {
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], None, |_, _| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &[PAGE], |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], None, |_, _| false).expect("within the budget"), None);
+    let copied = budget.hidden_text(&lines, true, &[PAGE], None, |_, _| true).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -1960,9 +1960,10 @@ fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
         glyph_source: Some(crate::cover::GlyphSource { operators: 0..5, painted: false }),
     };
 
-    assert!(!crate::hides(&cover, line));
+    let non_blank = crate::run_non_blank(line);
+    assert!(!crate::hides(&cover, line, &non_blank));
     cover.glyph_source.as_mut().unwrap().painted = true;
-    assert!(crate::hides(&cover, line));
+    assert!(crate::hides(&cover, line, &non_blank));
 }
 
 #[test]
@@ -2080,4 +2081,129 @@ fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
         format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n[/Indexed /DeviceRGB 1 <{oversized_hex}>] cs\n{q_ops}0 sc\n98 688 94 32 re f\n{q_tail}");
     let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+#[test]
+fn box_between_runs_in_same_line_only_covers_earlier_runs() {
+    // Repro for #10585: BBB is drawn after the black box, so it sits on top of it.
+    let repro = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 150 690 46 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(repro, ""))).expect("audit must run");
+    assert!(findings.is_empty(), "BBB painted after the box must not be flagged: {findings:?}");
+
+    // Control: the same box drawn after BBB still covers BBB.
+    let after_bbb = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n1 0 0 1 148 700 Tm (BBB) Tj\n0 0 0 rg 150 690 46 34 re f ET\n";
+    let findings = audit_redactions(&open(one_page(after_bbb, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "BBB");
+
+    // Control: a box drawn after AAA (before BBB) covering AAA still reports AAA.
+    let cover_aaa = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 98 690 52 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(cover_aaa, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
+
+    // Control: a wide box drawn after AAA (before BBB) overlapping both only reports AAA.
+    let wide_between = b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n0 0 0 rg 98 690 100 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(one_page(wide_between, ""))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
+}
+
+#[test]
+fn earlier_blank_run_with_ink_is_ignored_with_copying_allowed_or_withheld() {
+    // Run 0 has blank text (" ") with non-empty ink (from /ActualText), run 1 is "BBB" painted after the cover.
+    let content = b"BT /F1 24 Tf 100 700 Td /Span << /ActualText ( ) >> BDC (AAA) Tj EMC\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let doc = open(one_page(content, ""));
+    let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let runs: Vec<_> = lines[0].runs_with_paint_pos().collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(runs[0].0.trim().is_empty() && !runs[0].1.is_empty(), "expected blank run with ink: {runs:?}");
+
+    let between = (runs[0].3.0, runs[0].3.1 + 1);
+    assert!(between < runs[1].3, "cover position must fall between the two runs: {runs:?}");
+    let cover = [98.0, 690.0, 52.0 + 98.0, 724.0];
+
+    let non_blank = crate::run_non_blank(&lines[0]);
+    assert!(!crate::covers_before(&cover, between, &lines[0], &non_blank), "blank earlier run must not count as covered");
+    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
+    budget.start_page(&lines);
+    let withheld = budget
+        .hidden_text(&lines, false, &[cover], Some(between), |_, line| crate::covers_before(&cover, between, line, &non_blank))
+        .expect("within budget");
+    let allowed = budget
+        .hidden_text(&lines, true, &[cover], Some(between), |_, line| crate::covers_before(&cover, between, line, &non_blank))
+        .expect("within budget");
+    assert_eq!(withheld, None);
+    assert_eq!(allowed, None);
+}
+
+#[test]
+fn nonblank_run_without_word_boxes_keeps_cover_between_runs() {
+    // /Differences [32 /A] decodes byte 32 as 'A', so `(   )` is nonblank text ("AAA") even though
+    // the interpreter classifies byte 32 as a space and emits no word boxes for it.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    let make = |content: &[u8]| {
+        let mut doc_b = Builder::new();
+        doc_b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        doc_b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        doc_b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        doc_b.add_stream(content);
+        doc_b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [32 /A] >> >>");
+        doc_b.build()
+    };
+    let between = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n0 0 0 rg 98 690 120 34 re f\n1 0 0 1 130 700 Tm (BBB) Tj ET\n";
+    let after = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n1 0 0 1 130 700 Tm (BBB) Tj\n0 0 0 rg 98 690 120 34 re f ET\n";
+    let doc_between = open(make(between));
+    let lines = pdfcraft_edit::text_lines(&doc_between, 0).expect("text");
+    assert_eq!(lines.len(), 1, "{lines:?}");
+    let runs: Vec<_> = lines[0].runs_with_paint_pos().collect();
+    assert_eq!(runs.len(), 2, "{runs:?}");
+    assert!(!runs[0].0.trim().is_empty() && runs[0].1.is_empty(), "expected nonblank run without word boxes: {runs:?}");
+
+    let findings_between = audit_redactions(&doc_between).expect("audit must run");
+    let findings_after = audit_redactions(&open(make(after))).expect("audit must run");
+    assert_eq!(findings_between.len(), 1, "wide cover between nonblank boxless run and later run must still be reported: {findings_between:?}");
+    assert_eq!(findings_after.len(), 1, "{findings_after:?}");
+    assert_eq!(findings_between[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings_after[0].kind, FindingKind::CoveredText);
+
+    // A cover overlapping only the later run must not match the earlier boxless run via line.rect.
+    let later_only = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n0 0 0 rg 150 690 46 34 re f\n1 0 0 1 148 700 Tm (BBB) Tj ET\n";
+    let findings_later = audit_redactions(&open(make(later_only))).expect("audit must run");
+    assert_eq!(findings_later, [], "cover over only the later run must not flag earlier boxless run: {findings_later:?}");
+}
+
+#[test]
+fn mixed_inked_and_boxless_runs_check_cover_and_emit_covered_text() {
+    let make = |content: &[u8]| {
+        let mut doc_b = Builder::new();
+        doc_b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        doc_b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+        doc_b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        doc_b.add_stream(content);
+        doc_b.add("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding << /Type /Encoding /Differences [32 /A] >> >>");
+        doc_b.build()
+    };
+
+    // Cover over only the boxless run after an inked run must still be reported.
+    let content_boxless_hit =
+        b"BT /F1 24 Tf 100 700 Td (AAA) Tj\n1 0 0 1 150 700 Tm (   ) Tj\n0 0 0 rg 150 690 30 34 re f\n1 0 0 1 200 700 Tm (BBB) Tj ET\n";
+    let findings = audit_redactions(&open(make(content_boxless_hit))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA");
+
+    // Wide cover over both a boxless run and an inked run must emit both in run order.
+    let content_both = b"BT /F1 24 Tf 100 700 Td (   ) Tj\n1 0 0 1 124 700 Tm (BBB) Tj\n0 0 0 rg 98 690 80 34 re f\n1 0 0 1 200 700 Tm (CCC) Tj ET\n";
+    let findings = audit_redactions(&open(make(content_both))).expect("audit must run");
+    assert_eq!(findings.len(), 1, "{findings:?}");
+    assert_eq!(findings[0].kind, FindingKind::CoveredText);
+    assert_eq!(findings[0].covered_text, "AAA BBB");
 }

@@ -138,11 +138,12 @@ pub struct TextLine {
     /// so which way its glyphs advance is unknown. The line is listed as horizontal text.
     unreadable_mode: Option<String>,
     /// The runs the line joins, in content order: each one's text, the end of its words in
-    /// `ink`, whether joining put a space before it, and its font resource (a line may join
-    /// several resources of one font, #3661). The resource is for the edit's width calibration
+    /// `ink`, whether joining put a space before it, its font resource (a line may join
+    /// several resources of one font, #3661), its first operator index in the joined content
+    /// stream, and its bounding box in user space. The resource is for the edit's width calibration
     /// only: [`TextLine::runs`] does not yield it. Empty when the line's text was put into another
     /// order (see [`TextLine::runs`]).
-    runs: Vec<(String, usize, bool, String)>,
+    runs: Vec<(String, usize, bool, String, usize, [f64; 4])>,
     /// This line continues the previous one because a rewrite wrapped it (`/PCSoft`).
     soft_break: bool,
     /// This line starts after a break a rewrite kept on purpose (`/PCHard`).
