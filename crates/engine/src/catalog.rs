@@ -96,6 +96,15 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
         }],
     },
     ToolGroup {
+        id: "send_email",
+        label: "Send by email…",
+        icon: "mail",
+        hue: TEAL,
+        badge: None,
+        availability: Ready,
+        sections: &[ToolSection { title: "", items: &[item("Send by email…", "mail", "file.send_email", Ready)] }],
+    },
+    ToolGroup {
         id: "fill_sign",
         label: "Fill & Sign",
         icon: "pen-line",
@@ -562,7 +571,7 @@ pub struct ToolCategory {
 }
 
 pub static TOOL_CATEGORIES: &[ToolCategory] = &[
-    ToolCategory { label: "Create & Edit", groups: &["create", "edit", "export", "combine", "organize", "scan", "compress"] },
+    ToolCategory { label: "Create & Edit", groups: &["create", "edit", "export", "send_email", "combine", "organize", "scan", "compress"] },
     ToolCategory { label: "Review & Compare", groups: &["comment", "stamp", "compare", "measure"] },
     ToolCategory { label: "Forms & Signatures", groups: &["fill_sign", "form", "certificate"] },
     ToolCategory { label: "Protect & Standardize", groups: &["protect", "redact", "accessibility", "standards", "print_production"] },

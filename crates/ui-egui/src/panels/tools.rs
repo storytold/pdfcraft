@@ -20,7 +20,7 @@ use egui::Color32;
 use super::edit::{actions_menu, edit_panel, stamp_palette};
 use super::{Availability, LeftPanel, PdfCraftApp, TOOL_GROUPS, ToolGroup, ToolItem, catalog};
 
-const COLLAPSED_TOOLS: usize = 14;
+const COLLAPSED_TOOLS: usize = 15;
 
 /// The pin part of a tool row.
 const PIN: TrailingPart = TrailingPart::new(0);
@@ -95,6 +95,8 @@ fn tool_row(g: &'static ToolGroup, pinned: bool) -> ListRow<'static> {
     let face = TrailingFace::Icon(IconSpec::svg(IconId::new("pin")));
     row = if pinned { row.trailing_part(PIN, face, pin_name) } else { row.trailing_part_revealed(PIN, face, pin_name) };
     let tip = match g.availability {
+        // The full translated action stays available even in a narrow dock.
+        Availability::Ready if g.id == "send_email" => tl!(g.label).to_string(),
         Availability::Ready => tl!("Available").to_string(),
         Availability::Planned(m) => format!("{} {m} — {}", tl!("Planned for milestone"), tl!("open to see what it will include")),
         Availability::Provider => tl!("Optional: needs an AI provider you configure").into(),

@@ -2605,6 +2605,29 @@ fn cancelling_then_discarding_an_earlier_dirty_tab_preserves_the_selected_docume
 }
 
 #[test]
+fn send_email_keeps_the_full_translated_name_in_a_narrow_window() {
+    if crate::support::skip_without_catalogs("send_email_keeps_the_full_translated_name_in_a_narrow_window") {
+        return;
+    }
+    let mut h = tools_dock(620.0);
+    h.set_size(egui::vec2(920.0, 620.0));
+    for language in ["de", "fr", "it", "ca", "ru"] {
+        h.set_option("language", language).unwrap();
+        h.run_steps(4);
+        let label = pdfcraft_ui_egui::i18n::menu_label("file.send_email", "Send by email…");
+        let row = tool_row(&h, &label).rect();
+        let (_, _, bounds) = painted_text(&h)
+            .into_iter()
+            .find(|(text, _, bounds)| {
+                let prefix = text.trim_end_matches('…');
+                !prefix.is_empty() && label.starts_with(prefix) && row.contains(bounds.center())
+            })
+            .expect("the translated action has visible text and its full accessible name");
+        assert!(row.expand(1.0).contains_rect(bounds), "{language} {label} {bounds:?} outside {row:?}");
+    }
+}
+
+#[test]
 fn long_german_tool_labels_stay_within_the_sidebar() {
     if crate::support::skip_without_catalogs("long_german_tool_labels_stay_within_the_sidebar") {
         return;
