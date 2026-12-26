@@ -550,7 +550,7 @@ fn stamp_turn(d: &Dict) -> i64 {
     d.get(b"PCStampRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
 
-/// The page `/Rotate` a text box's or Fill & Sign text's lines are turned back by
+/// The page `/Rotate` a text box's or Fill & Sign text's lines, or a caret, are turned back by
 /// (`/PCTextRotate`, written when it is added to a turned page).
 pub(crate) fn text_turn(d: &Dict) -> i64 {
     d.get(b"PCTextRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
@@ -697,6 +697,7 @@ pub(crate) fn build_on_page(doc: &Document, d: &Dict, page: Option<[f64; 4]>) ->
         b"Text" => return draw_icon(&context, "Note", [1.0, 0.82, 0.0], drawing),
         b"FileAttachment" => return draw_icon(&context, "PushPin", [0.0, 0.47, 0.84], drawing),
         b"Stamp" => return draw_stamp(&context, drawing),
+        b"Caret" => return draw_caret(&context, drawing),
         // The face a text box's `/DA` font names in the form's `/DR`, when it names one.
         b"FreeText" => return draw_free_text(&context, drawing, crate::text_style::dr_face(doc, d)),
         _ => {}
@@ -947,7 +948,6 @@ fn draw_body(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
         b"Square" | b"Circle" => draw_box(context, drawing),
         b"Line" => draw_line(context, drawing),
         b"Polygon" | b"PolyLine" => draw_polygon(context, drawing),
-        b"Caret" => draw_caret(context, drawing),
         b"Ink" => draw_ink(context, drawing),
         _ => None,
     }
@@ -1256,9 +1256,17 @@ fn draw_polygon(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing
     Some(())
 }
 
-fn draw_caret(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -> Option<()> {
+fn draw_caret(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -> Option<Stream> {
     let d = context.dict;
-    let rect = context.rect;
+    // A caret placed on a turned page is drawn upright in its displayed box, then mapped into
+    // `/Rect`, as a stamp is.
+    let turn = text_turn(d);
+    let [w, h] = [context.rect[2] - context.rect[0], context.rect[3] - context.rect[1]];
+    let rect = match turn {
+        0 => context.rect,
+        180 => [0.0, 0.0, w, h],
+        _ => [0.0, 0.0, h, w],
+    };
     let stroke = context.stroke;
     let c = &mut drawing.content;
     // A filled caret: two curved flanks meeting at the top centre.
@@ -1292,7 +1300,14 @@ fn draw_caret(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) 
         drawing.tail.extend_from_slice(b") Tj ET\n");
         drawing.resources.set(b"Font".to_vec(), helvetica_resource());
     }
-    Some(())
+    let mut out = drawing.content.into_bytes();
+    out.extend(drawing.tail);
+    let mut stream = form(rect, &out, drawing.resources);
+    if turn != 0 {
+        let m = pdfcraft_model::view_matrix_for(turn, context.rect);
+        stream.dict.set(b"Matrix".to_vec(), Object::Array(m.iter().copied().map(Object::Real).collect()));
+    }
+    Some(stream)
 }
 
 fn draw_ink(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -> Option<()> {
