@@ -638,11 +638,11 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Zoom").value().as_deref(), Some("200 %"));
 }
 
-/// A long document whose first twelve pages are numbered i, ii, …: the rail shows a label and a "page/count" position.
+/// A long document with a cover and Roman-numbered front matter: the rail shows a label and a "page/count" position.
 fn long_labelled_pdf(pages: usize) -> Vec<u8> {
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
     let mut pdf = format!(
-        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /S /r >> 12 << /S /D >>] >> >> endobj\n\
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R /PageLabels << /Nums [0 << /P (Cover) >> 1 << /S /r >> 12 << /S /D >>] >> >> endobj\n\
          2 0 obj << /Type /Pages /Kids [{}] /Count {pages} >> endobj\n",
         kids.join(" ")
     );
@@ -664,6 +664,17 @@ fn the_rail_page_box_and_position_fit_a_long_document() {
         app
     });
     h.run_steps(8);
+    // #9236: the accessible value can be complete even when the field clips the last letter.
+    fn shows_cover(shape: &egui::Shape, clip: egui::Rect) -> bool {
+        match shape {
+            egui::Shape::Text(t) => t.galley.text() == "Cover" && !t.galley.elided && clip.contains_rect(t.visual_bounding_rect()),
+            egui::Shape::Vec(shapes) => shapes.iter().any(|s| shows_cover(s, clip)),
+            egui::Shape::PaintChunk(chunk) => chunk.iter().any(|s| shows_cover(&s.shape, clip.intersect(s.clip_rect))),
+            _ => false,
+        }
+    }
+    let field = h.get_by_role_and_label(Role::TextInput, "Current page").rect();
+    assert!(h.output().shapes.iter().any(|s| shows_cover(&s.shape, field.intersect(s.clip_rect))), "the whole Cover label should fit");
     h.state_mut().run_command(&egui::Context::default(), "view.last_page");
     h.run_steps(8);
     let page_box = h.get_by_role_and_label(Role::TextInput, "Current page");
