@@ -1335,6 +1335,50 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Before XFA 2.8 a container could direct entry with `first`, but its children
+/// did not inherit `next` (XFA 3.3 pp. 1258, 1263–1264).
+fn legacy_traversal(xml: &str, root: XmlNode, template: XmlNode) -> bool {
+    let flag = |text: &str| {
+        text.split_ascii_whitespace().find_map(|s| match s {
+            "v2.7-traversalOrder:1" => Some(true),
+            "v2.7-traversalOrder:0" => Some(false),
+            _ => None,
+        })
+    };
+    if root.tag_name().name() == "xdp"
+        && let Some(value) =
+            child(root, "config").and_then(|n| child(n, "present")).and_then(|n| child(n, "behaviorOverride")).and_then(|n| n.text()).and_then(flag)
+    {
+        return value;
+    }
+    let old = |uri: &str| {
+        uri.strip_prefix("http://www.xfa.org/schema/xfa-template/")
+            .and_then(|v| v.trim_end_matches('/').split_once('.'))
+            .and_then(|(major, minor)| Some((major.parse::<u32>().ok()?, minor.parse::<u32>().ok()?)))
+            .is_some_and(|(major, minor)| major == 1 || (major == 2 && minor <= 7))
+    };
+    // The DOM omits processing instructions. Read only the original template
+    // packet and only instructions directly inside its root, before expansion.
+    if let Some(packet) = xml.get(template.range()).filter(|s| s.contains("<?originalXFAVersion")) {
+        let mut options = craft_xml::Options { pis: true, ..Default::default() };
+        options.limits.max_depth = crate::MAX_XML_DEPTH;
+        options.limits.max_nodes = MAX_NODES as usize;
+        let mut events = options.events(packet.as_bytes());
+        let mut depth = 0usize;
+        while let Ok(Some(event)) = events.next() {
+            match event {
+                craft_xml::Event::Start { .. } => depth += 1,
+                craft_xml::Event::End { .. } => depth = depth.saturating_sub(1),
+                craft_xml::Event::Pi { target, data } if depth == 1 && target == "originalXFAVersion" => {
+                    return flag(&data).unwrap_or_else(|| data.split_ascii_whitespace().next().is_some_and(old));
+                }
+                _ => {}
+            }
+        }
+    }
+    template.tag_name().namespace().is_some_and(old)
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1368,6 +1412,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     } else {
         root.children().find(is_template).ok_or_else(|| XfaError::Malformed("no <template> element".into()))?
     };
+    let legacy_traversal = legacy_traversal(xml, root, template);
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
     let (expanded, mut warnings) = crate::proto::expand(template);
@@ -1406,6 +1451,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_embedded(&root_node, &mut embedded, 0);
     let mut tpl = Template {
         root: root_sf,
+        legacy_traversal,
         page_roles,
         embedded,
         embedded_paths: Default::default(),
