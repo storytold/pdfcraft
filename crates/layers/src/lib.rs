@@ -24,7 +24,7 @@ mod write;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 pub use order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, order_rows};
-pub use order_edit::{OrderOutcome, add_folder, move_entry, remove_folder, rename_folder};
+pub use order_edit::{OrderOutcome, add_folder, move_entry, move_is_noop, remove_folder, rename_folder};
 pub use write::{add_layer, set_properties, set_properties_all};
 
 /// When a layer prints or exports.
@@ -106,8 +106,11 @@ pub fn properties(doc: &Document, layer: ObjRef) -> Result<LayerProperties, Laye
     // A group with no usable name is listed as "Layer", as the renderer's inspector lists it.
     let name = match &*doc.resolve(group.get(b"Name").unwrap_or(&Object::Null)) {
         Object::String(s) => s.to_text(),
-        _ => "Layer".to_string(),
+        Object::Name(n) => String::from_utf8_lossy(n).into_owned(),
+        _ => String::new(),
     };
+    let name = name.trim_matches('\0').trim();
+    let name = if name.is_empty() { "Layer".to_string() } else { name.to_string() };
     let config = default_config(doc);
     let listed = |key: &[u8]| config.as_ref().is_some_and(|d| lists(doc, d.get(key), layer));
     let base_off = config.as_ref().is_some_and(|d| doc.resolve(d.get(b"BaseState").unwrap_or(&Object::Null)).as_name() == Some(b"OFF"));

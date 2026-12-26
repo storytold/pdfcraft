@@ -1182,7 +1182,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "name"],
             )),
-        t("layer_folder", "Layer folder", "Add, rename or remove a folder in the Layers panel's arrangement (the default configuration's /Order). Rows are numbered from 1 as doc_info's layer_order lists them. add puts a new empty folder at the end, or before the row `before`, or at the end of the folder `into`; rename and remove take the folder's `row`; removing a folder keeps what it held, one level up. A file with no arrangement first gets one listing every layer. Entries the panel shows no row for are kept. Edits to the file, undoable; a layer's state (visible, locked) is not touched.")
+        t("layer_folder", "Layer folder", "Add, rename or remove a folder in the Layers panel's arrangement (the default configuration's /Order). Rows are numbered from 1 as doc_info's layer_order lists them. add puts a new empty folder at the end, or before the row `before`, or at the end of the folder `into`; rename and remove take the folder's `row`; removing a folder keeps what it held, one level up. A file with no arrangement first gets one listing every layer. Entries the panel shows no row for are kept. A folder written straight after a layer is accepted, but a reader that reads an array after a layer as that layer's sublayers may show it under the layer; this panel shows it beside the layer. Edits to the file, undoable; a layer's state (visible, locked) is not touched.")
             .with(schema(
                 json!({
                     "doc": doc(),
@@ -1194,7 +1194,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "action"],
             )),
-        t("layer_move", "Move layer", "Move a layer (with its sublayers) or a folder (with what it holds) in the Layers panel's arrangement, reordering it or putting it into or out of a folder. Rows are numbered from 1 as doc_info's layer_order lists them. With neither before nor into it goes to the end of the list. A folder can't move into itself. A locked layer can be moved: the lock stops changing its visibility, and the move leaves its state as it is. Edits to the file, undoable.")
+        t("layer_move", "Move layer", "Move a layer (with its sublayers) or a folder (with what it holds) in the Layers panel's arrangement, reordering it or putting it into or out of a folder. Rows are numbered from 1 as doc_info's layer_order lists them. With neither before nor into it goes to the end of the list. A folder can't move into itself. A locked layer can be moved: the lock stops changing its visibility, and the move leaves its state as it is. A folder moved to sit straight after a layer is accepted, but a reader that reads an array after a layer as that layer's sublayers may show it under the layer; this panel shows it beside the layer. A move that would hand an array to a different layer as sublayers is refused, and a move that changes nothing is not recorded. Edits to the file, undoable.")
             .with(schema(
                 json!({
                     "doc": doc(),

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
-use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows, prune, scan};
+use crate::order::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, Placed, Raw, load, order_rows, order_rows_counted, prune, scan};
 use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
 
@@ -67,6 +67,12 @@ fn follows_layer(root: &mut Raw, layers: &HashSet<ObjRef>, container: &[usize], 
     folder && index.checked_sub(1).is_some_and(|i| is_layer(items.get(i), layers))
 }
 
+/// Whether the unlabelled array at `index` would be read as the sublayers of the layer before it.
+fn adopts(items: &[Raw], layers: &HashSet<ObjRef>, index: usize) -> bool {
+    let array = matches!(items.get(index), Some(Raw::Array { label: None, .. }));
+    array && index.checked_sub(1).is_some_and(|i| is_layer(items.get(i), layers))
+}
+
 fn store(doc: &mut Document, raw: &Raw) -> Result<Object, OrderError> {
     match raw {
         Raw::Item(o) => Ok(o.clone()),
@@ -86,12 +92,12 @@ fn store(doc: &mut Document, raw: &Raw) -> Result<Object, OrderError> {
 }
 
 /// Write `root` as the default configuration's `/Order`.
-fn write_order(doc: &mut Document, root: &Raw) -> Result<(), OrderError> {
+fn write_order(doc: &mut Document, root: &Raw, counts: &RefCounts) -> Result<(), OrderError> {
     let damaged = |e: crate::LayerError| OrderError::Damaged(e.to_string());
     let value = store(doc, root)?;
     let catalog_ref = doc.root().ok_or(OrderError::NoLayers)?;
     let mut catalog = DictSlot::indirect(doc, catalog_ref);
-    let shared = Shared::of_catalog(doc, &catalog.dict, &RefCounts::of(doc));
+    let shared = Shared::of_catalog(doc, &catalog.dict, counts);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut order = Slot::open(doc, config.dict.get(b"Order"), &shared);
@@ -107,10 +113,10 @@ fn write_order(doc: &mut Document, root: &Raw) -> Result<(), OrderError> {
 }
 
 /// Write `root` on a copy and keep it only if the panel then reads `expected`.
-fn commit(doc: &mut Document, root: &Raw, expected: &[OrderRow]) -> Result<(), OrderError> {
+fn commit(doc: &mut Document, root: &Raw, expected: &[OrderRow], counts: &RefCounts) -> Result<(), OrderError> {
     let mut staged = doc.clone();
-    write_order(&mut staged, root)?;
-    if order_rows(&staged)? != expected {
+    write_order(&mut staged, root, counts)?;
+    if order_rows_counted(&staged, counts)? != expected {
         return Err(OrderError::Inexpressible);
     }
     *doc = staged;
@@ -150,21 +156,23 @@ fn insert_rows(mut rest: Vec<OrderRow>, at: usize, block: Vec<OrderRow>) -> Vec<
 /// every layer, as adding a layer does.
 pub fn add_folder(doc: &mut Document, label: &str, dest: Dest) -> Result<OrderOutcome, OrderError> {
     check_label(label)?;
-    let mut loaded = load(doc, true)?;
+    let counts = RefCounts::of(doc);
+    let mut loaded = load(doc, true, &counts)?;
     let rows = scan(&loaded.root, &loaded.layers)?;
     let (container, index, depth) = spot(&rows, &mut loaded.root, dest)?;
     let at = position(&rows, dest, usize::MAX, 0);
     let expected = insert_rows(items(&rows), at, vec![OrderRow { depth, item: OrderItem::Folder(label.to_string()) }]);
     loaded.root.items_at(&container).ok_or(OrderError::Inexpressible)?.insert(index, Raw::folder(label, Vec::new()));
     let after_layer = follows_layer(&mut loaded.root, &loaded.layers, &container, index);
-    commit(doc, &loaded.root, &expected)?;
+    commit(doc, &loaded.root, &expected, &counts)?;
     Ok(OrderOutcome { row: at, after_layer })
 }
 
 /// Rename the folder at `row`.
 pub fn rename_folder(doc: &mut Document, row: usize, label: &str) -> Result<OrderOutcome, OrderError> {
     check_label(label)?;
-    let mut loaded = load(doc, false)?;
+    let counts = RefCounts::of(doc);
+    let mut loaded = load(doc, false, &counts)?;
     let rows = scan(&loaded.root, &loaded.layers)?;
     let placed = rows.get(row).ok_or(OrderError::NoSuchRow(row))?;
     if !matches!(placed.row.item, OrderItem::Folder(_)) {
@@ -181,13 +189,14 @@ pub fn rename_folder(doc: &mut Document, row: usize, label: &str) -> Result<Orde
     *slot = Some(label.to_string());
     let mut expected = items(&rows);
     expected[row].item = OrderItem::Folder(label.to_string());
-    commit(doc, &loaded.root, &expected)?;
+    commit(doc, &loaded.root, &expected, &counts)?;
     Ok(OrderOutcome { row, after_layer: false })
 }
 
 /// Remove the folder at `row`: its entries stay, one level up, where the folder was.
 pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, OrderError> {
-    let mut loaded = load(doc, false)?;
+    let counts = RefCounts::of(doc);
+    let mut loaded = load(doc, false, &counts)?;
     let rows = scan(&loaded.root, &loaded.layers)?;
     let placed = rows.get(row).ok_or(OrderError::NoSuchRow(row))?;
     if !matches!(placed.row.item, OrderItem::Folder(_)) {
@@ -196,7 +205,12 @@ pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, Ord
     let (&start, container) = placed.at.split_last().ok_or(OrderError::NoSuchRow(row))?;
     let list = loaded.root.items_at(container).filter(|v| start < v.len()).ok_or(OrderError::Inexpressible)?;
     let Raw::Array { items: inner, .. } = list.remove(start) else { return Err(OrderError::Inexpressible) };
+    let kept = inner.len().saturating_sub(1);
     list.splice(start..start, inner.into_iter().skip(1));
+    // An array the folder kept apart would become a layer's sublayers.
+    if adopts(list, &loaded.layers, start) || adopts(list, &loaded.layers, start.saturating_add(kept)) {
+        return Err(OrderError::Inexpressible);
+    }
     prune(&mut loaded.root, container);
     let mut expected = items(&rows);
     expected.remove(row);
@@ -204,17 +218,23 @@ pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, Ord
         later.depth = later.depth.saturating_sub(1);
     }
     let after_layer = follows_layer(&mut loaded.root, &loaded.layers, container, start);
-    commit(doc, &loaded.root, &expected)?;
+    commit(doc, &loaded.root, &expected, &counts)?;
     Ok(OrderOutcome { row, after_layer })
 }
 
 /// Move the layer (with its sublayers) or folder (with what is in it) at `row` to `dest`.
 pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOutcome, OrderError> {
-    let mut loaded = load(doc, false)?;
+    let counts = RefCounts::of(doc);
+    let mut loaded = load(doc, false, &counts)?;
     let rows = scan(&loaded.root, &loaded.layers)?;
     let block = rows.get(row).ok_or(OrderError::NoSuchRow(row))?.clone();
     let count = block.rows;
     let inside = |r: usize| r >= row && r < row.saturating_add(count);
+    if let Dest::EndOf(r) = dest
+        && rows.get(r).is_some_and(|p| !matches!(p.row.item, OrderItem::Folder(_)))
+    {
+        return Err(OrderError::NotAFolder(r));
+    }
     match dest {
         Dest::Before(r) if r == row => return Ok(OrderOutcome { row, after_layer: false }),
         Dest::Before(r) | Dest::EndOf(r) if inside(r) => return Err(OrderError::IntoItself),
@@ -222,8 +242,12 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
     }
     let (_, _, depth) = spot(&rows, &mut loaded.root, dest)?;
     let (&start, container) = block.at.split_last().ok_or(OrderError::NoSuchRow(row))?;
-    let taken: Vec<Raw> =
-        loaded.root.items_at(container).filter(|v| block.end < v.len()).ok_or(OrderError::Inexpressible)?.drain(start..=block.end).collect();
+    let list = loaded.root.items_at(container).filter(|v| block.end < v.len()).ok_or(OrderError::Inexpressible)?;
+    let taken: Vec<Raw> = list.drain(start..=block.end).collect();
+    // The array that followed the entry would become the sublayers of the layer before it.
+    if adopts(list, &loaded.layers, start) {
+        return Err(OrderError::Inexpressible);
+    }
     prune(&mut loaded.root, container);
     let mid = scan(&loaded.root, &loaded.layers)?;
     let shifted = |dest: Dest| match dest {
@@ -232,7 +256,12 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
         other => other,
     };
     let (container2, index, _) = spot(&mid, &mut loaded.root, shifted(dest))?;
-    loaded.root.items_at(&container2).filter(|v| index <= v.len()).ok_or(OrderError::Inexpressible)?.splice(index..index, taken);
+    let list = loaded.root.items_at(&container2).filter(|v| index <= v.len()).ok_or(OrderError::Inexpressible)?;
+    let arrived = taken.len();
+    list.splice(index..index, taken);
+    if adopts(list, &loaded.layers, index.saturating_add(arrived)) {
+        return Err(OrderError::Inexpressible);
+    }
     let after_layer = follows_layer(&mut loaded.root, &loaded.layers, &container2, index);
     let at = position(&rows, dest, row, count);
     let moved = rows[row..row.saturating_add(count)]
@@ -240,6 +269,14 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
         .map(|p| OrderRow { depth: p.row.depth.saturating_sub(block.row.depth).saturating_add(depth), item: p.row.item.clone() })
         .collect();
     let expected = insert_rows(without(&rows, row, count), at, moved);
-    commit(doc, &loaded.root, &expected)?;
+    commit(doc, &loaded.root, &expected, &counts)?;
     Ok(OrderOutcome { row: at, after_layer })
+}
+
+/// Whether moving the entry at `row` to `dest` would leave the arrangement as the panel reads it
+/// now, so the edit is not worth keeping in the undo history.
+pub fn move_is_noop(doc: &Document, row: usize, dest: Dest) -> bool {
+    let Ok(before) = order_rows(doc) else { return false };
+    let mut copy = doc.clone();
+    move_entry(&mut copy, row, dest).is_ok() && order_rows(&copy).is_ok_and(|after| after == before)
 }

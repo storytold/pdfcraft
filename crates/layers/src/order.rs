@@ -60,15 +60,15 @@ pub enum Dest {
 pub enum OrderError {
     #[error("the document has no layers")]
     NoLayers,
-    #[error("there is no row {0} in the Layers panel")]
+    #[error("there is no row {} in the Layers panel", .0.saturating_add(1))]
     NoSuchRow(usize),
-    #[error("row {0} is a layer, not a folder")]
+    #[error("row {} is a layer, not a folder", .0.saturating_add(1))]
     NotAFolder(usize),
     #[error("a folder's name can't be empty")]
     EmptyLabel,
     #[error("a folder's name can't be longer than {MAX_LABEL_CHARS} characters")]
     LabelTooLong,
-    #[error("a folder can't be moved into itself")]
+    #[error("a row can't be moved into itself or into a folder it holds")]
     IntoItself,
     #[error("the layer order can't be edited: {0}")]
     NotEditable(&'static str),
@@ -139,14 +139,14 @@ fn registered(doc: &Document, ocgs: Option<&Object>) -> Vec<ObjRef> {
 /// Load the default configuration's `/Order`. A missing or empty one is taken to list every layer
 /// when `make_up` is set (so a file without one can be arranged), and refused otherwise by
 /// loading as empty.
-pub(crate) fn load(doc: &Document, make_up: bool) -> Result<Loaded, OrderError> {
+pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<Loaded, OrderError> {
     let ocp = oc_properties(doc).ok_or(OrderError::NoLayers)?;
     let listed = registered(doc, ocp.get(b"OCGs"));
     if listed.is_empty() {
         return Err(OrderError::NoLayers);
     }
     let catalog = doc.root().map(|r| doc.get(r)).and_then(|c| c.as_dict().cloned()).ok_or(OrderError::NoLayers)?;
-    let shared = Shared::of_catalog(doc, &catalog, &RefCounts::of(doc));
+    let shared = Shared::of_catalog(doc, &catalog, counts);
     let layers: HashSet<ObjRef> = listed.iter().copied().collect();
     let entry = default_config(doc).and_then(|c| c.get(b"Order").cloned());
     let mut budget = MAX_ELEMENTS;
@@ -201,7 +201,7 @@ fn load_array(
     }
     let label = match items.first() {
         Some(Raw::Item(o)) => match &*doc.resolve(o) {
-            Object::String(s) => Some(s.to_text().chars().take(MAX_LABEL_CHARS).collect()),
+            Object::String(s) => Some(s.text_chars().take(MAX_LABEL_CHARS).collect()),
             _ => None,
         },
         _ => None,
@@ -320,6 +320,11 @@ pub(crate) fn prune(root: &mut Raw, container: &[usize]) {
 /// The rows the Layers panel presents for the default configuration's `/Order`: none when the
 /// file has none.
 pub fn order_rows(doc: &Document) -> Result<Vec<OrderRow>, OrderError> {
-    let loaded = load(doc, false)?;
+    order_rows_counted(doc, &RefCounts::of(doc))
+}
+
+/// [`order_rows`] under counts of who holds what that an edit already made.
+pub(crate) fn order_rows_counted(doc: &Document, counts: &RefCounts) -> Result<Vec<OrderRow>, OrderError> {
+    let loaded = load(doc, false, counts)?;
     Ok(scan(&loaded.root, &loaded.layers)?.into_iter().map(|p| p.row).collect())
 }

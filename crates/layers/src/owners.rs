@@ -216,4 +216,31 @@ mod tests {
         assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for five layers, trial and real writes included");
         assert!(layers.iter().all(|l| !crate::properties(&doc, *l).unwrap().visible));
     }
+
+    #[test]
+    fn an_arrangement_edit_reads_the_references_once() {
+        let mut doc = Document::new_empty();
+        let layers: Vec<ObjRef> = (0..3)
+            .map(|i| {
+                let mut g = Dict::new();
+                g.set("Type", Object::name("OCG"));
+                g.set("Name", Object::String(pdfcraft_cos::PdfString::text(&format!("L{i}"))));
+                doc.add(Object::Dict(g))
+            })
+            .collect();
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", Object::Array(layers.iter().map(|r| Object::Ref(*r)).collect()));
+        ocp.set("D", Object::Dict(Dict::new()));
+        let mut catalog = Dict::new();
+        catalog.set("Type", Object::name("Catalog"));
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        SCANS.with(|n| n.set(0));
+        crate::add_folder(&mut doc, "F", crate::Dest::End).unwrap();
+        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for a folder added to a file with no arrangement");
+        SCANS.with(|n| n.set(0));
+        crate::move_entry(&mut doc, 0, crate::Dest::End).unwrap();
+        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for a move");
+    }
 }

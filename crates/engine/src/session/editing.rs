@@ -287,6 +287,12 @@ impl Session {
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
         }
+        // A move that leaves the arrangement as it is: no undo step, file not dirtied.
+        if let Edit::MoveLayerEntry { row, dest } = &edit
+            && pdfcraft_layers::move_is_noop(&editor.cos, *row, *dest)
+        {
+            return Ok(None);
+        }
         // Laying a form out again replaces its pages' annotations with the ones it generates, so
         // an import of data can take a comment with it, in the edit itself or in the layout that
         // follows it. Without the permission to comment (or change the document), the comments

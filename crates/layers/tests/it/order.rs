@@ -3,7 +3,9 @@
 //! arrangement is refused rather than guessed at.
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
-use pdfcraft_layers::{Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, add_folder, move_entry, order_rows, remove_folder, rename_folder};
+use pdfcraft_layers::{
+    Dest, MAX_LABEL_CHARS, OrderError, OrderItem, OrderRow, add_folder, move_entry, move_is_noop, order_rows, remove_folder, rename_folder,
+};
 
 /// A document with layers A, B, C, D and the given `/Order` (built from the layers) and `/Locked`.
 fn build(order: impl FnOnce(&[ObjRef], &mut Document) -> Object, locked: &[usize]) -> (Document, Vec<ObjRef>) {
@@ -409,4 +411,80 @@ fn a_layer_past_the_rows_the_panel_lists_is_refused_and_changes_nothing() {
 
 fn write_bytes(doc: &Document) -> Vec<u8> {
     pdfcraft_cos::write_full(doc, &pdfcraft_cos::SaveOptions::default()).unwrap()
+}
+
+fn nested(layers: &[ObjRef], _: &mut Document) -> Object {
+    let r = |i: usize| Object::Ref(layers[i]);
+    Object::Array(vec![r(0), Object::Array(vec![r(1), r(2)]), r(3)])
+}
+
+#[test]
+fn rows_in_messages_are_numbered_from_one_as_the_tools_take_them() {
+    assert_eq!(OrderError::NoSuchRow(99).to_string(), "there is no row 100 in the Layers panel");
+    assert_eq!(OrderError::NotAFolder(0).to_string(), "row 1 is a layer, not a folder");
+    let (mut doc, _) = build(flat, &[]);
+    assert_eq!(move_entry(&mut doc, 0, Dest::EndOf(0)), Err(OrderError::NotAFolder(0)));
+    assert_eq!(move_entry(&mut doc, 0, Dest::EndOf(2)), Err(OrderError::NotAFolder(2)));
+}
+
+#[test]
+fn a_layer_moves_with_its_sublayers_and_a_sublayer_moves_alone() {
+    let (mut doc, _) = build(nested, &[]);
+    assert_eq!(names(&doc), ["A", "-B", "-C", "D"]);
+    move_entry(&mut doc, 0, Dest::End).unwrap();
+    assert_eq!(names(&doc), ["D", "A", "-B", "-C"]);
+    let (mut doc, _) = build(nested, &[]);
+    move_entry(&mut doc, 1, Dest::End).unwrap();
+    assert_eq!(names(&doc), ["A", "-C", "D", "B"]);
+}
+
+fn kept_apart(layers: &[ObjRef], _: &mut Document) -> Object {
+    let r = |i: usize| Object::Ref(layers[i]);
+    Object::Array(vec![r(0), Object::Array(vec![text("F"), r(1)]), Object::Array(vec![r(2), r(3)])])
+}
+
+#[test]
+fn a_move_that_would_hand_an_array_to_the_layer_before_it_is_refused_and_changes_nothing() {
+    let (mut doc, _) = build(kept_apart, &[]);
+    assert_eq!(names(&doc), ["A", "[F]", "-B", "-C", "-D"]);
+    let before = write_bytes(&doc);
+    assert_eq!(move_entry(&mut doc, 1, Dest::End), Err(OrderError::Inexpressible));
+    assert_eq!(remove_folder(&mut doc, 1), Err(OrderError::Inexpressible));
+    assert_eq!(write_bytes(&doc), before);
+}
+
+#[test]
+fn a_move_to_where_the_entry_already_is_changes_nothing() {
+    let (doc, _) = build(flat, &[]);
+    assert!(move_is_noop(&doc, 0, Dest::Before(0)));
+    assert!(move_is_noop(&doc, 0, Dest::Before(1)));
+    assert!(move_is_noop(&doc, 3, Dest::End));
+    assert!(!move_is_noop(&doc, 0, Dest::End));
+}
+
+#[test]
+fn a_layer_name_is_read_as_the_inspector_reads_it() {
+    let (mut doc, layers) = build(flat, &[]);
+    let mut set = |i: usize, name: Object| {
+        let mut g = Dict::new();
+        g.set("Type", Object::name("OCG"));
+        g.set("Name", name);
+        doc.set_existing(layers[i], Object::Dict(g)).unwrap();
+    };
+    set(0, text("  Walls \u{0}"));
+    set(1, Object::name("Hidden"));
+    set(2, text("   "));
+    set(3, Object::Null);
+    let name = |i: usize| pdfcraft_layers::properties(&doc, layers[i]).unwrap().name;
+    assert_eq!([name(0), name(1), name(2), name(3)], ["Walls", "Hidden", "Layer", "Layer"]);
+}
+
+#[test]
+fn a_folder_with_a_very_long_name_is_read_cut_to_the_limit() {
+    let long = "x".repeat(200_000);
+    let (mut doc, _) = build(|l, _| Object::Array(vec![Object::Array(vec![text(&long), Object::Ref(l[0])]), Object::Ref(l[1])]), &[]);
+    let rows = order_rows(&doc).unwrap();
+    assert_eq!(rows[0].item, OrderItem::Folder("x".repeat(MAX_LABEL_CHARS)));
+    rename_folder(&mut doc, 0, "short").unwrap();
+    assert_eq!(names(&doc)[0], "[short]");
 }

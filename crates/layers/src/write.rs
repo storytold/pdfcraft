@@ -7,7 +7,7 @@ use std::collections::HashSet;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
 use crate::auto;
-use crate::order::{OrderError, TOO_MANY_ROWS, order_rows};
+use crate::order::{OrderError, TOO_MANY_ROWS, order_rows_counted};
 use crate::outputs::set_applied;
 use crate::owners::RefCounts;
 use crate::slot::{DictSlot, Shared, Slot};
@@ -148,7 +148,7 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     let mut counts = RefCounts::of(doc);
     register(&mut staged, root, layer, &mut counts)?;
     // A layer past the rows the panel lists would have none, and the arrangement could no longer be read.
-    if order_rows(doc).is_ok() && matches!(order_rows(&staged), Err(OrderError::NotEditable(why)) if why == TOO_MANY_ROWS) {
+    if matches!(order_rows_counted(&staged, &counts), Err(OrderError::NotEditable(why)) if why == TOO_MANY_ROWS) {
         return Err(LayerError::TooManyRows(crate::order::MAX_ROWS));
     }
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
