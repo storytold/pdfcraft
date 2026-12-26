@@ -2373,23 +2373,31 @@ pub(crate) fn rewrite_styled_block(
     };
     let mut calibration = calibration_factors(lines, &chars, &metrics, style, &overrides, &changed_faces, space_of);
     fit_to_phrase(&mut calibration, lines, phrase_size);
+    // PDF's horizontal scale (Tz) multiplies both glyph widths and character spacing (Tc).
+    // For spacing the edit explicitly requested, cancel the source-box correction and, unless the
+    // edit sets a scale, the one the run keeps from its source (where an earlier rewrite saved its
+    // correction).
+    let spacing_of = |source: &TextLine, index: usize, fit: f64| {
+        let range = overrides.get(&index);
+        range.and_then(|r| r.char_spacing).or(style.char_spacing).map_or(source.origin.state.char_spacing, |c| {
+            let kept = if range.and_then(|r| r.scale).or(style.scale).is_none() { source.origin.state.spacing_divisor() } else { 1.0 };
+            c / source.origin.k.max(1e-6) / fit / kept
+        })
+    };
     let advance = |item: &(char, usize, String)| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let Some(m) = metrics.get(&item.2) else { return 0.0 };
+        let fit = calibration.get(&item.1).copied().unwrap_or(1.0);
         source_width(
             m,
             &item.0.to_string(),
             size_of(source, item.1),
             space_of(&item.2, m),
-            overrides
-                .get(&item.1)
-                .and_then(|r| r.char_spacing)
-                .or(style.char_spacing)
-                .map_or(source.origin.state.char_spacing, |c| c / source.origin.k.max(1e-6)),
+            spacing_of(source, item.1, fit),
             source.origin.state.word_spacing,
         ) * overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0))
             * across(source)
-            * calibration.get(&item.1).copied().unwrap_or(1.0)
+            * fit
     };
     let measure = |items: &[(char, usize, String)]| -> Result<f64, EditError> {
         let mut width = 0.0;
@@ -2403,11 +2411,7 @@ pub(crate) fn rewrite_styled_block(
                 let source = lines.get(item.1).unwrap_or(first);
                 let scale =
                     overrides.get(&item.1).and_then(|r| r.scale).or(style.scale).map_or(source.origin.state.scale, |s| (s / 100.0).clamp(0.1, 10.0));
-                let spacing = overrides
-                    .get(&item.1)
-                    .and_then(|r| r.char_spacing)
-                    .or(style.char_spacing)
-                    .map_or(source.origin.state.char_spacing, |s| s / source.origin.k.max(1e-6));
+                let spacing = spacing_of(source, item.1, 1.0);
                 width += (shaped.advance * size_of(source, item.1)
                     + spacing * string.chars().count() as f64
                     + source.origin.state.word_spacing * string.matches(' ').count() as f64)
@@ -2536,15 +2540,12 @@ pub(crate) fn rewrite_styled_block(
             let m = metrics.get(&item.2).ok_or_else(|| EditError::Invalid("the paragraph font is missing".into()))?;
             let mut state = source.origin.state.clone();
             state.font = Some((item.2.clone(), size_of(source, item.1)));
-            if let Some(c) = overrides.get(&item.1).and_then(|r| r.char_spacing).or(style.char_spacing) {
-                state.char_spacing = c / source.origin.k.max(1e-6);
-            }
+            let fit = if shaped_runs.contains_key(&(row_index, pos)) { 1.0 } else { calibration.get(&item.1).copied().unwrap_or(1.0) };
+            state.char_spacing = spacing_of(source, item.1, fit);
             if let Some(s) = overrides.get(&item.1).and_then(|r| r.scale).or(style.scale) {
                 state.scale = (s / 100.0).clamp(0.1, 10.0);
             }
-            if !shaped_runs.contains_key(&(row_index, pos)) {
-                state.scale *= calibration.get(&item.1).copied().unwrap_or(1.0);
-            }
+            state.scale *= fit;
             if let Some([r, g, b]) = overrides.get(&item.1).and_then(|r| r.color).or(style.color) {
                 state.fill = vec![Op::new("rg", vec![n(r), n(g), n(b)])];
             }

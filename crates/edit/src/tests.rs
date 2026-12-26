@@ -11620,6 +11620,53 @@ fn a_range_scale_and_spacing_reach_the_page_at_their_full_value() {
     assert!((spaced - before - 18.0).abs() < 0.1, "2 pt spacing: {before} → {spaced}");
 }
 
+#[test]
+fn explicit_spacing_survives_width_calibration_in_paragraphs_and_ranges() {
+    let text = "Original";
+    let measure = |paragraph, range| {
+        let mut doc = text_page("BT /F1 12 Tf 72 700 Td [(O) 80 (r) 80 (i) 80 (g) 80 (i) 80 (n) 80 (a) 80 (l)] TJ ET");
+        let style = BlockStyle {
+            char_spacing: paragraph,
+            ranges: vec![RangeStyle { range: 0..text.len(), char_spacing: range, ..weight_range(Some(false), None, None) }],
+            ..Default::default()
+        };
+        text::rewrite_block(&mut doc, 0, 0, Some(text), &style).unwrap();
+        let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+        assert_eq!(lines.len(), 1);
+        lines[0].rect[2] - lines[0].rect[0]
+    };
+    let baseline = measure(None, None);
+    for (paragraph, range) in [(Some(2.0), None), (Some(1.0), Some(2.0))] {
+        let extra = measure(paragraph, range) - baseline;
+        assert!((extra - 2.0 * text.len() as f64).abs() < 0.1, "extra width {extra}");
+    }
+}
+
+#[test]
+fn explicit_spacing_holds_its_points_when_changed_after_reopening() {
+    let text = "Original";
+    let width = |doc: &Document| {
+        let lines = text::text_lines(doc, 0).unwrap();
+        assert_eq!(lines.len(), 1);
+        lines[0].rect[2] - lines[0].rect[0]
+    };
+    let ranged = |points| BlockStyle {
+        ranges: vec![RangeStyle { range: 0..text.len(), char_spacing: Some(points), ..weight_range(Some(false), None, None) }],
+        ..Default::default()
+    };
+    let paragraph = |points| BlockStyle { char_spacing: Some(points), ..Default::default() };
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td [(O) 80 (r) 80 (i) 80 (g) 80 (i) 80 (n) 80 (a) 80 (l)] TJ ET");
+    // The range takes the styled path, which saves its width correction as the run's `Tz`.
+    text::rewrite_block(&mut doc, 0, 0, Some(text), &ranged(2.0)).unwrap();
+    let first = reopen(&doc);
+    for (path, style) in [("single style", paragraph(3.0)), ("range", ranged(3.0))] {
+        let mut doc = reopen(&first);
+        text::rewrite_block(&mut doc, 0, 0, Some(text), &style).unwrap();
+        let extra = width(&reopen(&doc)) - width(&first);
+        assert!((extra - text.len() as f64).abs() < 0.1, "{path}: extra width {extra}");
+    }
+}
+
 /// #7275 review: the paragraph's `font_resource` is the concrete font every glyph is asked of, so a
 /// range's weight or slant asked of it was silently dropped. It is refused, and changes nothing.
 #[test]

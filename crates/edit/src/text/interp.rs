@@ -106,6 +106,13 @@ impl TextState {
         v
     }
 
+    /// What character spacing asked for in points is also divided by when the run keeps this
+    /// state's horizontal scale, since `Tz` multiplies `Tc`. A zero, negative or non-finite scale
+    /// cancels nothing.
+    pub(crate) fn spacing_divisor(&self) -> f64 {
+        if self.scale.is_finite() && self.scale > 1e-6 { self.scale } else { 1.0 }
+    }
+
     /// Operators that set this state (inside a text object).
     pub(crate) fn ops(&self) -> Vec<Op> {
         let n = pdfcraft_content::num;
