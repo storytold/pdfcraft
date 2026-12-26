@@ -799,8 +799,20 @@ fn a_shading_under_a_region_must_be_clipped() {
     r.unwrap();
     assert!(proof.passed(), "{}", proof.to_text());
 
-    let proof = prove_unapplied(&mut marked_region(b"/Sh1 sh", spec()));
-    assert_eq!(proof.entries[0].status, Status::Failed);
+    // A clip the file came with is not trusted to hide a shading, wherever its box lies.
+    for left in [&b"/Sh1 sh"[..], b"q 0 0 50 50 re W n /Sh1 sh Q"] {
+        let proof = prove_unapplied(&mut marked_region(left, spec()));
+        assert_eq!(proof.entries[0].status, Status::Failed);
+    }
+}
+
+#[test]
+fn a_path_with_a_point_that_is_no_number_is_left_alone_away_from_a_mark() {
+    // A number too large for the file's reals: times zero, it is no number at all.
+    let huge = "9".repeat(400);
+    let mut doc = marked_region(format!("BT /F1 10 Tf 110 110 Td (GONE) Tj ET {huge} 0 m 1 1 l S").as_bytes(), Spec::default());
+    let (r, _) = run(&mut doc);
+    assert_eq!(r.unwrap().paths_removed, 0);
 }
 
 #[test]

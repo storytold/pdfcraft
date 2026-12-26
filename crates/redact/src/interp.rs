@@ -666,7 +666,7 @@ impl Walk {
             keep::check_soft_mask(self, doc, scope, resources, &op);
         }
         if matches!(o, b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re" | b"W" | b"W*") {
-            self.construct_path(op);
+            self.construct_path(op, scope.keep.is_some());
             return;
         }
         if matches!(o, b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n") {
@@ -790,7 +790,7 @@ impl Walk {
     }
 
     /// Path construction: collects the operator and grows the path's bounding box.
-    fn construct_path(&mut self, op: Op) {
+    fn construct_path(&mut self, op: Op, keeps: bool) {
         let o = op.op.as_slice();
         let pts: Vec<(f64, f64)> = match o {
             b"re" => op.nums::<4>().map(|[x, y, w, h]| vec![(x, y), (x + w, y), (x, y + h), (x + w, y + h)]).unwrap_or_default(),
@@ -803,7 +803,7 @@ impl Walk {
         };
         for (x, y) in pts {
             let (u, v) = self.gs.ctm.apply(x, y);
-            if u.is_nan() || v.is_nan() {
+            if keeps && (u.is_nan() || v.is_nan()) {
                 // The minimum and maximum below pass over what is not a number.
                 self.path_box = Some([f64::NEG_INFINITY, f64::NEG_INFINITY, f64::INFINITY, f64::INFINITY]);
                 continue;
@@ -1142,7 +1142,7 @@ fn clean_replacements(
     let unchanged: HashSet<usize> =
         processed.iter().flat_map(|(ops, _)| ops).filter(|op| originals.get(&op.span.start) == Some(op)).map(|op| op.span.start).collect();
     let mut stack = Vec::new();
-    let mut affected = if keeps { keep::undrawn_blocks(original) } else { HashSet::new() };
+    let mut affected = HashSet::new();
     for op in original {
         match op.op.as_slice() {
             b"BDC" | b"BMC" => stack.push(op.span.start),
@@ -1158,6 +1158,9 @@ fn clean_replacements(
             }
             _ => {}
         }
+    }
+    if keeps {
+        affected.extend(keep::undrawn_blocks(original));
     }
     let properties = res_dict(doc, resources, b"Properties");
     for (ops, changed) in processed {

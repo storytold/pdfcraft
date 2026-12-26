@@ -423,8 +423,15 @@ fn shapes_and_shadings_across_the_edge_do_not_refuse_the_export() {
 
 #[test]
 fn replacement_text_for_words_that_stay_is_kept() {
-    let block = "/P << /MCID 0 >> BDC /Span << /ActualText (SPOKENWORD) >> BDC BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET EMC EMC";
-    assert!(contains(&cut(page_with(block, "", &[])), "SPOKENWORD"));
+    let span = "/Span << /ActualText (SPOKENWORD) >> BDC";
+    let words = "BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET";
+    for (what, content) in [
+        ("blocks in blocks", format!("{span} /P << /MCID 0 >> BDC EMC /P << /MCID 1 >> BDC {words} EMC EMC")),
+        ("a block never closed", format!("{span} {words}")),
+        ("an inline image", format!("{words} {span} q 9 0 0 9 30 30 cm BI /W 1 /H 1 /CS /G /BPC 8 ID x EI Q EMC")),
+    ] {
+        assert!(contains(&cut(page_with(&content, "", &[])), "SPOKENWORD"), "{what}");
+    }
 }
 
 #[test]
