@@ -11932,6 +11932,17 @@ fn paragraph_italic_refuses_upright_fallback_glyphs_before_writing() {
         assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
         assert_eq!(page_content_bytes(&doc, 0), before);
     }
+    // A variation selector or an ideographic space sends the whole paragraph to the upright font.
+    for draft in ["Original\u{FE0F}", "Original\u{3000}"] {
+        let mut doc = styled_text_page("Helvetica");
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some(draft), &style) else {
+            panic!("an upright fallback must not draw the whole italic paragraph: {draft:?}");
+        };
+        let code = if draft.ends_with('\u{FE0F}') { "U+FE0F" } else { "U+3000" };
+        assert!(message.contains("italic") && message.contains(code), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+    }
     let mut doc = styled_text_page("Helvetica");
     text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
     assert!(text::text_lines(&reopen(&doc), 0).unwrap()[0].italic);
