@@ -8,9 +8,9 @@ use std::collections::{HashMap, HashSet};
 use std::time::UNIX_EPOCH;
 
 use craft::behavior::IconId;
-use craft::review::comments::matches;
+use craft::review::comments::{matches, sort_threads};
 use craft::review::ui::AnnotateWords;
-use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, comments_filter_menu, comments_more_menu};
+use craft::review::ui::comments::{CommentEdit, CommentsHeader, CommentsPanel, CommentsPanelState, comments_filter_menu, comments_more_menu};
 use craft::review::{CommentAnchor, CommentThread, PageOrder, ReviewStatus, ReviewerStatus, ThreadId};
 use craft::theme::{ControlSize, TypeRole};
 use craft::ui::buttons::IconButton;
@@ -250,23 +250,42 @@ fn now_seconds() -> i64 {
     crate::platform::wall_time().duration_since(UNIX_EPOCH).ok().and_then(|d| i64::try_from(d.as_secs()).ok()).unwrap_or(0)
 }
 
+/// How the Page sort orders the cards of a page.
+const PAGE_ORDER: PageOrder = PageOrder::Document;
+
+/// Makes `id` the lead, unfolds its page and scrolls its card in. `reveal` drops an inline edit when the lead changes,
+/// so one just opened on `id`, or an unsaved note in another card, is put back.
+fn reveal_keeping_note(panel: &mut CommentsPanelState, id: ThreadId) {
+    let saved_edit = panel.editing.clone();
+    panel.reveal(id);
+    match saved_edit {
+        Some((thread, index, text)) if thread == id => panel.edit(thread, index, text),
+        Some((thread, index, text)) if !text.is_empty() => panel.editing = Some((thread, index, text)),
+        _ => {}
+    }
+}
+
 /// Selects every comment the panel's search and filter let through, on folded pages too, which unfold. The
-/// comment with the handles keeps them while it is one of those, else the first one shown takes them.
+/// comment with the handles keeps them while it is one of those, else the panel's top card takes them.
 fn select_all_shown(ui: &egui::Ui, view: &mut DocView, list: &[CommentThread], map: &ThreadMap) {
     let env = Env::of(ui);
     let (folder, kinds) = (env.folder(), env.words::<AnnotateWords>());
     let comments = &mut view.session.comments;
     let query = comments.panel.search.trim();
-    let shown: Vec<&CommentThread> = list
-        .iter()
+    let kind_name = |kind| kinds.kind(kind).to_owned();
+    let shown: Vec<&CommentThread> = sort_threads(list, comments.panel.sort, PAGE_ORDER, kind_name)
+        .into_iter()
+        .filter_map(|i| list.get(i))
         .filter(|t| comments.panel.filter.shows(t))
-        .filter(|t| query.is_empty() || matches(t, query, &folder, |kind| kinds.kind(kind).to_owned()))
+        .filter(|t| query.is_empty() || matches(t, query, &folder, kind_name))
         .collect();
     let lead = comments.primary().and_then(|key| map.owner.get(&key).copied());
-    let Some(first) = shown.iter().find(|t| Some(t.id) == lead).or(shown.first()) else { return };
+    let Some(first) = shown.iter().find(|t| Some(t.id) == lead).or(shown.first()) else {
+        comments.clear_selection();
+        return;
+    };
     if Some(first.id) != lead {
-        // The hidden comment's drafts don't move to the new one.
-        comments.panel.reveal(first.id);
+        reveal_keeping_note(&mut comments.panel, first.id);
     }
     let pages: HashSet<usize> = shown.iter().filter_map(|t| t.anchor.page()).collect();
     comments.panel.collapsed_pages.retain(|page| !pages.contains(page));
@@ -306,20 +325,10 @@ pub(crate) fn show(
     }
     // A comment selected elsewhere (on the page, or just added) is revealed in this same pass: the
     // panel unfolds its page and scrolls its card in. A reply or group member reveals its comment.
-    // `reveal` drops an inline edit when the lead changes, so preserve a newly opened editor on the
-    // revealed comment or an unsaved note being typed in another card.
     if std::mem::take(&mut view.session.comments.reveal)
         && let Some(id) = view.session.comments.selection().first().and_then(|key| map.owner.get(key).copied())
     {
-        let saved_edit = view.session.comments.panel.editing.clone();
-        view.session.comments.panel.reveal(id);
-        match saved_edit {
-            Some((thread, index, text)) if thread == id => view.session.comments.panel.edit(thread, index, text),
-            Some((thread, index, text)) if !text.is_empty() => {
-                view.session.comments.panel.editing = Some((thread, index, text));
-            }
-            _ => {}
-        }
+        reveal_keeping_note(&mut view.session.comments.panel, id);
     }
     // Only the lead card exposes message menus. Checking every annotation would repeatedly scan the PDF's
     // annotation list for every row, making a large comments panel quadratic even when its pages are folded.
@@ -340,7 +349,7 @@ pub(crate) fn show(
     let edited_before = view.session.comments.panel.editing.clone();
     let output = CommentsPanel::new(tl!("Comments"), &list, &mut view.session.comments.panel)
         .header(CommentsHeader::Hosted)
-        .page_order(PageOrder::Document)
+        .page_order(PAGE_ORDER)
         .select_mode(SelectMode::Multi)
         .reply_submit(SubmitKey::Enter)
         .read_only(!allowed)

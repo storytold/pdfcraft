@@ -2301,6 +2301,32 @@ fn select_all_in_the_comments_panel_leaves_out_what_the_search_or_filter_hides()
     assert_eq!(sorted_selection(&h), vec![(1, 0)], "the comments stay as they were");
 }
 
+/// When the comment with the handles is hidden, the panel's top card takes them, in the order the panel is sorted in,
+/// and an unsaved note in the hidden comment's card stays open.
+#[test]
+fn select_all_in_the_comments_panel_moves_the_handles_to_the_top_card_and_keeps_a_note() {
+    use craft::review::comments::CommentSort;
+    for (sort, top) in [(CommentSort::Page, (0, 2)), (CommentSort::Author, (1, 0))] {
+        let mut h = review_panel(move |comments| comments.panel.sort = sort);
+        click_card(&mut h, "First root");
+        let hidden = h.state().views[0].session.comments.panel.selected.lead.unwrap();
+        h.state_mut().views[0].session.comments.panel.filter.hidden_authors.extend(["Alpha".into(), "Beta".into()]);
+        h.run_steps(2);
+        click_card(&mut h, "Late root");
+        // The comment with the handles and the open note is one the filter hides.
+        let comments = &mut h.state_mut().views[0].session.comments;
+        comments.select_only((0, 0));
+        comments.panel.edit(hidden, 0, "unsaved note");
+        h.run_steps(2);
+        press_select_all(&mut h);
+        assert_eq!(sorted_selection(&h), vec![(0, 2), (1, 0)], "{sort:?}");
+        let comments = &h.state().views[0].session.comments;
+        assert_eq!(comments.primary(), Some(top), "{sort:?}");
+        let note = comments.panel.editing.as_ref().map(|(thread, _, text)| (*thread, text.as_str()));
+        assert_eq!(note, Some((hidden, "unsaved note")), "{sort:?}");
+    }
+}
+
 /// A reply being written keeps Select all for its text, and the page keeps it for its own.
 #[test]
 fn select_all_outside_the_comment_cards_does_not_select_comments() {
