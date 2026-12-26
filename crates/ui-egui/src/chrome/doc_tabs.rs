@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use craft::behavior::{EditEvent, Flow, IconId, SelectionChange, keyed};
 use craft::host::target::WindowState;
+use craft::keymap::mnemonic::literal;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
@@ -197,14 +198,17 @@ fn show_strip_row<'a>(
     if place != Place::Main {
         return Ok(show_strip(ui, make_strip()));
     }
+    let top = ui.max_rect().top();
+    let bar_clip = ui.clip_rect();
+    let height = craft::ui::runtime::env::Env::of(ui).tokens.size.bar.title;
     let mut shown = None;
-    let row = Row::new().sizing(Sizing::FillWidth).show(ui, |ui, _| {
+    let row = Row::new().sizing(Sizing::Fill).show(ui, |ui, _| {
         let strip = show_strip(ui, make_strip());
         let memory = ui.scope_id().with("document-tabs-trailing-width");
         let held = ui.ctx().data_mut(|d| d.get_temp::<f32>(memory).unwrap_or(0.0));
-        let slot = ui.allocate_exact_size(egui::vec2(held, strip.response.response.rect.height()), egui::Sense::hover()).0;
-        // The strip stands on the row's line; a plain allocation starts at the row's top.
-        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), strip.response.response.rect.y_range());
+        let slot = ui.allocate_exact_size(egui::vec2(held, height), egui::Sense::hover()).0;
+        // Centre Open in the whole bar, including when translated text is taller than a tab.
+        let slot = egui::Rect::from_x_y_ranges(slot.x_range(), top..=top + height);
         let all_show = strip.tab_rects.len() == item_count;
         let rtl = ui.layout().prefer_right_to_left();
         // Reflect the input rectangles into left-to-right coordinates, then reflect the result back.
@@ -226,6 +230,8 @@ fn show_strip_row<'a>(
             if rtl != align_end { egui::Layout::right_to_left(egui::Align::Center) } else { egui::Layout::left_to_right(egui::Align::Center) };
         let builder = egui::UiBuilder::new().max_rect(flow.to_physical(room)).layout(layout);
         let shown_open = ui.scope_builder(builder, |ui| {
+            // The row clips to the tab line. Taller labels need the title bar's vertical clip.
+            ui.set_clip_rect(egui::Rect::from_x_y_ranges(ui.clip_rect().x_range(), bar_clip.y_range()));
             Button::command("file.open")
                 .label(open_button_label())
                 .variant(craft::theme::Variant::GHOST)
@@ -481,7 +487,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     let menu = Menu::context(tl!("Tab").to_string(), response).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let group_label = |g: &crate::tab_group::TabGroup| {
             let label = if g.title.is_empty() { tl!(g.color.name()) } else { g.title.as_str() };
-            format!("● {label}")
+            literal(&format!("● {label}"))
         };
 
         // Grouping options (Edge standard)

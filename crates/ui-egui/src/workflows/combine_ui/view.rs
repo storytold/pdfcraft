@@ -1,6 +1,7 @@
 use std::collections::BTreeSet;
 
 use craft::behavior::IconId;
+use craft::keymap::mnemonic::literal;
 use craft::theme::variant::{Tone, Variant};
 use craft::ui::bars::{Bar, BarKind};
 use craft::ui::buttons::{Button, IconButton, SplitButton};
@@ -90,7 +91,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         };
         Text::new(hint).show(ui);
 
-        Bar::new(tl!("Combine"), BarKind::Tool).show(ui, |ui, _| {
+        Bar::new(tl!("Combine"), BarKind::Tool).wrap().show(ui, |ui, _| {
             add_files(app, ui);
             add_open_documents(app, ui);
             // Moves need a selected row with room to move; the buttons stay put either way.
@@ -253,7 +254,7 @@ fn add_open_documents(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         app.views.iter().enumerate().filter_map(|(i, _)| crate::canvas::tab_label(app, i).map(|name| (i, name))).collect();
     // `None` is every open document.
     let mut entries: Vec<Entry<Option<usize>>> = vec![Entry::new(None, tl!("All open documents"))];
-    entries.extend(open.iter().map(|(i, name)| Entry::new(Some(*i), name.clone())));
+    entries.extend(open.iter().map(|(i, name)| Entry::new(Some(*i), literal(name))));
     let opener = Button::new(tl!("Add open documents")).icon(IconId::new("new_file")).enabled(!open.is_empty()).show(ui);
     let picked = Menu::new(tl!("Add open documents")).opened_by(&opener, Trigger::Click).pick(ui, &entries).picked;
     match picked {

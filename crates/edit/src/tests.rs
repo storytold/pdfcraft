@@ -12881,6 +12881,20 @@ fn page_font_programs(doc: &Document) -> Vec<(Vec<u8>, Option<Vec<u8>>)> {
 }
 
 #[test]
+fn selected_program_shapes_a_combining_mark_outside_the_pdf_encoding() {
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "Inter-Regular");
+    let style = BlockStyle { resource: Some("F1".into()), ..Default::default() };
+    let typed = "Cafe\u{301}";
+    text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap();
+    assert_eq!(text::text_blocks(&reopen(&doc), 0).unwrap()[0].editor_text, typed);
+
+    let mut doc = embedded_program_page("BT /F1 12 Tf 72 700 Td (Cafe) Tj ET", "ABCDEF+Inter-Regular");
+    let before = page_content_bytes(&doc, 0);
+    assert!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).is_err());
+    assert_eq!(page_content_bytes(&doc, 0), before);
+}
+
+#[test]
 fn a_new_character_comes_from_the_source_fonts_own_embedded_program() {
     let inter = include_bytes!("../../../assets/fonts/Inter-Regular.ttf");
     for (content, from, to) in [
@@ -20121,4 +20135,176 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     .unwrap();
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
+}
+
+/// A Macintosh Roman (1, 0) format 6 subtable over codes 0..=255.
+fn mac_format6(entries: &[(u8, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut ids = [0u16; 256];
+    for &(code, gid) in entries {
+        ids[usize::from(code)] = gid;
+    }
+    let mut sub = Vec::new();
+    for n in [6u16, 10 + 2 * 256, 0, 0, 256] {
+        be16(&mut sub, n);
+    }
+    for id in ids {
+        be16(&mut sub, id);
+    }
+    sub
+}
+
+fn mac_only_mono_program(entries: &[(u8, u16)]) -> Vec<u8> {
+    let mut cmap: Vec<u8> = [0u16, 1, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend(mac_format6(entries));
+    mono_program(cmap)
+}
+
+/// The bundled JetBrains Mono program with its cmap replaced.
+fn mono_program(cmap: Vec<u8>) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf").to_vec();
+    let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &bytes[*i..*i + 4] == b"cmap").unwrap();
+    let offset = bytes.len() as u32;
+    bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    bytes
+}
+
+/// A synthetic one-line page whose `/F1` is a Mac-only TrueType subset of bundled JetBrains Mono.
+/// The glyph ids are those of `assets/fonts/JetBrainsMono-Regular.ttf`: C 0x1B, a 0xC6, f 0xFE,
+/// ! 0x391, é 0xEB, È 0x32.
+fn mac_only_mono_page(entries: &[(u8, u16)], content: &str) -> Document {
+    mono_subset_page(mac_only_mono_program(entries), content)
+}
+
+/// A synthetic one-line page whose `/F1` is the non-symbolic WinAnsi TrueType subset `program`.
+fn mono_subset_page(program: Vec<u8>, content: &str) -> Document {
+    mono_subset_page_with_encoding(program, content, Object::name("WinAnsiEncoding"))
+}
+
+fn mono_subset_page_with_encoding(program: Vec<u8>, content: &str, encoding: Object) -> Document {
+    let mut doc = text_page(content);
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let descriptor = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("FontDescriptor")),
+        (b"FontName".to_vec(), Object::name("ABCDEF+JetBrainsMono-Regular")),
+        (b"Flags".to_vec(), Object::Int(32)),
+        (b"FontFile2".to_vec(), Object::Ref(program)),
+    ]);
+    let font = Dict::from_iter([
+        (b"Type".to_vec(), Object::name("Font")),
+        (b"Subtype".to_vec(), Object::name("TrueType")),
+        (b"BaseFont".to_vec(), Object::name("ABCDEF+JetBrainsMono-Regular")),
+        (b"FirstChar".to_vec(), Object::Int(0)),
+        (b"LastChar".to_vec(), Object::Int(255)),
+        (b"Widths".to_vec(), Object::Array(vec![Object::Int(600); 256])),
+        (b"Encoding".to_vec(), encoding),
+        (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
+    ]);
+    let p = pdfcraft_model::pages(&doc)[0].obj;
+    let fonts = Dict::from_iter([(b"F1".to_vec(), Object::Dict(font))]);
+    doc.update_dict(p, |d| d.set(b"Resources".to_vec(), Object::Dict(Dict::from_iter([(b"Font".to_vec(), Object::Dict(fonts))])))).unwrap();
+    doc
+}
+
+#[test]
+fn editing_a_word_with_eacute_keeps_a_mac_roman_only_subset_font() {
+    // Mac Roman 0x8E is é; WinAnsi 0xE9 is the PDF code for it.
+    let entries = [(0x21, 0x391), (0x43, 0x1B), (0x61, 0xC6), (0x66, 0xFE), (0x8E, 0xEB)];
+    let mut doc = mac_only_mono_page(&entries, "BT /F1 24 Tf 72 700 Td (Caf\\351) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "Café!").unwrap();
+    assert_eq!(edit.substituted, None, "the source subset has the glyph for every edited character");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("Café!", "F1"));
+    assert!(lines[0].base_font.contains("JetBrainsMono"), "{}", lines[0].base_font);
+}
+
+#[test]
+fn editing_to_eacute_uses_the_fallback_when_only_mac_egrave_is_kept() {
+    // Mac Roman 0xE9 is È; the WinAnsi code of È (0xC8) still draws it through the renderer's
+    // glyph-name mapping, while WinAnsi é (0xE9) is not in the subset.
+    let entries = [(0x21, 0x391), (0x43, 0x1B), (0x61, 0xC6), (0x66, 0xFE), (0xE9, 0x32)];
+    let mut doc = mac_only_mono_page(&entries, "BT /F1 24 Tf 72 700 Td (Caf\\310) Tj ET");
+    assert_eq!(text::text_lines(&doc, 0).unwrap()[0].text, "CafÈ");
+    let edit = text::replace_line(&mut doc, 0, 0, "Café").unwrap();
+    assert!(edit.substituted.is_some(), "WinAnsi é is absent and must use the fallback font: {edit:?}");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "Café");
+    assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+#[test]
+fn editing_uses_the_fallback_when_no_code_finds_a_glyph_in_a_mac_roman_only_subset() {
+    // WinAnsi 0xBD is ½, which Mac Roman lacks; the (1, 0) table's one entry, Mac Roman 0xBD, is Ω.
+    // No code finds a glyph there, which doesn't show that the subset holds the glyph for A.
+    let mut doc = mac_only_mono_page(&[(0xBD, 0x1B)], "BT /F1 24 Tf 72 700 Td (\\275) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A").unwrap();
+    assert!(edit.substituted.is_some(), "A must use the fallback font: {edit:?}");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!(lines[0].text, "A");
+    assert_ne!(lines[0].font, "F1", "the reopened page must use the substitute rather than the original font");
+}
+
+/// `program` with its `post` table set to format 3, which names no glyph: the renderer then finds
+/// a glyph only through the cmap.
+fn without_glyph_names(mut program: Vec<u8>) -> Vec<u8> {
+    let count = u16::from_be_bytes(program[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &program[*i..*i + 4] == b"post").unwrap();
+    let offset = u32::from_be_bytes(program[entry + 8..entry + 12].try_into().unwrap()) as usize;
+    program[offset..offset + 4].copy_from_slice(&0x0003_0000u32.to_be_bytes());
+    program
+}
+
+/// ISO 32000 Annex D also encodes the space as WinAnsi 0xA0, the nonbreaking space, which Mac OS
+/// Roman keeps at 0xCA. A subset may keep its space glyph only there; code 0x20 then draws the
+/// `.notdef` box, so a typed space is written with 0xA0.
+#[test]
+fn typing_a_space_uses_a_space_glyph_kept_only_at_mac_roman_0xca() {
+    // JetBrains Mono: A is glyph 1, the space glyph 821.
+    let page = |space: u8, content: &str| mono_subset_page(without_glyph_names(mac_only_mono_program(&[(0x41, 1), (space, 821)])), content);
+    let mut doc = page(0xCA, "BT /F1 48 Tf 72 600 Td (AA) Tj ET");
+    let edit = text::replace_line(&mut doc, 0, 0, "A A").unwrap();
+    assert_eq!(edit.substituted, None, "the subset has the space");
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+    // The subset's own space, 600 wide as at 0x20: nothing drawn in it, and the second A after it.
+    let kept_at_0x20 = page(0x20, "BT /F1 48 Tf 72 600 Td (A A) Tj ET");
+    let (space, second) = ([101.0, 585.0, 129.0, 650.0], [130.0, 585.0, 158.0, 650.0]);
+    assert_eq!(ink_in(&doc, space), 0, "no .notdef box, and no letter pulled into the space");
+    assert_eq!(ink_in(&doc, second), ink_in(&kept_at_0x20, second));
+}
+
+#[test]
+fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
+    // JetBrains Mono: Mac Roman keeps only A. The (3, 1) format 4 subtable has just one
+    // mapping to the space glyph, and there are no `post` names to rescue the other space.
+    for (space, expected) in [(0x20u16, &b"AA"[..]), (0xA0, &b"A\xA0A"[..])] {
+        let mac = mac_format6(&[(0x41, 1)]);
+        let mut cmap: Vec<u8> = [0u16, 2, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+        cmap.extend(20u32.to_be_bytes());
+        cmap.extend([0, 3, 0, 1]);
+        cmap.extend((20 + mac.len() as u32).to_be_bytes());
+        cmap.extend(mac);
+        let unicode = [4, 32, 0, 4, 4, 1, 0, space, 0xFFFF, 0, space, 0xFFFF, 821 - space, 1, 0, 0];
+        cmap.extend(unicode.into_iter().flat_map(u16::to_be_bytes));
+        let encoding = Dict::from_iter([
+            (b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding")),
+            (b"Differences".to_vec(), Object::Array(vec![Object::Int(32), Object::name("B")])),
+        ]);
+        let program = without_glyph_names(mono_program(cmap));
+        let mut doc = mono_subset_page_with_encoding(program, "BT /F1 48 Tf 72 600 Td (AA) Tj ET", Object::Dict(encoding));
+        assert_eq!(text::replace_line(&mut doc, 0, 0, "A A").unwrap().substituted, None);
+        let doc = reopen(&doc);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+        let shown: Vec<_> = shown_codes(&doc).into_iter().flat_map(|(_, bytes)| bytes).collect();
+        assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
+    }
 }
