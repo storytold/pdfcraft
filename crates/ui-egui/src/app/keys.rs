@@ -1,9 +1,9 @@
 use super::{PdfCraftApp, QuickTool, RightPanel, object_ui, prepare};
 
 impl PdfCraftApp {
-    /// The keys the app reads itself, after the runtime has fired the catalog's commands (V and H
-    /// are the chords of `view.select_tool` and `view.hand_tool`; the held Space is the tool host's
-    /// momentary Hand) and the tool host has taken its tools' keys.
+    /// The keys the app reads itself, after the runtime has fired the catalog's commands (V, H and
+    /// Z are the chords of `view.select_tool`, `view.hand_tool` and `view.dynamic_zoom`; the held
+    /// Space is the tool host's momentary Hand) and the tool host has taken its tools' keys.
     pub(super) fn shortcuts(&mut self, ctx: &egui::Context) {
         // Dialogs and prompts are modal: nothing runs underneath them (⌘W closed the file behind
         // Preferences, #870).

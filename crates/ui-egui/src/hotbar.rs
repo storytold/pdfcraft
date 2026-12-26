@@ -22,6 +22,7 @@ use crate::{Mode, PdfCraftApp, QuickTool, comments};
 /// command id.
 const TOOL_SELECT: &str = "view.select_tool";
 const TOOL_HAND: &str = "view.hand_tool";
+const TOOL_ZOOM: &str = "view.dynamic_zoom";
 const TOOL_CROP: &str = "page.crop";
 const TOOL_EDIT_TEXT: &str = "edit.edit_text";
 
@@ -30,6 +31,7 @@ const SLOT_HAND: SlotId = 1;
 const SLOT_CROP: SlotId = 2;
 const SLOT_UNDO: SlotId = 3;
 const SLOT_REDO: SlotId = 4;
+const SLOT_ZOOM: SlotId = 5;
 /// The first comment group's slot; group `g` is `SLOT_COMMENT + g`.
 const SLOT_COMMENT: SlotId = 10;
 const SLOT_EDIT_TEXT: SlotId = 20;
@@ -111,6 +113,7 @@ fn current_tool(app: &PdfCraftApp) -> String {
     match app.quick_tool {
         QuickTool::Select => TOOL_SELECT.to_owned(),
         QuickTool::Hand => TOOL_HAND.to_owned(),
+        QuickTool::DynamicZoom => TOOL_ZOOM.to_owned(),
         QuickTool::Crop => TOOL_CROP.to_owned(),
         QuickTool::EditText => TOOL_EDIT_TEXT.to_owned(),
         QuickTool::Comment(tool) => tool.command().to_owned(),
@@ -136,6 +139,7 @@ fn slots_with(app: &PdfCraftApp, user: &[String]) -> Vec<ToolSlot<String>> {
     let mut slots = vec![
         ToolSlot::new(SLOT_SELECT, vec![rail_tool(TOOL_SELECT)]),
         ToolSlot::new(SLOT_HAND, vec![rail_tool(TOOL_HAND)]),
+        ToolSlot::new(SLOT_ZOOM, vec![rail_tool(TOOL_ZOOM)]),
         ToolSlot::ending_group(SLOT_CROP, vec![rail_tool(TOOL_CROP)]),
     ];
     // Older custom toolbars may already have these actions in their preferred positions.
