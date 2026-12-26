@@ -30,6 +30,18 @@ fn calculation_locks_follow_the_template_override_mode() {
     }
 }
 
+#[test]
+fn empty_calculations_leave_inputs_editable() {
+    let template = scripted_template().replacen(r#" access="readOnly""#, "", 1);
+    for calculation in ["<calculate/>", "<calculate><script>  </script></calculate>"] {
+        let xml = template
+            .replace("<calculate><script contentType=\"application/x-javascript\">qty.rawValue * price.rawValue</script></calculate>", calculation);
+        let form = layout_xml(&xml).unwrap();
+        let total = form.pages.iter().flat_map(widgets).find(|f| f.name == "total").unwrap();
+        assert!(!total.read_only, "{calculation}");
+    }
+}
+
 /// The widgets laid out on `page`, in order.
 fn widgets(page: &Page) -> Vec<&Widget> {
     page.items.iter().filter_map(|i| if let Item::Widget(w) = i { Some(w.as_ref()) } else { None }).collect()
