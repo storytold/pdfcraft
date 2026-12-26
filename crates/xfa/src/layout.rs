@@ -22,7 +22,7 @@ use crate::model::{
 use crate::text::{self, Block, Face, Span};
 
 mod breaks;
-mod common;
+pub(crate) mod common;
 mod draw;
 mod field;
 mod flow;

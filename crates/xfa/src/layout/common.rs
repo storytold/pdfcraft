@@ -7,7 +7,7 @@ use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
 /// as the field shows it (a multi-select list's picks on separate lines), else the default.
-pub(super) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
+pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
@@ -27,7 +27,7 @@ pub(super) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
 }
 
 /// What an embedded field shows: see [`collect_values`].
-pub(super) struct EmbedSource<'t> {
+pub(crate) struct EmbedSource<'t> {
     pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     pub(super) default: String,
@@ -131,7 +131,7 @@ impl EmbedSource<'_> {
     /// asked so far, and all the fields' kept results together take at most
     /// [`super::MAX_LABEL_CACHE`] bytes (`retained` counts them): past that the result is made
     /// for this ask only. A cut result is made again for an ask beyond the budget it was made for.
-    pub(super) fn first_labelled(&self, max: usize, retained: &Cell<usize>) -> Option<String> {
+    pub(crate) fn first_labelled(&self, max: usize, retained: &Cell<usize>) -> Option<String> {
         let labels = self.labels.as_ref()?;
         let max = max.min(crate::text::MAX_EMBEDDED);
         let mut kept = self.labelled.borrow_mut();

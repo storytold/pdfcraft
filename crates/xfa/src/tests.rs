@@ -388,6 +388,25 @@ fn embedded_choice_ignores_blank_lines_around_the_data_value() {
     assert!(rendered.contains("Red") && !rendered.contains("Choose one"), "{rendered}");
 }
 
+/// A text block that has nearly spent its embedded-text budget asks for a few bytes of a list's
+/// label: a letter that does not fit leaves the cut text shorter than the ask. The next block
+/// has a budget of its own: it gets the whole label, and a repeat of the small ask still gets
+/// the small cut.
+#[test]
+fn a_label_cut_inside_a_letter_is_made_again_for_a_larger_ask() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<field id="pick" presence="hidden"><ui><choiceList/></ui><items><text>é</text></items><items save="1"><text>E</text></items><value><text>E</text></value></field>
+</subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let values = crate::layout::common::collect_values(&tpl, None);
+    let pick = &values["pick"];
+    let kept = std::cell::Cell::new(0);
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""), "`é` is two bytes");
+    assert_eq!(pick.first_labelled(2, &kept).as_deref(), Some("é"));
+    assert_eq!(pick.first_labelled(1, &kept).as_deref(), Some(""));
+    assert_eq!(pick.first_labelled(usize::MAX, &kept).as_deref(), Some("é"));
+}
+
 /// Rendered text of one embedded choice field with the given saved values and template default.
 fn embedded_choice_text(save: &str, default: &str) -> String {
     let xml = format!(
