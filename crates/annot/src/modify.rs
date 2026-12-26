@@ -206,7 +206,7 @@ fn deleted_index(doc: &Document, list: &[Object], page: usize, index: usize) -> 
         .and_then(|d| d.reference(b"IRT"))
         .and_then(|irt| list.iter().position(|e| e.as_ref() == Some(irt)).map(|i| (i, irt)));
     let Some((caret, r)) = caret else { return Ok(index) };
-    if holds_back(doc, &annot_dict(doc, r)) {
+    if doc.resolve(&Object::Ref(r)).as_dict().is_some_and(|d| holds_back(doc, d)) {
         return Err(AnnotError::Invalid(GROUP_LOCKED.into()));
     }
     Ok(caret)

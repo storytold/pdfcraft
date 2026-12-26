@@ -319,10 +319,13 @@ impl PdfCraftApp {
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
+                } else if matches!(edit, Edit::DeleteAnnotations { .. }) {
+                    // Every page's raster: one that shares its comment list with a named page lost them too.
+                    comments_changed(view, &edit, &annots_before, info);
+                    view.document_changed(ctx, info);
                 } else if let Some(pages) = annotated_pages(&edit) {
-                    // Markup on a selection across pages adds one comment on each of them, and
-                    // several comments can go at once: those pages' rasters, then the comments
-                    // once, however many pages.
+                    // Markup on a selection across pages adds one comment on each of them: those
+                    // pages' rasters, then the comments once, however many pages.
                     pages.into_iter().for_each(|page| view.page_changed(page));
                     comments_changed(view, &edit, &annots_before, info);
                 } else if let Some((changed_pages, unbaked)) = form_edit {
@@ -2029,16 +2032,9 @@ fn comment_page(edit: &Edit) -> Option<usize> {
     }
 }
 
-/// The pages of an edit that deletes several comments, or of a batch that only adds annotations
-/// (markup on a text selection across pages), each of which changes only its own page; `None` for
-/// anything else.
+/// The pages of a batch that only adds annotations (markup on a text selection across pages), each
+/// of which changes only its own page; `None` for anything else.
 fn annotated_pages(edit: &Edit) -> Option<Vec<usize>> {
-    if let Edit::DeleteAnnotations { targets } = edit {
-        let mut pages: Vec<usize> = targets.iter().map(|t| t.0).collect();
-        pages.sort_unstable();
-        pages.dedup();
-        return Some(pages);
-    }
     let Edit::Batch { edits, .. } = edit else { return None };
     let pages: Vec<usize> = edits
         .iter()

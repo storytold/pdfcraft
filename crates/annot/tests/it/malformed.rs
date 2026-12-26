@@ -956,6 +956,37 @@ fn deleting_comments_on_pages_that_share_a_chained_annots_reference() {
     assert_eq!(left, [["b"], ["a"]]);
 }
 
+/// A locked caret listed through a further reference still keeps its strikeout: neither goes, by
+/// itself or among several.
+#[test]
+fn a_locked_caret_behind_a_chained_reference_keeps_its_strikeout() {
+    for locked in [true, false] {
+        let mut doc = blank(1);
+        let mark = |subtype: &str, intent: &str| {
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("Annot"));
+            d.set(b"Subtype".to_vec(), Object::name(subtype));
+            d.set(b"IT".to_vec(), Object::name(intent));
+            d
+        };
+        let mut caret = mark("Caret", "Replace");
+        caret.set(b"F".to_vec(), Object::Int(if locked { 128 } else { 0 }));
+        let caret = doc.add(Object::Dict(caret));
+        let chained = doc.add(Object::Ref(caret));
+        let mut strike = mark("StrikeOut", "StrikeOutTextEdit");
+        strike.set(b"IRT".to_vec(), Object::Ref(chained));
+        strike.set(b"RT".to_vec(), Object::name("Group"));
+        let strike = doc.add(Object::Dict(strike));
+        let page = ObjRef::new(page_object_numbers(&doc)[0], 0);
+        doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(strike), Object::Ref(chained)]))).unwrap();
+        for targets in [&[(0, 0)][..], &[(0, 1)], &[(0, 0), (0, 1)]] {
+            let mut doc = doc.clone();
+            assert_eq!(delete_annotations(&mut doc, targets).is_err(), locked, "{targets:?}");
+            assert_eq!(annot_entries(&doc, 0).len(), if locked { 2 } else { 0 }, "{targets:?}, locked: {locked}");
+        }
+    }
+}
+
 /// Read side, measured: a negative border width arriving from another tool is reported unchanged
 /// by the public API. Our own writer clamps negatives to 0 (`create.rs:47`, `create.rs:216`), and
 /// the helper `border_width_of` (`modify.rs:498-500`) does apply `.max(0.0)` — but the property

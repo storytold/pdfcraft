@@ -134,6 +134,23 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     // Another annotation in the comment's place.
     let changed = vec![listed(0, 0, "something else", None), listed(0, 1, "B", Some((0, 0)))];
     assert_eq!(after_delete(&before, &changed, &[gone], (0, 2)), None);
+    // A group's first comment goes alone: its member stays, as a comment of its own, unless both are one Replace Text.
+    let member =
+        |index, parent, intent: Option<&str>| Annotation { grouped: true, intent: intent.map(String::from), ..listed(0, index, "member", parent) };
+    let first = [listed(0, 0, "note", None), listed(0, 1, "first", None)];
+    let page = |intent| [&first[..], &[member(2, Some((0, 1)), intent), listed(0, 3, "last", None)]].concat();
+    let kept = [listed(0, 0, "note", None), member(1, None, None), listed(0, 2, "last", None)];
+    assert_eq!([(0, 0), (0, 2), (0, 3)].map(|k| after_delete(&page(None), &kept, &[(0, 1)], k)), [Some((0, 0)), Some((0, 1)), Some((0, 2))]);
+    let replaced = [listed(0, 0, "note", None), listed(0, 1, "last", None)];
+    let strike = page(Some("StrikeOutTextEdit"));
+    assert_eq!([(0, 0), (0, 2), (0, 3)].map(|k| after_delete(&strike, &replaced, &[(0, 1)], k)), [Some((0, 0)), None, Some((0, 1))]);
+    // Two pages that list the same comments: the one not named keeps only what still reads the same in its place.
+    let shared = |n: usize| {
+        (0..2)
+            .flat_map(|p| ["a", "b", "c"].iter().filter(|c| n == 3 || **c != "b").enumerate().map(move |(i, c)| listed(p, i, c, None)))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!([(1, 0), (1, 1), (1, 2)].map(|k| after_delete(&shared(3), &shared(2), &[(0, 1)], k)), [Some((1, 0)), None, None]);
 
     let info = DocInfo { annotations: before.clone(), ..Default::default() };
     let moved = DocInfo { annotations: after.clone(), ..Default::default() };
