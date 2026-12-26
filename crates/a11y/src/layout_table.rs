@@ -51,7 +51,7 @@ struct Retag<'a> {
     arrays: HashMap<ObjRef, usize>,
     /// Indirect arrays currently being walked (for cycle termination).
     active: HashSet<ObjRef>,
-    /// Total uncached indirect array descents (bounds repeated cyclic walks).
+    /// Total items visited in uncached indirect array walks (bounds repeated cyclic walks).
     array_visits: usize,
     /// How many elements changed.
     changed: usize,
@@ -155,12 +155,17 @@ impl Retag<'_> {
                     if child_depth > MAX_DEPTH {
                         return Err(LayoutTableError::TooLarge);
                     }
-                    self.array_visits = self.array_visits.saturating_add(1);
-                    if self.array_visits > MAX_ELEMENTS {
-                        return Err(LayoutTableError::TooLarge);
-                    }
                     if !self.active.insert(*r) {
                         return Ok((k.clone(), child_depth, true));
+                    }
+                    let width = match array {
+                        Object::Array(items) => items.len(),
+                        _ => 0,
+                    };
+                    self.array_visits = self.array_visits.saturating_add(width.max(1));
+                    if self.array_visits > MAX_ELEMENTS {
+                        self.active.remove(r);
+                        return Err(LayoutTableError::TooLarge);
                     }
                     let walked = self.convert_kids(array, child_depth);
                     self.active.remove(r);
@@ -447,6 +452,13 @@ mod tests {
         objects.extend((5..5 + levels).map(|n| format!("[{0} 0 R {0} 0 R]", n + 1)));
         objects.push(format!("[{0} 0 R]", 5 + levels));
         let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // A cyclic array with many integers listed repeatedly: charging each uncached walk by its
+        // element count stops repeated walks under MAX_ELEMENTS.
+        let parent = (0..200).map(|_| "6 0 R").collect::<Vec<_>>().join(" ");
+        let cyclic_ints = format!("[6 0 R {}]", (0..512).map(|_| "0").collect::<Vec<_>>().join(" "));
+        let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 5 0 R >>", &format!("[{parent}]"), &cyclic_ints]);
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
     }
 
