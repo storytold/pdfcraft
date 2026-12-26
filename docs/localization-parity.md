@@ -92,13 +92,14 @@ help/docs polish: their script work is done, and each catalog lacks 46 strings o
 | Catalan | `ca` | 2,849 (98.3%) | partial: no translated help, engine error details in English; native-speaker review by the contributor | no |
 | Romanian | `ro` | 2,849 (98.3%) | partial; AI-assisted, not yet reviewed line by line by a native speaker | no |
 | Norwegian Bokmål | `nb` | 2,758 (95.2%) | partial; native-speaker terminology review by the contributor ([#1836](https://github.com/storytold/pdfcraft/pull/1836)), not yet line by line | yes |
+| Georgian | `ka` | all (2,901 entries in craft-i18n `locales/ka/pdfcraft.tsv` at the pinned revision) | partial; reviewed by a native speaker | no |
 | Hebrew | `he` | not yet measured (2,710 PdfCraft catalog rows) | partial; RTL and embedded Hebrew face; reviewed by Hebrew-speaking community; no translated help | yes (Middle East edition) |
 | Persian | `fa` | 2,801 (96.7%) | partial; AI-assisted, not yet reviewed line by line by a native speaker | no |
 | Central Kurdish (Sorani) | `ckb` | 2,754 (95.1%) | partial; right-to-left like Arabic | no |
 | Thai | `th` | 2,751 (95.0%) | partial | no |
 | Lao | `lo` | 2,504 (86.4%) | partial | no |
 
-**25 other languages** ship (36 catalogs plus English = **37** interface languages in Preferences).
+**26 other languages** ship (37 catalogs plus English = **38** interface languages in Preferences).
 Their presence does not imply a detailed linguistic or runtime review.
 Acrobat languages PdfCraft lacks: Danish, Dutch, Swedish. Vietnamese is shipped here but not by Acrobat.
 
