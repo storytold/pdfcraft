@@ -171,8 +171,11 @@ impl PdfCraftApp {
         let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.reveal) else { return false };
         (ed.reveal, ed.focus) = (false, true);
         let (page, rect) = (ed.page, ed.source_rect());
-        // The page grid would hide the box.
+        // The page grid, the expanded All tools view and the OCR Verify screen (which keeps its review) would hide
+        // the box.
         view.organize = false;
+        self.all_tools_full = false;
+        self.ocr_verify.open = false;
         if let Some(doc) = self.session.get(view.id) {
             view.reveal_rect(page, rect, &doc.info);
         }

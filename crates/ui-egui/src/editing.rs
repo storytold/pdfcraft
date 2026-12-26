@@ -523,6 +523,9 @@ impl PdfCraftApp {
     /// Applying the typing first was a new edit, which dropped the document's Redo, and then the
     /// typing was taken back all at once. True when the box took the step.
     fn undo_in_page_box(&mut self) -> bool {
+        if self.lost_paragraph_waits(true) {
+            return false;
+        }
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
@@ -555,6 +558,9 @@ impl PdfCraftApp {
     /// doesn't have yet stays as it is, since applying it first is a new edit, which drops the
     /// document's Redo. True when the box took the step.
     fn redo_in_page_box(&mut self) -> bool {
+        if self.lost_paragraph_waits(false) {
+            return false;
+        }
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut() {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
@@ -569,9 +575,30 @@ impl PdfCraftApp {
         false
     }
 
+    /// Whether the open paragraph is gone and the document has a step to take. The step is then the document's, not
+    /// the box's: it may bring the paragraph back, and what was typed must still be there.
+    fn lost_paragraph_waits(&self, undo: bool) -> bool {
+        let Some((i, id)) = self.active_ids() else { return false };
+        self.views.get(i).and_then(|v| v.session.line_editor.as_ref()).is_some_and(|ed| ed.is_lost())
+            && self.session.get(id).and_then(|d| if undo { d.can_undo() } else { d.can_redo() }).is_some()
+    }
+
+    /// [`Self::close_text_editors`] before Undo or Redo, except for a paragraph that is gone: it can't be applied, so
+    /// it stays open with what was typed.
+    fn close_text_editors_for_step(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        let lost = self.views.get_mut(i).and_then(|v| v.session.line_editor.take_if(|ed| ed.is_lost()));
+        let closed = self.close_text_editors(ctx, i, id);
+        if lost.is_some()
+            && let Some(view) = self.views.get_mut(i)
+        {
+            view.session.line_editor = lost;
+        }
+        closed
+    }
+
     fn history_step(&mut self, ctx: &egui::Context, undo: bool) {
         let Some((i, id)) = self.active_ids() else { return };
-        if !self.close_text_editors(ctx, i, id) {
+        if !self.close_text_editors_for_step(ctx, i, id) {
             return;
         }
         let target_image = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).and_then(|s| {
@@ -605,6 +632,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
                 }
+                self.follow_paragraph(i);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];
                     let (applied, undone) = (view.redactions_applied, view.redactions_undone_after_save);

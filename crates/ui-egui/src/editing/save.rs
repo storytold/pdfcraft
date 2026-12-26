@@ -296,7 +296,7 @@ impl PdfCraftApp {
 
     /// Deliver through a connected embedding page; `None` leaves an unhosted save to the picker.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
+    pub(crate) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
         self.host_save.as_ref()?;
         let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
         let snapshot = if target == SaveTarget::Copy { None } else { self.delivery_snapshot(id, bytes.clone()) };
@@ -665,7 +665,15 @@ impl PdfCraftApp {
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
         let old_path = self.session.get(id).and_then(|d| d.path.clone());
-        match self.session.mark_saved(id, bytes, path.clone()) {
+        let pages = self.session.get(id).and_then(|d| d.page_objects()).unwrap_or_default();
+        let marked = self.session.mark_saved(id, bytes, path.clone());
+        // A file written in full has other object numbers: an open paragraph knows its page by them.
+        if let Some(now) = self.session.get(id).and_then(|d| d.page_objects()) {
+            for ed in self.views.iter_mut().filter(|v| v.id == id).filter_map(|v| v.session.line_editor.as_mut()) {
+                ed.pages_renumbered(&pages, &now);
+            }
+        }
+        match marked {
             Ok(()) => {
                 if let Some(new) = path {
                     self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
