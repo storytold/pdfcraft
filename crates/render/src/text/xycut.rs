@@ -12,14 +12,14 @@
 //!    two pieces of one line, labels on a map, or the columns of another article further down are no columns.
 //!    Masked boxes take no part in finding a gutter. A block of them set closer to the text below it than to the text
 //!    above it ([`HEADING_SPACE`]), or with no column running on beside it, parts the text above it from the text below
-//!    it, as a heading or a title across the page: it is deferred, a region of its own placed at step 3, and the band
-//!    break it stands in is cut first, however narrow. Any other (a pull quote, a note across some columns) stays in
-//!    the cut and goes with the column on its left.
+//!    it, as a heading or a title across the page. It is deferred, a region of its own placed at step 3. Its band
+//!    break parts the columns it spans, even across a narrow break. A column beside it can run on across the break.
+//!    Any other (a pull quote, a note across some columns) stays in the cut and goes with the column on its left.
 //! 2. *Segmentation* (§4.2, eqs. 4–5): each region is cut recursively at its widest whitespace valley. Eq. 5 cuts
 //!    along x first (vertical priority) when the cross-layout density τ_d is at most θ_v = 0.9, which holds once the
 //!    masked boxes are out. The paper's model labels the figures that part an article from the one above it; without
-//!    them, a horizontal valley wider than the gutter beside it ([`BAND_GAP`]) is cut first, as the recursive XY cut
-//!    does. A vertical valley is a gutter only between two columns of running text, level with each other: on each
+//!    them, a horizontal valley wider than the gutter beside it ([`BAND_GAP`]) is cut first, except for a heading
+//!    spanning one side of that gutter. A gutter separates two columns of running text, level with each other: on each
 //!    side [`PROSE_LINES`] rows of [`PROSE_WIDTH`] heights or more, mostly letters, the two columns alike in width
 //!    and their lines filling them ([`ALIKE`], [`UNEVEN`]). Labels and values, a table's cells or figures, the fields
 //!    of a report, or one row of spaced words are no such columns and are left to `layout.rs`, which reads them as
@@ -31,9 +31,9 @@
 //!    matching, each next to its best-scoring anchor: a heading across the columns before the article below it.
 //!
 //! A run of blanks, or a superscript hung into a gutter after its line, takes no part in finding regions
-//! ([`Item::blank`], [`Item::host`]). Known limits: regions read left to right (right-to-left pages too, as the block
-//! order does); a heading and a pull quote are told apart by their spacing and the columns beside them alone; a
-//! superscript hung past the middle of a gutter is read with its line only when it is drawn right after it.
+//! ([`Item::blank`], [`Item::host`]). A superscript painted later can still follow its line if the bounded search
+//! in vertical order finds its host. Regions read left to right even on right-to-left pages. Only spacing and
+//! the columns beside a heading distinguish it from a pull quote.
 
 use std::cell::Cell;
 
@@ -66,7 +66,7 @@ pub(super) const BAND_GAP: f32 = 2.0;
 /// parts a region only where the text below it spans as wide as the text above it ([`SPAN`]), another article, not
 /// one column going on past a picture beside it.
 const CONTINUED: f32 = 2.5;
-/// How much of the width of the text above a band break the text below it spans at least, as a fraction.
+/// Fraction of the region width a heading or a new section must cover to span it.
 const SPAN: f32 = 0.8;
 /// How far, as a fraction of a size, a line's height may stray and still be text of that size.
 const BODY_SIZE: f32 = 0.1;
@@ -619,8 +619,7 @@ impl Cutter<'_> {
         let mut heights: Vec<f32> = ink.iter().map(|&i| self.items[i].h.max(0.1)).collect();
         let (Some(h), true) = (median(&mut heights), ink.len() >= 2 && depth < MAX_DEPTH) else { return self.leaf(&ids) };
         let bands = valleys(ink.iter().map(|&i| (self.items[i].bbox[1], self.items[i].bbox[3])).collect());
-        // A deferred heading set in a band break across the region parts the article above it from the one it starts,
-        // however narrow the break: it is cut first.
+        // A deferred heading parts the articles above and below it, however narrow the break.
         let (x0, x1) =
             ink.iter().fold((f32::INFINITY, f32::NEG_INFINITY), |(lo, hi), &i| (lo.min(self.items[i].bbox[0]), hi.max(self.items[i].bbox[2])));
         let parted = bands.iter().copied().find(|v| self.parting.iter().any(|p| p[1] >= v.0 && p[3] <= v.1 && p[0] < x1 && p[2] > x0));
@@ -643,10 +642,19 @@ impl Cutter<'_> {
                     })
                 })?
             });
-        // Vertical priority (eq. 5), unless a band break is wider than the gutter, or parts the columns from a box set
-        // across the gutter below or above all of them.
+        // A heading spanning the columns on one side of a gutter parts just
+        // those columns. A short title in a page-wide break can introduce
+        // the whole next article, so keep the usual width comparison there.
+        let beside_heading = |(a, b): (f32, f32)| {
+            parted.is_some_and(|(top, bottom)| {
+                self.parting.iter().any(|p| {
+                    let spans = |lo: f32, hi: f32| p[2].min(hi) - p[0].max(lo) >= SPAN * (hi - lo);
+                    p[1] >= top && p[3] <= bottom && (spans(x0, a) || spans(b, x1))
+                })
+            })
+        };
         let split = match (gutter, band) {
-            (Some(g), Some(b)) if b.1 - b.0 > g.1 - g.0 => Some((1, b)),
+            (Some(g), Some(b)) if b.1 - b.0 > g.1 - g.0 && !beside_heading(g) => Some((1, b)),
             (Some(g), _) => Some(self.beyond(&ink, g, &bands).map_or((0, g), |b| (1, b))),
             (None, Some(b)) => Some((1, b)),
             (None, None) => self.section_break(&ink, &body, &bands, h),

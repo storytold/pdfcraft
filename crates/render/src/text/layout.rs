@@ -619,7 +619,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
             index[old] = Some(new);
         }
         let native_items: Vec<_> = native.iter().map(|&i| Item { host: items[i].host.and_then(|host| index[host]), ..items[i] }).collect();
-        let native_regions = piece_regions(&native_items);
+        let native_regions = piece_regions(native_items);
         let rail_region = native_regions.iter().max().map_or(0, |id| id + 1);
         let mut regions = vec![rail_region; items.len()];
         for (i, region) in native.into_iter().zip(native_regions) {
@@ -627,7 +627,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
         }
         regions
     } else {
-        piece_regions(&items)
+        piece_regions(items)
     };
     let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
     let mut k = 0;
@@ -667,7 +667,7 @@ fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: 
     join_fragments(glyphs, out, &labels)
 }
 
-fn piece_regions(items: &[super::xycut::Item]) -> Vec<u32> {
+fn piece_regions(items: Vec<super::xycut::Item>) -> Vec<u32> {
     let (clusters, cluster_of) = clustered(items);
     let regions = super::xycut::regions(&clusters);
     cluster_of.iter().map(|&c| regions.get(c).copied().unwrap_or_default()).collect()
@@ -779,18 +779,35 @@ fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)],
 /// parted into pieces only where a gutter could lie, so text drawn in order keeps its pieces; a heading drawn word
 /// by word or glyph by glyph out of order is still one line across the gutter under it, not a word for each
 /// column. Blanks and pieces read with a host stay as they are.
-fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usize>) {
+fn clustered(mut items: Vec<super::xycut::Item>) -> (Vec<super::xycut::Item>, Vec<usize>) {
     use super::xycut::{GUTTER, Item};
-    let mid = |i: usize| (items[i].bbox[1] + items[i].bbox[3]) / 2.0;
+    let mid = |it: &Item| (it.bbox[1] + it.bbox[3]) / 2.0;
     let mut ink: Vec<usize> = (0..items.len()).filter(|&i| !items[i].blank && items[i].host.is_none()).collect();
-    ink.sort_by(|&a, &b| mid(a).total_cmp(&mid(b)).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
+    ink.sort_by(|&a, &b| mid(&items[a]).total_cmp(&mid(&items[b])).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
+    // Find late scripts before clustering. A script level with the next column
+    // must not take that column's first line along to its host.
+    for (rank, &i) in ink.iter().enumerate() {
+        let s = &items[i];
+        if s.bbox[2] - s.bbox[0] > 6. * s.h {
+            continue;
+        }
+        items[i].host = ink[rank.saturating_sub(16)..ink.len().min(rank + 17)]
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let p = &items[j];
+                s.h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&(s.bbox[0] - p.bbox[2])) && is_script_on(&p.bbox, p.h, &s.bbox, s.h)
+            })
+            .max_by(|&a, &b| items[a].bbox[2].total_cmp(&items[b].bbox[2]));
+    }
+    ink.retain(|&i| items[i].host.is_none());
     let mut cluster_of = vec![usize::MAX; items.len()];
     let mut out: Vec<Item> = Vec::with_capacity(items.len());
     let mut start = 0;
     while let Some(&first) = ink.get(start) {
         // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size.
         let h0 = items[first].h.max(0.1);
-        let same_row = |&&i: &&usize| (mid(i) - mid(first)).abs() < 0.3 * h0.min(items[i].h);
+        let same_row = |&&i: &&usize| (mid(&items[i]) - mid(&items[first])).abs() < 0.3 * h0.min(items[i].h);
         let end = start + ink[start..].iter().take_while(same_row).count().max(1);
         let mut row = ink[start..end].to_vec();
         row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
@@ -816,27 +833,6 @@ fn clustered(items: &[super::xycut::Item]) -> (Vec<super::xycut::Item>, Vec<usiz
         if cluster_of[i] == usize::MAX {
             cluster_of[i] = out.len();
             out.push(Item { bbox: it.bbox, h: it.h, blank: it.blank, host: None, letters: it.letters });
-        }
-    }
-    // A script can be painted after both columns. Look beside it in vertical
-    // order before assigning a gutter, with a bounded search even on dense pages.
-    for (rank, &i) in ink.iter().enumerate() {
-        let s = &items[i];
-        if s.bbox[2] - s.bbox[0] > 6. * s.h {
-            continue;
-        }
-        let host = ink[rank.saturating_sub(16)..ink.len().min(rank + 17)]
-            .iter()
-            .copied()
-            .filter(|&j| {
-                let p = &items[j];
-                s.h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&(s.bbox[0] - p.bbox[2])) && is_script_on(&p.bbox, p.h, &s.bbox, s.h)
-            })
-            .max_by(|&a, &b| items[a].bbox[2].total_cmp(&items[b].bbox[2]));
-        if let Some(host) = host
-            && cluster_of[host] != cluster_of[i]
-        {
-            out[cluster_of[i]].host = Some(cluster_of[host]);
         }
     }
     // A piece read with its host is read with its host's cluster.
@@ -916,7 +912,7 @@ fn a_nested_script_uses_its_ultimate_hosts_column() {
     }
     items.push(ink([217., 13., 221., 21.]));
     items.push(ink([226., 12.5, 229., 17.5]));
-    let (clusters, map) = clustered(&items);
+    let (clusters, map) = clustered(items);
     let columns = super::xycut::regions(&clusters);
     assert_ne!(columns[map[0]], columns[map[1]]);
     for i in [16, 17] {

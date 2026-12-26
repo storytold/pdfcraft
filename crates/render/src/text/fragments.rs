@@ -513,7 +513,8 @@ fn merge_between(slots: &mut [Option<Seg>], host: usize, other: usize, join: fn(
 pub(super) struct Block {
     pub(super) lines: Vec<usize>,
     bounds: [f32; 4],
-    narrowed: bool,
+    // This block received a separate note beside a paragraph.
+    note: bool,
 }
 
 pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
@@ -524,40 +525,46 @@ pub(super) fn group_blocks(segs: &[Seg]) -> Vec<Block> {
     for i in by_top {
         let seg = &segs[i];
         let nearby = active.entry(seg.region).or_default();
-        let target = nearby
-            .iter()
-            .copied()
-            .filter(|&b| {
-                let block = &mut blocks[b];
-                let Some(&last) = block.lines.last() else { return false };
-                let last = &segs[last];
-                let gap = seg.bbox[1] - last.bbox[3];
-                let fits = gap > -last.h * 0.5
-                    && gap < last.h.max(seg.h) * 1.1
-                    && shared_width(&block.bounds, &seg.bbox)
-                    && (last.h / seg.h - 1.0).abs() < 0.6
-                    && last.ink.is_finite() == seg.ink.is_finite()
-                    && last.barcode == seg.barcode;
-                if fits && !block.narrowed && interrupts_column(segs, block, i) {
-                    block.narrowed = true;
-                }
-                // Once the column narrows, its old width must not pick up
-                // the tail of the note when the paragraph ends.
-                fits && (!block.narrowed || shared_width(&last.bbox, &seg.bbox))
-            })
-            .min();
-        let block = if let Some(b) = target {
-            let block = &mut blocks[b];
+        let (mut first, mut aligned) = (blocks.len(), blocks.len());
+        let (mut starts_note, mut continues_note) = (false, false);
+        for &b in nearby.iter() {
+            let block = &blocks[b];
+            let Some(&last) = block.lines.last() else { continue };
+            let last = &segs[last];
+            let gap = seg.bbox[1] - last.bbox[3];
+            let fits = gap > -last.h * 0.5
+                && gap < last.h.max(seg.h) * 1.1
+                && shared_width(&block.bounds, &seg.bbox)
+                && (last.h / seg.h - 1.0).abs() < 0.6
+                && last.ink.is_finite() == seg.ink.is_finite()
+                && last.barcode == seg.barcode;
+            if !fits {
+                continue;
+            }
+            if interrupts_column(segs, block, i) {
+                starts_note = true;
+                continue;
+            }
+            if shared_width(&last.bbox, &seg.bbox) {
+                aligned = aligned.min(b);
+                continues_note |= block.note;
+            } else if block.note {
+                continue;
+            }
+            first = first.min(b);
+        }
+        // Only a continuation of a separate note needs the narrower overlap
+        // check. A full-width line can still resume the earlier paragraph.
+        let b = if continues_note { aligned } else { first };
+        if let Some(block) = blocks.get_mut(b) {
+            block.note |= starts_note;
             block.lines.push(i);
             union(&mut block.bounds, &seg.bbox);
             nearby.retain(|&other| other != b);
-            b
         } else {
-            let b = blocks.len();
-            blocks.push(Block { lines: vec![i], bounds: seg.bbox, narrowed: false });
-            b
-        };
-        nearby.push_back(block);
+            blocks.push(Block { lines: vec![i], bounds: seg.bbox, note: starts_note });
+        }
+        nearby.push_back(b);
         if nearby.len() > BLOCK_NEIGHBORS {
             nearby.pop_front();
         }

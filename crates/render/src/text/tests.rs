@@ -2200,6 +2200,22 @@ fn a_superscript_hung_into_a_narrow_gutter_stays_on_its_line() {
     }
 }
 
+#[test]
+fn a_late_superscript_does_not_take_the_first_line_of_the_next_column() {
+    let mut v = vec![em_box("Left", 0., 10., 100., 22.), em_box("Right", 110., 8., 214., 16.)];
+    for y in [26., 42., 58., 74.] {
+        v.push(em_box("Left body", 0., y, 100., y + 12.));
+        v.push(em_box("Right body", 110., y, 214., y + 12.));
+    }
+    // Painted last, level with the right column and only one point away from it.
+    v.push(em_box("1", 106., 8., 109., 16.));
+    let read = text_lines(&layout(v));
+    assert_eq!(read[0], "Left1");
+    assert_eq!(read[1..5], ["Left body"; 4]);
+    assert_eq!(read[5], "Right");
+    assert_eq!(read[6..], ["Right body"; 4]);
+}
+
 /// Two narrow columns of credits (5 pt role and 6 pt name on one baseline, 7.2 pt apart) 9.4 pt apart, the left one
 /// set flush right, under section heads centred across both, beside a column of 9 pt prose, all drawn row by row
 /// (#9325): each column reads down on its own, never a left entry and a right one as one line.
@@ -2346,6 +2362,23 @@ fn a_heading_over_some_columns_parts_them_while_the_column_beside_it_runs_on() {
         prose_columns(&mut shared_gap, &mut shared_expected, "s", top, 4, (&[430.0], 162.0), None);
     }
     assert_eq!(text_lines(&layout(shared_gap)), shared_expected);
+}
+
+#[test]
+fn a_wide_heading_band_leaves_the_column_across_a_narrow_gutter_intact() {
+    // A 25 pt break in all three columns, but the heading spans only the first two.
+    let mut v = Vec::new();
+    for (x, upper, lower) in [(0., "Left", "After"), (110., "Middle", "Below"), (220., "Side", "More")] {
+        for y in [50., 65., 80.] {
+            v.push(em_box(upper, x, y, x + 100., y + 10.));
+            v.push(em_box(lower, x, y + 65., x + 100., y + 75.));
+        }
+    }
+    v.push(em_box("Heading", 0., 96., 200., 106.));
+    let read = text_lines(&layout(v));
+    assert_eq!(read[..6], ["Left", "Left", "Left", "Middle", "Middle", "Middle"]);
+    assert_eq!(read[6..13], ["Heading", "After", "After", "After", "Below", "Below", "Below"]);
+    assert_eq!(read[13..], ["Side", "Side", "Side", "More", "More", "More"]);
 }
 
 /// Two narrow-gutter columns drawn row by row, each row one run, every left line ending in a hyphen hung into the
@@ -5487,6 +5520,26 @@ fn staggered_labels_stay_in_order_past_the_end_of_a_paragraph() {
         // The last two labels used to be pulled ahead of the first two.
         assert!(text.plain_text().contains("A\nB\nC\nD"));
     }
+}
+
+#[test]
+fn a_rejected_margin_note_does_not_split_the_following_body_line() {
+    let mut v = vec![
+        em_box("First", 0., 0., 200., 10.),
+        em_box("Second", 50., 12., 150., 22.),
+        em_box("Third", 50., 24., 150., 34.),
+        // This line overlaps the full paragraph, but barely touches the indented lines.
+        em_box("Last", 140., 36., 200., 46.),
+        em_box("Resumed", 0., 54., 200., 64.),
+        // The smaller label starts its own block. The note fits that block
+        // and the original paragraph width, but belongs only to the label.
+        em_box("Label", 0., 11., 37., 17.),
+    ];
+    for (n, y) in [18., 27., 36., 45.].into_iter().enumerate() {
+        v.push(em_box(&format!("Note{n}"), 0., y, 37., y + 8.));
+    }
+    let read = text_lines(&layout(v));
+    assert_eq!(read, ["First", "Second", "Third", "Last", "Resumed", "Label", "Note0", "Note1", "Note2", "Note3"]);
 }
 
 #[test]
