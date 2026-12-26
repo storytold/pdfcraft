@@ -198,19 +198,32 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     // Take only Ctrl+Up/Down routed to this editable grid, before the thumbnails use them
     // to move the lead. At either end keep the selection where it is, as the buttons do.
     let id = organize_grid_id(view);
+    let mut to = first;
+    let end = n.saturating_sub(targets.len());
+    let mut step = |down: bool| {
+        if down {
+            if to != first || can_move_later {
+                to = to.saturating_add(1).min(end);
+            }
+        } else {
+            to = to.saturating_sub(1);
+        }
+    };
+    if earlier || later {
+        step(later);
+    }
     if editable {
         let mut intents = keys::intents_of(cx.ui.ctx(), Some(id), false);
-        if let Some((step, _)) = intents.take_move_where(|step, mods| mods.lead && !mods.extend && matches!(step, NavMove::Up | NavMove::Down)) {
-            keys::settle(cx.ui.ctx(), Some(id), &intents);
-            earlier |= can_move_earlier && step == NavMove::Up;
-            later |= can_move_later && step == NavMove::Down;
+        while let Some((movement, _)) = intents.take_move_where(|mv, mods| mods.lead && !mods.extend && matches!(mv, NavMove::Up | NavMove::Down)) {
+            step(movement == NavMove::Down);
         }
+        keys::settle(cx.ui.ctx(), Some(id), &intents);
     }
-    if earlier {
-        view.session.pending_edit = Some(Edit::MovePages { pages: targets.clone(), to: first.saturating_sub(1) });
-    }
-    if later {
-        view.session.pending_edit = Some(Edit::MovePages { pages: targets, to: first.saturating_add(1) });
+    if to != first {
+        // Follow the leading edge of the moved block, including repeated presses
+        // received in a single frame, without changing the navigation history.
+        view.grid_reveal = Some(if to < first { to } else { to + targets.len().saturating_sub(1) });
+        view.session.pending_edit = Some(Edit::MovePages { pages: targets, to });
     }
     if save {
         view.pending_action = Some(ViewAction::Save);

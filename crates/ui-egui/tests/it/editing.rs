@@ -426,6 +426,24 @@ fn temp_path(name: &str) -> std::path::PathBuf {
 }
 
 #[test]
+fn organize_repeated_control_arrows_move_and_reveal_the_selected_page() {
+    let mut h = organize(40);
+    h.get_by_label("Page 1").click();
+    h.run_steps(2);
+    let modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
+    for _ in 0..39 {
+        h.key_press_modifiers(modifiers, Key::ArrowDown);
+    }
+    h.run_steps(5);
+    assert_eq!(h.state().views[0].selected.items.to_vec(), [39]);
+    assert_eq!(page_texts(h.state()).last().unwrap(), "Page 1");
+    assert!(h.ctx.content_rect().intersects(h.get_by_label("Page 40").rect()));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(page_texts(h.state()).first().unwrap(), "Page 1");
+}
+
+#[test]
 fn organize_control_arrows_move_the_same_pages_and_stop_at_the_ends() {
     let mut h = organize(4);
     h.get_by_label("Page 1").click();
