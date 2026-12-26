@@ -106,6 +106,91 @@ fn an_image_another_page_draws_through_a_form_without_resources_is_kept() {
     assert!(full_save_holds(&doc, b"IMAGESECRET"), "the second page still draws the image through its form");
 }
 
+/// A shading paints its whole clip, so clipping the marks out of it kept its samples (and what it
+/// drew under the mark) in the file. One whose clip can reach a mark goes, with its resource
+/// entry; one clipped away from every mark stays.
+#[test]
+fn a_shading_under_a_mark_leaves_the_saved_file() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = one_page(
+        b"/Sh1 sh q 200 200 50 50 re W n /Sh2 sh Q q 0 0 100 100 re W n /Sh3 sh Q",
+        "/Shading << /Sh1 7 0 R /Sh2 8 0 R /Sh3 9 0 R >>",
+        vec![stream(mesh, b"UNCLIPPED_SECRET_MESH"), stream(mesh, b"PUBLIC_MESH_FAR_AWAY"), stream(mesh, b"CLIPPED_SECRET_MESH")],
+    );
+    let rects = [[10.0, 10.0, 50.0, 50.0]];
+    assert_eq!(under(&mut doc, 0, &rects), 2, "the verifier counts the two shadings that can reach the mark");
+    mark(&mut doc, 0, &rects, "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.shadings_removed, 2, "{r:?}");
+    let c = content(&doc, 0);
+    assert!(!c.contains("/Sh1 sh") && !c.contains("/Sh3 sh"), "{c}");
+    assert!(c.contains("200 200 50 50 re\nW\nn\n/Sh2 sh"), "the shading clipped away from the mark stays: {c}");
+    assert!(!full_save_holds(&doc, b"UNCLIPPED_SECRET_MESH"), "the unclipped shading is still reachable");
+    assert!(!full_save_holds(&doc, b"CLIPPED_SECRET_MESH"), "the shading clipped over the mark is still reachable");
+    assert!(full_save_holds(&doc, b"PUBLIC_MESH_FAR_AWAY"), "the surviving shading was lost");
+}
+
+/// A surviving Type 3 glyph without resources of its own draws `/Sh1 sh` through the page's
+/// resources: the page content names no shading, but the entry stays for the glyph.
+#[test]
+fn a_shading_a_resourceless_type3_glyph_draws_stays_in_the_page_resources() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        stream("", b"0 0 20 20 re f BT /T3 10 Tf 200 200 Td (A) Tj ET"),
+        b"<< /Font << /T3 6 0 R >> /Shading << /Sh1 8 0 R >> >>".to_vec(),
+        TYPE3.as_bytes().to_vec(),
+        stream("", b"/Sh1 sh"),
+        stream(mesh, b"GLYPH_SHADING_MESH"),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 30.0, 30.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(full_save_holds(&doc, b"GLYPH_SHADING_MESH"), "the glyph's shading was unlinked");
+}
+
+/// A resourceless Type 3 font selected through an ExtGState `/Font` entry draws `/Sh1 sh` in its
+/// glyph program through the page's resources: the entry stays, though no `/Font` resource lists it.
+#[test]
+fn a_shading_an_extgstate_selected_type3_glyph_draws_stays() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        stream("", b"/GS1 gs 0 0 20 20 re f BT 200 200 Td (A) Tj ET"),
+        b"<< /ExtGState << /GS1 << /Font [6 0 R 10] >> >> /Shading << /Sh1 8 0 R >> >>".to_vec(),
+        TYPE3.as_bytes().to_vec(),
+        stream("", b"/Sh1 sh"),
+        stream(mesh, b"GLYPH_SHADING_MESH"),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 30.0, 30.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(full_save_holds(&doc, b"GLYPH_SHADING_MESH"), "the glyph's shading was unlinked");
+}
+
+/// Only the shadings a resourceless Type 3 glyph names are kept for it: another shading removed
+/// under the mark still leaves the file.
+#[test]
+fn a_resourceless_type3_glyph_does_not_keep_a_shading_it_does_not_draw() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
+        stream("", b"/Sh1 sh BT /T3 10 Tf 200 200 Td (A) Tj ET"),
+        b"<< /Font << /T3 6 0 R >> /Shading << /Sh1 8 0 R /Sh2 9 0 R >> >>".to_vec(),
+        TYPE3.as_bytes().to_vec(),
+        stream("", b"/Sh2 sh"),
+        stream(mesh, b"REMOVED_SHADING_MESH"),
+        stream(mesh, b"GLYPH_SHADING_MESH"),
+    ]);
+    mark(&mut doc, 0, &[[0.0, 0.0, 300.0, 300.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"REMOVED_SHADING_MESH"), "a shading no glyph draws was kept");
+}
+
 /// A Type 3 font whose displayed glyphs are redacted has its unused glyph programs unlinked from
 /// /CharProcs and exclusive graphical resources pruned, so they do not survive in a full save (F-011).
 #[test]
@@ -440,30 +525,87 @@ fn type3_font_used_in_a_form_xobject_has_its_redacted_glyph_removed() {
     assert!(!full_save_holds(&doc, b"SECRET_FORM_GLYPH_PAYLOAD"), "redacted glyph program survived");
 }
 
-/// Type 3 cleanup decoded a glyph program again for every font listing it: 2 000 fonts sharing
-/// one large program read it 2 000 times. It is read once now, and the cleanup still keeps the
-/// glyph every font shows.
+/// An unclipped shading paints the whole page however far away the mark is: a clip box capped at
+/// ±1e6 let a mark past it miss the shading.
 #[test]
-fn a_glyph_program_many_type3_fonts_share_is_read_once() {
+fn an_unclipped_shading_reaches_a_mark_past_a_million_units() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = one_page(b"/Sh1 sh", "/Shading << /Sh1 7 0 R >>", vec![stream(mesh, b"FAR_SECRET_MESH")]);
+    let rects = [[2.0e6, 10.0, 2.0e6 + 40.0, 50.0]];
+    assert_eq!(under(&mut doc, 0, &rects), 1, "the verifier sees the shading under the far mark");
+}
+
+/// A page sharing the resources reads `/Sh1` only after an inline image the renderer reads no
+/// image for: whether it still draws the shading is a guess, so the shared entry is not unlinked
+/// on that guess; the redaction refuses instead.
+#[test]
+fn a_shared_shading_after_an_ambiguous_inline_image_is_not_unlinked() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources 7 0 R >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 6 0 R /Resources 7 0 R >>".to_vec(),
+        stream("", b"/Sh1 sh"),
+        stream("", b"BI /W 4 /H 1 /BPC 8 /CS /G ID abc /Sh1 sh"),
+        b"<< /Shading << /Sh1 8 0 R >> >>".to_vec(),
+        stream(mesh, b"SHARED_MESH"),
+    ]);
+    mark(&mut doc, 0, &[[10.0, 10.0, 50.0, 50.0]], "");
+    let before = full_save_holds(&doc, b"SHARED_MESH");
+    assert!(before);
+    assert!(apply(&mut doc, None).is_err(), "the shared shading's use on page 2 can't be read");
+}
+
+/// 2 000 Type 3 fonts (objects 6 on) that all list one large glyph program (object 5), each shown
+/// at x 10 with no width, the page's resources ending with `extra_res` and its content with
+/// `extra_content`.
+fn fonts_sharing_one_glyph_program(extra_res: &str, extra_content: &str, extra_objs: Vec<Vec<u8>>) -> Document {
     const FONTS: usize = 2_000;
     let names: String = (0..FONTS).map(|i| format!("/T{i} {} 0 R ", 6 + i)).collect();
     let shows: String = (0..FONTS).map(|i| format!("/T{i} 10 Tf (A) Tj ")).collect();
     let mut objs = vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << {names}>> >> >>").into_bytes(),
-        stream("", format!("BT 10 100 Td {shows}ET").as_bytes()),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << {names}>> {extra_res}>> >>")
+            .into_bytes(),
+        stream("", format!("BT 10 100 Td {shows}ET {extra_content}").as_bytes()),
         stream("", [b"SHARED_GLYPH ".as_slice(), &b"0 0 m 1 1 l S ".repeat(50_000)].concat()),
     ];
     objs.extend((0..FONTS).map(|_| {
         b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [0] /Encoding << /Differences [65 /A] >> /CharProcs << /A 5 0 R >> >>".to_vec()
     }));
-    let mut doc = pdf(objs);
+    objs.extend(extra_objs);
+    pdf(objs)
+}
+
+/// Type 3 cleanup decoded a glyph program again for every font listing it: 2 000 fonts sharing
+/// one large program read it 2 000 times. It is read once now, and the cleanup still keeps the
+/// glyph every font shows.
+#[test]
+fn a_glyph_program_many_type3_fonts_share_is_read_once() {
+    let mut doc = fonts_sharing_one_glyph_program("", "", Vec::new());
     // The glyphs are drawn at x 10 with no width, so a mark away from them leaves them all.
     mark(&mut doc, 0, &[[200.0, 200.0, 250.0, 250.0]], "");
     let started = std::time::Instant::now();
     apply(&mut doc, None).unwrap();
     assert!(started.elapsed() < std::time::Duration::from_secs(60), "{:?}", started.elapsed());
+    let font = doc.get(ObjRef::new(6, 0));
+    let procs = doc.resolve(font.as_dict().unwrap().get(b"CharProcs").unwrap());
+    assert!(procs.as_dict().unwrap().contains(b"A"), "the glyph every font shows was unlinked");
+}
+
+/// The shading cleanup looks for `sh` in the glyph programs of Type 3 fonts, and read a program
+/// again for every font listing it: 2 000 fonts sharing one large program ran past the page's
+/// allowance and refused the redaction. Each program is read once, and the shading no content
+/// or glyph uses is still dropped.
+#[test]
+fn a_glyph_program_many_type3_fonts_share_is_read_once_by_the_shading_cleanup() {
+    let mesh = "/ShadingType 4 /ColorSpace /DeviceRGB /BitsPerCoordinate 8 /BitsPerComponent 8 /BitsPerFlag 8 /Decode [0 300 0 300 0 1 0 1 0 1]";
+    let mut doc = fonts_sharing_one_glyph_program("/Shading << /Sh1 2006 0 R >> ", "210 210 20 20 re f", vec![stream(mesh, b"UNUSED_MESH")]);
+    mark(&mut doc, 0, &[[200.0, 200.0, 250.0, 250.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"UNUSED_MESH"), "the shading nothing uses survived");
     let font = doc.get(ObjRef::new(6, 0));
     let procs = doc.resolve(font.as_dict().unwrap().get(b"CharProcs").unwrap());
     assert!(procs.as_dict().unwrap().contains(b"A"), "the glyph every font shows was unlinked");
