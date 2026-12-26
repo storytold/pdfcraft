@@ -1,8 +1,9 @@
 //! Create a valid, reviewable structure tree for untagged PDFs.
 //!
 //! Each text object becomes a paragraph, or a heading when its size or weight sets it apart from
-//! the body text ([`crate::autotag_roles`]); either can be retagged with the existing tag-property
-//! tool after human review. Running headers, footers and page numbers, found by repetition across
+//! the body text ([`crate::autotag_roles`]). Consecutive paragraphs that start with list markers of
+//! one kind become a list ([`crate::autotag_lists`]). Any of these can be retagged with the existing
+//! tag-property tool after human review. Running headers, footers and page numbers, found by repetition across
 //! the pages ([`crate::autotag_running`]), are wrapped in
 //! `/Artifact <</Type /Pagination /Subtype /Header>> BDC … EMC` (or `/Footer`) instead of being
 //! tagged. Painted paths, shadings and images outside text objects
@@ -13,6 +14,7 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_content::{Op, Pieces, serialize_ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
+use crate::autotag_lists::{self, Block};
 use crate::autotag_roles::{self, Evidence};
 use crate::autotag_running::{self, Edge, Frame, PageText};
 
@@ -30,6 +32,8 @@ pub struct AutoTagResult {
     pub pages: usize,
     pub paragraphs: usize,
     pub headings: usize,
+    /// Lists (`L`); their items are not counted as paragraphs.
+    pub lists: usize,
     /// Text objects marked as running header artifacts.
     pub headers: usize,
     /// Text objects marked as running footer artifacts, page numbers included.
@@ -467,40 +471,155 @@ struct Written {
     result: AutoTagResult,
 }
 
-/// Tag or mark one page's text objects, and write its marked content.
+/// A structure element of type `role` under `parent`, with kids `kids`.
+fn element(role: &str, parent: ObjRef, kids: Object) -> Dict {
+    let mut element = Dict::new();
+    element.set(b"Type".to_vec(), Object::name("StructElem"));
+    element.set(b"S".to_vec(), Object::name(role));
+    element.set(b"P".to_vec(), Object::Ref(parent));
+    element.set(b"K".to_vec(), kids);
+    element
+}
+
+/// The marked content and parent-tree entries of one page's text objects. MCIDs are given in the
+/// order elements are added; the parent tree array is indexed by them.
+struct PageTags<'a> {
+    index: usize,
+    page: ObjRef,
+    spans: &'a [(usize, usize)],
+    /// The text objects that get tags, as indexes into `spans`: running text gets none.
+    tagged: Vec<usize>,
+    starts: HashMap<usize, Mark>,
+    ends: HashSet<usize>,
+    parents: Vec<Object>,
+}
+
+impl PageTags<'_> {
+    /// The operators of tagged text object `at`, an index into `tagged`.
+    fn span(&self, at: usize) -> Result<(usize, usize), AutoTagError> {
+        let span = self.tagged.get(at).and_then(|&span| self.spans.get(span));
+        span.copied().ok_or_else(|| unsupported(self.index, "a planned text object is missing"))
+    }
+
+    /// Add the element of type `role`, under `parent`, owning each `first..=last` range of operators
+    /// as a marked-content sequence of its own.
+    fn own(&mut self, next: &mut Document, ranges: &[(usize, usize)], role: &'static str, parent: ObjRef) -> Result<ObjRef, AutoTagError> {
+        let reference = next.add(Object::Null);
+        let mut kids = Vec::with_capacity(ranges.len());
+        for &(first, last) in ranges {
+            let mcid = self.parents.len();
+            kids.push(Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
+            self.parents.push(Object::Ref(reference));
+            self.starts.insert(first, Mark::Tag(mcid, role));
+            self.ends.insert(last);
+        }
+        let kids = if kids.len() == 1 { kids.swap_remove(0) } else { Object::Array(kids) };
+        let mut leaf = element(role, parent, kids);
+        leaf.set(b"Pg".to_vec(), Object::Ref(self.page));
+        next.set(reference, leaf);
+        Ok(reference)
+    }
+
+    /// Add the `L` under `parent` for `items`, each an `LI` of an `Lbl`, where the marker is drawn
+    /// apart, and an `LBody`. `evidence` is the tagged text objects'.
+    fn list(
+        &mut self,
+        next: &mut Document,
+        evidence: &[Evidence],
+        numbering: autotag_lists::Numbering,
+        items: &[autotag_lists::Item],
+        parent: ObjRef,
+    ) -> Result<ObjRef, AutoTagError> {
+        let list = next.add(Object::Null);
+        let mut list_items = Vec::with_capacity(items.len());
+        for item in items {
+            let entry = next.add(Object::Null);
+            let mut kids = Vec::with_capacity(2);
+            let shown_label = evidence.get(item.body).and_then(|e| e.label_op);
+            let (first, last) = self.span(item.body)?;
+            let mut body = vec![(first, last)];
+            match (item.label, shown_label) {
+                (Some(label), _) => {
+                    let range = self.span(label)?;
+                    kids.push(Object::Ref(self.own(next, &[range], "Lbl", entry)?));
+                }
+                // The marker's own show operator, inside the item's text object: the
+                // label runs from after `BT` through it, the body from after it to `ET`.
+                // `Evidence::label_op` is a show with another after it, so both hold one.
+                (None, Some(at)) if at > first && at.saturating_add(1) < last => {
+                    kids.push(Object::Ref(self.own(next, &[(first + 1, at)], "Lbl", entry)?));
+                    body = vec![(at + 1, last - 1)];
+                }
+                (None, _) => {}
+            }
+            // An item's wrapped lines drawn as text objects of their own.
+            for &line in &item.wrapped {
+                body.push(self.span(line)?);
+            }
+            kids.push(Object::Ref(self.own(next, &body, "LBody", entry)?));
+            next.set(entry, element("LI", list, Object::Array(kids)));
+            list_items.push(Object::Ref(entry));
+        }
+        let mut attributes = Dict::new();
+        attributes.set(b"O".to_vec(), Object::name("List"));
+        attributes.set(b"ListNumbering".to_vec(), Object::name(numbering.attribute()));
+        let mut list_element = element("L", parent, Object::Array(list_items));
+        list_element.set(b"A".to_vec(), Object::Dict(attributes));
+        next.set(list, list_element);
+        Ok(list)
+    }
+}
+
+/// Tag or mark the text objects of one page, the document's page `index`, and write its marked
+/// content.
 fn tag_page(
     next: &mut Document,
     document: ObjRef,
+    index: usize,
     page: Plan,
     edges: &[Option<Edge>],
     roles: &mut impl Iterator<Item = &'static str>,
     written: &mut Written,
 ) -> Result<(), AutoTagError> {
-    let (mut starts, mut ends, mut parents) = (HashMap::new(), HashSet::new(), Vec::new());
+    let mut tags = PageTags {
+        index,
+        page: page.page,
+        spans: &page.spans,
+        tagged: Vec::new(),
+        starts: HashMap::new(),
+        ends: HashSet::new(),
+        parents: Vec::new(),
+    };
     let key = i64::try_from(written.result.pages).map_err(|_| AutoTagError::TooManyPages)?;
     for (at, &(first, last)) in page.spans.iter().enumerate() {
-        ends.insert(last);
-        if let Some(edge) = edges.get(at).copied().flatten() {
-            starts.insert(first, Mark::Running(edge));
-            let count = if edge == Edge::Top { &mut written.result.headers } else { &mut written.result.footers };
-            *count = count.saturating_add(1);
+        let Some(edge) = edges.get(at).copied().flatten() else {
+            tags.tagged.push(at);
             continue;
-        }
-        let role = roles.next().unwrap_or("P");
-        let mcid = parents.len();
-        let mut element = Dict::new();
-        element.set(b"Type".to_vec(), Object::name("StructElem"));
-        element.set(b"S".to_vec(), Object::name(role));
-        element.set(b"P".to_vec(), Object::Ref(document));
-        element.set(b"Pg".to_vec(), Object::Ref(page.page));
-        element.set(b"K".to_vec(), Object::Int(i64::try_from(mcid).map_err(|_| AutoTagError::TooManyPages)?));
-        let reference = next.add(element);
-        parents.push(Object::Ref(reference));
-        written.children.push(Object::Ref(reference));
-        starts.insert(first, Mark::Tag(mcid, role));
-        let count = if role == "P" { &mut written.result.paragraphs } else { &mut written.result.headings };
+        };
+        tags.starts.insert(first, Mark::Running(edge));
+        tags.ends.insert(last);
+        let count = if edge == Edge::Top { &mut written.result.headers } else { &mut written.result.footers };
         *count = count.saturating_add(1);
     }
+    // Lists are found among the tagged text only, as the roles are: running text is in neither.
+    let evidence: Vec<Evidence> = tags.tagged.iter().map(|&at| page.evidence.get(at).cloned().unwrap_or_default()).collect();
+    let page_roles: Vec<&'static str> = evidence.iter().map(|_| roles.next().unwrap_or("P")).collect();
+    for block in autotag_lists::blocks(&evidence, &page_roles) {
+        match block {
+            Block::Text(at) => {
+                let role = page_roles.get(at).copied().unwrap_or("P");
+                let range = tags.span(at)?;
+                written.children.push(Object::Ref(tags.own(next, &[range], role, document)?));
+                let count = if role == "P" { &mut written.result.paragraphs } else { &mut written.result.headings };
+                *count = count.saturating_add(1);
+            }
+            Block::List { numbering, items } => {
+                written.children.push(Object::Ref(tags.list(next, &evidence, numbering, &items, document)?));
+                written.result.lists = written.result.lists.saturating_add(1);
+            }
+        }
+    }
+    let PageTags { starts, ends, parents, .. } = tags;
     if !parents.is_empty() {
         next.update_dict(page.page, |d| d.set(b"StructParents".to_vec(), Object::Int(key)))?;
         written.numbers.extend([Object::Int(key), Object::Array(parents)]);
@@ -512,7 +631,7 @@ fn tag_page(
     Ok(())
 }
 
-/// Tag every text object in an untagged PDF as a paragraph or a heading, mark running headers,
+/// Tag every text object in an untagged PDF as a paragraph, a heading or a list item, mark running headers,
 /// footers and page numbers as pagination artifacts, and mark painted paths, shadings and
 /// images outside text objects as artifacts. The full structure tree, parent tree and
 /// marked-content IDs are written together. Unsupported operators are refused before any
@@ -530,13 +649,13 @@ pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
     let mut next = doc.clone();
     let catalog = next.root().ok_or(AutoTagError::NoCatalog)?;
     let (root, document) = (next.add(Object::Null), next.add(Object::Null));
-    let result = AutoTagResult { pages: 0, paragraphs: 0, headings: 0, headers: 0, footers: 0 };
+    let result = AutoTagResult { pages: 0, paragraphs: 0, headings: 0, lists: 0, headers: 0, footers: 0 };
     let mut written = Written { children: Vec::new(), numbers: Vec::new(), result };
-    for (page, edges) in plans.into_iter().zip(running) {
+    for (index, (page, edges)) in plans.into_iter().zip(running).enumerate() {
         if page.spans.is_empty() && page.artifacts.is_empty() {
             continue;
         }
-        tag_page(&mut next, document, page, &edges, &mut roles, &mut written)?;
+        tag_page(&mut next, document, index, page, &edges, &mut roles, &mut written)?;
     }
     let Written { children, numbers, result } = written;
     write_structure(&mut next, catalog, root, document, children, numbers, result.pages)?;
