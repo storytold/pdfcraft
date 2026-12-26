@@ -360,8 +360,20 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             d.set(b"Dest".to_vec(), Object::Array(dest));
         }
         LinkAction::Named(turn) => {
-            d.remove(b"Dest");
+            // A page turn may be the first action in a chain. Copy the dictionary
+            // so changing this link cannot alter a shared indirect action.
             let mut act = Dict::new();
+            if !d.contains(b"Dest")
+                && let Some(old) = d.get(b"A").map(|a| doc.resolve(a))
+                && let Some(named) = old.as_dict().filter(|a| a.name(b"S") == Some(b"Named"))
+                && let Some(current) = named.get(b"N").and_then(|n| doc.resolve(n).as_name().and_then(NamedPageAction::from_name))
+            {
+                if current == *turn {
+                    return Ok(());
+                }
+                act = named.clone();
+            }
+            d.remove(b"Dest");
             act.set(b"S".to_vec(), Object::name("Named"));
             act.set(b"N".to_vec(), Object::name(turn.name()));
             d.set(b"A".to_vec(), Object::Dict(act));
