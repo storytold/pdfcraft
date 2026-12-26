@@ -228,3 +228,19 @@ fn kept_paragraph_stays_on_its_baseline_with_uneven_row_steps() {
         }
     }
 }
+
+/// A line spacing that is set replaces the source's step, so no row goes above the one before it.
+/// Rows 15, 20 and 9 pt apart, set at half their size (5 pt), keep only the space each had beyond
+/// the ordinary 9 pt step: 6, 11 and none. The signed correction kept for the source's 15 pt step
+/// (9 - 15) would put `Four` 1 pt above `Three`.
+#[test]
+fn a_set_line_spacing_keeps_every_row_below_the_one_before() {
+    let mut doc = page("BT /F1 10 Tf 72 700 Td (One) Tj 0 -15 Td (Two) Tj 0 -20 Td (Three) Tj 0 -9 Td (Four) Tj ET");
+    let style = text::BlockStyle { line_spacing: Some(0.5), ..single(None) };
+    text::rewrite_block(&mut doc, 0, 0, Some("One\nTwo\nThree\nFour"), &style).unwrap();
+    let lines = text::text_lines(&crate::paragraph_spacing_tests::reopen(&doc), 0).unwrap();
+    let baseline = |row: &str| lines.iter().find(|l| l.text.contains(row)).expect(row).frame_origin().1;
+    let rows = [baseline("One"), baseline("Two"), baseline("Three"), baseline("Four")];
+    let steps: Vec<f64> = rows.windows(2).map(|pair| pair[0] - pair[1]).collect();
+    assert!(close(&steps, &[11.0, 16.0, 5.0]), "every row below the one before: {rows:?}");
+}

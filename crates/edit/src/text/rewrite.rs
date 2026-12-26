@@ -10,8 +10,8 @@ use super::lines::{
     show_side_effects, splice, text_lines,
 };
 use super::{
-    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, group_blocks,
-    is_centred, parse, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources,
+    Dict, Document, EditError, HashMap, HashSet, Matrix, Metrics, Object, Op, PdfString, TextLine, TextSession, alignment_frame, existing_gap,
+    group_blocks, is_centred, parse, replacement_text, rewrite_changed_words, rewrite_styled_block, row_sources, source_row_step,
 };
 
 /// What replacing a line did.
@@ -458,10 +458,16 @@ fn paragraph_gaps(
         .collect();
     let explicit: Vec<bool> = (0..ranges.len()).map(|i| i > 0).collect();
     let sources = row_sources(b, lines, text, &ranges, &explicit);
+    // A line spacing that is set replaces the source's line step, so the signed correction to that
+    // step means nothing: only the space a row had beyond the ordinary step is kept, never less.
+    let gap = |row: usize| match style.line_spacing {
+        Some(_) => existing_gap(b, lines, source_row_step(b, lines, size * k * 1.5), row),
+        None => kept_gap(b, lines, row),
+    };
     Ok(starts
         .iter()
         .map(|s| match s.and_then(|paragraph| sources.get(paragraph)) {
-            Some(Some(source)) => kept_gap(b, lines, *source) / k,
+            Some(Some(source)) => gap(*source) / k,
             Some(None) => size / 2.0,
             None => 0.0,
         })
