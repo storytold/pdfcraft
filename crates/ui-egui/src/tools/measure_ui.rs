@@ -209,7 +209,8 @@ pub(crate) fn set_ratio(state: &mut MeasureView, n: f64) -> bool {
         ("m", Some(picked)) => (picked, state.drawing_points, "m"),
         _ => (PageUnit::Mm, 1.0, "m"),
     };
-    let real_mm = length * page.points() * 25.4 / 72.0 * n;
+    let length_mm = if page == PageUnit::Mm { length } else { length * page.points() * 25.4 / 72.0 };
+    let real_mm = length_mm * n;
     let real = if unit == "mm" { real_mm } else { real_mm / 1000.0 };
     if !(0.000001..=1e9).contains(&real) {
         return false;
@@ -1134,6 +1135,14 @@ mod tests {
                 assert!((v - expected).abs() < 1e-9 * expected.max(1.0), "1:{n} in {unit} gave {v}, wanted {expected}");
             }
         }
+    }
+
+    #[test]
+    fn a_millimetre_equation_can_reach_the_real_distance_limit() {
+        let mut state = MeasureView { unit: "mm".into(), drawing_points: 100_000.0, ..Default::default() };
+        assert!(set_ratio(&mut state, 10_000.0));
+        assert_eq!(state.real_distance, state.drawing_points * 10_000.0);
+        assert!(!set_ratio(&mut state, 10_001.0));
     }
 
     #[test]
