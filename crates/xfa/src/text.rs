@@ -160,11 +160,10 @@ impl Face {
         MEASURED.with(|m| m.set(m.get().saturating_add(s.len() as u64)));
         let std14 = self.family.std14(self.bold, self.italic);
         let standard = |t: &str, size: f64| std14.text_width(t, size);
-        let width = match shaped_pieces(s) {
-            Some(pieces) => shaped_text::pieces_width(&pieces, self.size, 0.0, standard),
-            None => standard(s, self.size),
-        };
-        width * self.h_scale
+        // With the retry of `shaped_pieces`; the runs' advances are remembered, as layout measures
+        // the same letters again and again (#10396).
+        let shaped = |thai: bool| shaped_text::shaped_width(s, self.size, thai, true, standard);
+        shaped(true).or_else(|| shaped(false)).unwrap_or_else(|| standard(s, self.size)) * self.h_scale
     }
 }
 
@@ -488,5 +487,18 @@ fn fallback_metrics_preserve_columns_and_serif_wrapping() {
     let serif_width = (sans.width("iiii iiii") + face("Times").width("iiii iiii")) / 2.0;
     for name in ["Cambria", "Palatino Linotype", "Book Antiqua"] {
         assert!(height(name, serif_width) > height("sans-serif", serif_width), "{name}");
+    }
+}
+
+#[test]
+fn text_is_measured_as_its_shaped_pieces_are_drawn() {
+    let face = Face::of(&Font::default());
+    let std14 = face.family.std14(face.bold, face.italic);
+    for text in ["Příliš žluťoučký kůň", "ke\u{30C}", "Жук a Γειά", "plain"] {
+        let expected = match shaped_pieces(text) {
+            Some(pieces) => shaped_text::pieces_width(&pieces, face.size, 0.0, |t, size| std14.text_width(t, size)),
+            None => std14.text_width(text, face.size),
+        };
+        assert_eq!(face.width(text).to_bits(), (expected * face.h_scale).to_bits(), "{text}");
     }
 }
