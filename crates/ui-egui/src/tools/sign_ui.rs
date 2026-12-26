@@ -552,6 +552,7 @@ impl PdfCraftApp {
             graphic,
             ..SignOptions::default()
         };
+        opts.appearance_name(&id.certificate.display_name()).map_err(|e| e.to_string())?;
         // Signing saves, as in Acrobat: choose where (a cancelled save cancels signing). The
         // document is signed once the user has chosen.
         let name = self.session.get(doc_id).map(|d| d.name.clone()).unwrap_or_default();
@@ -1195,7 +1196,11 @@ mod tests {
         let mut sign_draft = SignDraft::new(0, None, None, None, &import_app.digital_ids);
         sign_draft.step = SignStep::SignAs;
         sign_draft.password = "secret12".into();
+        sign_draft.visible_name = Some("Unrelated".into());
         import_app.sign_draft = Some(sign_draft);
+        assert!(import_app.finish_signing(&egui::Context::default()).is_err());
+        assert!(!import_app.picks_pending());
+        import_app.sign_draft.as_mut().unwrap().visible_name = None;
         assert_eq!(import_app.finish_signing(&egui::Context::default()), Ok(()));
         import_app.process_picks(&egui::Context::default());
         assert!(out_pdf.exists());

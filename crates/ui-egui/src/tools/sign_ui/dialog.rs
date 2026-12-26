@@ -286,6 +286,8 @@ fn choose(ui: &mut egui::Ui, d: &mut SignDraft, ids: &[DigitalIdEntry], asked: &
                 CollectionEvent::Activate(key) if ids.get(key).is_some_and(|e| e.unusable.is_none()) => {
                     d.selected = Some(key);
                     d.step = SignStep::SignAs;
+                    d.visible_name = None;
+                    d.error = None;
                 }
                 _ => {}
             }
