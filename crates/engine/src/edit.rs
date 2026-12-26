@@ -727,6 +727,10 @@ pub enum Edit {
         /// Where the copies go: moved by (dx, dy) in user space, or at their own positions.
         offset: Option<[f64; 2]>,
     },
+    /// Duplicate comments (0-based page and annotation index) with their replies on their own pages.
+    DuplicateComments {
+        comments: Vec<(usize, usize)>,
+    },
     /// Remove Hidden Information: the chosen categories.
     RemoveHidden {
         which: Vec<Hidden>,

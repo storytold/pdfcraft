@@ -5167,6 +5167,37 @@ fn add_two_boxes_and_a_reply(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
 }
 
+#[test]
+fn duplicate_comments_selects_the_copies_and_leaves_the_clipboard_alone() {
+    let (mut h, clipboard) = harness_copying(|_| {});
+    add_two_boxes_and_a_reply(&mut h);
+    h.state_mut().views[0].session.comments.clear_selection();
+    assert!(!h.execute("comment.duplicate"), "without selected comments the command is disabled");
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    assert!(h.execute("comment.copy"));
+    let saved_clipboard = h.state().comment_clipboard.as_ref().unwrap().xfdf.clone();
+    let writes = clipboard.writes().len();
+    h.state_mut().views[0].session.comments.toggle((0, 1));
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().info.annotations.clone();
+    assert!(h.execute("comment.duplicate"));
+    h.run_steps(2);
+    assert_eq!(clipboard.writes().len(), writes);
+    assert_eq!(h.state().comment_clipboard.as_ref().unwrap().xfdf, saved_clipboard);
+    let selected = h.state().views[0].session.comments.selection();
+    let doc = h.state().session.get(id).unwrap();
+    assert_eq!(doc.info.annotations.len(), before.len() * 2);
+    assert_eq!(selected.len(), 2);
+    for (page, index) in selected {
+        let copy = doc.info.annotations.iter().find(|a| (a.page, a.index) == (page, index)).unwrap();
+        assert!(!before.iter().any(|a| a.name == copy.name), "only the new comments are selected");
+    }
+    assert_eq!(doc.can_undo(), Some("Duplicate comments"));
+    assert!(h.execute("edit.undo"));
+    h.run_steps(2);
+    assert_eq!(h.state().session.get(id).unwrap().info.annotations.len(), before.len());
+}
+
 /// Copied comments paste into another document on its current page, each with its replies, as
 /// new comments (a second paste gives a second set); the copies are selected afterwards.
 #[test]

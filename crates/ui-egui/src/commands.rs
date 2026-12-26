@@ -373,6 +373,7 @@ impl PdfCraftApp {
             && match spec.id {
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
+                "comment.duplicate" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
                 _ => true,
@@ -440,6 +441,12 @@ impl PdfCraftApp {
                 }
             }
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
+            commands::Needs::Annotate
+                if spec.id == "comment.duplicate"
+                    && self.active_ids().and_then(|(_, id)| self.session.get(id)).is_some_and(|d| d.allows_annotation()) =>
+            {
+                tl!("Select comments to duplicate").to_string()
+            }
             commands::Needs::Assembly
             | commands::Needs::PageExtraction
             | commands::Needs::Modification
@@ -950,6 +957,11 @@ impl PdfCraftApp {
             "comment.paste" => {
                 let Some(i) = active else { return Some(false) };
                 return Some(self.paste_comments(ctx, i, None, None));
+            }
+            "comment.duplicate" => {
+                let Some(i) = active else { return Some(false) };
+                let comments = self.views[i].session.comments.selection();
+                return Some(self.apply_edit(ctx, pdfcraft_engine::Edit::DuplicateComments { comments }));
             }
             "comment.hide_all" => {
                 if let Some(i) = active {

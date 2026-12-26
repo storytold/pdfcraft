@@ -1237,6 +1237,9 @@ pub fn tools() -> Vec<ToolDef> {
             "Add the comments of an XFDF text (from comments_copy) to `page` as new comments: copies under names of their own, so nothing in the document is replaced and pasting twice gives two sets; replies keep their copied parent. `at` [x, y] (points, origin at the top-left of the displayed page, y down, as comment_add takes them) puts the centre of the copies' bounding box there; without it they keep their positions. Undoable.",
         )
         .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "xfdf": { "type": "string" }, "at": point() }), &["doc", "page", "xfdf"])),
+        t("comments_duplicate", "Duplicate comments", "Duplicate the selected comments with their replies on their own pages, offset by 12 PDF user-space units, under fresh names. `comments`: [[page, index], …], 1-based as comment_list reports them. File attachment comments and direct reply selections are refused. Returns the number of copies added, including replies. Undoable as one step.")
+            .cmd("comment.duplicate")
+            .with(schema(json!({ "doc": doc(), "comments": { "type": "array", "items": { "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 2, "maxItems": 2 }, "minItems": 1 } }), &["doc", "comments"])),
         t(
             "doc_protect",
             "Protect with passwords",

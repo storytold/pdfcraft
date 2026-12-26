@@ -999,6 +999,7 @@ impl Automation {
             "comment_delete" => self.comment_delete(&a)?,
             "comments_copy" => self.comments_copy(&a)?,
             "comments_paste" => self.comments_paste(&a)?,
+            "comments_duplicate" => self.comments_duplicate(&a)?,
             other => return Err(ToolError::UnknownTool(other.into())),
         };
         Ok(vec![Content::Json(out)])

@@ -17540,6 +17540,28 @@ fn comments_copy_and_paste_between_documents_through_tools() {
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 2, "the source is untouched");
 }
 
+#[test]
+fn comments_duplicate_copies_once_on_each_source_page_and_undoes() {
+    let dir = workdir("duplicate-comments");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "rectangle", "rect": [20, 20, 60, 60], "contents": "One" }));
+    ok(&mut a, "comment_add", json!({ "doc": doc, "page": 2, "type": "rectangle", "rect": [30, 30, 70, 70], "contents": "Two" }));
+    ok(&mut a, "comment_reply", json!({ "doc": doc, "page": 2, "index": 1, "text": "Reply" }));
+    let r = ok(&mut a, "comments_duplicate", json!({ "doc": doc, "comments": [[1, 1], [2, 1]] }));
+    assert_eq!(r["comments"], 3, "including the copied reply");
+    assert_eq!(r["undo"], "Duplicate comments");
+    for page in [1, 2] {
+        let list = ok(&mut a, "comment_list", json!({ "doc": doc, "page": page }));
+        let comments = list["comments"].as_array().unwrap();
+        assert_eq!(comments.len(), 2);
+        assert_ne!(comments[0]["rect"], comments[1]["rect"]);
+        assert_ne!(comments[0]["id"], comments[1]["id"]);
+    }
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(ok(&mut a, "comment_list", json!({ "doc": doc }))["comments"].as_array().unwrap().len(), 2);
+}
+
 /// #7684: a sticky note is NoRotate, so on a turned page it is drawn upright about its upper-left
 /// corner, not where its `/Rect` lies. A note pasted `at` a point is centred there as it is drawn,
 /// on a page turned any quarter (with a crop box off the origin), not one icon away from it.

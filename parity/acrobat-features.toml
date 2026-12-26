@@ -4472,6 +4472,18 @@ evidence = ["crates/ui-egui/tests/it/comments.rs::copied_comments_paste_into_ano
 notes = "⌘C with comments selected (and no text selected) copies them as XFDF, each with its replies, to the app's clipboard (every tab and window) and as text to the system clipboard. ⌘V or Edit ▸ Paste comments with another page current, one that none of the copies came from and that holds them, places them on it at once where they were on their own page, so the same markup repeats across pages (#7404); otherwise it hangs the copies on the pointer as one bundle (their box, with a count, and each comment's outline in its colour: Fill & Sign ticks, crosses, dots and lines as themselves, text boxes with their text); a click places them, centred there, on the page clicked (whatever tool is on: Fill & Sign's Text tool opens no box, a stamp tool places no stamp), so a copy never lands on its original and a bundle from an A0 page goes where it fits on an A4 one (placed as it is when larger than the page, with a notice); Escape or a right-click lets the bundle go. The page's context menu places the bundle at the point the menu was opened at. The copies are new comments under names of their own (nothing is replaced; pasting twice gives two sets) and are selected afterwards. XFDF with comments on the system clipboard pastes too, so comments travel between PdfCraft processes. The Comments panel's card menu copies that card's comment. Headless: comments_copy / comments_paste (`at` places the bundle's centre), undoable as one step. Each copy keeps its formatting and its appearance stream, so it looks as the original did. Not yet: file attachments' data (the attachment comment is copied without its file), pasting in the web build's other tabs through the system clipboard."
 
 [[feature]]
+id = "comment.duplicate"
+title = "Duplicate selected comments"
+area = "E"
+tier = "P2"
+milestone = "M5"
+status = "shipped"
+commands = ["comment.duplicate"]
+tools = ["comments_duplicate"]
+evidence = ["crates/engine/src/tests.rs::duplicating_comments_stays_on_their_pages_with_their_replies", "crates/ui-egui/tests/it/comments.rs::duplicate_comments_selects_the_copies_and_leaves_the_clipboard_alone", "crates/automation/tests/it/automation.rs::comments_duplicate_copies_once_on_each_source_page_and_undoes"]
+notes = "Edit ▸ Duplicate comments copies the selected comments and their replies on their own pages under fresh names, with a 12-unit offset in PDF user space, leaving both clipboards intact. The copies are selected and one Undo removes them. The comments_duplicate tool accepts the same page/index pairs as comments_copy. Like comment paste, duplication uses XFDF; file attachment comments and direct reply selections are refused. No shortcut is assigned."
+
+[[feature]]
 id = "comment.import-from-pdf"
 title = "Import comments from another PDF"
 area = "E"

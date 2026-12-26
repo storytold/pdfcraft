@@ -15703,6 +15703,33 @@ fn pasting_copied_comments_adds_copies_that_undo_as_one_step() {
 }
 
 #[test]
+fn duplicating_comments_stays_on_their_pages_with_their_replies() {
+    let (mut s, id) = session_with(2);
+    s.apply(id, rect_comment(0, [40.0, 60.0, 80.0, 100.0])).unwrap();
+    s.apply(id, rect_comment(1, [80.0, 80.0, 120.0, 120.0])).unwrap();
+    s.apply(id, Edit::ReplyToAnnotation { page: 0, index: 0, text: "Keep the thread".into(), author: "Ada".into() }).unwrap();
+    let before = s.get(id).unwrap().info.annotations.clone();
+    assert!(s.apply(id, Edit::DuplicateComments { comments: vec![(0, 0), (1, 99)] }).is_err());
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before.len(), "an invalid selection creates no copies");
+    s.apply(id, Edit::DuplicateComments { comments: vec![(0, 0), (1, 0), (0, 0)] }).unwrap();
+    let after = &s.get(id).unwrap().info.annotations;
+    assert_eq!(after.len(), before.len() * 2, "two distinct selected comments and their reply are copied once");
+    let copies: Vec<_> = after.iter().filter(|a| !before.iter().any(|b| b.name == a.name)).collect();
+    for original in before.iter().filter(|a| !a.is_reply()) {
+        let copy = copies.iter().find(|a| a.page == original.page && !a.is_reply()).expect("a copy on its original page");
+        assert_ne!(copy.rect, original.rect);
+        assert_eq!(copy.contents, original.contents);
+        assert!(after.iter().any(|a| a.name == original.name && a.rect == original.rect), "the original remains at its location");
+    }
+    let reply = copies.iter().find(|a| a.is_reply()).unwrap();
+    let parent = copies.iter().find(|a| a.page == 0 && !a.is_reply()).unwrap();
+    assert_eq!(reply.in_reply_to, parent.name, "the copied thread points at its copied parent");
+    assert_eq!(s.get(id).unwrap().can_undo(), Some("Duplicate comments"));
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before.len());
+}
+
+#[test]
 fn repeated_backdrop_artwork_survives_background_undo_redo_and_both_save_modes() {
     let white = "1 g";
     let rectangle = "0 0 100 100 re f";

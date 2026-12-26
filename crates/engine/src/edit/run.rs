@@ -52,6 +52,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         Edit::AddMeasurement(_)
         | Edit::AddAnnotation(_)
         | Edit::PasteComments { .. }
+        | Edit::DuplicateComments { .. }
         | Edit::AddCustomStamp { .. }
         | Edit::AddModel3d { .. }
         | Edit::DeleteAnnotation { .. }
@@ -292,6 +293,48 @@ fn note_actions_dropped(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf
         if count == 1 { "" } else { "s" },
         shown.join("; ")
     ));
+}
+
+/// Copy XFDF comments under fresh names, with their thread and appearance handling shared by Paste and Duplicate.
+fn paste_new_comments(
+    doc: &mut pdfcraft_cos::Document,
+    cx: &mut EditCtx,
+    xfdf: &str,
+    page: Option<usize>,
+    offset: Option<[f64; 2]>,
+) -> Result<usize, EditError> {
+    let prefix = cx.meta().id;
+    let report = pdfcraft_xfdf::import_comments(doc, xfdf, page, Some(&prefix), offset)?;
+    note_skipped(doc, &report);
+    note_actions_dropped(doc, &report);
+    Ok(report.comments)
+}
+
+/// Copy a selection in one XFDF import, keeping the source pages and reply relationships.
+fn duplicate_comments(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, comments: &[(usize, usize)]) -> Result<(), EditError> {
+    let selected: std::collections::BTreeSet<_> = comments.iter().copied().collect();
+    if selected.is_empty() {
+        return Err(EditError::Invalid("Select comments to duplicate".into()));
+    }
+    let mut found = 0;
+    for comment in pdfcraft_annot::summaries(doc).into_iter().filter(|c| selected.contains(&(c.page, c.index))) {
+        if comment.parent.is_some() || comment.state.is_some() {
+            return Err(EditError::Invalid("Select the comment itself to duplicate it with its replies".into()));
+        }
+        if comment.subtype == "FileAttachment" {
+            return Err(EditError::Invalid("File attachment comments cannot be duplicated yet".into()));
+        }
+        found += 1;
+    }
+    if found != selected.len() {
+        return Err(EditError::Invalid("Some selected comments cannot be duplicated".into()));
+    }
+    let keys: Vec<_> = selected.into_iter().collect();
+    let xfdf = pdfcraft_xfdf::export_xfdf_comments(doc, &keys, "");
+    if pdfcraft_xfdf::comment_count(&xfdf) != keys.len() || paste_new_comments(doc, cx, &xfdf, None, Some([12.0, -12.0]))? < keys.len() {
+        return Err(EditError::Invalid("Some selected comments cannot be duplicated".into()));
+    }
+    Ok(())
 }
 
 /// Up to the first five of `names`, quoted and joined, then how many more there are.
@@ -777,15 +820,11 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_annot::add_annotation(doc, a, &cx.meta())?;
         }
         Edit::PasteComments { xfdf, page, offset } => {
-            // Names from the edit's own id generator: unique to this paste within the document.
-            let prefix = cx.meta().id;
-            let report = pdfcraft_xfdf::import_comments(doc, xfdf, Some(*page), Some(&prefix), *offset)?;
-            if report.comments == 0 {
+            if paste_new_comments(doc, cx, xfdf, Some(*page), *offset)? == 0 {
                 return Err(EditError::Invalid("the clipboard holds no comments".into()));
             }
-            note_skipped(doc, &report);
-            note_actions_dropped(doc, &report);
         }
+        Edit::DuplicateComments { comments } => duplicate_comments(doc, cx, comments)?,
         Edit::AddCustomStamp { page, rect, name, file, author, line } => {
             let src = mark_source(doc, file)?;
             let line = line.as_deref().map(str::trim).filter(|l| !l.is_empty()).map(|l| l.chars().take(crate::MAX_STAMP_LINE).collect::<String>());

@@ -95,7 +95,7 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
 }
 
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
-/// is the page's annotations before a delete or a paste of comments (empty for other edits);
+/// is the affected annotations before a delete or a copy of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
 fn select_after_edit(
     view: &mut crate::DocView,
@@ -175,12 +175,14 @@ fn select_after_edit(
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::SetPageBox { .. })) => {}
         Edit::Batch { .. } => view.session.comments.clear_selection(),
         // The copies the paste added (and nothing that was there before): select them all.
-        Edit::PasteComments { page, .. } => {
+        Edit::PasteComments { .. } | Edit::DuplicateComments { .. } => {
+            let names_before: std::collections::HashSet<_> = annots_before.iter().map(|a| a.name.as_deref()).collect();
             let new: Vec<(usize, usize)> = info
                 .annotations
                 .iter()
-                .filter(|x| x.page == *page && !x.is_reply() && !annots_before.iter().any(|b| b.name == x.name))
-                .map(|x| (*page, x.index))
+                .filter(|x| !matches!(edit, Edit::PasteComments { page, .. } if x.page != *page))
+                .filter(|x| !x.is_reply() && !names_before.contains(&x.name.as_deref()))
+                .map(|x| (x.page, x.index))
                 .collect();
             view.session.comments.clear_selection();
             if !new.is_empty() {
@@ -280,6 +282,7 @@ impl PdfCraftApp {
             (Edit::DeleteAnnotation { page, .. } | Edit::PasteComments { page, .. }, Some(d)) => {
                 d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect()
             }
+            (Edit::DuplicateComments { .. }, Some(d)) => d.info.annotations.clone(),
             _ => Vec::new(),
         };
         // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
