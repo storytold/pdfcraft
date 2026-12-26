@@ -7712,6 +7712,77 @@ fn javascript_field_colours_persist_and_undo_without_changing_other_appearance_p
 }
 
 #[test]
+fn javascript_field_alignment_updates_every_widget_and_preserves_format_and_undo() {
+    for parent_q in [0, 1] {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 12 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R] >>")
+            .obj(format!("<< /FT /Tx /T (amount) /Q {parent_q} /Kids [5 0 R 6 0 R] /AA << /F << /S /JavaScript /JS (event.value = 'USD ' + event.value;) >> >> >>"))
+            .obj("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Q 0 /Rect [20 120 200 145] /P 3 0 R /F 4 >>")
+            .obj("<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Q 2 /Rect [20 70 200 95] /P 3 0 R /F 4 >>")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+            .build();
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("alignment.pdf", None, Arc::new(pdf), None).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: "amount".into(), value: FieldValue::Text("123".into()) }).unwrap();
+        let positions = |s: &Session, id, expected: &str| {
+            let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+            let field = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "amount").unwrap();
+            assert_eq!(field.value, [expected]);
+            let formatted = format!("USD {expected}");
+            field
+                .widgets
+                .iter()
+                .map(|w| {
+                    let widget = doc.get(w.obj);
+                    let ap = doc.resolve(widget.as_dict().unwrap().get(b"AP").unwrap());
+                    let normal = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+                    let pdfcraft_cos::Object::Stream(stream) = &*normal else { panic!("expected a widget appearance stream") };
+                    let ops = pdfcraft_content::parse(&stream.decoded().unwrap()).ops;
+                    assert!(
+                        ops.iter().any(|op| op.is("Tj") && op.operands.iter().any(|v| v.as_string().is_some_and(|v| v.to_text() == formatted))),
+                        "the appearance retains the Format script output"
+                    );
+                    ops.iter().find(|op| op.is("Tm")).unwrap().operands[4].as_f64().unwrap()
+                })
+                .collect::<Vec<_>>()
+        };
+        let before = positions(&s, id, "123");
+        assert!(before[1] > before[0]);
+        let result = s
+            .run_javascript(id, "var f = getField('amount'); var before = f.alignment; f.alignment = 'left'; before + '/' + f.alignment;", None)
+            .unwrap();
+        assert_eq!(result.result.as_deref(), Some("left/left"));
+        let left = positions(&s, id, "123");
+        assert_eq!(left[0], left[1], "writing the field's current alignment also updates its second widget");
+        assert!(left[1] < before[1]);
+        s.undo(id).unwrap();
+        assert_eq!(positions(&s, id, "123"), before);
+        s.redo(id).unwrap();
+        assert_eq!(positions(&s, id, "123"), left);
+        s.run_javascript(id, "getField('amount').alignment = 'center';", None).unwrap();
+        let center = positions(&s, id, "123");
+        assert_eq!(center[0], center[1]);
+        assert!(center[0] > left[0] && center[0] < before[1]);
+        s.run_javascript(id, "getField('amount').alignment = 'right';", None).unwrap();
+        let right = positions(&s, id, "123");
+        assert_eq!(right[0], right[1]);
+        assert!(right[0] > center[0]);
+        let reopened = s.open("saved.pdf", None, s.save_bytes(id).unwrap(), None).unwrap();
+        assert_eq!(positions(&s, reopened, "123"), right);
+        assert_eq!(s.run_javascript(reopened, "getField('amount').alignment;", None).unwrap().result.as_deref(), Some("right"));
+        let depth = s.get(reopened).unwrap().undo_depth();
+        s.run_javascript(reopened, "getField('amount').alignment = 'right';", None).unwrap();
+        assert_eq!(s.get(reopened).unwrap().undo_depth(), depth, "an unchanged uniform alignment creates no edit");
+        s.run_javascript(reopened, "var f = getField('amount'); f.value = '456'; f.alignment = 'center';", None).unwrap();
+        let changed = positions(&s, reopened, "456");
+        assert_eq!(changed[0], changed[1]);
+        assert!(changed[0] > left[0] && changed[0] < right[0], "the new formatted value is centered");
+    }
+}
+
+#[test]
 fn javascript_invalid_field_colour_array_is_refused_without_partial_changes() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16417,6 +16488,8 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('total').alignment = 'right';", None).map(|_| ()), refused);
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().quadding, 0);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);

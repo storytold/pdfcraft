@@ -135,6 +135,34 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let alignment_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::Text {
+        s(match f.quadding {
+            1 => "center",
+            2 => "right",
+            _ => "left",
+        })
+    } else {
+        JsValue::undefined()
+    });
+    let alignment_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if kind_of(c, name)? != FieldType::Text {
+                return Err(error("alignment applies to text fields"));
+            }
+            let q = match text(&arg(args, 0), c)?.as_str() {
+                "left" => 0,
+                "center" => 1,
+                "right" => 2,
+                _ => return Err(error("alignment must be left, center or right")),
+            };
+            write(c, name, |f| {
+                f.quadding = q;
+                f.quadding_written = true;
+            })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let text_size_get = getter!(ctx, n, |f, c| JsValue::from(f.text_size));
     let text_size_set = {
         /// Validate a finite text size in 0..=300 points before staging the field appearance change.
@@ -391,6 +419,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("textColor"), Some(text_color_get), Some(text_color_set), rw)
         .accessor(js_string!("fillColor"), Some(fill_color_get), Some(fill_color_set), rw)
         .accessor(js_string!("textSize"), Some(text_size_get), Some(text_size_set), rw)
+        .accessor(js_string!("alignment"), Some(alignment_get), Some(alignment_set), rw)
         .accessor(js_string!("lineWidth"), Some(line_width_get), Some(line_width_set), rw)
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
