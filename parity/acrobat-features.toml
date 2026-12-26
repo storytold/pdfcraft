@@ -2412,11 +2412,11 @@ title = "Execute-a-menu-item action (safe list)"
 area = "C"
 tier = "P2"
 milestone = "M7"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "shipped"
+commands = ["edit.link"]
+tools = ["link_add", "link_edit", "link_list"]
+evidence = ["crates/automation/tests/it/automation.rs::named_page_links_through_tools", "crates/ui-egui/tests/it/pdf_links.rs::link_properties_turns_a_page"]
+notes = "Link Properties offers NextPage, PrevPage, FirstPage and LastPage. Other names are preserved."
 
 [[feature]]
 id = "edit.action-set-ocg-state"

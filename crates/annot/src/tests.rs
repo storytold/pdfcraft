@@ -1527,6 +1527,31 @@ fn stamps_draw_their_label_and_by_line() {
 }
 
 #[test]
+fn named_links_keep_an_unrecognized_action_on_a_style_edit() {
+    use crate::links::{self, LinkAction, LinkStyle, NamedPageAction};
+    let mut doc = fixture();
+    let index = links::add(&mut doc, 0, [10.0, 10.0, 60.0, 30.0], &LinkAction::Named(NamedPageAction::Next), &LinkStyle::default()).unwrap();
+    let link = |d: &Document| links::list(d).into_iter().find(|l| l.page == 0 && l.index == index).unwrap();
+    let obj = link(&doc).obj.unwrap();
+    let mut d = doc.get(obj).as_dict().cloned().unwrap();
+    let mut action = d.get(b"A").unwrap().as_dict().cloned().unwrap();
+    assert_eq!(action.name(b"S"), Some(b"Named".as_slice()));
+    assert_eq!(action.name(b"N"), Some(b"NextPage".as_slice()));
+    let name = doc.add(Object::name("PrevPage"));
+    action.set(b"N".to_vec(), Object::Ref(name));
+    d.set(b"A".to_vec(), Object::Dict(action));
+    doc.set(obj, Object::Dict(d));
+    assert_eq!(link(&doc).action, LinkAction::Named(NamedPageAction::Previous));
+    doc.set(name, Object::name("Print"));
+    assert_eq!(link(&doc).action, LinkAction::Other("Named".into()));
+    links::set(&mut doc, 0, index, None, None, Some(&LinkStyle { visible: true, ..Default::default() })).unwrap();
+    let saved = reopen(&doc);
+    let annotation = saved.get(link(&saved).obj.unwrap());
+    let action = annotation.as_dict().unwrap().get(b"A").unwrap().as_dict().unwrap();
+    assert_eq!(saved.resolve(action.get(b"N").unwrap()).as_name(), Some(b"Print".as_slice()));
+}
+
+#[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};
     let mut doc = fixture();

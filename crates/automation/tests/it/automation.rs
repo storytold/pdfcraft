@@ -8861,6 +8861,33 @@ fn links_through_tools() {
 }
 
 #[test]
+fn named_page_links_through_tools() {
+    let dir = workdir("named-page-links");
+    std::fs::write(dir.join("notes.txt"), "Contents").unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "notes.txt" }))["doc"].clone();
+    let link = |a: &mut Automation| ok(a, "link_list", json!({ "doc": doc }))["links"][0].clone();
+    ok(&mut a, "link_add", json!({ "doc": doc, "page": 1, "rect": [72, 300, 200, 320], "menu": "NextPage" }));
+    assert_eq!(link(&mut a)["menu"], "NextPage");
+    let index = link(&mut a)["index"].clone();
+    for menu in ["PrevPage", "FirstPage", "LastPage"] {
+        ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "menu": menu }));
+        assert_eq!(link(&mut a)["menu"], menu);
+        assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["links"][0]["target"], json!({ "menu": menu }));
+    }
+    for extra in [json!({"menu":"Print"}), json!({"url":"https://example.org"}), json!({"to_page":1}), json!({"zoom":"fit_width"})] {
+        let mut args = json!({ "doc": doc, "page": 1, "index": index, "menu": "NextPage" });
+        args.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        assert!(matches!(a.call("link_edit", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+    ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "visible": true }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "turn.pdf" }));
+    ok(&mut a, "doc_close", json!({ "doc": doc }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "turn.pdf" }))["doc"].clone();
+    assert_eq!(ok(&mut a, "link_list", json!({ "doc": reopened }))["links"][0]["menu"], "LastPage");
+}
+
+#[test]
 fn link_zoom_through_tools() {
     let dir = workdir("link-zoom");
     std::fs::write(dir.join("notes.txt"), "Contents").unwrap();
