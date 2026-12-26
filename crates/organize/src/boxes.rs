@@ -164,7 +164,12 @@ pub fn set_page_box(doc: &mut Document, pages: &[usize], which: PageBox, spec: B
             if !w.is_finite() || !h.is_finite() {
                 return Err(bad("the rectangle is not a number"));
             }
-            if w < 1.0 || h < 1.0 {
+            // Centered sizes are specified in physical points, even when the page uses larger units.
+            let [width, height] = match spec {
+                BoxSpec::Centered(size) => size,
+                _ => [w, h],
+            };
+            if w <= 0.0 || h <= 0.0 || width < 1.0 || height < 1.0 {
                 return Err(bad(&format!("page {} would be smaller than a point", i + 1)));
             }
         }

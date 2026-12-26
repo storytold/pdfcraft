@@ -3213,6 +3213,18 @@ fn page_label_prefixes_are_bounded_in_total() {
 }
 
 #[test]
+fn centered_boxes_use_physical_points_for_the_minimum_size() {
+    let mut doc = open(fixture());
+    let page = walk(&doc).unwrap()[0].0;
+    doc.update_dict(page, |d| d.set(b"UserUnit".to_vec(), Object::Int(100))).unwrap();
+    let size = [72.0, 72.0];
+    set_page_box(&mut doc, &[0], PageBox::Trim, BoxSpec::Centered(size)).unwrap();
+    let trim = page_boxes(&doc).unwrap()[0][3];
+    assert!(((trim[2] - trim[0]) * 100.0 - size[0]).abs() < 1e-6);
+    assert!(set_page_box(&mut doc, &[0], PageBox::Trim, BoxSpec::Centered([0.5, 72.0])).is_err());
+}
+
+#[test]
 fn centered_boxes_fit_each_pages_media_and_reject_the_whole_range_if_one_is_too_small() {
     let mut doc = open(fixture());
     let pages = walk(&doc).unwrap();
