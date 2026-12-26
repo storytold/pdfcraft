@@ -263,12 +263,8 @@ fn forty_bit_rc4_offers_only_what_it_can_keep() {
     assert!(ticked(&h, screen_readers));
 }
 
-/// A document that already has security asks before its security is changed ("If you receive a
-/// prompt, click Yes to change the security"): No leaves it as it is, Yes goes on to the settings.
-#[test]
-fn changing_existing_security_asks_first() {
-    use egui::accesskit::Role;
-
+/// The fixture as a file that already has a permissions password, open in the app.
+fn secured_harness() -> Harness<'static, PdfCraftApp> {
     let mut cos = pdfcraft_cos::Document::open(std::sync::Arc::new(FIXTURE.to_vec())).unwrap();
     cos.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
@@ -280,13 +276,22 @@ fn changing_existing_security_asks_first() {
     })
     .unwrap();
     let protected = pdfcraft_cos::write_full(&cos, &Default::default()).unwrap();
-    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+    Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         let mut app = crate::control::new_app();
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         app.open_bytes(&egui::Context::default(), "secured.pdf", None, protected.clone()).unwrap();
         app
-    });
+    })
+}
+
+/// A document that already has security asks before its security is changed ("If you receive a
+/// prompt, click Yes to change the security"): No leaves it as it is, Yes goes on to the settings.
+#[test]
+fn changing_existing_security_asks_first() {
+    use egui::accesskit::Role;
+
+    let mut h = secured_harness();
     h.run_steps(4);
     let id = h.state().views[0].id;
     assert!(h.state().session.get(id).unwrap().security_summary().is_some());
@@ -323,4 +328,47 @@ fn an_unprotected_document_is_not_asked() {
     h.run_steps(2);
     assert!(h.query_by_label_contains("already has security settings").is_none());
     assert!(h.query_all_by_label("Type Password").next().is_some(), "the settings show at once");
+}
+
+/// The question and the settings belong to the document they were opened over: a tab switch (as
+/// automation can do under a dialog) closes them, so neither acts on a document nobody asked about.
+#[test]
+fn another_document_in_front_closes_the_question_and_the_settings() {
+    let mut h = secured_harness();
+    h.run_steps(4);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "plain.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.run_steps(4);
+    // The plain document is in front; the secured one is the next tab.
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(2);
+    assert!(h.execute("protect.password"));
+    h.run_steps(2);
+    h.get_by_label_contains("already has security settings");
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(3);
+    assert!(h.query_by_label_contains("already has security settings").is_none(), "the question closes");
+    assert!(h.query_by_label("Type Password").is_none(), "and no settings open");
+    // The settings, opened over the plain document, must not reach the secured one.
+    assert!(h.execute("protect.password"));
+    h.run_steps(2);
+    open_password_pair(&mut h, "New-Secret-9");
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(3);
+    assert!(h.query_by_label("Apply").is_none(), "the settings close");
+    assert!((0..2).all(|i| !h.state().session.get(h.state().views[i].id).unwrap().dirty), "nothing changed");
+}
+
+/// Choosing the command again while its question waits leaves a question that still answers.
+#[test]
+fn asking_again_keeps_the_question_answerable() {
+    let mut h = secured_harness();
+    h.run_steps(4);
+    assert!(h.execute("protect.password"));
+    h.run_steps(2);
+    assert!(h.execute("protect.password"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Yes").click();
+    h.run_steps(4);
+    assert!(h.query_all_by_label("Type Password").next().is_some(), "Yes opens the settings");
 }

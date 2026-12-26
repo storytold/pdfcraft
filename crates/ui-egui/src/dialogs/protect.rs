@@ -5,7 +5,8 @@
 //! Advanced Options can also set the other password so an open password and a permissions
 //! password can be configured together. With 40-bit RC4 the restrictions revision 2 has no bits
 //! for are unavailable (ISO 32000-2 Table 22), and a document that already has security asks
-//! first whether to change it.
+//! first whether to change it. The question and the settings belong to the document they were
+//! opened over: with another in front they close, and nothing changes.
 
 use craft::theme::variant::Tone;
 use craft::ui::choice::{Checkbox, Radio, RadioGroup};
@@ -21,7 +22,7 @@ use craft::ui::runtime::env::Label;
 use craft::ui::style::TypeRole;
 use craft::ui::text::TextField;
 use egui::Ui;
-use pdfcraft_engine::{Algorithm, Changes, Edit, Printing, Protection};
+use pdfcraft_engine::{Algorithm, Changes, DocId, Edit, Printing, Protection};
 
 use crate::PdfCraftApp;
 
@@ -308,46 +309,85 @@ impl StackDialog for ProtectDialog {
     }
 }
 
+/// The document Protect Using Password's settings were opened over, and whether it had security
+/// then. Their Apply is for that document alone.
+#[derive(Clone, Copy, Default)]
+pub(crate) struct ProtectTarget {
+    doc: Option<DocId>,
+    secured: bool,
+}
+
+impl ProtectTarget {
+    /// Whether settings opened over `self` still hold with `now` in front: the same document,
+    /// which has not gained security nobody was asked about.
+    fn holds(self, now: Self) -> bool {
+        self.doc == now.doc && (self.secured || !now.secured)
+    }
+}
+
 impl PdfCraftApp {
+    /// What Protect Using Password would act on now.
+    fn protect_target(&self) -> ProtectTarget {
+        let doc = self.active_ids().map(|(_, id)| id);
+        let secured = doc.and_then(|id| self.session.get(id)).is_some_and(|d| d.security_summary().is_some());
+        ProtectTarget { doc, secured }
+    }
+
     /// Protect Using Password from the menu: a document that already has security asks first
     /// whether to change it ("If you receive a prompt, click Yes to change the security"); one
     /// without goes straight to the settings.
     pub(crate) fn request_protect(&mut self) {
-        let secured = self.active_ids().and_then(|(_, id)| self.session.get(id)).is_some_and(|d| d.security_summary().is_some());
-        if !secured {
+        let ProtectTarget { doc, secured } = self.protect_target();
+        let Some(doc) = doc.filter(|_| secured) else {
             self.open_protect();
             return;
-        }
+        };
         let prompt = StandardPrompt::custom(text("This document already has security settings. Do you want to change them?"))
             .title(text("Protect Using Password"))
             .button(PromptChoice::Proceed, text("Yes"))
             .button(PromptChoice::Cancel, text("No"))
             .instance("change-security");
-        self.prompts.change_security = Some(self.dialogs.open(prompt));
+        let dialog = self.dialogs.open(prompt);
+        // Asking again replaces a question still open and files its Cancel under the same id:
+        // drop that, so it isn't read as the new question's answer.
+        let _ = self.dialogs.take_by_id::<StandardPrompt>(dialog);
+        self.prompts.change_security = Some((dialog, doc));
     }
 
     /// Opens Protect Using Password with an empty draft.
     pub(crate) fn open_protect(&mut self) {
+        self.prompts.protect_target = self.protect_target();
         // PLAN: assumed `fn open<D: StackDialog>(app: &mut PdfCraftApp, dialog: D)` (pdf-hub-w2)
         crate::dialogs::host::open(self, ProtectDialog::new());
     }
 
     /// Applies the draft of a Protect dialog that finished with Apply.
     pub(crate) fn protect_pass(&mut self, ctx: &egui::Context) {
-        // The question before changing existing security: Yes goes on to the settings.
-        if let Some(dialog) = self.prompts.change_security
-            && let Some(answer) = self.dialogs.take_by_id::<StandardPrompt>(dialog)
-        {
-            self.prompts.change_security = None;
-            if matches!(answer, DialogResult::Ok(a) if a.choice == PromptChoice::Proceed) {
-                self.open_protect();
+        // The question before changing existing security: Yes goes on to the settings, as long as
+        // the document asked about is still in front (automation can switch or close tabs).
+        if let Some((dialog, doc)) = self.prompts.change_security {
+            let in_front = self.active_ids().is_some_and(|(_, id)| id == doc);
+            if let Some(answer) = self.dialogs.take_by_id::<StandardPrompt>(dialog) {
+                self.prompts.change_security = None;
+                if in_front && matches!(answer, DialogResult::Ok(a) if a.choice == PromptChoice::Proceed) {
+                    self.open_protect();
+                }
+            } else if !in_front {
+                self.dialogs.cancel_by_id(ctx, dialog);
+                self.prompts.change_security = None;
             }
         }
+        let holds = self.prompts.protect_target.holds(self.protect_target());
+        if !holds && self.dialogs.is_open::<ProtectDialog>() {
+            self.dialogs.cancel_by_id(ctx, dialog_id("protect"));
+        }
         // PLAN: assumed `self.dialogs: DialogHost` with `fn take<D: StackDialog>(&mut self) -> Option<DialogResult<D::Result>>` (pdf-hub-w1 field, pdf-hub-w2 host)
-        if let Some(DialogResult::Ok(draft)) = self.dialogs.take::<ProtectDialog>()
-            && self.apply_edit(ctx, draft.edit())
-        {
-            self.notify_tr("Password protection will be applied when you save");
+        if let Some(DialogResult::Ok(draft)) = self.dialogs.take::<ProtectDialog>() {
+            if !holds {
+                self.notify_tr("The document changed before this edit could be applied");
+            } else if self.apply_edit(ctx, draft.edit()) {
+                self.notify_tr("Password protection will be applied when you save");
+            }
         }
     }
 }
