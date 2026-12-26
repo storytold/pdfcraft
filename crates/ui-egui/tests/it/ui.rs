@@ -2869,6 +2869,51 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.get_by_label("Cancel");
 }
 
+/// A menu row takes `&` as the mark of its shortcut letter, so a label or a name that holds one is escaped.
+#[test]
+fn menus_keep_the_ampersand_of_labels_and_names() {
+    let mut h = harness(|app| {
+        for name in ["Q&A.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).expect("fixture opens");
+        }
+        let group = app.create_tab_group("R&D & more".into(), pdfcraft_ui_egui::TabGroupColor::Blue);
+        app.add_tab_to_group(0, group);
+    });
+    let menu_row = |h: &Harness<'static, PdfCraftApp>, label: &str| h.query_by_role_and_label(egui::accesskit::Role::MenuItem, label).is_some();
+    support::outside_menus(&h, "Edit").click();
+    h.run_steps(3);
+    h.get_by_label("Header and footer").click();
+    h.run_steps(3);
+    for label in ["Add header & footer…", "Update header & footer…", "Remove header & footer"] {
+        assert!(menu_row(&h, label), "{label}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Add tab to group").click();
+    h.run_steps(3);
+    assert!(menu_row(&h, "● R&D & more"));
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+
+    assert!(h.execute("page.combine"));
+    h.run_steps(3);
+    h.get_by_label("Add open documents").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Q&A.pdf").click();
+    h.run_steps(3);
+    h.get_by_label("Grid view").click();
+    h.run_steps(3);
+    // The document's tab has the same name.
+    h.get_by(|n| n.role() != egui::accesskit::Role::Tab && n.label().as_deref() == Some("Q&A.pdf")).click_secondary();
+    h.run_steps(3);
+    assert!(menu_row(&h, "Remove Q&A.pdf"));
+}
+
 /// #8989: the editable page label is centred in its rail field without changing navigation,
 /// and the page-size hint has room for its whole text inside the document area.
 #[test]
