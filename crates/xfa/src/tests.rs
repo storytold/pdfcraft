@@ -1466,6 +1466,29 @@ fn rich_draw_form(w: &str, body: &str) -> String {
     )
 }
 
+#[test]
+fn rich_text_spaceruns_keep_each_space_and_wrap_like_ordinary_spaces() {
+    let lines = |width, body| {
+        let form = layout_xml(&rich_draw_form(width, body)).unwrap();
+        form.pages
+            .iter()
+            .flat_map(|p| &p.items)
+            .filter_map(|i| match i {
+                Item::Text(s) => Some(s.text.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let marked = r#"<span style="xfa-spacerun: yes"><b>one&#160;&#160;two</b></span>"#;
+    let ordinary = "<b>one  two</b>";
+    assert_eq!(lines("4in", marked), ["one  two"]);
+    let wrapped = lines("27pt", ordinary);
+    assert!(wrapped.len() > 1);
+    assert_eq!(lines("27pt", marked), wrapped);
+    let mixed = r#"<span style="xfa-spacerun:yes">a&#160;<span style="xfa-spacerun:no">b&#160;</span></span>c&#160;d"#;
+    assert_eq!(lines("4in", mixed).concat(), "a b\u{a0}c\u{a0}d");
+}
+
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
 fn text_links(doc: &Document) -> Vec<(String, [f64; 4])> {
     let catalog = doc.get(doc.root().unwrap());
