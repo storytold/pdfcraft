@@ -1,4 +1,6 @@
 use super::error::{Result, ToolError};
+use std::collections::BTreeSet;
+
 use super::{Document, Value, comments, json};
 
 /// How far from the page's corner a bookmark's position may be given, in points (a PDF page is at
@@ -37,9 +39,13 @@ pub(crate) fn text_style_levels(a: &Args) -> Result<Vec<pdfcraft_engine::text_st
         .collect()
 }
 
+/// The most range styles one `text_edit` call takes.
+pub(crate) const MAX_STYLE_RANGES: usize = 1024;
+
 pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_engine::RangeStyle>> {
     let Some(value) = value else { return Ok(Vec::new()) };
-    let values = value.as_array().filter(|v| v.len() <= 1024).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
+    let values =
+        value.as_array().filter(|v| v.len() <= MAX_STYLE_RANGES).ok_or_else(|| Args::wrong("ranges", "an array of at most 1024 style objects"))?;
     values
         .iter()
         .map(|v| {
@@ -67,18 +73,22 @@ pub(crate) fn parse_style_ranges(value: Option<&Value>) -> Result<Vec<pdfcraft_e
                     "courier" => Ok(pdfcraft_engine::FontFamily::Courier),
                     _ => Err(Args::wrong("font", "helvetica, times or courier")),
                 })
-                .transpose()?
-                .map(|f| -> Result<_> { Ok((f, a.opt_bool("bold")?.unwrap_or(false), a.opt_bool("italic")?.unwrap_or(false))) })
                 .transpose()?;
+            let (bold, italic) = (a.opt_bool("bold")?, a.opt_bool("italic")?);
+            // With a family, unset flags mean regular; without one they keep the source's (#7275).
+            let family = family.map(|f| (f, bold.unwrap_or(false), italic.unwrap_or(false)));
             Ok(pdfcraft_engine::RangeStyle {
                 range: start..end,
                 family,
+                bold: if family.is_none() { bold } else { None },
+                italic: if family.is_none() { italic } else { None },
                 resource: a.opt_str("font_resource")?.map(str::to_owned),
                 size: a.opt_num("size")?,
                 color: a.opt_str("color")?.map(comments::parse_color).transpose()?,
                 underline: a.opt_bool("underline")?,
                 char_spacing: a.opt_num("char_spacing")?,
                 scale: a.opt_num("scale")?,
+                rise: a.opt_num("rise")?,
             })
         })
         .collect()
@@ -281,7 +291,8 @@ pub(crate) fn summary(d: &Document) -> Value {
 
 /// What `doc_info` returns for an open document: its metadata, security, pages, bookmarks,
 /// comments, fields, links, layers, transitions, attachments, fonts, warnings and repairs.
-pub(crate) fn info(d: &Document) -> Value {
+/// `box_pages` (0-based) are the pages whose five boxes are listed.
+pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
     let i = &d.info;
     let page1 = |p: usize| p + 1;
     let mut security = security(d);
@@ -312,9 +323,7 @@ pub(crate) fn info(d: &Document) -> Value {
         // What was rewritten from, or could not be written to, the XFA data.
         "xfa_warnings": d.xfa_warnings,
         "security": security,
-        "pages": i.pages.iter().enumerate().map(|(n, p)| json!({
-            "page": n + 1, "label": p.label, "width": p.width, "height": p.height, "rotation": p.rotation,
-        })).collect::<Vec<_>>(),
+        "pages": pages(d, box_pages),
         "outline": outline(i, &i.outline),
         "outline_more": i.outline_more,
         // Rectangles use the tools' convention (top-left of the displayed page, like
@@ -332,6 +341,8 @@ pub(crate) fn info(d: &Document) -> Value {
         "links": i.links.iter().map(|l| json!({
             "page": page1(l.page), "rect": view_rect(i, l.page, l.rect),
             "target": link_target(i, &l.target),
+            // The actions its /Next entries chain after it (ISO 32000-2 §12.6.2), in order.
+            "next": l.next.iter().map(|t| link_target(i, t)).collect::<Vec<_>>(),
         })).collect::<Vec<_>>(),
         "layers": i.layers.iter().map(|l| json!({ "name": l.name, "visible": l.visible, "initial": l.initial })).collect::<Vec<_>>(),
         // The Layers panel's rows, the default configuration's /Order (ISO 32000-2 Table 99): a
@@ -369,6 +380,34 @@ pub(crate) fn info(d: &Document) -> Value {
     })
 }
 
+/// `doc_info`'s `pages`. Only the pages in `box_pages` (0-based) carry their five page boxes
+/// (ISO 32000-2 §14.11.2), so the reply stays small on a long document. Effective values: a
+/// missing box is its parent's, and each is normalized and clipped to the media box as the
+/// renderer reads it. `boxes` is in the tools' convention (points from the top-left of the
+/// displayed page, after `/Rotate`), so a rect given to page_set_box reads back unchanged: the
+/// crop box is the displayed page, [0, 0, width, height], and the media box can reach past it,
+/// so its coordinates may be negative. `boxes_user` is the same five boxes in PDF user space
+/// ([x0, y0, x1, y1], y up, unrotated), for prepress checks. Both null when the document can't
+/// be read for editing.
+fn pages(d: &Document, box_pages: &BTreeSet<usize>) -> Vec<Value> {
+    let i = &d.info;
+    let boxes = if box_pages.is_empty() { Vec::new() } else { d.page_boxes() };
+    let named = |f: &dyn Fn([f64; 4]) -> Value, b: &[[f64; 4]; 5]| json!({ "media": f(b[0]), "crop": f(b[1]), "bleed": f(b[2]), "trim": f(b[3]), "art": f(b[4]) });
+    i.pages
+        .iter()
+        .enumerate()
+        .map(|(n, p)| {
+            let mut page = json!({ "page": n + 1, "label": p.label, "width": p.width, "height": p.height, "rotation": p.rotation });
+            if box_pages.contains(&n) {
+                let b = boxes.get(n);
+                page["boxes"] = json!(b.map(|b| named(&|r| json!(view_rect(i, n, r.map(|v| v as f32))), b)));
+                page["boxes_user"] = json!(b.map(|b| named(&|r| json!(r), b)));
+            }
+            page
+        })
+        .collect()
+}
+
 /// A user-space rectangle on 0-based `page` in displayed-page coordinates (points from the
 /// top-left of the page as displayed, y down, after `/Rotate`), the way every tool reports
 /// rectangles; unchanged when the page is unknown (a malformed annotation that points at no page).
@@ -393,7 +432,8 @@ fn outline(i: &pdfcraft_render::DocInfo, items: &[pdfcraft_render::OutlineItem])
 }
 
 /// Where a link goes, or what a bookmark's action does: a 1-based page, a web address, layer
-/// changes, another PDF, or the name of an action that isn't run.
+/// changes, another PDF, a named, hide or reset-form action, or the name of an action that isn't
+/// run.
 fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarget) -> Value {
     // A remote page number is the file's, however large.
     let page1 = |p: usize| p.saturating_add(1);
@@ -436,5 +476,9 @@ fn link_target(i: &pdfcraft_render::DocInfo, target: &pdfcraft_render::LinkTarge
             "new_window": new_window,
         }),
         pdfcraft_render::LinkTarget::Other(o) => json!({ "other": o }),
+        // `menu`, as `form_fields` spells a button's named action (`link_list`'s `named` is a flag).
+        pdfcraft_render::LinkTarget::Named(n) => json!({ "menu": n }),
+        pdfcraft_render::LinkTarget::Hide { fields, hide } => json!({ if *hide { "hide" } else { "show" }: fields }),
+        pdfcraft_render::LinkTarget::ResetForm { fields, exclude } => json!({ "reset_form": fields, "exclude": exclude }),
     }
 }

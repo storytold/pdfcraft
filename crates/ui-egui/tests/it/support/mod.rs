@@ -90,12 +90,20 @@ pub fn fire_menu(h: &mut Harness<'static, PdfCraftApp>, command: impl Into<Comma
 
 /// The text of the newest notice card the main window shows, if any: what the app said last.
 pub fn shown_notice(h: &Harness<'_, PdfCraftApp>) -> Option<String> {
+    shown_notices(h).pop()
+}
+
+/// The text of every notice card the main window shows, oldest first.
+pub fn shown_notices(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
     // A posted notice's text is the card's title; a message and bullet lines follow it.
-    toast::cards(&h.ctx, &WindowKey::main()).last().map(|card| {
-        let toast = &card.toast;
-        let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
-        parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
-    })
+    toast::cards(&h.ctx, &WindowKey::main())
+        .iter()
+        .map(|card| {
+            let toast = &card.toast;
+            let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
+            parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
 }
 
 /// The services the tests give the app: no wake, no autosave folder, the GitHub update source, a fresh
@@ -283,10 +291,9 @@ pub fn outside_menus<'h>(h: &'h Harness<'static, PdfCraftApp>, label: &str) -> e
 ///
 /// The fonts are the interface stack of `language`, which already holds the language's faces.
 ///
-/// A build that requires craft-fonts (`CRAFT_FONTS_REQUIRED=1`, as the CI gate sets) never skips:
-/// a missing glyph there is a failure.
+/// A build that requires craft-fonts or oracles never skips: a missing glyph there is a failure.
 pub fn skip_without_glyphs(name: &str, language: &str, text: &str) -> bool {
-    if std::env::var("CRAFT_FONTS_REQUIRED").as_deref() == Ok("1") {
+    if fonts_are_required(std::env::var_os("CRAFT_FONTS_REQUIRED"), std::env::var_os("PDFCRAFT_ORACLES_REQUIRED")) {
         return false;
     }
     let catalogs: Vec<&str> = i18n::Lang::from_code(language).into_iter().flat_map(i18n::Lang::catalog_texts).collect();
@@ -302,6 +309,24 @@ pub fn skip_without_glyphs(name: &str, language: &str, text: &str) -> bool {
     };
     eprintln!("skipping {name}: no interface font draws {missing:?} (set CRAFT_FONTS_DIR to a craft-fonts checkout with a face for it)");
     true
+}
+
+/// Whether either CI requirement flag is set, regardless of its value.
+fn fonts_are_required(craft_fonts: Option<std::ffi::OsString>, oracles: Option<std::ffi::OsString>) -> bool {
+    craft_fonts.is_some() || oracles.is_some()
+}
+
+/// No interface font draws a private-use plane-16 character, so the skip path is taken without
+/// craft-fonts or system faces; plain Latin text is always drawn and never skips.
+#[test]
+fn skip_without_glyphs_skips_only_for_undrawable_text() {
+    let craft_fonts_required = std::env::var_os("CRAFT_FONTS_REQUIRED");
+    let oracles_required = std::env::var_os("PDFCRAFT_ORACLES_REQUIRED");
+    let required = fonts_are_required(craft_fonts_required, oracles_required);
+    assert_eq!(skip_without_glyphs("test", "en", "\u{10FFFD}"), !required);
+    assert!(!skip_without_glyphs("test", "en", "Hello"));
+    assert!(fonts_are_required(Some("0".into()), None));
+    assert!(fonts_are_required(None, Some("0".into())));
 }
 
 /// Whether `name` is skipped because the build embeds no craft-i18n catalogs (English only).
@@ -336,7 +361,7 @@ pub fn right(app: &PdfCraftApp) -> Option<RightPanel> {
     use RightPanel::*;
     let state = pdfcraft_ui_egui::side_panels::state(app);
     let name = state["side_panel"].as_str()?;
-    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare]
+    [Comments, Bookmarks, Pages, Fields, Layers, Attachments, Signatures, Accessibility, Tags, Search, Compare, Properties]
         .into_iter()
         .find(|panel| format!("{panel:?}") == name)
 }
@@ -399,4 +424,18 @@ impl AppHarness for Harness<'_, PdfCraftApp> {
         let ctx = self.ctx.clone();
         self.state_mut().start_signing(&ctx, page, rect, field, certify);
     }
+}
+
+/// Deliberately pick a page-sized image before exercising Copy or Edit on it. Plain clicks are for reading.
+pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
+    h.hover_at(at);
+    let modifiers = egui::Modifiers::COMMAND;
+    h.event(egui::Event::ModifiersChanged(modifiers));
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Primary, pressed, modifiers });
+        h.run_steps(1);
+    }
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(2);
 }

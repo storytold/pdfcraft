@@ -4,7 +4,7 @@ use craft::theme::Variant;
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Swatch, SwatchShape};
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
-use craft::ui::display::Text;
+use craft::ui::display::{Divider, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::text::TextField;
 use egui::{Color32, CornerRadius, Rect, Stroke, pos2, vec2};
@@ -16,7 +16,7 @@ use crate::PdfCraftApp;
 pub struct TabGroupId(pub u64);
 
 /// Microsoft Edge standard curated group colors.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+#[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize, serde::Deserialize)]
 pub enum TabGroupColor {
     Grey,
     Blue,
@@ -408,7 +408,7 @@ pub fn group_editor_popup(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: crate
             }
         });
 
-        ui.separator();
+        Divider::horizontal().show(ui);
 
         if Button::new(tl!("New tab in group")).variant(Variant::GHOST).show(ui).clicked() {
             app.open_dialog_in_group(Some((group_id, place)));
