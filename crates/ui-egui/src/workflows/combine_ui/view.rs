@@ -90,7 +90,7 @@ pub(crate) fn page(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         };
         Text::new(hint).show(ui);
 
-        Bar::new(tl!("Combine"), BarKind::Tool).show(ui, |ui, _| {
+        Bar::new(tl!("Combine"), BarKind::Tool).wrap().show(ui, |ui, _| {
             add_files(app, ui);
             add_open_documents(app, ui);
             // Moves need a selected row with room to move; the buttons stay put either way.
