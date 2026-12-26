@@ -433,12 +433,13 @@ impl PdfCraftApp {
                 tl!("This document has no form fields you can fill in").to_string()
             }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
-            commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
             commands::Needs::XfaForm if self.active.is_some() => self.no_xfa_to_convert(),
-            // Exporting needs changes and copying allowed, then something to export (#9832).
-            commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
+            // Both editing and exporting require changes. Only exports also require copying (#9832).
+            commands::Needs::HasFields | commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
                 match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
                     Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+                    _ if spec.id == "form.flatten" => tl!("This document has no form fields to flatten").to_string(),
+                    _ if spec.needs == commands::Needs::HasFields => tl!("This document has no form fields.").to_string(),
                     Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
                     _ if spec.needs == commands::Needs::HasCommentsCopying => tl!("This document has no comments to export").to_string(),
                     _ => tl!("This document has no form fields to export").to_string(),

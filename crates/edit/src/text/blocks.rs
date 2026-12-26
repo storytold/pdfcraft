@@ -439,7 +439,7 @@ const ITALIC_LEAN: std::ops::RangeInclusive<f64> = 5.0..=45.0;
 /// Whether the text matrix `tm` and the CTM `ctm` lean letters to the right by [`ITALIC_LEAN`]:
 /// the angle between text space's y axis and the upright of its baseline on the page, whatever
 /// way the baseline turns. Text leaning left, mirrored text and a degenerate matrix are upright.
-fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
+pub(super) fn leans_right(tm: [f64; 6], ctm: [f64; 6]) -> bool {
     // Text space's x and y axes on the page.
     let x = (tm[0] * ctm[0] + tm[1] * ctm[2], tm[0] * ctm[1] + tm[1] * ctm[3]);
     let y = (tm[2] * ctm[0] + tm[3] * ctm[2], tm[2] * ctm[1] + tm[3] * ctm[3]);
@@ -579,7 +579,15 @@ pub struct BlockStyle {
 #[derive(Clone, Debug, PartialEq)]
 pub struct RangeStyle {
     pub range: std::ops::Range<usize>,
+    /// A standard font family, bold, italic.
     pub family: Option<(crate::added::Family, bool, bool)>,
+    /// Without `family`: override the weight or slant and keep the family (`None` keeps the
+    /// paragraph's or the source's). The source's family is kept only when its font is a standard
+    /// one or an alias of it; a range that would have to be set in another family is refused.
+    /// So is a weight or slant the range's or paragraph's `resource` lacks, or one the fallback
+    /// glyphs of a character can't draw.
+    pub bold: Option<bool>,
+    pub italic: Option<bool>,
     pub resource: Option<String>,
     pub size: Option<f64>,
     pub color: Option<[f64; 3]>,

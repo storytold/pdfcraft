@@ -6,11 +6,11 @@ use craft::theme::{
 use craft::ui::buttons::Button;
 use craft::ui::choice::{Checkbox, Segmented};
 use craft::ui::contract::{
-    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Sizing, clicked,
+    ActivateOn, Bind, CollectionEvent, Entry, Outcome as _, Props as _, RowAlign, Scroll, SelectMode, Show as _, ShowCollection as _,
+    ShowContainer as _, Sizing, clicked,
 };
 use craft::ui::display::Badge;
-use craft::ui::layout_components::Stack;
+use craft::ui::layout_components::{Row, Stack};
 use craft::ui::list::{HueTarget, List, ListRow, RowEvent, RowInk, TrailingFace, TrailingPart};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
@@ -299,20 +299,23 @@ pub(crate) fn footer(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         return;
     }
     let marks = app.active_ids().and_then(|(_, id)| app.session.get(id)).map_or(0, |d| d.redaction_marks());
-    if marks > 0 {
-        caption_row(
-            ui,
-            &if marks == 1 { crate::i18n::fmt(tl!("1 mark"), &[]) } else { crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())]) },
-            false,
-        );
-    }
     let mut run = None;
-    if Button::new(tl!("Clear all").to_owned()).enabled(marks > 0).show(ui).clicked() {
-        run = Some("redact.clear");
-    }
-    if Button::new(tl!("Redact all").to_owned()).enabled(marks > 0).show(ui).clicked() {
-        run = Some("redact.apply");
-    }
+    // Let the count and actions wrap at their natural widths before the dock shortens their labels.
+    let _ = Row::new().fill_width().align(RowAlign::End).wrap(true).show(ui, |ui, _| {
+        if marks > 0 {
+            caption_row(
+                ui,
+                &if marks == 1 { crate::i18n::fmt(tl!("1 mark"), &[]) } else { crate::i18n::fmt(tl!("{n} marks"), &[("n", &marks.to_string())]) },
+                false,
+            );
+        }
+        if Button::new(tl!("Clear all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+            run = Some("redact.clear");
+        }
+        if Button::new(tl!("Redact all").to_owned()).enabled(marks > 0).show(ui).clicked() {
+            run = Some("redact.apply");
+        }
+    });
     if let Some(cmd) = run {
         app.run_command(ui.ctx(), cmd);
     }
