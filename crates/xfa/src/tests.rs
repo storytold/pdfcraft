@@ -9160,7 +9160,8 @@ fn barcode_data_keeps_xml_characters_when_built_and_merged() {
     let expected = format!("{legal}AB");
     let fresh = build_data(&doc, &mixed);
     assert_eq!(fresh, build_data(&doc, &[code(&expected)]));
-    assert_eq!(parse_datasets(&fresh).unwrap().text_at(&path), Some(expected.as_str()));
+    let packet = format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">{fresh}</xfa:datasets>"#);
+    assert_eq!(parse_datasets(&packet).unwrap().text_at(&path), Some(expected.as_str()));
     let written = write_datasets(&mut doc, &mixed).unwrap();
     assert!(written.written && written.warnings.iter().any(|w| w.contains("code")), "{written:?}");
     assert_eq!(parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap().text_at(&path), Some(expected.as_str()));
