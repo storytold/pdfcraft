@@ -4,7 +4,7 @@ use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
     leans_right, needs_type3, no_fallback_font, no_glyph_for, page_dict, reveal_ops, rewritten_contents, row_break, source_encodes, source_family,
-    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, write_type3_glyphs,
+    source_program, source_show, source_space, source_width, splice, type3_faces, type3_glyph, with_actual_text, write_type3_glyphs,
 };
 
 // The draft is capped at 4 MiB; also bound the outline data prepared across all fallback faces.
@@ -451,18 +451,18 @@ fn prepare_shaped_rows(
     thai: &ThaiShaping,
     rows: &[Vec<StyledChar>],
     kept: &[bool],
-    advance_at: impl Fn(&StyledChar, bool) -> f64,
+    advance_at: impl Fn(&StyledChar, BlankPlace) -> f64,
 ) -> Result<ShapedRows, EditError> {
     let mut runs = HashMap::new();
     let mut advances = HashMap::new();
     let mut char_advances = HashMap::new();
     for (row_index, row) in rows.iter().enumerate().filter(|(index, _)| !kept.get(*index).copied().unwrap_or(false)) {
-        let visible = visible_end(row);
+        let places = blank_places(row);
         let mut at = 0;
         while let Some(item) = row.get(at) {
             let end = styled_run_end(row, at);
             let segment = row.get(at..end).unwrap_or_default();
-            let widths: Vec<f64> = segment.iter().zip(at..).map(|(c, i)| advance_at(c, i >= visible)).collect();
+            let widths: Vec<f64> = segment.iter().zip(places.iter().skip(at)).map(|(c, place)| advance_at(c, *place)).collect();
             advances.insert((row_index, at), widths.iter().copied().sum());
             char_advances.insert((row_index, at), widths);
             let text: String = segment.iter().map(|character| character.0).collect();
@@ -675,6 +675,8 @@ fn line_nominal_width(
 #[derive(Clone, Copy)]
 struct LineFit {
     letters: f64,
+    /// As `spaces`, for those the line starts with.
+    lead_spaces: f64,
     spaces: f64,
     /// As `spaces`, for those a row ends in.
     end_spaces: f64,
@@ -683,8 +685,47 @@ struct LineFit {
 impl LineFit {
     /// The letters alone scaled: each white space takes its natural advance.
     fn of_letters(letters: f64) -> Self {
-        Self { letters, spaces: 1.0, end_spaces: 1.0 }
+        Self { letters, lead_spaces: 1.0, spaces: 1.0, end_spaces: 1.0 }
     }
+
+    /// How many times its natural advance a white space standing at `place` takes.
+    fn of_blank(&self, place: BlankPlace) -> f64 {
+        match place {
+            BlankPlace::Leading => self.lead_spaces,
+            BlankPlace::Between => self.spaces,
+            BlankPlace::Ending => self.end_spaces,
+        }
+    }
+
+    fn widens_blanks(&self) -> bool {
+        [self.lead_spaces, self.spaces, self.end_spaces].iter().any(|times| *times != 1.0)
+    }
+}
+
+/// Where a white space stands: before its source line's first word in a row, after the row's last
+/// word, or between words.
+#[derive(Clone, Copy)]
+enum BlankPlace {
+    Leading,
+    Between,
+    Ending,
+}
+
+fn blank_places(row: &[StyledChar]) -> Vec<BlankPlace> {
+    let visible = visible_end(row);
+    let mut leads = true;
+    let place = |(i, item): (usize, &StyledChar)| {
+        let continues = i.checked_sub(1).and_then(|before| row.get(before)).is_some_and(|before| before.1 == item.1);
+        leads = item.0.is_whitespace() && (leads || !continues);
+        if i >= visible {
+            BlankPlace::Ending
+        } else if leads {
+            BlankPlace::Leading
+        } else {
+            BlankPlace::Between
+        }
+    };
+    row.iter().enumerate().map(place).collect()
 }
 
 /// How much wider a slanted text matrix (italics made from an upright font) makes a `rect` of
@@ -731,20 +772,20 @@ fn fit_line(source: &TextLine, whole: f64, words: f64, blank: impl Fn(char) -> f
     if one_scale || whole <= words || pdfcraft_fonts::source_shaping::required(&source.text) {
         return row;
     }
+    // White space without a width of its own has nothing to scale.
+    let times =
+        |room: f64, text: &str| Some(blanks(text)).filter(|natural| natural.is_finite() && *natural > 0.0).map(|natural| (room / natural).max(0.0));
+    // The spaces a line starts with, and the one a row ends in, are not widened with the ones between its words.
+    let (indent, words) = source.text.split_at(source.text.len() - source.text.trim_start().len());
+    let lead = times((first.0 - source.rect[0]) / (unit * letters), indent);
     // Gaps far wider than the others, such as tab stops, are not shared out among them.
     if gaps.get(gaps.len() * 2 / 3).is_some_and(|usual| total > usual * 4.0 * count) {
-        return LineFit::of_letters(letters);
+        return LineFit { lead_spaces: lead.unwrap_or(1.0), ..LineFit::of_letters(letters) };
     }
-    // The space a row ends in is not widened with the ones between its words.
-    let (end, text) = if gaps.is_empty() { (right, source.text.as_str()) } else { (last.1, source.text.trim_end()) };
-    let natural = blanks(text);
-    // White space without a width of its own has nothing to scale.
-    if !(natural.is_finite() && natural > 0.0) {
-        return LineFit::of_letters(letters);
-    }
-    let room = (end - source.rect[0] - drawn) / (unit * letters) - spacing * count.max(1.0);
-    let spaces = (room / natural).max(0.0);
-    LineFit { letters, spaces, end_spaces: if gaps.is_empty() { spaces } else { 1.0 } }
+    let (end, between) = if gaps.is_empty() { (right, words) } else { (last.1, words.trim_end()) };
+    let room = (end - first.0 - drawn) / (unit * letters) - spacing * count.max(1.0);
+    let spaces = times(room, between).unwrap_or(1.0);
+    LineFit { letters, lead_spaces: lead.unwrap_or(spaces), spaces, end_spaces: if gaps.is_empty() { spaces } else { 1.0 } }
 }
 
 /// The [`LineFit`] that makes each source line, rewritten in its own font and text state, as wide
@@ -758,7 +799,6 @@ fn line_fits(
     chars: &[(char, usize, String)],
     blank_fonts: &BlankFonts,
     metrics: &std::collections::BTreeMap<String, Metrics>,
-    overrides: &HashMap<usize, &RangeStyle>,
     changed_face: impl Fn(usize) -> bool,
     space_of: impl Fn(&str, &Metrics) -> f64,
 ) -> HashMap<usize, LineFit> {
@@ -774,9 +814,7 @@ fn line_fits(
         };
         if let Some(whole) = line_nominal_width(index, source, chars, metrics, width_in) {
             let fit = if whole * state.scale * across(source) > 0.0 && !changed_face(index) {
-                // Nor is it known in the character spacing a range sets.
-                let respaced = overrides.get(&index).is_some_and(|range| range.char_spacing.is_some());
-                let words = line_nominal_width(index, source, chars, metrics, words_in).filter(|_| !respaced);
+                let words = line_nominal_width(index, source, chars, metrics, words_in);
                 let blank = |ch: char| {
                     let name = blank_fonts.get(&(index, ch)).copied().unwrap_or(&source.font);
                     metrics.get(name).map_or(f64::NAN, |m| width_in(name, m, ch.encode_utf8(&mut [0; 4])))
@@ -792,26 +830,27 @@ fn line_fits(
 }
 
 /// [`source_show`] with each white space as wide as its entry in `widths`, the advances the row was
-/// measured with. Word spacing would widen only single-byte code 32, so an adjustment follows each one.
+/// measured with. Word spacing would widen only single-byte code 32, so an adjustment follows each
+/// one, or stands for it when the font has no glyph for it.
 fn show_fitted(m: &Metrics, text: &str, size: f64, space: f64, state: &TextState, widths: &[f64]) -> Result<Vec<Op>, EditError> {
-    let extra = |(at, blank): (usize, char)| {
-        let own = source_width(m, blank.encode_utf8(&mut [0; 4]), size, space, state.char_spacing, state.word_spacing);
-        widths.get(at).map_or(0.0, |width| width - own)
-    };
-    if m.encode(text).is_none() {
-        let widened = text.chars().enumerate().find(|(_, c)| *c == ' ').map_or(0.0, extra);
-        return source_show(m, text, size, space, state.char_spacing, state.word_spacing + widened);
-    }
+    let encode = |text: &str| m.encode(text).map(|bytes| Object::String(PdfString::literal(bytes)));
     let mut shown = Vec::new();
     let mut at = 0;
     for part in text.split_inclusive(char::is_whitespace) {
-        shown.extend(m.encode(part).map(|bytes| Object::String(PdfString::literal(bytes))));
         at += part.chars().count();
-        if let Some(blank) = part.chars().next_back().filter(|c| c.is_whitespace()) {
-            shown.push(pdfcraft_content::num(-1000.0 * extra((at - 1, blank)) / size));
+        let word = part.trim_end();
+        let blank = part.get(word.len()..).filter(|blank| !blank.is_empty());
+        let glyphs = encode(part).or_else(|| encode(word));
+        shown.push(glyphs.ok_or_else(|| EditError::Invalid("the source font cannot show the replacement text".into()))?);
+        if let Some(blank) = blank {
+            let own = source_width(m, blank, size, space, state.char_spacing, state.word_spacing);
+            let width = widths.get(at - 1).copied().unwrap_or(own);
+            let drawn = if encode(part).is_some() { own } else { 0.0 };
+            shown.push(pdfcraft_content::num(-1000.0 * (width - drawn) / size));
         }
     }
-    Ok(vec![Op::new("TJ", vec![Object::Array(shown)])])
+    let shown = vec![Op::new("TJ", vec![Object::Array(shown)])];
+    Ok(if m.encode(text).is_some() { shown } else { with_actual_text(m, text, shown) })
 }
 
 /// The letter scales fit each word to its box at its own size (its `Tf` in its text space,
@@ -986,7 +1025,7 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
 fn wrap_styled_rows(
     chars: &[StyledChar],
     width: f64,
-    measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
+    measure: impl Fn(&[StyledChar], BlankPlace) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
     let mut rows: Vec<Vec<StyledChar>> = Vec::new();
@@ -1038,7 +1077,8 @@ fn wrap_styled_rows(
             }
         }
         let word = chars.get(at..end).unwrap_or_default();
-        let word_width = measure(word)?;
+        let leads = row.iter().rev().take_while(|c| c.1 == item.1).all(|c| c.0.is_whitespace());
+        let word_width = measure(word, if leads { BlankPlace::Leading } else { BlankPlace::Between })?;
         if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
@@ -2472,17 +2512,13 @@ pub(crate) fn rewrite_styled_block(
             || overrides.get(&index).is_some_and(|range| range.family.is_some() || range.resource.is_some())
             || changed_faces.contains(&index)
     };
-    let mut fits = line_fits(lines, &chars, &blank_fonts, &metrics, &overrides, changed_face, space_of);
+    let mut fits = line_fits(lines, &chars, &blank_fonts, &metrics, changed_face, space_of);
     fit_to_phrase(&mut fits, lines, phrase_size);
     let fit_of = |index: usize| fits.get(&index).copied().unwrap_or(LineFit::of_letters(1.0));
-    let advance_at = |item: &(char, usize, String), ends_row: bool| -> f64 {
+    let advance_at = |item: &(char, usize, String), place: BlankPlace| -> f64 {
         let source = lines.get(item.1).unwrap_or(first);
         let fit = fit_of(item.1);
-        let spaces = match (item.0.is_whitespace(), ends_row) {
-            (false, _) => 1.0,
-            (true, false) => fit.spaces,
-            (true, true) => fit.end_spaces,
-        };
+        let spaces = if item.0.is_whitespace() { fit.of_blank(place) } else { 1.0 };
         let font = if spaces == 1.0 { None } else { blank_fonts.get(&(item.1, item.0)).copied() }.unwrap_or(&item.2);
         let Some(m) = metrics.get(font) else { return 0.0 };
         let own = source.origin.state.char_spacing;
@@ -2496,8 +2532,8 @@ pub(crate) fn rewrite_styled_block(
             * across(source)
             * fit.letters
     };
-    // The width of `items`, those from `visible` on being the spaces that end a row.
-    let measure = |items: &[StyledChar], visible: usize| -> Result<f64, EditError> {
+    // The width of `items`, whose white spaces stand at `places`.
+    let measure = |items: &[StyledChar], places: &[BlankPlace]| -> Result<f64, EditError> {
         let mut width = 0.0;
         let mut at = 0;
         while let Some(item) = items.get(at) {
@@ -2520,13 +2556,14 @@ pub(crate) fn rewrite_styled_block(
                     * scale
                     * source.origin.k;
             } else {
-                width += segment.iter().zip(at..).map(|(c, i)| advance_at(c, i >= visible)).sum::<f64>();
+                width += segment.iter().zip(places.iter().skip(at)).map(|(c, place)| advance_at(c, *place)).sum::<f64>();
             }
             at = end;
         }
         Ok(width)
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, |items| measure(items, items.len()))?;
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) =
+        wrap_styled_rows(&chars, width, |items, place| measure(items, &vec![place; items.len()]))?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2556,7 +2593,7 @@ pub(crate) fn rewrite_styled_block(
     let after = if split { &o.state } else { &o.bt_state };
     let at = if split { start } else { o.bt_op };
     validate_contextual_rows(&rows, &kept)?;
-    let measured: Vec<_> = rows.iter().map(|row| measure(row, visible_end(row))).collect::<Result<_, _>>()?;
+    let measured: Vec<_> = rows.iter().map(|row| measure(row, &blank_places(row))).collect::<Result<_, _>>()?;
     let shaped = prepare_shaped_rows(doc, &fonts, &thai, &rows, &kept, advance_at)?;
     let ShapedRows { runs: shaped_runs, advances: segment_advances, char_advances } = shaped;
     let glyph_resources = embed_shaped_resources(doc, &mut fonts, &shaped_runs)?;
@@ -2684,7 +2721,7 @@ pub(crate) fn rewrite_styled_block(
                 block_ops.push(Op::new("Tm", tm.iter().map(|v| n(*v)).collect()));
                 let size = size_of(source, item.1);
                 let space = spaces.borrow().get(&item.2).copied().unwrap_or_else(|| source_space(doc, &fonts, m));
-                block_ops.extend(if fit_of(item.1).spaces == 1.0 {
+                block_ops.extend(if !fit_of(item.1).widens_blanks() {
                     source_show(m, &string, size, space, state.char_spacing, state.word_spacing)?
                 } else {
                     let unit = state.scale * across(source);

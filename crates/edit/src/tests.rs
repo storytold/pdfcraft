@@ -4742,6 +4742,88 @@ fn a_recoloured_row_keeps_its_word_gaps() {
     assert!((after[2].1[1] - before[2].1[1]).abs() < 0.5, "the words before a tab stop stay together: {before:?} {after:?}");
 }
 
+/// An indent that spaces or an adjustment make in a justified row stays as wide as it is, and so do the gaps after it.
+#[test]
+fn a_recoloured_row_keeps_its_indent() {
+    for row in [
+        "[(  ) -2000 (one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "[(   one ) -900 (two ) -900 (three ) -900 (four )] TJ",
+        "[-2000 (one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "0.5 Tc 80 Tz [(  ) -2000 (one ) -900 (two)] TJ",
+        "[(  ) -2000 (one)] TJ",
+    ] {
+        let [before, after] = recoloured_words(text_page(&format!("BT /F1 12 Tf 72 700 Td {row} 0 -14 Td (and a last row that is longer) Tj ET")));
+        assert_eq!(before.len(), after.len(), "{row}: {after:?}");
+        for ((word, was), (_, is)) in before.iter().zip(&after) {
+            assert!((was[0] - is[0]).abs() < 0.3 && (was[1] - is[1]).abs() < 0.3, "{row}: {word} was at {was:?} and is at {is:?}");
+        }
+    }
+}
+
+/// Character spacing set on one word of a justified row spreads that word's letters and moves the
+/// words after it: the letters of every word stay as wide as they were.
+#[test]
+fn character_spacing_on_one_word_keeps_the_letters_of_its_row() {
+    let mut doc = text_page(
+        "BT /F1 12 Tf 72 700 Td [(one ) -900 (two ) -900 (three ) -900 (four)] TJ 0 -14 Td (and a last row that is longer than the first) Tj ET",
+    );
+    let before = first_line_words(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let start = draft.find("two").unwrap();
+    let range = text::RangeStyle {
+        range: start..start + 3,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: Some(2.0),
+        scale: None,
+        rise: None,
+    };
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { ranges: vec![range], ..Default::default() }).unwrap();
+    // The word with its own spacing is a line of its own to the reader, on the same row.
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    let row = lines.iter().filter(|line| (line.rect[1] - lines[0].rect[1]).abs() < 0.1);
+    let after: Vec<_> =
+        row.flat_map(|line| line.text.split_whitespace().map(str::to_owned).zip(line.ink.iter().map(|ink| [ink[0], ink[2]]))).collect();
+    assert_eq!(after.iter().map(|(word, _)| word.as_str()).collect::<Vec<_>>(), ["one", "two", "three", "four"]);
+    let width = |words: &[(String, [f64; 2])], at: usize| words[at].1[1] - words[at].1[0];
+    for (at, spaced) in [(0, 0.0), (1, 4.0), (2, 0.0), (3, 0.0)] {
+        assert!((width(&after, at) - width(&before, at) - spaced).abs() < 0.3, "word {at}: {before:?} {after:?}");
+    }
+    let gap = |words: &[(String, [f64; 2])], at: usize| words[at + 1].1[0] - words[at].1[1];
+    for (at, spaced) in [(0, 0.0), (1, 2.0), (2, 0.0)] {
+        assert!((gap(&after, at) - gap(&before, at) - spaced).abs() < 0.3, "gap {at}: {before:?} {after:?}");
+    }
+}
+
+/// A subset without a glyph for the space draws each gap as an adjustment, every one as wide as it
+/// was measured: also the narrower one that ends a row.
+#[test]
+fn gaps_without_a_space_glyph_keep_their_width() {
+    let glyphs = [(97, "a", 500), (98, "b", 500)];
+    for row in ["[(ab) -1200 (ba) -1200 (abba)] TJ", "[(ab) -1200 (ba) -2000 (abba)] TJ"] {
+        let content = format!("BT /F1 20 Tf 72 700 Td {row} 0 -24 Td [(ba) -300 (ab) -300 (ba) -300 (ab) -300 (ba)] TJ ET");
+        let [before, after] = recoloured_words(type3_subsets(&content, 0, &[&glyphs]));
+        assert_eq!(after.len(), before.len(), "{after:?}");
+        let (first, last) = (0, before.len() - 1);
+        assert!(
+            (after[last].1[1] - before[last].1[1]).abs() < 0.3 && (after[first].1[0] - before[first].1[0]).abs() < 0.3,
+            "{row}: {before:?} {after:?}"
+        );
+    }
+    let mut doc = type3_subsets("BT /F1 20 Tf 72 700 Td [(ab) -1200 (ba) -1200 (abba)] TJ 0 -24 Td [(ba) -300 (ab)] TJ ET", 0, &[&glyphs]);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen('\n', " \n", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { align: Some(crate::added::Align::Right), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let lines = text::text_lines(&doc, 0).unwrap();
+    let texts: Vec<&str> = lines.iter().map(|line| line.text.trim_end()).collect();
+    assert_eq!(texts, ["ab ba abba", "ba ab"], "the gaps still read as spaces");
+}
+
 /// Italics made by slanting an upright font: the slant widens each word's box, not its letters.
 #[test]
 fn a_slanted_justified_row_keeps_its_letters() {
