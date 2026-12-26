@@ -550,6 +550,39 @@ RISC-V (riscv64) builds come as `pdfcraft-<ver>-linux-riscv64.deb`, `.rpm` and `
 
 Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10).
 
+#### Open PDFs with the AppImage
+
+Running the AppImage alone does not register it with your desktop. To offer it in
+**Open With** for your account, keep the executable AppImage at a stable path, for
+example `/home/alex/My Apps/PdfCraft.AppImage`. Give it execute permission in the
+file manager. When updating, put the new executable at the same path.
+
+Save the following as `pdfcraft-appimage.desktop` in `$XDG_DATA_HOME/applications`
+(default `~/.local/share/applications`). Create the directory if needed. Use a new
+file so you don't overwrite an existing launcher. Replace the example path with
+the absolute path to your AppImage. Keep the quotes around the path and the
+`%F` outside them so each selected file reaches PdfCraft as a separate argument.
+Desktop entries do not expand `~` or `$HOME`.
+
+```ini
+[Desktop Entry]
+Type=Application
+Name=PdfCraft (AppImage)
+Exec="/home/alex/My Apps/PdfCraft.AppImage" %F
+Icon=application-pdf
+Terminal=false
+Categories=Office;Viewer;
+MimeType=application/pdf;
+```
+
+Refresh the list with `update-desktop-database "${XDG_DATA_HOME:-$HOME/.local/share}/applications"`
+(from `desktop-file-utils`). Right-click a PDF, choose **Open With** and select
+**PdfCraft (AppImage)**. You can make it the default separately in your desktop settings.
+
+To undo this, choose another PDF viewer first if you made this one the default.
+Remove only the desktop file you created and run the refresh command again.
+This leaves the AppImage and any DEB or RPM installation in place.
+
 ### FreeBSD
 
 Current prebuilt FreeBSD release packages require FreeBSD 15.1 or later. They are built using the shared FreeBSD 15.1-STABLE release target; older FreeBSD releases are not supported by these binaries.
