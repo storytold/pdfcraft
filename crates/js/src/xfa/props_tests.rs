@@ -1024,3 +1024,85 @@ fn assist_speak_reads_its_text_and_attributes() {
     assert_eq!(eval_on(&root, expr, "spoken"), "Say this|toolTip|1|speak");
     assert_eq!(eval_on(&root, "this.assist.speak.value + '|' + this.assist.isPropertySpecified('speak')", "plain"), "|false");
 }
+
+#[test]
+fn explicit_field_validation_checks_the_live_required_value_and_its_own_message() {
+    use super::super::XfaEffect;
+    use crate::MessageIcon;
+    let o = go_on(&form(), "this.rawValue = null; this.execValidate()", "styled");
+    assert_eq!((o.error, o.result_bool), (None, Some(false)));
+    assert!(o.effects.iter().any(|e| matches!(e, XfaEffect::MessageBox(m) if m.text == "Required" && m.icon == MessageIcon::Error)));
+    let o = go_on(
+        &form(),
+        r#"
+        this.mandatory = "warning";
+        this.mandatoryMessage = "Enter a value";
+        var warned = this.execValidate();
+        this.mandatory = "error";
+        this.rawValue = "0";
+        var filled = this.execValidate();
+        this.rawValue = "  ";
+        var blank = this.execValidate();
+        this.mandatory = "disabled";
+        this.rawValue = null;
+        [warned, filled, blank, this.execValidate()].join("|")
+    "#,
+        "plain",
+    );
+    assert_eq!((o.error, o.result.as_deref()), (None, Some("true|true|false|true")));
+    let messages: Vec<_> = o
+        .effects
+        .iter()
+        .filter_map(|e| match e {
+            XfaEffect::MessageBox(m) => Some((m.text.as_str(), m.icon)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(messages, [("Enter a value", MessageIcon::Warning), ("Enter a value", MessageIcon::Error)]);
+    let script_test = go_on(&form(), "this.rawValue = 1; typeof this.execValidate()", "styled");
+    assert_eq!(script_test.result.as_deref(), Some("undefined"), "do not certify an unevaluated script");
+}
+
+#[test]
+fn a_required_check_sees_the_selection_the_script_just_wrote_to_a_group_or_its_button() {
+    let required = || vec![p("validate", &[("nullTest", "error")], vec![])];
+    let button = |name: &str, on: &str| {
+        let mut items = required();
+        items.push(p("items", &[], vec![t("text", &[], on)]));
+        XfaNode { som: format!("form1[0].pick[0].{name}[0]"), ..node(name, XfaKind::Field, &[], items) }
+    };
+    let pick = XfaNode { children: vec![button("a", "A"), button("b", "B")], ..node("pick", XfaKind::ExclGroup, &[], required()) };
+    let root = XfaNode { children: vec![pick], ..node("form1", XfaKind::Subform, &[], vec![]) };
+    let script = r#"
+        function seen() {
+            return [this.rawValue, this.a.rawValue, this.b.rawValue, this.execValidate(), this.a.execValidate(), this.b.execValidate()].join();
+        }
+        var out = [];
+        this.a.rawValue = "A"; out.push(seen.call(this));
+        this.b.rawValue = "B"; out.push(seen.call(this));
+        this.a.rawValue = null; out.push(seen.call(this));
+        this.b.rawValue = "0"; out.push(seen.call(this));
+        this.rawValue = "A"; out.push(seen.call(this));
+        this.a.rawValue = "0"; out.push(seen.call(this));
+        this.rawValue = " B "; out.push([this.a.rawValue, this.b.rawValue].join());
+        this.rawValue = "  "; out.push(seen.call(this));
+        this.rawValue = null; out.push(seen.call(this));
+        this.a.items.text.value = "Z"; this.a.rawValue = "Z"; out.push(seen.call(this));
+        out.join(";")
+    "#;
+    let o = go_on(&root, script, "pick");
+    assert_eq!(o.error, None);
+    let expected = [
+        "A,A,,true,true,false",
+        "B,,B,true,false,true",
+        "B,,B,true,false,true",
+        ",,,false,false,false",
+        "A,A,,true,true,false",
+        ",,,false,false,false",
+        ",B",
+        "  ,,,false,false,false",
+        ",,,false,false,false",
+        "Z,Z,,true,true,false",
+    ];
+    assert_eq!(o.result.as_deref(), Some(expected.join(";").as_str()));
+}

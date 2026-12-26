@@ -365,11 +365,59 @@ impl XHost {
             return true;
         }
         if let Some(n) = self.nodes.get_mut(i) {
-            n.value = text;
+            let was = std::mem::replace(&mut n.value, text);
             n.formatted = None;
+            self.sync_group(i, &was);
         }
         self.record(effect);
         true
+    }
+
+    /// Keep an exclusion group and its buttons one selection in the snapshot after node `i`,
+    /// which held `was`, was written, so later reads and checks in the script see it: a button
+    /// holds its on value when picked, else nothing. As the form reads data, blank text picks
+    /// nothing and spaces around a group's value are ignored. The write's effect is the only one.
+    fn sync_group(&mut self, i: usize, was: &str) {
+        let Some(n) = self.nodes.get(i) else { return };
+        let (group, written) = match n.kind {
+            XfaKind::ExclGroup => (i, None),
+            _ => match n.parent.filter(|&p| self.nodes.get(p).is_some_and(|g| g.kind == XfaKind::ExclGroup)) {
+                Some(group) => (group, Some(i)),
+                None => return,
+            },
+        };
+        if let Some(button) = written {
+            // A button with no on value is picked by any value.
+            let on = super::props::on_value(self, button);
+            let picks = |value: &str| !value.trim().is_empty() && (on.is_empty() || value == on);
+            let value = n.value.clone();
+            if picks(&value) {
+                self.show(group, value);
+            } else {
+                self.show(button, String::new());
+                // Such a write to a button that was not picked leaves the group as it is.
+                if !picks(was) {
+                    return;
+                }
+                self.show(group, String::new());
+            }
+        }
+        let Some(g) = self.nodes.get(group) else { return };
+        let (selected, buttons) = (g.value.trim().to_string(), Arc::clone(&g.children));
+        for &button in buttons.iter().filter(|&&b| Some(b) != written) {
+            let on = super::props::on_value(self, button);
+            self.show(button, if on == selected { on } else { String::new() });
+        }
+    }
+
+    /// Give node `i` of the snapshot the value `value`, with no effect.
+    fn show(&mut self, i: usize, value: String) {
+        if let Some(n) = self.nodes.get_mut(i)
+            && n.value != value
+        {
+            n.value = value;
+            n.formatted = None;
+        }
     }
 }
 
