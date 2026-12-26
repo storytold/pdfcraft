@@ -6,9 +6,9 @@ use base64::Engine;
 
 use crate::XfaError;
 use crate::model::{
-    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
-    Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, ColSpan, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign,
+    Layout, Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script,
+    Stroke, Subform, Template, Traversal, Ui, VAlign, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -279,8 +279,18 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         border: parse_border(child(n, "border")),
         font: parse_font(child(n, "font")),
         para: parse_para(child(n, "para")),
-        col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
+        col_span: parse_col_span(n.attribute("colSpan")),
         traversal: parse_traversal(child(n, "traversal")),
+    }
+}
+
+/// `colSpan`: `-1` spans the rest of the row, a positive count that many columns (at most 64),
+/// anything else one (XFA 3.3 p. 330).
+fn parse_col_span(v: Option<&str>) -> ColSpan {
+    match v.and_then(|c| c.trim().parse::<i64>().ok()) {
+        Some(-1) => ColSpan::Rest,
+        Some(n) if n >= 1 => ColSpan::Columns(usize::try_from(n.min(64)).unwrap_or(1)),
+        _ => ColSpan::Columns(1),
     }
 }
 
@@ -881,7 +891,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         .map(text_of)
         .map(|t| t.trim().to_string())
         .filter(|t| !t.is_empty());
-    Field {
+    let mut field = Field {
         common: parse_common(n, warnings),
         ui: kind,
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
@@ -917,7 +927,10 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         time,
         display_picture: child(n, "format").and_then(|f| child(f, "picture")).map(text_of).map(|p| p.trim().to_string()).filter(|p| !p.is_empty()),
         keep_intact: child(n, "keep").and_then(|k| k.attribute("intact")).is_some_and(|v| v == "contentArea" || v == "pageArea"),
-    }
+    };
+    // A field that grows with its text has room for more of it, so it scrolls nowhere it grows.
+    field.no_scroll &= !(if multiline { field.grows_with_text() } else { field.grows_in_width() });
+    field
 }
 
 /// Whether a `<validate>` element makes its object one that must be filled in: `nullTest="error"`
@@ -1039,8 +1052,9 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
             }
         }
     }
-    let column_widths: Vec<f64> =
-        n.attribute("columnWidths").map(|s| s.split_whitespace().filter_map(measure).map(|w| w.max(0.0)).take(256).collect()).unwrap_or_default();
+    // `-1` (or a width that can't be read) leaves the column to fit its widest cell (XFA 3.3 p. 328).
+    let column_widths: Vec<Option<f64>> =
+        n.attribute("columnWidths").map(|s| s.split_whitespace().map(|t| measure(t).filter(|w| *w >= 0.0)).take(256).collect()).unwrap_or_default();
     let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
     // A break to a page or content area. With no targetType, the default is `auto`: "layout
     // continues using the current layout container" (XFA 3.3 p. 638), so no break.
@@ -1112,7 +1126,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
         // as its container lays out its own children, at their own positions in a positioned one. In a
         // table or a row they go one under another.
         "subformSet" => {
-            let layout = if matches!(parent, Layout::Table | Layout::Row) { Layout::Tb } else { parent };
+            let layout = if matches!(parent, Layout::Table | Layout::Row | Layout::RlRow) { Layout::Tb } else { parent };
             let mut set = parse_subform(c, warnings, depth, Some(layout));
             set.set = true;
             Node::Subform(Box::new(set))

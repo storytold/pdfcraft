@@ -626,8 +626,8 @@ struct Runner<'a, 'b> {
     /// it): while layout:ready scripts run, a value written to one is dropped, so each page keeps
     /// the number the layout gave it.
     numbered: HashSet<String>,
-    /// A field embedded in rich text (a floating field) took a new value since the form was
-    /// last laid out: the text that shows it is laid out again when the event ends.
+    /// A field embedded in rich text (a floating field), or one that grows with its text, took a
+    /// new value since the form was last laid out: the form is laid out again when the event ends.
     embedded_changed: bool,
 }
 
@@ -860,7 +860,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         if changed {
             self.changes.values += 1;
-            self.embedded_changed |= embedded;
+            // A field that grows with its text takes the new value's size, so the form is laid
+            // out again, as for text that embeds the value.
+            self.embedded_changed |= embedded || pdfcraft_xfa::field_grows_with_text(self.tpl, som);
         }
         changed
     }
@@ -1378,10 +1380,11 @@ fn collect_fields(n: &FormNode, out: &mut Vec<(String, String, String, String)>,
     }
 }
 
-/// Reflow a laid-out XFA form when an edited multiline field can grow, or an edited text field,
-/// choice list, check box or radio group is embedded in rich text (a floating field, whose value
-/// that text shows) or shares its data with a field drawn as text. The datasets must
-/// already hold the final values, including calculation results. Fixed-height fields keep
+/// Reflow a laid-out XFA form when an edited field grows with its text (a multi-line one without
+/// a height, or a text, numeric or date field without a width), or an edited text field, choice
+/// list, check box or radio group is embedded in rich text (a floating field, whose value that
+/// text shows) or shares its data with a field drawn as text. The datasets must already hold the
+/// final values, including calculation results. Fixed-height fields keep
 /// their existing geometry; forms without scripts parse their template only when needed.
 /// `Some` means pages/widgets were rebuilt and the caller must fully refresh its snapshot.
 pub(crate) fn relayout_changed_text(

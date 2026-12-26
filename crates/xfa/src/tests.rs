@@ -608,7 +608,7 @@ fn the_template_parses_with_fonts_captions_and_rich_text() {
     let Node::ExclGroup(g) = &head.children[6] else { panic!() };
     assert_eq!(g.fields.len(), 2);
     let Node::Subform(table) = &tpl.root.children[1] else { panic!() };
-    assert_eq!(table.column_widths, vec![144.0, 216.0, 180.0]);
+    assert_eq!(table.column_widths, vec![Some(144.0), Some(216.0), Some(180.0)]);
     assert_eq!(table.overflow_leader.as_deref(), Some("header"));
     let Node::Subform(last) = &tpl.root.children[2] else { panic!() };
     assert!(last.break_before_page);
@@ -1372,14 +1372,15 @@ fn screen_only_and_print_only_objects_are_written_with_flags_and_layers() {
 
 /// A field whose ui doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for
 /// one line, `vScrollPolicy="off"` for several) is written with DoNotScroll (`/Ff` bit 24), so it
-/// takes no more text than it shows; the other direction's policy, or the default, doesn't.
+/// takes no more text than it shows; the other direction's policy, the default, or a field that
+/// grows in that direction (no width for one line, no height for several), doesn't.
 #[test]
 fn fields_that_dont_scroll_are_written_with_do_not_scroll() {
     let field = |name: &str, ui: &str| format!(r#"<field name="{name}" w="2in" h="0.4in"><ui>{ui}</ui></field>"#);
     let xdp = format!(
         r##"<?xml version="1.0" encoding="UTF-8"?>
 <xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
-{}{}{}{}{}{}{}
+{}{}{}{}{}{}{}{}{}
 </subform></template></xdp:xdp>"##,
         field("line", r#"<textEdit hScrollPolicy="off"/>"#),
         field("lines", r#"<textEdit multiLine="1" vScrollPolicy="off"/>"#),
@@ -1388,6 +1389,9 @@ fn fields_that_dont_scroll_are_written_with_do_not_scroll() {
         field("linesAcross", r#"<textEdit multiLine="1" hScrollPolicy="off"/>"#),
         field("lineDown", r#"<textEdit vScrollPolicy="off"/>"#),
         field("free", r#"<textEdit/>"#),
+        // Fields that grow where they would scroll: without a width, and without a height.
+        r#"<field name="lineGrows" h="0.4in"><ui><textEdit hScrollPolicy="off"/></ui></field>"#,
+        r#"<field name="linesGrow" w="2in"><ui><textEdit multiLine="1" vScrollPolicy="off"/></ui></field>"#,
     );
     let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
     render_into(&mut doc).unwrap();
@@ -1401,11 +1405,20 @@ fn fields_that_dont_scroll_are_written_with_do_not_scroll() {
         let name = d.get(b"T").and_then(Object::as_string).map(|t| t.to_text()).unwrap_or_default();
         no_scroll.insert(name, d.int(b"Ff").unwrap_or(0) & (1 << 23) != 0);
     }
-    let expected: std::collections::BTreeMap<String, bool> =
-        [("line", true), ("lines", true), ("number", true), ("when", true), ("linesAcross", false), ("lineDown", false), ("free", false)]
-            .into_iter()
-            .map(|(n, v)| (n.to_string(), v))
-            .collect();
+    let expected: std::collections::BTreeMap<String, bool> = [
+        ("line", true),
+        ("lines", true),
+        ("number", true),
+        ("when", true),
+        ("linesAcross", false),
+        ("lineDown", false),
+        ("free", false),
+        ("lineGrows", false),
+        ("linesGrow", false),
+    ]
+    .into_iter()
+    .map(|(n, v)| (n.to_string(), v))
+    .collect();
     assert_eq!(no_scroll, expected);
 }
 

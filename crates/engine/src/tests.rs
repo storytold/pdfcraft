@@ -10385,6 +10385,32 @@ fn an_xfa_reset_whose_calculations_hide_a_section_takes_its_page_away() {
     assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
 }
 
+/// A field with no height whose calculation produces several lines is laid out at the height
+/// of those lines when the form opens, and the field below it moves down, not under it.
+#[test]
+fn an_xfa_calculated_value_grows_its_field_when_the_form_opens() {
+    let template = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="master"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <field name="note" w="150pt"><ui><textEdit multiLine="1"/></ui><font typeface="Courier" size="10pt"/><calculate><script contentType="application/x-javascript">LINES</script></calculate></field>
+ <field name="after" w="150pt" h="20pt"><ui><textEdit/></ui></field>
+</subform></template>
+</xdp:xdp>"#;
+    let height = |lines: &str| {
+        let template = template.replace("LINES", lines);
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("calc.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let (note, after) = (field_place(&s, id, "note").1.unwrap(), field_place(&s, id, "after").1.unwrap());
+        let span = |r: [f32; 4]| (r[1].min(r[3]), r[1].max(r[3]));
+        let (n, a) = (span(note), span(after));
+        assert!(n.1 <= a.0 || a.1 <= n.0, "the two fields do not overlap: {note:?} {after:?}");
+        n.1 - n.0
+    };
+    let one = height(r#""one""#);
+    let eight = height(r#""l1\nl2\nl3\nl4\nl5\nl6\nl7\nl8""#);
+    assert!(eight > one + 40.0, "eight calculated lines are taller than one: {eight} against {one}");
+}
+
 /// Two relayouts in one event, and a script that fails after them: the form was still laid
 /// out again, so the view is rebuilt.
 #[test]
@@ -14614,6 +14640,30 @@ fn a_date_its_validate_script_refuses_is_not_tried_again() {
     let refused = s.apply(id, Edit::SetFieldValue { name: "leave".into(), value: FieldValue::Text("18OCT26".into()) });
     assert!(refused.is_err(), "the validate script refused it, once");
     assert!(value(&s, "name").is_empty(), "nothing the refused run changed is kept: {:?}", value(&s, "name"));
+}
+
+/// A calculation on open that gives a field without a width its value widens the field, as a
+/// typed value does: the form is laid out again for it (XFA 3.3, "Growable Containers").
+#[test]
+fn a_value_calculated_on_open_widens_a_field_without_a_width() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="p"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="body" w="7in" h="9in">
+  <field name="total" h="0.3in" access="readOnly"><ui><textEdit/></ui>
+   <calculate><script contentType="application/x-javascript">"A calculated total long enough to read"</script></calculate></field>
+ </subform>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("grow.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let field = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("total")).cloned().expect("laid out");
+    let r = field.widgets[0].rect;
+    assert!(r[2] - r[0] > 100.0, "the field is as wide as its calculated value: {r:?}");
 }
 
 /// Floating fields (XFA 3.3 p. 1222): text that embeds a hidden field shows the value its
