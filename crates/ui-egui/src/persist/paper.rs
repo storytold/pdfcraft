@@ -1,5 +1,5 @@
 //! The paper size the system's region prints on: the size of a new blank document (Create ▸
-//! Blank page).
+//! Blank page), and the paper the Print dialog starts on.
 
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
 pub enum Paper {

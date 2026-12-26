@@ -66,12 +66,21 @@ fn rig_on_desktop(
         {
             let mut app = crate::support::test_app(crate::support::host_with(host_jobs, host_files));
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            // The same start in every region: US Letter, whatever the machine's own prints on (#9029).
+            app.print_draft = pdfcraft_ui_egui::PrintDraft::starting_on(pdfcraft_ui_egui::paper::Paper::Letter);
             setup(&mut app);
             app
         }
     });
     h.run_steps(4);
     Rig { h, jobs, files }
+}
+
+/// An app on the default host that starts on US Letter, whatever the machine's region prints on.
+fn app_on_letter() -> PdfCraftApp {
+    let mut app = crate::control::new_app();
+    app.print_draft = pdfcraft_ui_egui::PrintDraft::starting_on(pdfcraft_ui_egui::paper::Paper::Letter);
+    app
 }
 
 /// Restores saved settings given as JSON, as a start of the app reads them.
@@ -1281,7 +1290,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
     assert_eq!(snapshot.print.print_paper.as_deref(), Some("A4"), "store the canonical name, not its position");
     assert_eq!(snapshot.print.print_paper_overridden, Some(true), "explicitly chosen paper records override flag");
     let saved = saved_json(h.state());
-    let mut app = crate::control::new_app();
+    let mut app = app_on_letter();
     restore(&mut app, &saved);
     // Grayscale is one of the preferences remembered across restarts (#2001); copies, pages and
     // orientation are this job's and are not saved.
@@ -1289,8 +1298,8 @@ fn paper_choice_survives_cancel_and_settings_restore() {
     assert_eq!(app.print_draft, expected, "only the paper and the remembered preferences persist");
 
     // Default draft without override round-trips with paper_overridden remaining false.
-    let default_saved = saved_json(&crate::control::new_app());
-    let mut restored_default = crate::control::new_app();
+    let default_saved = saved_json(&app_on_letter());
+    let mut restored_default = app_on_letter();
     restore(&mut restored_default, &default_saved);
     assert!(!restored_default.print_draft.paper_overridden);
 
@@ -1320,7 +1329,7 @@ fn paper_choice_survives_cancel_and_settings_restore() {
 fn paper_restore_accepts_canonical_names_and_ignores_invalid_settings() {
     use pdfcraft_engine::print::PAPERS;
     for (index, (name, _)) in PAPERS.iter().enumerate() {
-        let mut app = crate::control::new_app();
+        let mut app = app_on_letter();
         restore(&mut app, &json!({"print_paper": name}).to_string());
         assert_eq!(app.print_draft.paper, index);
         assert!(!app.print_draft.paper_overridden);
@@ -1341,7 +1350,7 @@ fn paper_restore_accepts_canonical_names_and_ignores_invalid_settings() {
         r#"{"print_paper":18446744073709551615}"#,
         r#"{"print_paper":1e100}"#,
     ] {
-        let mut app = crate::control::new_app();
+        let mut app = app_on_letter();
         let factory = app.print_draft.paper;
         restore(&mut app, invalid);
         assert_eq!(app.print_draft.paper, factory, "{invalid}");
@@ -1350,9 +1359,142 @@ fn paper_restore_accepts_canonical_names_and_ignores_invalid_settings() {
         restore(&mut app, invalid);
         assert_eq!(app.print_draft.paper, selected, "invalid input must not replace a valid choice: {invalid}");
     }
-    let mut app = crate::control::new_app();
+    let mut app = app_on_letter();
     app.print_draft.paper = usize::MAX;
     assert_eq!(app.settings_snapshot().print.print_paper, None);
+}
+
+/// The form open in an app whose system region prints on `paper`, started on the `settings` given.
+fn harness_in_region(paper: pdfcraft_ui_egui::paper::Paper, settings: Option<&'static str>) -> Rig {
+    rig_on(saves(1), move |app| {
+        app.print_draft = pdfcraft_ui_egui::PrintDraft::starting_on(paper);
+        if let Some(json) = settings {
+            restore(app, json);
+        }
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    })
+}
+
+/// #9029: the app starts on the paper of the system's region, as Create ▸ Blank page does.
+#[test]
+fn the_print_dialog_starts_on_the_system_regions_paper() {
+    use pdfcraft_ui_egui::paper::Paper;
+    let app = crate::control::new_app();
+    assert_eq!(app.print_draft.paper_size(), Paper::system().points());
+    assert!(!app.print_draft.paper_overridden);
+}
+
+/// #9029: a printer that names no default paper prints on the region's, not always on US Letter.
+/// The printer's own default and a paper picked in the dialog still come first.
+#[test]
+fn a_printer_without_a_default_paper_prints_on_the_regions_paper() {
+    use pdfcraft_engine::print;
+    use pdfcraft_ui_egui::paper::Paper;
+    for (region, name) in [(Paper::A4, "A4"), (Paper::Letter, "US Letter")] {
+        let mut h = harness_in_region(region, None);
+        list_printers(&mut h, &["Silent", "Tabloid printer"]);
+        h.state_mut().default_paper_source =
+            Some(Arc::new(|printer: &str| (printer == "Tabloid printer").then(|| ("Tabloid".to_string(), (792.0, 1224.0)))));
+        h.open();
+        h.settle();
+        let d = &h.state().print_draft;
+        assert_eq!((d.paper_name().as_str(), d.paper_overridden), (name, false), "{region:?}");
+        let sheets = print::layout(&[(595.28, 841.89)], &d.settings(1, &[]).unwrap()).unwrap();
+        assert_eq!(sheets[0].size, region.points(), "{region:?}: the sheet printed");
+
+        h.pick(Some("Tabloid printer"));
+        h.settle();
+        assert_eq!(h.state().print_draft.paper_name(), "Tabloid", "{region:?}: the printer's own default");
+        h.set("paper", json!("A5"));
+        h.state_mut().open_print();
+        h.settle();
+        assert_eq!(h.state().print_draft.paper_name(), "A5", "{region:?}: the paper picked");
+    }
+}
+
+/// #9029: every start saves the dialog's paper, so an app that always started on US Letter left it
+/// in the settings unpicked. Only a US Letter that was picked comes back over the region's paper.
+#[test]
+fn a_saved_us_letter_nobody_picked_gives_way_to_the_regions_paper() {
+    use pdfcraft_ui_egui::paper::Paper;
+    for (region, saved, expected) in [
+        (Paper::A4, r#"{"print_paper":"US Letter","print_paper_size":[612.0,792.0],"print_paper_overridden":false}"#, "A4"),
+        (Paper::A4, r#"{"print_paper":"US Letter"}"#, "A4"),
+        (Paper::A4, r#"{"print_paper":"US Letter","print_paper_size":[612.0,792.0],"print_paper_overridden":true}"#, "US Letter"),
+        (Paper::A4, r#"{"print_paper":"A3","print_paper_overridden":false}"#, "A3"),
+        (Paper::Letter, r#"{"print_paper":"US Letter","print_paper_overridden":false}"#, "US Letter"),
+        (Paper::Letter, r#"{"print_paper":"A4","print_paper_overridden":false}"#, "A4"),
+    ] {
+        let mut h = harness_in_region(region, Some(saved));
+        list_printers(&mut h, &["Silent"]);
+        h.open();
+        h.settle();
+        assert_eq!(h.state().print_draft.paper_name(), expected, "{region:?}, {saved}");
+    }
+}
+
+/// #9029: where the dialog has to give up a paper that is gone, it goes back to the region's.
+#[test]
+fn a_paper_that_is_gone_leaves_the_regions_paper() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling, paper::Paper};
+    for region in [Paper::A4, Paper::Letter] {
+        let start = PrintDraft::starting_on(region);
+        // Another printer's default sheet, with that printer no longer chosen.
+        let mut d = start.clone();
+        d.apply_default_paper(Some(("Roll 300x500".into(), (300.0, 500.0))));
+        assert_eq!(d.paper_size(), (300.0, 500.0));
+        let mut labels = d.clone();
+        d.change_printer_papers();
+        assert_eq!(d.paper_size(), region.points());
+        // A form of the old printer that was picked goes too, and no longer counts as picked.
+        d.apply_driver_paper("Form 330x530".into(), (330.0, 530.0));
+        assert!(d.paper_overridden);
+        d.change_printer_papers();
+        assert_eq!((d.paper_size(), d.paper_overridden), (region.points(), false));
+        // The same while Label holds the label stock: leaving Label gives the region's paper.
+        labels.set_handling(PrintHandling::Label);
+        labels.change_printer_papers();
+        labels.set_handling(PrintHandling::Size);
+        assert_eq!(labels.paper_size(), region.points());
+        // A custom paper that is gone from the list when a printer's papers arrive.
+        let mut d = start;
+        d.paper = d.paper_count() + 3;
+        d.apply_printer_papers(Vec::new());
+        assert_eq!(d.paper_size(), region.points());
+        // The custom paper in use is removed in the dialog.
+        let mut h = harness_in_region(region, None);
+        h.open();
+        h.action("custom");
+        let units = h.state().print_draft.units.per_point();
+        h.add_custom("Card", 300.0 * units, 400.0 * units);
+        assert_eq!(h.state().print_draft.paper_name(), "Card");
+        h.action("paper.remove");
+        assert_eq!(h.state().print_draft.paper_size(), region.points());
+    }
+}
+
+/// #9029: the forms of the printer chosen before don't follow to one that names no default paper,
+/// also when the form remembered for that one is no longer among its papers.
+#[test]
+fn a_printer_that_lost_its_remembered_form_prints_on_the_regions_paper() {
+    use pdfcraft_engine::print::SizeMode;
+    use pdfcraft_ui_egui::{PrinterSetup, paper::Paper};
+    for region in [Paper::A4, Paper::Letter] {
+        let mut h = harness_in_region(region, None);
+        list_printers(&mut h, &["Rolls", "Silent"]);
+        h.state_mut().default_paper_source =
+            Some(Arc::new(|printer: &str| (printer == "Rolls").then(|| ("Roll 300x500".to_string(), (300.0, 500.0)))));
+        h.open();
+        h.settle();
+        assert_eq!(h.state().print_draft.paper_name(), "Roll 300x500", "{region:?}: the printer's own default");
+        let setup = PrinterSetup { paper: "Old form".into(), size: SizeMode::Fit, custom_scale: 100.0, duplex: None, reverse: false };
+        h.state_mut().print_draft.setups.push(("Silent".into(), setup));
+        h.pick(Some("Silent"));
+        h.settle();
+        let d = &h.state().print_draft;
+        assert_eq!((d.paper_size(), d.paper_overridden), (region.points(), false), "{region:?}");
+        assert!(d.pending_setup_paper.is_none(), "{region:?}: nothing left to wait for");
+    }
 }
 
 #[test]

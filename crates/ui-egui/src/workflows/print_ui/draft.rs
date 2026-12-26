@@ -95,6 +95,9 @@ pub struct PrintDraft {
     pub paper_before_label: Option<usize>,
     /// Whether the user has explicitly chosen or overridden the paper size.
     pub paper_overridden: bool,
+    /// The standard sheet the dialog starts on, until the printer names its own default or one is
+    /// picked: the system region's paper (#9029). An index into `PAPERS`.
+    pub first_paper: usize,
     /// A remembered paper not yet available until this printer's catalog arrives.
     pub pending_setup_paper: Option<(String, String)>,
     /// The list of papers available for selection (standard PAPERS plus any detected from the driver).
@@ -175,6 +178,7 @@ impl Default for PrintDraft {
             custom_new: None,
             paper_before_label: None,
             paper_overridden: false,
+            first_paper: 0,
             pending_setup_paper: None,
             papers: default_papers(),
             sheet: 0,
@@ -202,6 +206,12 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 }
 
 impl PrintDraft {
+    /// The draft an app starts with: on `paper`, the system region's.
+    pub fn starting_on(paper: crate::paper::Paper) -> Self {
+        let first_paper = print::matching_paper(paper.points()).unwrap_or(0);
+        PrintDraft { paper: first_paper, first_paper, ..PrintDraft::default() }
+    }
+
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
     pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
         let Some(printer) = self.printer.as_deref() else { return Ok(false) };
@@ -235,16 +245,17 @@ impl PrintDraft {
             && self.papers_loading.as_deref() == Some(p)
     }
 
-    /// Drop forms from the old printer, while keeping standard and app-added custom papers.
+    /// Drop forms from the old printer, while keeping standard and app-added custom papers. The
+    /// region's sheet takes the place of a dropped one.
     pub fn change_printer_papers(&mut self) {
         let is_driver = |idx: usize| idx >= PAPERS.len() && idx < self.papers.len();
         let current_driver = is_driver(self.paper);
         let before_driver = self.paper_before_label.is_some_and(is_driver);
         if current_driver {
-            self.paper = 0;
+            self.paper = self.first_paper;
         }
         if before_driver {
-            self.paper_before_label = Some(0);
+            self.paper_before_label = Some(self.first_paper);
         }
         if current_driver || (self.handling == Handling::Label && before_driver) {
             self.paper_overridden = false;
@@ -293,7 +304,7 @@ impl PrintDraft {
             if c_idx < self.custom_papers.len() {
                 self.paper = self.papers.len() + c_idx;
             } else {
-                self.paper = 0;
+                self.paper = self.first_paper;
             }
         } else if let Some(pos) =
             self.papers.iter().position(|(n, s)| n == &current_name && (s.0 - current_size.0).abs() <= 0.5 && (s.1 - current_size.1).abs() <= 0.5)

@@ -430,8 +430,12 @@ impl PdfCraftApp {
         if let Some(papers) = parsed(&p.print_custom_papers) {
             self.print_draft.custom_papers = print_paper::read_custom(&papers);
         }
+        let overridden = p.print_paper_overridden.unwrap_or(false);
+        // US Letter that nobody picked is only what the dialog used to start on everywhere, saved with
+        // the rest: the region's paper stays (#9029).
+        let unpicked_letter = !overridden && p.print_paper.as_deref() == Some(pdfcraft_engine::print::PAPERS[0].0);
         // After the custom papers, so a custom paper chosen last time is found by its name.
-        if let Some(name) = p.print_paper.as_deref() {
+        if let Some(name) = p.print_paper.as_deref().filter(|_| !unpicked_letter) {
             let saved_size =
                 p.print_paper_size.and_then(|[w, h]| if w >= 72.0 && h >= 72.0 && w.is_finite() && h.is_finite() { Some((w, h)) } else { None });
             let size_ok = |s: &(f64, f64)| match saved_size {
@@ -445,7 +449,6 @@ impl PdfCraftApp {
                 .position(|(n, s)| n == name && size_ok(s))
                 .or_else(|| pdfcraft_engine::print::PAPERS.iter().position(|(canonical, s)| *canonical == name && size_ok(s)))
                 .or_else(|| self.print_draft.paper_index(name));
-            let overridden = p.print_paper_overridden.unwrap_or(false);
             if let Some(paper) = matched_pos {
                 self.print_draft.paper = paper;
                 self.print_draft.paper_overridden = overridden;

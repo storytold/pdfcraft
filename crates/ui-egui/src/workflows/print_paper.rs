@@ -113,13 +113,13 @@ impl PrintDraft {
         self.paper = self.papers.len() + self.custom_papers.len() - 1;
     }
 
-    /// Take the chosen custom paper off the list; the dialog goes back to the first size.
+    /// Take the chosen custom paper off the list; the dialog goes back to the region's sheet.
     pub fn remove_custom_paper(&mut self) {
         if let Some(i) = self.paper.checked_sub(self.papers.len())
             && i < self.custom_papers.len()
         {
             self.custom_papers.remove(i);
-            self.paper = 0;
+            self.paper = self.first_paper;
         }
     }
 }
