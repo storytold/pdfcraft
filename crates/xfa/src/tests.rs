@@ -9158,7 +9158,9 @@ fn barcode_data_keeps_xml_characters_when_built_and_merged() {
     // GS, RS and EOT cannot be serialized even as character references.
     let mixed = [code(&format!("{legal}\u{1d}A\u{1e}B\u{4}"))];
     let expected = format!("{legal}AB");
-    assert_eq!(build_data(&doc, &mixed), build_data(&doc, &[code(&expected)]));
+    let fresh = build_data(&doc, &mixed);
+    assert_eq!(fresh, build_data(&doc, &[code(&expected)]));
+    assert_eq!(parse_datasets(&fresh).unwrap().text_at(&path), Some(expected.as_str()));
     let written = write_datasets(&mut doc, &mixed).unwrap();
     assert!(written.written && written.warnings.iter().any(|w| w.contains("code")), "{written:?}");
     assert_eq!(parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap().text_at(&path), Some(expected.as_str()));
