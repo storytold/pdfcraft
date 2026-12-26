@@ -316,7 +316,7 @@ fn admin_policy_blocks_startup_and_manual_checks_and_control_setter() {
     assert_eq!(calls.load(SeqCst), 0, "manual check does not contact the server under admin policy");
     assert!(!update_dialog_open(&h), "no update dialog opens under admin policy");
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("administrator"), "manual check tells the user updates are managed by the administrator: {notice:?}");
+    assert!(notice.contains("update policy"), "manual check tells the user an update policy turned checks off: {notice:?}");
 
     // Control setter refuses to change update_check_at_start and leaves the saved preference intact.
     let ctx = h.ctx.clone();
@@ -336,10 +336,7 @@ fn admin_policy_disables_preferences_updates_row_and_keeps_saved_pref() {
     let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Check for updates when PdfCraft starts");
     assert!(checkbox.accesskit_node().is_disabled(), "general.updates is not editable under admin policy");
     assert_eq!(checkbox.accesskit_node().toggled(), Some(egui::accesskit::Toggled::False), "general.updates is shown off under admin policy");
-    assert!(
-        h.query_by_label_contains("Turned off by your administrator").is_some(),
-        "Preferences explains that updates were turned off by the administrator"
-    );
+    assert!(h.query_by_label_contains("Turned off by an update policy").is_some(), "Preferences explains that an update policy turned updates off");
 
     h.key_press(egui::Key::Escape);
     h.run_steps(3);

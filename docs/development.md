@@ -220,8 +220,9 @@ setting that a user who starts PdfCraft with a different environment can overrid
 
 PdfCraft reads the policy once at startup. While it is active, no startup update check or prompt
 runs, **Preferences ▸ General & Interface ▸ Check for updates when PdfCraft starts** is shown off
-and cannot be edited, **Help ▸ Check for updates** informs the user that updates are managed by
-their administrator without contacting the server, and `ui.set` refuses changes to
+and cannot be edited, **Help ▸ Check for updates** says an update policy turned checks off
+without contacting the server (it does not name who set it: the environment variable can come
+from the user's own launch environment), and `ui.set` refuses changes to
 `update_check_at_start`. Each user's own saved `update_check_at_start` preference is left
 untouched so removing the policy restores their choice on the next launch.
 

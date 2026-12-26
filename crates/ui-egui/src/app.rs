@@ -261,7 +261,7 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let update_policy_disabled = false;
         if update_policy_disabled {
-            log::info!("update checks disabled by administrator policy");
+            log::info!("update checks disabled by update policy");
         }
         Self {
             #[cfg(not(target_arch = "wasm32"))]

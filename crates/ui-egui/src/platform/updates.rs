@@ -26,7 +26,7 @@ impl PdfCraftApp {
     /// updater's status is not idle ([`Self::update_logic`]).
     pub fn check_for_updates(&mut self) {
         if self.update_policy_disabled {
-            self.notify_tr("Updates are managed by your administrator");
+            self.notify_tr("Update checks are turned off by an update policy");
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]

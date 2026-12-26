@@ -1030,7 +1030,7 @@ impl Prefs<'_> {
                 RowKind::Bool(!self.app.update_policy_disabled && d.update_check_at_start),
             );
             if self.app.update_policy_disabled {
-                updates_row = updates_row.enabled(false).help(tl!("Turned off by your administrator"));
+                updates_row = updates_row.enabled(false).help(tl!("Turned off by an update policy"));
             }
             rows.push(updates_row);
         }
