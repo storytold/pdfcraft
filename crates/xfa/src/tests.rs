@@ -1269,6 +1269,44 @@ fn rich_draw_form(w: &str, body: &str) -> String {
     )
 }
 
+#[test]
+fn rich_tab_counts_separate_the_following_text_and_preserve_zero_count_content() {
+    let xml = rich_draw_form(
+        "4in",
+        concat!(
+            r#"A<span style="xfa-tab-count:1"/><b>B</b><br/>"#,
+            r#"A<span style="font-size:10pt; xfa-tab-count: 3"/><b>B</b><br/>"#,
+            r#"<span style="xfa-tab-count:0">C</span><span style="xfa-tab-count:-1">D</span>"#,
+        ),
+    );
+    let (tpl, warnings) = crate::parse(&xml).unwrap();
+    assert!(warnings.is_empty(), "{warnings:?}");
+    let Node::Draw(draw) = &tpl.root.children[0] else { panic!("the draw") };
+    assert_eq!(draw.value.plain().as_deref(), Some("A\tB\nA\t\t\tB\nCD"));
+    let form = layout_xml(&xml).unwrap();
+    let starts: Vec<_> = form.pages[0]
+        .items
+        .iter()
+        .filter_map(|item| match item {
+            Item::Text(s) if s.text == "B" => Some(s.x),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(starts.len(), 2);
+    assert!(starts[1] > starts[0], "{starts:?}");
+}
+
+#[test]
+fn excessive_rich_tab_counts_are_bounded_without_losing_the_suffix() {
+    let xml = rich_draw_form("4in", r#"A<span style="xfa-tab-count:9999999999999999999999999"/>B"#);
+    let (tpl, warnings) = crate::parse(&xml).unwrap();
+    assert!(warnings.iter().any(|w| w.contains("tabs")));
+    let Node::Draw(draw) = &tpl.root.children[0] else { panic!("the draw") };
+    let text = draw.value.plain().unwrap();
+    assert!(text.starts_with("A\t") && text.ends_with('B') && text.len() < xml.len());
+    assert_eq!(text.matches('\t').count(), 64);
+}
+
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
 fn text_links(doc: &Document) -> Vec<(String, [f64; 4])> {
     let catalog = doc.get(doc.root().unwrap());
