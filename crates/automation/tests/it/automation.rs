@@ -5632,6 +5632,23 @@ fn accessibility_review_sidecar_tracks_human_decisions_for_exact_pdf_revision() 
     }
 }
 
+#[test]
+fn text_replace_reports_the_pages_to_review_separately_from_changed_pages() {
+    let dir = workdir("replace-skipped-pages");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Helvetica cannot draw the replacement. Request the same page twice, out of order.
+    let r = ok(&mut a, "text_replace", json!({ "doc": doc, "find": "Page", "replace": "日本", "pages": [3, 1, 3] }));
+    assert_eq!(r["skipped"], 2);
+    assert_eq!(r["skipped_pages"], json!([1, 3]));
+    assert_eq!(r["skipped_pages_truncated"], false);
+    assert_eq!(r["pages"], json!([]));
+    assert_eq!(r["changed"], false);
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"]);
+    let r = ok(&mut a, "text_replace", json!({ "doc": doc, "find": "absent", "replace": "Sheet" }));
+    assert_eq!(r["skipped_pages"], json!([]));
+}
+
 /// Find and replace through text_replace: every match (one undo step), the first only, the find
 /// options, and counts that add up to what text_find reports.
 #[test]
