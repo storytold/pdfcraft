@@ -242,6 +242,46 @@ fn a_restored_caption_is_the_one_scripts_read() {
     assert_eq!(read(""), (Some("Show Bar".into()), Some("Show Bar".into())));
 }
 
+/// A restored caption is held to the object's one budget of property elements and bytes, as the
+/// template's is: what does not fit is left out of what scripts read with the cut warned of once,
+/// and the form still shows the saved label.
+#[test]
+fn a_restored_caption_stays_within_the_objects_property_budget() {
+    let restore = |field: &str, saved_text: &str| {
+        let saved = format!(
+            r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="f"><caption><value><text>{saved_text}</text></value></caption></field></subform></form>"#
+        );
+        let xdp = format!(r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{}{saved}</xdp:xdp>"#, template(field));
+        let (f, warnings) = first_field(&xdp);
+        let cuts = warnings.iter().filter(|w| *w == PROPS_CUT_WARNING).count();
+        let caption = f.common.props.elements.iter().find(|p| p.tag == "caption").expect("a caption").clone();
+        let shown = f.caption.as_ref().and_then(|c| c.value.plain()).unwrap_or_default().len();
+        (caption, cuts, shown)
+    };
+    // The field's attribute, `caption`, `value`, `text` and the old text take 25 bytes: the
+    // restored text may take the rest, exactly.
+    let field = r#"<field name="f"><caption><value><text>Show</text></value></caption></field>"#;
+    let room = MAX_OBJECT_PROP_BYTES - 25 + "Show".len();
+    let (caption, cuts, shown) = restore(field, &"a".repeat(room));
+    assert_eq!((caption.children[0].children[0].text.as_deref().map(str::len), cuts, shown), (Some(room), 0, room));
+    // One byte more: the label is shown, scripts read none of it.
+    let (caption, cuts, shown) = restore(field, &"a".repeat(room + 1));
+    assert_eq!(
+        (caption.children[0].children[0].tag.as_str(), caption.children[0].children[0].text.as_deref(), cuts, shown),
+        ("text", None, 1, room + 1)
+    );
+    // Every property element taken (`field` excluded): no `value` and `text` for the label.
+    let edges = "<edge/>".repeat(MAX_OBJECT_PROPS - 2);
+    let full = format!(r#"<field name="f"><caption/><border>{edges}</border></field>"#);
+    let (caption, cuts, shown) = restore(&full, "Label");
+    assert_eq!((caption.children.len(), cuts, shown), (0, 1, 5));
+    // One element short: the `value` fits, its `text` does not.
+    let edges = "<edge/>".repeat(MAX_OBJECT_PROPS - 3);
+    let short = format!(r#"<field name="f"><caption/><border>{edges}</border></field>"#);
+    let (caption, cuts, _) = restore(&short, "Label");
+    assert_eq!((caption.children.len(), caption.children[0].children.len(), cuts), (1, 0, 1));
+}
+
 /// A template handed to `parse` directly is held to what a document's packets may come to as text:
 /// one byte past it is refused before any of it is parsed (the error giving its size in bytes), and
 /// a template of exactly that size, as a UTF-16 packet the reader accepted can become, is parsed.
