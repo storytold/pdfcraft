@@ -4258,6 +4258,46 @@ fn radio_group_caption_keeps_a_side_strip_when_the_group_sizes_to_its_choices() 
     }
 }
 
+/// A group in a table cell is drawn at its column's width, so its question wraps there: the row is
+/// as tall as the wrapped question and the choice, and the next object clears the choice.
+#[test]
+fn radio_group_caption_in_a_table_cell_is_measured_at_the_column_width() {
+    let body = r#"<subform name="t" layout="table" columnWidths="100pt"><subform name="r" layout="row">
+<exclGroup name="pick" layout="tb" w="200pt"><caption placement="top"><font typeface="Courier" size="10pt"/><value><text>01234567890123456789</text></value></caption>
+<field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup></subform></subform>
+<field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#;
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
+    let all = widgets(&form.pages[0]);
+    let button = all.iter().find(|w| w.name == "Yes").unwrap().rect;
+    let after = all.iter().find(|w| w.name == "after").unwrap().rect;
+    assert!(button.bottom() <= after.y + 0.01, "the choice {button:?} clears the next object {after:?}");
+}
+
+/// The question of each instance of a repeated group embeds that instance's field value: an empty
+/// first instance does not take the strip, or the question, from a later one.
+#[test]
+fn radio_group_caption_embeds_the_value_of_its_own_instance() {
+    let span = r##"<span xfa:embed="#q" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/>"##;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="2"/>
+<field name="q" id="q" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui></field>
+<exclGroup name="pick" layout="tb"><caption placement="left"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>{span}</p></body></exData></value></caption>
+<field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup>
+</subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form><row><q/></row><row><q>Pick</q></row></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
+    assert!(shown.iter().any(|t| t.contains("Pick")), "the second instance's question: {shown:?}");
+}
+
 /// A check box without a width is as wide as its box and caption, at least its minW, not the rest
 /// of its group: two choices side by side in a positioned radio group keep their own boxes.
 #[test]

@@ -248,22 +248,33 @@ impl Layouter<'_> {
     /// it out at that width keeps it on its lines; `None` for what isn't text, or text that draws
     /// nothing.
     fn natural_width(&self, v: &Value, font: &Font, para: &Para) -> Option<f64> {
+        self.natural_width_in(v, font, para, "")
+    }
+
+    /// [`Self::natural_width`] for text laid out at `scope` (the SOM of what holds it): the fields
+    /// it embeds show that instance's values ([`Self::embed_in`]).
+    fn natural_width_in(&self, v: &Value, font: &Font, para: &Para, scope: &str) -> Option<f64> {
         let rich = match v {
             Value::Text(t) => text::plain(t),
             Value::Rich(r) => r.clone(),
             _ => return None,
         };
         // No text (a bordered spacer or rule): nothing to size to, so it keeps what it has room for.
-        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed(id, max));
+        let w = text::natural_width(&rich, para, &Face::of(font), &|id, max| self.embed_in(id, max, scope));
         (w > 0.0).then_some(w + 0.01)
     }
 
     /// How tall value `v` is laid out `w` wide: text wrapped in the context's font and paragraph,
     /// an image at its aspect ratio, and nothing for lines, rectangles and empty values.
     fn value_height(&self, v: &Value, w: f64, ctx: &Ctx) -> f64 {
+        self.value_height_in(v, w, ctx, "")
+    }
+
+    /// [`Self::value_height`] for text laid out at `scope`, as [`Self::natural_width_in`].
+    fn value_height_in(&self, v: &Value, w: f64, ctx: &Ctx, scope: &str) -> f64 {
         match v {
-            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
-            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed(id, max)),
+            Value::Text(t) => text::measure_height(&text::plain(t), w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, scope)),
+            Value::Rich(r) => text::measure_height(r, w, &ctx.para, &Face::of(&ctx.font), &|id, max| self.embed_in(id, max, scope)),
             Value::Image { data, .. } => crate::image::size(data).map_or(w, |(iw, ih)| if iw > 0 { w * ih as f64 / iw as f64 } else { w }),
             Value::Line { .. } | Value::Rectangle(_) | Value::Empty => 0.0,
         }
@@ -400,12 +411,15 @@ impl Layouter<'_> {
             return None;
         }
         let style = Ctx { font: ctx.font.apply(&cap.font), para: outer_para.apply(&cap.para), som: ctx.som.clone() };
-        let natural = || self.natural_width(&cap.value, &style.font, &style.para).map_or(0.0, |t| t + 2.0);
+        // The fields the question embeds show the group instance's own values, as it is drawn.
+        let natural = || self.natural_width_in(&cap.value, &style.font, &style.para, &style.som).map_or(0.0, |t| t + 2.0);
         let (width, height) = match cap.placement {
-            Placement::Top | Placement::Bottom => (natural().min(w), cap.reserve.unwrap_or_else(|| self.value_height(&cap.value, w, &style))),
+            Placement::Top | Placement::Bottom => {
+                (natural().min(w), cap.reserve.unwrap_or_else(|| self.value_height_in(&cap.value, w, &style, &style.som)))
+            }
             _ => {
                 let width = cap.reserve.unwrap_or_else(natural).min(w);
-                (width, self.value_height(&cap.value, width.max(1.0), &style))
+                (width, self.value_height_in(&cap.value, width.max(1.0), &style, &style.som))
             }
         };
         Some(GroupCaption { cap, style, width, height })
@@ -549,6 +563,14 @@ impl Layouter<'_> {
                     let inner = (w - f.common.margin.horizontal()).max(1.0);
                     let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
                     clamp_opt(content + f.common.margin.vertical(), f.common.min_h, f.common.max_h)
+                }
+                // A group's question is laid out in the width the group is drawn at, the
+                // column's: a wider declared width would measure it too short.
+                Node::ExclGroup(g) if g.common.h.is_none() && g.caption.is_some() => {
+                    let own = ctx.with_som(&g.common, sibs.at(i));
+                    let inner = (w - g.common.margin.horizontal()).max(1.0);
+                    let content = self.content_height(k, inner, &own, &own.som, &ctx.para, depth + 1);
+                    clamp_opt(content + g.common.margin.vertical(), g.common.min_h, g.common.max_h)
                 }
                 _ => ch,
             };
