@@ -135,3 +135,62 @@ fn hostile_input_never_panics() {
     // No ends at all: nothing to open, nothing found.
     assert_eq!(scan_stored_password_values(CYCLIC, &[], open), Default::default());
 }
+
+/// A one-revision file made of `objs` (object 1 is the catalog).
+fn assemble(objs: &[String]) -> Vec<u8> {
+    let mut out = b"%PDF-1.4\n".to_vec();
+    let mut offs = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offs.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref_at = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for off in offs {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref_at}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn a_password_value_of_off_is_still_a_stored_value() {
+    let found = scan(&base(Some("Off"), PASSWORD).0);
+    assert_eq!(found.stored, vec![StoredPasswordValue { field: "pin".into(), revision: 0 }]);
+}
+
+#[test]
+fn a_value_of_off_inherited_from_the_parent_field_is_still_a_stored_value() {
+    let bytes = assemble(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] >>".into(),
+        "<< /T (form) /FT /Tx /Ff 8192 /V (Off) /Kids [5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /T (pin) /Parent 4 0 R /Rect [10 10 100 30] /P 3 0 R >>".into(),
+    ]);
+    let found = scan(&bytes);
+    assert_eq!(found.stored, vec![StoredPasswordValue { field: "form.pin".into(), revision: 0 }]);
+}
+
+#[test]
+fn a_form_nested_deeper_than_the_reader_walks_counts_its_revision_as_unreadable() {
+    const DEPTH: usize = 70;
+    // Fields 4.. nest one inside the next; the last is a password field storing a value.
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+    ];
+    for i in 0..DEPTH {
+        let me = 4 + i;
+        let parent = if i == 0 { String::new() } else { format!(" /Parent {} 0 R", me - 1) };
+        objs.push(if i + 1 == DEPTH {
+            format!("<< /T (f{i}) /FT /Tx /Ff {PASSWORD} /V (hunter2){parent} >>")
+        } else {
+            format!("<< /T (f{i}) /Kids [{} 0 R]{parent} >>", me + 1)
+        });
+    }
+    let found = scan(&assemble(&objs));
+    assert_eq!(found.unreadable_revisions, 1, "fields past the walk's depth were never read");
+    assert!(found.stored.is_empty(), "the deep field is not reported as read");
+}

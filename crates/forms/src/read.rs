@@ -416,6 +416,8 @@ pub struct Fields {
     pub items: Vec<Field>,
     /// How many fields were reachable only through page annotations.
     pub adopted_page_fields: usize,
+    /// The walk skipped a field nested deeper than it reads, so `items` may be incomplete.
+    pub truncated: bool,
 }
 
 /// Read all terminal fields and the page-only adoption count in one enumeration.
@@ -437,8 +439,8 @@ pub fn fields_with_adopted(doc: &Document) -> Fields {
     if let Some(fields) = kept {
         return fields;
     }
-    let (items, adopted_page_fields) = enumerate(doc);
-    let fields = Fields { items, adopted_page_fields };
+    let (items, adopted_page_fields, truncated) = enumerate(doc);
+    let fields = Fields { items, adopted_page_fields, truncated };
     // Not kept (the thread is ending, or the slot is in use) costs only a later walk.
     let _ = LAST_READING.try_with(|last| {
         if let Ok(mut last) = last.try_borrow_mut() {
@@ -464,7 +466,7 @@ pub fn form_reads_on_this_thread() -> usize {
     FORM_READS.try_with(std::cell::Cell::get).unwrap_or(0)
 }
 
-pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
+pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize, bool) {
     enumerate_tracking(doc, None)
 }
 
@@ -477,7 +479,7 @@ pub(super) fn listing_path(doc: &Document, field: ObjRef) -> Vec<ObjRef> {
     path
 }
 
-fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize) {
+fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize, bool) {
     let _ = FORM_READS.try_with(|n| n.set(n.get().saturating_add(1)));
     let af = acroform(doc);
     let mut page_of = std::collections::HashMap::new();
@@ -524,6 +526,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         by_parent,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
+        truncated: false,
     };
     for r in listed_roots {
         // A `/Fields` entry that is a nameless kid of a field `/Fields` doesn't list is read
@@ -545,7 +548,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
     adopt_page_fields(doc, &pages, &base, &page_of, &mut seen, &mut out);
     let adopted = out.len() - listed;
     rank_tabs(doc, &pages, &annot_index, &mut out);
-    (out, adopted)
+    (out, adopted, seen.truncated)
 }
 
 /// Widget annotations no `/Fields` entry reaches are adopted as fields, as Acrobat and the
@@ -620,6 +623,8 @@ struct Seen<'a> {
     by_parent: std::collections::HashMap<ObjRef, Vec<ObjRef>>,
     scripts: DecodeBudget,
     values: DecodeBudget,
+    /// A field was skipped for lying deeper than the walk reads.
+    truncated: bool,
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its
@@ -653,7 +658,11 @@ fn walk(
     out: &mut Vec<Field>,
     depth: usize,
 ) {
-    if depth > 64 || !seen.fields.insert(r) {
+    if depth > 64 {
+        seen.truncated = true;
+        return;
+    }
+    if !seen.fields.insert(r) {
         return;
     }
     if let Some((field, path)) = &mut seen.track

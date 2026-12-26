@@ -13,7 +13,7 @@
 //!
 //! Adapted from pdfcer's `crates/pdfcer-password-history/src/lib.rs` at 1b863955 (same author, MIT).
 
-use pdfcraft_cos::Document;
+use pdfcraft_cos::{Document, ObjRef, Object};
 use pdfcraft_forms::{FieldKind, flags};
 
 /// The most revisions one scan opens; the rest are counted as unreadable.
@@ -39,8 +39,8 @@ pub struct StoredPasswordValue {
 pub struct PasswordValueScan {
     /// How many revisions the file has (at least 1 when the caller listed any).
     pub revisions: usize,
-    /// Revisions that were not opened (unreadable prefix, or past the scan's bounds); their
-    /// fields are unknown.
+    /// Revisions not read in full: unopened (unreadable prefix, or past the scan's bounds) or opened with a form read cut short at its depth limit; their
+    /// fields are unknown or only partly known.
     pub unreadable_revisions: usize,
     /// Every stored value found, in revision order.
     pub stored: Vec<StoredPasswordValue>,
@@ -83,11 +83,40 @@ where
             scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
             continue;
         };
-        for field in pdfcraft_forms::fields(&doc) {
-            if field.kind == FieldKind::Text && field.has(flags::PASSWORD) && field.value.iter().any(|v| !v.is_empty()) {
+        let read = pdfcraft_forms::fields_with_adopted(&doc);
+        // A form read cut short has fields this scan never saw: what it found stands, and the
+        // revision is disclosed as not fully read.
+        if read.truncated {
+            scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
+        }
+        for field in read.items {
+            if field.kind == FieldKind::Text
+                && field.has(flags::PASSWORD)
+                && (field.value.iter().any(|v| !v.is_empty()) || stores_value(&doc, field.obj))
+            {
                 scan.stored.push(StoredPasswordValue { field: field.name, revision });
             }
         }
     }
     scan
+}
+
+/// Whether the field, or the ancestor it inherits `/V` from, stores a non-empty `/V`. The form
+/// reader drops a text value of `Off`, which a password field may legitimately hold.
+fn stores_value(doc: &Document, field: ObjRef) -> bool {
+    let mut at = Some(field);
+    for _ in 0..64 {
+        let Some(r) = at else { return false };
+        let obj = doc.get(r);
+        let Some(d) = obj.as_dict() else { return false };
+        if let Some(v) = d.get(b"V") {
+            return match &*doc.resolve(v) {
+                Object::String(s) => !s.bytes.is_empty(),
+                Object::Stream(_) => true,
+                _ => false,
+            };
+        }
+        at = d.reference(b"Parent");
+    }
+    false
 }
