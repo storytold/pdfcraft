@@ -7,6 +7,11 @@ use super::{Document, Value, comments, json};
 /// most 14 400 across).
 const MAX_BOOKMARK_POSITION: f64 = 1_000_000.0;
 
+/// Bound the number of outline walks per batch. A colour and a style
+/// change each resolve the bookmark independently.
+pub(crate) const MAX_STYLE_PATHS: usize = 64;
+pub(crate) const MAX_STYLE_DEPTH: usize = 32;
+
 // ---- JSON helpers ----------------------------------------------------------------------------
 
 /// The most bookmark levels `bookmark_from_text_styles` takes.
@@ -145,6 +150,37 @@ impl Args<'_> {
         let Some(v) = self.opt_ints(key)? else { return Ok(None) };
         v.iter().map(|i| if *i >= 1 { Ok(*i as usize - 1) } else { Err(Self::wrong(key, "1-based positions")) }).collect::<Result<Vec<_>>>().map(Some)
     }
+    /// Keep the existing single path form, including its depth allowance.
+    /// The batch form uses one-based positions at every level as well.
+    pub(crate) fn bookmark_style_paths(&self) -> Result<Vec<Vec<usize>>> {
+        let Some(paths) = self.get("paths") else { return Ok(vec![self.path("path")?]) };
+        if self.get("path").is_some() {
+            return Err(ToolError::InvalidArgs("give either path or paths".into()));
+        }
+        let paths = paths
+            .as_array()
+            .filter(|a| (1..=MAX_STYLE_PATHS).contains(&a.len()))
+            .ok_or_else(|| ToolError::InvalidArgs(format!("paths needs 1 to {MAX_STYLE_PATHS} bookmarks")))?;
+        let mut selected = std::collections::BTreeSet::new();
+        for path in paths {
+            let path = path
+                .as_array()
+                .filter(|a| (1..=MAX_STYLE_DEPTH).contains(&a.len()))
+                .ok_or_else(|| ToolError::InvalidArgs(format!("each bookmark path needs 1 to {MAX_STYLE_DEPTH} positions")))?;
+            let indices = path
+                .iter()
+                .map(|v| {
+                    v.as_u64()
+                        .and_then(|n| usize::try_from(n).ok())
+                        .and_then(|n| n.checked_sub(1))
+                        .ok_or_else(|| Self::wrong("paths", "arrays of one-based bookmark positions"))
+                })
+                .collect::<Result<Vec<_>>>()?;
+            selected.insert(indices);
+        }
+        Ok(selected.into_iter().collect())
+    }
+
     /// A bookmark's `left` or `top`: points on the displayed page, `None` when left out, an error
     /// when it is not a number or lies absurdly far off the page.
     pub(crate) fn bookmark_coordinate(&self, key: &str) -> Result<Option<f32>> {

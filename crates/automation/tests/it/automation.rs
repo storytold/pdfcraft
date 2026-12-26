@@ -15911,6 +15911,38 @@ fn comments_are_reshaped_through_the_tool() {
     assert!(matches!(a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": 1, "points": "no" })), Err(ToolError::InvalidArgs(_))));
 }
 
+#[test]
+fn bookmark_style_selection_is_atomic_and_undoes_together() {
+    let dir = workdir("bookmark-bulk-style");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "bookmark_add", json!({"doc":doc,"page":1,"title":"First"}));
+    ok(&mut a, "bookmark_add", json!({"doc":doc,"page":2,"title":"Next"}));
+    ok(&mut a, "bookmark_add", json!({"doc":doc,"page":3,"title":"Child","parent":[2]}));
+    let list = |a: &mut Automation| ok(a, "bookmark_list", json!({"doc":doc}))["bookmarks"].clone();
+    let before = list(&mut a);
+    ok(&mut a, "bookmark_set_style", json!({"doc":doc,"paths":[[1],[2,1]],"bold":true,"color":[0,0.5,0]}));
+    let after = list(&mut a);
+    for row in [&after[0], &after[1]["children"][0]] {
+        assert_eq!(row["bold"], true);
+        assert_eq!(row["color"], json!([0.0, 0.5, 0.0]));
+    }
+    assert!(after[1]["bold"].is_null() && after[1]["color"].is_null());
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(list(&mut a), before);
+    for bad in [
+        json!({"doc":doc,"paths":[[1],[9]],"bold":true}),
+        json!({"doc":doc,"paths":[[1],[0]],"bold":true}),
+        json!({"doc":doc,"paths":[],"bold":true}),
+        json!({"doc":doc,"paths":vec![vec![1];65],"italic":true}),
+        json!({"doc":doc,"paths":[vec![1;33]],"italic":true}),
+        json!({"doc":doc,"path":[1],"paths":[[2]],"bold":true}),
+    ] {
+        assert!(a.call("bookmark_set_style", &bad).is_err());
+        assert_eq!(list(&mut a), before);
+    }
+}
+
 /// #3193: bookmark_list reports a bookmark's colour and style (ISO 32000-2 §12.3.3, Tables 151
 /// and 152), only where they differ from black and regular. The list is read from the opened file
 /// and, once the document has been edited, from the edited one; both read them alike.

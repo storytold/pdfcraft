@@ -251,7 +251,7 @@ impl Automation {
                 self.apply(&a, Edit::SetBookmarkPage { path, page })?
             }
             "bookmark_set_style" => {
-                let path = a.path("path")?;
+                let paths = a.bookmark_style_paths()?;
                 // Left out keeps the colour; [0, 0, 0] is the default black.
                 let color = match a.get("color") {
                     None => None,
@@ -268,13 +268,15 @@ impl Automation {
                     return Err(ToolError::InvalidArgs("give color, bold or italic".into()));
                 }
                 let mut edits = Vec::new();
-                if let Some(color) = color {
-                    edits.push(Edit::SetBookmarkColor { path: path.clone(), color: Some(color) });
+                for path in paths {
+                    if let Some(color) = color {
+                        edits.push(Edit::SetBookmarkColor { path: path.clone(), color: Some(color) });
+                    }
+                    if bold.is_some() || italic.is_some() {
+                        edits.push(Edit::SetBookmarkStyle { path, bold, italic });
+                    }
                 }
-                if bold.is_some() || italic.is_some() {
-                    edits.push(Edit::SetBookmarkStyle { path, bold, italic });
-                }
-                // A colour and a style given together are one step to undo, applied all or nothing.
+                // The whole selection and both attributes are one undo step.
                 match edits.len() {
                     1 => self.apply(&a, edits.remove(0))?,
                     _ => self.apply(&a, Edit::Batch { label: "Style".into(), edits })?,
