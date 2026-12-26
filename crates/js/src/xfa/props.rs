@@ -142,7 +142,9 @@ const PRESENCE: &[(&str, &str)] = &[("presence", "visible")];
 fn schema(tag: &str) -> Option<Schema> {
     Some(match tag {
         // p. 629
-        "border" => schema_of(PRESENCE, &[("corner", 4), ("edge", 4), ("fill", 1), ("margin", 1)]),
+        "border" => {
+            schema_of(&[("break", "close"), ("hand", "even"), ("presence", "visible")], &[("corner", 4), ("edge", 4), ("fill", 1), ("margin", 1)])
+        }
         // p. 687 (and "The default edge color is black"): an edge past those listed is a
         // default one of its own, so all its attributes have their defaults here.
         "edge" => schema_of(&[("cap", "square"), ("presence", "visible"), ("stroke", "solid"), ("thickness", "0.5pt")], COLOR),
@@ -167,7 +169,26 @@ fn schema(tag: &str) -> Option<Schema> {
         "pattern" => schema_of(&[("type", "crossHatch")], COLOR),
         "stipple" => schema_of(&[], COLOR),
         // pp. 741-744: typeface "The default is Courier".
-        "font" => schema_of(&[("size", "10pt"), ("typeface", "Courier"), ("weight", "normal")], &[("fill", 1)]),
+        "font" => schema_of(
+            &[
+                ("baselineShift", "0in"),
+                ("fontHorizontalScale", "100"),
+                ("fontVerticalScale", "100"),
+                ("kerningMode", "none"),
+                ("letterSpacing", "0"),
+                ("lineThrough", "0"),
+                ("lineThroughPeriod", "all"),
+                ("overline", "0"),
+                ("overlinePeriod", "all"),
+                ("posture", "normal"),
+                ("size", "10pt"),
+                ("typeface", "Courier"),
+                ("underline", "0"),
+                ("underlinePeriod", "all"),
+                ("weight", "normal"),
+            ],
+            &[("fill", 1)],
+        ),
         // p. 800
         "para" => schema_of(&[("hAlign", "left"), ("vAlign", "top")], &[]),
         // p. 776
@@ -193,10 +214,15 @@ fn schema(tag: &str) -> Option<Schema> {
             one_of_default: Some("textEdit"),
             content: false,
         },
-        // The widgets' own border and margin: p. 650, 652, 669, 753, 784, 804, 832, 865.
-        "checkButton" | "choiceList" | "imageEdit" | "passwordEdit" | "signature" => schema_of(&[], &[("border", 1), ("margin", 1)]),
-        // The edit widgets also have a comb (p. 669, 784, 865).
-        "dateTimeEdit" | "numericEdit" | "textEdit" => schema_of(&[], &[("border", 1), ("comb", 1), ("margin", 1)]),
+        // pp. 639, 650, 652: widget attributes default independently of the field's items.
+        "button" => schema_of(&[("highlight", "inverted")], &[]),
+        "checkButton" => schema_of(&[("mark", "default"), ("shape", "square"), ("size", "10pt")], &[("border", 1), ("margin", 1)]),
+        "choiceList" => schema_of(&[("commitOn", "select"), ("open", "userControl"), ("textEntry", "0")], &[("border", 1), ("margin", 1)]),
+        // The widgets' own border and margin: pp. 753, 804, 832.
+        "imageEdit" | "passwordEdit" | "signature" => schema_of(&[], &[("border", 1), ("margin", 1)]),
+        // The edit widgets also have a comb (pp. 669, 784, 865).
+        "dateTimeEdit" => schema_of(&[("hScrollPolicy", "auto"), ("picker", "host")], &[("border", 1), ("comb", 1), ("margin", 1)]),
+        "numericEdit" | "textEdit" => schema_of(&[], &[("border", 1), ("comb", 1), ("margin", 1)]),
         // p. 657: numberOfCells "The default for this attribute is 0."
         "comb" => schema_of(&[("numberOfCells", "0")], &[]),
         // p. 880 (the defaults are spelled out on p. 881)
@@ -212,7 +238,14 @@ fn schema(tag: &str) -> Option<Schema> {
         "text" | "picture" | "toolTip" | "speak" | "script" => holds_text(),
         // A value's content elements and a list's entries hold their value as text (p. 882,
         // p. 758); a rich text's is its words.
-        "integer" | "decimal" | "float" | "date" | "time" | "dateTime" | "boolean" | "exData" => holds_text(),
+        "integer" | "float" | "date" | "time" | "dateTime" | "boolean" => holds_text(),
+        // pp. 671, 708: these value elements hold text as well as attributes.
+        "decimal" => Schema { attrs: &[("fracDigits", "2"), ("leadDigits", "-1")], ..holds_text() },
+        "exData" => Schema { attrs: &[("maxLength", "-1"), ("transferEncoding", "none")], ..holds_text() },
+        // pp. 604, 750, 768: attributes of graphic value elements.
+        "arc" => schema_of(&[("circular", "0"), ("hand", "even"), ("startAngle", "0"), ("sweepAngle", "360")], &[]),
+        "image" => schema_of(&[("aspect", "fit"), ("transferEncoding", "base64")], &[]),
+        "line" => schema_of(&[("hand", "even"), ("slope", "\\")], &[]),
         // p. 643: a label, its own value, font, para and margin.
         "caption" => {
             schema_of(&[("placement", "left"), ("presence", "visible"), ("reserve", "-1")], &[("font", 1), ("margin", 1), ("para", 1), ("value", 1)])
