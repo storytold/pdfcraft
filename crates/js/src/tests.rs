@@ -288,6 +288,32 @@ fn unmatched_combo_text_has_index_minus_one() {
 }
 
 #[test]
+fn button_layout_constants_are_available_to_scripts() {
+    let script = "position.overlay = 9; scaleHow.proportional = 9; scaleWhen.never = 9;
+        position.textOnly === 0 && position.iconOnly === 1 &&
+        position.iconTextV === 2 && position.textIconV === 3 &&
+        position.iconTextH === 4 && position.textIconH === 5 && position.overlay === 6 &&
+        scaleHow.proportional === 0 && scaleHow.anamorphic === 1 &&
+        scaleWhen.always === 0 && scaleWhen.never === 1 && scaleWhen.tooBig === 2 && scaleWhen.tooSmall === 3";
+    let o = go(script, &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+}
+
+/// Existing forms use these names for their own calculations (#8701).
+#[test]
+fn button_layout_globals_allow_script_assignments() {
+    for name in ["position", "scaleHow", "scaleWhen"] {
+        for prefix in ["var ", ""] {
+            let script = format!("{prefix}{name} = 2; event.value = {name} + 1");
+            let o = go(&script, &Event::field("Calculate", "total", ""));
+            assert_eq!(o.error, None);
+            assert_eq!(o.value, "3", "{script}");
+        }
+    }
+}
+
+#[test]
 fn choice_and_check_box_object_model() {
     let o = go(
         "var s = getField('size'); event.value = [s.numItems, s.getItemAt(2, false), s.currentValueIndices, s.valueAsString, \
