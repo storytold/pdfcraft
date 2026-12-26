@@ -49,6 +49,35 @@ impl PdfCraftApp {
         id
     }
 
+    /// Deliver a separate file to the embedding page, or ask the browser to save its bytes.
+    /// The request owns the bytes once submitted, so the originating tab may close.
+    pub(crate) fn save_browser_file(&mut self, request: PickRequest, name: String, bytes: Vec<u8>) {
+        if let Some(save) = &self.host_save {
+            if let Err(e) = save(&name, &bytes, true) {
+                self.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]);
+            }
+            return;
+        }
+        let ticket = self.host.files().save(request, bytes);
+        self.picks.waiting.insert(
+            ticket,
+            (
+                None,
+                Box::new(move |app, _, picked| match picked {
+                    Picked::Downloaded(file) => app.notify_fmt("Downloaded {name}", &[("name", &file)]),
+                    Picked::Paths(paths) => {
+                        if let Some(path) = paths.first() {
+                            app.notify_fmt("Saved {name}", &[("name", &path.display().to_string())]);
+                        }
+                    }
+                    Picked::Failed(e) => app.notify_fmt("Couldn't save {name}: {e}", &[("name", &name), ("e", &e)]),
+                    // process_picks reports an unavailable picker.
+                    Picked::Cancelled | Picked::Unavailable(_) | Picked::Contents(_) => {}
+                }),
+            ),
+        );
+    }
+
     /// [`Self::pick_file`] for one path: `then` gets the first chosen path, and nothing runs when
     /// the picker is cancelled. On the web the path is the browser's file name.
     pub(crate) fn pick_first(
