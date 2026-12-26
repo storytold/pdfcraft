@@ -405,8 +405,9 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
             }
         } else {
             // Missing: add the rest of the path below the deepest node that exists. An empty
-            // value needs no node, unless the node itself is wanted (a new instance).
-            if w.text.is_empty() && !w.ensure {
+            // value needs no node, unless the node itself is wanted (a new instance, or a blank
+            // the data must hold).
+            if w.text.is_empty() && !w.ensure && !w.keep {
                 continue;
             }
             let mut rest: DataPath = w.path.get(depth..).unwrap_or_default().to_vec();

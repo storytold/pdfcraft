@@ -18568,3 +18568,43 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+/// A reset gives a hidden floating field that holds a restored note its default again, with or
+/// without a node in the data, and a blank default stays blank in the saved data.
+#[test]
+fn a_reset_replaces_a_restored_note_a_text_embeds() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb" restoreState="auto">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <subform name="box" w="7in" h="9in">
+  <field name="Memo" id="floatMemo" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="none"/><value><text>Prompt</text></value></field>
+  <field name="Blank" id="floatBlank" presence="hidden" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="none"/></field>
+  <field name="go" y="1in" w="2in" h="0.3in"><ui><button/></ui>
+   <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData();</script></event></field>
+  <draw name="line" y="2in" w="6in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><p>Memo: <span xfa:embed="#floatMemo"/><br/>Blank: <span xfa:embed="#floatBlank"/>.</p></body></exData></value></draw>
+ </subform>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><box><other>x</other></box></form></xfa:data></xfa:datasets>
+<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><subform name="box">
+ <field name="Memo"><value><text>Follow up</text></value></field>
+ <field name="Blank"><value><text>Old note</text></value></field>
+</subform></subform></form>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("memo.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = page_texts(&s, id).join("\n");
+    assert!(text.contains("Memo: Follow up") && text.contains("Blank: Old note"), "{text}");
+    let o = s.run_javascript(id, "", Some("go")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let text = page_texts(&s, id).join("\n");
+    assert!(text.contains("Memo: Prompt"), "{text}");
+    assert!(!text.contains("Old note") && !text.contains("Follow up"), "{text}");
+    let cos = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let data = pdfcraft_xfa::data_of(&cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].box[0].Blank[0]")), Some(""));
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].box[0].Memo[0]")), Some("Prompt"));
+}

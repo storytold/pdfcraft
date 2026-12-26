@@ -700,7 +700,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
-        let op = pdfcraft_xfa::DataOp::Value { path, text };
+        let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, som);
+        let op = Self::value_data_op(path, text, restored);
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
         // The value changes in the live form below: the scripts' copy is made again.
@@ -792,6 +793,13 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
     }
 
+    /// The write of `text` at `path`. A restored note's blank value (`restored`) is a value the
+    /// packet must hold: an empty one is not written to a node the packet lacks, and the note
+    /// would show again.
+    fn value_data_op(path: pdfcraft_xfa::DataPath, text: String, restored: bool) -> pdfcraft_xfa::DataOp {
+        if restored && text.is_empty() { pdfcraft_xfa::DataOp::Blank { path } } else { pdfcraft_xfa::DataOp::Value { path, text } }
+    }
+
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
     fn data_op(&mut self, op: pdfcraft_xfa::DataOp) {
@@ -854,7 +862,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        // A restored note with no data node is a note to clear, though the text is empty.
+        let have = self.data.as_ref().and_then(|d| d.text_at(&path));
+        if have.unwrap_or("") != text || (have.is_none() && pdfcraft_xfa::field_has_restored_note(self.tpl, som)) {
             self.value_op(som, path, text);
             changed = true;
         }
@@ -1001,11 +1011,20 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            // A restored note may have no data node yet: its own path is reset too.
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, &som);
+            if restored {
+                let own = pdfcraft_xfa::data_path(self.tpl, &som);
+                if !paths.contains(&own) {
+                    paths.push(own);
+                }
+            }
             for path in paths {
-                if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
+                let have = self.data.as_ref().and_then(|d| d.text_at(&path));
+                if have.unwrap_or("") != default || (restored && have.is_none()) {
                     self.embedded_changed = true;
-                    self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
+                    self.data_op(Self::value_data_op(path, default.clone(), restored));
                     self.changes.values += 1;
                 }
             }
@@ -1022,7 +1041,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let have = self.data.as_ref().and_then(|d| d.value_at(&path));
         if have.as_deref().unwrap_or_default() != text || (restored && have.is_none()) {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
-            self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
+            self.data_op(Self::value_data_op(path, text, restored));
             self.changes.values += 1;
         }
     }

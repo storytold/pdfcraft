@@ -140,8 +140,13 @@ pub(crate) fn picks_of<'a>(texts: impl Iterator<Item = &'a str>) -> impl Iterato
 /// One change to the data, for [`write_data_ops`].
 #[derive(Clone, Debug, PartialEq)]
 pub enum DataOp {
-    /// Put `text` at the node `path`, adding the node (and the ones above it) as needed.
+    /// Put `text` at the node `path`, adding the node (and the ones above it) as needed. An
+    /// empty `text` clears an existing node but adds none to the written packet.
     Value { path: DataPath, text: String },
+    /// Put an empty value at the node `path`, adding the node (and the ones above it) as
+    /// needed, also in the written packet: a restored note's blank value must stay in the data,
+    /// or the packet would hold none and the note would show again.
+    Blank { path: DataPath },
     /// Make sure the node at `parent` has at least `count` children named `name` (a script
     /// added rows: the layout repeats the subform once per data instance).
     Instances { parent: DataPath, name: String, count: usize },
@@ -199,6 +204,7 @@ impl DataNode {
                     }
                 }
             }
+            DataOp::Blank { path } => self.apply(&DataOp::Value { path: path.clone(), text: String::new() }),
             DataOp::Instances { parent, name, count } => {
                 if let Some(&last) = count.checked_sub(1).as_ref() {
                     let mut path = parent.clone();

@@ -9694,3 +9694,21 @@ fn saved_notes_skip_names_a_repeating_subform_shares() {
         assert_eq!(w.value.as_deref(), Some("Prompt"));
     }
 }
+
+#[test]
+fn a_blank_op_keeps_its_node_in_the_written_data() {
+    use crate::data::{DataOp, write_data_ops};
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let missing = som_to_path("form[0].page1[0].restored[0]");
+    let qty = som_to_path("form[0].page1[0].qty[0]");
+    // An empty value adds no node to data that exists; a blank does, and clears one that holds text.
+    write_data_ops(&mut doc, &[DataOp::Value { path: qty.clone(), text: "5".into() }], None).unwrap();
+    write_data_ops(&mut doc, &[DataOp::Value { path: missing.clone(), text: String::new() }], None).unwrap();
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&missing), None);
+    let ops = [DataOp::Value { path: qty.clone(), text: "7".into() }, DataOp::Blank { path: missing.clone() }, DataOp::Blank { path: qty.clone() }];
+    write_data_ops(&mut doc, &ops, None).unwrap();
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&missing), Some(""));
+    assert_eq!(data.text_at(&qty), Some(""));
+}

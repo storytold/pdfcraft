@@ -338,7 +338,8 @@ impl Layouter<'_> {
     /// is the field's own (its SOM ends in the field) and `outer_para` the paragraph around it.
     /// Zero for anything else. A nameless field takes no part in data binding (XFA 3.3 p. 194),
     /// and its `ctx` ends in its parent: its text is the template's. So is a non-interactive
-    /// `match="none"` field's; an interactive one is measured by the data its widget shows.
+    /// `match="none"` field's (or its restored note's, which the data replaces on a reset); an
+    /// interactive one is measured by the data its widget shows.
     fn grown_text_height(&self, f: &Field, inner_w: f64, ctx: &Ctx, outer_para: &Para) -> f64 {
         if !f.grows_with_text() {
             return 0.0;

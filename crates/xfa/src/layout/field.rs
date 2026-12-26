@@ -130,7 +130,8 @@ impl Layouter<'_> {
             // Other kinds keep the template's value: an image field's data is the picture drawn
             // above, and a password's data must not be drawn in the clear.
             // A nameless or `match="none"` field takes no part in data binding: its text is the
-            // template's.
+            // template's, or the note restored from the form packet, which a reset replaces
+            // through the data.
             // A list's saved values, one per line, shown as the labels of the items they name.
             let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
             // A time's pattern, as its widget would show it: the display picture's, else the one

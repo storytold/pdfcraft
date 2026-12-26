@@ -120,7 +120,11 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
         match op {
             DataOp::Value { path, text } if !path.is_empty() => {
                 // An empty value clears an existing node and needs no new one.
-                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false });
+                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false, keep: false });
+            }
+            DataOp::Blank { path } if !path.is_empty() => {
+                // A blank value the packet must hold: the node is wanted though it is empty.
+                run.push(Want { som: path_som(path), path: path.clone(), text: String::new(), ensure: false, keep: true });
             }
             DataOp::Instances { parent, name, count } => {
                 let done = queued.entry((parent, name.as_str())).or_insert(0);
@@ -148,7 +152,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
                     *done += 1;
                     let mut path = parent.clone();
                     path.push((name.clone(), k));
-                    run.push(Want { som: format!("{name}[{k}]"), path, text: String::new(), ensure: true });
+                    run.push(Want { som: format!("{name}[{k}]"), path, text: String::new(), ensure: true, keep: false });
                 }
             }
             DataOp::Remove(path) if !path.is_empty() => {

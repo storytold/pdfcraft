@@ -178,6 +178,9 @@ pub(super) struct Want {
     pub(super) text: String,
     /// Create the node even for an empty value (an instance of a repeating subform).
     pub(super) ensure: bool,
+    /// Create the node even for an empty value (a restored note, whose blank must stay in the
+    /// data), and clear it when it exists.
+    pub(super) keep: bool,
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -234,7 +237,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        // A restored note cleared in its widget is data too: the node is made even though empty.
+        let keep = text.is_empty() && tpl.is_some_and(|t| crate::script::field_has_restored_note(t, &som));
+        out.push(Want { som, path, text, ensure: false, keep });
     }
     out
 }
