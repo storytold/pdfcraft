@@ -642,6 +642,8 @@ pub struct PdfCraftApp {
     /// Scan & OCR: the Recognize Text choices and the running job.
     pub ocr_draft: ocr_ui::OcrDraft,
     pub ocr_run: Option<ocr_ui::OcrRun>,
+    /// The document and page the open Remove recognized text dialog was opened on.
+    pub(crate) remove_text_target: Option<workflows::ocr_remove_ui::RemoveTarget>,
     pub ocr_batch: Option<std::sync::Arc<JobCount>>,
     /// Pages being recognized, by document.
     pub(crate) ocr_runs: Queue<DocId, Result<Vec<pdfcraft_engine::ocr::OcrPage>, String>>,

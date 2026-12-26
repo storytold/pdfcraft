@@ -78,6 +78,7 @@ fn count_inner(source: ExportSource, pages: &[usize], options: Options, mut prog
             tables: options.exclude_tables,
             code: options.exclude_code,
             images: options.exclude_images,
+            invisible: false,
             painted: false,
             mcids: excluded.remove(&page).unwrap_or_default(),
         };

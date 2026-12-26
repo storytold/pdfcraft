@@ -1673,8 +1673,9 @@ pub fn tools() -> Vec<ToolDef> {
             )),
         t("js_enabled", "JavaScript on or off", "Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript: set it with `enabled`, or read it. With JavaScript off, field scripts other than Acrobat's AF calls don't run.")
             .with(schema(json!({ "enabled": { "type": "boolean" } }), &[])),
-        t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages or force_ocr say otherwise; words overlapping existing text are omitted and counted as already_on_page. With output_mode \"editable\" nothing is applied: a NEW document of visible text at the recognised boxes is written to out (which must not be the source; empty pages stay blank). engine and strategy choose the readers (an engine that cannot run is an error named up front); the four preprocessing flags clean the raster first. region reads just that part of one page ([x0, y0, x1, y1] in points from the top-left of the displayed page). Returns each page's recognised text, word count or why it was skipped. Needs the engines (ocr_status). Searchable output is undoable as one step.")
+        t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages or force_ocr say otherwise; words overlapping existing text are omitted and counted as already_on_page. replace_invisible_text recognizes again over an earlier invisible layer and puts the new words in its place. With output_mode \"editable\" nothing is applied: a NEW document of visible text at the recognised boxes is written to out (which must not be the source; empty pages stay blank). engine and strategy choose the readers (an engine that cannot run is an error named up front); the four preprocessing flags clean the raster first. region reads just that part of one page ([x0, y0, x1, y1] in points from the top-left of the displayed page). Returns each page's recognised text, word count or why it was skipped. Needs the engines (ocr_status). Searchable output is undoable as one step.")
             .cmd("ocr.recognize")
+            .destructive()
             .with(schema(
                 json!({
                     "doc": doc(),
@@ -1690,10 +1691,22 @@ pub fn tools() -> Vec<ToolDef> {
                     "skip_text_pages": { "type": "boolean", "description": "Leave pages that already contain text alone (default true)." },
                     "skip_text_files": { "type": "boolean", "description": "Batch: leave whole files that already contain text alone (they come back skipped, not read)." },
                     "force_ocr": { "type": "boolean", "description": "Read pages and files even when the skip options would leave them alone (default false)." },
+                    "replace_invisible_text": { "type": "boolean", "description": "Recognize again where a page's only text is invisible (an earlier recognition's layer, from this app or another program): such a page is read even with skip_text_pages, and the new words replace the old layer in the same undoable step. Visible text still counts, and a page where nothing is found keeps its old layer. On a page that also shows text, read only with force_ocr or skip_text_pages false, the old layer is replaced too and the text that shows stays. Not with region: the old layer goes from the whole page (default false)." },
                     "auto_rotate": { "type": "boolean", "description": "Turn pages scanned sideways or upside down upright before reading (default false)." },
                     "deskew": { "type": "boolean", "description": "Straighten skewed text lines before reading (default false)." },
                     "denoise": { "type": "boolean", "description": "A 3×3 median filter against scan speckle (default false)." },
                     "binarize": { "type": "boolean", "description": "Sauvola binarization: ink to black, paper to white (default false)." },
+                }),
+                &["doc"],
+            )),
+        t("ocr_remove_text", "Remove recognized text", "Scan & OCR ▸ Remove recognized text: take the invisible text of an earlier recognition (from this app or another program) off the chosen pages, and leave the scan and everything that shows as it is. Only text that shows nothing goes. A page with no invisible text is reported as having none. A page whose invisible text cannot all go (drawn together with text that shows, marked with a replacement text, or in content that cannot be rewritten whole) is left exactly as it is and is listed under refused with the reason; the other pages are still done, and the call fails when every page it was given is refused. With check true nothing is changed: each page says what would happen. Needs permission to change the document. One undoable step.")
+            .cmd("ocr.remove_text")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "pages": pages("to clear (default: all)"),
+                    "check": { "type": "boolean", "description": "Only report what each page holds and what would happen; change nothing (default false)." }
                 }),
                 &["doc"],
             )),

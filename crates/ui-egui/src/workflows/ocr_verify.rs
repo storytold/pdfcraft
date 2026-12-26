@@ -698,8 +698,9 @@ impl OcrVerify {
                 self.review.applied_pages.insert(page);
                 // This apply is now the document's newest edit: the next page (or the final
                 // Accept) checks against the document as it stands after it, so only an edit
-                // made elsewhere in between makes it stale.
-                self.guard = session.ocr_guard(doc);
+                // made elsewhere in between makes it stale. The next page is written as this one
+                // was (replacing the earlier recognition, if this review does).
+                self.guard = session.renew_ocr_guard(&guard);
                 Ok(n)
             }
             Err(why) => {

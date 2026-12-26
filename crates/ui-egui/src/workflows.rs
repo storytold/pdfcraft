@@ -10,6 +10,7 @@ pub(super) mod files;
 pub(crate) mod job_count;
 pub(super) mod js_dialogs;
 pub(super) mod js_ui;
+pub(super) mod ocr_remove_ui;
 #[cfg(any(target_arch = "wasm32", test))]
 pub(super) mod ocr_route;
 pub(super) mod ocr_ui;

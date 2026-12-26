@@ -91,7 +91,7 @@ is applied (confidence-coloured boxes, corrections, a per-language user dictiona
 plain-text file in the preferences folder, so words added from a document persist on disk
 outside it until removed — Re-OCR of a region or a page, Accept/Reject), a
 multiple-file run writes searchable copies as it goes, and the automation tools `ocr_recognize`,
-`ocr_words`, `ocr_status` and `ocr_recognize_files` expose recognition headlessly.
+`ocr_words`, `ocr_status` and `ocr_recognize_files` expose recognition headlessly, and `ocr_remove_text` takes an earlier recognition's invisible text off chosen pages.
 `ocr_words` with `retain_review` returns a bounded session-local handle; `ocr_review_apply`
 applies text corrections at the stored original boxes through its stale-document guard,
 or discards the result. Empty corrections remove words. Searchable acceptance is one undo

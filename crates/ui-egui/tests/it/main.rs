@@ -67,6 +67,7 @@ mod min_window;
 mod object_properties;
 mod object_selection;
 mod ocr;
+mod ocr_remove;
 mod open_action;
 mod optimize;
 mod organize_drag;

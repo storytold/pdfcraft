@@ -257,6 +257,81 @@ fn editing_a_scanned_page_recognizes_its_text_first_and_only_once() {
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "recognized only once per page");
 }
 
+/// [`scan`] with an earlier recognition by another program over it: invisible text in a content
+/// stream of its own, without the mark this app's recognition carries, as programs that add a text
+/// layer to a scan write it.
+fn scan_with_earlier_layer() -> Vec<u8> {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream};
+    let mut doc = Document::open(Arc::new(scan())).unwrap();
+    let root = doc.root().unwrap();
+    let pages = doc.get(root).as_dict().and_then(|d| d.get(b"Pages")).and_then(Object::as_ref).unwrap();
+    let kids = doc.get(pages).as_dict().and_then(|d| d.get(b"Kids")).cloned().unwrap();
+    let page = match &*doc.resolve(&kids) {
+        Object::Array(kids) => kids.first().and_then(Object::as_ref).unwrap(),
+        _ => panic!("no pages"),
+    };
+    let page_dict = doc.get(page).as_dict().cloned().unwrap();
+    let mut resources = page_dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    let mut fonts = resources.get(b"Font").map(|f| doc.resolve(f)).and_then(|f| f.as_dict().cloned()).unwrap_or_default();
+    let mut font = Dict::new();
+    font.set(b"Type".to_vec(), Object::name("Font"));
+    font.set(b"Subtype".to_vec(), Object::name("Type1"));
+    font.set(b"BaseFont".to_vec(), Object::name("Helvetica"));
+    fonts.set(b"Earlier".to_vec(), Object::Ref(doc.add(Object::Dict(font))));
+    resources.set(b"Font".to_vec(), Object::Dict(fonts));
+    let layer = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q BT /Earlier 12 Tf 3 Tr 30 30 Td (earlier words) Tj ET Q")));
+    let contents = match page_dict.get(b"Contents").cloned() {
+        Some(Object::Array(mut list)) => {
+            list.push(Object::Ref(layer));
+            Object::Array(list)
+        }
+        Some(one) => Object::Array(vec![one, Object::Ref(layer)]),
+        None => Object::Ref(layer),
+    };
+    doc.update_dict(page, |d| {
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+        d.set(b"Contents".to_vec(), contents);
+    })
+    .unwrap();
+    pdfcraft_cos::write_incremental(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// A scan whose only text is an earlier recognition by another program: turning Edit on asks
+/// before reading it again. Keep the text leaves the page as it is; Recognize again puts the new
+/// words in the old layer's place, in one undoable step.
+#[test]
+fn editing_a_scan_with_an_earlier_recognition_asks_before_reading_it_again() {
+    if !pdfcraft_engine::ocr::available() {
+        eprintln!("skipped: OCR models not installed");
+        return;
+    }
+    let text = |h: &Harness<'static, PdfCraftApp>| {
+        let id = h.state().active_ids().unwrap().1;
+        export::Exporter::new(h.state().session.get(id).unwrap()).text_of(&[0]).unwrap()
+    };
+
+    let mut h = edit_harness(scan_with_earlier_layer());
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(6);
+    h.get_by_label("Keep the text").click();
+    h.run_steps(4);
+    assert!(h.state().ocr_run.is_none());
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "Keep the text changes nothing");
+    assert!(text(&h).contains("earlier words"));
+
+    let mut h = edit_harness(scan_with_earlier_layer());
+    let id = h.state().active_ids().unwrap().1;
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(6);
+    h.get_by_label("Recognize again").click();
+    h.run_steps(6);
+    assert!(h.state().ocr_run.is_none(), "finished");
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Recognize text"));
+    let after = text(&h);
+    assert!(!after.contains("earlier words") && after.contains("scanned"), "the new words replaced the old layer: {after:?}");
+}
+
 /// #6655: undoing the recognition Edit ran by itself leaves the scan without editable text, and
 /// Edit won't read it again, so the notice says how to get it back.
 #[test]
