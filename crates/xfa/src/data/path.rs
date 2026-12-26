@@ -52,9 +52,13 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.
-/// Unnamed containers (`#subform`) have no data node.
+/// Unnamed containers (`#subform`) and `$` steps (`$form.`) have no data node. A step without an
+/// index is `[0]`, and `\.` is a period inside a name (XFA 3.3 pp. 72-74, field names of a static
+/// form). A leading `form.` or `xfa.form.` is kept: without the template it can't be told from
+/// subforms of those names; [`data_path`] leaves it out when it names the Form DOM.
 pub fn som_to_path(som: &str) -> DataPath {
-    som.split('.')
+    som_steps(som)
+        .iter()
         .filter_map(|seg| {
             let seg = seg.trim();
             if seg.is_empty() || seg.starts_with('#') || seg.starts_with('$') {
@@ -69,6 +73,61 @@ pub fn som_to_path(som: &str) -> DataPath {
         .collect()
 }
 
+/// The steps of a SOM expression: split at each period but one escaped as `\.`, which belongs
+/// to the name it is in.
+fn som_steps(som: &str) -> Vec<String> {
+    let mut steps = Vec::new();
+    let mut step = String::new();
+    let mut chars = som.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '\\' if chars.peek() == Some(&'.') => {
+                chars.next();
+                step.push('.');
+            }
+            '.' => steps.push(std::mem::take(&mut step)),
+            _ => step.push(c),
+        }
+    }
+    steps.push(step);
+    steps
+}
+
+/// [`som_to_path`] of a SOM in `tpl`'s form, without leading `form` or `xfa.form` steps that
+/// name the Form DOM rather than subforms: ones the root subform's name follows
+/// (`form.PurchaseOrder.…`, XFA 3.3 p. 73). Under a root subform named `form` (or `xfa`) such
+/// a name reads two ways: `form[0].form[0].…` (or `xfa[0].form[0].…`) as the root and a child
+/// of it, the way Designer names them, or as the Form DOM and the root. The reading that
+/// reaches a template object wins, the root-subform one when both do; when neither does, the
+/// steps are kept if the root holds an object the next step names.
+fn form_path(tpl: &Template, som: &str) -> DataPath {
+    let mut path = som_to_path(som);
+    // `$form` already named the Form DOM, so the steps after it start at the root subform:
+    // `$form.form.form.Customer` is the root `form`'s child `form`'s field, never the root's.
+    if som_steps(som).first().is_some_and(|s| s.trim() == "$form") {
+        return path;
+    }
+    let root = tpl.root.common.name.as_deref();
+    let name = |i: usize| path.get(i).map(|(n, _)| n.as_str());
+    let prefix = match (name(0), name(1)) {
+        (Some("xfa"), Some("form")) => 2,
+        (Some("form"), _) => 1,
+        _ => 0,
+    };
+    let names_form_dom = prefix > 0
+        && root.is_some()
+        && name(prefix) == root
+        && match (template_node(tpl, &path).is_some(), template_node(tpl, &path[prefix..]).is_some()) {
+            (true, _) => false,
+            (false, true) => true,
+            (false, false) => !(name(0) == root && name(1).is_some_and(|n| named(&tpl.root.children, n, 0).is_some())),
+        };
+    if names_form_dom {
+        path.drain(..prefix);
+    }
+    path
+}
+
 /// The data path the object at `som` binds to: [`som_to_path`] without the areas on the way.
 /// An area is a named container in the form, so it is part of SOM expressions, but only
 /// subforms, exclusion groups and fields are data scopes: what an area holds binds under the
@@ -79,7 +138,7 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
     // The template children the next segment is looked up in; `None` until the root matched,
     // and again once a segment is not a container the template has.
     let mut level: Option<&[Node]> = None;
-    let segments = som_to_path(som);
+    let segments = form_path(tpl, som);
     let page_area_index = page_area_index(tpl, &segments);
     for (i, (name, index)) in segments.into_iter().enumerate() {
         // A page area's SOM index is the page made from it; see [`page_area_index`].
@@ -204,7 +263,11 @@ pub(crate) fn template_field<'a>(tpl: &'a Template, som: &str) -> Option<&'a Fie
 /// instance of, found as [`template_field`] finds a field. `None` for the root and for a button
 /// of an exclusion group.
 pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a Node> {
-    let path = som_to_path(som);
+    template_node(tpl, &form_path(tpl, som))
+}
+
+/// The template object a path from the root subform names, as [`template_object`] finds it.
+fn template_node<'a>(tpl: &'a Template, path: &[(String, usize)]) -> Option<&'a Node> {
     let ((root, _), rest) = path.split_first()?;
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
