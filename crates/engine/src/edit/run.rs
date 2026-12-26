@@ -195,6 +195,12 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::EditPageImage { .. }
         | Edit::Flatten { .. }
         | Edit::FlattenFillSign
+        | Edit::SetLayerProperties { .. }
+        | Edit::AddLayer { .. }
+        | Edit::AddLayerFolder { .. }
+        | Edit::RenameLayerFolder { .. }
+        | Edit::RemoveLayerFolder { .. }
+        | Edit::MoveLayerEntry { .. }
         // It changes the pages' content, not only which pages there are (Table 22, bit 4).
         | Edit::ScalePages { .. } => {
             if p.modify() {
@@ -732,6 +738,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_organize::add_bookmark_at(doc, parent, *index, title, *page, *left, *top)?;
         }
         Edit::RenameBookmark { path, title } => pdfcraft_organize::rename_bookmark(doc, path, title)?,
+        Edit::SetLayerProperties { layers, edit } => set_layer_properties(doc, layers, edit)?,
+        Edit::AddLayer { name, edit } => pdfcraft_layers::add_layer(doc, name, edit).map(drop)?,
+        Edit::AddLayerFolder { label, dest } => pdfcraft_layers::add_folder(doc, label, *dest).map(drop)?,
+        Edit::RenameLayerFolder { row, label } => pdfcraft_layers::rename_folder(doc, *row, label).map(drop)?,
+        Edit::RemoveLayerFolder { row } => pdfcraft_layers::remove_folder(doc, *row).map(drop)?,
+        Edit::MoveLayerEntry { row, dest } => pdfcraft_layers::move_entry(doc, *row, *dest).map(drop)?,
         Edit::DeleteBookmark { path } => pdfcraft_organize::delete_bookmark(doc, path)?,
         Edit::MoveBookmark { from, to_parent, index } => {
             pdfcraft_organize::move_bookmark(doc, from, to_parent, *index)?;
@@ -1417,4 +1429,14 @@ fn run_batch(doc: &mut pdfcraft_cos::Document, edits: &[Edit], cx: &mut EditCtx)
         }
     }
     Ok(())
+}
+
+/// Apply one layer edit to each of `layers` (object number, generation).
+fn set_layer_properties(
+    doc: &mut pdfcraft_cos::Document,
+    layers: &[(u32, u16)],
+    edit: &pdfcraft_layers::LayerEdit,
+) -> Result<(), pdfcraft_layers::LayerError> {
+    let layers: Vec<_> = layers.iter().map(|&(num, generation)| pdfcraft_cos::ObjRef::new(num, generation)).collect();
+    pdfcraft_layers::set_properties_all(doc, &layers, edit)
 }

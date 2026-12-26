@@ -1167,6 +1167,53 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, its state when the document opens (visible: the layer's saved initial state; changing it also shows or hides the layer in the current session's view, while an unchanged one leaves the view as it is, so use layer_set for the view alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "name": { "type": "string", "description": "A new name; not empty." },
+                    "visible": { "type": "boolean", "description": "Sets the layer's state when the document opens (saved with the file). Changing it also applies it to the current session's view; layer_set changes the view alone." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "layer"],
+            )),
+        t("layer_add", "New layer", "Add an empty layer (optional content group) to the document, listed after the others, with the given properties; it shows when the file opens unless visible is false. Content is not moved onto it.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "name": { "type": "string", "description": "Its name; not empty." },
+                    "visible": { "type": "boolean", "description": "Shown when the file opens; default true." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "name"],
+            )),
+        t("layer_folder", "Layer folder", "Add, rename or remove a folder in the Layers panel's arrangement (the default configuration's /Order). Rows are numbered from 1 as doc_info's layer_order lists them. add puts a new empty folder at the end, or before the row `before`, or at the end of the folder `into`; rename and remove take the folder's `row`; removing a folder keeps what it held, one level up. A file with no arrangement first gets one listing every layer. Entries the panel shows no row for are kept. Edits to the file, undoable; a layer's state (visible, locked) is not touched.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "action": { "type": "string", "enum": ["add", "rename", "remove"] },
+                    "label": { "type": "string", "description": "The folder's name (add, rename); not empty, at most 256 characters." },
+                    "row": { "type": "integer", "description": "The folder's 1-based row (rename, remove)." },
+                    "before": { "type": "integer", "description": "add: put it before this 1-based row, at that row's level." },
+                    "into": { "type": "integer", "description": "add: put it at the end of this 1-based folder row." }
+                }),
+                &["doc", "action"],
+            )),
+        t("layer_move", "Move layer", "Move a layer (with its sublayers) or a folder (with what it holds) in the Layers panel's arrangement, reordering it or putting it into or out of a folder. Rows are numbered from 1 as doc_info's layer_order lists them. With neither before nor into it goes to the end of the list. A folder can't move into itself. A locked layer can be moved: the lock stops changing its visibility, and the move leaves its state as it is. Edits to the file, undoable.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "row": { "type": "integer", "description": "The 1-based row to move." },
+                    "before": { "type": "integer", "description": "Put it before this 1-based row, at that row's level." },
+                    "into": { "type": "integer", "description": "Put it at the end of this 1-based folder row." }
+                }),
+                &["doc", "row"],
+            )),
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
