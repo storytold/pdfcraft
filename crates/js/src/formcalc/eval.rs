@@ -210,9 +210,14 @@ impl Interp<'_> {
 
     /// Argument `i` as a number, or `None` when it is null (`null`, an empty field, an argument
     /// left out): a numeric built-in returns null for a null mandatory argument (XFA 3.3, the
-    /// Returns of Abs, Ceil, Floor, Mod and Round), where the operators read it as 0.
+    /// Returns of Abs, Ceil, Floor, Mod and Round), where the operators read it as 0. A list (an
+    /// unindexed repeated field) is read through its first item, as `to_num` reads it, so that
+    /// item decides nullness too.
     pub(super) fn arg_num_or_null(&mut self, args: &[Expr], i: usize) -> R<Option<f64>> {
-        let v = self.arg(args, i)?;
+        let mut v = self.arg(args, i)?;
+        while let Val::List(items) = v {
+            v = items.into_iter().next().unwrap_or(Val::Null);
+        }
         Ok(if self.is_null(&v) { None } else { Some(self.to_num(&v)) })
     }
 

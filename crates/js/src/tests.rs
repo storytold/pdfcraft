@@ -1874,6 +1874,23 @@ mod formcalc {
         assert_eq!(calc("Round(2.345, null)"), "2");
         assert_eq!(calc("5 + null + 3"), "8");
         assert_eq!(calc("Abs(total) + 1"), "1");
+        // An unindexed repeated field is a list read through its first instance, so the
+        // numeric built-ins are null when that instance is empty, even if a later one is
+        // filled (#10159); with the first instance filled they read it, as before.
+        assert_eq!(calc("Abs(table.row.amount)"), "10");
+        for script in [
+            "Abs(table.row.amount)",
+            "Ceil(table.row.amount)",
+            "Floor(table.row.amount)",
+            "Mod(table.row.amount, 3)",
+            "Mod(7, table.row.amount)",
+            "Round(table.row.amount)",
+            "Round(table.row.amount, 2)",
+        ] {
+            let blank_first = format!("table.row[0].amount.rawValue = \"\"\n{script}");
+            assert_eq!(calc(&blank_first), "", "{script}");
+            assert_eq!(calc(&format!("{blank_first} == null")), "1", "{script}");
+        }
     }
 
     #[test]
