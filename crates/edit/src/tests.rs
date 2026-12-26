@@ -20122,3 +20122,228 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+/// A page of one Courier line, for the column tests below.
+fn column_test_doc(content: &str) -> Document {
+    let mut doc = text_page(content);
+    let r = pdfcraft_cos::ObjRef::new(5, 0);
+    let mut font = doc.get(r).as_dict().unwrap().clone();
+    font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name("Courier"));
+    doc.set(r, pdfcraft_cos::Object::Dict(font));
+    doc
+}
+
+/// The x of `word`'s ink, wherever it is among `lines`.
+fn column_word_x(lines: &[TextLine], word: &str) -> f64 {
+    for line in lines {
+        let words: Vec<&str> = line.text.split_whitespace().collect();
+        if let Some(i) = words.iter().position(|w| *w == word) {
+            return line.ink[i][0];
+        }
+    }
+    panic!("{word} not found in {:?}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
+}
+
+/// A page whose `/Rotate` turns the display: user space is unchanged, so the column stays too.
+#[test]
+fn a_rotated_page_keeps_the_next_column() {
+    let content = "BT /F1 7 Tf 20 700 Td (           ALPHA B            STUDENT NUMBER : 1) Tj ET";
+    for rotate in [90, 180, 270] {
+        let mut doc = column_test_doc(content);
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), pdfcraft_cos::Object::Int(rotate))).unwrap();
+        let before = text::text_lines(&doc, 0).unwrap();
+        let x_before = column_word_x(&before, "STUDENT");
+        let edited = before[0].text.replace("ALPHA B", "ALPHA B C");
+        text::replace_block(&mut doc, 0, 0, &edited).unwrap();
+        let after = reopen(&doc);
+        let x_after = column_word_x(&text::text_lines(&after, 0).unwrap(), "STUDENT");
+        assert!((x_after - x_before).abs() < 0.01, "rotate {rotate}: STUDENT moved from {x_before} to {x_after}");
+    }
+}
+
+/// A `TJ` kern already in the source moves the column without changing the text: the anchor
+/// reads the drawn position, not the text width.
+#[test]
+fn a_column_after_existing_kerning_keeps_its_x() {
+    let content = "BT /F1 7 Tf 20 700 Td [(ALPHA B) 500 (            STUDENT NUMBER : 1)] TJ ET";
+    let mut doc = column_test_doc(content);
+    let before = text::text_lines(&doc, 0).unwrap();
+    let x_before = column_word_x(&before, "STUDENT");
+    let edited = before[0].text.replace("ALPHA B", "ALPHA B C");
+    text::replace_block(&mut doc, 0, 0, &edited).unwrap();
+    let after = reopen(&doc);
+    let x_after = column_word_x(&text::text_lines(&after, 0).unwrap(), "STUDENT");
+    assert!((x_after - x_before).abs() < 0.01, "STUDENT moved from {x_before} to {x_after}");
+}
+
+/// Every column after the edit keeps its x, not only the first gap.
+#[test]
+fn two_columns_after_an_edit_keep_their_x() {
+    let content = "BT /F1 7 Tf 20 700 Td (           ALPHA B          MID COL          STUDENT NUMBER : 1) Tj ET";
+    for word in ["MID", "STUDENT"] {
+        let mut doc = column_test_doc(content);
+        let before = text::text_lines(&doc, 0).unwrap();
+        let x_before = column_word_x(&before, word);
+        let edited = before[0].text.replace("ALPHA B", "ALPHA B C");
+        text::replace_block(&mut doc, 0, 0, &edited).unwrap();
+        let after = reopen(&doc);
+        let x_after = column_word_x(&text::text_lines(&after, 0).unwrap(), word);
+        assert!((x_after - x_before).abs() < 0.01, "{word} moved from {x_before} to {x_after}");
+    }
+}
+
+/// Horizontal scale, character spacing and word spacing are part of the advance.
+#[test]
+fn a_scaled_or_spaced_row_keeps_the_next_column() {
+    for state in ["80 Tz", "1 Tc", "2 Tw", "80 Tz 1 Tc 2 Tw"] {
+        let content = format!("BT /F1 7 Tf {state} 20 700 Td (ALPHA B            STUDENT NUMBER : 1) Tj ET");
+        let mut doc = column_test_doc(&content);
+        let before = text::text_lines(&doc, 0).unwrap();
+        let x_before = column_word_x(&before, "STUDENT");
+        let edited = before[0].text.replace("ALPHA B", "ALPHA B C");
+        text::replace_block(&mut doc, 0, 0, &edited).unwrap();
+        let after = reopen(&doc);
+        let x_after = column_word_x(&text::text_lines(&after, 0).unwrap(), "STUDENT");
+        assert!((x_after - x_before).abs() < 0.01, "{state}: STUDENT moved from {x_before} to {x_after}");
+    }
+}
+
+/// A turned row (a quarter-turn text matrix, as a landscape sheet plotted on portrait paper
+/// has) keeps its next column too: the anchor moves along the baseline, not the page's x axis.
+#[test]
+fn a_turned_row_keeps_the_next_column() {
+    let content = "BT /F1 7 Tf 0 -1 1 0 300 700 Tm (           ALPHA B            STUDENT NUMBER : 1) Tj ET";
+
+    fn word_along(line: &TextLine, word: &str) -> f64 {
+        let words: Vec<&str> = line.text.split_whitespace().collect();
+        let i = words.iter().position(|w| *w == word).unwrap();
+        let [x0, y0, x1, y1] = line.ink[i];
+        // The `0 -1 1 0 Tm` above turns the text a quarter, so its baseline runs down.
+        let (dx, dy) = (0.0, -1.0);
+        let [ox, oy] = line.baseline();
+        ((x0 - ox) * dx + (y0 - oy) * dy).min((x1 - ox) * dx + (y1 - oy) * dy)
+    }
+
+    for path in ["line", "block"] {
+        let mut doc = text_page(content);
+        let r = pdfcraft_cos::ObjRef::new(5, 0);
+        let mut font = doc.get(r).as_dict().unwrap().clone();
+        font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name("Courier"));
+        doc.set(r, pdfcraft_cos::Object::Dict(font));
+
+        let before = text::text_lines(&doc, 0).unwrap();
+        let x_before = word_along(&before[0], "STUDENT");
+        let edited = before[0].text.replace("ALPHA B", "ALPHA B C");
+        match path {
+            "line" => text::replace_line(&mut doc, 0, 0, &edited).unwrap(),
+            _ => text::replace_block(&mut doc, 0, 0, &edited).unwrap(),
+        };
+        let reopened = reopen(&doc);
+        let after = text::text_lines(&reopened, 0).unwrap();
+        let x_after = word_along(&after[0], "STUDENT");
+        assert!((x_after - x_before).abs() < 0.01, "{path}: STUDENT moved along its baseline from {x_before} to {x_after}");
+    }
+}
+
+/// A second edit of an already anchored row must keep the column where the first one put it.
+#[test]
+fn a_second_edit_keeps_the_anchored_column() {
+    let content = "BT /F1 7 Tf 20 700 Td (           ALPHA B            STUDENT NUMBER : 1) Tj ET";
+
+    fn word_x(lines: &[TextLine], word: &str) -> f64 {
+        for line in lines {
+            let words: Vec<&str> = line.text.split_whitespace().collect();
+            if let Some(i) = words.iter().position(|w| *w == word) {
+                return line.ink[i][0];
+            }
+        }
+        panic!("{word} not found");
+    }
+
+    for face in ["Courier", "Helvetica"] {
+        for path in ["line", "block"] {
+            let mut doc = text_page(content);
+            let r = pdfcraft_cos::ObjRef::new(5, 0);
+            let mut font = doc.get(r).as_dict().unwrap().clone();
+            font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name(face));
+            doc.set(r, pdfcraft_cos::Object::Dict(font));
+
+            let x_before = word_x(&text::text_lines(&doc, 0).unwrap(), "STUDENT");
+            let first = text::text_lines(&doc, 0).unwrap()[0].text.replace("ALPHA B", "ALPHA B C");
+            match path {
+                "line" => text::replace_line(&mut doc, 0, 0, &first).unwrap(),
+                _ => text::replace_block(&mut doc, 0, 0, &first).unwrap(),
+            };
+
+            let mut doc = reopen(&doc);
+            let second = text::text_lines(&doc, 0).unwrap()[0].text.replace("ALPHA B C", "ALPHA B CD");
+            match path {
+                "line" => text::replace_line(&mut doc, 0, 0, &second).unwrap(),
+                _ => text::replace_block(&mut doc, 0, 0, &second).unwrap(),
+            };
+
+            let after = reopen(&doc);
+            let x_after = word_x(&text::text_lines(&after, 0).unwrap(), "STUDENT");
+            assert!((x_after - x_before).abs() < 0.01, "{face}/{path}: STUDENT moved from {x_before} to {x_after} after a second edit");
+        }
+    }
+}
+
+/// The adjustment that keeps a column in place must not garble the text extraction: a word
+/// after a negative TJ adjustment was read as `A  g e`.
+#[test]
+fn an_anchored_column_still_extracts_its_words() {
+    let mut doc = text_page("BT /F1 12 Tf 72 700 Td (Name: John      Age: 30 Dept: Sales) Tj ET");
+    text::replace_block(&mut doc, 0, 0, "Name: Johnny      Age: 30 Dept: Sales").unwrap();
+    let reopened = reopen(&doc);
+    let text: String = text::text_lines(&reopened, 0).unwrap().iter().map(|l| l.text.clone()).collect::<Vec<_>>().join(" ");
+    assert!(text.contains("Age: 30"), "{text:?}");
+}
+
+/// A name edited inside a space-padded column line must not move the next column, on either
+/// the low-level line rewrite or the paragraph rewrite the UI uses.
+#[test]
+fn editing_a_space_aligned_field_keeps_the_next_column() {
+    // A wider field shrinks the gap, a narrower one grows it: both keep the column.
+    let cases = [
+        ("BT /F1 7 Tf 20 700 Td (           ALPHA B            STUDENT NUMBER : 1) Tj ET", "ALPHA B", "ALPHA B C"),
+        ("BT /F1 7 Tf 20 700 Td (           ALPHA B CDE  STUDENT NUMBER : 1) Tj ET", "ALPHA B CDE", "ALPHA B"),
+    ];
+
+    fn word_x(lines: &[TextLine], word: &str) -> f64 {
+        for line in lines {
+            let words: Vec<&str> = line.text.split_whitespace().collect();
+            if let Some(i) = words.iter().position(|w| *w == word) {
+                return line.ink[i][0];
+            }
+        }
+        panic!("{word} not found in {:?}", lines.iter().map(|l| l.text.as_str()).collect::<Vec<_>>());
+    }
+
+    for (content, from, to) in cases {
+        // Courier is monospaced and Helvetica is not: the anchor has to measure both.
+        for face in ["Courier", "Helvetica"] {
+            for path in ["line", "block"] {
+                let mut doc = text_page(content);
+                let r = pdfcraft_cos::ObjRef::new(5, 0);
+                let mut font = doc.get(r).as_dict().unwrap().clone();
+                font.set(b"BaseFont".to_vec(), pdfcraft_cos::Object::name(face));
+                doc.set(r, pdfcraft_cos::Object::Dict(font));
+
+                let before = text::text_lines(&doc, 0).unwrap();
+                let x_before = word_x(&before, "STUDENT");
+                let edited = before[0].text.replace(from, to);
+                match path {
+                    "line" => text::replace_line(&mut doc, 0, 0, &edited).unwrap(),
+                    _ => text::replace_block(&mut doc, 0, 0, &edited).unwrap(),
+                };
+
+                let reopened = reopen(&doc);
+                let after = text::text_lines(&reopened, 0).unwrap();
+                let x_after = word_x(&after, "STUDENT");
+                assert!((x_after - x_before).abs() < 0.01, "{face}/{path}: {from:?} -> {to:?}: STUDENT moved from {x_before} to {x_after}");
+            }
+        }
+    }
+}

@@ -44,6 +44,134 @@ fn refuse_clipping_text(lines: &[TextLine], dropped: &std::collections::HashSet<
     Ok(())
 }
 
+/// The font and text state a rewritten show is measured in.
+struct ShowText<'a> {
+    metrics: &'a Metrics,
+    size: f64,
+    space: f64,
+    char_spacing: f64,
+    word_spacing: f64,
+    /// `Tz / 100`: glyph advances scale with it, a `Td` does not.
+    scale: f64,
+}
+
+/// The line whose words were actually drawn, for their real along-baseline position.
+struct Drawn<'a> {
+    line: &'a TextLine,
+}
+
+/// How to write a rewritten show so the text after an edited span keeps its x: the end of the
+/// head, the start of the words after the gap, how many spaces to write in it, and how far to
+/// move forward for the rest. `None` when nothing changed, when the font cannot encode the
+/// text, or when no column gap can absorb the change, so the caller keeps a plain show (and
+/// the following text moves with it).
+///
+/// The caller shows the head, moves with a `Td`, writes the spaces and shows the rest, then
+/// restores the `Td`: a `TJ` adjustment next to a word is not read as a gap when the text is
+/// extracted, and a backward move made the extractor split the word before it.
+fn anchor_split(ctx: &ShowText<'_>, old: &str, new: &str, drawn: Option<Drawn<'_>>) -> Option<(usize, usize, usize, f64)> {
+    let ShowText { metrics, size, space, char_spacing, word_spacing, scale } = *ctx;
+    if scale.abs() < 1e-9 {
+        return None;
+    }
+    let width = |text: &str| source_width(metrics, text, size, space, char_spacing, word_spacing);
+    let old_chars: Vec<char> = old.trim_end().chars().collect();
+    let new_chars: Vec<char> = new.trim_end().chars().collect();
+    let prefix = old_chars.iter().zip(&new_chars).take_while(|(a, b)| a == b).count();
+    let limit = old_chars.len().min(new_chars.len()).saturating_sub(prefix);
+    let suffix = old_chars.iter().rev().zip(new_chars.iter().rev()).take(limit).take_while(|(a, b)| a == b).count();
+    let split = new_chars.len() - suffix;
+    let old_mid: String = old_chars[prefix..old_chars.len() - suffix].iter().collect();
+    let new_mid: String = new_chars[prefix..split].iter().collect();
+    // A word the font cannot encode has no width to read: refuse rather than guess.
+    if metrics.encode(&old_mid).is_none() || metrics.encode(&new_mid).is_none() {
+        return None;
+    }
+    let delta = width(&new_mid) - width(&old_mid);
+    if delta.abs() < 1e-6 {
+        return None;
+    }
+    // The first column boundary whose own gap can absorb the whole change: earlier gaps do not
+    // help, since the words between them move with the edit.
+    let mut at = split;
+    // `split` can fall inside a run of spaces (the common suffix may start at its second
+    // space): back up to the run's start so the gap is measured whole.
+    while at > 0 && new_chars[at - 1] == ' ' {
+        at -= 1;
+    }
+    let mut found = false;
+    while at < new_chars.len() {
+        if new_chars[at] == ' ' {
+            let run: String = new_chars[at..].iter().take_while(|c| **c == ' ').collect();
+            let len = run.chars().count();
+            // The gap must be a column in the source too: a space typed into a sentence is
+            // meant to show. Characters from the common suffix stand at the same place in
+            // both texts, so read the whole source run around that place.
+            let old_at = old_chars.len().checked_sub(new_chars.len() - at);
+            let source_gap = old_at.map_or(0, |i| {
+                let before = old_chars.get(..i).map_or(0, |p| p.iter().rev().take_while(|c| **c == ' ').count());
+                let after = old_chars.get(i..).map_or(0, |p| p.iter().take_while(|c| **c == ' ').count());
+                before + after
+            });
+            // One space is ordinary word spacing; a column gap is wider. A narrower edit can
+            // always be moved back right (the gap grows), so only a wider one needs the room.
+            // The text after the gap must exist: the run alone is nothing to keep in place.
+            if len >= 2 && source_gap >= 2 && (delta < 0.0 || width(&run) >= delta + 1e-6) && new_chars[at + len..].iter().any(|c| *c != ' ') {
+                found = true;
+                break;
+            }
+            at += len;
+        } else {
+            at += 1;
+        }
+    }
+    if !found {
+        return None;
+    }
+    // Keep the next word at its source x by writing the gap again: as many spaces as fit,
+    // then a forward `Td` for the rest. A forward move never overlaps a glyph, while a
+    // backward one made the extractor split the word before it.
+    let run: String = new_chars[at..].iter().take_while(|c| **c == ' ').collect();
+    let source_at = old_chars.len().checked_sub(new_chars.len() - at)?;
+    let source_run = old_chars.get(source_at..).map_or(0, |p| p.iter().take_while(|c| **c == ' ').count());
+    let source_word: String = old_chars[..source_at + source_run].iter().collect();
+    metrics.encode(&source_word)?;
+    // Where the next word was really drawn, not where its text width says: an earlier
+    // anchored edit moved the pen without changing the extracted text.
+    let mut source_word_x = width(&source_word);
+    if let Some(Drawn { line }) = drawn {
+        // The box is in user space: project it onto the baseline, so a turned line (a page
+        // rotated a quarter, say) measures along its own text direction.
+        let k = line.origin.k;
+        let (dir_x, dir_y) = line.direction();
+        let [origin_x, origin_y] = line.baseline();
+        let along = |p: [f64; 2]| (p[0] - origin_x) * dir_x + (p[1] - origin_y) * dir_y;
+        let all: String = old_chars.iter().collect();
+        let before: String = old_chars[..source_at + source_run].iter().collect();
+        let word = before.split_whitespace().count();
+        if k.abs() > 1e-9
+            && line.ink.len() == all.split_whitespace().count()
+            && let Some(box_) = line.ink.get(word)
+        {
+            // Advances are scaled by `Tz`, so undo it to compare with the text widths.
+            source_word_x = along([box_[0], box_[1]]).min(along([box_[2], box_[3]])) / (k * scale);
+        }
+    }
+    let head: String = new_chars[..at].iter().collect();
+    let need = source_word_x - width(&head);
+    let space_width = width(" ");
+    if need < -1e-6 || space_width <= 0.0 {
+        return None;
+    }
+    let spaces = (need / space_width).floor() as usize;
+    // `Td` moves from the line matrix, not from the pen, and is not scaled by `Tz`: this is
+    // the absolute text-space position the spaces start at, and where the pen goes back to.
+    let move_to = (source_word_x - spaces as f64 * space_width) * scale;
+    let head_end: usize = head.len();
+    let tail_start = head_end + run.len();
+    Some((head_end, tail_start, spaces, move_to))
+}
+
 /// [`replace_line`] with the most unique characters one generated font may hold (tests lower it).
 pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usize, text: &str, max_glyphs: usize) -> Result<LineEdit, EditError> {
     let text = text.replace(row_break, " ");
@@ -75,14 +203,43 @@ pub(crate) fn replace_line_with_limit(doc: &mut Document, page: usize, line: usi
     // ' and " also move to the next line (and " sets the spacing); keep that.
     replacement.extend(ops.get(first).map(show_side_effects).unwrap_or_default());
     match reused {
-        Some(metrics) => replacement.extend(source_show(
-            metrics,
-            &shown,
-            target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size),
-            source_space(doc, &fonts_res, metrics),
-            target.origin.state.char_spacing,
-            target.origin.state.word_spacing,
-        )?),
+        Some(metrics) => {
+            let size = target.origin.state.font.as_ref().map_or(target.size, |(_, size)| *size);
+            let space = source_space(doc, &fonts_res, metrics);
+            // Reordered text (bidi or Indic visual order) has no plain advance to split.
+            let anchored = (shown == text && !visual_indic)
+                .then(|| {
+                    let ctx = ShowText {
+                        metrics,
+                        size,
+                        space,
+                        char_spacing: target.origin.state.char_spacing,
+                        word_spacing: target.origin.state.word_spacing,
+                        scale: target.origin.state.scale,
+                    };
+                    let drawn = Drawn { line: &target };
+                    anchor_split(&ctx, &target.text, &shown, Some(drawn))
+                })
+                .flatten();
+            match anchored {
+                Some((head_end, tail_start, spaces, move_to)) => {
+                    let (head, tail) = (&shown[..head_end], &shown[tail_start..]);
+                    let (cs, ws) = (target.origin.state.char_spacing, target.origin.state.word_spacing);
+                    replacement.extend(source_show(metrics, head, size, space, cs, ws)?);
+                    if spaces > 0 || move_to.abs() > 1e-9 {
+                        replacement.push(Op::new("Td", vec![pdfcraft_content::num(move_to), pdfcraft_content::num(0.0)]));
+                        replacement.extend(source_show(metrics, &" ".repeat(spaces), size, space, cs, ws)?);
+                        replacement.extend(source_show(metrics, tail, size, space, cs, ws)?);
+                        replacement.push(Op::new("Td", vec![pdfcraft_content::num(-move_to), pdfcraft_content::num(0.0)]));
+                    } else {
+                        replacement.extend(source_show(metrics, tail, size, space, cs, ws)?);
+                    }
+                }
+                None => {
+                    replacement.extend(source_show(metrics, &shown, size, space, target.origin.state.char_spacing, target.origin.state.word_spacing)?)
+                }
+            }
+        }
         None => {
             let fallback_shown = crate::bidi::to_visual(&text);
             if needs_type3(&text) {
@@ -804,6 +961,8 @@ impl Alignment {
 /// Everything the wrapped lines of one paragraph are written with.
 struct LineWriter<'a> {
     source_name: &'a str,
+    /// The paragraph's rows as they were, for keeping columns after an edited span.
+    old_rows: Vec<String>,
     partial_chars: Option<&'a HashSet<char>>,
     advance: &'a Advance<'a>,
     alignment: Alignment,
@@ -822,6 +981,15 @@ struct LineWriter<'a> {
     char_spacing: f64,
     lead: f64,
     shear: f64,
+    /// The paragraph is underlined: its underline is measured from the unanchored width.
+    underline: bool,
+    /// The draft has as many hard rows as the source, so row `i` is source row `i`.
+    rows_match: bool,
+    /// The line's font writes vertically: its glyphs move down, not right.
+    vertical: bool,
+    /// The source lines and the block's rows of them, for the drawn x of a kept word.
+    lines: &'a [TextLine],
+    block_rows: &'a [Vec<usize>],
 }
 
 /// Where a wrapped line stands in its paragraph.
@@ -832,6 +1000,8 @@ struct LineRow {
     /// The gap before the line, beyond the line step: set only on a paragraph's first line after
     /// the first (see [`paragraph_gaps`]).
     gap: f64,
+    /// The line is one chunk of a wrapped row (either side of the wrap).
+    split: bool,
 }
 
 /// What carries over from one line to the next.
@@ -937,12 +1107,56 @@ impl LineWriter<'_> {
             let indic_line = if metrics.visual_order { crate::indic::to_visual(&visual) } else { visual };
             ops.extend(source_show(metrics, &indic_line, self.size, self.space, self.char_spacing, tw + stretch)?);
         } else {
-            // Stretched without word spacing: shown up to and including each space, then moved on.
-            let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
-            for piece in pieces {
-                self.show_piece(piece, line, tw, cursor, ops)?;
-                if stretch > 0.0 && piece.ends_with(' ') {
-                    ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * stretch / self.size)])]));
+            let anchored_metrics = self.source.filter(|m| {
+                self.partial_chars.is_none()
+                    && !soft
+                    && tw == 0.0
+                    && stretch == 0.0
+                    && !m.visual_order
+                    && line_align.is_none()
+                    && !self.underline
+                    && self.rows_match
+                    // A wrapped row is written in chunks; one chunk is not the row.
+                    && !pos.split
+                    // Right-to-left text is written in visual order, and a sheared or
+                    // vertical line has no plain horizontal advance to split.
+                    && !self.alignment.rtl
+                    && self.shear.abs() < 1e-9
+                    && !self.vertical
+            });
+            let anchored = anchored_metrics.and_then(|metrics| {
+                let old = self.old_rows.get(row)?;
+                let ctx =
+                    ShowText { metrics, size: self.size, space: self.space, char_spacing: self.char_spacing, word_spacing: 0.0, scale: self.scale };
+                let drawn = self.block_rows.get(row).filter(|r| r.len() == 1).and_then(|r| self.lines.get(r[0])).map(|l| Drawn { line: l });
+                anchor_split(&ctx, old.trim_end(), visual.trim_end(), drawn)
+            });
+            match (anchored_metrics, anchored) {
+                (Some(metrics), Some((head_end, tail_start, spaces, move_to))) => {
+                    if cursor.shown_font != self.source_name {
+                        ops.push(Op::new("Tf", vec![Object::name(self.source_name), n(self.size)]));
+                        cursor.shown_font = self.source_name.to_owned();
+                    }
+                    let (head, tail) = (&visual[..head_end], &visual[tail_start..]);
+                    ops.extend(source_show(metrics, head, self.size, self.space, self.char_spacing, tw)?);
+                    if spaces > 0 || move_to.abs() > 1e-9 {
+                        ops.push(Op::new("Td", vec![n(move_to), n(0.0)]));
+                        ops.extend(source_show(metrics, &" ".repeat(spaces), self.size, self.space, self.char_spacing, tw)?);
+                        ops.extend(source_show(metrics, tail, self.size, self.space, self.char_spacing, tw)?);
+                        ops.push(Op::new("Td", vec![n(-move_to), n(0.0)]));
+                    } else {
+                        ops.extend(source_show(metrics, tail, self.size, self.space, self.char_spacing, tw)?);
+                    }
+                }
+                _ => {
+                    // Stretched without word spacing: shown up to and including each space, then moved on.
+                    let pieces: Vec<&str> = if stretch > 0.0 { visual.split_inclusive(' ').collect() } else { vec![visual.as_str()] };
+                    for piece in pieces {
+                        self.show_piece(piece, line, tw, cursor, ops)?;
+                        if stretch > 0.0 && piece.ends_with(' ') {
+                            ops.push(Op::new("TJ", vec![Object::Array(vec![n(-1000.0 * stretch / self.size)])]));
+                        }
+                    }
                 }
             }
         }
@@ -1003,7 +1217,9 @@ impl LineWriter<'_> {
                 // Every line but the last is justified: a line break in the draft separates the rows
                 // of one paragraph, as the paragraph editor sends them, not paragraphs.
                 let last = i + 1 >= wrapped.len();
-                let pos = LineRow { last, gap: gaps.get(i).copied().unwrap_or(0.0) };
+                // The first chunk of a wrapped row is hard too: neither is the whole row.
+                let split = *soft || wrapped.get(i + 1).is_some_and(|(_, next, _)| *next);
+                let pos = LineRow { last, gap: gaps.get(i).copied().unwrap_or(0.0), split };
                 self.write_line(i, line, (row, *soft, *gap), pos, cursor, ops)
             })
             .collect()
@@ -1304,8 +1520,15 @@ pub(crate) fn rewrite_block_from(
         Some(m) => m.encode(" ").is_some_and(|b| m.codes(&b).iter().all(|(c, len)| m.is_space(*c, *len))),
         None => type3.is_none(),
     };
+    // A vertical font moves its glyphs down whatever the text matrix says, so an advance
+    // adjustment cannot keep a column in place. An unreadable CMap counts as vertical.
+    let vertical = fonts_res.get(first.font.as_bytes()).is_some_and(|object| {
+        let font = doc.resolve(object);
+        font.as_dict().is_some_and(|font| !matches!(vertical_encoding(doc, font), Ok(false)))
+    });
     let writer = LineWriter {
         source_name: &font_name,
+        old_rows: b.editor_text.split('\n').map(str::to_owned).collect(),
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
         alignment: Alignment { width, k, anchored_right, right_edge, rtl },
@@ -1322,6 +1545,12 @@ pub(crate) fn rewrite_block_from(
         char_spacing: o_state.char_spacing,
         lead,
         shear: line_shear(tm, emit.ctm),
+        underline: style.underline == Some(true),
+        // A deleted or added row would pair a draft row with another source row.
+        rows_match: wrapped.iter().filter(|(_, soft, _)| !*soft).count() == b.rows.len(),
+        vertical,
+        lines: &lines,
+        block_rows: &b.rows,
     };
     let at = if split { start } else { emit.bt_op };
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
