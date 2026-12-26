@@ -22,7 +22,39 @@ enum Codes {
     One,
     Two,
     /// Codespace ranges `(length, low, high)` from an embedded CMap.
-    Ranges(Vec<(usize, Vec<u8>, Vec<u8>)>),
+    Ranges(CodeSpace),
+}
+
+/// The codespace ranges of an embedded CMap, in file order, with for each first byte the ranges
+/// whose first byte span holds it: a code is matched against those only, so a font with tens of
+/// thousands of ranges does not compare every code with every one of them.
+#[derive(Clone, Debug, PartialEq)]
+struct CodeSpace {
+    ranges: Vec<(usize, Vec<u8>, Vec<u8>)>,
+    by_first: std::sync::Arc<Vec<Vec<u32>>>,
+}
+
+impl CodeSpace {
+    fn new(ranges: Vec<(usize, Vec<u8>, Vec<u8>)>) -> Self {
+        let mut by_first: Vec<Vec<u32>> = vec![Vec::new(); 256];
+        for (k, (_, lo, hi)) in ranges.iter().enumerate() {
+            let (Some(&lo), Some(&hi), Ok(k)) = (lo.first(), hi.first(), u32::try_from(k)) else { continue };
+            for first in lo..=hi {
+                by_first[usize::from(first)].push(k);
+            }
+        }
+        CodeSpace { ranges, by_first: std::sync::Arc::new(by_first) }
+    }
+
+    /// The length of the code that starts `s`: that of the first range (in file order) holding it.
+    fn len_at(&self, s: &[u8]) -> Option<usize> {
+        let candidates = self.by_first.get(usize::from(*s.first()?))?;
+        candidates
+            .iter()
+            .filter_map(|&k| self.ranges.get(k as usize))
+            .find(|(len, lo, hi)| s.get(..*len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h)))
+            .map(|r| r.0)
+    }
 }
 
 #[derive(Clone, Debug, PartialEq)]
@@ -574,6 +606,9 @@ fn descriptor_flags(doc: &Document, descriptor: &Dict) -> u32 {
 /// range counts two (it covers at least two codes). So a CMap with at most this many codes is kept whole;
 /// mappings past the budget are ignored, so a stream of them can't take minutes or gigabytes.
 const MAX_CMAP_ENTRIES: usize = 1 << 20;
+
+/// Range-and-character pairs and candidate codes one [`Metrics::encode`] call checks.
+const MAX_ENCODE_CHECKS: usize = 1 << 26;
 /// Most codespace or CID ranges kept from a CMap; Adobe's largest published CMaps have a few
 /// thousand.
 const MAX_CMAP_RANGES: usize = 1 << 16;
@@ -1149,7 +1184,7 @@ impl Metrics {
         m.code_len = match &m.codes {
             Codes::One => 1,
             Codes::Two => 2,
-            Codes::Ranges(r) => r.last().map_or(2, |x| x.0.clamp(1, 4)),
+            Codes::Ranges(r) => r.ranges.last().map_or(2, |x| x.0.clamp(1, 4)),
         };
         m.unicode = unicode_map(doc, font, m.composite, &mut reads);
         if m.std14.is_some() && !m.glyphless {
@@ -1200,7 +1235,7 @@ impl Metrics {
                 let (spaces, cids, dropped) = parse_cmap(&data);
                 m.codespaces_dropped = dropped;
                 if !spaces.is_empty() {
-                    m.codes = Codes::Ranges(spaces);
+                    m.codes = Codes::Ranges(CodeSpace::new(spaces));
                 }
                 m.cid_map = Spans::new(cids);
             }
@@ -1217,11 +1252,18 @@ impl Metrics {
             if let Some(w) = desc.get(b"W").map(|w| doc.resolve(w)).and_then(|w| w.as_array().cloned()) {
                 let mut ranges = Vec::new();
                 let mut i = 0;
+                // Widths read from arrays, counting an array again each time it is listed: `[c [..]]`
+                // pairs naming one long shared array would otherwise read it once per pair.
+                let mut visits = 0usize;
                 while i < w.len() {
                     let Some(c0) = doc.resolve(&w[i]).as_f64().map(|v| v as u32) else { break };
                     match w.get(i + 1).map(|o| doc.resolve(o)) {
                         Some(a) if a.as_array().is_some() => {
                             for (k, x) in a.as_array().into_iter().flatten().enumerate() {
+                                visits += 1;
+                                if visits > MAX_CMAP_ENTRIES {
+                                    break;
+                                }
                                 // A run past the last CID ends there: wrapping would give CID 0 its width.
                                 let Some(cid) = u32::try_from(k).ok().and_then(|k| c0.checked_add(k)) else { break };
                                 if let Some(v) = doc.resolve(x).as_f64() {
@@ -1318,10 +1360,7 @@ impl Metrics {
             let len = match &self.codes {
                 Codes::One => 1,
                 Codes::Two => 2,
-                Codes::Ranges(r) => r
-                    .iter()
-                    .find(|(len, lo, hi)| s.get(i..i + len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h)))
-                    .map_or(r.first().map_or(1, |x| x.0), |x| x.0),
+                Codes::Ranges(r) => r.len_at(&s[i..]).unwrap_or_else(|| r.ranges.first().map_or(1, |x| x.0)),
             };
             let len = len.min(s.len() - i).max(1);
             out.push((be(&s[i..i + len]), len));
@@ -1486,12 +1525,27 @@ impl Metrics {
                 keep(&mut reverse, ch, code);
             }
         }
+        // Each (range, character) pair, and each code a range then tries, is charged to one
+        // allowance: a character a range can only show through tens of thousands of codes (U+FFFD),
+        // asked of every range of a large CMap, would otherwise run for minutes. Spent, the text
+        // does not encode and the caller substitutes another font.
+        let spent = std::cell::Cell::new(0usize);
         for range in &self.unicode.ranges {
             for &c in &wanted {
-                if let Some(code) = range.first_code(c, |m| self.shows(m, c)) {
+                spent.set(spent.get() + 1);
+                if spent.get() > MAX_ENCODE_CHECKS {
+                    return None;
+                }
+                if let Some(code) = range.first_code(c, |m| {
+                    spent.set(spent.get() + 1);
+                    spent.get() <= MAX_ENCODE_CHECKS && self.shows(m, c)
+                }) {
                     keep(&mut reverse, c, code);
                 }
             }
+        }
+        if spent.get() > MAX_ENCODE_CHECKS {
+            return None;
         }
         let mut out = Vec::with_capacity(text.len() * self.code_len);
         for ch in text.chars() {
