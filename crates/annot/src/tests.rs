@@ -1559,6 +1559,107 @@ fn links_are_added_edited_listed_and_removed() {
 }
 
 #[test]
+fn file_links_write_a_file_specification_action() {
+    use crate::links::{self, LinkAction, LinkStyle, LinkZoom};
+    // The written /A of the link `index` on `page`, as (type, stored /F, /D).
+    let written = |doc: &Document, page: usize, index: usize| {
+        let link = links::list(doc).into_iter().find(|l| l.page == page && l.index == index).unwrap();
+        let d = doc.get(link.obj.unwrap()).as_dict().cloned().unwrap();
+        assert!(d.get(b"Dest").is_none(), "a file link has no /Dest");
+        let a = d.get(b"A").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+        let fs = a.get(b"F").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+        assert_eq!(fs.name(b"Type").map(<[u8]>::to_vec).as_deref(), Some(b"Filespec" as &[u8]));
+        let text = |k: &[u8]| fs.get(k).map(|o| doc.resolve(o)).and_then(|o| o.as_string().cloned()).map(|s| pdfcraft_cos::PdfString::to_text(&s));
+        (a.name(b"S").map(<[u8]>::to_vec), text(b"F"), text(b"UF"), a.get(b"D").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()))
+    };
+    // Relative PDF (extension in any case): GoToR, first page at /Fit, path kept relative.
+    let mut doc = fixture();
+    let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("docs/target.PDF".into()), &LinkStyle::default()).unwrap();
+    assert_eq!(
+        written(&doc, 0, i),
+        (Some(b"GoToR".to_vec()), Some("docs/target.PDF".into()), Some("docs/target.PDF".into()), Some(vec![Object::Int(0), Object::name("Fit")]))
+    );
+    assert_eq!(
+        links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().action,
+        LinkAction::File("docs/target.PDF".into()),
+        "a link PdfCraft wrote reads back as the file it names, so it can be edited"
+    );
+    // Relative non-PDF: Launch, no destination.
+    let mut doc = fixture();
+    let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("notes\\report.txt".into()), &LinkStyle::default()).unwrap();
+    assert_eq!(written(&doc, 0, i), (Some(b"Launch".to_vec()), Some("notes/report.txt".into()), Some("notes/report.txt".into()), None));
+    // Windows absolute path: stored with `/` separators and the drive as `/C`.
+    let mut doc = fixture();
+    let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File(r"C:\a\b.pdf".into()), &LinkStyle::default()).unwrap();
+    assert_eq!(written(&doc, 0, i).1.as_deref(), Some("/C/a/b.pdf"));
+    // Non-ASCII name: UTF-16BE with a BOM in /F and /UF, as attachments write it.
+    let mut doc = fixture();
+    let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("dossier/résumé.PDF".into()), &LinkStyle::default()).unwrap();
+    let link = links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap();
+    let d = doc.get(link.obj.unwrap()).as_dict().cloned().unwrap();
+    let a = d.get(b"A").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+    let fs = a.get(b"F").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap();
+    for k in [b"F".as_slice(), b"UF".as_slice()] {
+        let s = fs.get(k).map(|o| doc.resolve(o)).and_then(|o| o.as_string().cloned()).unwrap();
+        assert_eq!(&s.bytes[..2], &[0xFE, 0xFF], "{k:?} is UTF-16BE");
+        assert_eq!(pdfcraft_cos::PdfString::to_text(&s), "dossier/résumé.PDF");
+    }
+    // A name whose last four bytes start inside a character must not panic.
+    let mut doc = fixture();
+    let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("\u{20ac}\u{20ac}".into()), &LinkStyle::default()).unwrap();
+    assert_eq!(written(&doc, 0, i).0.as_deref(), Some(b"Launch" as &[u8]));
+    // Editing a page link into a file link removes /Dest and replaces the action.
+    let mut doc = fixture();
+    let i =
+        links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::Page { page: 1, zoom: LinkZoom::FitPage }, &LinkStyle::default()).unwrap();
+    links::set(&mut doc, 0, i, None, Some(&LinkAction::File("next.pdf".into())), None).unwrap();
+    assert_eq!(written(&doc, 0, i).0.as_deref(), Some(b"GoToR" as &[u8]));
+    links::set(&mut doc, 0, i, None, Some(&LinkAction::File("notes.txt".into())), None).unwrap();
+    assert_eq!(written(&doc, 0, i).0.as_deref(), Some(b"Launch" as &[u8]));
+    // Refused inputs: empty, URLs and network paths.
+    for bad in ["", "   ", "http://example.org/x.pdf", "file:///x.pdf", r"\\server\share\x.pdf", "//server/share/x.pdf"] {
+        let mut doc = fixture();
+        assert!(links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File(bad.into()), &LinkStyle::default()).is_err(), "{bad:?}");
+    }
+}
+
+#[test]
+fn only_file_actions_that_rewrite_without_loss_list_as_files() {
+    use crate::links::{self, LinkAction, LinkStyle};
+    // A link PdfCraft wrote, its action then changed as another writer might have written it.
+    let listed = |change: &dyn Fn(&mut pdfcraft_cos::Dict)| {
+        let mut doc = fixture();
+        let i = links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File("a.pdf".into()), &LinkStyle::default()).unwrap();
+        let obj = links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().obj.unwrap();
+        let mut d = doc.get(obj).as_dict().cloned().unwrap();
+        let mut a = d.get(b"A").and_then(|o| o.as_dict()).cloned().unwrap();
+        change(&mut a);
+        d.set(b"A".to_vec(), Object::Dict(a));
+        doc.set(obj, Object::Dict(d));
+        links::list(&doc).into_iter().find(|l| l.page == 0 && l.index == i).unwrap().action
+    };
+    let spec = |a: &mut pdfcraft_cos::Dict, entries: &[(&str, &str)]| {
+        let mut fs = pdfcraft_cos::Dict::new();
+        for (k, v) in entries {
+            fs.set(k.as_bytes().to_vec(), pdfcraft_cos::PdfString::text(v));
+        }
+        a.set(b"F".to_vec(), Object::Dict(fs));
+    };
+    let file = LinkAction::File("a.pdf".into());
+    assert_eq!(listed(&|_| {}), file);
+    assert_eq!(listed(&|a| spec(a, &[("F", "a.pdf")])), file);
+    assert_eq!(listed(&|a| spec(a, &[("UF", "a.pdf")])), file);
+    let other = LinkAction::Other("GoToR".into());
+    assert_eq!(listed(&|a| spec(a, &[("F", "legacy.pdf"), ("UF", "a.pdf")])), other, "two names would become one");
+    let long = format!("{}.pdf", "a".repeat(4096));
+    assert_eq!(listed(&|a| spec(a, &[("F", &long), ("UF", &long)])), other, "the viewer does not follow so long a name");
+    for bad in [long.as_str(), "web+demo://host/x.pdf", "a\u{200B}.pdf", "a\u{202E}fdp.pdf", "a\u{A0}b.pdf", &format!("{}.pdf", "é".repeat(2100))] {
+        let mut doc = fixture();
+        assert!(links::add(&mut doc, 0, [10.0, 10.0, 110.0, 30.0], &LinkAction::File(bad.into()), &LinkStyle::default()).is_err(), "{bad:.40}");
+    }
+}
+
+#[test]
 fn page_links_keep_their_zoom() {
     use crate::links::{self, LinkAction, LinkStyle, LinkZoom};
     let page1 = page_refs(&fixture()).unwrap()[1];

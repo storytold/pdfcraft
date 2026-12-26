@@ -735,6 +735,7 @@ fn links_keep_page_targets_uri_and_dash_structure_across_renumbering() {
                 let a = match l.action {
                     links::LinkAction::Page { page: p, zoom: _ } => format!("page {p}"),
                     links::LinkAction::Uri(u) => u,
+                    links::LinkAction::File(f) => format!("file:{f}"),
                     links::LinkAction::Other(o) => format!("other:{o}"),
                 };
                 (l.page, l.index, l.rect, a, l.style.visible)

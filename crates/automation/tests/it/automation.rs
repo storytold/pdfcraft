@@ -8897,6 +8897,71 @@ fn link_zoom_through_tools() {
     assert!(matches!(a.call("link_edit", &json!({ "doc": doc, "page": 1, "index": index, "zoom": 150 })), Err(ToolError::InvalidArgs(_))));
 }
 
+/// A `file` link is a GoToR for a `.pdf`, lists the file it names and opens the target saved next to the source with `link_open`; `file` is
+/// mutually exclusive with `url` and `to_page`.
+#[test]
+fn link_add_with_a_file_opens_the_target() {
+    let dir = workdir("link-file");
+    std::fs::write(dir.join("target.pdf"), fixture(2)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "link_add", json!({ "doc": doc, "page": 1, "rect": [72, 300, 200, 320], "file": "target.pdf" }));
+    let list = ok(&mut a, "link_list", json!({ "doc": doc }));
+    let index = list["links"][0]["index"].clone();
+    assert_eq!(list["count"], 1);
+    assert_eq!(list["links"][0]["file"], "target.pdf", "{list}");
+    let opened = ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index }));
+    assert_eq!(opened["document"]["pages"], 2);
+    assert_eq!(opened["path"], "target.pdf");
+    // Editing to another file replaces the action; a Launch target never opens here.
+    ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": "b.pdf" }));
+    assert_eq!(ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index }))["document"]["pages"], 2);
+    let edited = ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": "notes.txt" }));
+    assert_eq!(edited["warning"], "This file is not a PDF, so PdfCraft cannot open it; other PDF readers may.");
+    // The name is stored trimmed, so this one is a PDF.
+    let trimmed = ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": "target.pdf " }));
+    assert!(trimmed.get("warning").is_none(), "{trimmed}");
+    for args in [
+        json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "target.pdf", "url": "https://example.org" }),
+        json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "target.pdf", "to_page": 1 }),
+    ] {
+        assert!(matches!(a.call("link_add", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+    for args in [
+        json!({ "doc": doc, "page": 1, "index": index, "file": "target.pdf", "url": "https://example.org" }),
+        json!({ "doc": doc, "page": 1, "index": index, "file": "target.pdf", "to_page": 1 }),
+        json!({ "doc": doc, "page": 1, "index": index, "file": "target.pdf", "zoom": "fit_page" }),
+    ] {
+        assert!(matches!(a.call("link_edit", &args), Err(ToolError::InvalidArgs(_))), "{args}");
+    }
+    assert!(matches!(
+        err(&mut a, "link_add", json!({ "doc": doc, "page": 1, "rect": [72, 400, 200, 420], "file": "http://example.org/x.pdf" })),
+        ToolError::Failed(_)
+    ));
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
+/// A `file` link to a non-ASCII name opens its target, and one to an absolute path still needs
+/// `allow_absolute`.
+#[test]
+fn link_add_with_a_file_round_trips_non_ascii_and_absolute_paths() {
+    let dir = workdir("link-file-paths");
+    std::fs::write(dir.join("r\u{e9}sum\u{e9}.pdf"), fixture(2)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "link_add", json!({ "doc": doc, "page": 1, "rect": [72, 300, 200, 320], "file": "r\u{e9}sum\u{e9}.pdf" }));
+    let index = ok(&mut a, "link_list", json!({ "doc": doc }))["links"][0]["index"].clone();
+    assert_eq!(ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index }))["document"]["pages"], 2);
+
+    let absolute = dir.join("r\u{e9}sum\u{e9}.pdf").to_string_lossy().into_owned();
+    ok(&mut a, "link_edit", json!({ "doc": doc, "page": 1, "index": index, "file": absolute }));
+    let refused = a.call("link_open", &json!({ "doc": doc, "page": 1, "index": index }));
+    assert!(matches!(&refused, Err(ToolError::Failed(m)) if m.contains("absolute")), "an absolute target opened without allow_absolute: {refused:?}");
+    let opened = ok(&mut a, "link_open", json!({ "doc": doc, "page": 1, "index": index, "allow_absolute": true }));
+    assert_eq!(opened["document"]["pages"], 2);
+    std::fs::remove_dir_all(&dir).unwrap();
+}
+
 /// `link_edit` with a page and no zoom keeps the link's zoom, and with it the link's own `/XYZ`
 /// factor, even outside the 1–6400% a chosen zoom is written within: 0.5% and 10000% stay so, in
 /// link_list and in the viewer's destination. Naming the link's own page changes nothing, so its

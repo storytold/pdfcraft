@@ -80,6 +80,40 @@ fn draw_web_link(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
     h.run_steps(3);
 }
 
+/// Types `path` over Link Properties' file field and confirms.
+fn confirm_file_path(h: &mut Harness<'static, PdfCraftApp>, path: &str) {
+    h.get_by_role_and_label(Role::TextInput, "File path").click();
+    h.run_steps(1);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "File path").type_text(path);
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+}
+
+/// A file link is made from the dialog, and opening it again shows its file, which can be changed.
+/// The document is unsaved, so the path is stored as typed.
+#[test]
+fn drawing_a_file_link() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    assert!(h.execute("edit.link"));
+    drag(&mut h, a, b);
+    h.get_by_role_and_label(Role::Dialog, "Create Link");
+    h.get_by_label("Open a file").click();
+    h.run_steps(3);
+    confirm_file_path(&mut h, "docs/target.PDF");
+    assert_eq!(links(&h).len(), 1);
+    assert_eq!(links(&h)[0].action, LinkAction::File("docs/target.PDF".into()));
+    let c = at(&h, 100.0, 310.0);
+    double_click(&mut h, c);
+    h.get_by_role_and_label(Role::Dialog, "Link Properties");
+    confirm_file_path(&mut h, "notes.txt");
+    assert_eq!(links(&h).len(), 1);
+    assert_eq!(links(&h)[0].action, LinkAction::File("notes.txt".into()));
+}
+
 #[test]
 fn drawing_editing_and_deleting_links() {
     let mut h = harness();

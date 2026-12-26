@@ -48,6 +48,52 @@ fn remote_document_absolute_classification_uses_the_original_platform_path() {
         assert!(absolute("C:/manual/target.pdf"));
         assert!(!absolute(r"C:target.pdf"), "drive-relative is not absolute");
         assert!(!absolute(r"\manual\target.pdf"), "rooted without a drive is not absolute");
+        // The §7.11.2 drive form is absolute, and needs the opt-in like any drive path.
+        assert!(absolute("/C/manual/target.pdf"));
+        assert!(absolute("/c:/manual/target.pdf"));
+        assert!(!absolute("/CC/manual/target.pdf"));
+    }
+}
+
+#[test]
+#[cfg(windows)]
+fn windows_drive_form_is_a_drive_path() {
+    use super::{RemoteDocumentPathError as E, resolve_remote_document_path as resolve};
+    use std::path::Path;
+    let source = std::env::temp_dir().join("chapter").join("source.pdf");
+    for form in ["/C/Users/me/a.pdf", "/C:/Users/me/a.pdf"] {
+        assert_eq!(resolve(Some(&source), form).as_deref(), Ok(Path::new(r"C:\Users\me\a.pdf")), "{form}");
+    }
+    // What Link Properties shows for a stored absolute link, so it can be made relative again.
+    assert_eq!(super::local_file_path("/C/docs/a.pdf"), "C:/docs/a.pdf");
+    assert_eq!(super::local_file_path("docs/a.pdf"), "docs/a.pdf");
+    // The converted path still goes through every check, and a network path is not a drive.
+    assert_eq!(resolve(Some(&source), "/C/hidden\u{200B}.pdf"), Err(E::Hidden));
+    assert!(matches!(resolve(Some(&source), "//server/share/a.pdf"), Err(E::NotLocal(_))));
+}
+
+#[test]
+fn a_relative_file_path_is_made_from_the_document_folder() {
+    use super::relative_file_path as relative;
+    for (document, target, expected) in [
+        (r"C:\docs\report.pdf", r"C:\docs\a.pdf", "a.pdf"),
+        (r"C:\docs\report.pdf", r"c:\Docs\sub\a.pdf", "sub/a.pdf"),
+        (r"C:\docs\sub\report.pdf", r"C:\docs\a.pdf", "../a.pdf"),
+        (r"C:\report.pdf", r"C:\a.pdf", "a.pdf"),
+        ("/docs/report.pdf", "/docs/dossier résumé/a b.pdf", "dossier résumé/a b.pdf"),
+        ("/docs/report.pdf", "/docs/draft:notes.pdf", "./draft:notes.pdf"),
+        ("/docs/report.pdf", "/docs/a:b/c.pdf", "./a:b/c.pdf"),
+        ("/docs/report.pdf", "/docs/sub/a:b.pdf", "sub/a:b.pdf"),
+        ("/docs/report.pdf", "/docs/ a.pdf", "./ a.pdf"),
+        #[cfg(windows)]
+        (r"C:\docs\report.pdf", "/C/docs/a.pdf", "a.pdf"),
+        #[cfg(windows)]
+        ("/C/docs/report.pdf", r"C:\docs\sub\a.pdf", "sub/a.pdf"),
+    ] {
+        assert_eq!(relative(document, target).as_deref(), Some(expected), "{document} -> {target}");
+    }
+    for (document, target) in [(r"C:\docs\report.pdf", r"D:\docs\a.pdf"), ("report.pdf", r"C:\a.pdf"), (r"C:\report.pdf", "a.pdf")] {
+        assert_eq!(relative(document, target), None, "{document} -> {target}");
     }
 }
 

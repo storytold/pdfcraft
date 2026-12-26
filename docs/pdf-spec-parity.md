@@ -85,7 +85,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 | GoTo | yes | yes (page with Fit; named destinations and zoom partial) |
 | GoToR | yes | partial: local PDF paths open in a PdfCraft tab; `/F` strings and file-spec dictionaries (`/UF`, then `/F`), source-relative paths, and explicit numeric-page destinations are supported. Automation uses the same resolver and `--root` confinement. Named destinations open at the target's default view with a warning; `/NewWindow` is a tab hint. Network/URL file systems are refused. |
 | GoToE | yes | none (preserved; the Optimizer can remove invalid ones) |
-| Launch | yes (restricted) | none |
+| Launch | yes (restricted) | partial: links to non-PDF files are written as Launch actions (Link Properties, `link_add`/`link_edit`, with a warning that PdfCraft cannot open them), and a Launch action from another writer naming a .pdf opens like GoToR; PdfCraft does not launch non-PDF files or programs, and Launch parameters (/Win, /Mac, /Unix, /P, /NewWindow) are neither written nor read |
 | Thread | yes | none |
 | URI | yes | yes |
 | Sound, Movie, Rendition, GoTo3DView, RichMediaExecute | yes | none (P3) |

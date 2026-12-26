@@ -14,6 +14,11 @@ pub enum LinkAction {
         zoom: LinkZoom,
     },
     Uri(String),
+    /// A file on disk, as stored in the PDF's file specification: `/` separators, a Windows
+    /// drive as `/C/...`, relative paths kept relative. A `.pdf` target is written as a
+    /// `/GoToR` action, any other as `/Launch`. Only an action of exactly that shape reads back
+    /// as `File`: one with anything more (a page, parameters) stays `Other` and is preserved.
+    File(String),
     /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
     Other(String),
 }
@@ -142,7 +147,7 @@ pub struct LinkItem {
     pub style: LinkStyle,
 }
 
-/// Bytes of web-address text one listing keeps, counted after conversion to UTF-8; past it a link
+/// Bytes of web-address and file-path text one listing keeps, counted after conversion to UTF-8; past it a link
 /// lists as [`LinkAction::Other`].
 pub(crate) const MAX_URI_BYTES: usize = 16 << 20;
 
@@ -181,9 +186,60 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
             }
         }
         Some(b"GoTo") => a.get(b"D").and_then(page_view).unwrap_or_else(|| LinkAction::Other("named destination".into())),
-        Some(s) => LinkAction::Other(String::from_utf8_lossy(s).into_owned()),
+        Some(s) => file_action(doc, &a, uri_budget).unwrap_or_else(|| LinkAction::Other(String::from_utf8_lossy(s).into_owned())),
         None => LinkAction::Other("no action".into()),
     }
+}
+
+/// `a` as [`LinkAction::File`], if rewriting it as one would lose nothing: the keys and the
+/// destination `write_action` writes, one file name of at most [`MAX_FILE_PATH_BYTES`], and a
+/// path [`file_path`] keeps as it is.
+fn file_action(doc: &Document, a: &Dict, text_budget: &mut usize) -> Option<LinkAction> {
+    let only = |d: &Dict, keys: &[&[u8]]| d.iter().all(|(k, _)| keys.contains(&k.as_slice()));
+    if !only(a, &[b"Type", b"S", b"F", b"D"]) {
+        return None;
+    }
+    // The action's shape first, so one that stays `Other` costs no path processing.
+    let pdf = match a.name(b"S") {
+        Some(b"GoToR") => {
+            let d = doc.resolve(a.get(b"D")?);
+            let d = d.as_array()?;
+            if d.len() != 2 || d.first()?.as_f64() != Some(0.0) || d.get(1)?.as_name() != Some(b"Fit") {
+                return None;
+            }
+            true
+        }
+        Some(b"Launch") if a.get(b"D").is_none() => false,
+        _ => return None,
+    };
+    // The length first: many links can share one huge string.
+    let text = |o: &Object| {
+        let o = doc.resolve(o);
+        let s = o.as_string()?;
+        (s.bytes.len() <= MAX_FILE_PATH_BYTES).then(|| PdfString::to_text(s))
+    };
+    let file = doc.resolve(a.get(b"F")?);
+    let path = match file.as_dict() {
+        Some(spec) if only(spec, &[b"Type", b"F", b"UF"]) => match (spec.get(b"F"), spec.get(b"UF")) {
+            // Rewriting writes one name into both, so two different names are kept as they are.
+            (Some(f), Some(uf)) => {
+                let name = text(uf)?;
+                if text(f)? != name {
+                    return None;
+                }
+                name
+            }
+            (Some(one), None) | (None, Some(one)) => text(one)?,
+            (None, None) => return None,
+        },
+        Some(_) => return None,
+        None => text(a.get(b"F")?)?,
+    };
+    if is_pdf_file(&path) != pdf || file_path(&path).ok().as_ref() != Some(&path) {
+        return None;
+    }
+    *text_budget = text_budget.checked_sub(path.len())?;
+    Some(LinkAction::File(path))
 }
 
 fn style_of(doc: &Document, d: &Dict) -> LinkStyle {
@@ -279,6 +335,94 @@ fn uri_bytes(u: &str) -> Vec<u8> {
     out
 }
 
+/// The longest file name a file link writes or reads back, in bytes, both as the PDF string
+/// and as text: the viewer does not follow a longer one.
+const MAX_FILE_PATH_BYTES: usize = 4096;
+
+/// Characters that can hide or disguise part of an address or a file name in the confirmation
+/// dialog, so that following one is refused. A plain space is visible and turns up in real links
+/// (`mailto:…?subject=Order form`), so it is allowed.
+pub fn hides_text(c: char) -> bool {
+    (c.is_whitespace() && c != ' ')
+        || c.is_control()
+        || matches!(c, '\u{200B}'..='\u{200F}' | '\u{202A}'..='\u{202E}' | '\u{2060}'..='\u{2064}' | '\u{2066}'..='\u{2069}' | '\u{FEFF}')
+}
+
+/// Normalise a file target for a file specification (§7.11): `/` separators, a Windows drive
+/// (`C:\a\b.pdf`) as `/C/a/b.pdf`, relative paths kept relative. Empty paths, URLs,
+/// UNC/network paths (`\\server\share`, `//server/share`), names with characters that
+/// [`hides_text`] and names longer than [`MAX_FILE_PATH_BYTES`] are refused.
+fn file_path(path: &str) -> Result<String, AnnotError> {
+    let stored = normalised_path(path)?;
+    let fits = stored.len() <= MAX_FILE_PATH_BYTES && PdfString::text(&stored).bytes.len() <= MAX_FILE_PATH_BYTES;
+    if fits { Ok(stored) } else { Err(AnnotError::Invalid("the file path is too long".into())) }
+}
+
+fn normalised_path(path: &str) -> Result<String, AnnotError> {
+    let p = path.trim();
+    if p.is_empty() {
+        return Err(AnnotError::Invalid("the file path is empty".into()));
+    }
+    if p.chars().any(hides_text) {
+        return Err(AnnotError::Invalid("the file path has hidden or control characters".into()));
+    }
+    let b = p.as_bytes();
+    if b.len() >= 2 && matches!(b[0], b'/' | b'\\') && matches!(b[1], b'/' | b'\\') {
+        return Err(AnnotError::Invalid("network paths are not file targets".into()));
+    }
+    // A drive (`C:\...`, `C:/...`): stored with the drive as a leading `/C` segment.
+    if b.len() >= 2 && b[0].is_ascii_alphabetic() && b[1] == b':' {
+        return match b.get(2) {
+            Some(b'/' | b'\\') => {
+                let rest = p[3..].split(['/', '\\']).filter(|s| !s.is_empty()).collect::<Vec<_>>();
+                if rest.is_empty() {
+                    Err(AnnotError::Invalid("the file path names no file".into()))
+                } else {
+                    Ok(format!("/{}/{}", b[0] as char, rest.join("/")))
+                }
+            }
+            _ => Err(AnnotError::Invalid("a drive-relative file path is not a file target".into())),
+        };
+    }
+    // A scheme (`http:`, `file:`, …) before any separator is a URL, not a file.
+    let is_scheme =
+        |s: &str| s.starts_with(|c: char| c.is_ascii_alphabetic()) && s.chars().all(|c| c.is_ascii_alphanumeric() || matches!(c, '+' | '-' | '.'));
+    if p.split_once(':').is_some_and(|(scheme, _)| is_scheme(scheme)) {
+        return Err(AnnotError::Invalid("a URL is not a file target".into()));
+    }
+    let segments: Vec<&str> = p.split(['/', '\\']).filter(|s| !s.is_empty()).collect();
+    if segments.is_empty() {
+        return Err(AnnotError::Invalid("the file path names no file".into()));
+    }
+    Ok(if matches!(b[0], b'/' | b'\\') { format!("/{}", segments.join("/")) } else { segments.join("/") })
+}
+
+/// Whether `path` names a PDF, which decides between `/GoToR` (PdfCraft opens it) and `/Launch`.
+pub fn is_pdf_file(path: &str) -> bool {
+    path.rsplit_once('.').is_some_and(|(_, ext)| ext.eq_ignore_ascii_case("pdf"))
+}
+
+/// Whether [`LinkAction::File`] accepts `path`, for a dialog to say so before writing.
+pub fn is_file_target(path: &str) -> bool {
+    file_path(path).is_ok()
+}
+
+/// `path` as a file link stores it (`C:\a.pdf` as `/C/a.pdf`); `None` where it is refused.
+pub fn stored_file_path(path: &str) -> Option<String> {
+    file_path(path).ok()
+}
+
+/// The file specification for `stored` (§7.11.4): `/F` and `/UF`, each as
+/// [`PdfString::text`] writes it — plain for ASCII, UTF-16BE with a BOM for non-ASCII,
+/// as an attachment's file specification is written.
+fn file_spec(stored: &str) -> Dict {
+    let mut fs = Dict::new();
+    fs.set(b"Type".to_vec(), Object::name("Filespec"));
+    fs.set(b"F".to_vec(), PdfString::text(stored));
+    fs.set(b"UF".to_vec(), PdfString::text(stored));
+    fs
+}
+
 /// The explicit destination array link `d` goes to now: its `/Dest`, or a GoTo action's `/D`.
 fn current_dest(doc: &Document, d: &Dict) -> Option<Vec<Object>> {
     let dest = match d.get(b"Dest") {
@@ -338,6 +482,20 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             act.set(b"URI".to_vec(), PdfString::literal(uri_bytes(u)));
             d.set(b"A".to_vec(), Object::Dict(act));
         }
+        LinkAction::File(path) => {
+            let stored = file_path(path)?;
+            d.remove(b"Dest");
+            let mut act = Dict::new();
+            act.set(b"F".to_vec(), Object::Dict(file_spec(&stored)));
+            if is_pdf_file(&stored) {
+                act.set(b"S".to_vec(), Object::name("GoToR"));
+                // Open the first page, whole in the window (§12.3.2.2).
+                act.set(b"D".to_vec(), Object::Array(vec![Object::Int(0), Object::name("Fit")]));
+            } else {
+                act.set(b"S".to_vec(), Object::name("Launch"));
+            }
+            d.set(b"A".to_vec(), Object::Dict(act));
+        }
         LinkAction::Other(_) => {}
     }
     Ok(())
@@ -372,7 +530,7 @@ pub fn add(doc: &mut Document, page: usize, rect: [f64; 4], action: &LinkAction,
 fn new_link(doc: &mut Document, p: ObjRef, rect: [f64; 4], action: &LinkAction, style: &LinkStyle) -> Result<ObjRef, AnnotError> {
     let r = checked_rect(rect)?;
     if matches!(action, LinkAction::Other(_)) {
-        return Err(AnnotError::Invalid("choose a page or a web address".into()));
+        return Err(AnnotError::Invalid("choose a page, a web address or a file".into()));
     }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));

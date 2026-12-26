@@ -543,7 +543,8 @@ impl PdfCraftApp {
             return;
         }
         let source = self.session.get(id).and_then(|d| d.path.clone());
-        match pdfcraft_engine::js::resolve_javascript_document_path(source.as_deref().map(std::path::Path::new), path) {
+        // `app.openDoc` names a file as a link to another PDF does, `/C/dir/file.pdf` included (#2081).
+        match pdfcraft_engine::resolve_remote_document_path(source.as_deref().map(std::path::Path::new), path) {
             Ok(path) => {
                 self.pending_remote_link =
                     Some(crate::PendingRemoteLink { source: id, path, destination: pdfcraft_render::RemoteDestination::Default })
