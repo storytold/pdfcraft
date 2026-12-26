@@ -184,7 +184,7 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
 
 /// Keep the strip when it carries controls the document list cannot replace.
 fn vertical_only(app: &PdfCraftApp) -> bool {
-    app.right() == Some(crate::RightPanel::Tabs)
+    app.dock.layout().panel_state(&crate::side_panels::PanelId::Tabs) == craft::behavior::dock::PanelState::Front
         && app.active.is_some()
         && !app.hidden_interface().window_ui
         && !app.full_screen_document()
@@ -200,6 +200,11 @@ pub(crate) fn vertical(app: &PdfCraftApp, ui: &mut egui::Ui) {
     use craft::ui::runtime::commands::CommandRef;
     for (index, view) in app.views.iter().enumerate() {
         let Some(label) = crate::canvas::tab_label(app, index) else { continue };
+        let label = if app.has_unsaved_work(index) {
+            crate::i18n::fmt(tl!("{name} (unsaved changes)"), &[("name", &label)])
+        } else {
+            label
+        };
         let command = CommandRef::with_params(crate::menus::DOCUMENT, serde_json::json!({ "index": index }));
         ui.push_id(view.pane.key, |ui| {
             Button::command(command)

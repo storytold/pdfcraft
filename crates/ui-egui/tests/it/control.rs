@@ -1712,6 +1712,7 @@ fn document_tabs_move_to_the_side_and_switch_documents() {
     use egui::accesskit::Role;
     use egui_kittest::kittest::NodeT;
     let (mut h, c) = harness_pages(1);
+    ok(&mut h, &c, "ui.command", json!({"id": "page.insert_blank"}));
     let ctx = h.ctx.clone();
     h.state_mut().open_bytes(&ctx, "second.pdf", None, fixture(2)).unwrap();
     h.run_steps(3);
@@ -1719,7 +1720,7 @@ fn document_tabs_move_to_the_side_and_switch_documents() {
     ok(&mut h, &c, "ui.panel", json!({"panel":"tabs","open":true}));
     h.run_steps(4);
     h.get_by_role_and_label(Role::TabPanel, "Document tabs");
-    let first = h.get_by_role_and_label(Role::Button, "doc.pdf");
+    let first = h.get_by_role_and_label(Role::Button, "doc.pdf (unsaved changes)");
     let second = h.get_by_role_and_label(Role::Button, "second.pdf");
     assert!(first.rect().bottom() <= second.rect().top());
     assert!(h.query_by_role_and_label(Role::Tab, "doc.pdf").is_none());
