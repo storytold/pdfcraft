@@ -111,8 +111,15 @@ impl PageInfo {
     /// A point in view space (points, y down, after `/Rotate`; what the text layer uses) →
     /// PDF user space.
     pub fn view_to_user(&self, x: f32, y: f32) -> [f32; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
-        let (a, b) = (x / self.width.max(1e-3), y / self.height.max(1e-3));
+        let [ux, uy] = self.view_to_user_f64(f64::from(x), f64::from(y));
+        [ux as f32, uy as f32]
+    }
+
+    /// [`Self::view_to_user`] in f64, for maps whose points must come back where they were (a moved comment's
+    /// offset): the f32 page geometry is widened, never rounded again on the way.
+    pub fn view_to_user_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
+        let (a, b) = (x / f64::from(self.width).max(1e-3), y / f64::from(self.height).max(1e-3));
         let (u, v) = match self.rotation {
             90 => (b, 1.0 - a),
             180 => (1.0 - a, 1.0 - b),
@@ -124,7 +131,13 @@ impl PageInfo {
 
     /// PDF user space → view space (the inverse of [`Self::view_to_user`]).
     pub fn user_to_view(&self, x: f32, y: f32) -> [f32; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
+        let [vx, vy] = self.user_to_view_f64(f64::from(x), f64::from(y));
+        [vx as f32, vy as f32]
+    }
+
+    /// [`Self::user_to_view`] in f64 (the inverse of [`Self::view_to_user_f64`]).
+    pub fn user_to_view_f64(&self, x: f64, y: f64) -> [f64; 2] {
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
         let (u, v) = ((x - cx0) / (cx1 - cx0).max(1e-3), (cy1 - y) / (cy1 - cy0).max(1e-3));
         let (a, b) = match self.rotation {
             90 => (1.0 - v, u),
@@ -132,7 +145,7 @@ impl PageInfo {
             270 => (v, 1.0 - u),
             _ => (u, v),
         };
-        [a * self.width, b * self.height]
+        [a * f64::from(self.width), b * f64::from(self.height)]
     }
 
     /// A point as displayed (points from the page's top-left, y down, before any view rotation)
@@ -201,6 +214,10 @@ pub struct Link {
     /// ([`crate::link_quads`]).
     pub quads: Vec<[f32; 8]>,
     pub target: LinkTarget,
+    /// The actions chained after `target` by `/Next` (ISO 32000-2 §12.6.2, Table 196), in the
+    /// order they run: "each followed in turn by any actions specified in its Next entry, and
+    /// so on recursively". At most 256 in all (`MAX_LINK_ACTIONS`); each action object once.
+    pub next: Vec<LinkTarget>,
 }
 
 impl Link {
@@ -230,6 +247,9 @@ pub enum LinkTarget {
     /// reference ([`crate::resolve_uri`]); not yet checked, as the opener must
     /// (`pdfcraft_engine::links::document_url`).
     Uri(String),
+    /// Source of a JavaScript action, decoded with a bounded stream reader (never run while
+    /// inspecting).
+    JavaScript(String),
     /// A set-layer-visibility action (`SetOCGState`, ISO 32000-2 §12.6.4.13): each change in
     /// order, naming the layer by its optional content group. With `preserve_rb`, a layer turned
     /// on turns off the other layers of its radio-button groups.
@@ -243,6 +263,36 @@ pub enum LinkTarget {
     RemoteGoTo {
         launch: bool,
         file: String,
+        destination: RemoteDestination,
+        new_window: Option<bool>,
+    },
+    /// A named action (§12.6.4.12, Table 216): `/N` as written. Table 215's NextPage, PrevPage,
+    /// FirstPage and LastPage are the ones every processor shall support; an unrecognised name
+    /// "shall take no action". A name that is missing, not a name, too long to be one, or past the
+    /// text budget is kept empty.
+    Named(String),
+    /// A hide action (§12.6.4.11, Table 214): the fully qualified names of the fields whose
+    /// widgets `/T` names (a field name, a widget or field reference, or an array of them), and
+    /// whether to hide them (`/H`, default true) or show them.
+    Hide {
+        fields: Vec<String>,
+        hide: bool,
+    },
+    /// A reset-form action (§12.7.6.3, Tables 241–242): the `/Fields` it names (a reference reads
+    /// as that field's fully qualified name, §12.7.4.2, as push buttons read it), and whether
+    /// they are the fields left alone (`/Flags` bit 1, Include/Exclude). No fields: the whole
+    /// form (an omitted `/Fields`; an empty one with the Include flag names nothing, so it is not
+    /// read as this).
+    ResetForm {
+        fields: Vec<String>,
+        exclude: bool,
+    },
+    /// An embedded Go-To action (ISO 32000-2 §12.6.4.4, Tables 204–205) to a PDF embedded in
+    /// this document: the attachment its target dictionary names as a child (`/R /C`), by its
+    /// `/N` key in the EmbeddedFiles name tree or by its file attachment annotation (`/P`, `/A`),
+    /// and the destination `/D` in it. The caller opens it from this document's bytes.
+    EmbeddedGoTo {
+        source: AttachmentSource,
         destination: RemoteDestination,
         new_window: Option<bool>,
     },
@@ -314,8 +364,9 @@ pub struct OutlineItem {
     /// Where on `page` the bookmark goes ([`DestView::Top`] for a bookmark without a page).
     pub view: DestView,
     /// What the bookmark does instead when its action (`/A`, ISO 32000-2 §12.3.3 Table 151) goes
-    /// nowhere in this document: a web address, another PDF, a layer change, or an action named
-    /// but not run ([`LinkTarget::Other`]), read as a link's is. Never [`LinkTarget::Page`]: a
+    /// nowhere in this document: a web address, another PDF, a layer change, a named, hide or
+    /// reset-form action, or an action named but not run ([`LinkTarget::Other`]), read as a
+    /// link's is (without the actions its `/Next` chains). Never [`LinkTarget::Page`]: a
     /// go-to is `page` and `view`.
     pub action: Option<LinkTarget>,
     pub children: Vec<OutlineItem>,
@@ -338,6 +389,8 @@ pub struct Annotation {
     pub author: Option<String>,
     pub contents: Option<String>,
     pub modified: Option<String>,
+    /// The original PDF `/M` value, before user-facing date formatting.
+    pub modified_pdf: Option<String>,
     /// `/NM` of this annotation, and of the one it replies to (`/IRT`).
     pub name: Option<String>,
     pub in_reply_to: Option<String>,
@@ -504,9 +557,10 @@ impl Annotation {
 /// clockwise by `rotation` (ISO 32000-2 §12.5.3): `rect` turned as far counterclockwise about its
 /// upper-left corner `(x0, y1)`, which stays where it is on the page. As displayed, the box's
 /// top-left is that corner, the rectangle's width runs across and its height down, as on an
-/// unturned page. `rect` itself for 0 or anything that isn't a quarter turn. The vendored
-/// renderer draws the appearance there (hayro-interpret patch 37).
-fn upright_rect(rect: [f64; 4], rotation: u16) -> [f64; 4] {
+/// unturned page. For 0 or anything that isn't a quarter turn, `rect` itself with its corners in
+/// order (`[x0, y0, x1, y1]`, smallest first), so the result is normalized whatever order `rect`
+/// gave them in. The vendored renderer draws the appearance there (hayro-interpret patch 37).
+pub fn upright_rect(rect: [f64; 4], rotation: u16) -> [f64; 4] {
     let [x0, y0, x1, y1] = [rect[0].min(rect[2]), rect[1].min(rect[3]), rect[0].max(rect[2]), rect[1].max(rect[3])];
     let (w, h) = (x1 - x0, y1 - y0);
     match rotation {
@@ -798,7 +852,12 @@ pub struct Attachment {
     pub description: Option<String>,
     /// Whether the file specification contained `/Desc`, including an empty value.
     pub has_description: bool,
+    /// The file's size in bytes: counted when its stream is stored unfiltered, else the
+    /// `/Params /Size` it declares (ISO 32000-2 §7.11.4), else the stored length.
     pub size: Option<usize>,
+    /// The `/Params /Size` the file declares when it is not the size counted (`size`). Only an
+    /// unfiltered stream is counted without decoding it, so a filtered one is never flagged.
+    pub declared_size: Option<usize>,
     pub source: AttachmentSource,
 }
 
@@ -889,6 +948,7 @@ mod review_state_tests {
                 author: Some(author.into()),
                 contents: None,
                 modified: None,
+                modified_pdf: None,
                 name: Some(nm.into()),
                 in_reply_to: irt.map(Into::into),
                 parent: irt.map(|k| (0, specs.iter().position(|s| s.0 == k).unwrap_or(usize::MAX))),

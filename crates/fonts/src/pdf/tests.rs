@@ -135,6 +135,161 @@ fn embedded_editor_fonts_are_validated_without_installing_or_exporting() {
     assert!(embedded_sfnt(&doc, &Dict::new()).is_none());
 }
 
+/// #3803: OCR placeholder fonts (`/Glyphless`, `/GlyphlessFont`, `/HiddenHorzOCR`, or a
+/// dummy TrueType program whose non-zero CIDs all share a single rectangle glyph) still decode
+/// and measure the invisible OCR layer, but never encode replacement text or expose their
+/// dummy program to the inline editor.
+#[test]
+fn glyphless_ocr_fonts_decode_and_measure_without_encoding_or_exposing_sfnt() {
+    use pdfcraft_cos::Stream;
+    // Build a 1-outline TrueType program (only GID 1 has an outline) from Inter-Regular.ttf.
+    let mut one_glyph_ttf = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let count = u16::from_be_bytes(one_glyph_ttf[4..6].try_into().unwrap()) as usize;
+    let loca_rec = (0..count).map(|i| 12 + i * 16).find(|i| &one_glyph_ttf[*i..*i + 4] == b"loca").unwrap();
+    let loca_off = u32::from_be_bytes(one_glyph_ttf[loca_rec + 8..loca_rec + 12].try_into().unwrap()) as usize;
+    let loca_len = u32::from_be_bytes(one_glyph_ttf[loca_rec + 12..loca_rec + 16].try_into().unwrap()) as usize;
+    let mut zero_glyph_ttf = one_glyph_ttf.clone();
+    zero_glyph_ttf[loca_off..loca_off + loca_len].fill(0);
+    // Set loca[0] = 0, loca[1] = 0, and loca[2..] = 4 so only GID 1 has start < end.
+    one_glyph_ttf[loca_off..loca_off + 8].fill(0);
+    for chunk in one_glyph_ttf[loca_off + 8..loca_off + loca_len].as_chunks_mut::<4>().0 {
+        *chunk = 4u32.to_be_bytes();
+    }
+
+    for base in ["Glyphless", "GlyphlessFont", "ABCDEF+GlyphlessFont", "HiddenHorzOCR", "HiddenVertOCR", "CustomOCR"] {
+        let mut doc = Document::new_empty();
+        let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &one_glyph_ttf)));
+        let cmap = b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <0000> <00FF> <0000> endbfrange";
+        let tu = doc.add(Object::Stream(Stream::flate(Dict::new(), cmap)));
+        let mut descriptor = Dict::new();
+        descriptor.set(b"Type".to_vec(), Object::name("FontDescriptor"));
+        descriptor.set(b"FontName".to_vec(), Object::name(base));
+        descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+        let mut desc = Dict::new();
+        desc.set(b"Type".to_vec(), Object::name("Font"));
+        desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+        desc.set(b"BaseFont".to_vec(), Object::name(base));
+        if base == "CustomOCR" {
+            let cid_to_gid = doc.add(Object::Stream(Stream::flate(Dict::new(), &[0, 1].repeat(256))));
+            desc.set(b"CIDToGIDMap".to_vec(), Object::Ref(cid_to_gid));
+        }
+        desc.set(b"DW".to_vec(), Object::Int(500));
+        desc.set(b"W".to_vec(), Object::Array(vec![Object::Int(32), Object::Array(vec![Object::Int(285)])]));
+        desc.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+        let f = font(
+            &mut doc,
+            vec![
+                ("Subtype", Object::name("Type0")),
+                ("BaseFont", Object::name(base)),
+                ("Encoding", Object::name("Identity-H")),
+                ("DescendantFonts", Object::Array(vec![Object::Dict(desc)])),
+                ("ToUnicode", Object::Ref(tu)),
+            ],
+        );
+        assert!(embedded_sfnt(&doc, &f).is_none(), "{base} must not be exposed as an editor sfnt");
+        let m = Metrics::from_dict(&doc, &f);
+        assert_eq!(m.decode(b"\x00D\x00e\x00 \x00k"), "De k", "{base} still decodes OCR text");
+        assert!((m.width(32) - 0.285).abs() < 1e-9 && (m.width(68) - 0.5).abs() < 1e-9, "{base} still measures OCR widths");
+        assert_eq!(m.encode("De"), None, "{base} must not encode visible replacement text");
+        assert_eq!(m.encode(" "), None, "{base} must not encode spaces");
+        assert_eq!(m.encode(""), None, "{base} must not claim empty words");
+    }
+
+    // Regression fixture 1: a valid whitespace-only subset (0 outlined glyphs in `loca` because
+    // space has no contours) remains exposed as an editor sfnt and encodes whitespace.
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &zero_glyph_ttf)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"FontName".to_vec(), Object::name("ABCDEF+WhitespaceSubset"));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let whitespace_subset = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("BaseFont", Object::name("ABCDEF+WhitespaceSubset")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FirstChar", Object::Int(32)),
+            ("LastChar", Object::Int(32)),
+            ("Widths", Object::Array(vec![Object::Int(250)])),
+            ("FontDescriptor", Object::Dict(descriptor)),
+        ],
+    );
+    assert!(embedded_sfnt(&doc, &whitespace_subset).is_some(), "whitespace-only subset keeps its sfnt");
+    assert_eq!(Metrics::from_dict(&doc, &whitespace_subset).encode(" ").as_deref(), Some(&[32][..]));
+
+    // Regression fixture 2: a 1-glyph font with intentional cmap aliases (e.g. U+002D, U+2010,
+    // U+2011 hyphen variants sharing GID 1) remains exposed and encodes its characters.
+    let mut alias_cmap_ttf = one_glyph_ttf.clone();
+    append_editor_cmap(&mut alias_cmap_ttf, &std::collections::BTreeMap::from([(0x002D, 1), (0x2010, 1), (0x2011, 1)])).unwrap();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &alias_cmap_ttf)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"FontName".to_vec(), Object::name("ABCDEF+HyphenSubset"));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let cmap_alias_font = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("BaseFont", Object::name("ABCDEF+HyphenSubset")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FirstChar", Object::Int(45)),
+            ("LastChar", Object::Int(45)),
+            ("Widths", Object::Array(vec![Object::Int(333)])),
+            ("FontDescriptor", Object::Dict(descriptor)),
+        ],
+    );
+    assert!(embedded_sfnt(&doc, &cmap_alias_font).is_some(), "intentional cmap alias subset keeps its sfnt");
+    assert_eq!(Metrics::from_dict(&doc, &cmap_alias_font).encode("-").as_deref(), Some(&[45][..]));
+
+    // Regression fixture 3: a legitimate 1-glyph composite subset with intentional CIDToGIDMap
+    // aliases (CIDs 1..=3 all mapping to GID 1) stays usable and keeps its sfnt.
+    let mut single_char_ttf = one_glyph_ttf;
+    append_editor_cmap(&mut single_char_ttf, &std::collections::BTreeMap::from([(65, 1), (0xFF21, 1)])).unwrap();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &single_char_ttf)));
+    let cid_to_gid = doc.add(Object::Stream(Stream::flate(Dict::new(), &[0, 0, 0, 1, 0, 1, 0, 1])));
+    let tu = doc.add(Object::Stream(Stream::flate(Dict::new(), b"2 beginbfchar <0001> <0041> <0002> <FF21> endbfchar")));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"FontName".to_vec(), Object::name("ABCDEF+SingleCharSubset"));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let mut desc = Dict::new();
+    desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+    desc.set(b"BaseFont".to_vec(), Object::name("ABCDEF+SingleCharSubset"));
+    desc.set(b"CIDToGIDMap".to_vec(), Object::Ref(cid_to_gid));
+    desc.set(b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Int(600), Object::Int(600)])]));
+    desc.set(b"FontDescriptor".to_vec(), Object::Dict(descriptor));
+    let valid_subset = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("Type0")),
+            ("BaseFont", Object::name("ABCDEF+SingleCharSubset")),
+            ("Encoding", Object::name("Identity-H")),
+            ("DescendantFonts", Object::Array(vec![Object::Dict(desc)])),
+            ("ToUnicode", Object::Ref(tu)),
+        ],
+    );
+    assert!(embedded_sfnt(&doc, &valid_subset).is_some(), "legitimate 1-glyph subset with CID aliases keeps its sfnt");
+    assert_eq!(Metrics::from_dict(&doc, &valid_subset).encode("A").as_deref(), Some(&[0, 1][..]));
+
+    // Distinct non-zero GIDs across >= 64 CIDs, or a single-GID map whose FontFile2 has 0 or
+    // multiple outlined glyphs (or a different outlined GID), are not classified as glyphless.
+    let mut multi_gid_map = [0u8, 1].repeat(65);
+    multi_gid_map.extend_from_slice(&[0, 2]);
+    let multi_gid = doc.add(Object::Stream(Stream::flate(Dict::new(), &multi_gid_map)));
+    let single_gid_64 = doc.add(Object::Stream(Stream::flate(Dict::new(), &[0u8, 1].repeat(65))));
+    let single_gid_2_64 = doc.add(Object::Stream(Stream::flate(Dict::new(), &[0u8, 2].repeat(65))));
+    let full_ttf = doc.add(Object::Stream(Stream::flate(Dict::new(), include_bytes!("../../../../assets/fonts/Inter-Regular.ttf"))));
+    let zero_ttf = doc.add(Object::Stream(Stream::flate(Dict::new(), &zero_glyph_ttf)));
+    for (map_ref, prog_ref) in [(multi_gid, program), (single_gid_64, full_ttf), (single_gid_64, zero_ttf), (single_gid_2_64, program)] {
+        let mut fd = Dict::new();
+        fd.set(b"FontFile2".to_vec(), Object::Ref(prog_ref));
+        let mut desc = Dict::new();
+        desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+        desc.set(b"CIDToGIDMap".to_vec(), Object::Ref(map_ref));
+        desc.set(b"FontDescriptor".to_vec(), Object::Dict(fd));
+        let d = font(&mut doc, vec![("Subtype", Object::name("Type0")), ("DescendantFonts", Object::Array(vec![Object::Dict(desc)]))]);
+        assert!(!is_glyphless(&doc, &d));
+    }
+}
+
 /// #2130: with no `/Widths`, an embedded program's advances win over a guess from the name
 /// ("Mono" would mean Courier, 600 units for every glyph), the program's `/DecodeParms` given
 /// directly or by reference.
@@ -299,13 +454,14 @@ fn a_fonts_streams_are_paid_for_from_its_allowance() {
     let m = Metrics::from_dict_within(&doc, &f, &mut budget);
     assert!(m.past_allowance && m.outlined_cids.is_empty());
     assert_eq!(m.codes, Codes::Two, "the Encoding CMap was left unread");
-    // Only a subset's program says which glyphs it lacks: the whole font pays for its CMaps alone.
+    // Only a subset's program says which glyphs it lacks: the whole font inspects `/CIDToGIDMap`
+    // once for shared-glyph placeholders and leaves the `FontFile2` program unread.
     let mut whole_font = f.clone();
     whole_font.set(b"BaseFont".to_vec(), Object::name("Inter"));
     let mut budget = DecodeBudget::new(cost, 0);
     let m = Metrics::from_dict_within(&doc, &whole_font, &mut budget);
     assert!(!m.past_allowance && m.outlined_cids.is_empty());
-    assert_eq!(cost - budget.remaining(), sizes[0] + sizes[3]);
+    assert_eq!(cost - budget.remaining(), sizes[0] + sizes[2] + sizes[3]);
 }
 
 /// With nothing left, an empty stream still reads, as the allowance reads one, and is no reason to
@@ -1557,7 +1713,7 @@ fn cmap_tokens_need_no_space_between_them() {
     let mut got: Vec<_> = map.iter().map(|(c, u)| (*c, u.as_str())).collect();
     got.sort_unstable();
     assert_eq!(got, [(3, " "), (0x10, "é"), (0x24, "A"), (0x25, "B"), (0x26, "C"), (0x30, "H"), (0x31, "i")]);
-    let (spaces, cids) = parse_cmap(b"1 begincodespacerange<00><FF>endcodespacerange 1 begincidrange<20><7E>1 endcidrange");
+    let (spaces, cids, _) = parse_cmap(b"1 begincodespacerange<00><FF>endcodespacerange 1 begincidrange<20><7E>1 endcidrange");
     assert_eq!(spaces, [(1, vec![0], vec![0xff])]);
     assert_eq!(cids, [(0x20, 0x7e, 1)]);
 }
@@ -1821,6 +1977,16 @@ fn low_codes_resolve_to_the_covering_range() {
     let covered: Vec<u32> = (0..0x70).filter(|&c| u.covering(c).is_some()).collect();
     assert_eq!(covered, [5, 6, 7, 100, 101]);
     assert_eq!((u.covering(0xFFFF).is_some(), u.covering(0x1_0001).is_some(), u.covering(0x1_0002).is_none()), (true, true, true));
+}
+
+#[test]
+fn codespaces_are_deduplicated_and_at_most_four_bytes() {
+    let cmap = "3 begincodespacerange <00> <7F> <00> <7F> <0000000000> <FFFFFFFFFF> endcodespacerange";
+    let (spaces, ..) = parse_cmap(cmap.as_bytes());
+    assert_eq!(spaces, vec![(1, vec![0x00], vec![0x7F])]);
+    let many: String = (0..2000).map(|_| "<0000> <FFFF>\n").collect();
+    let (spaces, ..) = parse_cmap(format!("2000 begincodespacerange\n{many}endcodespacerange").as_bytes());
+    assert_eq!(spaces.len(), 1);
 }
 
 #[test]
@@ -2145,4 +2311,365 @@ fn a_full_cid_map_rebuilds_a_composite_subsets_cmap_behind_two_filters() {
     source.set(b"DescendantFonts".to_vec(), Object::Array(descendants));
     let editor = embedded_sfnt(&doc, &source).expect("the map behind two filters is read");
     assert_eq!(skrifa::FontRef::new(&editor).unwrap().charmap().map('Ω'), Some(expected));
+}
+
+/// A codespace range of five bytes, or one whose ends differ in length, can't be kept and is said
+/// to be dropped; a repeated range is not a loss.
+#[test]
+fn a_dropped_codespace_range_is_reported() {
+    assert!(parse_cmap(b"1 begincodespacerange <0000000000> <FFFFFFFFFF> endcodespacerange").2);
+    assert!(parse_cmap(b"1 begincodespacerange <00> <FFFF> endcodespacerange").2);
+    assert!(!parse_cmap(b"2 begincodespacerange <0000> <FFFF> <0000> <FFFF> endcodespacerange").2);
+}
+
+/// The predefined CMaps that write vertically are `V` and those named `…-V`; `H`, `…-H` and other
+/// names don't.
+#[test]
+fn a_predefined_cmap_writes_vertically_by_its_name() {
+    for name in ["V", "Identity-V", "UniJIS-UCS2-V", "EUC-V", "90ms-RKSJ-V"] {
+        assert!(vertical_cmap_name(name.as_bytes()), "{name}");
+    }
+    for name in ["H", "Identity-H", "UniJIS-UCS2-H", "EUC-H", "", "-", "VV", "v", "V-H"] {
+        assert!(!vertical_cmap_name(name.as_bytes()), "{name}");
+    }
+}
+
+#[test]
+fn widths_the_font_declares_are_told_from_fallbacks() {
+    let mut doc = Document::new_empty();
+    let simple = |doc: &mut Document, base: &str, widths: Option<Vec<Object>>| {
+        let mut entries = vec![("Subtype", Object::name("Type1")), ("BaseFont", Object::name(base))];
+        if let Some(w) = widths {
+            entries.extend([("FirstChar", Object::Int(65)), ("Widths", Object::Array(w))]);
+        }
+        let dict = font(doc, entries);
+        Metrics::from_dict(doc, &dict)
+    };
+    let listed = simple(&mut doc, "HouseFont", Some(vec![Object::Int(500)]));
+    assert!(listed.width_declared(65));
+    assert!(!listed.width_declared(66), "a code past /Widths takes /MissingWidth");
+    assert!(simple(&mut doc, "Helvetica", None).width_declared(65));
+    assert!(simple(&mut doc, "Arial", None).width_declared(65), "a common alias names the face");
+    assert!(!simple(&mut doc, "HouseSerif", None).width_declared(65), "Times is a guess from the name");
+    assert!(!simple(&mut doc, "HouseFont", None).width_declared(65), "Helvetica is a guess");
+    let cid = |doc: &mut Document, dw: Option<i64>| {
+        let mut desc = Dict::new();
+        desc.set(b"Subtype".to_vec(), Object::name("CIDFontType2"));
+        desc.set(b"W".to_vec(), Object::Array(vec![Object::Int(1), Object::Array(vec![Object::Int(600)])]));
+        if let Some(dw) = dw {
+            desc.set(b"DW".to_vec(), Object::Int(dw));
+        }
+        let entries = vec![
+            ("Subtype", Object::name("Type0")),
+            ("Encoding", Object::name("Identity-H")),
+            ("DescendantFonts", Object::Array(vec![Object::Dict(desc)])),
+        ];
+        let dict = font(doc, entries);
+        Metrics::from_dict(doc, &dict)
+    };
+    let implied = cid(&mut doc, None);
+    assert!(implied.width_declared(1));
+    assert!(!implied.width_declared(2), "a CID /W leaves out, with no /DW, takes the implied 1000");
+    assert!(cid(&mut doc, Some(500)).width_declared(2));
+}
+
+/// An sfnt holding only a Macintosh Roman (1, 0) format 6 cmap over codes 0..=255.
+fn mac_roman_only_sfnt(entries: &[(u8, u16)]) -> Vec<u8> {
+    sfnt_with_cmaps(&[(1, 0, mac_format6(entries))])
+}
+
+/// A subset simple TrueType font with fixed 500 widths, `flags`, and an optional `/Encoding`.
+fn simple_with_program(program: Vec<u8>, flags: i64, encoding: Option<Object>) -> Metrics {
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(flags));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(program));
+    let widths: Vec<Object> = (0..256).map(|_| Object::Int(500)).collect();
+    let mut entries = vec![
+        ("Subtype", Object::name("TrueType")),
+        ("BaseFont", Object::name("ABCDEF+Sample")),
+        ("FirstChar", Object::Int(0)),
+        ("Widths", Object::Array(widths)),
+        ("FontDescriptor", Object::Dict(descriptor)),
+    ];
+    if let Some(encoding) = encoding {
+        entries.push(("Encoding", encoding));
+    }
+    let f = font(&mut doc, entries);
+    Metrics::from_dict(&doc, &f)
+}
+
+fn ascii_glyphs() -> Vec<(u8, u16)> {
+    (0x20u8..=0x7E).map(|c| (c, u16::from(c - 0x1F))).collect()
+}
+
+#[test]
+fn mac_roman_only_subset_finds_retained_eacute_by_its_mac_code() {
+    let mut entries = ascii_glyphs();
+    entries.push((0x8E, 300));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
+    assert_eq!(m.encode("é").as_deref(), Some(&b"\xe9"[..]), "WinAnsi é finds the glyph Mac Roman 0x8E maps");
+}
+
+#[test]
+fn mac_roman_only_subset_does_not_take_mac_egrave_for_winansi_eacute() {
+    let mut entries = ascii_glyphs();
+    entries.push((0xE9, 301));
+    let m = simple_with_program(mac_roman_only_sfnt(&entries), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(m.encode("é"), None, "WinAnsi 0xE9 (é) must not use Mac Roman 0xE9 (È)");
+    assert_eq!(m.encode("È").as_deref(), Some(&b"\xc8"[..]), "WinAnsi È finds the retained glyph through Mac Roman 0xE9");
+}
+
+/// ISO 32000 Annex D encodes the space twice: at 0x20, and at WinAnsi 0xA0 and MacRoman 0xCA as
+/// the nonbreaking space, which Mac OS Roman keeps at 0xCA. Each code is looked up at its own
+/// position; a `/Differences` name says itself which space it means.
+#[test]
+fn mac_roman_only_subset_looks_each_space_code_up_at_its_own_position() {
+    let space_at = |mac: u8, encoding: Object| simple_with_program(mac_roman_only_sfnt(&[(0x41, 1), (mac, 2)]), 32, Some(encoding));
+    let differences = |base: &str, code: u8, name: &str| {
+        let mut d = Dict::new();
+        d.set(b"BaseEncoding".to_vec(), Object::name(base));
+        d.set(b"Differences".to_vec(), Object::Array(vec![Object::Int(i64::from(code)), Object::name(name)]));
+        Object::Dict(d)
+    };
+    for (base, second) in [("WinAnsiEncoding", 0xA0u8), ("MacRomanEncoding", 0xCA)] {
+        let high = space_at(0xCA, Object::name(base));
+        assert!(!high.has_glyph(0x20), "{base} 0x20 is read at Mac Roman 0x20, which this subset lacks");
+        assert_eq!(high.encode(" "), Some(vec![second]), "{base} {second:#04x} is read at Mac Roman 0xCA");
+        assert!(!space_at(0x20, Object::name(base)).has_glyph(u32::from(second)), "{base} {second:#04x} is not read at Mac Roman 0x20");
+        let named = space_at(0xCA, differences(base, second, "space"));
+        assert!(!named.has_glyph(u32::from(second)), "`space` at {second:#04x} is read at Mac Roman 0x20");
+        let nbsp = space_at(0xCA, differences(base, 0x42, "nbspace"));
+        assert_eq!(nbsp.encode("\u{a0}"), Some(vec![0x42]), "`nbspace` is read at Mac Roman 0xCA");
+    }
+}
+
+/// A (1, 0) record whose subtable nothing can be looked up in says nothing about the subset's
+/// glyphs, unlike a readable table in which no character resolves.
+#[test]
+fn an_unreadable_mac_roman_subtable_sets_no_glyph_limit() {
+    // A format that does not exist, and format 2, which `map_codepoint` does not read.
+    let mut format2 = vec![0, 2, 2, 6, 0, 0];
+    format2.resize(518, 0);
+    for subtable in [vec![0, 99], format2] {
+        let m = simple_with_program(sfnt_with_cmaps(&[(1, 0, subtable)]), 32, Some(Object::name("WinAnsiEncoding")));
+        assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
+    }
+}
+
+/// Only the Unicode subtable has a space glyph. Neither Mac Roman 0xCA nor a `post` name can supply it.
+fn mixed_space_subset(base: &str, space: u16) -> Metrics {
+    let program = sfnt_with_cmaps(&[(1, 0, mac_format6(&[(0x41, 1)])), (3, 1, format4_cmap(&[(space, 2)]))]);
+    simple_with_program(program, 32, Some(Object::name(base)))
+}
+
+#[test]
+fn mixed_cmap_subset_does_not_credit_the_second_space_for_u0020() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0x20);
+        assert_eq!(m.encode(" "), Some(vec![0x20]));
+        assert_eq!(m.text_of(second).as_deref(), Some(" "));
+        assert!(!m.has_glyph(second), "{base} {second:#04x} needs nbspace, not space");
+    }
+}
+
+#[test]
+fn mixed_cmap_subset_finds_the_second_space_at_u00a0() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0xA0);
+        assert!(!m.has_glyph(0x20));
+        assert_eq!(m.encode(" "), Some(vec![second]), "{base} keeps nbspace");
+    }
+}
+
+#[test]
+fn mac_roman_only_lookup_keeps_unicode_and_symbol_controls() {
+    let full = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let unicode = simple_with_program(full, 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(unicode.encode("é").as_deref(), Some(&b"\xe9"[..]), "a Unicode cmap is still used first");
+    let not_mac = simple_with_program(cmap_only_sfnt(None, &[(0x008E, 7)]), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(not_mac.encode("é"), None, "a Windows symbol table is not a Mac Roman table");
+    let symbolic = simple_with_program(cmap_only_sfnt(None, &[(0xF041, 7)]), 4, None);
+    assert_eq!(symbolic.encode("A").as_deref(), Some(&b"A"[..]), "symbolic raw/F000 fallback still works");
+}
+
+fn cmap_table(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut cmap = Vec::new();
+    be16(&mut cmap, 0);
+    be16(&mut cmap, subtables.len() as u16);
+    let mut offset = 4 + 8 * subtables.len() as u32;
+    for (platform, encoding, bytes) in subtables {
+        be16(&mut cmap, *platform);
+        be16(&mut cmap, *encoding);
+        cmap.extend_from_slice(&offset.to_be_bytes());
+        offset += bytes.len() as u32;
+    }
+    subtables.iter().for_each(|(_, _, bytes)| cmap.extend(bytes));
+    cmap
+}
+
+fn mac_format6(entries: &[(u8, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let mut ids = [0u16; 256];
+    for &(code, gid) in entries {
+        ids[usize::from(code)] = gid;
+    }
+    let mut sub = Vec::new();
+    be16(&mut sub, 6);
+    be16(&mut sub, 10 + 2 * 256);
+    be16(&mut sub, 0);
+    be16(&mut sub, 0);
+    be16(&mut sub, 256);
+    for id in ids {
+        be16(&mut sub, id);
+    }
+    sub
+}
+
+/// A format 4 subtable with one segment per entry and the closing 0xFFFF segment.
+fn format4_cmap(entries: &[(u16, u16)]) -> Vec<u8> {
+    let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
+    let segments: Vec<(u16, u16)> = entries.iter().copied().chain([(0xFFFF, 0)]).collect();
+    let n = segments.len() as u16;
+    let words: Vec<u16> = [4, 16 + 8 * n, 0, 2 * n, 2, 0, 2 * n - 2]
+        .into_iter()
+        .chain(segments.iter().map(|s| s.0))
+        .chain([0])
+        .chain(segments.iter().map(|s| s.0))
+        .chain(segments.iter().map(|&(code, glyph)| if code == 0xFFFF { 1 } else { glyph.wrapping_sub(code) }))
+        .chain(segments.iter().map(|_| 0))
+        .collect();
+    let mut out = Vec::new();
+    words.into_iter().for_each(|w| be16(&mut out, w));
+    out
+}
+
+fn sfnt_with_cmaps(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
+    let cmap = cmap_table(subtables);
+    let mut out = vec![0, 1, 0, 0];
+    out.extend_from_slice(&1u16.to_be_bytes());
+    out.extend_from_slice(&[0; 6]);
+    out.extend_from_slice(b"cmap");
+    out.extend_from_slice(&0u32.to_be_bytes());
+    out.extend_from_slice(&28u32.to_be_bytes());
+    out.extend_from_slice(&(cmap.len() as u32).to_be_bytes());
+    out.extend(cmap);
+    out
+}
+
+/// The bundled Inter program with its Unicode cmap replaced by a Macintosh Roman (1, 0) one.
+fn inter_with_mac_cmap(entries: &[(u8, u16)]) -> Vec<u8> {
+    let mut bytes = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+    let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
+    let entry = (0..count).map(|i| 12 + i * 16).find(|i| &bytes[*i..*i + 4] == b"cmap").unwrap();
+    let cmap = cmap_table(&[(1, 0, mac_format6(entries))]);
+    let offset = bytes.len() as u32;
+    bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
+    bytes[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
+    bytes.extend(cmap);
+    bytes
+}
+
+#[test]
+fn mac_roman_only_lookup_precedence_and_symbolic_fallback_at_glyph_level() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let mac = mac_format6(&[(0x41, 1), (0x8E, 5), (0xE9, 6)]);
+    let unicode = format4_cmap(&[(0x0041, 1), (0x00E9, 9)]);
+    let program = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, unicode)]);
+    let face = skrifa::FontRef::new(&program).unwrap();
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "A".to_string()), (0xE9u32, "é".to_string())]), ..Unicode::default() };
+    let gid = |nonsymbolic| simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0xE9, nonsymbolic).map(|g| g.to_u32());
+    assert_eq!(gid(true), Some(9), "the Unicode cmap wins over the Macintosh table when both map the character");
+    let mac_only_program = sfnt_with_cmaps(&[(1, 0, mac)]);
+    let mac_only = skrifa::FontRef::new(&mac_only_program).unwrap();
+    assert_eq!(
+        simple_glyph(&mac_only.charmap(), mac_only.cmap().ok().as_ref(), &encoding, 0xE9, true).map(|g| g.to_u32()),
+        Some(5),
+        "a non-symbolic font reads the character's Mac Roman code"
+    );
+    assert_eq!(
+        simple_glyph(&mac_only.charmap(), mac_only.cmap().ok().as_ref(), &encoding, 0xE9, false).map(|g| g.to_u32()),
+        Some(6),
+        "a symbolic font keeps its raw-byte fallback"
+    );
+}
+
+/// `/Differences` names code 0x41 `eacute`, and neither table maps é. In the Unicode table the
+/// byte is A, so that table gives it no glyph; a Windows symbol table is keyed by bytes and does.
+#[test]
+fn mac_roman_lookup_does_not_read_the_raw_byte_in_a_unicode_table() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let mac = mac_format6(&[(0x41, 1)]);
+    let encoding = Unicode { encoding: HashMap::from([(0x41u32, "é".to_string())]), ..Unicode::default() };
+    let gid = |program: Vec<u8>| {
+        let face = skrifa::FontRef::new(&program).unwrap();
+        simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &encoding, 0x41, true).map(|g| g.to_u32())
+    };
+    let mixed = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, format4_cmap(&[(0x0041, 1)]))]);
+    assert_eq!(gid(mixed), None, "the Unicode table's A is not é");
+    let symbol = sfnt_with_cmaps(&[(1, 0, mac), (3, 0, format4_cmap(&[(0xF041, 7)]))]);
+    assert_eq!(gid(symbol), Some(7), "a Windows symbol table is still read at the byte, here 0xF041");
+}
+
+#[test]
+fn embedded_mac_roman_only_subset_adapts_to_the_characters_own_glyph() {
+    use skrifa::MetadataProvider as _;
+    let bytes = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf");
+    let face = skrifa::FontRef::new(bytes).unwrap();
+    let (eacute, egrave) = (face.charmap().map('é').unwrap(), face.charmap().map('È').unwrap());
+    let mut entries: Vec<(u8, u16)> =
+        ascii_glyphs().into_iter().map(|(code, _)| (code, u16::try_from(face.charmap().map(char::from(code)).unwrap().to_u32()).unwrap())).collect();
+    entries.push((0x8E, u16::try_from(eacute.to_u32()).unwrap()));
+    entries.push((0xE9, u16::try_from(egrave.to_u32()).unwrap()));
+    let program = inter_with_mac_cmap(&entries);
+    let mut doc = Document::new_empty();
+    let font_program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
+    let mut descriptor = Dict::new();
+    descriptor.set(b"Flags".to_vec(), Object::Int(32));
+    descriptor.set(b"FontFile2".to_vec(), Object::Ref(font_program));
+    let widths: Vec<Object> = (0..256).map(|_| Object::Int(500)).collect();
+    let f = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("BaseFont", Object::name("ABCDEF+Sample")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FirstChar", Object::Int(0)),
+            ("Widths", Object::Array(widths)),
+            ("FontDescriptor", Object::Dict(descriptor)),
+        ],
+    );
+    let metrics = Metrics::from_dict(&doc, &f);
+    assert_eq!(metrics.encode("é").as_deref(), Some(&b"\xe9"[..]), "WinAnsi é picks the Mac Roman 0x8E glyph");
+    let adapted = embedded_sfnt(&doc, &f).expect("a Mac-only cmap is adapted for the editor");
+    let adapted_face = skrifa::FontRef::new(&adapted).unwrap();
+    assert_eq!(adapted_face.charmap().map('é'), Some(eacute), "the editor cmap maps é to the glyph the source draws");
+    assert_ne!(adapted_face.charmap().map('é'), Some(egrave), "not to the Mac Roman 0xE9 glyph");
+}
+
+/// The encoding maps 0x41 to the retained glyph. ToUnicode says it reads as Ω,
+/// so that same outline must be available under Ω in the editor's Unicode cmap.
+#[test]
+fn a_mac_roman_only_subset_keeps_the_glyph_when_to_unicode_renames_it() {
+    use skrifa::MetadataProvider as _;
+    let (subset, expected) = mac_subset();
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &subset)));
+    let descriptor = Dict::from_iter([(b"Flags".to_vec(), Object::Int(32)), (b"FontFile2".to_vec(), Object::Ref(program))]);
+    let unicode = doc.add(Object::Stream(Stream::flate(Dict::new(), b"1 beginbfchar <41> <03A9> endbfchar")));
+    let source = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FontDescriptor", Object::Dict(descriptor)),
+            ("ToUnicode", Object::Ref(unicode)),
+        ],
+    );
+    let editor = embedded_sfnt(&doc, &source).unwrap();
+    let face = skrifa::FontRef::new(&editor).unwrap();
+    assert_eq!(face.charmap().map('Ω'), Some(expected));
 }

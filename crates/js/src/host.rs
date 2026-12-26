@@ -35,6 +35,10 @@ pub(crate) struct Host {
     pub(crate) dropped: usize,
     /// Layers a script turned on or off (`ocg.state`), by their places in [`DocInfo::layers`].
     pub(crate) layers_changed: BTreeSet<usize>,
+    /// Whether the run has already tried to report that `getOCGs` ignores its page filter: kept
+    /// apart from the console, which a script may clear or fill, so the notice is tried once.
+    /// The run that starts a realm carries it from the document scripts to its own script.
+    pub(crate) ocg_filter_noticed: bool,
 }
 
 impl Host {
@@ -70,6 +74,17 @@ impl Host {
         }
     }
 
+    /// A fixed notice from the host itself, kept in the console without a charge to the run's byte
+    /// budget, so it cannot displace a request or text a script's own calls would have kept; only
+    /// the console's line limit applies.
+    pub(crate) fn notice(&mut self, m: &'static str) {
+        if self.console.len() >= xfa::MAX_CONSOLE {
+            self.dropped = self.dropped.saturating_add(1);
+        } else {
+            self.console.push(m.into());
+        }
+    }
+
     /// Record `r`, its names and URLs cut to a message's length, up to [`xfa::MAX_EFFECTS`]
     /// requests and the run's byte budget.
     pub(crate) fn request(&mut self, r: Request) -> bool {
@@ -82,14 +97,17 @@ impl Host {
             Request::LaunchUrl(u) => Request::LaunchUrl(xfa::clip(u)),
             Request::Submit(u) => Request::Submit(xfa::clip(u)),
             Request::Focus(n) => Request::Focus(xfa::clip(n)),
+            Request::OpenDoc(p) => Request::OpenDoc(xfa::clip(p)),
+            // Template names are looked up exactly, so they are never clipped: a cut name could
+            // name another template. Their whole length is charged below.
             Request::FocusField { name, object_id } => Request::FocusField { name: xfa::clip(name), object_id },
             other => other,
         };
         let bytes = match &r {
             Request::Reset(names) => names.iter().fold(0usize, |n, s| n.saturating_add(s.len()).saturating_add(std::mem::size_of::<String>())),
-            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) => u.len(),
+            Request::LaunchUrl(u) | Request::Submit(u) | Request::Focus(u) | Request::OpenDoc(u) => u.len(),
+            Request::SpawnTemplate { name, .. } | Request::SetTemplateHidden { name, .. } | Request::OpenAttachment { name, .. } => name.len(),
             Request::FocusField { name, .. } => name.len(),
-            Request::OpenAttachment { name, .. } => name.len(),
             _ => 0,
         };
         let kept = self.room(bytes);
@@ -246,12 +264,24 @@ pub(crate) fn read(ctx: &Context, name: &FieldKey) -> JsResult<FieldState> {
 }
 
 pub(crate) fn write(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<()> {
+    write_index(ctx, name, change).map(|_| ())
+}
+
+/// [`write`] a new value, which the field shows through its Format script, as it shows a
+/// calculated one.
+pub(crate) fn write_value(ctx: &Context, name: &FieldKey, vals: Vec<String>) -> JsResult<()> {
+    let i = write_index(ctx, name, |f| f.value = vals)?;
+    host(ctx)?.borrow_mut().formatted.insert(i);
+    Ok(())
+}
+
+fn write_index(ctx: &Context, name: &FieldKey, change: impl FnOnce(&mut FieldState)) -> JsResult<usize> {
     let i = field_index(ctx, name)?;
     let mut h = host(ctx)?.borrow_mut();
     let field = Arc::make_mut(&mut h.fields).get_mut(i).ok_or_else(|| error("the field is no longer available"))?;
     change(field);
     h.changed.insert(i);
-    Ok(())
+    Ok(i)
 }
 
 pub(crate) fn value_of(f: &FieldState, ctx: &mut Context) -> JsValue {

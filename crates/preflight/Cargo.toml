@@ -11,10 +11,11 @@ repository.workspace = true
 workspace = true
 
 [dependencies]
+craft-cms-v2 = { package = "craft-cms", version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
+craft-xml = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-cos = { workspace = true }
 pdfcraft-model = { workspace = true }
-roxmltree = "0.21"
 
 [dev-dependencies]
 flate2 = { workspace = true }

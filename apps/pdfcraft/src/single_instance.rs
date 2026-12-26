@@ -16,7 +16,12 @@
 //! one line each way, a JSON request naming absolute paths and `ok`, and the running app opens the
 //! paths exactly as File ▸ Open would. A `--combine` launch (File Explorer's "Combine files in
 //! PdfCraft", #585, one launch per selected file) hands them over the same way with
-//! `"combine": true`, and the running app adds them to its Combine files tab instead.
+//! `"combine": true`, and the running app adds them to its Combine files tab instead. The list
+//! follows the order the launches reach the first instance. Only a single `--combine a b c` fixes
+//! that order (the order given); with File Explorer's `MultiSelectModel=Document` each selected file
+//! starts its own process and the order in which they arrive is not defined, so a selection from
+//! Explorer is not guaranteed to be listed in the order it was selected (the list can be reordered
+//! on the tab).
 //!
 //! Every failure falls back to the old behaviour: a launch that can't hand its files over within
 //! a few seconds opens its own window. `--new-window`, any other option, or no files at all also
@@ -27,7 +32,8 @@
 //! no Unix sockets on Windows, and calling Winsock directly would need `unsafe`, which the
 //! workspace forbids.
 
-use std::sync::{Arc, Mutex, PoisonError};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 use std::time::Duration;
 
@@ -36,7 +42,8 @@ use std::os::unix::net::{UnixListener, UnixStream};
 #[cfg(windows)]
 use uds_windows::{UnixListener, UnixStream};
 
-use pdfcraft_ui_egui::{OsEvent, OsEventsFn};
+use craft::host::Wake;
+use craft::platform::open::{FileIntake, IntakeSender};
 
 /// Longest request read: one line of JSON, far longer than any real list of paths.
 #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
@@ -57,52 +64,42 @@ pub enum Claim {
     Alone,
 }
 
-/// Files that later launches handed over, and how to wake the UI for them.
-#[derive(Default)]
-struct Inbox {
-    /// The requests in the order they arrived: [`OsEvent::Open`] or, for `--combine`,
-    /// [`OsEvent::Combine`]. One queue, so the UI handles an Open that came after a Combine after
-    /// it, and that Open comes to the front instead of opening behind the Combine files tab.
-    events: Vec<OsEvent>,
-    wake: Option<Box<dyn Fn() + Send>>,
-    /// No window will open delivered files any more ([`Server::close`]).
-    closed: bool,
-}
-
 /// The first PdfCraft's end of the socket. A background thread accepts launches until the
-/// process exits; the UI picks their files up through [`Server::connect`].
+/// process exits and queues their files on an intake; the UI takes the intake through
+/// [`Server::connect`]. The intake exists before the window does, so files that a launch hands
+/// over at once are kept until the UI takes them.
 pub struct Server {
-    inbox: Arc<Mutex<Inbox>>,
+    /// The window's context, set by [`Server::connect`]; a batch that arrives earlier wakes nothing.
+    ctx: Arc<OnceLock<egui::Context>>,
+    /// Handed out once by [`Server::connect`].
+    intake: Mutex<Option<FileIntake>>,
+    /// No window will open delivered files any more ([`Server::close`]). Shared with the socket thread.
+    closed: Arc<AtomicBool>,
 }
 
 impl Server {
+    /// The server and the sender that feeds its intake, for the socket thread.
     #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn new() -> Self {
-        Self { inbox: Arc::default() }
+    fn new() -> (Self, IntakeSender) {
+        let ctx: Arc<OnceLock<egui::Context>> = Arc::default();
+        let woken = Arc::clone(&ctx);
+        let wake = Wake::new(move || {
+            if let Some(ctx) = woken.get() {
+                ctx.request_repaint();
+            }
+        });
+        let (intake, sender) = FileIntake::new(wake);
+        (Self { ctx, intake: Mutex::new(Some(intake)), closed: Arc::default() }, sender)
     }
 
-    /// Queue files from another launch (to open, or to combine) and wake the UI. `false`,
-    /// queueing nothing, once the server is closed: the launch must then open its own window.
-    #[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
-    fn deliver(&self, paths: Vec<String>, combine: bool) -> bool {
-        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-        if inbox.closed {
-            return false;
-        }
-        if paths.is_empty() {
-            return true;
-        }
-        // A run of requests of one kind (File Explorer starts one launch per selected file) stays
-        // one event; a request of the other kind starts a new one after it.
-        match (inbox.events.last_mut(), combine) {
-            (Some(OsEvent::Combine(queued)), true) | (Some(OsEvent::Open(queued)), false) => queued.extend(paths),
-            (_, true) => inbox.events.push(OsEvent::Combine(paths)),
-            (_, false) => inbox.events.push(OsEvent::Open(paths)),
-        }
-        if let Some(wake) = &inbox.wake {
-            wake();
-        }
-        true
+    /// The intake the UI drains every frame. Files that arrived before the window existed are in
+    /// the first batch, and later batches wake `ctx`. The first call hands out the server's own
+    /// intake; a second call gets an empty one that nothing feeds, since the files go to the first.
+    pub fn connect(&self, ctx: &egui::Context) -> FileIntake {
+        // A second `connect` keeps the context of the first, which is the one the window runs on.
+        let _ = self.ctx.set(ctx.clone());
+        let taken = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take();
+        taken.unwrap_or_else(|| FileIntake::new(Wake::none()).0)
     }
 
     /// Stop taking files: the window failed for good and the process only waits on the error
@@ -110,35 +107,32 @@ impl Server {
     /// a window of their own as for any failed hand-off. Without this, a file double-clicked while
     /// the dialog is up was confirmed and then never opened.
     pub fn close(&self) {
-        let mut inbox = self.inbox.lock().unwrap_or_else(PoisonError::into_inner);
-        inbox.closed = true;
-        if !inbox.events.is_empty() {
-            log::warn!("single instance: handed-over files were never opened: {:?}", inbox.events);
+        self.closed.store(true, Ordering::SeqCst);
+        // Still here only when no window ever took it.
+        let waiting = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take().map(|intake| intake.take()).unwrap_or_default();
+        if !waiting.is_empty() {
+            log::warn!("single instance: handed-over files were never opened: {waiting:?}");
         }
     }
+}
 
-    /// The queue the UI drains every frame (`PdfCraftApp::os_events`). Files that arrived before
-    /// the window existed are in the first batch. A batch also brings the window forward, as the
-    /// new window it replaces would have been. A Wayland window can't bring itself forward (winit
-    /// ignores `Focus` there), so on `native_wayland` it asks for the user's attention instead,
-    /// which desktops show by highlighting it in the taskbar.
-    pub fn connect(&self, ctx: &egui::Context, native_wayland: bool) -> OsEventsFn {
-        let wake = ctx.clone();
-        self.inbox.lock().unwrap_or_else(PoisonError::into_inner).wake = Some(Box::new(move || wake.request_repaint()));
-        let inbox = Arc::clone(&self.inbox);
-        let ctx = ctx.clone();
-        Box::new(move || {
-            let events = std::mem::take(&mut inbox.lock().unwrap_or_else(PoisonError::into_inner).events);
-            if events.is_empty() {
-                return Vec::new();
-            }
-            ctx.send_viewport_cmd(egui::ViewportCommand::Minimized(false));
-            ctx.send_viewport_cmd(egui::ViewportCommand::Focus);
-            if native_wayland {
-                ctx.send_viewport_cmd(egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-            }
-            events
-        })
+/// Queue files from another launch (to open, or to combine) on `sender`, which wakes the UI.
+/// Several launches arriving apart are several batches, in the order they arrived, so an Open that
+/// follows a Combine is handled after it and comes to the front instead of opening behind the
+/// Combine files tab.
+#[cfg_attr(not(any(windows, all(unix, not(target_os = "macos")))), allow(dead_code))]
+fn deliver(sender: &IntakeSender, paths: Vec<String>, combine: bool) {
+    // `open` and `open_for` make each path absolute and sort the batch.
+    let paths: Vec<std::path::PathBuf> = paths.into_iter().map(std::path::PathBuf::from).collect();
+    if combine {
+        // The intake sorts each batch, but takes the batches in the order they came: a single
+        // `--combine a b c` keeps the order given when each file is a batch of its own; the UI joins
+        // the consecutive combine batches into one list update, one undo step.
+        for path in paths {
+            sender.open_for(vec![path], "combine");
+        }
+    } else {
+        sender.open(paths);
     }
 }
 
@@ -190,40 +184,46 @@ pub fn absolute(paths: &[String]) -> Vec<String> {
 /// Decide what this launch does. `files` are absolute ([`absolute`]); `may_hand_off` is false
 /// when the launch asked for anything besides opening (or, with `combine`, combining) files, so
 /// it gets its own window.
-pub fn claim(files: &[String], may_hand_off: bool, combine: bool) -> Claim {
+pub fn claim(files: &[String], may_hand_off: bool, combine: bool, profile_root: Option<&std::path::Path>) -> Claim {
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
     {
-        match socket_path() {
+        match socket_path(profile_root) {
             Some(path) => claim_at(&path, files, may_hand_off, combine),
             None => Claim::Alone,
         }
     }
     #[cfg(not(any(windows, all(unix, not(target_os = "macos")))))]
     {
-        let _ = (files, may_hand_off, combine);
+        let _ = (files, may_hand_off, combine, profile_root);
         Claim::Alone
     }
 }
 
-/// The socket in `%LOCALAPPDATA%\PdfCraft` (beside the crash-recovery folder); none when
-/// `%LOCALAPPDATA%` is unset.
+/// The socket in `%LOCALAPPDATA%\PdfCraft` (beside the crash-recovery folder), or inside the
+/// nightly profile's `single-instance` folder when running isolated; none when `%LOCALAPPDATA%` is unset.
 #[cfg(windows)]
-fn socket_path() -> Option<std::path::PathBuf> {
+fn socket_path(profile_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let name = socket_name(session_id(), std::env::var("SESSIONNAME").ok().as_deref());
+    if let Some(root) = profile_root {
+        return Some(root.join("single-instance").join(name));
+    }
     // %LOCALAPPDATA% is private to the user's sign-in, so other accounts can't receive this
     // user's file paths or send it files to open. A portable copy uses it too (#889), under its
     // own name so it never hands files to an installed copy (which keeps its settings elsewhere).
     // Never the portable folder itself: it may sit where other accounts can write (`C:\Tools`).
-    let name = if pdfcraft_ui_egui::portable::data_dir().is_some() { format!("portable-{name}") } else { name };
+    let name = if pdfcraft_ui_egui::settings::portable_dir().is_some() { format!("portable-{name}") } else { name };
     std::env::var_os("LOCALAPPDATA").filter(|v| !v.is_empty()).map(|d| std::path::PathBuf::from(d).join("PdfCraft").join(name))
 }
 
-/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`; none when `$XDG_RUNTIME_DIR` is unset. Never `/tmp`
-/// instead: other accounts can create files there, and so could listen in this user's place.
+/// The socket in `$XDG_RUNTIME_DIR/pdfcraft`, or inside the nightly profile's `single-instance`
+/// folder when running isolated; none when `$XDG_RUNTIME_DIR` is unset.
 #[cfg(all(unix, not(target_os = "macos")))]
-fn socket_path() -> Option<std::path::PathBuf> {
+fn socket_path(profile_root: Option<&std::path::Path>) -> Option<std::path::PathBuf> {
     let var = |k: &str| std::env::var(k).ok().filter(|v| !v.is_empty());
     let name = display_socket_name(var("WAYLAND_DISPLAY").or_else(|| var("DISPLAY")).as_deref());
+    if let Some(root) = profile_root {
+        return Some(root.join("single-instance").join(name));
+    }
     // The XDG base directory spec makes it the user's own (mode 0700), so the folder inside it is
     // out of other accounts' reach whatever the umask.
     var("XDG_RUNTIME_DIR").map(|d| std::path::PathBuf::from(d).join("pdfcraft").join(name))
@@ -275,8 +275,10 @@ fn socket_name(session: Option<u32>, session_name: Option<&str>) -> String {
 /// however it ends. Best effort: without the lock the launch goes on as before.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn election(socket: &std::path::Path) -> Option<std::fs::File> {
-    if let Some(dir) = socket.parent() {
-        let _ = std::fs::create_dir_all(dir);
+    if let Some(dir) = socket.parent()
+        && let Err(error) = std::fs::create_dir_all(dir)
+    {
+        log::warn!("could not create {}: {error}", dir.display());
     }
     let file = std::fs::OpenOptions::new().read(true).write(true).create(true).truncate(false).open(socket.with_extension("lock")).ok()?;
     let deadline = std::time::Instant::now() + TIMEOUT;
@@ -331,6 +333,7 @@ fn claim_at(path: &std::path::Path, files: &[String], may_hand_off: bool, combin
                 }
             },
         }
+        // A failure to create the folder was already logged by `election`; `bind` reports the rest.
         if let Some(dir) = path.parent() {
             let _ = std::fs::create_dir_all(dir);
         }
@@ -355,6 +358,15 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
+    // This launch was started by the user (an Explorer double-click, Open With), so Windows lets
+    // it set the foreground window; it passes that on before the running app brings its window
+    // forward, which then needs no simulated Left Alt press (#10340). The reply is a bare `ok`,
+    // so this launch can't learn the running app's process: the right goes to any process, until
+    // the next input or foreground change, as when this launch would raise a window of its own.
+    #[cfg(windows)]
+    if let Err(e) = winsafe::AllowSetForegroundWindow(None) {
+        log::debug!("couldn't pass on the foreground to the running PdfCraft ({e})");
+    }
     let mut writer = stream;
     writer.write_all(request(files, combine).as_bytes())?;
     let mut reply = String::new();
@@ -365,11 +377,11 @@ fn hand_off(stream: &UnixStream, files: &[String], combine: bool) -> std::io::Re
 /// Accept launches on a background thread for as long as the process runs.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 fn serve(listener: UnixListener) -> Claim {
-    let server = Server::new();
-    let inbox = Server { inbox: Arc::clone(&server.inbox) };
+    let (server, sender) = Server::new();
+    let closed = Arc::clone(&server.closed);
     let started = std::thread::Builder::new().name("single-instance".into()).spawn(move || {
         for stream in listener.incoming() {
-            let result = stream.and_then(|s| receive(&s, &inbox));
+            let result = stream.and_then(|s| receive(&s, &sender, &closed));
             if let Err(e) = result {
                 log::warn!("single instance: a launch's request failed ({e})");
                 // Don't spin if accepting keeps failing.
@@ -388,7 +400,7 @@ fn serve(listener: UnixListener) -> Claim {
 
 /// Read one launch's request, queue its files and confirm.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn receive(stream: &UnixStream, server: &Server) -> std::io::Result<()> {
+fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &AtomicBool) -> std::io::Result<()> {
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
@@ -399,10 +411,11 @@ fn receive(stream: &UnixStream, server: &Server) -> std::io::Result<()> {
         return Ok(());
     }
     let (paths, combine) = parse_request(&line).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request"))?;
-    if !server.deliver(paths, combine) {
-        // Closed: hang up without `ok`, so the launch opens its own window.
+    if closed.load(Ordering::SeqCst) {
+        // Hang up without `ok`, so the launch opens its own window.
         return Ok(());
     }
+    deliver(sender, paths, combine);
     let mut writer = stream;
     writer.write_all(b"ok\n")
 }
@@ -410,6 +423,8 @@ fn receive(stream: &UnixStream, server: &Server) -> std::io::Result<()> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    use craft::platform::open::Intake;
 
     #[test]
     fn a_request_names_the_paths_and_round_trips() {
@@ -488,37 +503,6 @@ mod tests {
     }
 
     #[test]
-    fn delivered_files_reach_the_ui_once_wake_it_and_bring_the_window_forward() {
-        let server = Server::new();
-        // Before the window exists: queued, nothing to wake yet.
-        server.deliver(vec!["a.pdf".into()], false);
-        let ctx = egui::Context::default();
-        let mut poll = server.connect(&ctx, false);
-        server.deliver(vec!["b.pdf".into()], false);
-        let events = poll();
-        assert!(matches!(events.as_slice(), [OsEvent::Open(p)] if p == &["a.pdf", "b.pdf"]));
-        assert!(poll().is_empty(), "each file is delivered once");
-        // Files to combine (one launch each, from File Explorer) arrive as one Combine event,
-        // apart from files to open.
-        server.deliver(vec!["c.pdf".into()], true);
-        server.deliver(vec!["e.pdf".into()], true);
-        let events = poll();
-        assert!(matches!(events.as_slice(), [OsEvent::Combine(c)] if c == &["c.pdf", "e.pdf"]), "{events:?}");
-        // #2503 review: requests reach the UI in the order they arrived, so an Open after a
-        // Combine is handled after it and comes to the front instead of opening behind the
-        // Combine files tab.
-        server.deliver(vec!["f.pdf".into()], true);
-        server.deliver(vec!["g.pdf".into()], false);
-        server.deliver(vec!["h.pdf".into()], true);
-        let events = poll();
-        assert!(
-            matches!(events.as_slice(), [OsEvent::Combine(f), OsEvent::Open(g), OsEvent::Combine(h)] if f == &["f.pdf"] && g == &["g.pdf"] && h == &["h.pdf"]),
-            "{events:?}"
-        );
-        assert!(poll().is_empty());
-    }
-
-    #[test]
     fn each_display_gets_its_own_socket_name() {
         assert_eq!(display_socket_name(Some("wayland-0")), "instance-wayland-0.sock");
         assert_eq!(display_socket_name(Some(":0")), "instance-0.sock");
@@ -539,7 +523,7 @@ mod tests {
         let id = super::session_id();
         assert!(id.is_some(), "the access token names the session");
         let name = socket_name(id, None);
-        assert!(socket_path().is_none_or(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&name))), "{name}");
+        assert!(socket_path(None).is_none_or(|p| p.file_name().is_some_and(|f| f.to_string_lossy().ends_with(&name))), "{name}");
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -554,15 +538,23 @@ mod tests {
     fn a_second_launch_hands_its_files_to_the_first() {
         let path = socket("hand-off");
         let Claim::Primary(first) = claim_at(&path, &[], true, false) else { panic!("the first launch listens") };
-        let mut poll = first.connect(&egui::Context::default(), false);
-        assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::HandedOff));
-        assert!(matches!(poll().as_slice(), [OsEvent::Open(p)] if p == &["C:\\a.pdf"]));
+        let intake = first.connect(&egui::Context::default());
+        // Absolute on every platform, so the intake keeps the path as it was sent.
+        let file = |name: &str| std::env::temp_dir().join(name);
+        let text = |name: &str| file(name).to_string_lossy().into_owned();
+        // The reply `ok` is sent after the batch is queued, so it is there once the launch returns.
+        assert!(matches!(claim_at(&path, &[text("a.pdf")], true, false), Claim::HandedOff));
+        assert_eq!(intake.take(), vec![Intake::Open(vec![file("a.pdf")])]);
         // A --combine launch hands its file over for the Combine files tab (#585).
-        assert!(matches!(claim_at(&path, &["C:\\c.pdf".into()], true, true), Claim::HandedOff));
-        assert!(matches!(poll().as_slice(), [OsEvent::Combine(p)] if p == &["C:\\c.pdf"]));
+        assert!(matches!(claim_at(&path, &[text("c.pdf")], true, true), Claim::HandedOff));
+        assert_eq!(intake.take(), vec![Intake::OpenFor { paths: vec![file("c.pdf")], action: "combine".to_string() }]);
+        // Several files keep the order they were given in, not the intake's sorted order.
+        assert!(matches!(claim_at(&path, &[text("d.pdf"), text("c.pdf")], true, true), Claim::HandedOff));
+        let combine = |name: &str| Intake::OpenFor { paths: vec![file(name)], action: "combine".to_string() };
+        assert_eq!(intake.take(), vec![combine("d.pdf"), combine("c.pdf")]);
         // A launch with options keeps its own window and doesn't take over the socket.
-        assert!(matches!(claim_at(&path, &["C:\\b.pdf".into()], false, false), Claim::Alone));
-        assert!(poll().is_empty());
+        assert!(matches!(claim_at(&path, &[text("b.pdf")], false, false), Claim::Alone));
+        assert!(intake.take().is_empty());
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -572,12 +564,13 @@ mod tests {
         // confirmed and then lost.
         let path = socket("closed");
         let Claim::Primary(first) = claim_at(&path, &[], true, false) else { panic!("the first launch listens") };
-        let mut poll = first.connect(&egui::Context::default(), false);
+        let intake = first.connect(&egui::Context::default());
         first.close();
-        assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Alone));
+        let file = |name: &str| std::env::temp_dir().join(name).to_string_lossy().into_owned();
+        assert!(matches!(claim_at(&path, &[file("a.pdf")], true, false), Claim::Alone));
         // A --combine launch (#585) is refused the same way.
-        assert!(matches!(claim_at(&path, &["C:\\c.pdf".into()], true, true), Claim::Alone));
-        assert!(poll().is_empty(), "nothing queued for a window that won't open it");
+        assert!(matches!(claim_at(&path, &[file("c.pdf")], true, true), Claim::Alone));
+        assert!(intake.take().is_empty(), "nothing queued for a window that won't open it");
     }
 
     #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
@@ -613,5 +606,47 @@ mod tests {
         // `symlink_metadata`, not `exists`, which follows the socket's reparse point and can fail.
         assert!(std::fs::symlink_metadata(&path).is_ok(), "the socket file stays behind");
         assert!(matches!(claim_at(&path, &["C:\\a.pdf".into()], true, false), Claim::Primary(_)));
+    }
+
+    /// A folder that can't be created is logged once, by `election`; `claim_at`'s own attempt stays quiet.
+    #[cfg(all(unix, not(target_os = "macos")))]
+    #[test]
+    fn a_folder_that_cannot_be_created_is_logged_once() {
+        struct Capture(Mutex<Vec<String>>);
+        impl log::Log for Capture {
+            fn enabled(&self, _: &log::Metadata) -> bool {
+                true
+            }
+            fn log(&self, record: &log::Record) {
+                if record.level() == log::Level::Warn {
+                    self.0.lock().unwrap_or_else(PoisonError::into_inner).push(record.args().to_string());
+                }
+            }
+            fn flush(&self) {}
+        }
+        static CAPTURE: Capture = Capture(Mutex::new(Vec::new()));
+        let _ = log::set_logger(&CAPTURE);
+        log::set_max_level(log::LevelFilter::Warn);
+
+        // The folder is a dangling symlink: it can't be created, and a socket inside it is "not found",
+        // so `claim_at` goes on to its own attempt to create the folder.
+        let root = std::env::temp_dir().join(format!("pdfcraft-instance-{}-unwritable", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        std::fs::create_dir_all(&root).unwrap();
+        let dir = root.join("folder");
+        std::os::unix::fs::symlink(root.join("missing"), &dir).unwrap();
+        let marker = format!("could not create {}", dir.display());
+        assert!(matches!(claim_at(&dir.join("instance.sock"), &[], true, false), Claim::Alone));
+        let logged = CAPTURE.0.lock().unwrap_or_else(PoisonError::into_inner).iter().filter(|m| m.starts_with(&marker)).count();
+        assert_eq!(logged, 1, "one warning for the folder");
+        let _ = std::fs::remove_dir_all(&root);
+    }
+
+    #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
+    #[test]
+    fn nightly_profile_root_isolates_the_single_instance_socket() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-si-nightly-{}", std::process::id()));
+        let path = socket_path(Some(&root)).unwrap();
+        assert_eq!(path.parent(), Some(root.join("single-instance").as_path()));
     }
 }
