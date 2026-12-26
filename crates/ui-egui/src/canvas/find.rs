@@ -183,7 +183,9 @@ impl DocView {
     /// step or pick it). Only explicit search navigation joins history; background refresh uses
     /// `flash_match` alone.
     pub(super) fn show_current_match(&mut self) {
-        let Some(p) = self.find.as_ref().and_then(|f| f.matches.current_match()).map(|m| m.page) else { return };
+        let Some(find) = self.find.as_ref() else { return };
+        let Some(p) = find.matches.current_match().map(|m| m.page) else { return };
+        self.recent_searches.remember(&find.case_query);
         self.go_to_page(p);
         self.flash_match(p);
     }

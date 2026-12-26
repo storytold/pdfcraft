@@ -96,6 +96,8 @@ pub struct Automation {
     renderers: HashMap<DocId, (Arc<Vec<u8>>, PageRenderer)>,
     /// Extracted page text, under one memory budget across all open documents.
     texts: TextCache,
+    /// Queries explicitly remembered by text_find, dropped on close.
+    searches: HashMap<DocId, pdfcraft_engine::SearchHistory>,
     /// The paragraphs of the last `text_paragraphs` listing of each page, so a paragraph number
     /// keeps naming that paragraph after edits regroup the page (#2516).
     listed: HashMap<(DocId, usize), Vec<BlockKey>>,
@@ -127,6 +129,7 @@ impl Automation {
             roots: None,
             renderers: HashMap::new(),
             texts: TextCache::default(),
+            searches: HashMap::new(),
             listed: HashMap::new(),
             evicted: HashSet::new(),
             ocr_reviews: HashMap::new(),

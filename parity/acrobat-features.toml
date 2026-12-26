@@ -1481,6 +1481,18 @@ evidence = ["crates/ui-egui/tests/it/viewer.rs::advanced_search_lists_results_wi
 notes = "Search panel (⇧⌘F): every match grouped by page with its context, whole words / case options, click to go; shares the find bar's search (closing the panel moves it to the bar)"
 
 [[feature]]
+id = "view.search-history"
+title = "Recent searches"
+area = "B"
+tier = "P2"
+milestone = "M3"
+status = "shipped"
+commands = ["edit.advanced_search"]
+tools = ["text_find", "text_find_history"]
+evidence = ["crates/automation/tests/it/automation.rs::search_history_is_opt_in_and_scoped_to_the_open_document", "crates/ui-egui/tests/it/viewer.rs::advanced_search_recalls_only_followed_results_and_can_forget_them"]
+notes = "Advanced Search recalls the last ten distinct phrases followed in this view, in memory only. Automation keeps matching phrases only on request."
+
+[[feature]]
 id = "view.advanced-search"
 title = "Advanced search window"
 area = "B"

@@ -241,6 +241,8 @@ pub struct DocView {
     /// Warned pages whose notice the reader dismissed: a page warned later shows it again.
     warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
+    /// Searches followed in this view. Closing Find keeps them, closing the view forgets them.
+    pub(crate) recent_searches: pdfcraft_engine::SearchHistory,
     page_count: usize,
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
     page_sizes: Vec<(f32, f32)>,
@@ -695,6 +697,7 @@ impl DocView {
             cut_notice_dismissed: Default::default(),
             warn_notice_dismissed: Default::default(),
             find: None,
+            recent_searches: Default::default(),
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
             auto_ocr_tried: Default::default(),
