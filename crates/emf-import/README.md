@@ -12,7 +12,8 @@ Turns a Windows Enhanced Metafile (EMF) drawing into vector PDF content: one For
 - Text is drawn in one of the standard-14 faces chosen from the font name, weight and slant, with
   the file's per-character advances kept. The face is not the file's font, so the import counts
   every substituted font and every character WinAnsi cannot hold.
-- Everything not carried exactly is counted in `EmfImportNotes` instead of dropped silently.
+- Everything not carried exactly is counted in `EmfImportNotes` instead of dropped silently, except
+  text stored as glyph numbers, which the shared reader leaves out without counting.
 - Bounded: input size, output bytes, object count and bitmap size are capped; no record, length or
   offset from the file indexes anything unchecked.
 

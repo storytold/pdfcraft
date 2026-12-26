@@ -9,11 +9,14 @@ pub struct EmfImportNotes {
     pub skipped_records: u32,
     /// The reader stopped at one of its limits before the end of the file.
     pub truncated: bool,
+    /// The file stops before its end-of-file record, so later content may be missing.
+    pub cut_short: bool,
     /// Bitmaps the reader could not decode.
     pub dropped_images: u32,
     /// Clip operations the reader could not apply.
     pub ignored_clips: u32,
-    /// Raster operations (ROPs) other than a plain copy, drawn as a copy.
+    /// Raster operations (ROPs) other than a plain copy: left out when they have no source
+    /// bitmap, drawn as a plain copy otherwise.
     pub unplayed_raster_ops: u32,
     /// Items read from the file that did not reach the PDF: off the drawing by more than a
     /// million points, empty, or past the reader's placement budget.
@@ -31,6 +34,7 @@ impl EmfImportNotes {
     pub const fn is_empty(&self) -> bool {
         self.skipped_records == 0
             && !self.truncated
+            && !self.cut_short
             && self.dropped_images == 0
             && self.ignored_clips == 0
             && self.unplayed_raster_ops == 0
@@ -52,11 +56,14 @@ impl EmfImportNotes {
         };
         add(&mut skipped, self.skipped_records as usize, "unknown records");
         add(&mut skipped, usize::from(self.truncated), "stop at a reader limit");
+        if self.cut_short {
+            skipped.push("the end of the file, which is cut short".to_string());
+        }
         add(&mut skipped, self.dropped_images as usize, "undecodable images");
         add(&mut skipped, self.ignored_clips as usize, "clips");
         add(&mut skipped, self.dropped_items, "items off the drawing or over budget");
         add(&mut skipped, self.text_skipped, "text strings");
-        add(&mut approximated, self.unplayed_raster_ops as usize, "raster operations drawn as a copy");
+        add(&mut approximated, self.unplayed_raster_ops as usize, "raster operations left out or drawn as a plain copy");
         add(&mut approximated, self.fonts_substituted, "text strings in a substituted font");
         add(&mut approximated, self.characters_replaced, "characters replaced by ?");
         let mut parts = Vec::new();

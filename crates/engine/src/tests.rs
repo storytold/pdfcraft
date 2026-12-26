@@ -5785,6 +5785,29 @@ fn an_emf_drawing_is_one_undo_step_whether_placed_or_inserted() {
     assert_eq!(s.get(id).unwrap().can_undo(), None);
 }
 
+/// `red_emf` with its frame (0.01 mm units) set to `right` by `bottom`.
+fn framed_red_emf(right: i32, bottom: i32) -> Arc<Vec<u8>> {
+    let mut bytes = red_emf();
+    bytes[32..36].copy_from_slice(&right.to_le_bytes());
+    bytes[36..40].copy_from_slice(&bottom.to_le_bytes());
+    Arc::new(bytes)
+}
+
+/// A drawing wider than a PDF page may be is scaled to fit one; a speck smaller than a page may be is refused.
+#[test]
+fn an_inserted_emf_page_stays_within_the_page_sizes_viewers_accept() {
+    let (mut s, id) = session_with(1);
+    // 705600 hundredths of a millimetre is about 20000 points.
+    s.apply(id, Edit::InsertEmfPage { at: 1, name: "wide.emf".into(), bytes: framed_red_emf(705_600, 100_000) }).unwrap();
+    let (w, h) = (f64::from(s.get(id).unwrap().info.pages[1].width), f64::from(s.get(id).unwrap().info.pages[1].height));
+    assert!((w - 14400.0).abs() < 1.0, "{w}");
+    assert!(h > 3.0 && h < 14400.0, "{h}");
+
+    let tiny = Edit::InsertEmfPage { at: 0, name: "tiny.emf".into(), bytes: framed_red_emf(30, 30) };
+    assert!(s.apply(id, tiny).is_err(), "a drawing under 3 points is refused");
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+}
+
 /// Inserting an EMF page whose drawing then fails to place must leave the document as it was:
 /// the new page exists only in the working copy, which the failed edit discards. The failure is
 /// injected after the page is added, a point no real file reaches (the page is made to fit).

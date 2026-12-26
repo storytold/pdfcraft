@@ -24,6 +24,25 @@ pub(crate) struct Emitter<'a> {
     alphas: HashMap<u8, ObjRef>,
     pub(crate) fonts: HashMap<usize, ObjRef>,
     pub(crate) patterns: HashMap<usize, ObjRef>,
+    /// The region and clip paths of the `q` left open for the items that share them.
+    open_clip: Option<OpenClip>,
+}
+
+struct OpenClip {
+    region: Option<Arc<BezPath>>,
+    clips: Vec<Arc<PlacedClip>>,
+}
+
+impl OpenClip {
+    /// Whether an item with this region and these clips is limited by the same objects.
+    fn matches(&self, region: Option<&Arc<BezPath>>, clips: &[Arc<PlacedClip>]) -> bool {
+        let same_region = match (&self.region, region) {
+            (Some(a), Some(b)) => Arc::ptr_eq(a, b),
+            (None, None) => true,
+            _ => false,
+        };
+        same_region && self.clips.len() == clips.len() && self.clips.iter().zip(clips).all(|(a, b)| Arc::ptr_eq(a, b))
+    }
 }
 
 pub(crate) fn emit_document(pic: &Picture) -> Result<ImportedEmf, EmfImportError> {
@@ -41,6 +60,7 @@ pub(crate) fn emit_document(pic: &Picture) -> Result<ImportedEmf, EmfImportError
         alphas: HashMap::new(),
         fonts: HashMap::new(),
         patterns: HashMap::new(),
+        open_clip: None,
     };
     e.notes.skipped_records = pic.skipped_records;
     e.notes.truncated = pic.truncated;
@@ -54,6 +74,7 @@ pub(crate) fn emit_document(pic: &Picture) -> Result<ImportedEmf, EmfImportError
             return Err(too_complex());
         }
     }
+    e.close_clip();
     e.finish(w, h)
 }
 
@@ -79,14 +100,33 @@ impl Emitter<'_> {
         Ok(ImportedEmf { width: w, height: h, objects: self.table.objects, root, notes: self.notes })
     }
 
-    /// Open a `q` and apply the region and clip paths an item is limited to.
+    /// Limit the next item to its region and clip paths, written once for consecutive items
+    /// that share them, then open the item's own `q`.
     pub(crate) fn begin(&mut self, region: Option<&Arc<BezPath>>, clips: &[Arc<PlacedClip>]) {
-        self.canvas.op("q");
-        if let Some(r) = region {
-            self.clip_path(r, false);
+        let same = match &self.open_clip {
+            Some(open) => open.matches(region, clips),
+            None => region.is_none() && clips.is_empty(),
+        };
+        if !same {
+            self.close_clip();
+            if region.is_some() || !clips.is_empty() {
+                self.canvas.op("q");
+                if let Some(r) = region {
+                    self.clip_path(r, false);
+                }
+                for c in clips {
+                    self.clip_path(&c.path, c.even_odd);
+                }
+                self.open_clip = Some(OpenClip { region: region.cloned(), clips: clips.to_vec() });
+            }
         }
-        for c in clips {
-            self.clip_path(&c.path, c.even_odd);
+        self.canvas.op("q");
+    }
+
+    /// Close the `q` that holds the clips, if one is open.
+    fn close_clip(&mut self) {
+        if self.open_clip.take().is_some() {
+            self.canvas.op("Q");
         }
     }
 

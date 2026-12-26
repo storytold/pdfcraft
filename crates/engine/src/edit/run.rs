@@ -675,7 +675,13 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// The longest side of a page an EMF drawing may make, in points: PDF 1.x viewers' limit.
+const EMF_PAGE_MAX_SIDE: f64 = 14400.0;
+/// The shortest side of a page an EMF drawing may make, in points.
+const EMF_PAGE_MIN_SIDE: f64 = 3.0;
+
 /// Add a blank page the size of `emf` at `at`, then `place` the drawing on it in the page's own box.
+/// A drawing over 14400 points on a side is scaled down to fit that; one under 3 points is refused.
 /// A failure of `place` leaves the new page in `doc`: the caller's working copy is discarded on error.
 pub(crate) fn insert_emf_page(
     doc: &mut pdfcraft_cos::Document,
@@ -684,6 +690,13 @@ pub(crate) fn insert_emf_page(
     place: impl FnOnce(&mut pdfcraft_cos::Document, usize, [f64; 4]) -> Result<(), EditError>,
 ) -> Result<(), EditError> {
     let (w, h) = emf.size_pt();
+    let k = (EMF_PAGE_MAX_SIDE / w.max(h)).min(1.0);
+    let (w, h) = (w * k, h * k);
+    if !(w >= EMF_PAGE_MIN_SIDE && h >= EMF_PAGE_MIN_SIDE) {
+        return Err(EditError::Invalid(
+            format!("the drawing is {w:.1} by {h:.1} points; a page must be at least {EMF_PAGE_MIN_SIDE} points on each side").into(),
+        ));
+    }
     let at = at.min(pdfcraft_model::pages(doc).len());
     pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
     place(doc, at, [0.0, 0.0, w, h])

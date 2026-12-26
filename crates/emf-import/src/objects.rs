@@ -133,6 +133,13 @@ impl Canvas {
         self.out.push(b' ');
     }
 
+    /// Append a matrix scale or rotation coefficient, keeping six significant digits however
+    /// small it is.
+    pub(crate) fn scale_num(&mut self, v: f64) {
+        write_scale(&mut self.out, v);
+        self.out.push(b' ');
+    }
+
     /// Append an operator, ending its line.
     pub(crate) fn op(&mut self, op: &str) {
         self.out.extend_from_slice(op.as_bytes());
@@ -149,8 +156,11 @@ impl Canvas {
 
     /// `a b c d e f cm`.
     pub(crate) fn cm(&mut self, m: [f64; 6]) {
-        for v in m {
-            self.num(v);
+        for v in &m[..4] {
+            self.scale_num(*v);
+        }
+        for v in &m[4..] {
+            self.num(*v);
         }
         self.op("cm");
     }
@@ -216,6 +226,18 @@ pub(crate) fn write_number(out: &mut Vec<u8>, v: f64) {
         return;
     }
     let text = format!("{v:.5}");
+    let text = text.trim_end_matches('0').trim_end_matches('.');
+    out.extend_from_slice(if text.is_empty() || text == "-0" { "0" } else { text }.as_bytes());
+}
+
+/// A finite number with six significant digits, no exponent; a non-finite one is written as 0.
+pub(crate) fn write_scale(out: &mut Vec<u8>, v: f64) {
+    if !v.is_finite() || v.abs() >= 1e15 || v == 0.0 {
+        out.push(b'0');
+        return;
+    }
+    let decimals = (5.0 - v.abs().log10().floor()).clamp(5.0, 40.0) as usize;
+    let text = format!("{v:.decimals$}");
     let text = text.trim_end_matches('0').trim_end_matches('.');
     out.extend_from_slice(if text.is_empty() || text == "-0" { "0" } else { text }.as_bytes());
 }

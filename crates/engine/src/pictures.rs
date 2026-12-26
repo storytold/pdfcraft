@@ -23,6 +23,12 @@ pub(crate) fn embed_image(
     pdfcraft_create::image_xobject(doc, name, bytes)
 }
 
+/// What importing `bytes` as an EMF drawing leaves out or draws approximately, as one line for an
+/// operator; empty when it is carried exactly or `bytes` is not a drawing.
+pub fn emf_import_summary(bytes: &[u8]) -> String {
+    pdfcraft_emf_import::import(bytes).map(|e| e.notes().summary()).unwrap_or_default()
+}
+
 /// Read an EMF drawing that is placed on a page. `name` is only for the message.
 pub(crate) fn import_emf(name: &str, bytes: &[u8]) -> Result<pdfcraft_emf_import::ImportedEmf, crate::EditError> {
     pdfcraft_emf_import::import(bytes).map_err(|e| crate::EditError::Source(format!("{name}: {e}")))

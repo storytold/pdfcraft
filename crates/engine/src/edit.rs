@@ -652,7 +652,7 @@ pub enum Edit {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
-    /// Edit a PDF > Add content > EMF drawing: placed as vector content in `rect` (display
+    /// An EMF drawing (no menu entry yet): placed as vector content in `rect` (display
     /// space) on top of the page, or at its natural size centred on the page (shrunk to fit).
     PlaceEmf {
         page: usize,

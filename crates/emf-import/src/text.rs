@@ -20,9 +20,12 @@ const STRIKE_OF_ASCENDER: f64 = 0.35;
 struct Layout {
     face: Std14,
     em: f64,
-    /// Ascender and descender of the face, in ems.
+    /// The face's ascender, in ems: the strike-through position is measured from it.
     asc: f64,
-    desc: f64,
+    /// Ascent and descent of the Windows character cell, in ems: top and bottom alignment
+    /// and the background box are measured from these.
+    cell_asc: f64,
+    cell_desc: f64,
     codes: Vec<u8>,
     /// Advance after each of `codes`.
     advances: Vec<f64>,
@@ -35,9 +38,9 @@ pub(crate) fn choose_face(font: &Font) -> Std14 {
     let family = font.family.to_ascii_lowercase();
     let has = |names: &[&str]| names.iter().any(|n| family.contains(n));
     let bold = font.weight >= 600;
-    let kind = if has(&["courier", "consolas", "mono", "lucida console", "terminal", "fixed"]) {
+    let kind = if has(&["courier", "consolas", "mono", "lucida console", "terminal", "fixed"]) && !has(&["monotype"]) {
         2
-    } else if !has(&["sans", "arial", "helvet", "verdana", "tahoma", "calibri", "segoe"])
+    } else if !has(&["sans", "arial", "helvet", "verdana", "tahoma", "calibri", "segoe", "gothic"])
         && has(&["times", "serif", "georgia", "garamond", "palatino", "cambria", "book antiqua", "century", "roman", "minion"])
     {
         1
@@ -71,29 +74,45 @@ fn ascent_descent(face: Std14) -> (f64, f64) {
     }
 }
 
+/// The ascent and descent of the Windows character cell of the Arial, Times New Roman and
+/// Courier New faces these standard faces stand in for, in ems.
+fn cell_ascent_descent(face: Std14) -> (f64, f64) {
+    if face.is_fixed_pitch() {
+        (0.833, 0.300)
+    } else if matches!(face, Std14::TimesRoman | Std14::TimesBold | Std14::TimesItalic | Std14::TimesBoldItalic) {
+        (0.891, 0.216)
+    } else {
+        (0.905, 0.212)
+    }
+}
+
 impl Layout {
     /// The layout of `text` at the font's size, or `None` when the size is not a usable number.
     /// The second value counts characters WinAnsi could not hold.
     fn new(t: &craft_metafile::Text) -> Option<(Self, usize)> {
         let face = choose_face(&t.font);
-        let (asc, desc) = ascent_descent(face);
+        let (asc, _) = ascent_descent(face);
+        let (cell_asc, cell_desc) = cell_ascent_descent(face);
         let h = f64::from(t.font.height);
         let em = if h == 0.0 {
             DEFAULT_EM
         } else if h < 0.0 {
             -h
         } else {
-            h / (asc + desc)
+            h / (cell_asc + cell_desc)
         };
         if !em.is_finite() || em <= 0.0 || em > 1.0e6 {
             return None;
         }
         let (mut codes, mut advances, mut replaced) = (Vec::new(), Vec::new(), 0usize);
         for (i, c) in t.text.chars().enumerate() {
-            if c.is_control() && c != '\t' {
+            let control = c.is_control() && c != '\t';
+            // A control character keeps the advance the file gives it, drawn as a space.
+            if control && t.dx.get(i).is_none() {
                 continue;
             }
-            let code = win_ansi_char(c).unwrap_or_else(|| {
+            let code = if control { Some(b' ') } else { win_ansi_char(c) };
+            let code = code.unwrap_or_else(|| {
                 replaced = replaced.saturating_add(1);
                 b'?'
             });
@@ -101,7 +120,7 @@ impl Layout {
             codes.push(code);
             advances.push(if advance.is_finite() { advance } else { 0.0 });
         }
-        Some((Self { face, em, asc, desc, codes, advances, explicit: !t.dx.is_empty() }, replaced))
+        Some((Self { face, em, asc, cell_asc, cell_desc, codes, advances, explicit: !t.dx.is_empty() }, replaced))
     }
 
     fn width(&self) -> f64 {
@@ -114,7 +133,9 @@ impl Emitter<'_> {
     pub(crate) fn text_item(&mut self, item: &PlacedItem) -> Result<(), EmfImportError> {
         let PlacedItem::Text { index, transform, clip, region, clips } = item else { return Ok(()) };
         let Some(Item::Text(t)) = self.pic.items.get(*index) else { return Ok(()) };
-        let skip = t.font.charset == SYMBOL_CHARSET || t.color[3] == 0;
+        // The reader decodes symbol-font bytes into U+F000..=U+F0FF, whatever charset is recorded.
+        let symbol = t.font.charset == SYMBOL_CHARSET || t.text.chars().any(|c| ('\u{F000}'..='\u{F0FF}').contains(&c));
+        let skip = symbol || t.color[3] == 0;
         let laid = if skip { None } else { Layout::new(t) };
         let Some((lay, replaced)) = laid else {
             self.notes.text_skipped = self.notes.text_skipped.saturating_add(usize::from(t.color[3] != 0));
@@ -134,9 +155,9 @@ impl Emitter<'_> {
             HAlign::Right => -width,
         };
         let baseline = match t.v_align {
-            VAlign::Top => lay.asc * lay.em,
+            VAlign::Top => lay.cell_asc * lay.em,
             VAlign::Baseline => 0.0,
-            VAlign::Bottom => -lay.desc * lay.em,
+            VAlign::Bottom => -lay.cell_desc * lay.em,
         };
         self.begin(region.as_ref(), clips);
         if let Some(c) = clip {
@@ -148,7 +169,7 @@ impl Emitter<'_> {
             self.canvas.op("n");
         }
         let m = transform.as_coeffs();
-        let cell = [x0, baseline - lay.asc * lay.em, width, (lay.asc + lay.desc) * lay.em];
+        let cell = [x0, baseline - lay.cell_asc * lay.em, width, (lay.cell_asc + lay.cell_desc) * lay.em];
         if let Some(bg) = t.background.filter(|c| c[3] > 0) {
             self.text_box(m, cell, bg)?;
         }
@@ -188,7 +209,10 @@ impl Emitter<'_> {
         self.canvas.op("BT");
         self.canvas.name_op(font, &format!("{} Tf", fmt(lay.em)));
         // Text space has y down and a glyph's y runs up, so the second axis is negated.
-        for v in [a, b, -c, -d, a * x0 + c * y0 + e, b * x0 + d * y0 + f] {
+        for v in [a, b, -c, -d] {
+            self.canvas.scale_num(v);
+        }
+        for v in [a * x0 + c * y0 + e, b * x0 + d * y0 + f] {
             self.canvas.num(v);
         }
         self.canvas.op("Tm");

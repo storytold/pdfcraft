@@ -130,6 +130,17 @@ fn every_truncation_is_refused_not_panicked() {
 }
 
 #[test]
+fn a_file_cut_before_its_end_record_is_added_in_part_and_says_so() {
+    let whole = filled_rectangle();
+    assert!(import(&whole).expect("imports").notes().is_empty());
+    // The 20-byte end-of-file record is the last record: without it the file stops after its shape.
+    let cut = &whole[..whole.len() - 20];
+    let imported = import(cut).expect("a cut file still imports what it holds");
+    assert!(imported.notes().cut_short, "{:?}", imported.notes());
+    assert!(imported.notes().summary().contains("cut short"), "{}", imported.notes().summary());
+}
+
+#[test]
 fn bytes_that_are_not_a_metafile_or_are_too_big_are_refused() {
     assert!(matches!(import(b"%PDF-1.7 not a metafile at all"), Err(EmfImportError::Metafile(_))));
     assert!(matches!(import(&[]), Err(EmfImportError::Metafile(_))));
@@ -396,8 +407,79 @@ fn alignment_moves_the_start_by_the_advance_and_the_baseline_by_the_face_ascende
     assert_eq!(at(HAlign::Left, VAlign::Baseline), (20.0, 30.0));
     assert_eq!(at(HAlign::Center, VAlign::Baseline), (10.0, 30.0));
     assert_eq!(at(HAlign::Right, VAlign::Baseline), (0.0, 30.0));
-    // Top of the cell: the baseline is one Helvetica ascender (0.718 em of 10) below the reference.
-    assert_eq!(at(HAlign::Left, VAlign::Top), (20.0, 37.18));
+    // Top of the cell: the baseline is the Windows cell ascent of Arial (0.905 em of 10) below the reference.
+    assert_eq!(at(HAlign::Left, VAlign::Top), (20.0, 39.05));
+    assert_eq!(at(HAlign::Left, VAlign::Bottom), (20.0, 27.88));
+}
+
+#[test]
+fn a_positive_font_height_is_the_whole_character_cell() {
+    let mut font = face("Arial", 400, false);
+    font.height = 11.17; // Arial's cell is 0.905 + 0.212 = 1.117 em
+    let (doc, root, _) = import_items(vec![text("A", font, vec![])]);
+    assert!(content(&doc, root).contains("/F1 10 Tf"), "{}", content(&doc, root));
+}
+
+#[test]
+fn century_gothic_is_sans_and_monotype_faces_are_not_typewriter() {
+    for (family, base) in
+        [("Century Gothic", "Helvetica"), ("Century Schoolbook", "Times-Roman"), ("Monotype Corsiva", "Helvetica"), ("Lucida Console", "Courier")]
+    {
+        let (doc, root, _) = import_items(vec![text("a", face(family, 400, false), vec![])]);
+        let fonts = resources(&doc, root, b"Font");
+        let got = fonts[0].as_dict().and_then(|d| d.name(b"BaseFont")).map(|n| String::from_utf8_lossy(n).into_owned());
+        assert_eq!(got.as_deref(), Some(base), "{family}");
+    }
+}
+
+#[test]
+fn text_with_symbol_font_characters_is_skipped_whatever_the_charset() {
+    let (doc, root, imported) = import_items(vec![text("\u{F061}\u{F062}", face("Wingdings", 400, false), vec![])]);
+    assert!(content(&doc, root).trim().is_empty(), "{}", content(&doc, root));
+    assert_eq!(imported.notes().text_skipped, 1);
+}
+
+#[test]
+fn a_control_character_keeps_the_advance_the_file_gives_it() {
+    let (doc, root, _) = import_items(vec![text("A\u{1}B", face("Arial", 400, false), vec![10.0, 10.0, 10.0])]);
+    let c = content(&doc, root);
+    assert!(c.contains("<41>") && c.contains("<20>") && c.contains("<42>"), "{c}");
+}
+
+#[test]
+fn a_very_fine_logical_unit_keeps_its_text_scale() {
+    let mut item = text("A", face("Arial", 400, false), vec![]);
+    if let Item::Text(t) = &mut item {
+        t.transform = [0.00001, 0.0, 0.0, 0.00001, 20.0, 30.0];
+        t.font.height = -1000.0;
+    }
+    let (doc, root, _) = import_items(vec![item]);
+    let c = content(&doc, root);
+    let tm = c.lines().find(|l| l.ends_with(" Tm")).expect("a Tm line").to_string();
+    let n: Vec<f64> = tm.split_whitespace().filter_map(|t| t.parse().ok()).collect();
+    assert!((n[0] - 0.00001).abs() < 1e-9 && (n[3] + 0.00001).abs() < 1e-9, "{tm}");
+}
+
+#[test]
+fn items_under_one_clip_write_it_once() {
+    let clip = Arc::new(ClipPath { segs: rect(0.0, 0.0, 30.0, 30.0), even_odd: false });
+    let shape = |clip: &Arc<ClipPath>| Item::Path {
+        segs: rect(10.0, 10.0, 60.0, 40.0),
+        fill: Some([9, 9, 9, 255]),
+        stroke: None,
+        line: LineStyle::default(),
+        even_odd: false,
+        region: None,
+        clips: vec![Arc::clone(clip)],
+    };
+    let other = Arc::new(ClipPath { segs: rect(0.0, 0.0, 30.0, 30.0), even_odd: false });
+    let items = vec![shape(&clip), shape(&clip), shape(&clip), shape(&other), path(Some([1, 2, 3, 255]), None)];
+    let (doc, root, _) = import_items(items);
+    let c = content(&doc, root);
+    // Two distinct clip objects are written once each; the unclipped item closes the last.
+    assert_eq!(c.matches("W\nn\n").count(), 2, "{c}");
+    assert_eq!(c.matches("\nf\n").count(), 5, "{c}");
+    assert_eq!(c.matches('q').count(), c.matches('Q').count(), "balanced: {c}");
 }
 
 #[test]

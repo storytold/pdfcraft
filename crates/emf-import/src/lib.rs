@@ -142,7 +142,11 @@ pub fn import(bytes: &[u8]) -> Result<ImportedEmf, EmfImportError> {
         return Err(EmfImportError::TooLarge { limit: MAX_INPUT_BYTES });
     }
     let picture = craft_metafile::parse(bytes).map_err(|e| EmfImportError::Metafile(e.to_string()))?;
-    from_picture(&picture)
+    let mut imported = from_picture(&picture)?;
+    if let Some(kind) = craft_metafile::sniff(bytes) {
+        imported.notes.cut_short = craft_metafile::ends_early(bytes, kind);
+    }
+    Ok(imported)
 }
 
 /// Convert an already parsed picture; see [`import`].

@@ -657,6 +657,30 @@ fn an_emf_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
     assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().unwrap().len(), 2);
 }
 
+/// A drawing with a record the importer does not know is added, and the tools say what was left out.
+#[test]
+fn the_emf_tools_name_what_the_drawing_left_out() {
+    let dir = workdir("emf-warn");
+    let mut bytes = two_colour_emf();
+    let tail = bytes.split_off(bytes.len() - 20);
+    emf_record(&mut bytes, 0x7777, &[0]);
+    bytes.extend_from_slice(&tail);
+    std::fs::write(dir.join("odd.emf"), bytes).unwrap();
+    std::fs::write(dir.join("whole.emf"), two_colour_emf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 300, "height": 400 }))["doc"].as_u64().unwrap();
+    for (tool, args) in [
+        ("page_add_emf", json!({ "doc": doc, "page": 1, "path": "odd.emf" })),
+        ("page_insert_emf", json!({ "doc": doc, "at": 2, "path": "odd.emf" })),
+    ] {
+        let out = ok(&mut a, tool, args);
+        let warnings = out["warnings"].to_string();
+        assert!(warnings.contains("unknown records"), "{tool}: {warnings}");
+    }
+    let clean = ok(&mut a, "page_add_emf", json!({ "doc": doc, "page": 1, "path": "whole.emf" }));
+    assert!(clean.get("warnings").is_none(), "{clean}");
+}
+
 /// A box with an element that is not a number is refused, not trimmed to the numbers around it.
 #[test]
 fn an_emf_box_with_a_non_number_in_it_is_refused() {
