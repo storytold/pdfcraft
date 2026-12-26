@@ -764,6 +764,15 @@ fn a_document_script_too_big_to_run_is_skipped_and_reported() {
 }
 
 #[test]
+fn data_object_metadata_refusal_is_reported_instead_of_an_empty_list() {
+    let doc = DocInfo { data_objects_refused: true, ..doc() };
+    for script in ["this.dataObjects", "this.getDataObject('item')"] {
+        let out = run(script, &Event::doc("Console"), &doc, &fields(), &[], Limits::default());
+        assert!(out.error.as_deref().is_some_and(|error| error.contains("metadata exceeds the script limit")), "{out:?}");
+    }
+}
+
+#[test]
 fn errors_and_runaway_scripts_are_contained() {
     let o = go("event.value = nosuch.thing;", &Event::field("Calculate", "total", "keep"));
     assert!(o.error.is_some());

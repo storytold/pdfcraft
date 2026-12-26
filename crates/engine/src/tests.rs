@@ -18184,6 +18184,44 @@ fn save_as_pdfa_saves_a_compliant_file_header() {
     }
 }
 
+#[test]
+fn scripts_read_current_document_data_object_metadata() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let id = session.open("attachments.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let read = |s: &mut Session, script: &str| {
+        let out = s.run_javascript(id, script, None).unwrap();
+        assert_eq!(out.error, None, "{out:?}");
+        out.result.unwrap_or_default()
+    };
+    assert_eq!(read(&mut session, "String(this.dataObjects) + '|' + String(this.getDataObject('missing'))"), "null|null");
+    session
+        .apply(
+            id,
+            Edit::AddAttachment {
+                name: "rates.csv".into(),
+                bytes: b"a,b\n".to_vec(),
+                description: Some("Rates".into()),
+                mime: Some("text/csv".into()),
+            },
+        )
+        .unwrap();
+    session.apply(id, Edit::AddAttachment { name: "rates.csv".into(), bytes: b"c,d".to_vec(), description: None, mime: None }).unwrap();
+    let script = "var all = this.dataObjects; var data = this.getDataObject({cName:'rates.csv'}); \
+        try { data.name = 'changed'; } catch (e) {} \
+        [all.length, all[0].name, all[1].name, data.name, data.path, data.size, \
+         data.description, data.MIMEType, data.creationDate === null, \
+         data.modDate instanceof Date && data.modDate.getTime() === 1700000000000, \
+         this.getDataObject('rates.csv').size === data.size, \
+         all[1].description === null && all[1].MIMEType === null, \
+         this.getDataObject('missing') === null].join('|')";
+    assert_eq!(read(&mut session, script), "2|rates.csv|rates.csv (2)|rates.csv|rates.csv|4|Rates|text/csv|true|true|true|true|true");
+    session.apply(id, Edit::DeleteAttachment { key: "rates.csv".into() }).unwrap();
+    assert_eq!(
+        read(&mut session, "[this.dataObjects.length, this.dataObjects[0].name, this.getDataObject('rates.csv') === null].join('|')"),
+        "1|rates.csv (2)|true"
+    );
+}
+
 /// ISO 32000-2 §7.6.6, Table 25: a document whose only encryption is for its embedded files,
 /// authorised when one is opened (`/AuthEvent /EFOpen`), opens without a password, lists its
 /// attachment, and saves with the attachment still encrypted.

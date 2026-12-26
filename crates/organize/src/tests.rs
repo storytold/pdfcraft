@@ -4811,6 +4811,51 @@ fn attachments_added_in_the_app_survive_combine_and_more_can_be_attached() {
 }
 
 #[test]
+fn embedded_file_metadata_uses_the_tree_key_and_never_decodes_the_stream() {
+    use pdfcraft_cos::{Dict, PdfString, Stream};
+    let mut doc = open(fixture());
+    let mut params = Dict::new();
+    params.set(b"Size".to_vec(), Object::Int(123));
+    params.set(b"CreationDate".to_vec(), PdfString::text("D:20261219090000Z"));
+    let params = doc.add(Object::Dict(params));
+    let mut stream = Dict::new();
+    stream.set(b"Filter".to_vec(), Object::name("FlateDecode"));
+    stream.set(b"Subtype".to_vec(), Object::name("text/csv"));
+    stream.set(b"Params".to_vec(), Object::Ref(params));
+    // Deliberately unreadable Flate data: metadata must not need to decode the contents.
+    let stream = doc.add(Object::Stream(Stream::from_raw(stream, vec![1, 2, 3])));
+    let mut ef = Dict::new();
+    ef.set(b"UF".to_vec(), Object::Ref(stream));
+    let mut spec = Dict::new();
+    spec.set(b"F".to_vec(), PdfString::text("fallback.csv"));
+    spec.set(b"UF".to_vec(), PdfString::text("actual.csv"));
+    spec.set(b"EF".to_vec(), Object::Dict(ef));
+    let spec = doc.add(Object::Dict(spec));
+    let mut external = Dict::new();
+    external.set(b"F".to_vec(), PdfString::text("external.csv"));
+    crate::import::set_attachments(&mut doc, vec![(b"key.csv".to_vec(), Object::Ref(spec)), (b"outside".to_vec(), Object::Dict(external))]).unwrap();
+    let items = attachment_metadata(&doc).unwrap();
+    assert_eq!(items.len(), 1, "only an embedded file is a Data object");
+    let item = &items[0];
+    assert_eq!((item.name.as_str(), item.path.as_str()), ("key.csv", "actual.csv"));
+    assert_eq!(item.size, Some(123));
+    assert_eq!(item.mime_type.as_deref(), Some("text/csv"));
+    assert_eq!(item.creation_date.as_deref(), Some("D:20261219090000Z"));
+    assert_eq!((item.description.as_deref(), item.mod_date.as_deref()), (None, None));
+}
+
+#[test]
+fn embedded_file_metadata_refuses_an_enormous_name_tree_without_truncating_the_normal_list() {
+    let mut doc = open(fixture());
+    add_attachment(&mut doc, "item", b"one", None, None, None).unwrap();
+    let spec = crate::attachments::entries(&doc).pop().unwrap().1;
+    let entries: Vec<_> = (0..5000).map(|i| (format!("item-{i:05}").into_bytes(), spec.clone())).collect();
+    crate::import::set_attachments_exact(&mut doc, entries).unwrap();
+    assert!(attachment_metadata(&doc).is_none(), "a partial snapshot must be refused");
+    assert_eq!(attachment_keys(&doc).len(), 5000, "ordinary attachment listing remains complete");
+}
+
+#[test]
 fn attachments_are_added_listed_and_deleted() {
     let mut doc = Document::open(Arc::new(fixture())).unwrap();
     assert!(attachment_keys(&doc).is_empty());
