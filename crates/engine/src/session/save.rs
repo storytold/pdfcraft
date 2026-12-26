@@ -5,6 +5,11 @@ use super::{
 };
 
 impl Session {
+    /// Whether a save must rewrite the graph instead of appending to an existing revision.
+    pub(crate) fn requires_full_save(cos: &pdfcraft_cos::Document) -> bool {
+        cos.full_save_required() || cos.encryption_changed() || cos.revisions().is_empty()
+    }
+
     /// The bytes to write for Save: an incremental update of the file as opened/last saved,
     /// with `/ModDate` stamped. Call `mark_saved` after writing them successfully.
     ///
@@ -24,7 +29,7 @@ impl Session {
         // A restored snapshot can be based on an earlier revision. Append to the last saved
         // file so that revision stays in the chain. A full rewrite (redaction, new encryption,
         // a reconstructed file) still writes the current graph on its own.
-        let rewrite = editor.cos.full_save_required() || editor.cos.encryption_changed() || editor.cos.revisions().is_empty();
+        let rewrite = Self::requires_full_save(&editor.cos);
         let cos = writable(&editor.cos)?;
         guard(|| {
             if on_saved || rewrite {

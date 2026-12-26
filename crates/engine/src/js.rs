@@ -575,6 +575,7 @@ impl JsRunner {
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
+            requires_full_save: Session::requires_full_save(cos),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
@@ -2174,6 +2175,27 @@ mod snapshot_review_tests {
         let err = session.run_javascript(id, "1 + 1;", None).unwrap_err();
         let EditError::Invalid(msg) = err else { panic!("expected Invalid, got {err:?}") };
         assert_eq!(msg, "JavaScript is turned off (Preferences → JavaScript)");
+    }
+
+    #[test]
+    fn requires_full_save_tracks_page_deletion_undo_and_save() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 2).unwrap();
+        let id = session.open("pages.pdf", None, bytes, None).unwrap();
+        let read = |s: &mut Session| s.run_javascript(id, "this.requiresFullSave;", None).unwrap().result;
+        assert_eq!(read(&mut session).as_deref(), Some("false"));
+        session.apply(id, Edit::SetInfo { key: "Title".into(), value: "Edited".into() }).unwrap();
+        assert_eq!(read(&mut session).as_deref(), Some("false"), "an incremental edit");
+        session.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
+        assert_eq!(read(&mut session).as_deref(), Some("true"));
+        let attempt = session.run_javascript(id, "this.requiresFullSave = false; this.requiresFullSave;", None).unwrap();
+        assert_eq!(attempt.result.as_deref(), Some("true"), "read only");
+        session.undo(id).unwrap();
+        assert_eq!(read(&mut session).as_deref(), Some("false"));
+        session.redo(id).unwrap();
+        let saved = session.save_bytes(id).unwrap();
+        session.mark_saved(id, saved, None).unwrap();
+        assert_eq!(read(&mut session).as_deref(), Some("false"));
     }
 
     /// Real page/info edits and completed Save As refresh metadata without losing script state.
