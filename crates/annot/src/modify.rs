@@ -1776,7 +1776,8 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
                 run.push(p);
             }
         }
-        if run.len() >= 2 {
+        // A stroke of one point is a dot (`draw_ink` draws it): it stays when the eraser misses it.
+        if run.len() >= s.len().clamp(1, 2) {
             kept.push(run);
         }
     }

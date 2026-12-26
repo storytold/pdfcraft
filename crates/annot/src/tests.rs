@@ -2407,6 +2407,30 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+/// A tap of the pen is a stroke of one point, such as the dot on an "i".
+#[test]
+fn the_eraser_keeps_the_dots_it_does_not_touch() {
+    let mut doc = fixture();
+    let dot = [300.0, 600.0];
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![dot]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let kept = |doc: &Document| -> Vec<Vec<f64>> {
+        let strokes = list(doc, 0)[i].get(b"InkList").unwrap().as_array().unwrap().clone();
+        strokes.iter().map(|s| s.as_array().unwrap().iter().filter_map(Object::as_f64).collect()).collect()
+    };
+    // Across the middle of the line, far from the dot.
+    assert!(erase_ink(&mut doc, 0, i, &[[200.0, 530.0], [200.0, 470.0]], 5.0, &meta("e")).unwrap());
+    let strokes = kept(&doc);
+    assert_eq!(strokes.len(), 3, "the line cut in two, and the dot");
+    assert!(strokes.contains(&dot.to_vec()), "{strokes:?}");
+    // With the rest of the line gone, the dot is still a drawing.
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).unwrap());
+    assert_eq!(kept(&doc), [dot.to_vec()]);
+    // Rubbing out the dot itself removes it, and the drawing with it.
+    assert!(erase_ink(&mut doc, 0, i, &[dot], 5.0, &meta("e")).unwrap());
+    assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {
