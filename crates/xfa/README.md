@@ -153,10 +153,20 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
   colour shorthands; writes to them are read back in the same script but change nothing yet.
+  An object's `<event>`s (XFA 3.3 p. 703; kept after its properties, at most 64, on a budget
+  of their own) are reached as `#event[*]` and by name (`event__click`), with their
+  `activity`, `ref`, `listen`, handler (`oneOfChild`: `script`, `submit`, `execute`,
+  `signData`) and the handler's attributes and text; `submit.target` and the rest take writes
+  read back in the same script, and nothing is submitted. `execEvent(activity)` runs the
+  object's handlers for that activity at once, inside the calling JavaScript (p. 409): its
+  event scripts listening to the object itself, or its `calculate` (whose result becomes the
+  value) or `validate` script, in JavaScript or FormCalc, each on its own node (`this`, and
+  unqualified names from there), not on an `inactive` object; a handler's error goes to the
+  console and the caller goes on; calls nest 8 deep and run 10 000 handlers per script at most.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
-  in FormCalc, `execEvent`, or the change event per keystroke.
+  in FormCalc, `execEvent` called from FormCalc, or the change event per keystroke.
   Validate failures show their message and keep the value, as Acrobat does for scripts.
   A hidden instance of a repeating subform hides every instance (overrides apply to the template).
   A repeating subform shows what its data holds once the data holds any instance, else its
