@@ -158,8 +158,9 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
-            // Show a list default by its label and a canonical time default in its display picture.
-            let default_label = match (&data_value, &f.ui, &f.value) {
+            // A list's default is a saved value. A date default is already canonical,
+            // so it takes the display picture directly, without the data picture.
+            let shown_default = match (&data_value, &f.ui, &f.value) {
                 (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
                 (None, Ui::DateTimeEdit, Value::Text(v)) if crate::data::is_time_field(f) && f.data_picture.is_none() => {
                     [&f.display_picture, &f.picture]
@@ -167,9 +168,15 @@ impl Layouter<'_> {
                         .find_map(|p| p.as_deref().and_then(crate::data::time_letters))
                         .map(|pattern| Value::Text(crate::data::canonical_to_pattern(v, &pattern)))
                 }
+                (None, Ui::DateTimeEdit, Value::Text(v)) if !crate::data::is_time_field(f) => f
+                    .display_picture
+                    .as_deref()
+                    .or(f.picture.as_deref())
+                    .and_then(crate::data::date_letters)
+                    .map(|pattern| Value::Text(canonical_date_in(v, &pattern))),
                 _ => None,
             };
-            let value = data_value.as_ref().or(default_label.as_ref()).unwrap_or(&f.value);
+            let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
             return self.draw_value_text(value, ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
