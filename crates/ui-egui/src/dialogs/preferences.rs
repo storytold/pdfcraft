@@ -12,8 +12,8 @@ use craft::ui::contract::{Bind, Entry, Show as _};
 use craft::ui::dialog::DialogHost;
 use craft::ui::notices::{Notice, NoticeLayout};
 use craft::ui::patterns::preferences::{
-    GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState, PreferencesWindow,
-    RowKind, RowSpec,
+    Closed, GroupSpec, PageSpec, PrefValue, PreferencesDraft, PreferencesLayout, PreferencesMode, PreferencesModel, PreferencesState,
+    PreferencesWindow, RowKind, RowSpec,
 };
 use craft::ui::runtime::env::Label;
 use craft::ui::text::TextField;
@@ -447,6 +447,14 @@ impl PdfCraftApp {
         }
         if output.closed.is_none() {
             self.preferences = Some(session);
+        } else if output.closed == Some(Closed::Ok) {
+            // Confirming Preferences with OK affirms the Default page display as shown,
+            // changed or not (#5985). In Live mode the rows applied as they changed, so
+            // a reader whose saved default matches the factory one has still chosen it
+            // by leaving it standing; without this, that reader's choice would never
+            // register, because nothing changed to apply. Backing out with Escape or
+            // the window's close confirms nothing.
+            self.view_defaults_explicit = true;
         }
     }
 }
@@ -986,6 +994,16 @@ impl PreferencesDraft for Prefs<'_> {
             fit: old_defaults.fit != defaults.fit,
             zoom: old_defaults.zoom != defaults.zoom,
         };
+        // Applying a row does not affirm the Default page display: in Live mode this
+        // runs as each row changes, so an unrelated edit followed by Escape would mark
+        // the default deliberate although the reader confirmed nothing. Only OK
+        // affirms it, changed or not (`show_preferences`, #5985). Changing the layout
+        // or continuous scrolling itself withdraws an earlier OK's confirmation: the
+        // display now standing is not the one that was confirmed, so backing out with
+        // Escape leaves it unconfirmed until OK affirms it again.
+        if changes.layout || changes.continuous {
+            self.app.view_defaults_explicit = false;
+        }
         if self.app.always_default_view && changes.any() {
             for view in &mut self.app.views {
                 apply_view_pref_changes(view, &defaults, changes);
@@ -1240,5 +1258,13 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
             shown.fit = Fit::None;
             shown.zoom = defaults.zoom;
         }
+    }
+    if changes.always_reset || changes.layout || changes.continuous {
+        // The display now in place, or the one saved for when full screen ends, came
+        // from the Preferences default, not from a choice made in this document, so
+        // it is not remembered as this document's own choice: a later default change
+        // still applies to it on reopen. Turning on "Always use my default" imposes
+        // the default the same way, so it clears the marker too (#5985).
+        view.display_chosen = false;
     }
 }

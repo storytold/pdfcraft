@@ -25,6 +25,11 @@ pub struct LastView {
     pub display: String,
     /// Whether two-page view showed a cover page (the first page on its own).
     pub cover: bool,
+    /// Whether the reader chose this display himself in the view, as opposed to a display
+    /// the document's own initial view imposed. Entries written before this field existed
+    /// read back as not chosen.
+    #[serde(default)]
+    pub display_chosen: bool,
 }
 
 /// As `last_session` keys files (and the web has no paths to remember).
@@ -62,6 +67,7 @@ impl PdfCraftApp {
             zoom: zoom_text(shown.fit, shown.zoom),
             display: canvas::display_token(shown.display, shown.continuous).to_string(),
             cover: shown.cover,
+            display_chosen: view.display_chosen,
         })
     }
 
@@ -100,7 +106,8 @@ impl PdfCraftApp {
                 let display = e["display"].as_str().filter(|d| canvas::parse_display_token(d).is_some())?.to_string();
                 let page = usize::try_from(e["page"].as_u64().unwrap_or(0)).unwrap_or(0);
                 let cover = e["cover"].as_bool().unwrap_or(false);
-                Some(LastView { path, page, zoom, display, cover })
+                let display_chosen = e["display_chosen"].as_bool().unwrap_or(false);
+                Some(LastView { path, page, zoom, display, cover, display_chosen })
             })
             .collect();
     }
@@ -119,11 +126,18 @@ impl PdfCraftApp {
         let Some(last) = self.last_views.iter().find(|l| l.path == path).cloned() else { return };
         let Some(view) = self.views.get_mut(index) else { return };
         if !self.always_default_view {
-            if let Some((display, continuous)) = canvas::parse_display_token(&last.display) {
-                view.view.display = display;
-                view.view.continuous = continuous;
+            // A page display the reader deliberately set in Preferences stands over a
+            // remembered display he did not choose (#5985). A display he chose in this
+            // document stands over the Preferences default: the later, narrower choice is
+            // his current word on this file.
+            if !self.view_defaults_explicit || last.display_chosen {
+                if let Some((display, continuous)) = canvas::parse_display_token(&last.display) {
+                    view.view.display = display;
+                    view.view.continuous = continuous;
+                }
+                view.view.cover = last.cover;
+                view.display_chosen = last.display_chosen;
             }
-            view.view.cover = last.cover;
             if let Some(defaults) = ViewDefaults::default().with_zoom(&last.zoom) {
                 match defaults.fit {
                     canvas::Fit::None => {

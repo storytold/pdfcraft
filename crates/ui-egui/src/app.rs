@@ -409,6 +409,7 @@ impl PdfCraftApp {
             text_links: true,
             selection_footer_percent: 0,
             always_default_view: false,
+            view_defaults_explicit: false,
             #[cfg(not(target_arch = "wasm32"))]
             watch,
             #[cfg(not(target_arch = "wasm32"))]
