@@ -1,136 +1,304 @@
 // Written for pdfcraft; no pdfcer counterpart.
-//! The references other than `<use>` that usvg copies content for: markers once per path vertex,
-//! and patterns, masks, clip paths and filters once per element that names them. Read from
-//! attributes, `style` and `<style>` text; what cannot be tied to one element is over-counted.
+//! What each SVG element costs and refers to, for the bound in `expand`.
+//!
+//! Values are read with the parsers usvg reads them with (`simplecss` for CSS, `svgtypes` for the
+//! rest), and wherever usvg picks one of several values all of them are kept: every matching rule
+//! counts, whatever the cascade says, and a prefixed attribute counts like a bare one.
 
-use craft_svg::tree::usvg::roxmltree::Node;
+use std::cell::Cell;
+use std::collections::HashMap;
+use std::str::FromStr;
 
-/// A property that names another element with `url(#id)`.
-#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
-pub(super) enum Slot {
-    MarkerStart,
-    MarkerMid,
-    MarkerEnd,
-    Fill,
-    Stroke,
-    Mask,
-    Clip,
-    Filter,
+use craft_svg::tree::usvg::roxmltree::{Document, Node, NodeId};
+use simplecss::{AttributeOperator, DeclarationTokenizer, Element, PseudoClass, StyleSheet};
+use svgtypes::{FilterValue, FilterValueListParser, FuncIRI, IRI, Length, LengthUnit, Paint, PathParser, PathSegment, PointsParser};
+
+const XLINK: &str = "http://www.w3.org/1999/xlink";
+const SVG_NS: &str = "http://www.w3.org/2000/svg";
+const SHAPES: [&str; 12] = ["path", "rect", "circle", "ellipse", "line", "polyline", "polygon", "image", "text", "tspan", "textPath", "tref"];
+/// First words of the properties shapes inherit, which usvg reads again for every shape below.
+const INHERITED: [&str; 16] = [
+    "fill",
+    "stroke",
+    "font",
+    "text",
+    "marker",
+    "color",
+    "clip",
+    "letter",
+    "word",
+    "shape",
+    "image",
+    "paint",
+    "visibility",
+    "writing",
+    "direction",
+    "space",
+];
+/// Steps of selector matching and declaration reading a file may take; the preflight lets a sheet
+/// that parses try five million selectors.
+const MAX_CSS_STEPS: u64 = 1 << 25;
+
+/// How often usvg builds what a property refers to.
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(super) enum Times {
+    /// Once for the element that carries it.
+    Once,
+    /// For each shape below, as a paint.
+    Paint,
+    /// At one end of each shape below, as a marker.
+    End,
+    /// At each vertex below, as a marker.
+    Vertex,
 }
 
-impl Slot {
-    /// The slots a child takes from its parent when it does not set them.
-    pub(super) const INHERITED: [Slot; 5] = [Slot::MarkerStart, Slot::MarkerMid, Slot::MarkerEnd, Slot::Fill, Slot::Stroke];
-    /// The slots only the element itself sets.
-    pub(super) const OWN: [Slot; 3] = [Slot::Mask, Slot::Clip, Slot::Filter];
+/// What one element adds by itself.
+#[derive(Default)]
+pub(super) struct Own<'a> {
+    pub(super) refs: Vec<(Times, &'a str)>,
+    /// Targets of every `href`; for a `<use>`, of the one usvg follows.
+    pub(super) hrefs: Vec<&'a str>,
+    /// Extra cost for each shape below: long inherited lists are read again for every shape.
+    pub(super) long: u64,
+    pub(super) cost: u64,
+    pub(super) shapes: u64,
+    pub(super) verts: u64,
+    /// The largest radius in absolute units, as a share of the box and of the font size.
+    radius: f64,
+    box_radius: f64,
+    text_radius: f64,
 }
 
-/// The slots a property name sets: the `marker` shorthand sets all three markers.
-fn slots_of(property: &str) -> &'static [Slot] {
-    match property.rsplit("*/").next().unwrap_or("").trim() {
-        "marker-start" => &[Slot::MarkerStart],
-        "marker-mid" => &[Slot::MarkerMid],
-        "marker-end" => &[Slot::MarkerEnd],
-        "marker" => &[Slot::MarkerStart, Slot::MarkerMid, Slot::MarkerEnd],
-        "fill" => &[Slot::Fill],
-        "stroke" => &[Slot::Stroke],
-        "mask" => &[Slot::Mask],
-        "clip-path" => &[Slot::Clip],
-        "filter" => &[Slot::Filter],
-        _ => &[],
+#[derive(Default)]
+pub(super) struct Facts<'a> {
+    pub(super) own: HashMap<NodeId, Own<'a>>,
+    pub(super) by_id: HashMap<&'a str, Vec<NodeId>>,
+    /// `context-fill` or `context-stroke` is used: a marker's shapes take the paint of its host.
+    pub(super) context: bool,
+    /// A clip path, mask or filter is `inherit`, which hides a reference.
+    inherit: bool,
+    /// The largest box side or font size written in absolute units.
+    base: f64,
+    /// Boxes or font sizes are given as more than 100% of others, so `base` does not bound them.
+    box_grows: bool,
+    text_grows: bool,
+}
+
+/// usvg reads elements with no namespace or in the SVG namespace.
+pub(super) fn in_svg(node: Node) -> bool {
+    matches!(node.tag_name().namespace(), None | Some(SVG_NS))
+}
+
+/// Read every element of `xml`, or say why the drawing has to be refused.
+pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str> {
+    let left = Cell::new(MAX_CSS_STEPS);
+    let mut sheet = StyleSheet::new();
+    for style in xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "style") {
+        sheet.parse_more(style.text().unwrap_or(""));
+        // Each sheet sorts all the rules again.
+        spend(&left, len(sheet.rules.len()));
     }
-}
-
-/// The id of the `url(#id)` at the start of `text`.
-pub(super) fn url_id(text: &str) -> Option<&str> {
-    let rest = text.split_once("url(")?.1.trim_start();
-    let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest).strip_prefix('#')?;
-    let end = rest.find([')', '\'', '"', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
-    rest.get(..end).filter(|id| !id.is_empty())
-}
-
-/// Every id `value` names, as usvg reads a `filter` list; `[None]` when it names none.
-fn url_ids(value: &str) -> Vec<Option<&str>> {
-    let ids: Vec<Option<&str>> = value.match_indices("url(").filter_map(|(at, _)| value.get(at..)).map(url_id).collect();
-    if ids.is_empty() { vec![None] } else { ids }
-}
-
-/// `property: value` split at the first colon outside a comment; the property without comments.
-fn split_decl(decl: &str) -> Option<(String, &str)> {
-    let mut property = String::new();
-    let mut at = 0;
-    while at < decl.len() {
-        let rest = decl.get(at..)?;
-        if let Some(after) = rest.strip_prefix("/*") {
-            at = at.saturating_add(2).saturating_add(after.find("*/").map_or(after.len(), |e| e.saturating_add(2)));
-        } else if rest.starts_with(':') {
-            return Some((property, decl.get(at.saturating_add(1)..)?));
-        } else {
-            let c = rest.chars().next()?;
-            property.push(c);
-            at = at.saturating_add(c.len_utf8());
+    let mut facts = Facts { base: 100.0 * 96.0, ..Facts::default() };
+    for node in xml.descendants().filter(Node::is_element) {
+        let own = facts.element(node, &sheet, &left);
+        facts.own.insert(node.id(), own);
+        if left.get() == 0 {
+            return Err("its stylesheet expands to too many rule matches");
         }
     }
-    None
+    if facts.inherit && facts.own.values().any(|own| own.refs.iter().any(|r| r.0 == Times::Once)) {
+        return Err("it cannot be told what it expands to: a clip path, mask or filter is `inherit`");
+    }
+    let (base, box_grows, text_grows) = (facts.base, facts.box_grows, facts.text_grows);
+    let share = |radius: f64, grows: bool| if grows && radius > 0.0 { f64::INFINITY } else { radius * base };
+    for own in facts.own.values_mut() {
+        let radius = own.radius.max(share(own.box_radius, box_grows)).max(share(own.text_radius, text_grows));
+        let verts = own.verts.saturating_add(arc_vertices(radius)).saturating_add(16);
+        own.verts = own.shapes.saturating_mul(verts);
+    }
+    Ok(facts)
 }
 
-/// What a node sets, from its attributes then its `style` (which wins in usvg, but both are kept
-/// so that neither can hide the other): each slot with the id it names, or `None` for no reference.
-pub(super) fn declared<'a>(node: Node<'a, '_>) -> Vec<(Slot, Option<&'a str>)> {
-    let mut out = Vec::new();
-    for attr in node.attributes() {
-        if attr.name() == "style" {
-            for decl in attr.value().split(';') {
-                if let Some((property, value)) = split_decl(decl) {
-                    for slot in slots_of(&property) {
-                        out.extend(url_ids(value).into_iter().map(|id| (*slot, id)));
+impl<'a> Facts<'a> {
+    fn element(&mut self, node: Node<'a, '_>, sheet: &StyleSheet<'a>, left: &Cell<u64>) -> Own<'a> {
+        let tag = node.tag_name().name();
+        let mut own = Own::default();
+        let mut bytes = 0;
+        for attribute in node.attributes() {
+            let value = attribute.value();
+            bytes += value.len();
+            match attribute.name() {
+                "id" => self.by_id.entry(value).or_default().push(node.id()),
+                "style" => DeclarationTokenizer::from(value).for_each(|d| self.property(&mut own, tag, d.name, d.value)),
+                name => self.property(&mut own, tag, name, value),
+            }
+        }
+        own.hrefs = hrefs(node, tag);
+        let before = left.get();
+        let element = Counted { node, left };
+        for rule in &sheet.rules {
+            if spend(left, 1) && rule.selector.matches(&element) {
+                for d in &rule.declarations {
+                    if spend(left, 4 + len(d.value.len()) / 4) {
+                        self.property(&mut own, tag, d.name, d.value);
                     }
                 }
             }
-        } else if attr.namespace().is_none() {
-            for slot in slots_of(attr.name()) {
-                out.extend(url_ids(attr.value()).into_iter().map(|id| (*slot, id)));
+        }
+        let others = node.children().filter(|n| !n.is_element());
+        let (count, text) = others.fold((0, 0), |(n, t), c| (n + 1, t + c.text().map_or(0, str::len)));
+        // usvg copies the element, reads its attributes and matches the rules again for each use.
+        own.cost = 1 + count / 2 + len(bytes + text) / 256 + (before - left.get()) / 128;
+        own.shapes = u64::from(SHAPES.contains(&tag));
+        own
+    }
+
+    fn property(&mut self, own: &mut Own<'a>, tag: &str, name: &str, value: &'a str) {
+        if value.len() >= 256 && INHERITED.contains(&name.split('-').next().unwrap_or(name)) {
+            own.long = own.long.saturating_add(len(value.len()) / 256);
+        }
+        let link = || FuncIRI::from_str(value).ok().map(|l| l.0);
+        match name {
+            "marker-start" | "marker-end" => own.refs.extend(link().map(|id| (Times::End, id))),
+            "marker-mid" | "marker" => own.refs.extend(link().map(|id| (Times::Vertex, id))),
+            "clip-path" | "mask" | "filter" if value.trim() == "inherit" => self.inherit = true,
+            "clip-path" | "mask" => own.refs.extend(link().map(|id| (Times::Once, id))),
+            "filter" => {
+                let list = FilterValueListParser::from(value).map_while(Result::ok);
+                own.refs.extend(list.filter_map(|f| if let FilterValue::Url(id) = f { Some((Times::Once, id)) } else { None }));
+            }
+            "fill" | "stroke" => match Paint::from_str(value) {
+                Ok(Paint::FuncIRI(id, _)) => own.refs.push((Times::Paint, id)),
+                Ok(Paint::ContextFill | Paint::ContextStroke) => self.context = true,
+                _ => {}
+            },
+            "d" => own.verts = own.verts.saturating_add(path_vertices(value)),
+            "points" => own.verts = own.verts.saturating_add(len(PointsParser::from(value).count())),
+            "r" | "rx" | "ry" => own.radius(value),
+            "font-size" | "font" => self.text_grows |= self.lengths(value),
+            "viewBox" => self.box_grows |= self.lengths(value),
+            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => self.box_grows |= self.lengths(value),
+            _ => {}
+        }
+    }
+
+    /// Take in the lengths of `value`, which a radius may be a share of. True if one is more than
+    /// the length it is itself relative to.
+    fn lengths(&mut self, value: &str) -> bool {
+        let mut grows = false;
+        for part in value.split(|c: char| c.is_whitespace() || c == ',' || c == '/') {
+            grows |= part == "larger";
+            let Ok(length) = Length::from_str(part) else { continue };
+            match length.unit {
+                LengthUnit::Percent => grows |= length.number > 100.0,
+                LengthUnit::Em | LengthUnit::Ex => grows |= length.number > 1.0,
+                _ => self.base = self.base.max(length.number.abs() * 96.0),
+            }
+        }
+        grows
+    }
+}
+
+impl Own<'_> {
+    /// An absolute unit is at most the 96 px of an inch.
+    fn radius(&mut self, value: &str) {
+        let Ok(length) = Length::from_str(value) else { return };
+        let number = length.number.abs();
+        match length.unit {
+            LengthUnit::Percent => self.box_radius = self.box_radius.max(number),
+            LengthUnit::Em | LengthUnit::Ex => self.text_radius = self.text_radius.max(number),
+            _ => self.radius = self.radius.max(number * 96.0),
+        }
+    }
+}
+
+/// The targets of the element's `href`s. A `<use>` follows the bare one if there is one, else the
+/// XLink one; for the rest all are kept.
+fn hrefs<'a>(node: Node<'a, '_>, tag: &str) -> Vec<&'a str> {
+    if !matches!(tag, "use" | "pattern" | "linearGradient" | "radialGradient" | "filter" | "feImage") {
+        return Vec::new();
+    }
+    let all = || node.attributes().filter(|a| a.name() == "href");
+    let bare = tag == "use" && all().any(|a| a.namespace().is_none());
+    let read = all().filter(|a| if bare { a.namespace().is_none() } else { tag != "use" || a.namespace() == Some(XLINK) });
+    read.filter_map(|a| IRI::from_str(a.value()).ok()).map(|l| l.0).collect()
+}
+
+/// At least the vertices usvg's path for `d` has. The segments are read one by one, never through
+/// usvg's own simplifying parser, which is what turns one arc into thousands of curves.
+fn path_vertices(d: &str) -> u64 {
+    let (mut verts, mut reach) = (0u64, 0.0f64);
+    for segment in PathParser::from(d).map_while(Result::ok) {
+        let (x, y) = match segment {
+            PathSegment::MoveTo { x, y, .. } | PathSegment::LineTo { x, y, .. } | PathSegment::CurveTo { x, y, .. } => (x, y),
+            PathSegment::SmoothCurveTo { x, y, .. } | PathSegment::Quadratic { x, y, .. } => (x, y),
+            PathSegment::SmoothQuadratic { x, y, .. } | PathSegment::EllipticalArc { x, y, .. } => (x, y),
+            PathSegment::HorizontalLineTo { x, .. } => (x, 0.0),
+            PathSegment::VerticalLineTo { y, .. } => (0.0, y),
+            PathSegment::ClosePath { .. } => (0.0, 0.0),
+        };
+        reach += x.abs() + y.abs();
+        // A segment after a close starts with a move of its own.
+        verts = verts.saturating_add(2);
+        if let PathSegment::EllipticalArc { rx, ry, .. } = segment {
+            let (least, most) = (rx.abs().min(ry.abs()), rx.abs().max(ry.abs()));
+            // Radii too short to reach are scaled up until they do; next to none is a line.
+            if least > 1e-5 {
+                verts = verts.saturating_add(arc_vertices(most * (2.0 * reach / least).max(1.0)));
             }
         }
     }
-    out
+    verts
 }
 
-/// Every `(slot, id)` a `<style>` element's text names, wherever its selector applies.
-pub(super) fn stylesheet_refs<'a>(styles: impl Iterator<Item = &'a str>) -> Vec<(Slot, &'a str)> {
-    let mut out = Vec::new();
-    for css in styles {
-        let mut from = 0;
-        while let Some(at) = css.get(from..).and_then(|t| t.find("url(")) {
-            let pos = from.saturating_add(at);
-            let before = css.get(..pos).unwrap_or("");
-            let start = before.rfind([';', '{', '}']).map_or(0, |i| i.saturating_add(1));
-            if let Some((property, _)) = before.get(start..).and_then(split_decl)
-                && let Some(id) = css.get(pos..).and_then(url_id)
-            {
-                out.extend(slots_of(&property).iter().map(|s| (*s, id)));
-            }
-            from = pos.saturating_add(4);
-        }
+/// At least the curves a full turn of radius `r` is flattened to: kurbo keeps them within 0.1 of
+/// the arc, which takes the sixth root of 11.2 r.
+fn arc_vertices(r: f64) -> u64 {
+    // A float cast saturates, and an endless radius is meant to.
+    if r.is_finite() { ((12.0 * r).powf(1.0 / 6.0) as u64).saturating_add(4) } else { u64::MAX }
+}
+
+fn len(n: usize) -> u64 {
+    u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+/// Take `steps` from `left`; false once it is spent.
+fn spend(left: &Cell<u64>, steps: u64) -> bool {
+    left.set(left.get().saturating_sub(steps));
+    left.get() > 0
+}
+
+/// An element as usvg shows it to `simplecss`, with every step of a selector match counted: a few
+/// descendant combinators over deep nesting try exponentially many ancestors.
+struct Counted<'c, 'a, 'i> {
+    node: Node<'a, 'i>,
+    left: &'c Cell<u64>,
+}
+
+impl Counted<'_, '_, '_> {
+    fn first(&self, nodes: impl Iterator<Item = Self>) -> Option<Self> {
+        nodes.take_while(|_| spend(self.left, 1)).find(|n| n.node.is_element())
     }
-    out
 }
 
-/// The most path vertices `node` can draw a marker at: no shorter than the path data it came from.
-pub(super) fn vertices(node: Node) -> Option<u64> {
-    match node.tag_name().name() {
-        "path" => Some(len(node, "d")),
-        "polyline" | "polygon" => Some(len(node, "points")),
-        "line" => Some(2),
-        _ => None,
+impl<'a, 'i> Element for Counted<'_, 'a, 'i> {
+    fn parent_element(&self) -> Option<Self> {
+        self.first(self.node.ancestors().skip(1).map(|node| Self { node, left: self.left }))
     }
-}
 
-fn len(node: Node, attr: &str) -> u64 {
-    u64::try_from(node.attribute(attr).map_or(0, str::len)).unwrap_or(u64::MAX).max(2)
-}
+    fn prev_sibling_element(&self) -> Option<Self> {
+        self.first(self.node.prev_siblings().skip(1).map(|node| Self { node, left: self.left }))
+    }
 
-/// Whether usvg paints `node` with a fill or stroke of its own.
-pub(super) fn paints(node: Node) -> bool {
-    matches!(node.tag_name().name(), "path" | "rect" | "circle" | "ellipse" | "line" | "polyline" | "polygon" | "text")
+    fn has_local_name(&self, name: &str) -> bool {
+        self.node.tag_name().name() == name
+    }
+
+    fn attribute_matches(&self, local_name: &str, operator: AttributeOperator<'_>) -> bool {
+        self.node.attribute(local_name).is_some_and(|value| spend(self.left, 1 + len(value.len()) / 8) && operator.matches(value))
+    }
+
+    fn pseudo_class_matches(&self, class: PseudoClass<'_>) -> bool {
+        matches!(class, PseudoClass::FirstChild) && self.prev_sibling_element().is_none()
+    }
 }
