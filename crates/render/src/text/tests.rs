@@ -4537,6 +4537,22 @@ fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
     assert_eq!(marked, " a\u{301}b");
 }
 
+/// A space drawn after a word ends it even when it lands on an earlier space and is dropped as a redraw of it: the
+/// earlier space is then the only break between the two words, and stays there (#10697).
+#[test]
+fn a_dropped_space_still_ends_its_word() {
+    let text = page_glyphs("BT /F1 12 Tf 50 Tz 72 100 Td [(x  ) 540 (I am)] TJ ET").plain_text();
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "), "x I am");
+    // A space left of the letter, dropped with a fake-bold copy of the word's start, does not end the word.
+    let mut v = vec![g(" ", 14.0, 10.0, 17.0)];
+    for _ in 0..2 {
+        v.extend([g(" ", 0.0, 10.0, 3.0), g("A", 3.0, 10.0, 9.0), g("g", 9.0, 10.0, 15.0)]);
+    }
+    v.push(g("e", 15.0, 10.0, 21.0));
+    let text = layout(v).plain_text();
+    assert_eq!(text.trim(), "Age");
+}
+
 /// A combining mark whose font gives it an advance of its own moves the pen, so the next letter starts a mark's width
 /// past its base. The word goes on there, and a space under it still goes before the whole word (#10697).
 #[test]

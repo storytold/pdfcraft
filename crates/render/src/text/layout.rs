@@ -1,6 +1,6 @@
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
 use super::order::{
-    NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
+    NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_blank, is_script_on, mark_barcode_rows, measure_cluster_gaps,
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
 };
 use super::{HashMap, PageText, TextGlyph};
@@ -331,6 +331,14 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
 fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let keep = glyphs_without_redraws(glyphs);
     let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
+    // A dropped blank leaves the list, but it was still drawn there: it ends a word as a kept one does (#10697). One that
+    // starts left of the glyph is no word end: it belongs to a redraw of the text before.
+    let ends = kept.iter().skip(1).copied().chain([glyphs.len()]);
+    let blank_after: Vec<bool> = kept
+        .iter()
+        .zip(ends)
+        .map(|(&i, end)| glyphs.get(i + 1..end).is_some_and(|dropped| dropped.iter().any(|d| is_blank(d) && d.rect[0] > glyphs[i].rect[0])))
+        .collect();
     let glyphs: Vec<&TextGlyph> = kept.iter().map(|i| &glyphs[*i]).collect();
     let n = glyphs.len();
     if n == 0 {
@@ -585,7 +593,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let mut line_of: Vec<u32> = Vec::with_capacity(n);
     let mut space_before: Vec<bool> = Vec::with_capacity(n);
     let mut line = 0u32;
-    let mut sc = Scratch { anchor, ..Default::default() };
+    let mut sc = Scratch { anchor, blank_after, ..Default::default() };
     // `spaces[w]`: a word gap left of the w-th glyph of the segment, by position on the line, not by drawing order
     // (#1062). Reused by every segment.
     let mut spaces: Vec<bool> = Vec::new();
