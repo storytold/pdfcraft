@@ -464,6 +464,30 @@ fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
 }
 
 #[test]
+fn text_display_masks_show_identifiers_without_changing_the_data() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" id="code" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <value><text>A1B2C3</text></value><format><picture>text{A9A 9A9}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Code <span xfa:embed="#code"/></p></body></exData></value></draw>
+</subform></template>
+<xfa:datasets><xfa:data><form><code>B2C3D4</code></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    assert_eq!(texts(&layout(&tpl, Some(&data)).unwrap().pages[0]), ["B2C 3D4", "Code B2C 3D4"]);
+    assert_eq!(texts(&layout(&tpl, None).unwrap().pages[0]), ["A1B 2C3", "Code A1B 2C3"]);
+    assert_eq!(data.text_at(&som_to_path("form[0].code[0]")), Some("B2C3D4"));
+    let mask = "text{999-99-9999}";
+    assert_eq!(formatted_value(mask, "001234567").as_deref(), Some("001-23-4567"));
+    for invalid in ["", "123", "0012345678", "00A234567", "001-23-4567"] {
+        assert_eq!(formatted_value(mask, invalid), None, "{invalid}");
+    }
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
