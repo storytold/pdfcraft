@@ -836,6 +836,10 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // The original image and form XObjects the rewrite drops or replaces, on any page.
     let mut doomed = Vec::new();
     let mut retired_properties = Vec::new();
+    // The content of the pages rewritten: what earlier edits replaced, and what this pass does.
+    let old_contents = if write { crate::old_contents::find(doc, &crate::globals::kept(doc)?)? } else { Default::default() };
+    let mut rewritten = std::collections::HashSet::new();
+    let mut replaced_contents = Vec::new();
     // The page tree is read once, and again only after a page's rewrite (pinning its inherited
     // resources can change its ancestors), not once per page: a scan of many pages stays linear.
     let mut pages = pdfcraft_model::pages(doc);
@@ -906,13 +910,18 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
             dict.remove(b"Length");
             // The source text of an added item (Edit ▸ Add content) would keep what was removed.
             dict.remove(b"PCAdded");
-            new_list[i] = Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(dict, &bytes))));
+            let copy = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(dict, &bytes)));
+            if let Some(original) = list[i].as_ref() {
+                replaced_contents.extend(crate::interp::chain(doc, original).into_iter().map(|o| (o, copy)));
+            }
+            new_list[i] = Object::Ref(copy);
             changed = true;
         }
         if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
             // Pin inherited resources before replacing them. When no page still inherits the
             // original holder, retiring it also retires descriptions no longer used anywhere.
             crate::localize_resources(doc, &[pi])?;
+            rewritten.insert(page.obj.num);
             let mut cleaned_page = page.dict.clone();
             cleaned_page.set(b"Contents".to_vec(), Object::Array(new_list.clone()));
             let (_, page_content) = page_streams(doc, &cleaned_page, pi)?;
@@ -955,6 +964,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     // cleanup error there would be mistaken for "nothing to remove".
     if write {
         crate::interp::unlink_doomed(doc, &doomed, &retired_properties)?;
+        // Nor may the content this pass, or an edit before it, replaced on those pages (#10953).
+        crate::originals::release(doc, &replaced_contents, &old_contents.of(&rewritten))?;
     }
     Ok((total, retained_off_layers))
 }
