@@ -171,6 +171,13 @@ fn combine_keeps_each_sources_tags_with_their_own_parent_tree_entries() {
     let xmp = pdfx_of(&out).xmp.expect("XMP metadata");
     assert!(xmp.contains("<pdfuaid:part>1</pdfuaid:part>"), "{xmp}");
     assert_eq!(info(&out, "Title").as_deref(), Some("Part A"));
+    assert_eq!(display_doc_title(&out), Some(Object::Bool(true)), "a viewer shows the title of a file that claims PDF/UA");
+}
+
+/// `/ViewerPreferences /DisplayDocTitle` of `doc`.
+fn display_doc_title(doc: &Document) -> Option<Object> {
+    let prefs = catalog(doc).get(b"ViewerPreferences").map(|p| doc.resolve(p))?;
+    prefs.as_dict()?.get(b"DisplayDocTitle").cloned()
 }
 
 #[test]
@@ -227,7 +234,8 @@ fn combine_of_untagged_sources_adds_no_tags() {
 #[test]
 fn combine_of_a_hostile_structure_tree_stays_bounded() {
     // A tree whose elements cycle (10 → 11 → 10, 12 lists itself), whose marked-content IDs are
-    // negative or huge, whose kids are junk, and a chain of elements deeper than any real tree.
+    // negative or huge, whose kids are junk, and a chain of elements deeper than any real tree,
+    // each with content of its own.
     const CHAIN: usize = 2000;
     let mut b: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << /Marked true >> >>".into(), // 1
@@ -246,27 +254,39 @@ fn combine_of_a_hostile_structure_tree_stays_bounded() {
     ];
     for i in 0..CHAIN {
         let n = 14 + i;
-        let k = if i + 1 == CHAIN { "0".to_string() } else { format!("{} 0 R", n + 1) };
-        b.push(format!("<< /S /Div /P {} 0 R /Pg 3 0 R /K {k} >>", n - 1));
+        let k = if i + 1 == CHAIN { "0".to_string() } else { format!("0 {} 0 R", n + 1) };
+        b.push(format!("<< /S /Div /P {} 0 R /Pg 3 0 R /K [{k}] >>", n - 1));
     }
+    // The first element of the chain (13) has content too.
+    b[12] = "<< /S /Div /P 9 0 R /Pg 3 0 R /K [0 14 0 R] >>".into();
     let src = open(build(&b, "/Root 1 0 R"));
     let out = full_roundtrip(&combine(&[("x", &src), ("y", &doc_b())]).unwrap());
     assert_eq!(labels(&out), ["H1", "B1", "B2"]);
     let root = tree_root(&out).expect("what could be carried is");
     let document = out.resolve(root.get(b"K").unwrap()).as_dict().cloned().unwrap();
-    // The section is kept once, with its paragraph (the cycle back to it cut), and the junk is not.
+    // What is kept: the section once with its paragraph (the cycle back to it cut), and the part
+    // of the chain within the depth limit. The self-listing element, the junk and the link to the
+    // catalog are not.
+    let roles: Vec<Vec<u8>> = all_elements(&out).iter().map(|e| e.name(b"S").unwrap().to_vec()).collect();
+    let count = |role: &[u8]| roles.iter().filter(|r| r.as_slice() == role).count();
+    assert_eq!((count(b"Document"), count(b"Sect"), count(b"P")), (1, 1, 1), "{roles:?}");
+    assert_eq!(roles.len(), 3 + count(b"Div"), "nothing else is kept: {roles:?}");
     let parts = kids(&out, &document);
-    assert_eq!(parts[0].name(b"S"), Some(&b"Sect"[..]));
+    assert_eq!(parts.iter().map(|p| p.name(b"S").unwrap().to_vec()).collect::<Vec<_>>(), [b"Sect".to_vec(), b"Div".to_vec()]);
+    assert_eq!(kids(&out, &parts[0]).iter().map(|e| e.name(b"S").unwrap().to_vec()).collect::<Vec<_>>(), [b"P".to_vec()]);
     let owner = owner_of_content(&out, 0, 0);
     assert!(matches!(owner.name(b"S"), Some(b"Sect" | b"P" | b"Div")));
-    // The chain is cut off well before its end: walking the copy down stays shallow.
+    // The chain is cut off well before its end, but not at its start: walking the copy down goes
+    // deep and stays bounded.
     let mut depth = 0;
-    let mut at = parts.iter().find(|p| p.name(b"S") == Some(b"Div") && p.contains(b"Pg")).cloned();
+    let mut at = parts.get(1).cloned();
     while let Some(e) = at {
         depth += 1;
         assert!(depth <= 300, "the carried chain is bounded");
         at = kids(&out, &e).into_iter().find(|k| k.contains(b"S"));
     }
+    assert!(depth > 100 && depth < CHAIN, "the chain is carried to the depth limit, not dropped: {depth}");
+    assert_eq!(count(b"Div"), depth);
     // The parent tree's arrays are sized by real IDs, not by the huge one.
     let nums = out.resolve(out.resolve(root.get(b"ParentTree").unwrap()).as_dict().unwrap().get(b"Nums").unwrap());
     for entry in nums.as_array().unwrap().chunks(2) {
@@ -707,4 +727,334 @@ fn combine_does_not_claim_pdfua_2_without_a_revision() {
     // With one, it stands.
     let a = build_tagged(&tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"")));
     assert!(ua_claim(&combine(&[("a", &a), ("again", &a)]).unwrap()).is_some());
+}
+
+#[test]
+fn combine_numbers_repeated_ids_one_after_another() {
+    // The same file many times, whose paragraph already has a numbered ID: every element of the
+    // result still gets an ID of its own, and the ID tree names each element by it.
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[11] = "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /ID (h-A-3) >>".into();
+    let a = build_tagged(&objs);
+    const COPIES: usize = 40;
+    let files: Vec<(&str, &Document)> = (0..COPIES).map(|_| ("a", &a)).collect();
+    let out = combine(&files).unwrap();
+    let ids = out.resolve(tree_root(&out).unwrap().get(b"IDTree").unwrap()).as_dict().cloned().unwrap();
+    let names = ids.get(b"Names").unwrap().as_array().unwrap().clone();
+    assert_eq!(names.len(), COPIES * 2 * 2, "an ID and its element for the heading and the paragraph of each copy");
+    let listed: HashSet<String> = names.chunks(2).map(|p| p[0].as_string().unwrap().to_text()).collect();
+    assert_eq!(listed.len(), COPIES * 2, "no ID twice");
+    for pair in names.chunks(2) {
+        let id = pair[0].as_string().unwrap().to_text();
+        assert_eq!(text(out.resolve(&pair[1]).as_dict().unwrap(), b"ID"), id, "the ID tree names {id}'s own element");
+    }
+}
+
+#[test]
+fn combine_leaves_the_document_language_unset_after_a_tagged_source_with_none() {
+    let tagged = |p: &str, lang: &str| doc_tagged(p, lang, "H1", false);
+    let langs = |out: &Document| kids(out, &document_element(out)).iter().map(|p| text(p, b"Lang")).collect::<Vec<_>>();
+    // A has none, B is French: A's text would be read as French by a document language.
+    let out = combine(&[("a", &tagged("A", "")), ("b", &tagged("B", "fr-FR")), ("c", &tagged("C", "de-DE"))]).unwrap();
+    assert!(!catalog(&out).contains(b"Lang"), "no document language");
+    assert_eq!(langs(&out), ["", "fr-FR", "de-DE"], "each source's own language is on its own elements");
+    // With A's own, as before: the document's is A's, and a later source in another one has its own.
+    let out = combine(&[("a", &tagged("A", "en-US")), ("b", &tagged("B", "fr-FR")), ("c", &tagged("C", "en-US"))]).unwrap();
+    assert_eq!(text(&catalog(&out), b"Lang"), "en-US");
+    assert_eq!(langs(&out), ["", "fr-FR", ""]);
+}
+
+/// [`tagged_objects`] claiming PDF/UA-1, its root's role map `map` (entries, or none) and `extra`
+/// its objects from 18 on.
+fn with_role_map(p: &str, map: &str, extra: &[&str]) -> Document {
+    let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    let role_map = if map.is_empty() { String::new() } else { format!("/RoleMap << {map} >>") };
+    objs[8] = format!("<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 {role_map} /IDTree 15 0 R >>");
+    objs.extend(extra.iter().map(|o| o.to_string()));
+    build_tagged(&objs)
+}
+
+#[test]
+fn combine_drops_the_pdfua_claim_when_one_source_maps_a_role_another_uses_unmapped() {
+    // A role only B maps would change A's elements of that role too (and the other way round).
+    let (mapped, plain) = (with_role_map("A", "/Heading /H1", &[]), with_role_map("B", "", &[]));
+    for sources in [[("a", &mapped), ("b", &plain)], [("a", &plain), ("b", &mapped)]] {
+        let out = combine(&sources).unwrap();
+        let role_map = out.resolve(tree_root(&out).unwrap().get(b"RoleMap").unwrap()).as_dict().cloned().unwrap();
+        assert_eq!(role_map.name(b"Heading"), Some(&b"H1"[..]));
+        assert_eq!(ua_claim(&out), None);
+    }
+    // Neither maps it, or both do, to the same: nothing changes meaning.
+    assert!(ua_claim(&combine(&[("a", &plain), ("b", &with_role_map("B", "", &[]))]).unwrap()).is_some());
+    assert!(ua_claim(&combine(&[("a", &mapped), ("b", &with_role_map("B", "/Heading /H1", &[]))]).unwrap()).is_some());
+    // The new `Document` element is nobody's to map.
+    assert_eq!(ua_claim(&combine(&[("a", &with_role_map("A", "/Document /Div", &[]))]).unwrap()), None);
+}
+
+#[test]
+fn combine_reads_a_role_mapped_to_a_name_held_indirectly() {
+    let indirect = with_role_map("A", "/Heading 18 0 R", &["/H1"]);
+    let direct = with_role_map("B", "/Heading /H1", &[]);
+    let out = combine(&[("a", &indirect), ("b", &direct)]).unwrap();
+    let role_map = out.resolve(tree_root(&out).unwrap().get(b"RoleMap").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(role_map.name(b"Heading"), Some(&b"H1"[..]), "the mapping is in the result");
+    assert!(ua_claim(&out).is_some(), "the same role twice");
+    // Another role than the direct one: the first stands and the claim goes, whichever holds it.
+    let other = with_role_map("B", "/Heading /H2", &[]);
+    assert_eq!(ua_claim(&combine(&[("a", &indirect), ("b", &other)]).unwrap()), None);
+    assert_eq!(ua_claim(&combine(&[("a", &other), ("b", &indirect)]).unwrap()), None);
+}
+
+#[test]
+fn combine_reads_an_id_held_indirectly() {
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[8] = "<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 >>".into();
+    objs[10] = "<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /ID 18 0 R >>".into();
+    objs.push("(h-A)".into()); // 18
+    let a = build_tagged(&objs);
+    let out = full_roundtrip(&combine(&[("a", &a), ("again", &a)]).unwrap());
+    let id = |page| {
+        let heading = owner_of_content(&out, page, 0);
+        out.resolve(heading.get(b"ID").unwrap()).as_string().unwrap().to_text()
+    };
+    assert_eq!((id(0), id(2)), ("h-A".to_string(), "h-A-2".to_string()));
+    let ids = out.resolve(tree_root(&out).expect("a tree").get(b"IDTree").expect("an ID tree")).as_dict().cloned().unwrap();
+    assert_eq!(ids.get(b"Names").unwrap().as_array().unwrap().len(), 4);
+}
+
+#[test]
+fn combine_renames_headers_named_by_an_indirect_array() {
+    // The cell's table attributes name the header by an array of its own, or by an attribute
+    // object that does.
+    for (attrs, extra) in [
+        ("<< /O /Table /Headers 18 0 R >>", ["[(h-A)]"].as_slice()),
+        ("19 0 R", &["[(h-A)]", "<< /O /Table /Headers 18 0 R >>"]),
+        ("[19 0 R]", &["[(h-A)]", "<< /O /Table /Headers 18 0 R >>"]),
+        ("<< /O /Table /Headers 19 0 R >>", &["[(h-A)]", "18 0 R"]),
+    ] {
+        let mut objs = tagged_objects("A", "en-US", "H1", None);
+        objs[11] = format!("<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /A {attrs} >>");
+        objs.extend(extra.iter().map(|o| o.to_string()));
+        let a = build_tagged(&objs);
+        let out = full_roundtrip(&combine(&[("a", &a), ("again", &a)]).unwrap());
+        let named = |page| {
+            let mut value = out.resolve(owner_of_content(&out, page, 1).get(b"A").unwrap()).as_ref().clone();
+            if let Object::Array(list) = &value {
+                value = out.resolve(&list[0]).as_ref().clone();
+            }
+            let headers = out.resolve(value.as_dict().unwrap().get(b"Headers").unwrap());
+            out.resolve(&headers.as_array().unwrap()[0]).as_string().unwrap().to_text()
+        };
+        let header = |page| text(&owner_of_content(&out, page, 0), b"ID");
+        assert_eq!((named(1), header(0)), ("h-A".to_string(), "h-A".to_string()), "{attrs}");
+        assert_eq!((named(3), header(2)), ("h-A-2".to_string(), "h-A-2".to_string()), "{attrs}");
+    }
+}
+
+/// The kept elements' roles in `doc`'s tree.
+fn roles(doc: &Document) -> Vec<String> {
+    all_elements(doc).iter().filter_map(|e| e.name(b"S").map(|s| String::from_utf8_lossy(s).into_owned())).collect()
+}
+
+#[test]
+fn combine_drops_the_pdfua_claim_when_content_cannot_be_carried() {
+    // A heading whose content has no page, and a link to an annotation that is on no page: left
+    // out of the tree, so the tree is not the source's whole.
+    let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    objs[10] = "<< /Type /StructElem /S /Heading /P 10 0 R /K 0 /ID (h-A) >>".into();
+    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K [11 0 R 12 0 R 13 0 R 18 0 R] >>".into();
+    objs.push("<< /Type /StructElem /S /Link /P 10 0 R /Pg 3 0 R /K << /Type /OBJR /Obj 19 0 R >> >>".into()); // 18
+    objs.push("<< /Type /Annot /Subtype /Link /Rect [0 0 5 5] >>".into()); // 19
+    let out = combine(&[("a", &build_tagged(&objs))]).unwrap();
+    let kept = roles(&out);
+    assert!(!kept.contains(&"Heading".to_string()) && kept.iter().filter(|r| *r == "Link").count() == 1, "{kept:?}");
+    assert_eq!(ua_claim(&out), None);
+}
+
+#[test]
+fn combine_ignores_an_object_reference_to_an_object_the_source_does_not_have() {
+    // The page lists an annotation that isn't there, and an element refers to it.
+    let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    objs[2] = "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> >> /StructParents 0 /Annots [8 0 R 30 0 R] >>".into();
+    objs[12] = "<< /Type /StructElem /S /Link /P 10 0 R /Pg 3 0 R /K [<< /Type /OBJR /Obj 8 0 R >> << /Type /OBJR /Obj 30 0 R >>] >>".into();
+    let out = full_roundtrip(&combine(&[("a", &build_tagged(&objs))]).unwrap());
+    let mut held: HashSet<i64> = HashSet::new();
+    for page in 0..2 {
+        let dict = page_dict(&out, page);
+        held.extend(dict.get(b"StructParents").and_then(Object::as_int));
+        let list = dict.get(b"Annots").map(|a| out.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        for annot in list {
+            held.extend(out.resolve(&annot).as_dict().and_then(|a| a.get(b"StructParent")).and_then(Object::as_int));
+        }
+    }
+    let root = tree_root(&out).unwrap();
+    let nums = out.resolve(out.resolve(root.get(b"ParentTree").unwrap()).as_dict().unwrap().get(b"Nums").unwrap());
+    for entry in nums.as_array().unwrap().chunks(2) {
+        let key = entry[0].as_int().unwrap();
+        assert!(held.contains(&key), "the entry {key} is named by no page or annotation");
+    }
+    for e in all_elements(&out) {
+        for item in kids(&out, &e).into_iter().filter(|k| k.name(b"Type") == Some(b"OBJR")) {
+            assert!(out.resolve(item.get(b"Obj").unwrap()).as_dict().is_some(), "an object reference to something real");
+        }
+    }
+    assert_eq!(ua_claim(&out), None, "part of the tree could not be carried");
+}
+
+#[test]
+fn combine_gives_a_shallow_use_of_a_value_its_whole_copy() {
+    // Attributes first reached through 31 arrays, where they are copied past the depth limit and
+    // come out empty, are also what another element names directly: that element's copy is whole.
+    let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    let deep = format!("{}18 0 R{}", "[".repeat(31), "]".repeat(31));
+    objs[10] = format!("<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /A << /O /Layout /Deep {deep} >> >>");
+    objs[11] = "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /A 18 0 R >>".into();
+    objs.push("<< /O /Layout /Placement /Block >>".into()); // 18
+    let out = full_roundtrip(&combine(&[("a", &build_tagged(&objs))]).unwrap());
+    let attrs = out.resolve(owner_of_content(&out, 1, 1).get(b"A").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(attrs.name(b"Placement"), Some(&b"Block"[..]), "the attributes it names are all there");
+    assert_eq!(ua_claim(&out), None, "the deep use lost its copy");
+}
+
+#[test]
+fn combine_carries_a_sources_suspects_flag_and_drops_the_pdfua_claim() {
+    let with_mark_info = |mark_info: &str| {
+        let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+        objs[0] = format!("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R /MarkInfo << {mark_info} >> /Lang (en-US) /Metadata 16 0 R >>");
+        build_tagged(&objs)
+    };
+    let mark_info = |out: &Document| out.resolve(catalog(out).get(b"MarkInfo").unwrap()).as_dict().cloned().unwrap();
+    let doubtful = with_mark_info("/Marked true /Suspects true");
+    let sound = with_mark_info("/Marked true");
+    for sources in [[("a", &doubtful), ("b", &sound)], [("a", &sound), ("b", &doubtful)]] {
+        let out = combine(&sources).unwrap();
+        assert_eq!(mark_info(&out).get(b"Suspects"), Some(&Object::Bool(true)));
+        assert_eq!(ua_claim(&out), None, "doubtful tags are not a PDF/UA file's");
+    }
+    let out = combine(&[("a", &sound), ("b", &sound)]).unwrap();
+    assert!(!mark_info(&out).contains(b"Suspects"));
+    assert!(ua_claim(&out).is_some());
+}
+
+#[test]
+fn combine_says_marked_only_when_a_source_does() {
+    let with_mark_info = |p: &str, mark_info: &str| {
+        let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"1\""));
+        objs[0] = format!("<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R {mark_info} /Lang (en-US) /Metadata 16 0 R >>");
+        build_tagged(&objs)
+    };
+    let marked = |out: &Document| {
+        let mark_info = out.resolve(catalog(out).get(b"MarkInfo").expect("the result is tagged")).as_dict().cloned().unwrap();
+        mark_info.get(b"Marked").cloned()
+    };
+    let (no, none, yes) =
+        (with_mark_info("A", "/MarkInfo << /Marked false >>"), with_mark_info("B", ""), with_mark_info("C", "/MarkInfo << /Marked true >>"));
+    let out = combine(&[("a", &no)]).unwrap();
+    assert_eq!(marked(&out), Some(Object::Bool(false)));
+    assert_eq!(ua_claim(&out), None, "tags that are not marked are not a PDF/UA file's");
+    assert_eq!(marked(&combine(&[("a", &no), ("b", &none)]).unwrap()), Some(Object::Bool(false)));
+    assert_eq!(marked(&combine(&[("a", &no), ("c", &yes)]).unwrap()), Some(Object::Bool(true)));
+    let out = combine(&[("c", &yes), ("c2", &yes)]).unwrap();
+    assert_eq!(marked(&out), Some(Object::Bool(true)));
+    assert!(ua_claim(&out).is_some());
+}
+
+#[test]
+fn combine_claims_pdfua_only_with_a_title() {
+    let titled = |p: &str, title: Option<&str>| {
+        let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"1\""));
+        objs[16] = title.map_or("<< >>".to_string(), |t| format!("<< /Title ({t}) >>"));
+        build_tagged(&objs)
+    };
+    // The first source's title stands for the file; a blank one is none.
+    let out = combine(&[("a", &titled("A", Some("A's title"))), ("b", &titled("B", None))]).unwrap();
+    assert!(ua_claim(&out).is_some());
+    assert_eq!(info(&out, "Title").as_deref(), Some("A's title"));
+    assert_eq!(display_doc_title(&out), Some(Object::Bool(true)));
+    for first in [None, Some("  ")] {
+        let out = combine(&[("a", &titled("A", first)), ("b", &titled("B", Some("B's title")))]).unwrap();
+        assert_eq!(ua_claim(&out), None, "no title on the first source: {first:?}");
+        assert_eq!(display_doc_title(&out), None);
+        assert_eq!(info(&out, "Title"), None, "the title isn't made up from another source's");
+    }
+}
+
+#[test]
+fn combine_makes_no_tree_when_no_source_brings_an_element() {
+    // The tagged file's second page has no tags; combined with an untagged file, the result is
+    // untagged: no empty tree, no /Marked, and no language of the file.
+    let mut objs = tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K [11 0 R] >>".into();
+    let a = build_tagged(&objs);
+    let out = full_roundtrip(&combine_selected(&[("a", &a, Some(&[1])), ("b", &doc_b(), None)]).unwrap());
+    let cat = catalog(&out);
+    assert_eq!(labels(&out), ["A2", "B1", "B2"]);
+    assert!(!cat.contains(b"StructTreeRoot") && !cat.contains(b"MarkInfo") && !cat.contains(b"Lang"), "{cat:?}");
+    assert!(!page_dict(&out, 0).contains(b"StructParents"));
+    assert_eq!(ua_claim(&out), None);
+}
+
+#[test]
+fn combine_lists_namespaces_written_as_direct_dictionaries() {
+    let direct = |p: &str| {
+        let mut objs = namespaced_objects(p, 18);
+        let ns = "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>";
+        objs[8] = format!("<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /IDTree 15 0 R /Namespaces [{ns}] >>");
+        for o in &mut objs[9..13] {
+            *o = o.replace("/NS 18 0 R", &format!("/NS {ns}"));
+        }
+        build_tagged(&objs)
+    };
+    let out = full_roundtrip(&combine(&[("a", &direct("A")), ("b", &direct("B"))]).unwrap());
+    let root = tree_root(&out).unwrap();
+    let listed: HashSet<ObjRef> =
+        out.resolve(root.get(b"Namespaces").expect("/Namespaces")).as_array().unwrap().iter().filter_map(Object::as_ref).collect();
+    assert!(!listed.is_empty() && listed.len() <= 2, "one namespace for each source's equal dictionaries: {}", listed.len());
+    for e in all_elements(&out) {
+        let ns = e.get(b"NS").and_then(Object::as_ref).expect("an element's namespace is an object the root lists");
+        assert!(listed.contains(&ns), "{:?}", e.name(b"S"));
+    }
+    assert!(ua_claim(&out).is_some(), "a standard namespace written directly is still one");
+}
+
+#[test]
+fn combine_clears_parent_tree_keys_off_streams_an_element_names() {
+    // An attribute stream the source numbered 0, as it did its first page: the key means nothing
+    // in the result, where 0 is a page's.
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[10] = "<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /A << /O /Layout /Blob 18 0 R /Annot 19 0 R >> >>".into();
+    objs.push("<< /Length 0 /StructParents 0 /StructParent 2 >>\nstream\n\nendstream".into()); // 18
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [0 0 5 5] /StructParent 2 >>".into()); // 19
+    let out = full_roundtrip(&combine(&[("a", &build_tagged(&objs))]).unwrap());
+    let attrs = out.resolve(owner_of_content(&out, 0, 0).get(b"A").unwrap()).as_dict().cloned().unwrap();
+    let Object::Stream(blob) = &*out.resolve(attrs.get(b"Blob").unwrap()) else { panic!("the stream is carried") };
+    assert!(!blob.dict.contains(b"StructParents") && !blob.dict.contains(b"StructParent"));
+    let annot = out.resolve(attrs.get(b"Annot").unwrap()).as_dict().cloned().unwrap();
+    assert!(!annot.contains(b"StructParent"));
+    assert_eq!(page_dict(&out, 0).get(b"StructParents").and_then(Object::as_int), Some(0), "the page keeps its own key");
+}
+
+#[test]
+fn combine_of_some_pages_leaves_out_the_files_an_element_names() {
+    // A paragraph names an attached file, by its associated files and through its attributes.
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[11] =
+        "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /AF [18 0 R] /A << /O /Layout /File 18 0 R >> >>"
+            .into();
+    objs.push("<< /Type /Filespec /F (a.txt) /UF (a.txt) /EF << /F 19 0 R >> >>".into()); // 18
+    objs.push("<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".into()); // 19
+    let a = build_tagged(&objs);
+    let paragraph = |out: &Document, page| owner_of_content(out, page, 1);
+    // All of its pages: the file comes with them.
+    let whole = combine(&[("a", &a)]).unwrap();
+    let held = paragraph(&whole, 1);
+    assert!(held.contains(b"AF"));
+    let attrs = whole.resolve(held.get(b"A").unwrap()).as_dict().cloned().unwrap();
+    assert!(whole.resolve(attrs.get(b"File").unwrap()).as_dict().is_some_and(|f| f.contains(b"EF")));
+    // Some of them: it stays out, as the file's other attachments do.
+    let part = combine_selected(&[("a", &a, Some(&[1]))]).unwrap();
+    let held = paragraph(&part, 0);
+    assert!(!held.contains(b"AF"));
+    let attrs = part.resolve(held.get(b"A").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(part.resolve(attrs.get(b"File").unwrap()).as_ref(), &Object::Null);
 }
