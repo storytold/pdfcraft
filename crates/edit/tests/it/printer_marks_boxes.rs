@@ -48,6 +48,19 @@ fn printer_marks_widen_crop_inside_media() {
     assert_eq!(page_box(&doc, b"TrimBox"), Some(vec![200.0, 200.0, 800.0, 800.0]));
 }
 
+/// #10755: a crop box near one edge of the media box: the media box grows there, but the page
+/// shows only the marks' room more than it did, not what was cropped off on the other sides.
+#[test]
+fn printer_marks_keep_the_rest_of_a_cropped_page_hidden() {
+    let mut doc = page_with(&[(b"MediaBox", [0.0, 0.0, 612.0, 792.0]), (b"CropBox", [150.0, 400.0, 450.0, 785.0])]);
+    let marks = PrinterMarks::default();
+    let room = marks.make_room.unwrap().max(marks.reach());
+    add_printer_marks(&mut doc, &[0], &marks, false).unwrap();
+    assert_eq!(page_box(&doc, b"CropBox"), Some(vec![150.0 - room, 400.0 - room, 450.0 + room, 785.0 + room]));
+    assert_eq!(page_box(&doc, b"MediaBox"), Some(vec![0.0, 0.0, 612.0, 785.0 + room]), "the media box keeps what is hidden");
+    assert_eq!(page_box(&doc, b"TrimBox"), Some(vec![150.0, 400.0, 450.0, 785.0]));
+}
+
 /// No trim box given: it defaults to the crop box, which widening moves. Running again with
 /// replace must keep the trim box and the page size from the first run.
 #[test]

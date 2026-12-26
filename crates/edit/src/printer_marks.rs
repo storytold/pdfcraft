@@ -265,23 +265,24 @@ pub fn add_printer_marks(doc: &mut Document, pages: &[usize], marks: &PrinterMar
         if !within(crop)
             && let Some(room) = marks.make_room
         {
-            let new_media = if within(media) {
-                None
-            } else {
+            let widen = |b: [f64; 4]| {
                 let room = |s: f64| room.max(s);
-                Some([
-                    media[0].min(trim[0] - room(side[0])),
-                    media[1].min(trim[1] - room(side[1])),
-                    media[2].max(trim[2] + room(side[2])),
-                    media[3].max(trim[3] + room(side[3])),
-                ])
+                [
+                    b[0].min(trim[0] - room(side[0])),
+                    b[1].min(trim[1] - room(side[1])),
+                    b[2].max(trim[2] + room(side[2])),
+                    b[3].max(trim[3] + room(side[3])),
+                ]
             };
+            let new_media = (!within(media)).then(|| widen(media));
             if new_media.is_some_and(|m| m[2] - m[0] > MAX_PAGE_SIDE || m[3] - m[1] > MAX_PAGE_SIDE) {
                 return Err(EditError::Invalid(format!("page {} would be wider than the {MAX_PAGE_SIDE} points a PDF page can be", i + 1)));
             }
-            // Without a wider media box, only the crop box grows, to the marks and no further than the media box.
+            // The crop box grows by the same room as the media box, so what was cropped off beyond it
+            // stays hidden. Without a wider media box, it grows to the marks and no further than the
+            // media box.
             let new_crop = match new_media {
-                Some(m) => m,
+                Some(_) => widen(crop),
                 None => [
                     crop[0].min(needed[0]).max(media[0]),
                     crop[1].min(needed[1]).max(media[1]),
