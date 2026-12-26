@@ -345,8 +345,44 @@ impl Layouter<'_> {
         if let Some(b) = &d.common.border {
             self.draw_border(b, rect)?;
         }
+        let outer = &ctx.para;
         let ctx = ctx.child(&d.common);
-        let inner = rect.inset(&d.common.margin);
+        let mut inner = rect.inset(&d.common.margin);
+        if let Some(cap) = &d.caption {
+            use super::{Margin, Placement, Presence};
+            let (label, reserve) = self.draw_caption_size(cap, inner.w, &ctx, outer);
+            let mut margin = Margin::default();
+            let strip = match cap.placement {
+                Placement::Top | Placement::Bottom => {
+                    let h = reserve.min(inner.h);
+                    let y = if cap.placement == Placement::Top {
+                        margin.top = h;
+                        inner.y
+                    } else {
+                        margin.bottom = h;
+                        inner.bottom() - h
+                    };
+                    Rect::new(inner.x, y, inner.w, h)
+                }
+                _ => {
+                    let x = if cap.placement == Placement::Right {
+                        margin.right = reserve;
+                        inner.right() - reserve
+                    } else {
+                        margin.left = reserve;
+                        inner.x
+                    };
+                    Rect::new(x, inner.y, reserve, inner.h)
+                }
+            };
+            if cap.presence == Presence::Visible {
+                self.draw_value_text(&cap.value, strip, &label.font, &label.para, &label.som)?;
+            }
+            inner = inner.inset(&margin);
+            if inner.w <= 0.0 || inner.h <= 0.0 {
+                return Ok(());
+            }
+        }
         match &d.value {
             Value::Text(_) | Value::Rich(_) => self.draw_value_text(&d.value, inner, &ctx.font, &ctx.para, &ctx.som),
             Value::Image { content_type, data, .. } => self.draw_image(data, content_type, inner),

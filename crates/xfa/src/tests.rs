@@ -9186,3 +9186,21 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn draw_captions_reserve_space_for_the_label_and_the_value() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform layout="tb">
+        <draw><caption placement="right"><value><text>units</text></value></caption><value><text>42</text></value></draw>
+        <draw w="2in"><caption placement="top"><value><text>heading</text></value></caption><value><text>body</text></value></draw>
+        <draw w="2in"><caption presence="invisible" reserve="0.5in"><value><text>blank</text></value></caption><value><text>offset</text></value></draw>
+        <draw w="2in"><caption presence="hidden" reserve="0.5in"><value><text>gone</text></value></caption><value><text>flush</text></value></draw>
+    </subform></template>"#;
+    let form = layout_xml(xml).unwrap();
+    let spans: Vec<_> = form.pages[0].items.iter().filter_map(|i| if let Item::Text(s) = i { Some(s) } else { None }).collect();
+    let span = |label: &str| spans.iter().find(|s| s.text == label).copied().unwrap_or_else(|| panic!("missing {label}"));
+    assert!(span("units").x >= span("42").x + span("42").face.width("42"));
+    assert!(span("heading").baseline < span("body").baseline);
+    assert!(span("body").baseline < span("offset").baseline);
+    assert!(span("offset").x > span("flush").x);
+    assert!(!spans.iter().any(|s| matches!(s.text.as_str(), "blank" | "gone")));
+}
