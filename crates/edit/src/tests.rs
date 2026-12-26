@@ -4653,16 +4653,199 @@ fn a_space_joined_between_subsets_is_measured_in_the_face() {
 }
 
 /// The run-by-run measure reads every run's font, also one past the first 256 resources that are
-/// read for the paragraph up front: kerning the row is drawn with (here 10 pt after `ab `) is kept
-/// the same way wherever the second subset is listed (the edited row is 55 pt where its text
-/// measures 45 pt: `122.2222 Tz`).
+/// read for the paragraph up front: the kerning a word is drawn with (here 3 pt inside `ab`) is
+/// kept the same way wherever the second subset is listed.
 #[test]
 fn a_subset_past_the_first_256_fonts_is_measured_too() {
-    let content = "BT /F1 20 Tf 72 700 Td [(ab ) -500] TJ /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td [(ba ) -500] TJ /F2 20 Tf (dc) Tj ET";
+    let content = "BT /F1 20 Tf 72 700 Td [(a) -150 (b )] TJ /F2 20 Tf (cd) Tj /F1 20 Tf 0 -24 Td [(b) -150 (a )] TJ /F2 20 Tf (dc) Tj ET";
     let (near, _) = rewritten_scales(two_type3_subsets(content, 0));
-    assert_eq!(near, ["122.2222 Tz", "122.2222 Tz", "100 Tz"], "the kerning is calibrated");
+    assert!(near[0] == near[1] && near[0] != "100 Tz" && near[2] == "100 Tz", "the kerning is calibrated: {near:?}");
     let (far, content) = rewritten_scales(two_type3_subsets(content, 300));
     assert_eq!(far, near, "{content}");
+}
+
+/// The words of the page's first line, each with where it starts and ends.
+fn first_line_words(doc: &Document) -> Vec<(String, [f64; 2])> {
+    let line = &text::text_lines(doc, 0).unwrap()[0];
+    let words: Vec<&str> = line.text.split_whitespace().collect();
+    assert_eq!(words.len(), line.ink.len(), "{line:?}");
+    words.into_iter().map(str::to_owned).zip(line.ink.iter().map(|ink| [ink[0], ink[2]])).collect()
+}
+
+/// A justified row's gaps are not letters: deleting a word used to stretch the ones left to the
+/// width of the whole row (#2255). They keep their width, and the gaps between them theirs,
+/// whether the row's spaces are glyphs or only gaps, widened or tightened.
+#[test]
+fn deleting_a_word_from_a_justified_row_keeps_the_letters_as_wide_as_they_were() {
+    let second = "0 -14 Td (and a last row) Tj ET";
+    for row in [
+        "[(one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "[(one) -1200 (two) -1200 (three) -1200 (four)] TJ",
+        "[(one ) 60 (two ) 60 (three ) 60 (four)] TJ",
+        "0.7 Tc 80 Tz [(one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "-0.3 Tc 3 Tw [(one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "[(one ) -900 (t) 40 (wo ) -900 (three ) -900 (four)] TJ",
+    ] {
+        let mut doc = text_page(&format!("BT /F1 12 Tf 72 700 Td {row} {second}"));
+        let before = first_line_words(&doc);
+        let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.replacen("three ", "", 1);
+        assert!(draft.contains('\n'), "{draft:?}");
+        text::replace_block(&mut doc, 0, 0, &draft).unwrap();
+        let after = first_line_words(&reopen(&doc));
+        assert_eq!(after.iter().map(|(word, _)| word.as_str()).collect::<Vec<_>>(), ["one", "two", "four"], "{row}");
+        for (word, [start, end]) in &after {
+            let [from, to] = before.iter().find(|(source, _)| source == word).unwrap().1;
+            assert!(((end - start) / (to - from) - 1.0).abs() < 0.03, "{row}: {word} was {} wide and is {}", to - from, end - start);
+        }
+        let gap = |words: &[(String, [f64; 2])]| words[1].1[0] - words[0].1[1];
+        assert!((gap(&after) - gap(&before)).abs() < 0.3, "{row}: the gap was {} and is {}", gap(&before), gap(&after));
+    }
+}
+
+/// A subset font can show a letter with code 32 (here `S`), which reading leaves out of its word's
+/// box: the letters are not narrowed to that shorter box.
+#[test]
+fn a_letter_shown_with_code_32_does_not_narrow_its_row() {
+    let content = "BT /F1 20 Tf 72 700 Td [( ab) -600 (ba)] TJ 0 -24 Td [(ab) -600 (ba)] TJ ET";
+    let (scales, content) = rewritten_scales(type3_subsets(content, 0, &[&[(32, "S", 700), (97, "a", 500), (98, "b", 500)]]));
+    assert!(scales.iter().all(|scale| scale.trim_end_matches(" Tz").parse::<f64>().unwrap() >= 100.0), "{content}");
+}
+
+/// Recolours the page's one paragraph and returns the words of its first line before and after.
+fn recoloured_words(mut doc: Document) -> [Vec<(String, [f64; 2])>; 2] {
+    let before = first_line_words(&doc);
+    let rows = text::text_lines(&doc, 0).unwrap().len();
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { color: Some([0.0, 0.0, 1.0]), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text::text_lines(&doc, 0).unwrap().len(), rows, "{draft:?} keeps its rows");
+    [before, first_line_words(&doc)]
+}
+
+/// A row whose colour alone changes keeps every word where it is: justified, set tighter than its
+/// font's own spaces, or ending in a space that is not widened.
+#[test]
+fn a_recoloured_row_keeps_its_word_gaps() {
+    for row in [
+        "[(one ) -900 (two ) -900 (three ) -900 (four)] TJ",
+        "[(one ) -900 (two ) -900 (three ) -900 (four )] TJ",
+        "[(one ) 200 (two ) 200 (three ) 200 (four)] TJ",
+        "[(one ) 150 (two ) 150 (three ) 150 (four ) 150 (five ) 150 (six ) 150 (seven)] TJ",
+    ] {
+        let [before, after] = recoloured_words(text_page(&format!("BT /F1 12 Tf 72 700 Td {row} 0 -14 Td (and a last row) Tj ET")));
+        assert_eq!(before.len(), after.len(), "{row}: {after:?}");
+        for ((word, was), (_, is)) in before.iter().zip(&after) {
+            assert!((was[0] - is[0]).abs() < 0.3 && (was[1] - is[1]).abs() < 0.3, "{row}: {word} was at {was:?} and is at {is:?}");
+        }
+    }
+    let [before, after] = recoloured_words(text_page("BT /F1 12 Tf 72 700 Td [(one two three ) -9000 (four)] TJ 0 -14 Td (and a last row) Tj ET"));
+    assert!((after[2].1[1] - before[2].1[1]).abs() < 0.5, "the words before a tab stop stay together: {before:?} {after:?}");
+}
+
+/// Italics made by slanting an upright font: the slant widens each word's box, not its letters.
+#[test]
+fn a_slanted_justified_row_keeps_its_letters() {
+    for matrix in ["1 0 0.33 1 72 700", "1 0 -0.33 1 72 700", "1.2 0 0.4 1.2 72 700"] {
+        for row in ["(one two three four) Tj", "[(one ) -900 (two ) -900 (three ) -900 (four)] TJ"] {
+            let [before, after] = recoloured_words(text_page(&format!("BT /F1 12 Tf {matrix} Tm {row} 0 -14 Td (and a last row) Tj ET")));
+            assert_eq!(before.len(), after.len(), "{matrix} {row}: {after:?}");
+            // The row itself starts at the slanted box's left edge, as other rewritten rows do.
+            let moved = after[0].1[0] - before[0].1[0];
+            for ((word, was), (_, is)) in before.iter().zip(&after) {
+                let is = is.map(|x| x - moved);
+                assert!((was[0] - is[0]).abs() < 0.1 && (was[1] - is[1]).abs() < 0.1, "{matrix} {row}: {word} was at {was:?} and is at {is:?}");
+            }
+        }
+    }
+}
+
+/// A justified paragraph whose rows end in a space, aligned right or centred: its rows line up as
+/// if they weren't justified, the space that ends each one keeping its own width.
+#[test]
+fn justified_rows_that_end_in_a_space_line_up_when_aligned() {
+    let mut doc = text_page(
+        "BT /F1 12 Tf 72 700 Td [(one ) -900 (two ) -900 (three ) -900 (four )] TJ 0 -14 Td [(five ) -2500 (six ) -2500 (seven )] TJ 0 -14 Td (and a last row ) Tj ET",
+    );
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    let ends = |doc: &Document| text::text_lines(doc, 0).unwrap().iter().map(|line| line.ink.last().unwrap()[2]).collect::<Vec<_>>();
+    for _ in 0..2 {
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { align: Some(crate::added::Align::Right), ..Default::default() }).unwrap();
+        doc = reopen(&doc);
+        let ends = ends(&doc);
+        assert!(ends.len() == 3 && ends.iter().all(|end| (end - ends[0]).abs() < 0.1), "{draft:?}: {ends:?}");
+    }
+}
+
+/// Character spacing can take the whole width of a no-break space away: its row has nothing to
+/// scale to the gap, keeps its letters' width and still lines up when aligned.
+#[test]
+fn a_no_break_space_without_a_width_keeps_its_row_measurable() {
+    let glyphs = [(32, "space", 250), (97, "a", 500), (98, "b", 500), (160, "uni00A0", 250)];
+    let content = r"BT /F1 20 Tf 72 700 Td -5 Tc 5 Tw [(ab\240) -900 (ba )] TJ 0 -24 Td (ba ab ba ab ba ab ) Tj ET";
+    let mut doc = type3_subsets(content, 0, &[&glyphs]);
+    let before = first_line_words(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { align: Some(crate::added::Align::Right), ..Default::default() }).unwrap();
+    let doc = reopen(&doc);
+    let after = first_line_words(&doc);
+    let width = |words: &[(String, [f64; 2])]| words[1].1[1] - words[1].1[0];
+    assert!((width(&after) - width(&before)).abs() < 0.1, "{before:?} {after:?}");
+    let ends: Vec<f64> = text::text_lines(&doc, 0).unwrap().iter().map(|line| line.ink.last().unwrap()[2]).collect();
+    assert!((ends[0] - ends[1]).abs() < 0.1, "{ends:?}");
+}
+
+/// Spaces drawn in another font than the letters around them, as in Korean or Chinese mixed with
+/// Latin, are written in the letters' font, whose own space is wider here: the words stay in place.
+#[test]
+fn a_recoloured_row_with_spaces_from_another_font_keeps_its_words() {
+    let words =
+        |step: f64| format!("/F2 12 Tf (ab) Tj /F1 12 Tf ( ) Tj /F2 12 Tf {step} 0 Td (ba) Tj /F1 12 Tf ( ) Tj /F2 12 Tf {step} 0 Td (abba) Tj");
+    for state in ["", "0.5 Tc", "2 Tw", "80 Tz", "-0.3 Tc 3 Tw 90 Tz"] {
+        for step in [16.0, 24.0, 40.0] {
+            let content = format!("BT {state} 72 700 Td {} {} -14 Td {} ET", words(step), -2.0 * step, words(step));
+            let [before, after] = recoloured_words(text_page(&content));
+            assert_eq!((before.len(), after.len()), (3, 3), "{state} {step}: {before:?} {after:?}");
+            for ((word, was), (_, is)) in before.iter().zip(&after) {
+                assert!((was[0] - is[0]).abs() < 0.3 && (was[1] - is[1]).abs() < 0.3, "{state} {step}: {word} was at {was:?} and is at {is:?}");
+            }
+        }
+    }
+}
+
+/// Character spacing set on a justified paragraph widens each gap by that spacing, not by as many
+/// times it as the gap is wider than the font's space.
+#[test]
+fn character_spacing_is_added_once_to_a_wide_gap() {
+    let mut doc =
+        text_page("BT /F1 12 Tf 72 700 Td [(one ) -3000 (two ) -3000 (three)] TJ 0 -14 Td (and a last row that is much longer than the first) Tj ET");
+    let gap = |doc: &Document| {
+        let words = first_line_words(doc);
+        words[1].1[0] - words[0].1[1]
+    };
+    let before = gap(&doc);
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &BlockStyle { char_spacing: Some(1.0), ..Default::default() }).unwrap();
+    let after = gap(&reopen(&doc));
+    // The spacing after the space, and the one after the word's last letter.
+    assert!(after > before && after < before + 2.5, "the gap was {before} and is {after}");
+}
+
+/// No-break spaces are gaps between words like any other: a left-aligned row padded with them is
+/// drawn as before, and in a justified row no word moves onto the one before it.
+#[test]
+fn no_break_spaces_are_not_letters_of_a_rewritten_row() {
+    let row = |content: &str| {
+        let glyphs = [(32, "space", 250), (97, "a", 500), (98, "b", 500), (160, "uni00A0", 250)];
+        let content = format!("BT /F1 20 Tf 72 700 Td {content} 0 -24 Td (ba ab ba ab ba ab ba ab ba ab ba ab) Tj ET");
+        recoloured_words(type3_subsets(&content, 0, &[&glyphs]))
+    };
+    let [before, after] = row(r"(ab\240\240\240\240ba\240ab ba) Tj");
+    assert_eq!(before.len(), 4, "{before:?}");
+    assert_eq!(after, before);
+    let [before, after] = row(r"[(ab\240ba\240ab\240ba ) -900 (ab)] TJ");
+    assert_eq!(after.len(), before.len(), "{after:?}");
+    assert!(after.windows(2).all(|pair| pair[1].1[0] > pair[0].1[1]), "{after:?}");
+    assert!((after[4].1[1] - before[4].1[1]).abs() < 0.5, "the row ends where it did: {before:?} {after:?}");
 }
 
 /// A row restyled into another face (here bold for the whole paragraph) keeps the runs it was read

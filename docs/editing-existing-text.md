@@ -162,6 +162,11 @@ another code (a composite font, the generated Type 3 fallback) each space is fol
 adjustment instead. Justifying a paragraph with several formats in it is not supported yet: it is
 left-aligned.
 
+Editing the text of a justified paragraph keeps the letters of a rewritten row as wide as they
+were drawn, and the gaps between its words. The row is not justified to the right edge again.
+Two kinds of rows don't keep their gaps: one with gaps far wider than the others, such as tab stops,
+gets ordinary spaces, and one that mixes fonts shares its gaps out again, so words can move.
+
 For headless editing, use `text_font_files` → `text_font_import` → `text_fonts` and pass a
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
 `text_edit_layout` accepts resource/ranges too and measures a draft without applying it.
