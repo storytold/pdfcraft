@@ -1095,6 +1095,31 @@ fn combine_of_some_pages_leaves_out_the_files_an_element_names() {
     assert_eq!(part.resolve(attrs.get(b"File").unwrap()).as_ref(), &Object::Null);
 }
 
+#[test]
+fn combine_keeps_an_inline_file_spec_only_with_the_whole_source() {
+    // #11225: only the inline file specification identifies the untyped stream as an attachment.
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[10] = "<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 \
+        /A << /O /Layout /File << /Type /Filespec /F (note.txt) /EF << /F 18 0 R >> >> >> >>"
+        .into();
+    objs.push("<< /Length 5 >>\nstream\nhello\nendstream".into());
+    let src = build_tagged(&objs);
+    let file = |doc: &Document| {
+        let heading = owner_of_content(doc, 0, 0);
+        let attrs = doc.resolve(heading.get(b"A").unwrap());
+        attrs.as_dict().unwrap().get(b"File").cloned().unwrap()
+    };
+
+    let whole = full_roundtrip(&combine(&[("a", &src)]).unwrap());
+    let spec = file(&whole);
+    let files = spec.as_dict().unwrap().get(b"EF").and_then(Object::as_dict).unwrap();
+    let Object::Stream(stream) = &*whole.resolve(files.get(b"F").unwrap()) else { panic!("missing attachment") };
+    assert_eq!(stream.decoded().unwrap(), b"hello");
+
+    let part = full_roundtrip(&combine_selected(&[("a", &src, Some(&[0]))]).unwrap());
+    assert_eq!(file(&part), Object::Null);
+}
+
 /// [`tagged_objects`] whose XMP packet is `description`'s (an `rdf:Description` element).
 fn with_xmp_description(description: &str) -> Document {
     let mut objs = tagged_objects("A", "en-US", "H1", Some(""));

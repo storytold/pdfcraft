@@ -83,23 +83,34 @@ pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
 }
 
-/// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`, with
-/// optional `.FFF` milliseconds and a zone, which are dropped) as hours, minutes and seconds.
+/// Zone following a canonical clock (XFA 3.3 p. 1046). Only one designator is allowed.
+fn valid_zone(zone: &str) -> bool {
+    if zone == "Z" {
+        return true;
+    }
+    let Some(offset) = zone.strip_prefix(['+', '-']) else { return false };
+    let Some((hours, rest)) = offset.split_at_checked(2) else { return false };
+    let pair = |s: &str, max: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()) && s <= max;
+    pair(hours, "23") && (rest.is_empty() || pair(rest.strip_prefix(':').unwrap_or(rest), "59"))
+}
+
+/// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`) as
+/// hours, minutes and seconds. Only a complete clock may carry milliseconds or a zone.
 fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
-    let t = text.trim();
-    let t = t.strip_suffix('Z').unwrap_or(t);
-    // A zone offset after the time: `+01:00`, `-0500`, `+01`.
-    let t = match t.find(['+', '-']) {
-        Some(at) => {
-            let zone = t[at + 1..].replace(':', "");
-            if !matches!(zone.len(), 2 | 4) || !zone.chars().all(|c| c.is_ascii_digit()) {
-                return None;
-            }
-            &t[..at]
-        }
-        None => t,
+    let text = text.trim();
+    if text.len() > "HH:MM:SS.FFF+HH:MM".len() {
+        return None;
+    }
+    let clock = match text.find(['Z', '+', '-']) {
+        Some(at) if valid_zone(&text[at..]) => &text[..at],
+        Some(_) => return None,
+        None => text,
     };
-    let t = t.split_once('.').map_or(t, |(time, ms)| if ms.len() == 3 && ms.chars().all(|c| c.is_ascii_digit()) { time } else { "" });
+    let t = match clock.split_once('.') {
+        Some((time, ms)) if ms.len() == 3 && ms.bytes().all(|b| b.is_ascii_digit()) => time,
+        Some(_) => return None,
+        None => clock,
+    };
     let parts: Vec<&str> = if t.contains(':') {
         t.split(':').collect()
     } else if matches!(t.len(), 2 | 4 | 6) && t.is_ascii() {
@@ -108,6 +119,9 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
         return None;
     };
     if parts.is_empty() || parts.len() > 3 || parts.iter().any(|p| p.len() != 2 || !p.chars().all(|c| c.is_ascii_digit())) {
+        return None;
+    }
+    if t.len() != text.len() && parts.len() != 3 {
         return None;
     }
     let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse::<u32>().ok());
@@ -160,6 +174,29 @@ pub(crate) fn shows_data_time(old: &str, text: &str, pattern: &str) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn invalid_time_suffixes_stay_visible_and_do_not_match_a_formatted_time() {
+        let pattern = "h:MM tt";
+        for value in [
+            "14:30:00+24:00",
+            "14:30:00-0160",
+            "14:30:00+0:100",
+            "14:30:00+01:",
+            "14:30:00-01Z",
+            "14:30:00+01:00Z",
+            "14:30:00+１２",
+            "14:30.123",
+            "14:30Z",
+            "1430+01",
+        ] {
+            assert_eq!(canonical_to_pattern(value, pattern), value);
+            assert!(!shows_data_time(value, "2:30 PM", pattern), "{value}");
+        }
+        for value in ["14:30", "143000.123Z", "143000-0130", "14:30:00.250+01:30", "14:30:00-01"] {
+            assert!(shows_data_time(value, "2:30 PM", pattern), "{value}");
+        }
+    }
 
     #[test]
     fn time_pictures_become_acrobat_time_patterns() {
