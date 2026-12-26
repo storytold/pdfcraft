@@ -87,7 +87,11 @@ that warning and keeps the existing layout and accepted widget values.
   the existing `xfa:data`: only the bound nodes' text changes and missing nodes are added, so
   unbound data, other namespaces, attributes and comments stay byte for byte. Values it can't
   write (a node holding structured content, absurd SOM indices, a packet that is neither UTF-8
-  nor UTF-16) come back as warnings; UTF-16 packets are written back as UTF-16. `read_values`
+  nor UTF-16) come back as warnings; UTF-16 packets are written back as UTF-16. Rich text in
+  the data (element content in the XHTML namespace, or marked `xfa:contentType="text/html"`) is
+  one value, its character data: it is read as that text, kept with its markup while the value
+  is unchanged, and replaced by plain text when the value changes (XFA 3.3 p. 221), unless the
+  node carries the content-type mark, which is left with a warning. `read_values`
   goes the other way, so a form filled here shows its values in Adobe's viewers and a form
   filled there shows them here. The engine does both: values on open (recorded in the
   document's warnings), the packet after every form edit.

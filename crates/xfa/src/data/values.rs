@@ -178,6 +178,19 @@ pub(super) struct Want {
     pub(super) text: String,
     /// Create the node even for an empty value (an instance of a repeating subform).
     pub(super) ensure: bool,
+    /// What a choice field shows for `text`, when its `/Opt` pairs the two.
+    pub(super) shown: Option<String>,
+}
+
+/// The text a choice field shows for its saved value `saved`: the other half of the `/Opt` pair.
+fn shown_for(doc: &Document, f: &FieldDatum, saved: &str) -> Option<String> {
+    let field = doc.get(f.obj).as_dict().cloned()?;
+    let opt = field.get(b"Opt").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned())?;
+    opt.iter().find_map(|o| {
+        let pair = doc.resolve(o).as_array().cloned()?;
+        let half = |i: usize| pair.get(i).and_then(|e| doc.resolve(e).as_string().map(|s| s.to_text()));
+        (half(0)? == saved).then(|| half(1)).flatten()
+    })
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -234,7 +247,8 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        let shown = matches!(f.data, FieldData::Text(_)).then(|| shown_for(doc, f, &text)).flatten();
+        out.push(Want { som, path, text, ensure: false, shown });
     }
     out
 }

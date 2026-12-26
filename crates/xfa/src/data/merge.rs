@@ -388,20 +388,40 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
                 continue;
             }
             if node.children().any(|c| c.is_element()) {
-                let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
-                // Ignore existing XML indentation, but not whitespace in the accepted value.
-                // A skipped mismatch must warn: relayout would otherwise use stale data.
-                if all.trim() != w.text {
-                    skipped(warnings, STRUCTURED, &w.som);
+                let rich = super::path::is_rich_text(node);
+                let held = if rich {
+                    super::path::rich_text_value(node)
+                } else {
+                    let all: String = node.descendants().filter(|c| c.is_text()).filter_map(|c| c.text()).collect();
+                    // Ignore existing XML indentation, but not whitespace in the accepted value.
+                    all.trim().to_string()
+                };
+                // Rich text holding what a choice field shows for its saved value holds that
+                // choice already: it keeps its markup.
+                if held == w.text || (rich && w.shown.as_deref() == Some(held.as_str())) {
+                    continue;
                 }
-                continue;
-            }
-            if current == w.text {
-                continue;
-            }
-            match replace_edit(src, node, &escaped) {
-                Some(e) => edits.push(e),
-                None => skipped(warnings, STRUCTURED, &w.som),
+                // A new value replaces rich text with plain text, which XFA 3.3 allows (p. 221):
+                // the value typed here has no styling to keep. Content the element itself marks
+                // as HTML would no longer be what the mark says, so it is left, like other
+                // structured content. A skipped mismatch must warn: relayout would otherwise
+                // use stale data.
+                let plain = rich && node.attribute((XFA_DATA_NS, "contentType")).is_none();
+                match plain.then(|| replace_edit(src, node, &escaped)).flatten() {
+                    Some(e) => edits.push(e),
+                    None => {
+                        skipped(warnings, STRUCTURED, &w.som);
+                        continue;
+                    }
+                }
+            } else {
+                if current == w.text {
+                    continue;
+                }
+                match replace_edit(src, node, &escaped) {
+                    Some(e) => edits.push(e),
+                    None => skipped(warnings, STRUCTURED, &w.som),
+                }
             }
         } else {
             // Missing: add the rest of the path below the deepest node that exists. An empty

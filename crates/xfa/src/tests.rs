@@ -9142,3 +9142,16 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+/// Rich text in data keeps the spaces its text holds and loses only the indentation of its
+/// markup; an element marked as a data group stays a group of its children.
+#[test]
+fn rich_text_data_keeps_its_spaces_and_a_marked_group_stays_a_group() {
+    let ns = "http://www.w3.org/1999/xhtml";
+    let name = format!("<name>\n  <body xmlns=\"{ns}\">\n    <p> Ada <b>Lovelace</b> </p>\n  </body>\n</name>");
+    let group = format!("<g xfa:dataNode=\"dataGroup\"><p xmlns=\"{ns}\">kept</p></g>");
+    let xdp = format!("<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><f>{name}{group}</f></xfa:data></xfa:datasets>");
+    let data = parse_datasets(&xdp).unwrap();
+    assert_eq!(data.text_at(&som_to_path("f[0].name[0]")), Some(" Ada Lovelace "));
+    assert_eq!(data.text_at(&som_to_path("f[0].g[0].p[0]")), Some("kept"));
+}
