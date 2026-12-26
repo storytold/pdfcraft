@@ -890,8 +890,18 @@ pub struct PageSet {
     pub areas: Vec<PageArea>,
 }
 
+/// Nonblank pages a master can take as the content flows (XFA 3.3 pp. 302–306).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct PageQualifiers {
+    pub first: bool,
+    pub odd_rest: bool,
+    pub even_rest: bool,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageArea {
+    /// Simplex or duplex selection. Ordered occurrence uses the limits below instead.
+    pub qualifiers: Option<PageQualifiers>,
     pub name: Option<String>,
     pub id: Option<String>,
     pub width: f64,

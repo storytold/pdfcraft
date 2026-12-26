@@ -964,6 +964,8 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
 
 fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageSet {
     let mut areas = Vec::new();
+    let duplex = n.attribute("relation") == Some("duplexPaginated");
+    let qualified = duplex || n.attribute("relation") == Some("simplexPaginated");
     for pa in children(n, "pageArea") {
         let medium = child(pa, "medium");
         let short = medium.and_then(|m| attr_measure(m, "short")).unwrap_or(612.0).clamp(1.0, 14_400.0);
@@ -1001,9 +1003,29 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
         let items = pa.children().filter(|c| c.is_element()).filter_map(|c| parse_node(c, warnings, depth + 1, Layout::Positioned)).collect();
         // A page area with no `<occur>` has no limit and no minimum (a subform's default of one
         // would exhaust it, and demand a page for every master).
-        let occur = child(pa, "occur").map(|o| parse_occur(Some(o)));
+        let qualifiers = qualified.then(|| {
+            let position = pa.attribute("pagePosition").unwrap_or("any");
+            let face = pa.attribute("oddOrEven");
+            let odd = !duplex || face != Some("even");
+            let even = !duplex || face != Some("odd");
+            let content = pa.attribute("blankOrNotBlank") != Some("blank");
+            let rest = content && matches!(position, "rest" | "any");
+            if matches!(position, "last" | "only") {
+                const WARNING: &str = "the form requests a last or only page master, but its final page is not laid out again";
+                if !warnings.iter().any(|w| w == WARNING) {
+                    warnings.push(WARNING.into());
+                }
+            }
+            crate::model::PageQualifiers {
+                first: content && odd && matches!(position, "first" | "any"),
+                odd_rest: rest && odd,
+                even_rest: rest && even,
+            }
+        });
+        let occur = child(pa, "occur").filter(|_| !qualified).map(|o| parse_occur(Some(o)));
         let (occur_min, occur_max) = occur.map_or((0, None), |o| (o.min, o.max));
         areas.push(PageArea {
+            qualifiers,
             name: pa.attribute("name").map(str::to_string),
             id: pa.attribute("id").map(str::to_string),
             width,
