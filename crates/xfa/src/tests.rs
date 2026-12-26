@@ -3678,6 +3678,33 @@ fn a_hand_keeps_cut_ends_on_the_cut_and_inverted_curves_on_their_corners() {
     assert!(outside.starts_with(&format!("q 28 684 160 80 re {fill}W* n 1 0 0 RG 8 w 36 684 m ")), "{outside}");
 }
 
+/// A thin fragment keeps its cut ends on the cut when the hand moves its closed side inward, and
+/// its surviving curves keep the fill's radius as far as the hand's offset leaves room.
+#[test]
+fn a_hand_keeps_thin_fragments_on_the_cut_and_their_curves_round() {
+    use crate::layout::Rounded;
+    let fragment = |h: f64, radius: f64| Rounded {
+        hand: BorderHand::Right,
+        rect: Rect::new(36.0, 36.0, 144.0, h),
+        radii: [radius, radius, 0.0, 0.0],
+        inverted: [false; 4],
+        fill: None,
+        edge: Some((4.0, [1.0, 0.0, 0.0], false)),
+        open_top: false,
+        open_bottom: true,
+    };
+    let edge = |r: Rounded| {
+        let ops = crate::pdf::rounded(&r, 792.0);
+        ops.lines().find(|l| l.contains(" RG ")).unwrap_or_default().to_string()
+    };
+    // Shorter than the offset: the whole edge lies on the cut, at 37.
+    let thin = edge(fragment(1.0, 1.0));
+    assert!(thin.contains("4 w 38 755 m 38 755 l 178 755 l 178 755 l S Q"), "{thin}");
+    // 20pt of an 18pt-rounded box: the top curves keep 16pt, not half the fragment's height.
+    let tall = edge(fragment(20.0, 18.0));
+    assert!(tall.contains("4 w 38 736 m 38 738 l ") && tall.contains(" 54 754 c "), "{tall}");
+}
+
 /// A rounded box is written as one path: filled along its curves, then edged half its width
 /// inside, the curves as quarter circles. An inverted corner curves into the box, and the edge
 /// of a box a page break cut doesn't close across the cut.

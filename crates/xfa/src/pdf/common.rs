@@ -135,11 +135,26 @@ pub(crate) fn rounded(r: &Rounded, page_h: f64) -> String {
             (2.0 * w, clip, outline(r.rect, r.radii, r.inverted, open, page_h))
         } else {
             // The fill stays on the box. Moving the stroke inward tightens an outer
-            // curve, and moving it outward widens one. A cut side stays on the cut.
-            let top = r.rect.y + if r.open_top { 0.0 } else { d };
-            let bottom = r.rect.bottom() - if r.open_bottom { 0.0 } else { d };
+            // curve, and moving it outward widens one. A cut side stays on the cut, and a
+            // closed side moved inward stops there rather than cross it.
+            let mut top = r.rect.y + if r.open_top { 0.0 } else { d };
+            let mut bottom = r.rect.bottom() - if r.open_bottom { 0.0 } else { d };
+            if top > bottom {
+                match (r.open_top, r.open_bottom) {
+                    (_, true) => top = r.rect.bottom(),
+                    (true, false) => bottom = r.rect.y,
+                    (false, false) => {}
+                }
+            }
             let inset = Rect::new(r.rect.x + d, top, (r.rect.w - 2.0 * d).max(0.0), (bottom - top).max(0.0));
-            let most = (r.rect.w - 2.0 * d).min(r.rect.h - 2.0 * d).max(0.0) / 2.0;
+            // A curve may use the whole height between a cut and the closed side it rounds; only
+            // a box with both sides closed shares that height between its two rows of corners.
+            let high = match (r.open_top, r.open_bottom) {
+                (false, false) => inset.h / 2.0,
+                (true, true) => 0.0,
+                _ => inset.h,
+            };
+            let most = (inset.w / 2.0).min(high);
             let radii: [f64; 4] = std::array::from_fn(|i| match (r.radii[i], r.inverted[i]) {
                 (v, _) if v <= 0.0 => 0.0,
                 (v, true) => (v + d).clamp(0.0, most),
