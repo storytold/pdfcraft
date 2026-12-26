@@ -517,6 +517,12 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
     config.set(b"ON".to_vec(), Object::Array(on));
     config.set(b"OFF".to_vec(), Object::Array(off));
     config.set(b"Order".to_vec(), Object::Array(order));
+    // PDF/UA-1 wants the default configuration to have a name (ISO 14289-1 7.10): the first one
+    // the destination or the source gives, else a plain one.
+    let named =
+        |d: &Dict, doc: &Document| d.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().filter(|s| !s.bytes.is_empty()).cloned());
+    let name = named(&config, dst).or_else(|| named(&src_config, src)).unwrap_or_else(|| pdfcraft_cos::PdfString::text("Layers"));
+    config.set(b"Name".to_vec(), Object::String(name));
     props.set(b"D".to_vec(), Object::Dict(config));
     match props_ref {
         Some(r) => dst.set(r, Object::Dict(props)),

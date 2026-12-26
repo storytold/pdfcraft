@@ -337,11 +337,14 @@ fn combine_keeps_the_pdfua_2_revision() {
     let build_ua = |p: &str, ua: &str| open(build(&tagged_objects(p, "en-US", "H1", Some(ua)), "/Root 1 0 R /Info 17 0 R"));
     let ua2 = "pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"";
     let (a, b) = (build_ua("A", ua2), build_ua("B", ua2));
-    let xmp = ua_claim(&combine(&[("a", &a), ("b", &b)]).unwrap()).expect("a PDF/UA-2 claim");
-    assert!(xmp.contains("<pdfuaid:part>2</pdfuaid:part>") && xmp.contains("<pdfuaid:rev>2024</pdfuaid:rev>"), "{xmp}");
-    // Another revision of the part is another claim: the sources don't agree.
-    let c = build_ua("C", "pdfuaid:part=\"2\" pdfuaid:rev=\"2023\"");
-    assert_eq!(ua_claim(&combine(&[("a", &a), ("c", &c)]).unwrap()), None);
+    // Combine writes a 1.7 file with page destinations, which PDF/UA-2 does not accept: no claim.
+    let out = combine(&[("a", &a), ("b", &b)]).unwrap();
+    assert_eq!(ua_claim(&out), None);
+    assert!(tree_root(&out).is_some(), "the tags are carried all the same");
+    // Part 1 stays claimed, with its revision.
+    let one = |p: &str| build_ua(p, "pdfuaid:part=\"1\" pdfuaid:rev=\"2014\"");
+    let xmp = ua_claim(&combine(&[("a", &one("A")), ("b", &one("B"))]).unwrap()).expect("a PDF/UA-1 claim");
+    assert!(xmp.contains("<pdfuaid:part>1</pdfuaid:part>") && xmp.contains("<pdfuaid:rev>2014</pdfuaid:rev>"), "{xmp}");
 }
 
 #[test]
@@ -629,7 +632,12 @@ fn combine_renames_headers_in_class_attributes() {
 /// [`tagged_objects`] in the PDF 2.0 namespace (object 18), with a MathML namespace (19) listed
 /// too, claiming PDF/UA-2; its `Document` element in the namespace `document_ns`.
 fn namespaced_objects(p: &str, document_ns: u32) -> Vec<String> {
-    let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"2\" pdfuaid:rev=\"2024\""));
+    namespaced_objects_claiming(p, document_ns, "pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"")
+}
+
+/// [`namespaced_objects`] with the XMP declaration `ua`.
+fn namespaced_objects_claiming(p: &str, document_ns: u32, ua: &str) -> Vec<String> {
+    let mut objs = tagged_objects(p, "en-US", "H1", Some(ua));
     objs[8] = "<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /IDTree 15 0 R /Namespaces [18 0 R 19 0 R] >>".into();
     objs[9] = format!("<< /Type /StructElem /S /Document /NS {document_ns} 0 R /P 9 0 R /K [11 0 R 12 0 R 13 0 R] >>");
     objs[10] = format!("<< /Type /StructElem /S /H1 /NS 18 0 R /P 10 0 R /Pg 3 0 R /K 0 /ID (h-{p}) >>");
@@ -654,11 +662,14 @@ fn combine_carries_the_sources_namespaces() {
         assert_eq!(text(out.resolve(&Object::Ref(ns)).as_dict().unwrap(), b"NS"), "http://iso.org/pdf2/ssn");
     }
     assert_eq!(document_element(&out).name(b"S"), Some(&b"Document"[..]));
-    let xmp = ua_claim(&out).expect("the PDF/UA-2 claim stands");
-    assert!(xmp.contains("<pdfuaid:part>2</pdfuaid:part>"), "{xmp}");
-    // A source's Document in another namespace can't become a Part there: no claim.
+    assert_eq!(ua_claim(&out), None, "PDF/UA-2 is not claimed");
+    // A source's Document in another namespace can't become a Part there: the tags still go, with
+    // both namespaces, and so does a PDF/UA-1 claim.
     let math = build_tagged(&namespaced_objects("B", 19));
-    assert_eq!(ua_claim(&combine(&[("a", &a), ("b", &math)]).unwrap()), None);
+    assert!(tree_root(&combine(&[("a", &a), ("b", &math)]).unwrap()).is_some());
+    let one = |p: &str, ns| build_tagged(&namespaced_objects_claiming(p, ns, "pdfuaid:part=\"1\""));
+    assert!(ua_claim(&combine(&[("a", &one("A", 18)), ("b", &one("B", 18))]).unwrap()).is_some());
+    assert_eq!(ua_claim(&combine(&[("a", &one("A", 18)), ("b", &one("B", 19))]).unwrap()), None);
 }
 
 #[test]
@@ -668,6 +679,20 @@ fn combine_carries_a_marked_content_id_held_indirectly() {
     objs.push("0".into()); // 18
     let out = full_roundtrip(&combine(&[("a", &build_tagged(&objs))]).unwrap());
     assert_eq!(text(&owner_of_content(&out, 0, 0), b"ID"), "h-A");
+}
+
+#[test]
+fn combine_shares_one_copy_of_a_ref_array_reached_through_references_of_their_own() {
+    let mut objs = tagged_objects("A", "en-US", "H1", None);
+    objs[10] = "<< /Type /StructElem /S /Heading /P 10 0 R /Pg 3 0 R /K 0 /ID (h-A) /Ref 18 0 R >>".into();
+    objs[11] = "<< /Type /StructElem /S /P /P 10 0 R /Pg 4 0 R /K [0 << /Type /MCR /Pg 4 0 R /MCID 1 >>] /Ref 19 0 R >>".into();
+    objs.push("19 0 R".into()); // 18
+    objs.push("20 0 R".into()); // 19
+    objs.push("[13 0 R]".into()); // 20
+    let out = combine(&[("a", &build_tagged(&objs))]).unwrap();
+    let (heading, para) = (owner_of_content(&out, 0, 0), owner_of_content(&out, 1, 1));
+    let shared = heading.get(b"Ref").and_then(Object::as_ref).expect("an indirect /Ref");
+    assert_eq!(para.get(b"Ref").and_then(Object::as_ref), Some(shared), "one copy for both");
 }
 
 #[test]
@@ -724,9 +749,9 @@ fn combine_reads_the_pdfua_part_with_spaces_around_the_equals_sign() {
 fn combine_does_not_claim_pdfua_2_without_a_revision() {
     let a = build_tagged(&tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"2\"")));
     assert_eq!(ua_claim(&combine(&[("a", &a), ("again", &a)]).unwrap()), None);
-    // With one, it stands.
+    // With one, it is not claimed either (Combine does not write a PDF/UA-2 file).
     let a = build_tagged(&tagged_objects("A", "en-US", "H1", Some("pdfuaid:part=\"2\" pdfuaid:rev=\"2024\"")));
-    assert!(ua_claim(&combine(&[("a", &a), ("again", &a)]).unwrap()).is_some());
+    assert_eq!(ua_claim(&combine(&[("a", &a), ("again", &a)]).unwrap()), None);
 }
 
 #[test]
@@ -1008,7 +1033,7 @@ fn combine_makes_no_tree_when_no_source_brings_an_element() {
 #[test]
 fn combine_lists_namespaces_written_as_direct_dictionaries() {
     let direct = |p: &str| {
-        let mut objs = namespaced_objects(p, 18);
+        let mut objs = namespaced_objects_claiming(p, 18, "pdfuaid:part=\"1\"");
         let ns = "<< /Type /Namespace /NS (http://iso.org/pdf2/ssn) >>";
         objs[8] = format!("<< /Type /StructTreeRoot /K 10 0 R /ParentTree 14 0 R /ParentTreeNextKey 3 /IDTree 15 0 R /Namespaces [{ns}] >>");
         for o in &mut objs[9..13] {
@@ -1080,6 +1105,36 @@ fn with_xmp_description(description: &str) -> Document {
     build_tagged(&objs)
 }
 
+/// [`tagged_objects`] claiming PDF/UA-1, with a layer (object 18) that its second page uses, and
+/// `config` as its default configuration's entries.
+fn layered_objects(p: &str, config: &str) -> Vec<String> {
+    let mut objs = tagged_objects(p, "en-US", "H1", Some("pdfuaid:part=\"1\""));
+    objs[0] = objs[0].replace("/MarkInfo", &format!("/OCProperties << /OCGs [18 0 R] /D << /OFF [18 0 R] {config} >> >> /MarkInfo"));
+    objs[3] =
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> /Properties << /L1 18 0 R >> >> /StructParents 1 >>".into();
+    objs.push("<< /Type /OCG /Name (Marks) >>".into()); // 18
+    objs
+}
+
+#[test]
+fn combine_names_the_default_layer_configuration_and_keeps_the_pdfua_claim() {
+    let config_name = |doc: &Document| {
+        let props = doc.resolve(catalog(doc).get(b"OCProperties").expect("layers")).as_dict().cloned().unwrap();
+        let config = doc.resolve(props.get(b"D").unwrap()).as_dict().cloned().unwrap();
+        config.get(b"Name").and_then(|n| n.as_string()).map(|s| s.to_text())
+    };
+    // The source's configuration has none: the result's has one, and the claim stands.
+    let (a, b) = (build_tagged(&layered_objects("A", "")), build_tagged(&layered_objects("B", "")));
+    let out = full_roundtrip(&combine(&[("a", &a), ("b", &b)]).unwrap());
+    assert!(config_name(&out).is_some_and(|n| !n.trim().is_empty()));
+    assert!(ua_claim(&out).is_some_and(|x| x.contains("<pdfuaid:part>1</pdfuaid:part>")));
+    // The source's own name is kept, and a blank one is replaced.
+    let named = build_tagged(&layered_objects("A", "/Name (Reading layers)"));
+    assert_eq!(config_name(&full_roundtrip(&combine(&[("a", &named), ("b", &b)]).unwrap())).as_deref(), Some("Reading layers"));
+    let blank = build_tagged(&layered_objects("A", "/Name ()"));
+    assert!(config_name(&full_roundtrip(&combine(&[("a", &blank)]).unwrap())).is_some_and(|n| !n.is_empty()));
+}
+
 #[test]
 fn combine_reads_the_pdfua_declaration_by_its_namespace() {
     let ns = "http://www.aiim.org/pdfua/ns/id/";
@@ -1099,7 +1154,7 @@ fn combine_reads_the_pdfua_declaration_by_its_namespace() {
         assert_eq!(ua_claim(&combine(&[("a", source)]).unwrap()), None);
     }
     // A revision under its own prefix counts with the part.
-    let two = with_xmp_description(&format!("<rdf:Description rdf:about=\"\" xmlns:ua=\"{ns}\" ua:part=\"2\" ua:rev=\"2024\"/>"));
-    let xmp = ua_claim(&combine(&[("a", &two)]).unwrap()).expect("a PDF/UA-2 claim");
-    assert!(xmp.contains("<pdfuaid:rev>2024</pdfuaid:rev>"), "{xmp}");
+    let two = with_xmp_description(&format!("<rdf:Description rdf:about=\"\" xmlns:ua=\"{ns}\" ua:part=\"1\" ua:rev=\"2014\"/>"));
+    let xmp = ua_claim(&combine(&[("a", &two)]).unwrap()).expect("a PDF/UA-1 claim");
+    assert!(xmp.contains("<pdfuaid:rev>2014</pdfuaid:rev>"), "{xmp}");
 }

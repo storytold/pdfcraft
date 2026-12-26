@@ -22,8 +22,8 @@
 //!   (`Class-2`, …) and its elements' `/C` name that, so each keeps its own attributes;
 //! - the files an element names (`/AF`) come only with a whole source, like its other attachments;
 //! - the sources' namespaces (the root's `/Namespaces` and the elements' `/NS`) are listed in the
-//!   combined root's `/Namespaces`. With any, or under a PDF/UA-2 claim, the new `Document` is in
-//!   the PDF 2.0 standard structure namespace. A source's `Document` in another namespace can't
+//!   combined root's `/Namespaces`. With any, the new `Document` is in the PDF 2.0 standard
+//!   structure namespace. A source's `Document` in another namespace can't
 //!   become a `Part` there, so the claim goes;
 //! - an element whose ID an earlier element already has is given a
 //!   new one (`ID-2`, …), and the table headers (`/Headers`) of its source that named the old ID,
@@ -37,9 +37,10 @@
 //!   element.
 //!
 //! A source without a structure tree adds untagged pages. A page listed twice is copied twice, but
-//! only its first copy is tagged. The PDF/UA identification (part and revision) is kept only when
-//! every source declares the same one, is tagged with `/Marked true` (and no `/Suspects`), and
-//! came along whole and once (no page left out or repeated, none of its tree cut off), its tags
+//! only its first copy is tagged. PDF/UA-2 is not claimed, though the tags and namespaces of such
+//! sources are carried: it needs a PDF 2.x file and structure destinations in the bookmarks and
+//! links, which Combine does not write. The PDF/UA-1 identification is kept only when every source
+//! declares it, is tagged with `/Marked true` (and no `/Suspects`), and came along whole and once (no page left out or repeated, none of its tree cut off), its tags
 //! still follow the pages (Combine drops it when a file's pages are not all there once in their
 //! own order, or another file's pages come between two runs of one file: see
 //! [`Tags::drop_claim`]), no source's role map changes the meaning of another source's roles, and
@@ -383,9 +384,9 @@ impl Tags {
         element.set(b"P".to_vec(), Object::Ref(root));
         element.set(b"K".to_vec(), Object::Array(self.kids));
         let mut namespaces = self.namespaces;
-        // With namespaces, and for PDF/UA-2 in any case, the new `Document` is the PDF 2.0
-        // standard structure namespace's, as PDF/UA-2 asks: the sources' copy of it, or a new one.
-        if !namespaces.is_empty() || self.ua.as_ref().is_some_and(|u| u.part == "2") {
+        // With namespaces, the new `Document` is in the PDF 2.0 standard structure namespace: the
+        // sources' copy of it, or a new one.
+        if !namespaces.is_empty() {
             let pdf2 = namespaces.iter().copied().find(|ns| namespace_name(out, *ns).as_deref() == Some(PDF2_NAMESPACE));
             let pdf2 = match pdf2 {
                 Some(ns) => ns,
@@ -433,7 +434,10 @@ impl Tags {
             tree.set(b"IDTree".to_vec(), Object::Dict(id_tree));
         }
         out.set(root, Object::Dict(tree));
-        let ua = self.ua.filter(|_| self.title.is_some());
+        // Only part 1 is claimed: PDF/UA-2 asks for a PDF 2.x file whose internal destinations are
+        // structure destinations, and Combine writes neither (a 1.7 header, page destinations in
+        // its bookmarks, and links rebuilt without `/SD`). The tags and namespaces stay.
+        let ua = self.ua.filter(|u| u.part != "2" && self.title.is_some());
         let (marked, suspects, user_properties) = (self.marked, self.suspects, self.user_properties);
         out.update_dict(catalog, |c| {
             c.set(b"StructTreeRoot".to_vec(), Object::Ref(root));
@@ -535,7 +539,12 @@ impl Walk<'_> {
     /// counts against [`MAX_NODES`].
     fn resolve_refs(&mut self, out: &mut Document) -> Result<(), OrganizeError> {
         for (copy, refs) in std::mem::take(&mut self.refs) {
-            let shared = refs.as_ref();
+            // The budget is spent (and `cut` set): the rest are not read, nor is their array copied.
+            if self.nodes > MAX_NODES {
+                break;
+            }
+            // What is shared is the array at the end of a chain of references.
+            let shared = refs.as_ref().map(|r| last_reference(self.src, r));
             let value = match shared.and_then(|r| self.ref_arrays.get(&r).copied()) {
                 Some(done) => done.map(Object::Ref),
                 None => {
@@ -1348,6 +1357,47 @@ mod tests {
             assert_eq!(walk.nodes, MAX_NODES);
             assert!(walk.cut);
         }
+    }
+
+    #[test]
+    fn ref_arrays_are_shared_by_the_end_of_a_chain_and_not_read_once_the_budget_is_spent() {
+        let mut src = Document::new_empty();
+        let named = src.add(Object::Null);
+        let array = src.add(Object::Array(vec![Object::Ref(named); 5]));
+        // Two elements reach the one array through a reference of their own each.
+        let (first, second) = (src.add(Object::Ref(array)), src.add(Object::Ref(array)));
+        let mut out = Document::new_empty();
+        let target = out.add(Object::Null);
+        let (a, b) = (out.add(Object::Dict(Dict::new())), out.add(Object::Dict(Dict::new())));
+        let (pages, objects) = (HashMap::new(), HashMap::new());
+        let walk_with = |nodes: usize, out: &mut Document| {
+            let mut walk = Walk::new(&src, &pages, &objects, 0, true);
+            walk.elements.insert(named, target);
+            walk.refs = vec![(a, Object::Ref(first)), (b, Object::Ref(second))];
+            walk.nodes = nodes;
+            walk.resolve_refs(out).unwrap();
+            walk
+        };
+        let walk = walk_with(0, &mut out);
+        let held = |out: &Document, e: ObjRef| out.get(e).as_dict().and_then(|d| d.get(b"Ref")).and_then(Object::as_ref);
+        assert!(held(&out, a).is_some());
+        assert_eq!(held(&out, a), held(&out, b), "one copy for both");
+        assert_eq!(walk.nodes, 5, "the array was read once");
+
+        // The budget is spent: nothing is read, and no array is copied.
+        let mut out = Document::new_empty();
+        let target = out.add(Object::Null);
+        let (a, b) = (out.add(Object::Dict(Dict::new())), out.add(Object::Dict(Dict::new())));
+        let before = out.add(Object::Null).num;
+        let mut walk = Walk::new(&src, &pages, &objects, 0, true);
+        walk.elements.insert(named, target);
+        walk.refs = vec![(a, Object::Ref(first)), (b, Object::Ref(second))];
+        walk.nodes = MAX_NODES + 1;
+        walk.cut = true;
+        walk.resolve_refs(&mut out).unwrap();
+        assert_eq!(walk.nodes, MAX_NODES + 1);
+        assert_eq!(out.add(Object::Null).num, before + 1, "no array was added");
+        assert!(held(&out, a).is_none() && held(&out, b).is_none());
     }
 
     #[test]
