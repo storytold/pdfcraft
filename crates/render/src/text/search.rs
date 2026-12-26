@@ -38,27 +38,50 @@ fn breaks_before(page: &PageText, i: usize) -> bool {
 }
 
 pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+    find_bounded(page, query, sensitive, whole_words, limit, false).0
+}
+
+/// In word modes, return every merged candidate from the bounded readings, and the earliest
+/// glyph start at which a capped reading could still change the result.
+fn find_bounded(
+    page: &PageText,
+    query: &str,
+    sensitive: bool,
+    whole_words: bool,
+    limit: usize,
+    word_mode: bool,
+) -> (Vec<Range<usize>>, Option<usize>) {
     if limit == 0 {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let fold = |s: &str| if sensitive { ligature_letters(s.to_owned()) } else { fold_case(&ligature_letters(s.to_owned())) };
     let query: String = fold(query).chars().filter(|&c| !is_invisible(c)).collect();
     let needle: Vec<char> = query.split_whitespace().collect::<Vec<_>>().join(" ").chars().collect();
     if needle.is_empty() {
-        return Vec::new();
+        return (Vec::new(), None);
     }
     let texts: Vec<String> = page.glyphs.iter().map(|g| fold(&g.text)).collect();
     let divided: Vec<bool> = (0..texts.len()).map(|i| divides(page, &texts, i)).collect();
     let readings: &[Hyphen] = if divided.contains(&true) { &[Hyphen::Written, Hyphen::Joined, Hyphen::Kept] } else { &[Hyphen::Written] };
     let prefix = prefix_table(&needle);
     let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
+    let mut frontier = None;
     for (r, &reading) in readings.iter().enumerate() {
         let (chars, zero_width_space) = characters(page, &texts, &divided, reading);
         let found = search(&chars, &zero_width_space, &needle, &prefix, whole_words, limit);
+        if word_mode
+            && found.len() == limit
+            && let Some(last) = found.last()
+        {
+            // A single reading already emits increasing (start, end) pairs, so later hits
+            // starting at the same glyph cannot displace its earlier hits.
+            let start = last.start.saturating_add(usize::from(readings.len() == 1));
+            frontier = Some(frontier.map_or(start, |old: usize| old.min(start)));
+        }
         hits.extend(found.into_iter().map(|hit| (hit, r)));
     }
     if readings.len() == 1 {
-        return hits.into_iter().map(|(hit, _)| hit).collect();
+        return (hits.into_iter().map(|(hit, _)| hit).collect(), frontier);
     }
     // Each reading's hits are in order and apart in its characters, though two can share a glyph
     // ("f" twice in an "ffi" glyph); they are all kept. Across readings, the earliest start wins
@@ -75,12 +98,47 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
                 *end = (*end).max(hit.end);
             }
             kept.push(hit);
-            if kept.len() == limit {
+            if !word_mode && kept.len() == limit {
                 break;
             }
         }
     }
-    kept
+    (kept, frontier)
+}
+
+/// [`super::PageText::find_mode`] for a query read as `words`: each word is searched as a
+/// phrase of its own, and the hits of all of them are returned in page order, none twice. With
+/// `every`, a page where any word has no hit has none at all.
+pub(super) fn find_words(page: &PageText, words: &[&str], sensitive: bool, whole_words: bool, every: bool, limit: usize) -> Vec<Range<usize>> {
+    let mut hits: Vec<Range<usize>> = Vec::new();
+    for word in words {
+        let found = distinct_hits(page, word, sensitive, whole_words, limit);
+        if every && found.is_empty() {
+            return Vec::new();
+        }
+        hits.extend(found);
+    }
+    hits.sort_by(|a, b| a.start.cmp(&b.start).then(a.end.cmp(&b.end)));
+    hits.dedup();
+    hits.truncate(limit);
+    hits
+}
+
+/// The first `limit` distinct ranges for `word` in the same order as the union.
+fn distinct_hits(page: &PageText, word: &str, sensitive: bool, whole_words: bool, limit: usize) -> Vec<Range<usize>> {
+    let mut ask = limit;
+    loop {
+        let (mut found, frontier) = find_bounded(page, word, sensitive, whole_words, ask, true);
+        found.sort_by_key(|hit| (hit.start, hit.end));
+        found.dedup();
+        // Overlap filtering and duplicate ranges can consume the reading's budget. A capped
+        // reading can also change the winner at a tied start, so only take hits before it.
+        if frontier.is_none_or(|start| found.get(limit.saturating_sub(1)).is_some_and(|last| last.start < start)) || ask == usize::MAX {
+            found.truncate(limit);
+            return found;
+        }
+        ask = ask.saturating_mul(2);
+    }
 }
 
 /// [`super::find_in_text`]: the same search over a string (find and replace matches a paragraph's
@@ -289,7 +347,7 @@ fn search(
 /// find skips them in the page text and in the query alike: "Mitarbeiterinnen" matches a word
 /// stored with soft hyphens. A visible word gap is its own space in the page text, so skipping a
 /// zero width space next to one still keeps the two words apart.
-fn is_invisible(c: char) -> bool {
+pub(super) fn is_invisible(c: char) -> bool {
     matches!(c, '\u{00AD}' | '\u{200B}' | '\u{200C}' | '\u{200D}' | '\u{2060}' | '\u{FEFF}')
 }
 
