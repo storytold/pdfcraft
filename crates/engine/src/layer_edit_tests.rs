@@ -187,10 +187,12 @@ fn undoing_a_delete_brings_the_layer_back_with_the_view_it_had() {
 /// user hid stays the hidden one, whatever numbers the old graph gave the layers.
 #[test]
 fn undo_and_redo_after_a_full_save_keep_each_layers_visibility() {
-    let (mut s, id) = open(two_layers("", ""));
+    let original = two_layers("", "");
+    let (mut s, id) = open(original.clone());
     s.apply(id, Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }).unwrap();
     s.set_layer_visible(id, 0, false);
     let saved = s.save_full_bytes(id).unwrap();
+    assert!(!saved.starts_with(&original), "a full save rewrites the file, so the history stands on an earlier one");
     s.mark_saved(id, saved, None).unwrap();
     for _ in 0..2 {
         s.undo(id).unwrap();

@@ -891,6 +891,37 @@ impl Session {
         Self::refresh_with_indexes(doc, false, true, false, None)
     }
 
+    /// Keep the user's layer choices where the layers still exist: by name after a renumbering, by
+    /// object number otherwise, with the choice of a layer an edit removed kept for its return.
+    fn carry_layer_choices(doc: LayerState<'_>, info: &mut pdfcraft_render::DocInfo, renumbered: bool) {
+        if renumbered {
+            doc.gone.clear();
+            carry_renumbered_layer_choices(&doc.old, &mut info.layers);
+        } else {
+            for l in &mut info.layers {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.old.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
+                    l.visible = old.visible;
+                } else if let Some((_, _, shown)) = doc.gone.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
+                    l.visible = *shown;
+                }
+            }
+            for old in doc.old.iter().filter(|o| !info.layers.iter().any(|l| l.id == o.id)) {
+                doc.gone.retain(|(id, _, _)| *id != old.id);
+                doc.gone.push((old.id, old.initial, old.visible));
+            }
+            let extra = doc.gone.len().saturating_sub(256);
+            doc.gone.drain(..extra);
+        }
+        // The renderer is told the shown states too, or the page would follow the file and the eye not.
+        if !*doc.shown.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+            *doc.shown = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
+        }
+    }
+
     /// `written` are the editor's current bytes when the caller has them already.
     fn refresh_with_indexes(
         doc: &mut Document,
@@ -917,38 +948,12 @@ impl Session {
             editor.cos.bytes().clone()
         };
         let info = inspect(bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        // Keep the user's layer choices where the layers still exist.
         let mut info = info;
-        if renumbered {
-            carry_renumbered_layer_choices(&doc.info.layers, &mut info.layers);
-            // The renderer's overrides name the layers by their numbers too.
-            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
-                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
-            }
-        } else {
-            for l in &mut info.layers {
-                // A layer keeps the choice made on it unless its file default was edited: then it shows
-                // the new default.
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
-                    && old.initial == l.initial
-                {
-                    l.visible = old.visible;
-                } else if let Some((_, _, shown)) = doc.gone_layer_views.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
-                    l.visible = *shown;
-                }
-            }
-            // A layer that left the list keeps its choice for when an undo or redo brings it back.
-            for old in doc.info.layers.iter().filter(|o| !info.layers.iter().any(|l| l.id == o.id)) {
-                doc.gone_layer_views.retain(|(id, _, _)| *id != old.id);
-                doc.gone_layer_views.push((old.id, old.initial, old.visible));
-            }
-            doc.gone_layer_views.truncate(256);
-            // The renderer is told the shown states too, or the page would follow the file and the
-            // eye not.
-            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
-                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
-            }
-        }
+        Self::carry_layer_choices(
+            LayerState { old: &doc.info.layers, gone: &mut doc.gone_layer_views, shown: &mut doc.config.layers },
+            &mut info,
+            renumbered,
+        );
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
         // As in `build_document`: the inspection reads only `/Info`, so fields stated only in XMP
         // are filled in again after every full refresh.
@@ -1009,6 +1014,13 @@ fn rerun_layout_ready(next: &mut pdfcraft_cos::Document, cx: &mut EditCtx) {
     if let Err(e) = ran {
         cx.xfa_out.errors.push(e);
     }
+}
+
+/// The parts of a document that carry the user's layer choices across a refresh.
+struct LayerState<'a> {
+    old: &'a [pdfcraft_render::Layer],
+    gone: &'a mut Vec<((u32, u16), bool, bool)>,
+    shown: &'a mut Arc<Vec<(i32, i32, bool)>>,
 }
 
 /// Whether two working graphs stand on the same file, or one on the file the other's save

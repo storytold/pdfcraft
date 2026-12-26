@@ -3,6 +3,8 @@
 //! Finding the actions that show or hide a layer (`/S /SetOCGState`, ISO 32000-2 §12.6.4.12) in
 //! the places that run them: annotations and pages, bookmarks, the catalog. They name their
 //! layers in `/State`, which the edits do not rewrite, so one that names a layer refuses the edit.
+//! Not read: scripts (`/JavaScript` actions and the document's script tree), and the `/AA` of fields
+//! that are not widgets themselves. A script that sets a layer's state is not seen.
 
 use std::collections::BTreeSet;
 
