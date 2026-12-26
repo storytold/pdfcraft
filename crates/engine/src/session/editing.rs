@@ -298,6 +298,7 @@ impl Session {
             runner.runtime = doc.js_runtime.clone();
             runner.doc.zoom = doc.js_zoom;
             runner.doc.page = doc.js_page;
+            runner.doc.word_source = Some(crate::js::word_source(doc));
             runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
             cx.js = Some(runner);
         }

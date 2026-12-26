@@ -545,7 +545,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 18] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -553,6 +553,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
+        ("getPageNumWords", 1, NativeFunction::from_fn_ptr(crate::words::count)),
+        ("getPageNthWord", 3, NativeFunction::from_fn_ptr(crate::words::nth)),
+        ("getPageNthWordQuads", 2, NativeFunction::from_fn_ptr(crate::words::quads)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),

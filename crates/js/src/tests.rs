@@ -170,6 +170,27 @@ fn get_page_box_rejects_unknown_boxes_and_invalid_pages() {
 }
 
 #[test]
+fn page_word_queries_only_load_the_requested_page_once_and_bound_retries() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    let calls = Arc::new(AtomicUsize::new(0));
+    let count = calls.clone();
+    let source = WordSource::new(move |page| {
+        count.fetch_add(1, Ordering::Relaxed);
+        if page == 1 { Ok(vec![PageWord { text: "One".into(), stripped: 0..3, quad: [0.; 8] }]) } else { Err("cannot read".into()) }
+    });
+    let document = DocInfo { word_source: Some(source), ..doc() };
+    let run_doc = |script| run(script, &Event::doc("Console"), &document, &[], &[], Limits::default());
+    assert_eq!(run_doc("numPages").error, None);
+    assert_eq!(calls.load(Ordering::Relaxed), 0);
+    let out = run_doc("getPageNumWords(1); getPageNthWordQuads(1,0); getPageNthWord(1,0)");
+    assert_eq!(out.result.as_deref(), Some("One"));
+    assert_eq!(calls.load(Ordering::Relaxed), 1);
+    let out = run_doc("for (var i=0;i<500;i++) {try {getPageNumWords(0)} catch(e) {}} getPageNumWords(0)");
+    assert!(out.error.as_deref().is_some_and(|e| e.contains("too many page text extractions")));
+    assert!(calls.load(Ordering::Relaxed) < 500);
+}
+
+#[test]
 fn numbers_with_leading_zeros_stay_text() {
     let o = go("event.value = typeof getField('zip').value + ':' + typeof getField('qty').value;", &Event::field("Calculate", "total", ""));
     assert_eq!(o.value, "string:number");

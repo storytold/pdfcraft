@@ -235,6 +235,7 @@ impl Session {
         let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
+        runner.doc.word_source = Some(crate::js::word_source(doc));
         runner.doc.layers = js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);
         let states: Vec<_> = fields.iter().map(|f| live_state(doc, &cos, f, &runner.doc)).collect();

@@ -9,7 +9,7 @@
 //! - the document (`this`, also the global object): `getField`, `numFields`,
 //!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
 //!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
-//!   `getTemplate`, `spawnPageFromTemplate`.
+//!   `getTemplate`, `spawnPageFromTemplate`, `getPageNumWords`, `getPageNthWord`, `getPageNthWordQuads`.
 //! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
 //! - Field objects: `name`, `type`, `doc`, `value`, `valueAsString`, `defaultValue`, `readonly`,
 //!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
@@ -78,6 +78,8 @@ mod geometry;
 pub use geometry::{rotate_rect, unrotate_rect};
 
 mod icons;
+mod words;
+pub use words::{PageWord, WordSource};
 mod ocg;
 pub use ocg::Layer;
 mod timers;
