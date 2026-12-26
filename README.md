@@ -166,7 +166,7 @@ In **Inspector > Pages**, use **Thumbnail size** and the smaller/larger buttons 
 
 Open **Organize pages** to see every page at once:
 - **Select pages:** click, <kbd>⌘</kbd>-click or <kbd>⇧</kbd>-click.
-- **Change them:** rotate, delete, insert blank pages, insert pages from another file, and move them earlier or later.
+- **Change them:** rotate, delete, insert blank pages, insert pages from another file, and move them earlier or later. On Windows and Linux, focus the Organize grid and press **Ctrl+↑** or **Ctrl+↓** to move the selected pages one position at a time.
 - **Undo anything:** <kbd>⌘Z</kbd>, then save.
 
 <p align="center">
