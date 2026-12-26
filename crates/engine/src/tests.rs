@@ -14784,6 +14784,33 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
 }
 
+/// A barcode field is drawn from its data with no widget, so a value a script gives it lays
+/// the form out again and the page shows it (#10243).
+#[test]
+fn a_barcode_field_draws_the_value_a_script_gives_it() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="Code" w="2in" h="0.5in"><ui><barcode type="code128"/></ui></field>
+ <field name="set" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">Code.rawValue = "NEW123";</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><Code>OLD123</Code></form></xfa:data></xfa:datasets>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("OLD123"), "the data's value is drawn: {}", text(&s));
+    let o = s.run_javascript(id, "", Some("set")).expect("clicks");
+    assert_eq!(o.error, None, "{o:?}");
+    let after = text(&s);
+    assert!(after.contains("NEW123") && !after.contains("OLD123"), "the barcode's new value is drawn: {after}");
+}
+
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not
 /// only the first, and each row's text shows it.
 #[test]
