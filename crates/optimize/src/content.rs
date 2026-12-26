@@ -193,26 +193,31 @@ fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Unit> {
     units
 }
 
-/// The streams of one unit, in reading order. A page with more than [`MAX_PIECES`] pieces has none:
-/// it is left as it is, so a list of references shared by many pages is never copied whole.
+/// The streams of one unit, in reading order. A page with more than [`MAX_PIECES`] pieces is left
+/// as it is.
 ///
-/// `Err` holds the streams of a skipped page, which no other page may rewrite. An array of references
-/// shared by many pages is listed once: `skipped_lists` remembers it.
-fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> Result<Vec<ObjRef>, Vec<ObjRef>> {
+/// `Err` holds the streams of a page that was not read, which no other page may rewrite. An array
+/// of references over the cap is collected without repeats and, when it is shared by many pages,
+/// only once: `skipped_lists` remembers it.
+fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> Result<Vec<ObjRef>, BTreeSet<ObjRef>> {
     let page = match unit {
         Unit::Single(r) => return Ok(vec![r]),
         Unit::Page(p) => p,
     };
     let refs = |items: &[Object]| {
-        let all = items.iter().filter_map(Object::as_ref).collect();
-        if items.len() <= MAX_PIECES { Ok(all) } else { Err(all) }
+        if items.len() <= MAX_PIECES {
+            Ok(items.iter().filter_map(Object::as_ref).collect())
+        } else {
+            Err(items.iter().filter_map(Object::as_ref).collect())
+        }
     };
     let page = doc.get(page);
     match page.as_dict().and_then(|d| d.get(b"Contents")) {
         Some(Object::Ref(r)) => match &*doc.get(*r) {
             Object::Stream(_) => Ok(vec![*r]),
-            Object::Array(items) if items.len() > MAX_PIECES && !skipped_lists.insert(*r) => Err(Vec::new()),
+            Object::Array(items) if items.len() > MAX_PIECES && !skipped_lists.insert(*r) => Err(BTreeSet::new()),
             Object::Array(items) => refs(items),
+            Object::Ref(next) => Err(BTreeSet::from([*r, *next])),
             _ => Ok(Vec::new()),
         },
         Some(Object::Array(items)) => refs(items),
