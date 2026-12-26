@@ -1365,3 +1365,217 @@ fn files_written_from_an_attachment_tab_stay_inside_the_chosen_folder() {
         std::fs::remove_dir_all(dir.0.join("a")).unwrap();
     }
 }
+
+fn emf_le(values: &[i32]) -> Vec<u8> {
+    values.iter().flat_map(|v| v.to_le_bytes()).collect()
+}
+
+fn emf_record(out: &mut Vec<u8>, kind: u32, fields: &[u8]) {
+    out.extend_from_slice(&kind.to_le_bytes());
+    out.extend_from_slice(&u32::try_from(8 + fields.len()).unwrap().to_le_bytes());
+    out.extend_from_slice(fields);
+}
+
+/// A synthetic EMF, 100 x 50 mm, holding a red rectangle and then `extra` records.
+fn synthetic_emf(extra: &[(u32, Vec<u8>)]) -> Vec<u8> {
+    let mut body = Vec::new();
+    emf_record(&mut body, 0x27, &emf_le(&[1, 0, 0x0000_00FF, 0]));
+    emf_record(&mut body, 0x25, &emf_le(&[1]));
+    emf_record(&mut body, 0x2B, &emf_le(&[100, 100, 500, 300]));
+    for (kind, fields) in extra {
+        emf_record(&mut body, *kind, fields);
+    }
+    let mut h = emf_le(&[0, 0, 999, 499, 0, 0, 9_999, 4_999]);
+    h.extend_from_slice(b" EMF");
+    h.extend_from_slice(&0x0001_0000u32.to_le_bytes());
+    h.extend_from_slice(&u32::try_from(108 + body.len() + 20).unwrap().to_le_bytes());
+    h.extend_from_slice(&(3 + u32::try_from(extra.len()).unwrap()).to_le_bytes());
+    h.extend_from_slice(&[8, 0, 0, 0]);
+    h.extend_from_slice(&[0; 12]);
+    for v in [1000u32, 1000, 100, 100, 0, 0, 0, 100_000, 100_000] {
+        h.extend_from_slice(&v.to_le_bytes());
+    }
+    let mut out = Vec::new();
+    emf_record(&mut out, 1, &h);
+    out.extend_from_slice(&body);
+    emf_record(&mut out, 0x0E, &emf_le(&[0, 16, 20]));
+    out
+}
+
+fn emf_doc_bytes(app: &PdfCraftApp) -> Vec<u8> {
+    let (_, id) = app.active_ids().unwrap();
+    app.session.get(id).unwrap().bytes.to_vec()
+}
+
+fn emf_undo_label(app: &PdfCraftApp) -> Option<String> {
+    let (_, id) = app.active_ids().unwrap();
+    app.session.get(id).unwrap().can_undo().map(|l| l.to_string())
+}
+
+/// Run `command`, answer its picker with a file called `name` that `write` fills, and give back
+/// the rig, with the scratch folder the file was in.
+fn pick_emf_with(command: &str, name: &str, write: impl FnOnce(&std::path::Path)) -> (Rig, std::path::PathBuf) {
+    let dir = scratch("emf");
+    let file = dir.join(name);
+    write(&file);
+    let mut h = harness(&[3]);
+    assert!(h.execute(command));
+    h.steps(2);
+    h.answer(Picked::Paths(vec![file]));
+    (h, dir)
+}
+
+fn pick_emf(command: &str, name: &str, bytes: &[u8]) -> (Rig, std::path::PathBuf) {
+    pick_emf_with(command, name, |f| std::fs::write(f, bytes).unwrap())
+}
+
+#[test]
+fn add_emf_draws_on_the_current_page_in_one_undo_step() {
+    let (mut h, dir) = pick_emf("edit.emf", "mark.emf", &synthetic_emf(&[]));
+    assert_eq!(pages(h.state(), 0), 3, "a drawing on a page adds no page");
+    assert_eq!(emf_undo_label(h.state()).as_deref(), Some("Add EMF drawing"));
+    let said = support::shown_notice(&h).expect("the user is told it was added");
+    assert!(said.contains("mark.emf") && said.contains("page 1") && !said.contains("Not drawn"), "{said}");
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    assert_ne!(emf_undo_label(h.state()).as_deref(), Some("Add EMF drawing"), "one undo takes the whole drawing back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn insert_emf_adds_a_page_the_size_of_the_drawing_after_the_current_page() {
+    let (mut h, dir) = pick_emf("page.insert_emf", "mark.emf", &synthetic_emf(&[]));
+    assert_eq!(pages(h.state(), 0), 4);
+    let (_, id) = h.state().active_ids().unwrap();
+    let info = &h.state().session.get(id).unwrap().info;
+    assert!(info.pages[1].width > info.pages[0].width && info.pages[1].height < info.pages[0].height, "page 2 is the drawing's own size");
+    assert_eq!(emf_undo_label(h.state()).as_deref(), Some("Insert EMF page"));
+    assert!(support::shown_notice(&h).is_some_and(|s| s.contains("as page 2")));
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    assert_eq!(pages(h.state(), 0), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undoing_and_redoing_an_emf_drawing_restores_the_document_exactly() {
+    let mut h = harness(&[3]);
+    let before = emf_doc_bytes(h.state());
+    let dir = scratch("emf-undo");
+    let file = dir.join("mark.emf");
+    std::fs::write(&file, synthetic_emf(&[])).unwrap();
+    for command in ["edit.emf", "page.insert_emf"] {
+        assert!(h.execute(command));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![file.clone()]));
+        let after = emf_doc_bytes(h.state());
+        assert_ne!(after, before, "{command}: the drawing is in the document");
+        let ctx = h.ctx.clone();
+        h.state_mut().undo(&ctx);
+        assert_eq!(emf_doc_bytes(h.state()), before, "{command}: undo gives back the document byte for byte");
+        h.state_mut().redo(&ctx);
+        assert_eq!(emf_doc_bytes(h.state()), after, "{command}: redo draws it again");
+        h.state_mut().undo(&ctx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_with_unknown_records_still_goes_in_and_says_what_was_left_out() {
+    let emf = synthetic_emf(&[(0x4000, vec![0; 8]), (0x4001, vec![0; 8])]);
+    let (h, dir) = pick_emf("edit.emf", "odd.emf", &emf);
+    assert_eq!(emf_undo_label(h.state()).as_deref(), Some("Add EMF drawing"), "the rest of the drawing is added");
+    let said = support::shown_notice(&h).expect("the user is told");
+    assert!(said.contains("odd.emf") && said.contains("Not drawn") && said.contains("(2)"), "{said}: names what was left out and how many");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_emf_picked_in_the_browser_is_used_from_its_bytes() {
+    let mut h = harness(&[3]);
+    assert!(h.execute("page.insert_emf"));
+    h.steps(2);
+    h.answer(Picked::Contents(vec![("web.emf".into(), synthetic_emf(&[]))]));
+    assert_eq!(pages(h.state(), 0), 4);
+    let mut h = harness(&[3]);
+    assert!(h.execute("edit.emf"));
+    h.steps(2);
+    h.answer(Picked::Contents(vec![("web.emf".into(), b"not a drawing".to_vec())]));
+    assert_eq!(emf_undo_label(h.state()), None);
+    assert!(support::shown_notice(&h).is_some_and(|s| s.contains("web.emf")));
+}
+
+#[test]
+fn an_empty_broken_or_huge_emf_changes_nothing_and_says_why() {
+    for name in ["empty.emf", "broken.emf", "huge.emf", "cut-short.emf"] {
+        let (h, dir) = pick_emf_with("edit.emf", name, |f| match name {
+            "broken.emf" => std::fs::write(f, b"this is not a metafile at all").unwrap(),
+            // Starts like an EMF and stops in the header.
+            "cut-short.emf" => std::fs::write(f, &synthetic_emf(&[])[..60]).unwrap(),
+            // A sparse file past the limit: refused unread.
+            "huge.emf" => std::fs::File::create(f).unwrap().set_len(65 << 20).unwrap(),
+            _ => std::fs::write(f, b"").unwrap(),
+        });
+        assert_eq!(emf_undo_label(h.state()), None, "{name}: the document is unchanged");
+        assert_eq!(pages(h.state(), 0), 3, "{name}: no page was added");
+        let said = support::shown_notice(&h).unwrap_or_default();
+        let words = match name {
+            "empty.emf" => "is empty",
+            "huge.emf" => "too large",
+            _ => "not a readable EMF drawing",
+        };
+        assert!(said.contains(name) && said.contains(words), "{name}: the user is told why, in plain words: {said}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn a_broken_emf_is_refused_as_a_page_too() {
+    let (h, dir) = pick_emf("page.insert_emf", "broken.emf", b"nothing here");
+    assert_eq!(pages(h.state(), 0), 3);
+    assert_eq!(emf_undo_label(h.state()), None);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn cancelling_the_emf_picker_changes_nothing() {
+    let mut h = harness(&[3]);
+    for command in ["edit.emf", "page.insert_emf"] {
+        assert!(h.execute(command));
+        h.steps(2);
+        h.answer(Picked::Cancelled);
+        assert_eq!(emf_undo_label(h.state()), None, "{command}");
+    }
+}
+
+#[test]
+fn a_document_that_forbids_changes_refuses_an_emf_drawing() {
+    let dir = scratch("emf-locked");
+    let file = dir.join("mark.emf");
+    std::fs::write(&file, synthetic_emf(&[])).unwrap();
+    let mut h = harness(&[]);
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(3))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b0100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "locked.pdf", None, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
+    h.steps(2);
+    for command in ["edit.emf", "page.insert_emf"] {
+        if h.execute(command) {
+            h.steps(2);
+            h.answer(Picked::Paths(vec![file.clone()]));
+            let said = support::shown_notice(&h).unwrap_or_default();
+            assert!(!said.starts_with("Added"), "{command}: a refused drawing is not reported as added: {said}");
+        }
+        assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
+        assert_eq!(emf_undo_label(h.state()), None, "{command}: nothing was drawn");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}

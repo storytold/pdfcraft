@@ -6970,6 +6970,7 @@ dependencies = [
  "objc2-foundation 0.3.2",
  "pdfcraft-content",
  "pdfcraft-cos",
+ "pdfcraft-emf-import",
  "pdfcraft-engine",
  "pdfcraft-fonts",
  "pdfcraft-model",
