@@ -545,6 +545,9 @@ impl Session {
         {
             Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
         }
+        if let Some(editor) = doc.editor.as_ref() {
+            doc.pdfa_gate.edited(&editor.cos);
+        }
         doc.edit_notices = notices;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
