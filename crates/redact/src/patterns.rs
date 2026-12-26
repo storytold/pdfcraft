@@ -686,11 +686,16 @@ pub const MAX_WORDS: usize = 1000;
 pub const MAX_WORD_CHARS: usize = 256;
 
 /// A word list from text with one word or phrase per line: trimmed, without empty lines or
-/// repeats, in order, at most [`MAX_WORDS`] entries of at most [`MAX_WORD_CHARS`] characters.
+/// repeats, in order, at most [`MAX_WORDS`] entries of at most [`MAX_WORD_CHARS`] characters. The
+/// entries written one per line and read again are the same list.
 pub fn word_list(text: &str) -> Vec<String> {
+    // A byte order mark comes along with text pasted from a file, and reading a file drops it.
+    let edge = |c: char| c.is_whitespace() || c == '\u{feff}';
     let mut seen = std::collections::HashSet::new();
     text.lines()
-        .map(|l| l.trim().chars().take(MAX_WORD_CHARS).collect::<String>())
+        .map(|l| l.trim_matches(edge).chars().take(MAX_WORD_CHARS).collect::<String>())
+        // The cut can leave an entry ending in a space.
+        .map(|w| w.trim_end_matches(edge).to_string())
         .filter(|w| !w.is_empty() && seen.insert(w.clone()))
         .take(MAX_WORDS)
         .collect()
@@ -709,6 +714,20 @@ mod tests {
         let list = word_list(&many);
         assert_eq!((list.len(), list.last().map(String::as_str)), (MAX_WORDS, Some("w999")));
         assert!(word_list("").is_empty());
+    }
+
+    #[test]
+    fn a_word_list_read_again_is_the_same_list() {
+        // Cut at the limit, the first entry would end in the space before "b".
+        let cut = format!("{} b\n{}", "a".repeat(MAX_WORD_CHARS - 1), "a".repeat(MAX_WORD_CHARS - 1));
+        // A byte order mark pasted with the text would be dropped when the saved list is read.
+        for text in [cut.as_str(), "\u{feff}Ada\nAda", " \u{feff} Ada\n\u{feff}\n"] {
+            let list = word_list(text);
+            assert_eq!(list.len(), 1, "{text:?}");
+            assert_eq!(list[0], list[0].trim(), "{text:?}");
+            assert!(!list[0].contains('\u{feff}'), "{text:?}");
+            assert_eq!(word_list(&list.join("\n")), list, "{text:?}");
+        }
     }
 
     fn found(p: Pattern, s: &str) -> Vec<String> {
