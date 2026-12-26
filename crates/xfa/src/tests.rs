@@ -224,6 +224,7 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
 {}{}{}
 <draw w="2in" h="0.3in"><value>{}</value></draw>
 <field name="f" w="2in" h="0.3in"><ui><textEdit/></ui><caption><value>{}</value></caption><value>{}</value></field>
+<exclGroup name="pick"><caption><value>{}</value></caption></exclGroup>
 </subform></subform></template>"#,
         ready("sheet", "this.rawValue = xfa.layout.sheet(this) + 1"),
         ready("sheets", "this.rawValue = xfa.layout.sheetCount()"),
@@ -231,9 +232,10 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
         rich("inDraw"),
         rich("inCaption"),
         rich("inValue"),
+        rich("inGroup"),
     );
     let (tpl, _) = parse(&tpl).unwrap();
-    assert_eq!(tpl.embedded.iter().map(String::as_str).collect::<Vec<_>>(), ["inCaption", "inDraw", "inValue"]);
+    assert_eq!(tpl.embedded.iter().map(String::as_str).collect::<Vec<_>>(), ["inCaption", "inDraw", "inGroup", "inValue"]);
     assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
 }
 
@@ -4242,6 +4244,174 @@ fn a_radio_button_sits_where_a_check_box_would() {
         let fx = 36.0 + i as f64 * 1.6 * 72.0;
         assert!((w.rect.x - fx - x * 72.0).abs() < 0.01, "{name}: box x {} in, expected {x}", (w.rect.x - fx) / 72.0);
         assert!((w.rect.y - 36.0 - y * 72.0).abs() < 0.01, "{name}: box y {} in, expected {y}", (w.rect.y - 36.0) / 72.0);
+    }
+}
+
+#[test]
+fn radio_group_caption_reserves_space_for_the_question_and_moves_following_content() {
+    let layout = |placement: &str, presence: &str| {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="2in">
+        <caption placement="{placement}" reserve="24pt" presence="{presence}"><value><text>Pick</text></value></caption>
+        <field name="Yes" w="1in" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup><draw w="2in" h="15pt"><value><text>Next</text></value></draw>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let page = &form.pages[0];
+        let button = widgets(page)[0].rect;
+        (button, baseline_of(page, "Pick"), baseline_of(page, "Next").unwrap())
+    };
+    let (base, hidden, after) = layout("top", "hidden");
+    assert_eq!(hidden, None);
+    let (button, label, next) = layout("top", "visible");
+    assert!(label.unwrap() < button.y);
+    assert_eq!(button.y - base.y, 24.0);
+    assert!((next - after - 24.0).abs() < 0.01);
+    assert_eq!(layout("top", "invisible"), (button, None, next));
+    let (below, bottom, following) = layout("bottom", "visible");
+    assert_eq!(below, base);
+    assert!(bottom.unwrap() > below.bottom() && bottom.unwrap() < following);
+    assert_eq!(following, next);
+}
+
+#[test]
+fn radio_group_caption_keeps_a_side_strip_when_the_group_sizes_to_its_choices() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb">
+        <caption placement="{placement}"><value><text>Pick</text></value></caption>
+        <field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let page = &form.pages[0];
+        let button = widgets(page)[0].rect;
+        let label = page
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(s) if s.text == "Pick" => Some(s),
+                _ => None,
+            })
+            .expect("question text");
+        if placement == "left" {
+            assert!(label.x + label.face.width(&label.text) <= button.x);
+        } else {
+            assert!(label.x >= button.right());
+        }
+    }
+}
+
+/// A group in a table cell is drawn at its column's width, so its question wraps there: the row is
+/// as tall as the wrapped question and the choice, and the next object clears the choice.
+#[test]
+fn radio_group_caption_in_a_table_cell_is_measured_at_the_column_width() {
+    let body = r#"<subform name="t" layout="table" columnWidths="100pt"><subform name="r" layout="row">
+<exclGroup name="pick" layout="tb" w="200pt"><caption placement="top"><font typeface="Courier" size="10pt"/><value><text>01234567890123456789</text></value></caption>
+<field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup></subform></subform>
+<field name="after" w="2in" h="0.3in"><ui><textEdit/></ui></field>"#;
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
+    let all = widgets(&form.pages[0]);
+    let button = all.iter().find(|w| w.name == "Yes").unwrap().rect;
+    let after = all.iter().find(|w| w.name == "after").unwrap().rect;
+    assert!(button.bottom() <= after.y + 0.01, "the choice {button:?} clears the next object {after:?}");
+}
+
+/// The question of each instance of a repeated group embeds that instance's field value: an empty
+/// first instance does not take the strip, or the question, from a later one.
+#[test]
+fn radio_group_caption_embeds_the_value_of_its_own_instance() {
+    let span = r##"<span xfa:embed="#q" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"/>"##;
+    let xml = format!(
+        r#"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="2"/>
+<field name="q" id="q" presence="hidden" w="1in" h="0.2in"><ui><textEdit/></ui></field>
+<exclGroup name="pick" layout="tb"><caption placement="left"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>{span}</p></body></exData></value></caption>
+<field name="Yes" w="24pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup>
+</subform></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data>
+<form><row><q/></row><row><q>Pick</q></row></form>
+</xfa:data></xfa:datasets></xdp:xdp>"#
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let data = parse_datasets(&xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    let page = &form.pages[0];
+    let shown = texts(page);
+    assert_eq!(shown.iter().filter(|t| *t == "Pick").count(), 1, "the question is drawn once: {shown:?}");
+    let buttons: Vec<_> = widgets(page).into_iter().filter(|w| matches!(w.kind, WidgetKind::Radio { .. })).map(|w| w.rect).collect();
+    assert_eq!(buttons.len(), 2, "one choice per instance");
+    let label = page
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text(s) if s.text == "Pick" => Some(s),
+            _ => None,
+        })
+        .expect("question text");
+    // The strip is left of the second instance's choice and level with it.
+    assert!(label.x + label.face.width(&label.text) <= buttons[1].x, "the question at {} is left of the choice {:?}", label.x, buttons[1]);
+    assert!(label.baseline > buttons[1].y && label.baseline < buttons[1].bottom() + 0.01, "level with the second choice: {:?}", buttons[1]);
+}
+
+/// A question without a reserve beside choices that leave it little room is cut to the room left,
+/// so it wraps instead of running under the choices: the group is 100pt wide and its choice 60pt.
+#[test]
+fn radio_group_caption_beside_choices_takes_only_the_room_they_leave() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="100pt">
+        <caption placement="{placement}"><font typeface="Courier" size="10pt"/><value><text>01234567890123456789</text></value></caption>
+        <field name="Yes" w="60pt" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let spans: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(s) => Some((s.x, s.x + s.face.width(&s.text))),
+                _ => None,
+            })
+            .collect();
+        assert!(!spans.is_empty(), "{placement}: the question is drawn");
+        // The group starts at 36pt: the question has the 40pt the choice leaves, on its side.
+        let (from, to) = if placement == "left" { (36.0, 76.0) } else { (96.0, 136.0) };
+        for (x, right) in spans {
+            assert!(x >= from - 0.01 && right <= to + 0.01, "{placement}: a line of the question runs {x}..{right}, outside {from}..{to}");
+        }
+    }
+}
+
+/// Choices that wrap onto rows need room for the widest one only: the question beside three
+/// choices that would not fit in one row keeps its natural strip and is drawn on one line.
+#[test]
+fn radio_group_caption_beside_wrapping_choices_keeps_its_natural_strip() {
+    let choice = |name: &str| format!(r#"<field name="{name}" w="95pt" h="18pt"><ui><checkButton shape="round"/></ui></field>"#);
+    let body = format!(
+        r#"<exclGroup name="pick" layout="lr-tb" w="300pt"><caption placement="left"><font typeface="Courier" size="10pt"/><value><text>Contact</text></value></caption>{}{}{}</exclGroup>"#,
+        choice("A"),
+        choice("B"),
+        choice("C"),
+    );
+    let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+    let shown = texts(&form.pages[0]);
+    assert_eq!(shown, ["Contact"], "the question is not broken into pieces");
+}
+
+/// A side question the choices leave less than a glyph's width keeps its natural strip rather than
+/// being broken into letters.
+#[test]
+fn radio_group_caption_beside_choices_that_leave_less_than_a_glyph_is_not_broken_into_letters() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="100pt"><caption placement="{placement}"><font typeface="Courier" size="10pt"/><value><text>Hi</text></value></caption>
+        <field name="Yes" w="97pt" h="18pt"><ui><checkButton shape="round"/></ui></field></exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        assert_eq!(texts(&form.pages[0]), ["Hi"], "{placement}: the question is drawn whole");
     }
 }
 

@@ -1124,6 +1124,7 @@ fn parse_node(c: XmlNode, warnings: &mut Vec<String>, depth: usize, parent: Layo
         "field" => Node::Field(Box::new(parse_field(c, warnings))),
         "draw" => Node::Draw(Box::new(Draw { common: parse_common(c, warnings), value: parse_value(child(c, "value"), warnings) })),
         "exclGroup" => Node::ExclGroup(Box::new(ExclGroup {
+            caption: parse_caption(child(c, "caption"), warnings),
             common: parse_common(c, warnings),
             layout: Layout::parse(c.attribute("layout")),
             fields: children(c, "field").map(|f| parse_field(f, warnings)).collect(),
@@ -1188,7 +1189,12 @@ fn collect_embedded(nodes: &[Node], out: &mut std::collections::BTreeSet<String>
         match n {
             Node::Draw(d) => of(&d.value, out),
             Node::Field(f) => field(f, out),
-            Node::ExclGroup(g) => g.fields.iter().for_each(|f| field(f, out)),
+            Node::ExclGroup(g) => {
+                if let Some(c) = &g.caption {
+                    of(&c.value, out);
+                }
+                g.fields.iter().for_each(|f| field(f, out));
+            }
             Node::Subform(s) => {
                 collect_embedded(&s.children, out, depth + 1);
                 if let Some(ps) = &s.page_set {

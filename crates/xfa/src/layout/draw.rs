@@ -387,11 +387,35 @@ impl Layouter<'_> {
         if let Some(b) = &g.common.border {
             self.draw_border(b, rect)?;
         }
+        let outer_para = &ctx.para;
         let ctx = ctx.with_som(&g.common, sib);
         // The group's data node holds the selected button's on value.
         let selected: Option<String> =
             self.data.and_then(|d| d.text_at(&data_path(self.tpl, &ctx.som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        let inner = rect.inset(&g.common.margin);
+        let mut inner = rect.inset(&g.common.margin);
+        if let Some(q) = self.group_caption(g, inner.w, &ctx, outer_para, depth) {
+            let mut strip = inner;
+            if q.beside() {
+                strip.w = q.width;
+                inner.w -= strip.w;
+                if q.cap.placement == super::Placement::Left {
+                    inner.x += strip.w;
+                } else {
+                    strip.x += inner.w;
+                }
+            } else {
+                strip.h = q.height.min(inner.h);
+                inner.h -= strip.h;
+                if q.cap.placement == super::Placement::Top {
+                    inner.y += strip.h;
+                } else {
+                    strip.y += inner.h;
+                }
+            }
+            if q.cap.presence == crate::model::Presence::Visible && strip.w > 0.0 && strip.h > 0.0 {
+                self.draw_value_text(&q.cap.value, strip, &q.style.font, &q.style.para, &q.style.som)?;
+            }
+        }
         let group = self.unique_name(g.common.name.as_deref().unwrap_or("group"), g.common.name.is_none());
         let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
         // Each field is measured under the SOM index it is drawn at.
