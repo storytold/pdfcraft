@@ -1700,19 +1700,24 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     r.finish().map(|_| ())
 }
 
-/// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
-/// they changed something, the calculations. Returns what changed; nothing (and no error) when
-/// the field has no such script, so a focus change with nothing to run leaves the form alone.
-pub(crate) fn on_focus(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<Changes, String> {
+/// Run one side of the focus move within one script budget and undo step.
+pub(crate) fn on_focus(
+    doc: &mut pdfcraft_cos::Document,
+    tpl: &Template,
+    targets: &[String],
+    activity: &str,
+    run: &mut XfaRun,
+) -> Result<Changes, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
-    let events = r.events_of(som, activity);
-    if events.is_empty() {
-        return Ok(Changes::default());
-    }
-    // The field's value, as the script's event sees it (`xfa.event.prevText`, `newText`).
-    let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
-    for ev in events {
-        r.run(&ev, &value)?;
+    for som in targets {
+        let events = r.events_of(som, activity);
+        if events.is_empty() {
+            continue;
+        }
+        let value = r.by_som().get(som).cloned().and_then(|name| r.fields().get(&name).map(|f| f.value.join("\n"))).unwrap_or_default();
+        for ev in events {
+            r.run(&ev, &value)?;
+        }
     }
     if !r.changes.is_empty() {
         // The calculations that follow get a budget of their own.
@@ -1735,12 +1740,50 @@ pub(crate) fn widget_som(doc: &pdfcraft_cos::Document, field: &pdfcraft_forms::F
     som_of(w.obj).or_else(|| som_of(field.obj))
 }
 
-/// Does the live form give SOM path `som` an `activity` script?
-pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str) -> bool {
+/// The changed part of the active field's path, omitting subforms shared by both widgets.
+pub(crate) fn focus_targets(
+    doc: &pdfcraft_cos::Document,
+    tpl: &Template,
+    som: &str,
+    other: Option<&str>,
+    focus: crate::js::FieldFocus,
+    skip_field: bool,
+) -> Vec<String> {
+    fn path<'a>(node: &'a FormNode, som: &str, out: &mut Vec<&'a str>, depth: usize) -> bool {
+        if depth > 64 || node.presence == "inactive" {
+            return false;
+        }
+        if node.kind == Some(NodeKind::Field) && node.som == som {
+            out.push(&node.som);
+            return true;
+        }
+        if node.children.iter().any(|child| path(child, som, out, depth + 1)) {
+            if node.kind == Some(NodeKind::Subform) && node.name != "#subform" {
+                out.push(&node.som);
+            }
+            return true;
+        }
+        false
+    }
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
+    let mut targets = Vec::new();
+    path(&live.root, som, &mut targets, 0);
+    if let Some(other) = other {
+        let mut shared = Vec::new();
+        path(&live.root, other, &mut shared, 0);
+        targets.retain(|target| *target == som || !shared.contains(target));
+    }
+    if focus == crate::js::FieldFocus::Enter {
+        targets.reverse();
+    }
+    targets
+        .into_iter()
+        .filter(|target| !skip_field || *target != som)
+        .filter(|target| live.events.iter().any(|e| e.som == *target && e.activity == focus.activity()))
+        .map(str::to_owned)
+        .collect()
 }
 
 /// The SOM path of a generated field whose template has a click script.

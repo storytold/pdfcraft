@@ -525,25 +525,23 @@ pub fn has_scripts(tpl: &Template) -> bool {
     any(&tpl.root.scripts) || walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
 }
 
-/// Does any field of the template (in the body, an exclusion group or a master page) have an
-/// `enter` or `exit` script? Forms without one have nothing to run when the focus moves.
+/// Does any field or subform of the template have an `enter` or `exit` script?
 pub fn has_focus_scripts(tpl: &Template) -> bool {
-    /// Has field `f` a non-blank enter or exit script?
-    fn field(f: &Field) -> bool {
-        f.scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit") && !s.text.trim().is_empty())
+    fn focus(scripts: &[Script]) -> bool {
+        scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit") && !s.text.trim().is_empty())
     }
-    /// Has any field among `nodes` (and their containers, `depth` levels down) one?
+    /// Walk the template up to its nesting limit.
     fn walk(nodes: &[Node], depth: usize) -> bool {
         depth <= MAX_DEPTH
             && nodes.iter().any(|n| match n {
-                Node::Subform(sf) => walk(&sf.children, depth + 1),
+                Node::Subform(sf) => focus(&sf.scripts) || walk(&sf.children, depth + 1),
                 Node::Area(a) => walk(&a.children, depth + 1),
-                Node::Field(f) => field(f),
-                Node::ExclGroup(g) => g.fields.iter().any(field),
+                Node::Field(f) => focus(&f.scripts),
+                Node::ExclGroup(g) => g.fields.iter().any(|f| focus(&f.scripts)),
                 Node::Draw(_) => false,
             })
     }
-    walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
+    focus(&tpl.root.scripts) || walk(&tpl.root.children, 1) || tpl.root.page_set.as_ref().is_some_and(|ps| ps.areas.iter().any(|a| walk(&a.items, 1)))
 }
 
 /// Set the presence `ov` gives each of `nodes` (children of `parent_som`) and their descendants,

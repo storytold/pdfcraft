@@ -1088,13 +1088,15 @@ impl PdfCraftApp {
         let id = view.id;
         let edited = view.session.forms.focus.clone();
         use pdfcraft_engine::js::FieldFocus;
-        for ((name, obj, widget), focus) in [left.map(|l| (l, FieldFocus::Exit)), now.map(|n| (n, FieldFocus::Enter))].into_iter().flatten() {
+        for (target, other, focus) in [(left.as_ref(), now.as_ref(), FieldFocus::Exit), (now.as_ref(), left.as_ref(), FieldFocus::Enter)] {
+            let Some((name, obj, widget)) = target else { continue };
+            let other = other.map(|(name, obj, widget)| (name.as_str(), obj.map(pdfcraft_engine::js::field_object_id), *widget));
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
-            match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
+            match self.session.field_focus_between(id, name, obj.map(pdfcraft_engine::js::field_object_id), *widget, focus, other) {
                 Ok(changed) => {
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())

@@ -8870,6 +8870,70 @@ fn field_text(s: &Session, id: DocId, name: &str) -> String {
     s.get(id).and_then(|d| d.form.iter().find(|f| f.name == name).and_then(|f| f.value.first().cloned())).unwrap_or_default()
 }
 
+#[test]
+fn subform_only_focus_scripts_run_without_field_scripts() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+  <subform name="part" layout="tb">
+    <event activity="enter"><script contentType="application/x-javascript">xfa.host.messageBox("inside");</script></event>
+    <field name="probe" w="1in" h="0.3in"><ui><textEdit/></ui></field>
+  </subform>
+</subform></template></xdp:xdp>"#;
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xml)), None).unwrap();
+    assert!(!s.field_focus(id, "probe", 0, crate::js::FieldFocus::Enter).unwrap());
+    assert_eq!(s.take_js_output(id).alerts[0].text, "inside");
+    assert!(!s.get(id).unwrap().dirty);
+}
+
+#[test]
+fn subform_focus_events_follow_the_changed_ancestors_only() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let events = |name: &str| {
+        ["enter", "exit"]
+            .map(|activity| {
+                format!(
+                    r#"<event activity="{activity}"><script contentType="application/x-javascript">
+            xfa.host.messageBox("{name} {activity}");</script></event>"#
+                )
+            })
+            .concat()
+    };
+    let field = |name: &str| format!(r#"<field name="{name}" w="1in" h="0.3in"><ui><textEdit/></ui>{}</field>"#, events(name));
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">{}
+  <subform name="outer" layout="tb">{}
+    <subform name="inner" layout="tb">{}{}{}</subform>
+    <subform name="second" layout="tb">{}{}</subform>
+  </subform>
+</subform></template></xdp:xdp>"#,
+        events("form"),
+        events("outer"),
+        events("inner"),
+        field("a"),
+        field("b"),
+        events("second"),
+        field("c")
+    );
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    let mut move_focus = |from: Option<&str>, to: Option<&str>| {
+        for (name, other, focus) in [(from, to, Exit), (to, from, Enter)] {
+            if let Some(name) = name {
+                s.field_focus_between(id, name, None, 0, focus, other.map(|n| (n, None, 0))).unwrap();
+            }
+        }
+        s.take_js_output(id).alerts.into_iter().map(|m| m.text).collect::<Vec<_>>()
+    };
+    assert_eq!(move_focus(None, Some("a")), ["form enter", "outer enter", "inner enter", "a enter"]);
+    assert_eq!(move_focus(Some("a"), Some("b")), ["a exit", "b enter"]);
+    assert_eq!(move_focus(Some("b"), Some("c")), ["b exit", "inner exit", "second enter", "c enter"]);
+    assert_eq!(move_focus(Some("c"), None), ["c exit", "second exit", "outer exit", "form exit"]);
+}
+
 /// A field's exit scripts run every time it loses focus, changed or not, and its enter scripts
 /// every time it gains it; each run that changes the form is one undo step.
 #[test]
