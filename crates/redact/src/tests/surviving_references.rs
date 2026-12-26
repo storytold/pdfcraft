@@ -497,21 +497,22 @@ fn a_type3_glyph_a_form_with_parameters_by_reference_shows_is_kept() {
     assert!(full_save_holds(&doc, b"PUBLIC_TYPE3_GLYPH_B"), "the form still shows B");
 }
 
-/// A form the page lists but doesn't draw shows glyph B, its content behind a predictor whose
-/// `/DecodeParms` are given by reference: the font's cleanup reads every surviving form, this one
-/// through them, and keeps B.
+/// A form that a page without marks lists but doesn't draw shows glyph B, its content behind a
+/// predictor whose `/DecodeParms` are given by reference: the font's cleanup reads every surviving
+/// form, this one through them, and keeps B.
 #[test]
 fn a_type3_glyph_an_undrawn_form_with_parameters_by_reference_shows_is_kept() {
     let mut doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 10 0 R] /Count 2 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources 5 0 R >>".to_vec(),
         stream("", b"BT /T3 10 Tf 10 100 Td (A) Tj ET"),
-        b"<< /Font << /T3 6 0 R >> /XObject << /Fm 9 0 R >> >>".to_vec(),
+        b"<< /Font << /T3 6 0 R >> >>".to_vec(),
         TYPE3.as_bytes().to_vec(),
         stream("", b"% SECRET_TYPE3_GLYPH_A"),
         stream("", b"% PUBLIC_TYPE3_GLYPH_B"),
         stream("/Type /XObject /Subtype /Form /BBox [0 0 300 50]", b""),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /XObject << /Fm 9 0 R >> >> >>".to_vec(),
     ]);
     let mut entries = super::form_entries([0, 0, 300, 50]);
     entries.push((

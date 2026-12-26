@@ -197,7 +197,26 @@ a direct inherited dictionary is made one shared object first) before it is rewr
 XObject reachable. Surviving form XObjects lose the resource entries for removed XObjects that
 neither their own content nor a form without resources of its own drawn through them still draws,
 for the same reason, and a redacted page keeps a name under that rule too. Pages that aren't
-redacted are left untouched.
+redacted are left untouched, but for the leftovers below.
+
+A redacted page also loses the XObjects it lists and doesn't draw: opening grouped text for editing
+and ungrouping it copy a form's content into the page and leave the form named there, with what the
+redaction then removes from the copy. One that no page draws leaves every resource dictionary the
+pages reach, with the ones inside it: other pages', the page tree's, and those of forms, annotation
+appearances, patterns and Type 3 fonts. One another page draws stays there. What only pages without
+marks list is left alone. Page templates (pages that `/Names` lists and the page tree doesn't) count
+as pages here; one without resources draws through the first page's. Other pages' content is read
+for this only when it leads to something a redacted page left over.
+
+If it can't be told whether such a leftover is still drawn, `apply` fails rather than report
+success, with `RedactError::PageRefused`, which names the page, or `Refused` for a template or a
+page the page list stops short of. That is so when something that may draw it can't be read to its
+end, and when the page tree has a page that the page list doesn't. Two kinds of leftover aren't
+found: one that something other than resources names (a private key, say), and one drawn only by a
+pattern or soft mask that the page lists and doesn't use, or by an unused glyph of a Type 3 font that
+only a pattern lists. When the Type 3 font cleanup picks the glyphs to remove, it
+reads neither page templates nor glyph programs: a glyph that only one of those shows leaves, and so
+does a leftover that only that glyph draws.
 
 ## Remove hidden information / Sanitize
 
