@@ -253,13 +253,14 @@ impl Automation {
         })
     }
 
-    /// Which listed keys still name a paragraph of their page as it is now, per page: capture it
-    /// before an undo or redo, so `refresh_listings_after_restore` can tell a number the restored
-    /// operation changed from one that was already stale. A listing that does not name the page
-    /// (object and save epoch, strictly: a stamp without a page object does not count) now at its
-    /// position has no live keys, even when that page, a twin moved there, happens to hold the
-    /// same paragraphs.
-    pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<bool>> {
+    /// Where each listed key names a paragraph of its page as it is now, per page: the position of
+    /// that paragraph, or `None` for a key that is already stale. Capture it before an undo or
+    /// redo, so `refresh_listings_after_restore` can tell a number the restored operation changed
+    /// from one that was already stale, and rebind it to the paragraph it named, not to whatever
+    /// is at its listing position. A listing that does not name the page (object and save epoch,
+    /// strictly: a stamp without a page object does not count) now at its position has no live
+    /// keys, even when that page, a twin moved there, happens to hold the same paragraphs.
+    pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<Option<usize>>> {
         let Some(current) = self.session.get(doc) else { return std::collections::HashMap::new() };
         let pages = current.page_objects();
         let save = current.save_generation();
@@ -269,10 +270,10 @@ impl Automation {
             .map(|((_, page), l)| {
                 let page_object = pages.as_ref().and_then(|p| p.get(*page).copied());
                 if !l.names(page_object, save, false) {
-                    return (*page, vec![false; l.keys.len()]);
+                    return (*page, vec![None; l.keys.len()]);
                 }
                 let blocks = current.text_blocks(*page);
-                (*page, l.keys.iter().map(|key| key.find_unique(&blocks).is_some()).collect())
+                (*page, l.keys.iter().map(|key| key.find_unique(&blocks)).collect())
             })
             .collect()
     }
@@ -282,11 +283,14 @@ impl Automation {
     /// the restored PDF no longer has; refresh each listed page from the restored blocks by
     /// position when the same physical page (page object and save epoch, one of the listing's
     /// stamps) is at that position and the count matches, and drop the listing when regrouping
-    /// changed the count. Only the keys that were `live` before the restore are refreshed: a
-    /// number that was already stale stays refused. A listing whose page was replaced by a
+    /// changed the count. Only the keys that were `live` before the restore are refreshed, each from
+    /// the restored block at the position its paragraph had before the restore (not at its own
+    /// listing position: after the page was reordered they differ), and only when no other live
+    /// key named that position: a number that was already stale, or whose paragraph can't be told
+    /// apart, stays refused. A listing whose page was replaced by a
     /// restore keeps its old keys, so the next number lookup refuses it instead of rebinding it
     /// to the restored page.
-    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId, live: &std::collections::HashMap<usize, Vec<bool>>) {
+    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId, live: &std::collections::HashMap<usize, Vec<Option<usize>>>) {
         let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
         if pages.is_empty() {
             return;
@@ -315,13 +319,16 @@ impl Automation {
                     })
                 });
                 if order_kept && let Some(listing) = self.listed.get_mut(&(doc, page)) {
-                    let was_live = live.get(&page);
-                    for (i, (key, block)) in listing.keys.iter_mut().zip(&blocks).enumerate() {
-                        if was_live.and_then(|v| v.get(i)).copied().unwrap_or(false) {
-                            let fresh = BlockKey::of(block);
-                            if fresh.find_unique(&blocks) == Some(i) {
-                                *key = fresh;
-                            }
+                    let was_live = live.get(&page).map_or(&[][..], Vec::as_slice);
+                    let named = |at: usize| was_live.iter().filter(|p| **p == Some(at)).count();
+                    for (i, key) in listing.keys.iter_mut().enumerate() {
+                        let Some(at) = was_live.get(i).copied().flatten() else { continue };
+                        if at >= blocks.len() || named(at) != 1 {
+                            continue;
+                        }
+                        let fresh = BlockKey::of(&blocks[at]);
+                        if fresh.find_unique(&blocks) == Some(at) {
+                            *key = fresh;
                         }
                     }
                 }

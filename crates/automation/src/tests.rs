@@ -65,6 +65,34 @@ fn refresh_after_restore_does_not_restamp_a_reordered_listing() {
     assert_eq!(blocks[first].text, "Bravo.", "number 1 still names the listed paragraph");
 }
 
+/// A listing whose numbers run in another order than the page's paragraphs, then an edit through
+/// each number and two undos: after the second undo no saved key matches the page any more, so
+/// the refresh rebinds by what each number named before the undo, never by its listing position.
+/// A stale number never edits the other paragraph.
+#[test]
+fn after_edits_and_undos_on_a_reordered_listing_no_number_edits_the_other_paragraph() {
+    let mut a = Automation::new();
+    let doc = a.session.open("p.pdf", None, Arc::new(two_paragraphs_pdf()), None).unwrap();
+    json(&mut a, "text_paragraphs", json!({ "doc": doc.0, "page": 1 }));
+    // Number 1 names "Bravo.", the page's second paragraph; number 2 names "Alpha.".
+    a.listed.get_mut(&(doc, 0)).unwrap().keys.reverse();
+    let texts = |a: &Automation| a.session.get(doc).unwrap().text_blocks(0).into_iter().map(|b| b.text).collect::<Vec<_>>();
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Bravo edited." }));
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 2, "text": "Alpha edited." }));
+    assert_eq!(texts(&a), ["Alpha edited.", "Bravo edited."]);
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    json(&mut a, "edit_undo", json!({ "doc": doc.0 }));
+    assert_eq!(texts(&a), ["Alpha.", "Bravo."]);
+    // Number 1 still names "Bravo.", not the paragraph now at its listing position.
+    json(&mut a, "text_edit", json!({ "doc": doc.0, "page": 1, "paragraph": 1, "text": "Bravo again." }));
+    assert_eq!(texts(&a), ["Alpha.", "Bravo again."], "number 1 edited the paragraph it named");
+    // Number 2 went stale with the first undo (its paragraph changed while the page's order did
+    // not match the listing): it is refused, and edits neither paragraph.
+    let stale = a.call("text_edit", &json!({ "doc": doc.0, "page": 1, "paragraph": 2, "text": "Wrong." }));
+    assert!(matches!(stale, Err(ToolError::InvalidArgs(_))), "{stale:?}");
+    assert_eq!(texts(&a), ["Alpha.", "Bravo again."]);
+}
+
 #[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
