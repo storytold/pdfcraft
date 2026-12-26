@@ -251,6 +251,8 @@ pub struct OcrVerify {
     /// The mode the screen was last drawn in (`None` while it is closed): switching to another
     /// puts the screen away.
     pub(crate) shown_in: Option<crate::state::Mode>,
+    /// The window that owns the open review.
+    pub(crate) shown_in_place: Option<crate::panes::Place>,
 }
 
 fn dictionary_path(dir: &std::path::Path, language: &str) -> Result<PathBuf, String> {
@@ -294,6 +296,7 @@ impl Default for OcrVerify {
             dictionary_dir: None,
             dictionary_language: "en".into(),
             shown_in: None,
+            shown_in_place: None,
         }
     }
 }

@@ -463,6 +463,8 @@ pub struct PdfCraftApp {
     pub all_tools_expanded: bool,
     /// The All tools view fills the workspace (its sidebar's expand button).
     pub all_tools_full: bool,
+    /// The window where the expanded All tools view is open.
+    pub(crate) all_tools_place: Option<crate::panes::Place>,
     pub all_tools_query: String,
     /// The tab that showed when the expanded All tools view opened ([`Self::shown_tab`]). Another
     /// tab coming to the front (Home, a document, Combine files) puts the view away.

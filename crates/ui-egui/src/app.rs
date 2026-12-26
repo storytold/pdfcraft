@@ -379,6 +379,7 @@ impl PdfCraftApp {
             palette_open: false,
             all_tools_expanded: false,
             all_tools_full: false,
+            all_tools_place: None,
             all_tools_query: String::new(),
             all_tools_tab: (None, false),
             recent: Vec::new(),
@@ -1156,13 +1157,36 @@ impl PdfCraftApp {
     pub(crate) fn settle_document_view(&mut self) {
         // Another mode or the Home tab puts the OCR Verify screen away, as Exit does; Correct recognized text brings
         // it back with its review as it was.
-        if self.ocr_verify.open && (self.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
-            self.ocr_verify.open = false;
+        let place = self.panes.drawing;
+        if self.ocr_verify.open {
+            if self.ocr_verify.shown_in_place.is_none() {
+                let background_main =
+                    matches!(place, panes::Place::Main | panes::Place::Second) && matches!(self.panes.focused, panes::Place::Detached(_));
+                if !background_main {
+                    self.ocr_verify.shown_in_place = Some(place);
+                }
+            }
+            if self.ocr_verify.shown_in_place == Some(place) && (self.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
+                self.ocr_verify.open = false;
+                self.ocr_verify.shown_in_place = None;
+            }
         }
-        self.ocr_verify.shown_in = self.ocr_verify.open.then_some(self.mode);
+        if self.ocr_verify.open && self.ocr_verify.shown_in_place == Some(place) {
+            self.ocr_verify.shown_in = Some(self.mode);
+        }
         // Whichever way another tab came to the front, it shows instead of the expanded view.
-        if self.all_tools_full && self.all_tools_tab != self.shown_tab() {
-            self.all_tools_full = false;
+        if self.all_tools_full {
+            if self.all_tools_place.is_none() {
+                let background_main =
+                    matches!(place, panes::Place::Main | panes::Place::Second) && matches!(self.panes.focused, panes::Place::Detached(_));
+                if !background_main {
+                    self.all_tools_place = Some(place);
+                }
+            }
+            if self.all_tools_place == Some(place) && self.all_tools_tab != self.shown_tab() {
+                self.all_tools_full = false;
+                self.all_tools_place = None;
+            }
         }
     }
 }

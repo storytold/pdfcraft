@@ -113,11 +113,16 @@ impl PdfCraftApp {
     pub(crate) fn with_main_shell_view<R>(&mut self, show: impl FnOnce(&mut Self) -> R) -> R {
         let detached_focused = matches!(self.panes.focused, Place::Detached(_));
         let previously_active = self.active_key();
+        let previously_drawing = self.panes.drawing;
         if detached_focused {
             self.active = self.pane_front(self.panes.main_focus);
+            self.panes.drawing = Place::Main;
         }
         let shell_active = self.active_key();
         let output = show(self);
+        if detached_focused {
+            self.panes.drawing = previously_drawing;
+        }
         if detached_focused && matches!(self.panes.focused, Place::Detached(_)) && self.active_key() == shell_active {
             self.active = previously_active.and_then(|key| self.tab_with_key(key));
         }
@@ -260,6 +265,9 @@ impl PdfCraftApp {
         }
         if matches!(self.panes.focused, Place::Detached(id) if closed.contains(&id)) {
             self.panes.focused = Place::Main;
+        }
+        if !closed.is_empty() && self.panes.detached.is_empty() {
+            self.restore_main_focus();
         }
         closed
     }
@@ -765,6 +773,51 @@ mod detached_tests {
         app.with_main_shell_view(|app| assert_eq!(app.active_key(), Some(main_key)));
 
         assert_eq!(app.active_key(), Some(detached_key));
+    }
+
+    #[test]
+    fn main_shell_background_render_does_not_close_detached_workspace_views() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        for name in ["one.pdf", "two.pdf"] {
+            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
+        }
+        let detached_key = app.views[1].pane.key;
+        let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        let detached = Place::Detached(window);
+
+        app.ocr_verify.open = true;
+        app.ocr_verify.shown_in_place = Some(detached);
+        app.all_tools_full = true;
+        app.all_tools_place = Some(detached);
+
+        app.with_main_shell_view(|app| app.settle_document_view());
+
+        assert!(app.ocr_verify.open);
+        assert_eq!(app.ocr_verify.shown_in_place, Some(detached));
+        assert!(app.all_tools_full);
+        assert_eq!(app.all_tools_place, Some(detached));
+    }
+
+    #[test]
+    fn closing_the_last_detached_window_restores_the_remembered_main_pane() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        for name in ["one.pdf", "two.pdf"] {
+            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
+        }
+        let main_key = app.views[0].pane.key;
+        let detached_key = app.views[1].pane.key;
+        app.activate_tab_key(main_key);
+        let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        app.views.retain(|view| view.place() != Place::Detached(window));
+
+        assert!(app.remove_empty_detached_windows().contains(&window));
+        assert_eq!(app.panes.focus, Place::Main);
+        assert_eq!(app.panes.focused, Place::Main);
+        assert_eq!(app.active_key(), Some(main_key));
     }
 
     #[test]
