@@ -291,6 +291,9 @@ fn color_methods_convert_and_compare_form_colors() {
         ("var a=['RGB',1,0,0]; a.length=1000000; color.equal(a,color.black)", "true"),
         ("try { color.convert(color.red,'Lab'); false; } catch(e) { e instanceof TypeError; }", "true"),
         ("color.convert({colorArray:color.green,cColorspace:'CMYK'}).join(',')", "CMYK,1,0,1,0"),
+        ("color.equal({colorArray2:color.red})", "false"),
+        ("color.equal({},color.red)", "false"),
+        ("color.convert({cColorspace:'RGB'}).join(',')", "RGB,0,0,0"),
         ("color.equal({colorArray1:color.cyan,colorArray2:['RGB',0,1,1]})", "true"),
     ] {
         let outcome = go(script, &Event::doc("Console"));

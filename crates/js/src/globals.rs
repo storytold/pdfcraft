@@ -14,7 +14,7 @@ use super::{
 
 /// A message argument: a string, or an object with `cMsg`, cut to a message's length.
 fn message(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<String> {
-    match named_params(v, key, ctx)? {
+    match named_params(v, &[key], ctx)? {
         Some(o) => {
             let m = o.get(JsString::from(key), ctx)?;
             text_line(&m, ctx)
@@ -23,14 +23,17 @@ fn message(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<String> {
     }
 }
 
-/// `v` as a method's single object of named parameters: an object (not an array or function)
-/// that has `key`, the parameter every such call names. Any other value, a `new String(…)` or a
-/// caught `Error` included, is the first positional argument, read as text.
-fn named_params(v: &JsValue, key: &str, ctx: &mut Context) -> JsResult<Option<JsObject>> {
-    match v.as_object() {
-        Some(o) if !o.is_array() && !o.is_callable() && o.has_property(JsString::from(key), ctx)? => Ok(Some(o.clone())),
-        _ => Ok(None),
+/// Treat a non-array, non-callable object as named arguments if it supplies any
+/// recognized key. Objects without one remain positional arguments.
+fn named_params(v: &JsValue, keys: &[&str], ctx: &mut Context) -> JsResult<Option<JsObject>> {
+    if let Some(o) = v.as_object().filter(|o| !o.is_array() && !o.is_callable()) {
+        for &key in keys {
+            if o.has_property(JsString::from(key), ctx)? {
+                return Ok(Some(o.clone()));
+            }
+        }
     }
+    Ok(None)
 }
 
 /// A message's title: `v` as text cut to a message's length, `None` when it is missing or empty.
@@ -51,7 +54,7 @@ fn code(v: &JsValue, ctx: &mut Context) -> Option<f64> {
 /// the JavaScript for Acrobat API Reference allows for every method with named parameters).
 pub(crate) fn alert_message(args: &[JsValue], ctx: &mut Context) -> JsResult<Message> {
     let first = arg(args, 0);
-    let (text, icon, buttons, t) = match named_params(&first, "cMsg", ctx)? {
+    let (text, icon, buttons, t) = match named_params(&first, &["cMsg"], ctx)? {
         Some(o) => {
             let get = |k: &str, ctx: &mut Context| o.get(JsString::from(k), ctx);
             (get("cMsg", ctx)?, get("nIcon", ctx)?, get("nType", ctx)?, get("cTitle", ctx)?)
@@ -544,7 +547,7 @@ impl ScriptColor {
 
 fn color_convert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let first = arg(args, 0);
-    let (source, target) = match named_params(&first, "colorArray", ctx)? {
+    let (source, target) = match named_params(&first, &["colorArray", "cColorspace"], ctx)? {
         Some(o) => (o.get(js_string!("colorArray"), ctx)?, o.get(js_string!("cColorspace"), ctx)?),
         None => (first, arg(args, 1)),
     };
@@ -554,7 +557,7 @@ fn color_convert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<J
 
 fn color_equal(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let first = arg(args, 0);
-    let (left, right) = match named_params(&first, "colorArray1", ctx)? {
+    let (left, right) = match named_params(&first, &["colorArray1", "colorArray2"], ctx)? {
         Some(o) => (o.get(js_string!("colorArray1"), ctx)?, o.get(js_string!("colorArray2"), ctx)?),
         None => (first, arg(args, 1)),
     };
