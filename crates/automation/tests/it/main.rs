@@ -15,6 +15,7 @@ mod doc_info_boxes;
 mod document_actions;
 mod find_text;
 mod form_bulk;
+mod guides_snap;
 mod hostile_args;
 mod image_opacity;
 mod link_javascript;

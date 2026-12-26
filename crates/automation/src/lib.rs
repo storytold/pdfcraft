@@ -22,6 +22,7 @@ mod content;
 mod conventions;
 pub mod file_access;
 mod forms;
+mod guides;
 mod hairlines;
 mod layers;
 mod links;

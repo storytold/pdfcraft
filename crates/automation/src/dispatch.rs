@@ -794,6 +794,7 @@ impl Automation {
             "links_from_urls" => self.links_from_urls(&a)?,
             "links_remove" => self.links_remove(&a)?,
             "object_list" => self.object_list(&a)?,
+            "guides_snap" => self.guides_snap(&a)?,
             "object_move" => self.object_move(&a)?,
             "object_copy" => self.object_copy(&a)?,
             "object_paste" => self.object_paste(&a)?,

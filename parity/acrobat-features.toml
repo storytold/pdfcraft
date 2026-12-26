@@ -2272,6 +2272,30 @@ evidence = []
 notes = ""
 
 [[feature]]
+id = "edit.smart-guides"
+title = "Alignment guides while moving objects"
+area = "C"
+tier = "P1"
+milestone = "M7"
+status = "planned"
+commands = []
+tools = ["guides_snap"]
+evidence = ["crates/automation/tests/it/guides_snap.rs::a_moved_box_lands_on_each_kind_of_box_and_names_it"]
+notes = "The geometry (pdfcraft_geom::snap) and the headless guides_snap tool report the guides a moved box lines up with: edges and centres of paragraphs, artwork, added items, comments, form field widgets and the page. The canvas draws no guides yet (#1714, #9334). Roadmap #9332."
+
+[[feature]]
+id = "edit.snap-to-objects"
+title = "Snap to objects"
+area = "C"
+tier = "P1"
+milestone = "M7"
+status = "planned"
+commands = []
+tools = ["guides_snap"]
+evidence = ["crates/geom/tests/it/snap.rs::the_nearest_line_within_reach_wins", "crates/geom/tests/it/snap.rs::a_page_snaps_as_it_is_shown_whatever_its_rotation", "crates/automation/tests/it/guides_snap.rs::a_rotated_page_snaps_as_it_is_shown", "crates/automation/tests/it/guides_snap.rs::a_resize_moves_only_the_dragged_edge"]
+notes = "guides_snap returns where a moved or resized box lands within a tolerance in screen pixels, each axis on its own; pdfcraft_geom::snap::snap_user does the same in user space for any /Rotate. Moving, resizing and arrow-key nudges in the canvas don't snap yet (#1714). No on/off setting yet (#4879)."
+
+[[feature]]
 id = "edit.vector-edit"
 title = "Select, move, scale, recolour and delete vector paths"
 area = "C"
