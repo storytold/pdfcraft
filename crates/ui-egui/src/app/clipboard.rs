@@ -504,8 +504,8 @@ impl PdfCraftApp {
                 return false;
             }
             let job = |v: &crate::DocView, doc: &pdfcraft_engine::Document| match waiting {
-                Some(span) if !v.session.all_text => DocumentCopyJob::of_selection(v, doc, span),
-                _ => DocumentCopyJob::of(v, doc),
+                Some(span) if !v.session.all_text => DocumentCopyJob::of_selection(v, doc, span, self.session.render_config(id).unwrap_or_default()),
+                _ => DocumentCopyJob::of(v, doc, self.session.render_config(id).unwrap_or_default()),
             };
             let Some(job) = self.views.get(i).and_then(|v| Some(job(v, self.session.get(id)?))) else { return false };
             self.submit_text_copy(id, job);

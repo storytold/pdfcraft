@@ -241,6 +241,10 @@ pub struct DocView {
     /// Warned pages whose notice the reader dismissed: a page warned later shows it again.
     warn_notice_dismissed: std::collections::BTreeSet<usize>,
     pub find: Option<Find>,
+    /// The text layers of the pages a kept selection covers, saved when a timer's text-only
+    /// re-read drops them, so the arriving layer can be checked for glyph shifts before the
+    /// selection is trusted again.
+    selection_before_reread: std::collections::HashMap<usize, Arc<PageText>>,
     page_count: usize,
     /// Page sizes (width, height) in points (view space, unrotated by the view), for the page transforms.
     page_sizes: Vec<(f32, f32)>,
@@ -695,6 +699,7 @@ impl DocView {
             cut_notice_dismissed: Default::default(),
             warn_notice_dismissed: Default::default(),
             find: None,
+            selection_before_reread: Default::default(),
             page_count: info.pages.len(),
             page_sizes: info.pages.iter().map(|p| (p.width, p.height)).collect(),
             auto_ocr_tried: Default::default(),

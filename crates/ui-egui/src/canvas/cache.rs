@@ -1,5 +1,6 @@
 // PLAN: `craft::text::find::FindMatches` needs the facade's `text` feature and craft-text's `find` feature in the app's Cargo.toml (pdf-hub-w1 owns the manifest); every other error here is a `DocView` field (`view`, `placed`, `revisions`, `reports`, `text_queue`, `text`) that pdf-canvas-w8's `DocView` hunk adds
 use craft::host::queue::{Priority, QueueCounts};
+use craft::pages::ui::{TextSelection, TextSpan as FwSpan};
 use craft::text::find::FindMatches;
 use craft::ui::primitives::textures::TextureState;
 use pdfcraft_render::{PageRenderer, RenderConfig, RenderedPage};
@@ -71,24 +72,50 @@ impl DocView {
             || self.session.placed.iter().any(|p| matches!(p.picture, TextureState::Loading { .. } | TextureState::Missing))
     }
 
-    /// Re-render every page and text layer (the document's appearance changed, e.g. a layer
-    /// was toggled). Out-of-date pictures stay on screen until their replacements arrive, so the
-    /// view never flashes blank.
-    pub fn invalidate_content(&mut self) {
+    /// `page`'s text may have changed without the document changing (an animation turned a
+    /// frame): drop its text layer, links and queued read so it is read again, keeping the text
+    /// selection and the marks waiting on it, which the next read answers for.
+    pub fn page_text_changed(&mut self, page: usize) {
+        if self.session.text.selection.as_ref().is_some_and(|s| s.pages().contains(&page))
+            && let Some(old) = self.session.texts.get(&page)
+        {
+            self.selection_before_reread.insert(page, old.clone());
+        }
+        self.revisions.bump(page);
+        self.session.texts.remove(&page);
+        self.session.text_failed.remove(&page);
+        self.session.text_links.retain(|p, _| *p != page);
+        if let Some(queue) = &self.session.text_queue {
+            let _dropped = queue.reprioritize(|key, priority| (*key != page).then_some(priority));
+        }
+        self.reports.forget(page);
+        // The page's old warnings are gone, so a reader's dismissal of them no longer covers the
+        // page: a warning found after the edit must be named, not stay hidden (#4340 review).
+        self.warn_notice_dismissed.remove(&page);
+    }
+
+    /// Every page's text may have changed without the document changing (an animation turned
+    /// layers): drop the text layers, links, queued reads and find matches so they are read again,
+    /// keeping the text selection and the marks waiting on it.
+    pub fn text_changed(&mut self) {
+        if let Some(sel) = self.session.text.selection {
+            for page in sel.pages() {
+                if let Some(old) = self.session.texts.get(&page) {
+                    self.selection_before_reread.insert(page, old.clone());
+                }
+            }
+        }
         // Undo, redo and other document-wide changes: a released drawing's preview would be a ghost.
         self.session.comments.settling.clear();
         self.revisions.bump_all();
         self.session.forms.unbaked.clear();
         self.session.texts.clear();
         self.session.text_failed.clear();
+        self.session.text_links.clear();
         if let Some(queue) = &self.session.text_queue {
             let _dropped = queue.reprioritize(|_, _| None);
         }
         self.reports.clear();
-        // Marks a tool waits to make go with the selection: its glyphs may name other text now.
-        self.session.text.selection = None;
-        self.session.marks_waiting = None;
-        self.session.all_text = false;
         // A content change is not reader navigation: keep the automatic anchor so the
         // re-extracted layers still follow it, and keep `follow_ended` so a reader who already
         // took over stays in control. `document_changed` clamps `current`; if the view no longer
@@ -99,23 +126,27 @@ impl DocView {
         }
     }
 
+    /// Re-render every page and text layer (the document's appearance changed, e.g. a layer
+    /// was toggled). Out-of-date pictures stay on screen until their replacements arrive, so the
+    /// view never flashes blank.
+    pub fn invalidate_content(&mut self) {
+        self.text_changed();
+        // Marks a tool waits to make go with the selection: its glyphs may name other text now.
+        self.session.text.selection = None;
+        self.session.marks_waiting = None;
+        self.session.all_text = false;
+        self.selection_before_reread.clear();
+    }
+
     /// Only `page` changed (a comment was added, edited or removed): re-render that page and
     /// re-read its text, keep everything else.
     pub fn page_changed(&mut self, page: usize) {
-        self.revisions.bump(page);
-        self.session.texts.remove(&page);
-        self.session.text_failed.remove(&page);
-        if let Some(queue) = &self.session.text_queue {
-            let _dropped = queue.reprioritize(|key, priority| (*key != page).then_some(priority));
-        }
-        self.reports.forget(page);
-        // The page's old warnings are gone, so a reader's dismissal of them no longer covers the
-        // page: a warning found after the edit must be named, not stay hidden (#4340 review).
-        self.warn_notice_dismissed.remove(&page);
+        self.page_text_changed(page);
         if self.session.text.selection.as_ref().is_some_and(|s| s.pages().contains(&page)) {
             // With the marks a tool waits to make on it (#5017 review).
             self.session.text.selection = None;
             self.session.marks_waiting = None;
+            self.selection_before_reread.clear();
         }
     }
 
@@ -151,10 +182,18 @@ impl DocView {
             }
             match outcome.text {
                 Some(t) => {
+                    if let Some(old) = self.selection_before_reread.remove(&page) {
+                        self.reconcile_kept_selection(page, &old, &t);
+                    }
                     self.session.texts.insert(page, t);
                     self.refresh_find_page(page);
                 }
                 None => {
+                    self.selection_before_reread.remove(&page);
+                    if self.session.text.selection.as_ref().is_some_and(|s| s.pages().contains(&page)) {
+                        self.session.text.selection = None;
+                        self.session.marks_waiting = None;
+                    }
                     log::warn!("page {} text: {}", page + 1, outcome.error.unwrap_or_default());
                     self.session.text_failed.insert(page);
                     if let Some(f) = self.find.as_mut() {
@@ -162,6 +201,71 @@ impl DocView {
                     }
                 }
             }
+        }
+    }
+
+    /// A page's text layer arrived after a timer's text-only re-read kept the selection. A
+    /// whole-page Select All on `page` grows to the new layer's eligible glyphs; any other
+    /// selection stays only while the glyphs from the start of the page up to its last selected
+    /// glyph are unchanged: otherwise the stored positions would name other words, and a mark
+    /// waiting on the selection would be applied to them.
+    fn reconcile_kept_selection(&mut self, page: usize, old: &PageText, new: &PageText) {
+        let Some(sel) = self.session.text.selection else { return };
+        if !sel.pages().contains(&page) {
+            return;
+        }
+        let height = self.page_sizes.get(page).map_or(0.0, |s| s.1);
+        let bottom = crate::canvas::selection_bottom(height, self.session.selection_footer_percent);
+        let eligible = |t: &PageText| {
+            let (mut first, mut last) = (None, None);
+            for (i, g) in t.glyphs.iter().enumerate() {
+                if g.above(bottom) {
+                    first.get_or_insert(i);
+                    last = Some(i);
+                }
+            }
+            first.zip(last)
+        };
+        // Select All of one page: a run over every eligible glyph of the page.
+        if let FwSpan::Run { anchor, head, head_page, .. } = sel.span
+            && sel.page == page
+            && head_page == page
+            && eligible(old).is_some_and(|(f, l)| (anchor, head) == (f, l))
+        {
+            match eligible(new) {
+                Some((f, l)) => self.session.text.selection = Some(TextSelection::new(page, FwSpan::run(f, page, l))),
+                None => {
+                    self.session.text.selection = None;
+                    self.session.marks_waiting = None;
+                }
+            }
+            return;
+        }
+        // The last glyph on `page` the selection covers (inclusive).
+        let needed = match sel.span {
+            FwSpan::Run { anchor, head, head_page, .. } => {
+                let a = (sel.page, anchor);
+                let h = (head_page, head);
+                let (first, last) = if a <= h { (a, h) } else { (h, a) };
+                if !(first.0..=last.0).contains(&page) {
+                    return;
+                }
+                if first.0 == last.0 || page == last.0 { last.1 } else { usize::MAX }
+            }
+            _ if sel.page == page => usize::MAX,
+            _ => return,
+        };
+        let last_needed = if needed == usize::MAX { old.glyphs.len().saturating_sub(1) } else { needed };
+        let same = !old.glyphs.is_empty()
+            && last_needed < new.glyphs.len()
+            && (0..=last_needed).all(|i| {
+                let (a, b) = (&old.glyphs[i], &new.glyphs[i]);
+                a.text == b.text && a.rect == b.rect && a.direction == b.direction
+            });
+        if !same {
+            self.session.text.selection = None;
+            self.session.marks_waiting = None;
+            self.session.all_text = false;
         }
     }
 

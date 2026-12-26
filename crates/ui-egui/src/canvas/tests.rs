@@ -49,6 +49,41 @@ fn text_view(text: &str) -> DocView {
     v
 }
 
+/// #10323: an animation's frame turn re-reads the page's text but keeps the selection, which
+/// the next read answers for.
+#[test]
+fn a_text_only_page_change_keeps_the_selection() {
+    let mut v = needle_view();
+    v.select_text(0, 0, 3);
+    let before = v.revisions.of(0);
+    v.page_text_changed(0);
+    assert_ne!(v.revisions.of(0), before, "the page's picture and text are out of date");
+    assert_eq!(v.revisions.of(1), (before.0, 0), "the other pages keep theirs");
+    assert!(!v.session.texts.contains_key(&0), "the page's text is read again");
+    assert!(v.session.text.selection.is_some(), "the selection stays");
+}
+
+/// A layer turn re-reads every page's text and keeps the selection the same way.
+#[test]
+fn a_text_only_document_change_keeps_the_selection() {
+    let mut v = needle_view();
+    v.select_text(1, 0, 3);
+    v.text_changed();
+    assert!(v.session.texts.is_empty(), "every text layer is read again");
+    assert!(v.session.text.selection.is_some(), "the selection stays");
+}
+
+/// The text-only path is not a way round a real content change: a page change still drops
+/// that page's text and a selection on it.
+#[test]
+fn a_page_change_still_drops_the_text_and_the_selection() {
+    let mut v = needle_view();
+    v.select_text(0, 0, 3);
+    v.page_changed(0);
+    assert!(!v.session.texts.contains_key(&0), "the page's text is read again");
+    assert!(v.session.text.selection.is_none(), "the selection named the old text");
+}
+
 /// #5141: a selection's search starts from the page the reader is on now, not from the page an
 /// earlier search began on.
 #[test]
@@ -879,6 +914,22 @@ fn page_invalidation_does_not_revive_an_inline_text_layer() {
     assert!(!view.has_page_text(0), "the next pass cannot restore the invalidated layer without demanding it again");
     view.want_text(&app.session, &[0], &[], true);
     assert!(view.has_page_text(0), "fresh demand re-extracts the invalidated layer");
+}
+
+/// On the web the pass reads one layer inline; a text-only frame turn drops the installed
+/// layer so the pass reads it again, and keeps the selection.
+#[test]
+fn an_inline_text_layer_is_read_again_after_a_frame_turn() {
+    let mut app = web_text_app(None);
+    let view = &mut app.views[0];
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "the inline layer is installed");
+    view.select_text(0, 0, 3);
+    view.page_text_changed(0);
+    assert!(!view.has_page_text(0), "the frame turn invalidates the inline layer");
+    assert!(view.session.text.selection.is_some(), "the selection stays");
+    view.want_text(&app.session, &[0], &[], true);
+    assert!(view.has_page_text(0), "fresh demand reads it again");
 }
 
 /// The web's reads share one renderer; after an edit a page is read from the document as it is now, not as the
