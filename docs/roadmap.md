@@ -12,6 +12,8 @@
 > **Last reviewed:** 2026-11-23 | **Last updated:** 2026-11-23 | **Change:** patch (M12 #7459: tag listings read table Summary and header-cell Scope through the structure class map after direct attributes; estimates unchanged)
 
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M14, #4002 partial: native macOS bundled UI font proportions; estimates unchanged)
+> **2026-11-13 (M7, local candidate):** English/Simplified Chinese Add Text and existing-paragraph fallback reuse the pinned native Hans face and existing Type 3 writer. Regression coverage includes rejection without mutation, repeated edits, resource cleanup, undo/redo and incremental/full save/reopen. General CJK/RTL, emoji and native IME qualification remain partial; estimates unchanged.
+
 > **Last reviewed:** 2026-11-04 | **Last updated:** 2026-11-04 | **Change:** minor (M7: paragraph boundaries respect row typography and page-wide filled panels; estimates unchanged)
 
 > **Last reviewed:** 2026-11-18 · **Last updated:** 2026-11-18 · **Change:** patch (M7 #7687: PDF-page watermarks use the visible source bounds; estimates unchanged)
