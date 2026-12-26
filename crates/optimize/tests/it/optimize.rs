@@ -6242,20 +6242,42 @@ fn a_stream_shared_with_a_page_too_large_to_read_is_left_as_it_is() {
     }
 }
 
-/// A page whose `/Contents` is a reference to another reference is not read, so the stream at the
-/// end of the chain is left as it is when another page reads it alone.
+/// A page whose `/Contents` is a chain of references is not read, so the stream at the end of the
+/// chain is left as it is when another page reads it alone, however long the chain.
 #[test]
 fn a_stream_a_page_reaches_through_a_chain_of_references_is_left_as_it_is() {
+    for hops in 1..=3 {
+        let mut doc = Document::new_empty();
+        let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
+        let mut head = shared;
+        for _ in 0..hops {
+            head = doc.add(Object::Ref(head));
+        }
+        let chained = page(&mut doc, &[], "");
+        doc.update_dict(chained, |d| d.set(b"Contents".to_vec(), Object::Ref(head))).unwrap();
+        let reader = page(&mut doc, &[], "");
+        doc.update_dict(reader, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
+        let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+        assert_eq!(r.content_streams, 0, "{hops} hops: {r:?}");
+        assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ", "{hops} hops");
+    }
+}
+
+/// Two pages that can both be read: one lists a piece after another that ends mid-operator, the
+/// other lists that piece alone. The piece is left as it is, or the first page would read differently.
+#[test]
+fn a_piece_listed_alone_by_one_page_and_after_an_unsafe_piece_by_another_is_left_as_it_is() {
     let mut doc = Document::new_empty();
-    let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
-    let hop = doc.add(Object::Ref(shared));
-    let chained = page(&mut doc, &[], "");
-    doc.update_dict(chained, |d| d.set(b"Contents".to_vec(), Object::Ref(hop))).unwrap();
-    let reader = page(&mut doc, &[], "");
-    doc.update_dict(reader, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
+    let first = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"0 0 m 9 9 l S 2".to_vec())));
+    let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"  1 0 0 1 0 0 cm   0 0 m   5 5 l   S  ".to_vec())));
+    let joined = page(&mut doc, &[], "");
+    doc.update_dict(joined, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(first), Object::Ref(shared)]))).unwrap();
+    let alone = page(&mut doc, &[], "");
+    doc.update_dict(alone, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
     let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
     assert_eq!(r.content_streams, 0, "{r:?}");
-    assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ");
+    assert_eq!(&stream(&doc, shared).raw[..], b"  1 0 0 1 0 0 cm   0 0 m   5 5 l   S  ");
+    assert_eq!(&stream(&doc, first).raw[..], b"0 0 m 9 9 l S 2");
 }
 
 /// A stream PdfCraft tagged as its own `q`/`Q` wrapper or backdrop is left as written; the same

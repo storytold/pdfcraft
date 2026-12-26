@@ -27,6 +27,8 @@ const MAX_OPERAND_DEPTH: u8 = 32;
 const MAX_OPS: usize = 2_000_000;
 /// The most pieces one page's contents may have for the page to be compacted.
 const MAX_PIECES: usize = 4096;
+/// Hops of a reference chain that are followed.
+const MAX_HOPS: usize = 16;
 
 /// The operators of ISO 32000-2 Annex A. A stream with any other is left as it is.
 const KNOWN: &[&[u8]] = &[
@@ -208,20 +210,50 @@ fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> R
         if items.len() <= MAX_PIECES {
             Ok(items.iter().filter_map(Object::as_ref).collect())
         } else {
-            Err(items.iter().filter_map(Object::as_ref).collect())
+            let mut named = BTreeSet::new();
+            for r in items.iter().filter_map(Object::as_ref) {
+                follow(doc, r, &mut named);
+            }
+            Err(named)
         }
     };
     let page = doc.get(page);
     match page.as_dict().and_then(|d| d.get(b"Contents")) {
         Some(Object::Ref(r)) => match &*doc.get(*r) {
             Object::Stream(_) => Ok(vec![*r]),
+            // The first page to name an over-cap list takes it into the veto; later ones add nothing.
             Object::Array(items) if items.len() > MAX_PIECES && !skipped_lists.insert(*r) => Err(BTreeSet::new()),
             Object::Array(items) => refs(items),
-            Object::Ref(next) => Err(BTreeSet::from([*r, *next])),
+            Object::Ref(_) => {
+                let mut named = BTreeSet::new();
+                follow(doc, *r, &mut named);
+                Err(named)
+            }
             _ => Ok(Vec::new()),
         },
         Some(Object::Array(items)) => refs(items),
         _ => Ok(Vec::new()),
+    }
+}
+
+/// Adds `r` and every object a chain of references from it passes through, up to [`MAX_HOPS`]
+/// hops; the references of an array at the end of the chain are added too.
+fn follow(doc: &Document, r: ObjRef, named: &mut BTreeSet<ObjRef>) {
+    let mut at = r;
+    for _ in 0..MAX_HOPS {
+        if !named.insert(at) {
+            return;
+        }
+        match &*doc.get(at) {
+            Object::Ref(next) => at = *next,
+            Object::Array(items) => {
+                for item in items.iter().filter_map(Object::as_ref) {
+                    named.insert(item);
+                }
+                return;
+            }
+            _ => return,
+        }
     }
 }
 
