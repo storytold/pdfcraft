@@ -329,6 +329,7 @@ const PROP_TAGS: &[&str] = &[
     "caption",
     "items",
     "calculate",
+    "setProperty",
 ];
 /// Most property elements kept for one object, all levels together. A field written by a form
 /// designer holds about 40 (four edges and corners with their colours, a fill, a font, a widget
@@ -1419,6 +1420,10 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             root_sf.common.presence = Presence::parse(Some(p));
         }
         apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
+    }
+    if template.descendants().any(|n| n.is_element() && n.tag_name().name() == "setProperty") {
+        let data = crate::data::parse_datasets(xml);
+        crate::set_property::apply(&mut root_sf, data.as_ref(), &mut warnings);
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];

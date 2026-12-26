@@ -19,6 +19,7 @@ pub mod pdf;
 pub mod picture;
 mod proto;
 pub mod script;
+mod set_property;
 pub mod text;
 mod traverse;
 mod xml;
