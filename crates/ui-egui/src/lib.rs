@@ -830,6 +830,7 @@ pub struct PdfCraftApp {
     pub(crate) page_scale_shared: Option<dialogs::page_scale_shared_ui::Pending>,
     /// Export dialog settings.
     pub export_draft: export_ui::ExportDraft,
+    pending_export: Option<export_ui::PendingExport>,
     /// Per-document export folders chosen earlier in this run, keyed by document path.
     /// In-memory only: never persisted across runs (#9214).
     pub(crate) export_folders: std::collections::HashMap<std::path::PathBuf, std::path::PathBuf>,

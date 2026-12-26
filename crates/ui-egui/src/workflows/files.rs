@@ -845,7 +845,7 @@ impl PdfCraftApp {
     }
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
-    pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
+    pub(crate) fn pick_office_export(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
         let Some((_, id)) = self.active_ids() else { return };
         // What's typed in a form field or open text box is part of the document (#166).
         if !self.commit_typing_in(ctx, id) {
