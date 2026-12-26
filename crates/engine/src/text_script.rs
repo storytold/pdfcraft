@@ -430,6 +430,8 @@ impl<'a> Runs<'a> {
                 RangeStyle {
                     range: part,
                     family: None,
+                    bold: None,
+                    italic: None,
                     resource: None,
                     size: Some(size),
                     color: None,

@@ -1,4 +1,6 @@
-use super::annotations::{FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES};
+use super::annotations::{
+    FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
+};
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
@@ -159,6 +161,14 @@ pub(super) struct Inspector<'a> {
     /// The first page widget naming each field as its `/Parent`, built when a field has no widget
     /// among its `/Kids`.
     pub(super) parent_widgets: OnceCell<HashMap<ObjectId, ObjectId>>,
+    /// What is left of [`MAX_DOCUMENT_CHAIN_ACTIONS`]: the `/Next` actions all links of the
+    /// document may read together, which many links can share one long chain of.
+    pub(super) chain_budget: Cell<usize>,
+    /// What is left of [`MAX_FIELD_REFERENCE_STEPS`]: the dictionaries all hide and reset-form
+    /// actions of the document may visit together to name the fields they reference.
+    pub(super) field_walk_budget: Cell<usize>,
+    /// Set when either of the two work budgets above ran out, so a link lost actions to it.
+    pub(super) link_work_limit_hit: Cell<bool>,
 }
 
 /// Bytes of field and layer text one inspection reads and keeps together.
@@ -179,6 +189,9 @@ impl<'a> Inspector<'a> {
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
             parent_widgets: OnceCell::new(),
+            chain_budget: Cell::new(MAX_DOCUMENT_CHAIN_ACTIONS),
+            field_walk_budget: Cell::new(MAX_FIELD_REFERENCE_STEPS),
+            link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
         if let Some(tree) =
