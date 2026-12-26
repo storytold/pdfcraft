@@ -7,13 +7,11 @@ use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
-    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
-    Shape, Style, StyleChange, TextReplacement,
+    AnnotFont, BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState,
+    Rgb, Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
 use std::sync::Arc;
-
-use pdfcraft_fonts::Std14;
 
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
 /// replace those characters with `?`, so the edit is refused before the dictionary changes.
@@ -50,8 +48,14 @@ pub(crate) fn n(v: f64) -> String {
 
 /// [`rich_text_in`] for a text box whose `/DA` was just written (in Helvetica, as PdfCraft writes it).
 pub(crate) fn rich_text(d: &mut Dict) {
-    let (color, size) = appearance::parse_da(d);
-    rich_text_in(d, TextStyle { face: Std14::Helvetica, size, color });
+    let (color, size, font) = appearance::parse_da(d);
+    let face = match font {
+        AnnotFont::Helvetica => pdfcraft_fonts::Std14::Helvetica,
+        AnnotFont::Times => pdfcraft_fonts::Std14::TimesRoman,
+        AnnotFont::Courier => pdfcraft_fonts::Std14::Courier,
+        AnnotFont::Inter => pdfcraft_fonts::Std14::Helvetica,
+    };
+    rich_text_in(d, TextStyle { face, size, color });
 }
 
 /// Give a text box the text `style`: `/DA` keeps the font resource it names (`/Helv` when it names
@@ -77,7 +81,15 @@ fn restyle_text_bordered(d: &mut Dict, style: TextStyle, border: Option<crate::R
 fn rich_text_in(d: &mut Dict, style: TextStyle) {
     let text = d.get(b"Contents").and_then(|c| c.as_string()).map(PdfString::to_text).unwrap_or_default();
     let TextStyle { face, size, color: col } = style;
+    let (_, _, font) = appearance::parse_da(d);
     let (family, weight, slant) = text_style::css(face);
+    let font_name = if font == AnnotFont::Inter {
+        "Inter"
+    } else if font == AnnotFont::Times {
+        "Times-Roman"
+    } else {
+        family
+    };
     let hex = format!(
         "#{:02X}{:02X}{:02X}",
         (col[0].clamp(0.0, 1.0) * 255.0).round() as u8,
@@ -108,7 +120,7 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     };
     let body: String = text.split('\n').map(|line| format!("<p dir=\"ltr\">{}</p>", esc(line.trim_end_matches('\r')))).collect();
     let style = format!(
-        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{family};font-stretch:normal",
+        "font-size:{}pt;text-align:{align};color:{hex};font-weight:{weight};font-style:{slant};font-family:{font_name};font-stretch:normal",
         n(size)
     );
     let rc = format!(
@@ -116,7 +128,7 @@ fn rich_text_in(d: &mut Dict, style: TextStyle) {
     );
     // "font: Helvetica 12pt" for PdfCraft's own boxes; other faces add their slant and weight.
     let keywords = format!("{}{}", if slant == "normal" { "" } else { "italic " }, if weight == "normal" { "" } else { "bold " });
-    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{family} {}pt; text-align:{align}; color:{hex}", n(size))));
+    d.set(b"DS".to_vec(), PdfString::text(&format!("font: {keywords}{font_name} {}pt; text-align:{align}; color:{hex}", n(size))));
     d.set(b"RC".to_vec(), PdfString::text(&rc));
 }
 
@@ -321,8 +333,23 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
     refuse_undrawable_thai(free_text, text)?;
     let snug = free_text && is_snug(doc, &before);
+    if free_text {
+        let needs_fallback =
+            text.chars().any(|c| !pdfcraft_fonts::win_ansi_encodable(c) && !matches!(c, '\n' | '\r') && pdfcraft_fonts::fallback_has_char(c));
+        let (col, size, font) = appearance::parse_da(&before);
+        if font == AnnotFont::Helvetica && needs_fallback {
+            if pdfcraft_fonts::embedding::ensure_fallback_font(doc).is_ok() {
+                doc.update_dict(r, |d| {
+                    d.set(b"DA".to_vec(), free_text_da(col, appearance::da_border(d), size, AnnotFont::Inter));
+                })?;
+            }
+        } else if font == AnnotFont::Inter {
+            pdfcraft_fonts::embedding::ensure_fallback_font(doc).map_err(AnnotError::Invalid)?;
+        }
+    }
+    let before_updated = annot_dict(doc, r);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
-    let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
+    let style = text_style::text_style(&before_updated, text_style::dr_face(doc, &before_updated));
     doc.update_dict(r, |d| {
         // Cleared text leaves no `/Contents`, as a new comment without text has none (#7434).
         if text.is_empty() {
@@ -359,9 +386,8 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
 fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<[f64; 4]> {
     let d = annot_dict(doc, r);
     let nums = |key: &[u8]| -> Option<Vec<f64>> { d.get(key)?.as_array()?.iter().map(|o| o.as_f64()).collect() };
-    // Measured in the face and size the text is drawn in (`/DA`, or `/DS` where it sets one).
     let TextStyle { face, size, .. } = text_style::text_style(&d, text_style::dr_face(doc, &d));
-    let measure = |s: &str, size: f64| appearance::text_width_in(face, s, size);
+    let (_, _, font) = appearance::parse_da(&d);
     let pad = 2.0 + border_width_of(&d);
     let rect = nums(b"Rect").filter(|v| v.len() == 4 && v.iter().all(|x| x.is_finite()))?;
     let rect = [rect[0], rect[1], rect[2], rect[3]];
@@ -374,6 +400,14 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
         [rect[0] + rd[0], rect[1] + rd[1], rect[2] - rd[2], rect[3] - rd[3]]
     } else {
         existing.unwrap_or(rect)
+    };
+    let fallback_info = appearance::fallback_font_info(Some(doc), font);
+    let measure = |s: &str, sz: f64| {
+        if font == AnnotFont::Inter {
+            appearance::measure_text(font, fallback_info.as_ref().map(|(_, m)| m), s, sz)
+        } else {
+            appearance::text_width_in(face, s, sz)
+        }
     };
     // Match draw_free_text: a callout uses user-space axes, and other boxes keep the turn
     // saved in the annotation when they were placed, even if the page was turned later.
@@ -1465,11 +1499,11 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
 }
 
 /// A FreeText's `/DA`: the text colour, the border's own colour when it has one (the stroking
-/// colour, `RG`), Helvetica at `size`.
-pub(crate) fn free_text_da(text: Rgb, border: Option<Rgb>, size: f64) -> PdfString {
+/// colour, `RG`), `font` at `size`.
+pub(crate) fn free_text_da(text: Rgb, border: Option<Rgb>, size: f64, font: AnnotFont) -> PdfString {
     let [r, g, b] = text.map(|x| x.clamp(0.0, 1.0));
     let stroke = border.map(|c| c.map(|x| x.clamp(0.0, 1.0))).map(|[r, g, b]| format!("{} {} {} RG ", n(r), n(g), n(b))).unwrap_or_default();
-    PdfString::literal(format!("{} {} {} rg {stroke}/Helv {} Tf", n(r), n(g), n(b), n(size)).into_bytes())
+    PdfString::literal(format!("{} {} {} rg {stroke}/{} {} Tf", n(r), n(g), n(b), font.resource(), n(size)).into_bytes())
 }
 
 /// Give a text box, typewriter text or callout a border colour of its own (`None`: the text's
@@ -1509,7 +1543,6 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
         return Err(AnnotError::Invalid("font size must be 1\u{2013}400 pt".into()));
     }
     refuse_foreign_text(doc, &d)?;
-    let snug = is_snug(doc, &d);
     // The face and colour the text is drawn in, which the new size keeps.
     let drawn = text_style::text_style(&d, text_style::dr_face(doc, &d));
     let before = d;
@@ -1517,10 +1550,40 @@ pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, m
         restyle_text(d, TextStyle { size, ..drawn });
         touch(d, meta);
     })?;
+    refit_box(doc, r, meta, before, false)
+}
+
+/// Change the font of a text box, typewriter text or callout (`/DA` keeps its colour and size;
+/// rich-text strings follow) and redraw it. The box grows to hold the wrapped text at the new
+/// size and never shrinks.
+pub fn set_font(doc: &mut Document, page: usize, index: usize, font: AnnotFont, meta: &Meta) -> Result<(), AnnotError> {
+    let (_, r) = annot_ref(doc, page, index)?;
+    unlocked(doc, r)?;
+    let d = annot_dict(doc, r);
+    if d.name(b"Subtype") != Some(b"FreeText") {
+        return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font".into()));
+    }
+    refuse_foreign_text(doc, &d)?;
+    let before = d;
+    if font == AnnotFont::Inter {
+        pdfcraft_fonts::embedding::ensure_fallback_font(doc).map_err(AnnotError::Invalid)?;
+    }
+    doc.update_dict(r, |d| {
+        let (col, size, _) = appearance::parse_da(d);
+        d.set(b"DA".to_vec(), free_text_da(col, appearance::da_border(d), size, font));
+        rich_text(d);
+        touch(d, meta);
+    })?;
+    refit_box(doc, r, meta, before, true)
+}
+
+fn refit_box(doc: &mut Document, r: ObjRef, meta: &Meta, before: Dict, new_text: bool) -> Result<(), AnnotError> {
+    let snug = is_snug(doc, &before);
     let text = text_value(doc, &annot_dict(doc, r), b"Contents").unwrap_or_default();
     let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, &text, true) };
     let result = match fit {
-        Some(fit) => apply_text_box(doc, r, fit, meta, false),
+        Some(fit) => apply_text_box(doc, r, fit, meta, new_text),
+        None if new_text => draw_appearance(doc, r),
         None => redraw_or_restore(doc, r, before.clone()),
     };
     if result.is_err() {

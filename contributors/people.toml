@@ -213,3 +213,8 @@ sync_github_name = false
 
 [people.slafebre]
 real_name = "Sven Lafebre"
+
+[people.MarekSNowakowski]
+real_name = "Marek Nowakowski"
+display_name = "Marek Nowakowski"
+sync_github_name = false
