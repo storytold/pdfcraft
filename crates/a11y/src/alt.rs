@@ -637,8 +637,10 @@ pub fn figures(doc: &Document) -> Vec<Figure> {
 
 /// The figures, in document order, and whether the structure tree was too large to read whole.
 pub fn figure_listing(doc: &Document) -> Listing<Figure> {
-    let Some(root) = tree_root(doc) else { return Listing { items: Vec::new(), truncated: false } };
-    let role_map = root.get(b"RoleMap").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    if tree_root(doc).is_none() {
+        return Listing { items: Vec::new(), truncated: false };
+    }
+    let role_map = crate::structure::root_role_map(doc);
     let pages = pdfcraft_model::pages(doc);
     let index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
     let mut streams: HashMap<ObjRef, HashSet<ObjRef>> = HashMap::new();
@@ -647,7 +649,7 @@ pub fn figure_listing(doc: &Document) -> Listing<Figure> {
     let figures: Vec<(Element, Option<usize>, Vec<ContentRef>)> = walked
         .list
         .into_iter()
-        .filter(|e| e.dict.name(b"S").is_some_and(|s| standard(doc, &role_map, s) == b"Figure"))
+        .filter(|e| crate::structure::is_figure(doc, &role_map, &e.dict))
         .map(|e| {
             let marks = mcids(doc, &e.dict, e.page, &pages, &mut streams);
             // The first mark on a page of the document: an MCR whose `/Pg` names no page must not
@@ -679,13 +681,10 @@ pub fn figure_listing(doc: &Document) -> Listing<Figure> {
 }
 
 fn check_figure(doc: &Document, obj: ObjRef) -> Result<Dict, AltError> {
-    let root = tree_root(doc).ok_or(AltError::Untagged)?;
-    let role_map = root.get(b"RoleMap").map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
+    tree_root(doc).ok_or(AltError::Untagged)?;
+    let role_map = crate::structure::root_role_map(doc);
     let d = doc.get(obj).as_dict().cloned().ok_or(AltError::NotAFigure(obj.num))?;
-    match d.name(b"S") {
-        Some(s) if standard(doc, &role_map, s) == b"Figure" => Ok(d),
-        _ => Err(AltError::NotAFigure(obj.num)),
-    }
+    if crate::structure::is_figure(doc, &role_map, &d) { Ok(d) } else { Err(AltError::NotAFigure(obj.num)) }
 }
 
 /// Set (or, with `None` or blank text, remove) a figure's alternate text.
@@ -1156,6 +1155,18 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
     if page_ids.iter().any(|(pg, _)| !pg.is_some_and(|r| pages.iter().any(|x| x.obj == r))) {
         return Err(AltError::UnsupportedContent);
     }
+    // Its parent's kids without it, worked out before anything changes. /K may be an indirect
+    // reference to the array, which is the same kids as an inline one.
+    let parent = d.get(b"P").and_then(Object::as_ref);
+    let unlinked = parent.and_then(|parent| {
+        let kids = doc.get(parent).as_dict().and_then(|p| p.get(b"K").cloned())?;
+        let keep = |o: &Object| o.as_ref() != Some(obj);
+        match (&kids, &*doc.resolve(&kids)) {
+            (Object::Ref(r), _) if *r == obj => Some((parent, Object::Array(Vec::new()))),
+            (_, Object::Array(a)) => Some((parent, Object::Array(a.iter().filter(|o| keep(o)).cloned().collect()))),
+            _ => None,
+        }
+    });
     let mut spent = 0usize;
     let forms = match plan_forms(doc, &pages, &forms, false, &mut spent) {
         Ok(ready) => ready,
@@ -1182,17 +1193,8 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
     }
     write_forms(doc, forms, obj)?;
     // Out of its parent's kids.
-    if let Some(parent) = d.get(b"P").and_then(Object::as_ref) {
-        let kids = doc.get(parent).as_dict().and_then(|p| p.get(b"K").cloned());
-        let keep = |o: &Object| o.as_ref() != Some(obj);
-        let new = match kids {
-            Some(Object::Array(a)) => Some(Object::Array(a.into_iter().filter(keep).collect())),
-            Some(Object::Ref(r)) if r == obj => Some(Object::Array(Vec::new())),
-            _ => None,
-        };
-        if let Some(k) = new {
-            doc.update_dict(parent, |p| p.set(b"K".to_vec(), k))?;
-        }
+    if let Some((parent, k)) = unlinked {
+        doc.update_dict(parent, |p| p.set(b"K".to_vec(), k))?;
     }
     Ok(())
 }
