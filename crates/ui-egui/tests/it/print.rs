@@ -1474,6 +1474,112 @@ fn uncached_printer_switch_resets_driver_papers_to_standard_presets() {
 }
 
 #[test]
+fn a_chosen_printer_form_survives_a_switch_to_save_as_pdf() {
+    let mut h = rig_on(saves(1), |app| {
+        let bytes = app.session.create_blank(300.0, 500.0, 1).unwrap();
+        app.open_bytes(&egui::Context::default(), "custom-page.pdf", None, bytes.as_ref().clone()).unwrap();
+    });
+    list_printers(&mut h, &["Printer A"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| vec![("A form".into(), (300.0, 500.0))]));
+    h.open();
+    h.settle();
+    h.action("paper.match");
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+
+    h.pick(None);
+    assert_eq!(h.state().print_draft.paper_name(), "A form");
+    assert_eq!(h.state().print_draft.paper_size(), (300.0, 500.0));
+    assert!(h.state().print_draft.paper_overridden);
+}
+
+/// Label stock is itself an override, but the form held for leaving Label only survives a
+/// switch to Save as PDF when the person chose it before Label.
+#[test]
+fn a_form_held_for_label_survives_save_as_pdf_only_when_chosen() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    for chosen in [false, true] {
+        let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+        d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+        d.paper = d.paper_index("A form").unwrap();
+        d.paper_overridden = chosen;
+        d.set_handling(PrintHandling::Label);
+        // Label stock chosen from the Paper menu is an override either way.
+        d.paper_overridden = true;
+        d.printer = None;
+        d.change_printer_papers();
+        d.set_handling(PrintHandling::Size);
+        assert_eq!(d.paper_name(), if chosen { "A form" } else { "US Letter" }, "chosen: {chosen}");
+    }
+}
+
+/// Leaving Label ends the label stock's override, and dropping an unchosen held form does not
+/// take the choice of the paper picked meanwhile with it.
+#[test]
+fn label_stock_override_ends_with_label_and_does_not_clear_a_chosen_paper() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let draft = || {
+        let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+        d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0)), ("B form".into(), (350.0, 550.0))]);
+        d.paper = d.paper_index("A form").unwrap();
+        d.set_handling(PrintHandling::Label);
+        // Label stock chosen from the Paper menu.
+        d.paper_overridden = true;
+        d
+    };
+    let mut d = draft();
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "A form");
+    assert!(!d.paper_overridden, "the printer's default is no choice once Label is left");
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "US Letter");
+
+    let mut d = draft();
+    d.paper = d.paper_index("B form").unwrap();
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "B form");
+    assert!(d.paper_overridden, "B was chosen");
+}
+
+/// Another printer drops the form held for leaving Label, and the fallback that takes its
+/// place is no choice, so the new printer's default still applies.
+#[test]
+fn the_fallback_for_a_dropped_held_form_is_not_a_chosen_paper() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+    d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+    d.paper = d.paper_index("A form").unwrap();
+    d.paper_overridden = true;
+    d.set_handling(PrintHandling::Label);
+    d.printer = Some("Printer B".into());
+    d.change_printer_papers();
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "US Letter");
+    assert!(!d.paper_overridden);
+    d.apply_default_paper(Some(("B form".into(), (350.0, 550.0))));
+    assert_eq!(d.paper_name(), "B form");
+}
+
+/// A custom paper stays selected when the held Label form is added back to the list.
+#[test]
+fn a_custom_paper_stays_selected_when_the_held_label_form_is_kept() {
+    use pdfcraft_ui_egui::{PrintDraft, PrintHandling};
+    let mut d = PrintDraft { printer: Some("Printer A".into()), ..Default::default() };
+    d.apply_printer_papers(vec![("A form".into(), (300.0, 500.0))]);
+    d.paper = d.paper_index("A form").unwrap();
+    d.paper_overridden = true;
+    d.set_handling(PrintHandling::Label);
+    d.add_custom_paper(serde_json::from_value(json!({"name": "Card", "width": 200.0, "height": 400.0})).unwrap());
+    d.printer = None;
+    d.change_printer_papers();
+    assert_eq!(d.paper_name(), "Card");
+    assert_eq!(d.paper_size(), (200.0, 400.0));
+    d.set_handling(PrintHandling::Size);
+    assert_eq!(d.paper_name(), "Card");
+}
+
+#[test]
 fn printer_catalog_choices_do_not_leak_and_saved_forms_wait_for_their_printer() {
     use pdfcraft_engine::print::SizeMode;
     use pdfcraft_ui_egui::PrinterSetup;

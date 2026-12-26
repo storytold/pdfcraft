@@ -18480,7 +18480,8 @@ fn an_optimized_copy_that_reopens_passes_its_check() {
         .obj(format!("<< /Type /Page /Parent 2 0 R /Pad [{}] >>", "0 ".repeat(20_000)))
         .obj("<< /Type /Page /Parent 2 0 R >>")
         .build();
-    let mut s = Session::new();
+    // The copy records the time, so a fixed clock keeps two copies made in turn the same length.
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("padded.pdf", None, Arc::new(padded), None).unwrap();
     let before = s.get(id).unwrap().bytes.len();
     let (reduced, ..) = s.reduced_bytes(id).unwrap();
