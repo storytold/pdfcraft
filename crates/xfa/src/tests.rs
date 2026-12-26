@@ -1792,6 +1792,35 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
 }
 
+#[test]
+fn locale_time_patterns_reach_widgets_by_inheritance_and_language() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb" locale="fi_FI">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="start" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time.short{}</picture></ui>
+  <value><time>14:05:08</time></value><format><picture>time.medium{}</picture></format></field>
+ <field name="end" locale="fr_CA" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>time.short{}</picture></ui>
+  <value><time>09:02:00</time></value></field>
+</subform></template>
+<localeSet xmlns="http://www.xfa.org/schema/xfa-locale-set/2.7/">
+ <locale name="fi_FI"><timePatterns><timePattern name="short">H.MM</timePattern><timePattern name="medium">H.MM.SS</timePattern></timePatterns></locale>
+ <locale name="fr"><timePatterns><timePattern name="short">HH:MM</timePattern></timePatterns></locale>
+</localeSet></xdp:xdp>"#;
+    let form = layout_xml(xml).unwrap();
+    let fields = widgets(&form.pages[0]);
+    assert_eq!(fields[0].value.as_deref(), Some("14.05"));
+    assert_eq!(fields[0].display_date.as_deref(), Some("H.MM.ss"));
+    assert_eq!(fields[1].value.as_deref(), Some("09:02"));
+    let ambient = xml
+        .replace("locale=\"fr_CA\"", "locale=\"ambient\"")
+        .replace("<template xmlns=", "<config><common><locale>fr_CA</locale></common></config><template xmlns=");
+    let form = layout_xml(&ambient).unwrap();
+    assert_eq!(widgets(&form.pages[0])[1].value, fields[1].value);
+    let nested = xml.replace("<localeSet ", "<data><localeSet ").replace("</localeSet>", "</localeSet></data>");
+    let other = layout_xml(&nested).unwrap();
+    assert_eq!(widgets(&other.pages[0])[0].value.as_deref(), Some("14:05:08"));
+}
+
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
 /// picture; a field without one has none.
 #[test]
