@@ -576,8 +576,10 @@ fn function_limits_public_construction_work_and_depth() {
     for _ in 0..2 {
         over = format!("<< /FunctionType 3 /Domain [0 1] /Functions [{over}] /Bounds [] /Encode [0 1] >>");
     }
-    // `craft-libs` hayro-syntax caps direct container nesting at 64 levels.
-    assert!(Object::from_bytes(over.as_bytes()).is_none(), "the parser refuses direct nesting past its cap");
+    // `craft-libs` hayro-syntax caps direct container nesting at 64 levels. The outermost dictionary
+    // reads without the entry nested past the cap, here its `/Functions`, so it is no function.
+    let over = Object::from_bytes(over.as_bytes()).expect("the outermost dictionary reads");
+    assert!(Function::new(&over).is_none(), "the entry nested past the cap is left out");
 
     // One root plus 10,000 leaves is one node past the common budget. This input remains
     // below a megabyte and does not attempt excessive recursion or an allocation failure.
@@ -1168,7 +1170,8 @@ fn a_reference_to_a_reference_is_what_it_names() {
 fn a_functions_arrays_can_start_with_a_reference() {
     use super::*;
     let render = |function: String| -> [u8; 4] {
-        let content = "/C cs 0.25 sc 0 0 200 200 re f";
+        // Off the middle of the first interval, where a reversed `/Encode` gives the same input.
+        let content = "/C cs 0.125 sc 0 0 200 200 re f";
         let bytes = format!(
             "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
                  2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
@@ -4173,8 +4176,10 @@ fn deeply_nested_direct_objects_do_not_overflow_the_stack() {
             let value = nested(depth, kind);
             let siblings = format!("{value} [] []");
             let mut reader = Reader::new(siblings.as_bytes());
-            assert_eq!(reader.skip::<Object<'_>>(false).is_some(), depth <= 64, "{kind}: depth {depth}");
-            if depth > 64 {
+            // An outermost dictionary reads without the entry nested past the cap; an array is refused.
+            let read = depth <= 64 || kind != "array";
+            assert_eq!(reader.skip::<Object<'_>>(false).is_some(), read, "{kind}: depth {depth}");
+            if !read {
                 assert_eq!(reader.offset(), 0, "failed skips restore the offset");
                 reader.jump(value.len());
             }

@@ -128,6 +128,14 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
     pos2(r.left() + x / 300.0 * r.width(), r.top() + (200.0 - y) / 200.0 * r.height())
 }
 
+/// Releases the button at `p` with the modifiers held now, as a real release carries them, and takes the
+/// cursor away. `Harness::drop_at` always sends none.
+fn release_at(h: &Harness<'static, PdfCraftApp>, p: Pos2) {
+    let modifiers = h.ctx.input(|i| i.modifiers);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers });
+    h.event(egui::Event::PointerGone);
+}
+
 fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
     h.hover_at(from);
     h.run_steps(1);
@@ -137,7 +145,7 @@ fn drag(h: &mut Harness<'static, PdfCraftApp>, from: Pos2, to: Pos2) {
         h.hover_at(from + (to - from) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(to);
+    release_at(h, to);
     h.run_steps(3);
 }
 
@@ -798,6 +806,56 @@ fn selected_text_shows_actions_and_underlines_without_changing_tools() {
     assert_eq!(c[0].subtype, "Underline");
     assert!(h.state().views[0].selected_text().is_none());
     assert_eq!(h.state().quick_tool, QuickTool::Select);
+}
+
+/// A right click (or the Menu key) on the toolbar's Highlight button opens its flyout and leaves the selected text and
+/// the Comments panel alone; the tool then chosen marks that text, once.
+#[test]
+fn the_highlight_buttons_flyout_marks_the_selected_text_only_with_the_tool_chosen() {
+    // The slot's flyout mark carries the same name, inside the slot, so the slot is the first of them.
+    fn slot<'h>(h: &'h Harness<'static, PdfCraftApp>) -> egui_kittest::Node<'h> {
+        h.query_all_by_role_and_label(Role::Button, "Highlight text").next().expect("the toolbar's Highlight button")
+    }
+    let row = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_all_by_label("Underline text")
+            .find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox))
+            .map(|n| n.rect().center())
+    };
+    for menu_key in [false, true] {
+        let mut h = harness(|_| {});
+        h.state_mut().views[0].select_text(0, 4, 8);
+        h.run_steps(3);
+        let selected = h.state().views[0].selected_text();
+        assert!(selected.is_some());
+        assert_eq!(crate::ui::right(h.state()), None);
+        if menu_key {
+            slot(&h).focus();
+            h.run_steps(2);
+            h.key_press(egui::Key::Menu);
+        } else {
+            let at = slot(&h).rect().center();
+            h.hover_at(at);
+            h.run_steps(1);
+            for pressed in [true, false] {
+                h.event(egui::Event::PointerButton { pos: at, button: egui::PointerButton::Secondary, pressed, modifiers: egui::Modifiers::NONE });
+                h.run_steps(1);
+            }
+        }
+        h.run_steps(3);
+        assert!(comments(&h).is_empty(), "menu key {menu_key}: opening the flyout marks nothing");
+        assert_eq!(h.state().views[0].selected_text(), selected, "menu key {menu_key}: the selection stays");
+        assert_eq!(crate::ui::right(h.state()), None, "menu key {menu_key}: the Comments panel stays closed");
+        let at = row(&h).unwrap_or_else(|| panic!("menu key {menu_key}: the flyout is open"));
+        h.hover_at(at);
+        h.run_steps(1);
+        h.drag_at(at);
+        h.run_steps(1);
+        h.drop_at(at);
+        h.run_steps(4);
+        let marks = comments(&h);
+        assert_eq!(marks.iter().map(|c| c.subtype.as_str()).collect::<Vec<_>>(), ["Underline"], "menu key {menu_key}");
+        assert!(h.state().views[0].selected_text().is_none(), "menu key {menu_key}: marking takes the selection");
+    }
 }
 
 #[test]
@@ -1556,7 +1614,7 @@ fn line_ends_are_dragged_to_change_length_and_angle() {
         h.hover_at(a + (b - a) * (k as f32 / 4.0));
         h.run_steps(1);
     }
-    h.drop_at(b);
+    release_at(&h, b);
     h.run_steps(3);
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(1);

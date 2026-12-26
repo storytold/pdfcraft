@@ -754,7 +754,7 @@ mod tests {
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
         // The live region announces the notice only in the frame that first shows it.
-        h.step();
+        h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");

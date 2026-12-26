@@ -183,15 +183,15 @@ mod tests {
         let (other, current) = ("Blue", SWATCHES[0].0);
         assert_ne!(named(other), h.state().current);
 
-        h.get_by_label(other).click();
+        h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, other).click();
         h.run_steps(4);
         assert_eq!(h.state().picks, [named(other)], "a click on another colour picks it once");
 
-        h.get_by_label(other).click();
+        h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, other).click();
         h.run_steps(4);
         assert_eq!(h.state().picks, [named(other); 2], "a click on the colour shown is a pick, and one");
 
-        h.get_by_label(current).click();
+        h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, current).click();
         h.run_steps(4);
         assert_eq!(h.state().picks.len(), 3, "and back again");
     }

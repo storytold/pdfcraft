@@ -3026,7 +3026,8 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
     let keeps_date: Row = |h| {
         fill_slot(h, "Fill & Sign: sign").click_secondary();
         h.run_steps(2);
-        fill_flyout_row(h, "Fill  Sign: date").click();
+        assert!(!pad_open(h), "a right click opens the flyout, not the pad over it");
+        fill_flyout_row(h, "Fill & Sign: date").click();
         h.run_steps(2);
         assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Date));
         h.key_press(egui::Key::V);
@@ -3057,6 +3058,35 @@ fn fill_and_sign_bar_controls_pick_tools_and_restyle_the_selection() {
         let mut h = harness();
         row(&mut h);
     }
+}
+
+/// A frame egui lays out again (`request_discard`) shows the toolbar twice, the second time without the click: a right
+/// click in such a frame still opens the flyout without the signature pad, and a left click after it opens the pad.
+#[test]
+fn a_right_click_in_a_frame_laid_out_twice_opens_no_signature_pad() {
+    let mut h = harness();
+    let laid_out_again = std::sync::Arc::new(std::sync::atomic::AtomicUsize::new(0));
+    let count = laid_out_again.clone();
+    h.ctx.on_end_pass(
+        "lay the click's frame out again",
+        std::sync::Arc::new(move |ui: &mut egui::Ui| {
+            if ui.input(|i| i.pointer.secondary_released()) {
+                count.fetch_add(1, std::sync::atomic::Ordering::Relaxed);
+                ui.ctx().request_discard("the click's frame runs twice");
+            }
+        }),
+    );
+    fill_slot(&h, "Fill & Sign: sign").click_secondary();
+    h.run_steps(2);
+    assert_eq!(laid_out_again.load(std::sync::atomic::Ordering::Relaxed), 1);
+    assert_eq!(h.state().quick_tool, QuickTool::Fill(FillTool::Signature), "the right click selects the tool");
+    assert!(!pad_open(&h), "a right click opens the flyout, not the pad over it");
+    fill_flyout_row(&h, "Fill & Sign: date");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    fill_slot(&h, "Fill & Sign: sign").click();
+    h.run_steps(2);
+    assert!(pad_open(&h), "a left click opens the pad");
 }
 
 #[test]

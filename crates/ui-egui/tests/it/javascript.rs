@@ -91,6 +91,7 @@ fn the_console_names_the_javascript_preference_with_the_arrow() {
     h.run_steps(2);
     h.state_mut().session.set_javascript(false);
     h.state_mut().js_console.input = "1 + 1".into();
+    h.run_steps(2);
     h.get_by_label("Run").click();
     h.run_steps(2);
     assert_eq!(h.state().js_console.log.last().unwrap(), "Error: JavaScript is turned off (Preferences → JavaScript)");
@@ -451,9 +452,9 @@ fn document_scripts_and_preferences() {
     h.run_steps(2);
     h.state_mut().open_preferences();
     h.run_steps(2);
-    h.get_by_label("Enable Acrobat JavaScript").scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Enable Acrobat JavaScript").scroll_to_me();
     h.run_steps(4);
-    h.get_by_label("Enable Acrobat JavaScript").click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Enable Acrobat JavaScript").click();
     h.run_steps(2);
     h.get_by_label("OK").click();
     h.run_steps(2);
