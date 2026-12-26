@@ -329,3 +329,17 @@ fn a_child_budget_cut_never_relocates_a_later_widget_to_a_guessed_page() {
     assert!(destination.is_none() || destination == Some(2), "a skipped child-array tail must not shift the later widget: {destination:?}");
     assert!(report.warnings.iter().any(|w| w.contains("widget scan") && w.contains("limit")));
 }
+
+#[test]
+fn an_empty_data_value_adds_no_node_but_clears_an_existing_one() {
+    use crate::data::{DataNode, DataOp, DataPath};
+    let mut root = DataNode { name: "data".into(), ..Default::default() };
+    let path: DataPath = vec![("form".into(), 0), ("a".into(), 0)];
+    root.apply(&DataOp::Value { path: path.clone(), text: String::new() });
+    assert!(root.get(&path).is_none());
+    assert!(root.children.is_empty());
+    root.apply(&DataOp::Value { path: path.clone(), text: "x".into() });
+    assert_eq!(root.text_field_value_at(&path).as_deref(), Some("x"));
+    root.apply(&DataOp::Value { path: path.clone(), text: String::new() });
+    assert_eq!(root.text_field_value_at(&path).as_deref(), Some(""));
+}

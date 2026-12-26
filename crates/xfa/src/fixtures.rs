@@ -152,6 +152,24 @@ pub fn repeated_print_button_template() -> String {
     xml
 }
 
+/// A text form whose data distinguishes a missing value, an empty value and significant spaces.
+pub fn literal_text_template() -> &'static str {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+  <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+  <field name="empty" w="2in"><ui><textEdit multiLine="1"/></ui><value><text>default&#10;second&#10;third&#10;fourth&#10;fifth</text></value></field>
+  <field name="missing" w="2in"><ui><textEdit multiLine="1"/></ui><value><text>default&#10;second&#10;third&#10;fourth&#10;fifth</text></value></field>
+  <field name="code" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+  <field name="spaces" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>space default</text></value></field>
+  <field name="memo" w="2in"><ui><textEdit multiLine="1"/></ui></field>
+  <field name="drawn" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>hidden default for empty data</text></value></field>
+  <field name="other" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+  <empty/><code> 0042 </code><spaces> &#9; </spaces><memo>line one&#10;line two&#10;</memo><drawn></drawn><other>old</other>
+</form></xfa:data></xfa:datasets></xdp:xdp>"#
+}
+
 /// [`template`] with a datasets packet holding `data` (the children of `xfa:data`).
 pub fn template_with_data(rows: usize, data: &str) -> String {
     let t = template(rows);

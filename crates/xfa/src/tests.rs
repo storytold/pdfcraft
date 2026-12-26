@@ -1816,6 +1816,30 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
 }
 
+#[test]
+fn literal_text_data_keeps_empty_values_and_all_whitespace_in_layout_and_scripts() {
+    let xdp = crate::fixtures::literal_text_template();
+    let data = crate::parse_datasets(xdp).unwrap();
+    let (tpl, _) = parse(xdp).unwrap();
+    let laid = layout(&tpl, Some(&data)).unwrap();
+    let widgets: Vec<&Widget> = laid.pages.iter().flat_map(widgets).collect();
+    let widget = |name| widgets.iter().copied().find(|w| w.name == name).unwrap();
+    let tree = form_tree(&tpl, Some(&data), &Overrides::default());
+    for (name, value) in [
+        ("empty", ""),
+        ("missing", "default\nsecond\nthird\nfourth\nfifth"),
+        ("code", " 0042 "),
+        ("spaces", " \t "),
+        ("memo", "line one\nline two\n"),
+    ] {
+        assert_eq!(widget(name).value.as_deref(), Some(value), "{name} in the layout");
+        assert_eq!(tree.root.children.iter().find(|f| f.name == name).unwrap().value, value, "{name} in scripts");
+    }
+    assert!(widget("empty").rect.h < widget("missing").rect.h, "an empty field does not grow to fit its unused default");
+    assert_eq!(tree.root.children.iter().find(|f| f.name == "drawn").unwrap().value, "");
+    assert!(laid.pages.iter().flat_map(texts).all(|t| !t.contains("hidden default")), "empty drawn text does not show its default");
+}
+
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
 /// the template's default, and a date in its display pattern. It used to draw the default.
 #[test]

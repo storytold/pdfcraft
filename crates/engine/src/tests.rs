@@ -9698,6 +9698,33 @@ fn each_xfa_date_field_is_written_in_its_own_data_picture_and_a_partial_one_keep
     }
 }
 
+#[test]
+fn xfa_literal_text_values_survive_an_unrelated_edit_and_reopen() {
+    let xdp = pdfcraft_xfa::fixtures::literal_text_template();
+    let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(xdp));
+    let mut s = Session::new();
+    let id = s.open("literal.pdf", None, bytes, None).unwrap();
+    let check = |s: &Session, id| {
+        let doc = s.get(id).unwrap();
+        for (name, expected) in [("empty", ""), ("code", " 0042 "), ("spaces", " \t "), ("memo", "line one\nline two\n")] {
+            let field = doc.form.iter().find(|f| f.name == name).unwrap();
+            assert_eq!(field.value.join("\n"), expected, "{name}");
+        }
+    };
+    check(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: "other".into(), value: FieldValue::Text("edited".into()) }).unwrap();
+    check(&s, id);
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let packet = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp;
+    for unchanged in ["<empty/>", "<code> 0042 </code>", "<spaces> &#9; </spaces>", "<memo>line one&#10;line two&#10;</memo>", "<drawn></drawn>"] {
+        assert!(packet.contains(unchanged), "{unchanged} was rewritten");
+    }
+    assert!(packet.contains("<other>edited</other>"));
+    let reopened = s.open("literal-saved.pdf", None, saved, None).unwrap();
+    check(&s, reopened);
+}
+
 /// Data no field binds to (other namespaces, history) survives an edit and a save.
 #[test]
 fn xfa_data_no_field_binds_to_survives_an_edit_and_save() {
@@ -10538,8 +10565,10 @@ fn xfa_text_growth_refreshes_widget_geometry_but_fixed_height_fields_keep_their_
         let id = s.open("geometry.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
         let field = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "ACTIVIDADES").unwrap().clone();
         let before = field(&s);
-        s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text("Line\n".repeat(10)) }).unwrap();
+        let text = "Line\n".repeat(10);
+        s.apply(id, Edit::SetFieldValue { name: "ACTIVIDADES".into(), value: FieldValue::Text(text.clone()) }).unwrap();
         let after = field(&s);
+        assert_eq!(after.value, vec![text.clone()], "both fixed and growable fields retain the entered trailing newline");
         assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
         if fixed {
             assert_eq!(before.obj, after.obj, "fixed-height fields must not trigger layout");
@@ -10547,15 +10576,13 @@ fn xfa_text_growth_refreshes_widget_geometry_but_fixed_height_fields_keep_their_
         } else {
             assert_ne!(before.obj, after.obj);
             assert!(after.widgets[0].rect[3] - after.widgets[0].rect[1] > before.widgets[0].rect[3] - before.widgets[0].rect[1]);
-            assert_eq!(
-                s.get(id).unwrap().info.fields.iter().find(|f| f.name == "ACTIVIDADES").unwrap().value.as_deref(),
-                Some("Line\n".repeat(10).trim_end())
-            );
+            assert_eq!(s.get(id).unwrap().info.fields.iter().find(|f| f.name == "ACTIVIDADES").unwrap().value.as_deref(), Some(text.as_str()));
         }
         s.undo(id).unwrap();
         assert_eq!(field(&s).widgets[0].rect, before.widgets[0].rect);
         s.redo(id).unwrap();
         assert_eq!(field(&s).widgets[0].rect, after.widgets[0].rect);
+        assert_eq!(field(&s).value, vec![text]);
     }
 }
 

@@ -145,9 +145,13 @@ impl Layouter<'_> {
             };
             let data_value = f
                 .draws_data_as_text()
-                .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
+                .then(|| {
+                    self.data.and_then(|d| {
+                        let path = data_path(self.tpl, &som_path());
+                        if f.ui == Ui::TextEdit { d.text_field_value_at(&path) } else { d.value_at(&path).filter(|t| !t.trim().is_empty()) }
+                    })
+                })
                 .flatten()
-                .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
@@ -169,9 +173,13 @@ impl Layouter<'_> {
         // A text field that grew past what a content area holds can't be one widget: its text
         // is drawn as lines the page breaks fall between, and stays what the data holds.
         if f.grows_with_text() && rect.h > self.cursor().0.h + 0.01 {
-            let value =
-                self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))).filter(|t| !t.trim().is_empty()).or_else(|| f.value.plain());
-            if let Some(value) = value.filter(|t| !t.trim().is_empty()) {
+            let value = self.data.and_then(|d| d.text_field_value_at(&data_path(self.tpl, &som_path()))).or_else(|| {
+                f.value.plain().map(|mut text| {
+                    text.truncate(text.trim_end().len());
+                    text
+                })
+            });
+            if let Some(value) = value.filter(|t| !t.is_empty()) {
                 let name = f.common.name.clone().unwrap_or_else(|| "a text field".into());
                 self.warn_once(format!("{name}: its text is longer than a page; it is shown across pages and can't be edited here"));
                 let m = Margin {
@@ -183,7 +191,7 @@ impl Layouter<'_> {
                 let para = Para { v_align: VAlign::Top, ..fctx.para.clone() };
                 // In the face it was measured in, so it takes the lines it was given.
                 let face = Self::field_text_face(f, &fctx.font);
-                let block = text::layout(&text::plain(value.trim_end()), ui.inset(&m), &para, &face, &|_, _| String::new());
+                let block = text::layout(&text::plain(&value), ui.inset(&m), &para, &face, &|_, _| String::new());
                 return self.push_block(block);
             }
         }
@@ -200,8 +208,7 @@ impl Layouter<'_> {
         let som = som_path();
         let read_only = matches!(f.access, Access::ReadOnly | Access::Protected);
         // The data's value wins over the template's default.
-        let data_value: Option<String> =
-            self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+        let data_value = self.data.and_then(|d| d.field_value_at(&data_path(self.tpl, &som), f));
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
