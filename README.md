@@ -464,6 +464,13 @@ The summary is in **[ROADMAP.md](ROADMAP.md)**; the full assessment by dimension
 
 **Want a specific build or format?** On GitHub, the [latest release](https://github.com/storytold/pdfcraft/releases/latest) has every build listed below, and [all releases](https://github.com/storytold/pdfcraft/releases) has earlier versions and their notes. `<ver>` in the file names is the version number, and `SHA256SUMS.txt` lists a checksum for every file.
 
+**With [Homebrew](https://brew.sh)** on macOS or Linux, which keeps them current with `brew upgrade`:
+
+```sh
+brew install --cask pdfcraft    # the app
+brew install pdfcraft-cli       # the command-line tool
+```
+
 ### Windows
 
 | Build | Installer | Portable |
