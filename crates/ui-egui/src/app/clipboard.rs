@@ -5,7 +5,7 @@ use craft::platform::clipboard::{ClipboardImage, Flavor, HTML, RGBA8, TEXT};
 #[cfg(target_os = "linux")]
 mod wayland;
 
-use super::{CommentClip, DocId, DocView, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
+use super::{CommentClip, DocId, DocumentCopyJob, PdfCraftApp, QuickTool, comments};
 use crate::state::CopyStep;
 
 /// The browser's clipboard: a page can't read it outside a paste event, so pastes arrive as events
@@ -518,11 +518,17 @@ impl PdfCraftApp {
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
         }
+        // A table's rows (a drag across its columns) copy as an HTML table; other selections as paragraphs.
         let html = self
             .views
             .get(i)
-            .and_then(DocView::selected_glyphs)
-            .and_then(|(page, layer, glyphs)| self.session.get(id)?.rich_copy(page, &layer, &glyphs).ok())
+            .and_then(|v| match v.selected_glyphs() {
+                Some((page, layer, glyphs)) => self.session.get(id)?.rich_copy(page, &layer, &glyphs).ok(),
+                None => {
+                    let (page, layer, glyphs) = v.selected_table_glyphs()?;
+                    self.session.get(id)?.rich_copy_table(page, &layer, &glyphs).ok().flatten()
+                }
+            })
             // A capped copy would paste less than the plain text holds; paste that instead.
             .filter(|copy| !copy.truncated)
             .map(|copy| copy.html)

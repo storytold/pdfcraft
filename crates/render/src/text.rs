@@ -716,18 +716,152 @@ impl PageText {
     /// turned by `/Rotate`) rows mean nothing, and the lines come out one per row in reading order
     /// instead.
     pub fn column_text(&self, glyphs: &[usize]) -> String {
-        // The selected glyphs of each line, with their box: (glyphs, bbox). A line is cut where a gap wider than one run
-        // of text can hold separates two glyphs (`arrange` joins runs on one baseline into a line, as table cells are), so
-        // cells keep their tab.
-        let mut lines: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
+        let (lines, vertical) = self.selection_lines(glyphs);
+        if vertical {
+            return lines.iter().map(|(members, _)| self.cell_text(members)).collect::<Vec<_>>().join("\n");
+        }
+        let out: Vec<String> =
+            self.row_cells(&lines).iter().map(|cells| cells.iter().map(|m| self.cell_text(m)).collect::<Vec<_>>().join("\t")).collect();
+        out.join("\n")
+    }
+
+    /// The cells of a selection that is a table's rows, as [`Self::column_text`] reads them: one entry per row, top to
+    /// bottom, holding the glyph indices of each cell, left to right. `None` when the selection is not a table: the
+    /// rows do not mostly have two or more cells, a single-cell edge row does not fit the table's columns, the
+    /// selection starts with a complete single-cell row, or the glyphs do not run horizontally.
+    pub fn table_rows(&self, glyphs: &[usize]) -> Option<Vec<Vec<Vec<usize>>>> {
+        let (lines, vertical) = self.selection_lines(glyphs);
+        if vertical {
+            return None;
+        }
+        let mut rows = self.row_cells(&lines);
+        let mut remaining_cells = MAX_TABLE_CELLS.checked_sub(rows.iter().map(Vec::len).sum())?;
+        let multi = rows.iter().filter(|row| row.len() >= 2).count();
+        if multi == 0 {
+            return None;
+        }
+        // Recover the source cell for alignment without adding its unselected glyphs to the rows.
+        let source_bounds = |cell: &[usize]| {
+            let &seed = cell.first()?;
+            let (line_first, line_last) = self.line_at(seed)?;
+            let mut first = seed;
+            while first > line_first && !separates_cells(&self.glyphs[first - 1], &self.glyphs[first]) {
+                first -= 1;
+            }
+            let mut last = seed;
+            while last < line_last && !separates_cells(&self.glyphs[last], &self.glyphs[last + 1]) {
+                last += 1;
+            }
+            let mut bb = self.glyphs[first].rect;
+            for g in &self.glyphs[first + 1..=last] {
+                union(&mut bb, &g.rect);
+            }
+            Some(bb)
+        };
+        let bounds: Vec<Vec<_>> = rows.iter().map(|row| row.iter().map(|cell| source_bounds(cell)).collect()).collect::<Option<_>>()?;
+        let mut counted = rows.len();
+        // PDF text order can put the omitted cells of a clipped visual row on separate lines.
+        let mut selected = None;
+        for (index, left_out) in [(0, true), (rows.len() - 1, false)] {
+            let [bb] = bounds[index].as_slice() else { continue };
+            let tolerance = (bb[3] - bb[1]) * WORD_GAP;
+            let selected = selected.get_or_insert_with(|| glyphs.iter().copied().collect::<HashSet<_>>());
+            let omitted: Vec<_> = self
+                .glyphs
+                .iter()
+                .enumerate()
+                .filter_map(|(i, g)| {
+                    let r = g.rect;
+                    let cy = (r[1] + r[3]) / 2.0;
+                    ((bb[1]..=bb[3]).contains(&cy)
+                        && (if left_out { r[2] <= bb[0] } else { r[0] >= bb[2] })
+                        && !g.text.trim().is_empty()
+                        && !selected.contains(&i))
+                    .then_some(r)
+                })
+                .collect();
+            let mut fits_outer = false;
+            let clipped = bounds.iter().filter(|row| row.len() >= 2).any(|row| {
+                [0, row.len() - 1].into_iter().any(|edge| {
+                    let fits =
+                        (row[edge][0] - bb[0]).abs() <= tolerance && row.iter().enumerate().all(|(i, r)| i == edge || bb[2] <= r[0] || bb[0] >= r[2]);
+                    fits_outer |= fits;
+                    fits && row
+                        .iter()
+                        .enumerate()
+                        .any(|(i, col)| i != edge && omitted.iter().any(|r| r[0] < col[2] + tolerance && r[2] > col[0] - tolerance))
+                })
+            });
+            // A complete single-cell row above the table can be prose aligned with its first column.
+            if !fits_outer || (left_out && !clipped) {
+                return None;
+            }
+            if clipped {
+                counted -= 1;
+            }
+        }
+        if (multi as f32) < counted as f32 * ROW_CELLS {
+            return None;
+        }
+
+        // Infer columns from both edges of source cells. A right-aligned value can start at
+        // a different x without creating another column.
+        let column_bounds = bounds.iter().filter(|row| row.len() >= 2).flatten();
+        // Use the smallest word-gap tolerance so taller cells cannot merge edges for shorter cells.
+        let column_tolerance = column_bounds.clone().map(|bb| (bb[3] - bb[1]) * WORD_GAP).fold(f32::INFINITY, f32::min);
+        let mut columns: Vec<_> = column_bounds.map(|bb| (bb[0], bb[2])).collect();
+        columns.sort_by(|a, b| a.1.total_cmp(&b.1).then_with(|| b.0.total_cmp(&a.0)));
+        columns.dedup_by(|a, b| a.1 - b.1 <= column_tolerance);
+        columns.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
+        columns.dedup_by(|a, b| a.0 - b.0 <= column_tolerance);
+
+        let mut pad = |row: &mut Vec<Vec<usize>>, left: f32, right: f32, tolerance: f32| {
+            let start = columns.partition_point(|&(x, _)| x <= left + tolerance);
+            let mut last = left;
+            for &(x, end) in columns[start..].iter().take_while(|&&(x, _)| x < right - tolerance) {
+                if x > last + tolerance && end <= right - tolerance {
+                    remaining_cells = remaining_cells.checked_sub(1)?;
+                    row.push(Vec::new());
+                    last = x;
+                }
+            }
+            Some(())
+        };
+        let row_count = rows.len();
+        for (index, (row, boxes)) in rows.iter_mut().zip(&bounds).enumerate() {
+            let mut cells = std::mem::take(row).into_iter();
+            if index > 0 && index + 1 < row_count {
+                // Only interior rows are fully covered by a drag.
+                let first = boxes.first()?;
+                let tolerance = (first[3] - first[1]) * WORD_GAP;
+                let rtl = cells.as_slice().iter().all(|cell| cell.iter().any(|&i| self.glyphs[i].text.chars().any(is_rtl)));
+                if rtl {
+                    pad(row, first[2], f32::INFINITY, tolerance)?;
+                } else {
+                    pad(row, f32::NEG_INFINITY, first[0], tolerance)?;
+                }
+            }
+            row.extend(cells.next());
+            for (pair, cell) in boxes.windows(2).zip(cells) {
+                let (left, right) = if pair[0][0] <= pair[1][0] { (pair[0], pair[1]) } else { (pair[1], pair[0]) };
+                let tolerance = (left[3] - left[1]).max(right[3] - right[1]) * WORD_GAP;
+                pad(row, left[2], right[0], tolerance)?;
+                row.push(cell);
+            }
+        }
+        Some(rows)
+    }
+
+    /// The selected glyphs of each line, with their box: (glyphs, bbox), and whether any selected glyph does not run
+    /// horizontally. A line is cut where a gap wider than one run of text can hold separates two glyphs (`arrange` joins
+    /// runs on one baseline into a line, as table cells are), so cells keep their tab.
+    fn selection_lines(&self, glyphs: &[usize]) -> (Vec<SelectedLine>, bool) {
+        let mut lines: Vec<SelectedLine> = Vec::new();
         let mut line_ids: Vec<u32> = Vec::new();
         let mut previous: Option<&TextGlyph> = None;
         for &i in glyphs {
             let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { continue };
-            let apart = previous.is_some_and(|p| {
-                let h = (p.rect[3] - p.rect[1]).max(g.rect[3] - g.rect[1]);
-                g.rect[0] - p.rect[2] >= CELL_GAP * h
-            });
+            let apart = previous.is_some_and(|p| separates_cells(p, g));
             previous = Some(g);
             match (lines.last_mut(), line_ids.last()) {
                 (Some((members, bb)), Some(&l)) if l == line && !apart => {
@@ -742,24 +876,28 @@ impl PageText {
         }
         // Within the layout's own tolerance for reading a glyph as unturned.
         let vertical = glyphs.iter().any(|&i| self.glyphs.get(i).is_some_and(|g| g.direction[1].abs() > WORD_GAP));
-        let piece = |members: &[usize]| {
-            let mut s = String::new();
-            let mut prev: Option<usize> = None;
-            for &i in members {
-                let Some(g) = self.glyphs.get(i) else { continue };
-                let gap = self.space_before.get(i).copied().unwrap_or(false) || prev.and_then(|p| p.checked_add(1)) != Some(i);
-                if prev.is_some() && gap {
-                    s.push(' ');
-                }
-                s.push_str(&g.text);
-                prev = Some(i);
+        (lines, vertical)
+    }
+
+    /// The text of one cell: its glyphs, with a space where the text layer has one or the glyphs are not neighbours.
+    fn cell_text(&self, members: &[usize]) -> String {
+        let mut s = String::new();
+        let mut prev: Option<usize> = None;
+        for &i in members {
+            let Some(g) = self.glyphs.get(i) else { continue };
+            let gap = self.space_before.get(i).copied().unwrap_or(false) || prev.and_then(|p| p.checked_add(1)) != Some(i);
+            if prev.is_some() && gap {
+                s.push(' ');
             }
-            s
-        };
-        if vertical {
-            return lines.iter().map(|(members, _)| piece(members)).collect::<Vec<_>>().join("\n");
+            s.push_str(&g.text);
+            prev = Some(i);
         }
-        // Rows: a line joins the row whose first line its vertical centre falls within.
+        s
+    }
+
+    /// Rows: a line joins the row whose first line its vertical centre falls within. The lines of a row, left to right
+    /// (right to left in a row of right-to-left text), as their glyphs.
+    fn row_cells(&self, lines: &[SelectedLine]) -> Vec<Vec<Vec<usize>>> {
         let mut order: Vec<usize> = (0..lines.len()).collect();
         order.sort_by(|a, b| {
             let cy = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| (bb[1] + bb[3]) / 2.0);
@@ -782,18 +920,27 @@ impl PageText {
                 let x = |k: usize| lines.get(k).map_or(0.0, |(_, bb)| bb[0]);
                 if right_to_left { x(*b).total_cmp(&x(*a)) } else { x(*a).total_cmp(&x(*b)) }
             });
-            let cells: Vec<String> = members.iter().filter_map(|&k| lines.get(k)).map(|(m, _)| piece(m)).collect();
-            out.push(cells.join("\t"));
+            out.push(members.iter().filter_map(|&k| lines.get(k)).map(|(m, _)| m.clone()).collect());
         }
-        out.join("\n")
+        out
     }
 }
+
+fn separates_cells(left: &TextGlyph, right: &TextGlyph) -> bool {
+    let height = (left.rect[3] - left.rect[1]).max(right.rect[3] - right.rect[1]);
+    right.rect[0] - left.rect[2] >= CELL_GAP * height
+}
+
+/// The selected glyphs of one line (or one cell of it) and their box.
+type SelectedLine = (Vec<usize>, [f32; 4]);
 
 /// Line heights above and below a point (or a one-row drag) looked over for a gutter.
 const GUTTER_ROWS: f32 = 4.0;
 /// The share of a row selection's visual rows that must have cells side by side for the rows to be
 /// a table's: a column of running text beside a sidebar has such cells on only some of its rows.
 const ROW_CELLS: f32 = 0.75;
+/// Bound the table before clipboard serialization, matching the export span limit.
+const MAX_TABLE_CELLS: usize = 20_000;
 /// A gap of this many line heights between two glyphs of a row parts two cells (a word gap is
 /// about a third of a line height).
 const ROW_CELL_GAP: f32 = 2.0;

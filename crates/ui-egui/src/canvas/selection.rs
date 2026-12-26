@@ -409,10 +409,9 @@ impl DocView {
     }
 
     /// The selection's page, its text layer and the selected glyphs in copy order, for Copy with
-    /// formatting. `None` after Select All of the document, for a column selection or a table's
-    /// rows, which copy plain text (rows and tab-separated cells are not paragraphs), and for a
-    /// selection across pages, whose formatted copy would hold one page of it: it copies plain
-    /// text, every page's.
+    /// formatting as paragraphs. Table rows are handled by [`Self::selected_table_glyphs`].
+    /// Select All of the document, column selections and selections across pages copy plain text.
+    /// This returns `None` for all of those selections.
     pub(crate) fn selected_glyphs(&self) -> Option<(usize, Arc<PageText>, Vec<usize>)> {
         if self.session.all_text {
             return None;
@@ -422,13 +421,27 @@ impl DocView {
         let texts = self.doc_texts();
         let source = texts.app(s.page)?;
         let FwSpan::Run { anchor, head, end_x, .. } = s.span else { return None };
-        // A table's rows, like a column, are tab-separated cells.
+        // Table rows take the separate table copy path.
         if end_x.and_then(|x| source.rows_between(anchor, head, x)).is_some() {
             return None;
         }
         let from = anchor.min(head);
         let to = anchor.max(head).saturating_add(1).min(t.glyphs.len());
         Some((s.page, t.clone(), source.keep((from..to).collect())))
+    }
+
+    /// The selection's page, its text layer and the glyphs of a table's rows (the selection by rows a drag across a
+    /// table's columns makes, whose plain text is tab-separated cells), for Copy with formatting as a table. `None`
+    /// for any other selection, which [`Self::selected_glyphs`] covers.
+    pub(crate) fn selected_table_glyphs(&self) -> Option<(usize, Arc<PageText>, Vec<usize>)> {
+        if self.session.all_text {
+            return None;
+        }
+        let s = self.session.text.selection.filter(|s| s.pages().start() == s.pages().end())?;
+        let t = self.session.texts.get(&s.page)?;
+        let FwSpan::Run { anchor, head, end_x, .. } = s.span else { return None };
+        let rows = self.doc_texts().app(s.page)?.rows_between(anchor, head, end_x?)?;
+        Some((s.page, t.clone(), rows))
     }
 
     /// Select every page without navigating; shared by Organize and the Pages sidebar.

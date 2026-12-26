@@ -41,6 +41,9 @@ pub struct ClipSpan {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ClipText {
     pub paragraphs: Vec<Vec<ClipSpan>>,
+    /// Empty for running text. For a copied table, the paragraphs are its cells in reading order and
+    /// row `r` holds `rows[r]` of them (an empty cell is an empty paragraph).
+    pub rows: Vec<usize>,
     pub truncated: bool,
 }
 
@@ -52,13 +55,15 @@ pub struct ClipBuilder {
     /// The separator owed before the next piece in this paragraph (a space or a line break).
     pending: Option<char>,
     new_paragraph: bool,
+    /// Cells in the row being built ([`Self::cell`]).
+    row_cells: usize,
     spans: usize,
     bytes: usize,
 }
 
 impl Default for ClipBuilder {
     fn default() -> Self {
-        Self { out: ClipText::default(), pending: None, new_paragraph: true, spans: 0, bytes: 0 }
+        Self { out: ClipText::default(), pending: None, new_paragraph: true, row_cells: 0, spans: 0, bytes: 0 }
     }
 }
 
@@ -81,6 +86,30 @@ impl ClipBuilder {
     pub fn paragraph(&mut self) {
         self.new_paragraph = true;
         self.pending = None;
+    }
+
+    /// The next piece starts a table cell, in the row being built ([`Self::row`] ends it). A builder
+    /// holds either paragraphs or cells, not both. Refused, like a piece, once a cap is reached.
+    pub fn cell(&mut self) {
+        if self.out.truncated {
+            return;
+        }
+        if self.out.paragraphs.len() >= MAX_CLIP_SPANS {
+            self.out.truncated = true;
+            return;
+        }
+        self.out.paragraphs.push(Vec::new());
+        self.new_paragraph = false;
+        self.pending = None;
+        self.row_cells += 1;
+    }
+
+    /// The row being built ends here (a row with no cell is not kept).
+    pub fn row(&mut self) {
+        if self.row_cells > 0 {
+            self.out.rows.push(self.row_cells);
+            self.row_cells = 0;
+        }
     }
 
     /// Append `text` in `style`. Returns `false` once a cap is reached; nothing more is kept.
@@ -126,7 +155,8 @@ impl ClipBuilder {
         true
     }
 
-    pub fn finish(self) -> ClipText {
+    pub fn finish(mut self) -> ClipText {
+        self.row();
         self.out
     }
 }
@@ -188,6 +218,9 @@ fn safe_family(family: &str) -> Option<String> {
 /// space, at a paragraph's start or after a break, across runs too) is `&nbsp;`. Never longer
 /// than the cap: a paragraph or run that would pass it ends the fragment.
 pub fn clip_html(text: &ClipText) -> (String, bool) {
+    if !text.rows.is_empty() {
+        return table_html(text);
+    }
     const OPEN: &str = "<p style=\"margin:0\">";
     const CLOSE: &str = "</p>\n";
     let fits = |len: usize, more: usize| len.saturating_add(more).saturating_add(CLOSE.len()) <= MAX_CLIP_HTML_BYTES;
@@ -213,6 +246,35 @@ pub fn clip_html(text: &ClipText) -> (String, bool) {
         p.push_str(CLOSE);
         out.push_str(&p);
     }
+    (out, false)
+}
+
+/// A copied table as HTML: `<table>` with a `<tr>` per row and a `<td>` per cell, each cell's runs as
+/// [`clip_html`] writes them. Never longer than [`MAX_CLIP_HTML_BYTES`]: a row that would pass it
+/// ends the table, so a table is never cut inside a row; empty when not even the first row fits.
+fn table_html(text: &ClipText) -> (String, bool) {
+    const OPEN: &str = "<table>\n";
+    const CLOSE: &str = "</table>\n";
+    let mut out = String::from(OPEN);
+    let mut cells = text.paragraphs.iter();
+    for &n in &text.rows {
+        let mut tr = String::from("<tr>");
+        for spans in cells.by_ref().take(n) {
+            // A cell's first space would collapse.
+            let mut space_before = true;
+            tr.push_str("<td>");
+            for span in spans {
+                tr.push_str(&span_html(span, &mut space_before));
+            }
+            tr.push_str("</td>");
+        }
+        tr.push_str("</tr>\n");
+        if out.len().saturating_add(tr.len()).saturating_add(CLOSE.len()) > MAX_CLIP_HTML_BYTES {
+            return if out.len() == OPEN.len() { (String::new(), true) } else { (out + CLOSE, true) };
+        }
+        out.push_str(&tr);
+    }
+    out.push_str(CLOSE);
     (out, false)
 }
 
@@ -420,14 +482,99 @@ mod tests {
         assert!(clip.truncated);
         assert!(clip.paragraphs.iter().flatten().map(|s| s.text.len()).sum::<usize>() <= MAX_CLIP_TEXT_BYTES);
         // HTML: escaping grows text up to sixfold; the writer still stops at its cap.
-        let big = ClipText { paragraphs: vec![vec![ClipSpan { text: "<".repeat(1 << 20), style: a.clone() }]; 8], truncated: false };
+        let big = ClipText { paragraphs: vec![vec![ClipSpan { text: "<".repeat(1 << 20), style: a.clone() }]; 8], ..ClipText::default() };
         let (html, cut) = clip_html(&big);
         assert!(cut, "the cut is reported");
         assert!(html.len() <= MAX_CLIP_HTML_BYTES && html.ends_with("</p>\n"), "{}", html.len());
         assert!(html.len() > MAX_CLIP_HTML_BYTES / 2);
         // Empty paragraphs count against the cap too.
-        let empty = ClipText { paragraphs: vec![Vec::new(); MAX_CLIP_HTML_BYTES / 20], truncated: false };
+        let empty = ClipText { paragraphs: vec![Vec::new(); MAX_CLIP_HTML_BYTES / 20], ..ClipText::default() };
         let (html, cut) = clip_html(&empty);
         assert!(cut && html.len() <= MAX_CLIP_HTML_BYTES, "{}", html.len());
+    }
+
+    /// A table of `rows` of `cells` as the builder takes them: one `cell` call per cell, one `row` call per row.
+    fn table(rows: &[&[&str]]) -> ClipText {
+        let mut b = ClipBuilder::new();
+        for row in rows {
+            for cell in *row {
+                b.cell();
+                b.push(cell, &ClipStyle::default());
+            }
+            b.row();
+        }
+        b.finish()
+    }
+
+    #[test]
+    fn a_table_is_a_row_per_tr_and_a_td_per_cell_with_escaped_text() {
+        let clip = table(&[&["A&B", "<x>", "3"], &["d", "e>", "f"]]);
+        assert_eq!(clip.rows, [3, 3]);
+        let (html, cut) = clip_html(&clip);
+        assert!(!cut);
+        assert_eq!(html.matches("<tr>").count(), 2, "{html}");
+        assert_eq!(html.matches("<td>").count(), 6, "{html}");
+        let td = |c: &str| format!("<td>{c}</td>");
+        let row = |cells: [&str; 3]| format!("<tr>{}</tr>\n", cells.map(td).concat());
+        assert_eq!(html, format!("<table>\n{}{}</table>\n", row(["A&amp;B", "&lt;x&gt;", "3"]), row(["d", "e&gt;", "f"])));
+        assert!(!html.contains("<p"), "a table cell is not a paragraph: {html}");
+    }
+
+    #[test]
+    fn a_cell_keeps_its_styles_and_an_empty_cell_stays_a_cell() {
+        let bold = ClipStyle { bold: true, ..ClipStyle::default() };
+        let mut b = ClipBuilder::new();
+        b.cell();
+        b.push("one", &ClipStyle::default());
+        b.space();
+        b.push("two", &bold);
+        b.cell();
+        b.cell();
+        b.push(" x", &ClipStyle::default());
+        b.row();
+        b.cell();
+        b.push("y", &ClipStyle::default());
+        // The open row is closed by `finish`.
+        let clip = b.finish();
+        assert_eq!(clip.rows, [3, 1]);
+        assert_eq!(
+            clip_html(&clip).0,
+            "<table>\n<tr><td>one <strong>two</strong></td><td></td><td>&nbsp;x</td></tr>\n<tr><td>y</td></tr>\n</table>\n"
+        );
+    }
+
+    #[test]
+    fn a_cut_table_ends_on_a_whole_row_and_stays_within_the_cap() {
+        let mut b = ClipBuilder::new();
+        for _ in 0..MAX_CLIP_SPANS + 5 {
+            b.cell();
+            b.push("c", &ClipStyle::default());
+            b.row();
+        }
+        let clip = b.finish();
+        assert!(clip.truncated);
+        assert_eq!(clip.rows.len(), clip.paragraphs.len(), "every kept cell is in a row");
+        assert!(clip.rows.len() <= MAX_CLIP_SPANS);
+        let big = ClipText {
+            paragraphs: vec![vec![ClipSpan { text: "<".repeat(1 << 20), style: ClipStyle::default() }]; 8],
+            rows: vec![1; 8],
+            truncated: false,
+        };
+        let (html, cut) = clip_html(&big);
+        assert!(cut, "the cut is reported");
+        assert!(html.len() <= MAX_CLIP_HTML_BYTES && html.ends_with("</tr>\n</table>\n"), "{}", html.len());
+        assert!(html.len() > MAX_CLIP_HTML_BYTES / 2);
+        assert_eq!(html.matches("<tr>").count(), html.matches("</tr>").count());
+    }
+
+    #[test]
+    fn without_cells_the_output_is_the_paragraphs_it_was() {
+        let mut b = ClipBuilder::new();
+        b.push("A&B", &ClipStyle::default());
+        b.paragraph();
+        b.push("two", &ClipStyle::default());
+        let clip = b.finish();
+        assert!(clip.rows.is_empty());
+        assert_eq!(clip_html(&clip).0, "<p style=\"margin:0\">A&amp;B</p>\n<p style=\"margin:0\">two</p>\n");
     }
 }
