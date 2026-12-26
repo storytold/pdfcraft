@@ -3629,11 +3629,11 @@ fn caught_reset_limit_cannot_admit_additional_resets() {
 fn af_extract_nums_preserves_digit_strings_and_distinguishes_no_match() {
     let script = r#"
         var parts = AFExtractNums(event.value);
-        event.value = JSON.stringify([parts, AFExtractNums(".75"), AFExtractNums(",03"), AFExtractNums("none"), AFExtractNums(12), AFExtractNums("4\uD8005")]);
+        event.value = JSON.stringify([parts, AFExtractNums(".75"), AFExtractNums(",03"), AFExtractNums("."), AFExtractNums(",x"), AFExtractNums("none"), AFExtractNums(12), AFExtractNums("4\uD8005")]);
     "#;
     let out = go(script, &Event::field("Validate", "qty", "A-007/2\u{00a0}19.00"));
     assert_eq!(out.error, None);
-    assert_eq!(out.value, r#"[["007","2","19","00"],["0","75"],["0","03"],null,["12"],["4","5"]]"#);
+    assert_eq!(out.value, r#"[["007","2","19","00"],["0","75"],["0","03"],["0"],["0"],null,["12"],["4","5"]]"#);
 }
 
 #[test]

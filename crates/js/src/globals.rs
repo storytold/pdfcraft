@@ -419,12 +419,13 @@ fn af_extract_nums(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult
     }
     // A lone surrogate separates groups. Escaping it would invent digits.
     let input = value.to_std_string_lossy();
-    let mut groups = input.split(|c: char| !c.is_ascii_digit()).filter(|part| !part.is_empty()).peekable();
+    let digits = input.split(|c: char| !c.is_ascii_digit()).filter(|part| !part.is_empty());
+    let zero = input.starts_with(['.', ',']).then_some("0");
+    let mut groups = zero.into_iter().chain(digits).peekable();
     if groups.peek().is_none() {
         return Ok(JsValue::null());
     }
-    let zero = input.starts_with(['.', ',']).then_some("0");
-    Ok(JsArray::from_iter(zero.into_iter().chain(groups).map(s), ctx).into())
+    Ok(JsArray::from_iter(groups.map(s), ctx).into())
 }
 
 /// Acrobat's built-in calculation helper, used by the scripts written by its Calculate tab.
