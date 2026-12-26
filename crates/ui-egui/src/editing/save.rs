@@ -37,6 +37,14 @@ struct BrowserSave {
 }
 
 #[cfg(any(target_arch = "wasm32", test))]
+struct HostedSave {
+    receipt: crate::HostSaveReceipt,
+    deadline: web_time::Instant,
+    /// A copy waits for confirmation too, but never replaces the document's saved base.
+    snapshot: Option<DeliverySnapshot>,
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
 struct DeliverySnapshot {
     id: DocId,
     generation: u64,
@@ -91,6 +99,8 @@ pub struct PendingSave {
     /// The browser's save picker, on the web.
     #[cfg(target_arch = "wasm32")]
     browser: Option<BrowserSave>,
+    #[cfg(any(target_arch = "wasm32", test))]
+    hosted: Option<HostedSave>,
 }
 
 impl PendingSave {
@@ -177,6 +187,8 @@ impl PdfCraftApp {
         // anyone who can write the recovery folder can name any file there (#3923). An email
         // attachment's temporary copy asks too: that is the flow's own rule, and
         // `start_save` says why (#10241).
+        #[cfg(any(target_arch = "wasm32", test))]
+        let requested_copy = target == SaveTarget::Copy;
         let target = if not_delivered || unredacted || self.recovered_paths.contains(&id) { SaveTarget::As } else { target };
         let pending = PendingSave {
             key: id,
@@ -188,7 +200,15 @@ impl PdfCraftApp {
             prompt: None,
             #[cfg(target_arch = "wasm32")]
             browser: None,
+            #[cfg(any(target_arch = "wasm32", test))]
+            hosted: None,
         };
+        #[cfg(any(target_arch = "wasm32", test))]
+        if self.host_save.is_some() {
+            // A copy already asks for a destination. Even with redactions it must leave the original dirty.
+            let target = if requested_copy { SaveTarget::Copy } else { target };
+            return self.save_to_host(ctx, pending, &name, target);
+        }
         self.start_save(ctx, pending, name, path, saved, target)
     }
 
@@ -256,13 +276,6 @@ impl PdfCraftApp {
             }
             return false;
         }
-        if let Some(saved) = self.save_to_host(ctx, id, &name, target) {
-            let then = if saved { pending.after.take() } else { pending.failed.take() };
-            if let Some(then) = then {
-                then(self, ctx);
-            }
-            return saved;
-        }
         if target == SaveTarget::InPlace
             && let Some(path) = path
         {
@@ -294,31 +307,63 @@ impl PdfCraftApp {
         false
     }
 
-    /// Deliver through a connected embedding page; `None` leaves an unhosted save to the picker.
+    /// Posting the bytes starts the save. Only a matching receipt can finish it.
     #[cfg(any(target_arch = "wasm32", test))]
-    pub(super) fn save_to_host(&mut self, ctx: &egui::Context, id: DocId, name: &str, target: SaveTarget) -> Option<bool> {
-        self.host_save.as_ref()?;
-        let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) else { return Some(false) };
-        let snapshot = if target == SaveTarget::Copy { None } else { self.delivery_snapshot(id, bytes.clone()) };
-        if target != SaveTarget::Copy && snapshot.is_none() {
-            return Some(false);
-        }
-        // An attachment's tab has no file the page could write back to.
-        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
-        let result = self.host_save.as_ref()?(name, &bytes, save_as);
-        match (result, snapshot) {
-            (Ok(()), None) => Some(true),
-            (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
-            (Err(e), _) => {
-                self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]);
-                Some(false)
+    fn save_to_host(&mut self, ctx: &egui::Context, mut pending: PendingSave, name: &str, target: SaveTarget) -> bool {
+        let id = pending.key;
+        if self.pending_save.is_some() {
+            self.notify_tr("Finish the save in progress before starting another.");
+        } else if let Some((_, bytes)) = self.document_bytes(ctx, id, target, None) {
+            let snapshot = if target == SaveTarget::Copy { None } else { self.delivery_snapshot(id, bytes.clone()) };
+            // An attachment's tab has no file the page could write back to.
+            let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
+            if (target == SaveTarget::Copy || snapshot.is_some())
+                && let Some(deliver) = &self.host_save
+            {
+                match deliver(name, &bytes, save_as) {
+                    Ok(receipt) => {
+                        let wait = std::time::Duration::from_secs(60);
+                        pending.hosted = Some(HostedSave { receipt, deadline: web_time::Instant::now() + wait, snapshot });
+                        self.pending_save = Some(pending);
+                        ctx.request_repaint_after(wait);
+                        return self.host_save_pass(ctx, web_time::Instant::now());
+                    }
+                    Err(e) => self.notify_fmt("Couldn't save {name}: {e}", &[("name", name), ("e", &e)]),
+                }
             }
         }
+        if let Some(failed) = pending.failed.take() {
+            failed(self, ctx);
+        }
+        false
+    }
+
+    #[cfg(any(target_arch = "wasm32", test))]
+    pub(super) fn host_save_pass(&mut self, ctx: &egui::Context, now: web_time::Instant) -> bool {
+        let Some(hosted) = self.pending_save.as_ref().and_then(|p| p.hosted.as_ref()) else { return false };
+        let confirmed = hosted.receipt.confirmed_before(hosted.deadline);
+        if !confirmed && now < hosted.deadline {
+            return false;
+        }
+        let Some(mut pending) = self.pending_save.take() else { return false };
+        let Some(hosted) = pending.hosted.take() else { return false };
+        let saved = if confirmed {
+            hosted.snapshot.is_none_or(|snapshot| self.finish_delivery(ctx, snapshot, None))
+        } else {
+            self.notify_tr("The host did not confirm the save. Try saving again.");
+            false
+        };
+        let then = if saved { pending.after } else { pending.failed };
+        if let Some(then) = then {
+            then(self, ctx);
+        }
+        saved
     }
 
     /// The browser's save picker answered: where the bytes went, a failure or a cancel.
     #[cfg(target_arch = "wasm32")]
     pub(crate) fn save_flow_pass(&mut self, ctx: &egui::Context) {
+        self.host_save_pass(ctx, web_time::Instant::now());
         let Some(ticket) = self.pending_save.as_ref().and_then(|p| p.browser.as_ref()).map(|b| b.ticket) else { return };
         let Some(picked) = self.host.files().take_answer(ticket) else { return };
         let Some(mut pending) = self.pending_save.take() else { return };
@@ -779,11 +824,15 @@ mod delivery_tests {
         let mut app = app();
         let ctx = egui::Context::default();
         let id = app.views[0].id;
-        app.host_save = Some(Box::new(|_, _, _| Ok(())));
+        app.host_save = Some(Box::new(|_, _, _| {
+            let receipt = crate::HostSaveReceipt::default();
+            receipt.confirm();
+            Ok(receipt)
+        }));
         apply_redaction(&mut app, &ctx);
-        assert_eq!(app.save_to_host(&ctx, id, "copy.pdf", SaveTarget::Copy), Some(true));
+        assert!(app.save_view(&ctx, 0, SaveTarget::Copy));
         assert_eq!(app.views[0].redactions_downloaded, 0);
-        assert_eq!(app.save_to_host(&ctx, id, "source.pdf", SaveTarget::InPlace), Some(true));
+        assert!(app.save_view(&ctx, 0, SaveTarget::InPlace));
         assert_eq!(app.views[0].redactions_downloaded, 1);
         assert_eq!(app.views[0].redactions_delivered_lineage, app.session.get(id).unwrap().redaction_lineage());
         app.undo(&ctx);
