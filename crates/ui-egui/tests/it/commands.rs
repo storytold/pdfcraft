@@ -474,6 +474,28 @@ fn cycling_tabs_keeps_page_navigation_on_the_document() {
     }
 }
 
+/// Go to page pressed in the same frame as Ctrl+Tab keeps the keyboard: the tab switch's handoff to
+/// the page view gives way to it.
+#[test]
+fn a_later_command_keeps_the_focus_a_tab_switch_would_take() {
+    let mut h = harness();
+    h.ctx.set_os(OperatingSystem::Mac);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "second.pdf", None, fixture(3)).unwrap();
+    // A page number box above the document is drawn before the page view, so the view would have the last word.
+    pdfcraft_ui_egui::side_panels::command(h.state_mut(), false, &json!({ "rail_controls": "top" })).unwrap();
+    h.run_steps(4);
+    // One frame's input holds both shortcuts, so their commands run in one batch.
+    for (modifiers, key) in [(Modifiers::CTRL, Key::Tab), (Modifiers::MAC_CMD | Modifiers::COMMAND | Modifiers::SHIFT, Key::N)] {
+        for pressed in [true, false] {
+            h.input_mut().events.push(egui::Event::Key { key, physical_key: None, pressed, repeat: false, modifiers });
+        }
+    }
+    h.run_steps(4);
+    assert_eq!(h.state().active, Some(0));
+    assert!(h.ctx.text_edit_focused(), "the page number box keeps the keyboard");
+}
+
 /// Ctrl+Tab and Ctrl+Shift+Tab step through the tabs in the strip's order, wrap around at either
 /// end and include the Combine files tab after the documents (#1542). A Windows or Linux Ctrl
 /// press is both `ctrl` and `command`.

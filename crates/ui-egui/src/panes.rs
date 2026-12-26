@@ -453,11 +453,13 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     app.drain_reveals();
     app.settle_panes(ctx);
-    // A tab off screen runs no page view this frame, so no pass records its gestures.
+    // A tab off screen runs no page view this frame, so no pass records its gestures, and a focus
+    // handoff it has not taken is stale.
     let shown = app.views_on_screen();
     for (i, view) in app.views.iter_mut().enumerate() {
         if !shown.contains(&i) {
             view.left_screen();
+            view.reader_focus_attempts = 0;
         }
     }
 }

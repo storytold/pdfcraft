@@ -272,7 +272,8 @@ pub struct DocView {
     pub(crate) dropped_files: Option<(usize, Vec<craft::ui::runtime::drag::OsFile>)>,
     /// Transient keyboard owner for this document's Pages sidebar.
     pub(crate) pages_focus_id: Option<egui::Id>,
-    /// A keyboard tab switch asks the visible page view for focus once it is drawn.
+    /// A keyboard tab switch asks the visible page view for focus once it is drawn. A later command, or the
+    /// tab leaving the screen, drops the request.
     pub(crate) reader_focus_attempts: u8,
     /// Scale of the thumbnails in the Pages inspector, independent of document and grid zoom.
     thumbnail_zoom: f32,

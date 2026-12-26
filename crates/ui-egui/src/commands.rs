@@ -104,6 +104,10 @@ impl PdfCraftApp {
             self.offer_clip_content(pasted);
         }
         let id = fired.command.id.as_str();
+        // This later command decides where the keyboard goes: drop an earlier tab switch's pending handoff.
+        for view in &mut self.views {
+            view.reader_focus_attempts = 0;
+        }
         // A Save shortcut pressed on one frame fires at the start of the next frame; if another
         // document became active meanwhile, the shortcut belongs to the first document, not the new one.
         if fired.source == craft::ui::runtime::commands::FireSource::Key
