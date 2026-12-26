@@ -14,11 +14,13 @@ workspace = true
 pdfcraft-ui-egui = { workspace = true }
 # The framework, through its facade (contract head): host, platform, automation, pages and quit,
 # and the UI runtime and window policy the window is installed with.
-craft = { workspace = true, features = ["platform", "automation", "pages", "quit", "ui", "window"] }
+craft = { workspace = true, features = ["platform", "automation", "automation-agents", "control-agents", "pages", "quit", "ui", "window"] }
 # Shared nightly-v1 profile isolation, launch protocol, and security fence.
 craft-nightly = { workspace = true }
 # `build_info`: the version and compile-time build label for `--version` and the log.
 pdfcraft-engine = { workspace = true }
+# The agent folders' rules for agents in the open window, the same as `pdfcraft-cli mcp`'s.
+pdfcraft-automation = { workspace = true }
 # `crypto_env`: the cryptography environment the engine opens files with.
 pdfcraft-platform = { workspace = true }
 # wgpu draws; OpenGL (glow) is the fallback when wgpu can't start on an old or unusual GPU or

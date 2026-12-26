@@ -11,6 +11,8 @@ fn session(flags: &[&str], requests: &[Value]) -> Vec<Value> {
     let mut child = Command::new(env!("CARGO_BIN_EXE_pdfcraft-cli"))
         .arg("mcp")
         .args(flags)
+        // A session without a window, whatever this computer's AI-MCP flag says.
+        .env("CRAFT_FLAGS", "-AI-MCP")
         .stdin(Stdio::piped())
         .stdout(Stdio::piped())
         .stderr(Stdio::null())

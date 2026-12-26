@@ -12,7 +12,7 @@ workspace = true
 
 [dependencies]
 # Existing shared ASN.1 codec; PDF signature policy remains local.
-craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "d48df306fb8afb885a5c738d195cf769c90bd6f2" }
+craft-pkcs7 = { version = "0.1.0", git = "https://github.com/storytold/craft-libs", rev = "80474148bbb5f531a9318ab3906484aa20f211c9" }
 pdfcraft-cos = { workspace = true }
 pdfcraft-annot = { workspace = true }
 pdfcraft-content = { workspace = true }
@@ -55,6 +55,9 @@ getrandom = "0.4"
 [target.'cfg(target_os = "windows")'.dependencies]
 # Safe Windows certificate store and CNG signing wrappers (MIT OR Apache-2.0).
 rustls-cng = { version = "0.7.1", default-features = false }
+# Safe read of the store's Friendly Name property (CERT_FRIENDLY_NAME_PROP_ID), which
+# rustls-cng doesn't expose (MIT; issue #7232).
+schannel = "0.1.29"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 # Signing with Keychain identities (MIT OR Apache-2.0).
