@@ -164,8 +164,23 @@ pub fn template_with_data(rows: usize, data: &str) -> String {
 /// a text field, and `…agree[0]`, a check box with on state `1`), plus XFA packets whose
 /// datasets hold `data` (the children of `xfa:data`). No `/NeedsRendering`.
 pub fn static_shell(data: &str) -> Vec<u8> {
+    static_shell_with(data, "")
+}
+
+/// [`static_shell`] as Designer saves a static form: its configuration says
+/// `<dynamicRender>forbidden</dynamicRender>`, so a reader takes its pages as the form even when
+/// its `/Fields` lists no field.
+pub fn designer_static_shell(data: &str) -> Vec<u8> {
+    static_shell_with(
+        data,
+        "<config xmlns=\"http://www.xfa.org/schema/xci/3.1/\"><acrobat><acrobat7><dynamicRender>forbidden</dynamicRender></acrobat7></acrobat></config>",
+    )
+}
+
+/// [`static_shell`] with `config` (a `config` packet, or nothing) ahead of the template.
+fn static_shell_with(data: &str, config: &str) -> Vec<u8> {
     let xdp = format!(
-        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\"><template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"/></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>{data}</xfa:data></xfa:datasets></xdp:xdp>"
+        "<xdp:xdp xmlns:xdp=\"http://ns.adobe.com/xdp/\">{config}<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"/></template><xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data>{data}</xfa:data></xfa:datasets></xdp:xdp>"
     );
     let objs: Vec<Vec<u8>> = vec![
         b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /XFA 5 0 R /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> >> >> >> >>".to_vec(),
