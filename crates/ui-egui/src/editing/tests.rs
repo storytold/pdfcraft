@@ -2,7 +2,7 @@ use super::{SaveTarget, unredacted_file_name};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles, Wake};
+use craft::host::{AppInfo, Host, ManualJobs, Picked, ScriptedFiles, Wake, WriteIntent};
 use egui_kittest::Harness;
 
 #[test]
@@ -88,10 +88,10 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     app.host_save = Some(Box::new(|_, _, _| Err("host rejected".into())));
     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(false));
     assert!(app.session.get(id).unwrap().dirty, "a failed delivery does not mark the document saved");
-    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, bool)>::new()));
+    let received = Arc::new(Mutex::new(Vec::<(String, Vec<u8>, WriteIntent)>::new()));
     let sink = received.clone();
-    app.host_save = Some(Box::new(move |name, bytes, as_copy| {
-        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), as_copy));
+    app.host_save = Some(Box::new(move |name, bytes, intent| {
+        sink.lock().unwrap().push((name.to_owned(), bytes.to_vec(), intent));
         Ok(())
     }));
     assert_eq!(app.save_to_host(&ctx, id, "sample.pdf", SaveTarget::InPlace), Some(true));
@@ -103,7 +103,7 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert!(app.session.get(id).unwrap().dirty, "saving a copy does not mark the original saved");
     let saved = received.lock().unwrap();
     assert_eq!(saved.len(), 3);
-    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", false, true, true));
+    assert_eq!((saved[0].0.as_str(), saved[0].2, saved[1].2, saved[2].2), ("sample.pdf", WriteIntent::Save, WriteIntent::SaveAs, WriteIntent::Copy));
     let mut reopened = pdfcraft_engine::Session::new();
     let opened = reopened.open("saved.pdf", None, Arc::new(saved[0].1.clone()), None).unwrap();
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
@@ -120,10 +120,10 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
     let mime = Some("application/pdf".to_string());
     app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime });
     let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
-    let asked = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let asked = Arc::new(Mutex::new(Vec::<WriteIntent>::new()));
     let sink = asked.clone();
-    app.host_save = Some(Box::new(move |_, _, save_as| {
-        sink.lock().unwrap().push(save_as);
+    app.host_save = Some(Box::new(move |_, _, intent| {
+        sink.lock().unwrap().push(intent);
         Ok(())
     }));
 
@@ -134,8 +134,9 @@ fn host_save_of_an_attachment_tab_asks_where_to_go() {
         let id = app.views[index].id;
         assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
     }
+    assert_eq!(app.save_to_host(&ctx, app.views[1].id, "report.pdf", SaveTarget::Copy), Some(true));
     assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
-    assert_eq!(*asked.lock().unwrap(), [true, true, false]);
+    assert_eq!(*asked.lock().unwrap(), [WriteIntent::SaveAs, WriteIntent::SaveAs, WriteIntent::Copy, WriteIntent::Save]);
 }
 
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.

@@ -304,8 +304,12 @@ impl PdfCraftApp {
             return Some(false);
         }
         // An attachment's tab has no file the page could write back to.
-        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
-        let result = self.host_save.as_ref()?(name, &bytes, save_as);
+        let intent = match target {
+            SaveTarget::Copy => WriteIntent::Copy,
+            SaveTarget::InPlace if !self.attachment_tabs.contains(&id) => WriteIntent::Save,
+            SaveTarget::InPlace | SaveTarget::As => WriteIntent::SaveAs,
+        };
+        let result = self.host_save.as_ref()?(name, &bytes, intent);
         match (result, snapshot) {
             (Ok(()), None) => Some(true),
             (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),
