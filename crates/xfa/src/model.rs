@@ -712,7 +712,7 @@ impl Field {
     /// applies: the value stands then.
     pub(crate) fn display_literal(&self, value: &Value) -> Option<String> {
         let picture = self.display_picture.as_deref()?;
-        if !matches!(self.ui, Ui::NumericEdit | Ui::TextEdit) {
+        if self.access != Access::NonInteractive || !matches!(self.ui, Ui::NumericEdit | Ui::TextEdit) {
             return None;
         }
         match value {

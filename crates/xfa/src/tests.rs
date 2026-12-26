@@ -1806,18 +1806,20 @@ fn literal_display_clauses_cover_blank_rich_values_and_field_height() {
     assert_eq!(texts(&form.pages[0]), ["Spaces", "Rich", "Zero"]);
 
     let lines = (1..=10).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\n");
-    let after_y = |picture: &str| {
+    let after_y = |access: &str, picture: &str| {
         let xml = format!(
             r#"{head}
- <field name="grow" access="nonInteractive" w="2in"><ui><textEdit multiLine="1"/></ui><format><picture>{picture}</picture></format></field>
+ <field name="grow" access="{access}" w="2in"><ui><textEdit multiLine="1"/></ui><format><picture>{picture}</picture></format></field>
  <draw name="after" w="2in" h="0.3in"><value><text>AFTER</text></value></draw>
 </subform></template>"#
         );
         let form = layout_xml(&xml).unwrap();
         form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { s.text.contains("AFTER").then_some(s.baseline) } else { None }).unwrap()
     };
-    let plain = after_y("null{}");
-    let grown = after_y(&format!("null{{'{lines}'}}"));
+    let literal = format!("null{{'{lines}'}}");
+    let plain = after_y("nonInteractive", "null{}");
+    let grown = after_y("nonInteractive", &literal);
+    assert_eq!(after_y("open", &literal), after_y("open", "null{}"));
     assert!(grown > plain + 60.0, "the following draw starts below the literal's lines: {grown} vs {plain}");
 }
 
