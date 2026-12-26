@@ -158,6 +158,9 @@ fn reading_preset_controls_reject_duplicates_and_unconfirmed_reset() {
     let mut app = crate::control::new_app();
     let ctx = egui::Context::default();
     app.set_reading_colors(ReadingColors::YELLOW_ON_BLACK);
+    for label in ["Custom", "Off", "Black on white", "White on black", "Yellow on black", "Green on black"] {
+        assert!(app.set_option(&ctx, "reading-preset-save", label).is_err());
+    }
     app.set_option(&ctx, "reading-preset-save", "Night").unwrap();
     app.set_reading_colors(ReadingColors::GREEN_ON_BLACK);
     assert!(app.set_option(&ctx, "reading-preset-save", " Night ").is_err());
@@ -171,6 +174,20 @@ fn reading_preset_controls_reject_duplicates_and_unconfirmed_reset() {
     assert_eq!(app.reading_colors, ReadingColors::GREEN_ON_BLACK);
     app.set_option(&ctx, "reading-preset-reset", "confirm").unwrap();
     assert!(app.set_option(&ctx, "reading-preset-select", "Day").is_err());
+}
+
+#[test]
+fn open_preferences_preserves_reading_presets_saved_by_commands() {
+    let mut app = crate::control::new_app();
+    app.set_reading_colors(ReadingColors::YELLOW_ON_BLACK);
+    let mut h = preferences(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "reading-preset-save", "Night").unwrap();
+    h.run_steps(3);
+    h.state_mut().set_option(&ctx, "reading-preset-select", "Night").unwrap();
+    h.state_mut().set_option(&ctx, "reading-preset-remove", "Night").unwrap();
+    h.run_steps(3);
+    assert!(h.state_mut().set_option(&ctx, "reading-preset-select", "Night").is_err());
 }
 
 #[test]

@@ -161,6 +161,7 @@ impl ReadingPresets {
             && name.chars().count() <= Self::NAME_LIMIT
             && !name.chars().any(char::is_control)
             && !matches!(name, "off" | "custom" | "black-on-white" | "white-on-black" | "yellow-on-black" | "green-on-black")
+            && !matches!(name, "Off" | "Custom" | "Black on white" | "White on black" | "Yellow on black" | "Green on black")
     }
 
     pub(crate) fn can_save(&self, name: &str) -> bool {

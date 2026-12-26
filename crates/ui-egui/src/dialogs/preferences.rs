@@ -252,6 +252,7 @@ struct PrefsDraft {
     reading_presets: crate::settings::ReadingPresets,
     preset_name: String,
     confirm_preset_reset: bool,
+    apply_reading_preset: bool,
     default_mode: Mode,
     view_defaults: ViewDefaults,
     full_screen_fill: bool,
@@ -297,6 +298,7 @@ impl PrefsDraft {
             reading_presets: app.reading_presets.clone(),
             preset_name: String::new(),
             confirm_preset_reset: false,
+            apply_reading_preset: false,
             custom_reading_params: if app.reading_presets.selected.is_none() && app.reading_colors.mode_name() == "custom" {
                 app.reading_colors.params
             } else {
@@ -353,6 +355,7 @@ impl PrefsDraft {
             reading_presets: Default::default(),
             preset_name: String::new(),
             confirm_preset_reset: false,
+            apply_reading_preset: false,
             default_mode: Mode::AllTools,
             view_defaults: ViewDefaults::default(),
             full_screen_fill: true,
@@ -404,6 +407,17 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_date_language(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.date_language = self.session.date_language().map(str::to_owned);
+        }
+    }
+
+    pub(crate) fn sync_open_reading_presets(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            let d = &mut prefs.draft;
+            d.reading_presets = self.reading_presets.clone();
+            d.reading_colors = self.reading_colors;
+            d.custom_reading_colors = d.reading_presets.selected.is_none() && d.reading_colors.mode_name() == "custom";
+            d.confirm_preset_reset = false;
+            d.apply_reading_preset = false;
         }
     }
 
@@ -721,6 +735,7 @@ impl PreferencesModel for Prefs<'_> {
                 } else {
                     let colors = if let Some(params) = d.reading_presets.palettes.get(&id) {
                         d.reading_presets.selected = Some(id);
+                        d.apply_reading_preset = true;
                         pdfcraft_render::ReadingColors { params: Some(*params) }
                     } else if let Some((.., colors)) = reading_presets().into_iter().find(|(name, ..)| *name == id) {
                         colors
@@ -986,8 +1001,9 @@ impl PreferencesDraft for Prefs<'_> {
             self.app.applied_title_bar = Some(title_bar);
         }
         self.app.show_page_edge_shadows = d.show_page_edge_shadows;
-        if self.app.reading_colors != d.reading_colors {
+        if self.app.reading_colors != d.reading_colors || d.apply_reading_preset {
             self.app.set_reading_colors(d.reading_colors);
+            self.draft.apply_reading_preset = false;
         }
         self.app.reading_presets = d.reading_presets;
         self.app.custom_reading_colors = if d.custom_reading_colors { d.reading_colors.params } else { d.custom_reading_params };
