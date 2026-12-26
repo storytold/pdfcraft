@@ -911,6 +911,9 @@ pub struct PageArea {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    /// Local name of a single data record bound to a differently named root subform.
+    /// The form tree and scripts continue to address the subform by its template name.
+    pub record_name: Option<String>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
