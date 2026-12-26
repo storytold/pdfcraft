@@ -108,13 +108,20 @@ impl Layouter<'_> {
             Ui::Barcode => {
                 // The value as text, where the bars would be.
                 self.warn_once("barcode fields show their value as text, not as bars");
-                let value = self
+                let mut value = self
                     .data
                     .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
                     .map(str::to_string)
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {
+                    // Report invalid content at the field (XFA 3.3 p. 422), without
+                    // changing the stored value or including it in the warning.
+                    if f.retail_barcode && !value.bytes().all(|b| b.is_ascii_digit()) {
+                        let name = f.common.name.as_deref().unwrap_or("barcode");
+                        self.warn_once(format!("{name}: EAN and UPC barcodes require digits 0 through 9"));
+                        value.insert_str(0, "[!] ");
+                    }
                     let mut para = fctx.para.clone();
                     para.h_align = HAlign::Center;
                     self.draw_value_text(&Value::Text(value), ui.inset(&f.ui_margin), &fctx.font, &para, &fctx.som)?;

@@ -2864,6 +2864,29 @@ fn top_fields(doc: &Document) -> Vec<(String, pdfcraft_cos::Dict)> {
         .collect()
 }
 
+#[test]
+fn retail_barcodes_flag_non_digits_in_the_displayed_value() {
+    let render = |kind: &str, default: &str, data: &str| {
+        let field = format!(
+            r#"<field name="Product" w="4in" h="0.5in"><ui><barcode type="{kind}"/></ui>
+            <value><text>{default}</text></value></field>"#
+        );
+        let xdp = one_area_form(r#"layout="tb""#, &field).replace("</xdp:xdp>", &format!(
+            r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{data}</form></xfa:data></xfa:datasets></xdp:xdp>"#));
+        let form = layout_xml(&xdp).unwrap();
+        let flagged = form.warnings.iter().any(|w| w.contains("Product") && w.contains("digits"));
+        (texts(&form.pages[0]).concat(), flagged)
+    };
+    for kind in ["EAN8", "ean13", "UpcA", "upcE"] {
+        let (shown, flagged) = render(kind, "12345670", "<Product>12A45670</Product>");
+        assert!(flagged && shown.contains("[!]") && shown.contains("12A45670"), "{kind}: {shown}");
+        assert!(render(kind, "012-345", "").1);
+    }
+    assert_eq!(render("ean8", "wrong", "<Product>12345670</Product>"), ("12345670".into(), false));
+    assert_eq!(render("code128", "A-12", ""), ("A-12".into(), false));
+    assert_eq!(render("ean13", "", ""), (String::new(), false));
+}
+
 /// Choice lists, a password, a signature and pictures in the template become their kinds of
 /// widget, and their AcroForm fields and image XObjects once written.
 #[test]
