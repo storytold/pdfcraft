@@ -34,8 +34,9 @@ pub struct TextLinkScan {
 /// An address written in a page's text.
 #[derive(Clone, Debug, PartialEq)]
 pub struct TextLink {
-    /// Where it is written: one rectangle per line, in view space (points from the displayed
-    /// page's top-left, y down, the space of [`PageText`]).
+    /// The visible pieces of this address, in view space (points from the displayed
+    /// page's top-left, y down, the space of [`PageText`]). On a mixed-direction line
+    /// several rectangles can belong to the same address without making the gap clickable.
     pub rects: Vec<[f32; 4]>,
     /// The address it opens: as written for `http://` and `https://`, `https://` added for
     /// `www.`, and `mailto:` for an email address. Not yet checked: the opener must
