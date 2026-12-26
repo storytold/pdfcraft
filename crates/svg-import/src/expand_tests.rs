@@ -100,8 +100,42 @@ fn references_that_lead_back_are_refused() {
     refused("a marker below its own user", &format!(r#"<g marker-mid="url(#a)">{}</g>"#, a("")));
     refused("a pattern", r##"<pattern id="p"><rect width="1" height="1" fill="url(#p)"/></pattern>"##);
     refused("a pattern that inherits itself", r##"<g fill="url(#p)"><pattern id="p"><rect width="1" height="1"/></pattern></g>"##);
+    let hollow = r##"<pattern id="p"><g fill="url(#p)"/></pattern>"##;
+    refused("a pattern with nothing drawn in it", hollow);
+    refused("the same by inheritance", r##"<g fill="url(#p)"><pattern id="p"><g fill="inherit"/></pattern></g>"##);
     refused("a group", r##"<g id="g"><use href="#g"/></g>"##);
     accepted("one marker used all over", &format!(r#"{}{}"#, a(""), path(r#"marker="url(#a)" marker-mid="url(#a)""#).repeat(50)));
+}
+
+#[test]
+fn paints_of_empty_groups_are_counted() {
+    let body = |n: usize| {
+        let (painted, empty) = (r##"<g fill="url(#l)"/>"##.repeat(n), "<g/>".repeat(n));
+        format!(r#"<pattern id="p">{painted}</pattern><g id="l">{empty}</g>"#)
+    };
+    refused("each painted group is followed to all the empty ones", &body(2_000));
+    accepted("a few", &body(200));
+}
+
+#[test]
+fn text_a_tref_copies_is_counted() {
+    let body = |n: usize, text: usize| {
+        let refs = r##"<tref href="#a"/>"##.repeat(n);
+        format!(r#"<text>{refs}</text><text id="a">{}</text>"#, "x".repeat(text))
+    };
+    refused("a long text copied often", &body(3_000, 256_000));
+    refused("a target looked for in vain through many elements", &body(20_000, 0));
+    accepted("ordinary references", &body(100, 2_000));
+}
+
+#[test]
+fn stylesheets_are_bounded_before_they_are_parsed() {
+    refused("many small sheets", &"<style>a{b:c}</style>".repeat(20_000));
+    let list = |n: usize| format!("<style>{}a{{{}}}</style>", "a,".repeat(n), "b:c;".repeat(n));
+    refused("a declaration list copied for each selector", &list(5_000));
+    accepted("a list of some length", &list(500));
+    let sheet: String = (0..1_000).map(|k| format!(".a{k},.b{k}{{fill:red;stroke:none;font-family:A,B}}")).collect();
+    accepted("a thousand rules with lists", &format!(r#"<style>{sheet}</style><rect class="a7" width="1" height="1"/>"#));
 }
 
 #[test]

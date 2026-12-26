@@ -37,7 +37,8 @@ const INHERITED: [&str; 16] = [
 ];
 /// Steps of selector matching and declaration reading a file may take; the preflight lets a sheet
 /// that parses try five million selectors.
-const MAX_CSS_STEPS: u64 = 1 << 25;
+const MAX_CSS_STEPS: u64 = 1 << 26;
+const TOO_MANY_RULES: &str = "its stylesheet expands to too many rule matches";
 
 /// How often usvg builds what a property refers to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -94,16 +95,27 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
     let left = Cell::new(MAX_CSS_STEPS);
     let mut sheet = StyleSheet::new();
     for style in xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "style") {
-        sheet.parse_more(style.text().unwrap_or(""));
-        // Each sheet sorts all the rules again.
-        spend(&left, len(sheet.rules.len()));
+        let text = style.text().unwrap_or("");
+        // Each sheet sorts all the rules again, and every selector of a comma list gets a copy of
+        // the declarations. The parser cannot be stopped, so the steps are taken before it runs.
+        let copies = count(text, ',').saturating_mul(count(text, ':')).saturating_mul(4);
+        if !spend(&left, copies.saturating_add(len(sheet.rules.len()))) {
+            return Err(TOO_MANY_RULES);
+        }
+        sheet.parse_more(text);
     }
+    // A `tref` looks through the whole file for its target and copies the text in that.
+    let text = xml.descendants().filter(Node::is_text).fold(0u64, |n, t| n.saturating_add(len(t.text().unwrap_or("").len())));
+    let tref = len(xml.descendants().count()) / 64 + text / 256;
     let mut facts = Facts { base: 100.0 * 96.0, ..Facts::default() };
     for node in xml.descendants().filter(Node::is_element) {
-        let own = facts.element(node, &sheet, &left);
+        let mut own = facts.element(node, &sheet, &left);
+        if node.tag_name().name() == "tref" {
+            own.cost = own.cost.saturating_add(tref);
+        }
         facts.own.insert(node.id(), own);
         if left.get() == 0 {
-            return Err("its stylesheet expands to too many rule matches");
+            return Err(TOO_MANY_RULES);
         }
     }
     if facts.inherit && facts.own.values().any(|own| own.refs.iter().any(|r| r.0 == Times::Once)) {
@@ -149,7 +161,7 @@ impl<'a> Facts<'a> {
         let (count, text) = others.fold((0, 0), |(n, t), c| (n + 1, t + c.text().map_or(0, str::len)));
         // usvg copies the element, reads its attributes and matches the rules again for each use.
         own.cost = 1 + count / 2 + len(bytes + text) / 256 + (before - left.get()) / 128;
-        own.shapes = u64::from(SHAPES.contains(&tag));
+        own.shapes = own.shapes.max(u64::from(SHAPES.contains(&tag)));
         own
     }
 
@@ -167,8 +179,14 @@ impl<'a> Facts<'a> {
                 let list = FilterValueListParser::from(value).map_while(Result::ok);
                 own.refs.extend(list.filter_map(|f| if let FilterValue::Url(id) = f { Some((Times::Once, id)) } else { None }));
             }
+            // usvg looks for pattern loops through the paint of every element, drawn or not, so
+            // one that has a paint of another element counts as a shape.
+            "fill" | "stroke" if value.trim() == "inherit" => own.shapes = 1,
             "fill" | "stroke" => match Paint::from_str(value) {
-                Ok(Paint::FuncIRI(id, _)) => own.refs.push((Times::Paint, id)),
+                Ok(Paint::FuncIRI(id, _)) => {
+                    own.refs.push((Times::Paint, id));
+                    own.shapes = 1;
+                }
                 Ok(Paint::ContextFill | Paint::ContextStroke) => self.context = true,
                 _ => {}
             },
@@ -260,6 +278,10 @@ fn arc_vertices(r: f64) -> u64 {
 
 fn len(n: usize) -> u64 {
     u64::try_from(n).unwrap_or(u64::MAX)
+}
+
+fn count(text: &str, c: char) -> u64 {
+    len(text.matches(c).count())
 }
 
 /// Take `steps` from `left`; false once it is spent.
