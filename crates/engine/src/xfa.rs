@@ -447,6 +447,25 @@ pub(crate) fn som_after_removals(som: &str, removals: impl IntoIterator<Item = i
     target
 }
 
+/// Re-key `typed` (values by SOM) after `removals` (instance SOMs, in the order they were
+/// removed): a value in a removed instance is dropped, one in a later instance moves down.
+fn typed_values_after_removals(typed: HashMap<String, String>, removals: &[String]) -> HashMap<String, String> {
+    let removals: Vec<(&str, usize)> = removals.iter().filter_map(|r| indexed_som_tail(r)).collect();
+    if removals.is_empty() {
+        return typed;
+    }
+    typed
+        .into_iter()
+        .filter_map(|(som, value)| {
+            let mut target = Some(som);
+            for (prefix, index) in &removals {
+                shift_som_after_removal(&mut target, prefix, *index);
+            }
+            Some((target?, value))
+        })
+        .collect()
+}
+
 /// Adjust a pending target when a sibling is deleted and its later instances are renumbered.
 fn shift_som_after_removal(target: &mut Option<String>, prefix: &str, removed: usize) {
     let Some((index, suffix)) = target
@@ -604,6 +623,9 @@ struct Runner<'a, 'b> {
     ov_dirty: bool,
     pending: Vec<pdfcraft_xfa::DataOp>,
     pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
+    /// How many of `run.instances_removed` the AcroForm's fields already reflect: the later
+    /// ones renumbered instances after the form was last laid out.
+    removals_laid_out: usize,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
     by_som: Option<HashMap<String, String>>,
@@ -637,6 +659,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         let data = pdfcraft_xfa::data_of(doc);
         let ov = pdfcraft_xfa::overrides(doc);
         let budget_ms = budget_ms.saturating_mul(u64::from(run.time_scale));
+        let removals_laid_out = run.instances_removed.len();
         Runner {
             doc,
             tpl,
@@ -657,6 +680,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov_dirty: false,
             pending: Vec::new(),
             pending_removals: Vec::new(),
+            removals_laid_out,
             field_changes: Default::default(),
             by_som: None,
             objects_by_som: HashMap::new(),
@@ -921,7 +945,12 @@ impl<'a, 'b> Runner<'a, 'b> {
         // Set before the layout: one that fails part way may already have replaced fields.
         self.run.relaid = true;
         self.embedded_changed = false;
-        let report = pdfcraft_xfa::rerender(self.doc, self.tpl).map_err(|e| e.to_string())?;
+        // What was typed into an unbound field stays with its instance: one a script removed takes
+        // its value with it, and those after it, renumbered, keep theirs.
+        let removed = self.run.instances_removed.get(self.removals_laid_out..).unwrap_or_default();
+        let typed = typed_values_after_removals(pdfcraft_xfa::typed_values(self.doc, &crate::xfa_form::xfa_field_data(self.doc), self.tpl), removed);
+        self.removals_laid_out = self.run.instances_removed.len();
+        let report = pdfcraft_xfa::rerender_keeping(self.doc, self.tpl, &typed).map_err(|e| e.to_string())?;
         if report.pages != self.run.page_count {
             // Later scripts read the new page count (`xfa.layout.pageCount()`) from a new session.
             self.run.page_count = report.pages;
@@ -1424,7 +1453,8 @@ pub(crate) fn relayout_changed_text(
     if !reflow {
         return Ok(None);
     }
-    let report = pdfcraft_xfa::rerender(doc, &template).map_err(|e| e.to_string())?;
+    let typed = pdfcraft_xfa::typed_values(doc, &crate::xfa_form::xfa_field_data(doc), &template);
+    let report = pdfcraft_xfa::rerender_keeping(doc, &template, &typed).map_err(|e| e.to_string())?;
     crate::xfa_redraw(doc)?;
     Ok(Some(report.warnings))
 }

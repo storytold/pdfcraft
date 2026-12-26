@@ -695,14 +695,18 @@ impl Field {
         self.common.name.is_some() && !self.data_unbound
     }
 
-    /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
-    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
-    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
+    /// Whether the page shows the value this field holds as drawn text rather than in a widget:
+    /// a non-interactive text, numeric, date or list field. Other kinds keep the template's
+    /// value: an image field's value is drawn as its picture, and a password's must not be drawn
     /// in the clear.
+    pub(crate) fn draws_value_as_text(&self) -> bool {
+        self.access == Access::NonInteractive && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+    }
+
+    /// Whether the page shows this field's data as drawn text: [`Field::draws_value_as_text`]
+    /// for a field that binds data.
     pub(crate) fn draws_data_as_text(&self) -> bool {
-        self.access == Access::NonInteractive
-            && self.binds_data()
-            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+        self.draws_value_as_text() && self.binds_data()
     }
 
     /// Whether the text can determine this field's height.

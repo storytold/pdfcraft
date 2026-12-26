@@ -240,6 +240,9 @@ struct Layouter<'t> {
     preferred_epoch: u64,
     /// What scripts set on page-master content, applied to each page's copy by its own SOM path.
     overrides: Option<&'t crate::script::Overrides>,
+    /// What was typed into the fields that take no part in data binding, by SOM path, when the
+    /// form is laid out again: no data holds it, so without it they would show the template's.
+    typed: Option<&'t HashMap<String, String>>,
     /// The pages' copies of master content that overrides changed, kept for the whole layout so
     /// their addresses stay unique (the measurement cache keys on them).
     master_copies: Vec<Rc<Vec<Node>>>,
@@ -266,17 +269,33 @@ pub(crate) fn subform_instances(tpl: &Template, data: Option<&DataNode>, sf: &Su
 
 /// Lay a template out, with the values and repeat counts of `data` (the `xfa:data` element).
 pub fn layout(tpl: &Template, data: Option<&DataNode>) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, None)
+    layout_inner(tpl, data, None, None)
 }
 
 /// [`layout`], with what scripts set (`ov`) applied to page-master content page by page: a
 /// field hidden on the second page made from a page area is hidden there only. The rest of the
 /// template takes `ov` before this ([`crate::script::apply_overrides`]).
 pub fn layout_with_overrides(tpl: &Template, data: Option<&DataNode>, ov: &crate::script::Overrides) -> Result<Form, XfaError> {
-    layout_inner(tpl, data, Some(ov))
+    layout_inner(tpl, data, Some(ov), None)
 }
 
-fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crate::script::Overrides>) -> Result<Form, XfaError> {
+/// [`layout_with_overrides`], laying out again a form whose fields were filled in: a field that
+/// takes no part in data binding shows what `typed` holds for its SOM path, as it did before.
+pub(crate) fn layout_keeping(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    ov: &crate::script::Overrides,
+    typed: &HashMap<String, String>,
+) -> Result<Form, XfaError> {
+    layout_inner(tpl, data, Some(ov), Some(typed))
+}
+
+fn layout_inner(
+    tpl: &Template,
+    data: Option<&DataNode>,
+    overrides: Option<&crate::script::Overrides>,
+    typed: Option<&HashMap<String, String>>,
+) -> Result<Form, XfaError> {
     let areas = match &tpl.root.page_set {
         Some(ps) if !ps.areas.is_empty() => ps.areas.clone(),
         _ => vec![PageArea {
@@ -327,6 +346,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         preferred_area: None,
         preferred_epoch: 0,
         overrides,
+        typed,
         master_copies: Vec::new(),
     };
     let ctx = Ctx { font: Font::default(), para: Para::default(), som: String::new() };

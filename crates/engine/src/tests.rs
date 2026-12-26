@@ -9123,6 +9123,175 @@ fn a_dynamic_xfa_form_is_saved_without_the_usage_rights_its_layout_voided() {
     }
 }
 
+/// A value typed into a `match="none"` XFA field is the form's own: saving writes it to no data
+/// node, so a same-named data node keeps its value, while a bound field's edit is saved. It used
+/// to overwrite the data node.
+#[test]
+fn an_unbound_xfa_field_edit_is_not_saved_to_the_data() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="memo" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><total>42</total><memo>data memo</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let name = |n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().name.clone();
+    let (total, memo) = (name("total"), name("memo"));
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name == n).unwrap().value.clone();
+    assert_eq!(value(&s, &memo), ["template memo"], "an unbound field opens with its template value");
+    s.apply(id, Edit::SetFieldValue { name: total, value: FieldValue::Text("43".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: memo.clone(), value: FieldValue::Text("typed memo".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).expect("a datasets packet");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].total[0]")), Some("43"), "a bound field's edit is saved");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].memo[0]")), Some("data memo"), "the unbound edit is not");
+    assert_eq!(value(&s, &memo), ["typed memo"], "the open document keeps the typed value");
+}
+
+/// #8648 review: a template whose root subform has no name starts its fields' SOM paths below
+/// the root; an unbound field there is still kept out of the data.
+#[test]
+fn an_unbound_xfa_field_under_a_nameless_root_is_not_saved_to_the_data() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="total" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="memo" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><total>42</total><memo>data memo</memo></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let name = |n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().name.clone();
+    let (total, memo) = (name("total"), name("memo"));
+    s.apply(id, Edit::SetFieldValue { name: total, value: FieldValue::Text("43".into()) }).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: memo, value: FieldValue::Text("typed memo".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).expect("a datasets packet");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("total[0]")), Some("43"), "a bound field's edit is saved");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("memo[0]")), Some("data memo"), "the unbound edit is not");
+}
+
+/// #8648 review: an unbound field on a master page has a SOM path under its page area, not the
+/// root, numbered by page; it stays out of the data on every page, under a named root and a
+/// nameless one alike.
+#[test]
+fn an_unbound_xfa_field_on_a_master_page_is_not_saved_to_the_data() {
+    for root in [r#" name="form""#, ""] {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform{root} layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="2in" w="7.5in" h="8in"/><medium short="8.5in" long="11in"/>
+ <field name="stamp" x="0.5in" y="0.5in" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template stamp</text></value><bind match="none"/></field></pageArea></pageSet>
+ <field name="total" w="2in" h="6in"><ui><textEdit/></ui></field>
+ <field name="other" w="2in" h="6in"><ui><textEdit/></ui></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data/></xfa:datasets></xdp:xdp>"#
+        );
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        let names = |n: &str| s.get(id).unwrap().form.iter().filter(|f| f.name.contains(n)).map(|f| f.name.clone()).collect::<Vec<_>>();
+        let (total, stamps) = (names("total"), names("stamp"));
+        assert!(stamps.len() > 1, "the master page is used for more than one page (root{root}): {stamps:?}");
+        s.apply(id, Edit::SetFieldValue { name: total[0].clone(), value: FieldValue::Text("43".into()) }).unwrap();
+        for stamp in stamps {
+            s.apply(id, Edit::SetFieldValue { name: stamp, value: FieldValue::Text("typed stamp".into()) }).unwrap();
+        }
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved).unwrap();
+        let packets = pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp;
+        assert!(packets.contains(">43<"), "a bound field's edit is saved (root{root})");
+        assert!(!packets.contains("typed stamp"), "the master page's unbound edit is not, on any page (root{root})");
+    }
+}
+
+/// #8648 review: when a page area shares the root's name, a hidden unbound master-page field and
+/// a bound body field can have the same SOM path; the body field's edit is still saved.
+#[test]
+fn a_bound_xfa_field_sharing_a_master_page_fields_path_is_saved() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="form"><contentArea x="0.5in" y="2in" w="7.5in" h="8in"/><medium short="8.5in" long="11in"/>
+ <field name="memo" x="0.5in" y="0.5in" w="2in" h="0.3in" presence="hidden"><ui><textEdit/></ui><bind match="none"/></field></pageArea></pageSet>
+ <field name="memo" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><memo>old memo</memo></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let memos = s.get(id).unwrap().form.iter().filter(|f| f.name.contains("memo")).map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert_eq!(memos.len(), 1, "only the body field has a widget: {memos:?}");
+    s.apply(id, Edit::SetFieldValue { name: memos[0].clone(), value: FieldValue::Text("new memo".into()) }).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&cos).unwrap().unwrap().xdp).expect("a datasets packet");
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].memo[0]")), Some("new memo"), "the bound edit is saved");
+}
+
+/// #8648 review: a value typed into a `match="none"` field is not in the data, so a new layout
+/// (here the one an edit to a field that grows with its text runs) must carry it across, both
+/// for the unbound field that grows itself and for a fixed-height one beside it.
+#[test]
+fn an_unbound_xfa_field_keeps_its_typed_value_across_a_relayout() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb"><pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="story" w="4in"><ui><textEdit multiLine="1"/></ui></field>
+ <field name="memo" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template memo</text></value><bind match="none"/></field>
+ <field name="note" w="4in"><ui><textEdit multiLine="1"/></ui><value><text>template note</text></value><bind match="none"/></field>
+</subform></template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><story>one</story><memo>data memo</memo><note>data note</note></form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("xfa.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let name = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().name.clone();
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().value.clone();
+    let rect = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.contains(n)).unwrap().widgets[0].rect;
+    assert_eq!(value(&s, "note"), ["template note"], "an unbound field opens with its template value");
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "memo"), value: FieldValue::Text("typed memo".into()) }).unwrap();
+    // The unbound field that grows with its text relays the form out itself.
+    // No trailing line break: the layout trims a held value, bound or not.
+    let long_note = ["typed line"; 8].join("\n");
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "note"), value: FieldValue::Text(long_note.clone()) }).unwrap();
+    assert_eq!(value(&s, "note"), std::slice::from_ref(&long_note), "the growing unbound field keeps its own edit");
+    assert_eq!(value(&s, "memo"), ["typed memo"], "and the other unbound field keeps its edit");
+    // A bound field that grows relays it out again; the form did move.
+    let memo_at = rect(&s, "memo");
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "story"), value: FieldValue::Text("many\n".repeat(12)) }).unwrap();
+    assert_ne!(rect(&s, "memo"), memo_at, "the edit laid the form out again");
+    assert_eq!(value(&s, "memo"), ["typed memo"], "the unbound edit survives a relayout");
+    assert_eq!(value(&s, "note"), [long_note], "so does the growing one's");
+    // One the user cleared stays clear: no data holds the template's value either.
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "note"), value: FieldValue::Text(String::new()) }).unwrap();
+    let memo_at = rect(&s, "memo");
+    s.apply(id, Edit::SetFieldValue { name: name(&s, "story"), value: FieldValue::Text("few".into()) }).unwrap();
+    assert_ne!(rect(&s, "memo"), memo_at, "the edit laid the form out again");
+    assert!(value(&s, "note").iter().all(|v| v.is_empty()), "the cleared field stays clear: {:?}", value(&s, "note"));
+}
+
+/// What was typed into an unbound field stays with its row when a script removes an earlier row.
+#[test]
+fn an_unbound_xfa_fields_typed_value_follows_its_row_after_a_removal() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(
+            r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field>"#,
+            r#"<field name="amount" h="0.3in"><ui><numericEdit/></ui></field><field name="memo" w="1in" h="0.3in"><ui><textEdit/></ui><bind match="none"/></field>"#,
+        )
+        .replace(r#"if (table._row.count > 1) { table._row.removeInstance(table._row.count - 1); }"#, r#"table._row.removeInstance(0);"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("memo-rows.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl)), None).unwrap();
+    for _ in 0..2 {
+        s.run_javascript(id, "", Some("addRow")).unwrap();
+    }
+    // The memo fields from the top row down: (name, value).
+    let memos = |s: &Session| {
+        let mut m: Vec<_> = s
+            .get(id)
+            .unwrap()
+            .form
+            .iter()
+            .filter(|f| f.name.starts_with("memo"))
+            .map(|f| (f.widgets[0].rect, f.name.clone(), f.value.clone()))
+            .collect();
+        m.sort_by(|a, b| b.0[3].total_cmp(&a.0[3]));
+        m.into_iter().map(|(_, n, v)| (n, v)).collect::<Vec<_>>()
+    };
+    let rows = memos(&s);
+    assert_eq!(rows.len(), 3, "{rows:?}");
+    for ((name, _), typed) in rows.iter().zip(["first", "second", "third"]) {
+        s.apply(id, Edit::SetFieldValue { name: name.clone(), value: FieldValue::Text(typed.into()) }).unwrap();
+    }
+    s.run_javascript(id, "", Some("removeRow")).unwrap();
+    let left: Vec<_> = memos(&s).into_iter().map(|(_, v)| v).collect();
+    assert_eq!(left, [vec!["second".to_string()], vec!["third".to_string()]], "the first row went with its memo");
+}
+
 /// A dynamic XFA form is laid out from its template on opening (an appended revision, not an
 /// edit), takes values from the datasets, and saves its filled values incrementally.
 #[test]
@@ -9905,6 +10074,23 @@ fn xfa_data_import_on_a_static_form_replaces_every_value_and_pictures_reach_its_
     assert!(d.text_at(&pdfcraft_xfa::som_to_path("form1[0].page1[0].agree[0]")).is_none_or(str::is_empty));
     let xml = String::from_utf8(s.export_data(id, DataFormat::Xml, false, true).unwrap()).unwrap();
     assert!(xml.contains("<name>Bob</name>") && !xml.contains("<agree>1</agree>"), "{xml}");
+}
+
+/// Importing data into a static form leaves a field that takes no part in data binding as it
+/// was: the data replaced was never its value. A bound field the file doesn't name is emptied.
+#[test]
+fn xfa_data_import_on_a_static_form_keeps_an_unbound_fields_value() {
+    let template = r#"<subform name="form1"><subform name="page1"><field name="name"><ui><textEdit/></ui><bind match="none"/></field><field name="agree"><ui><checkButton/></ui></field></subform></subform>"#;
+    let original = Arc::new(pdfcraft_xfa::fixtures::static_shell_with_template(template, "<form1><page1><agree>1</agree></page1></form1>"));
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("static.pdf", None, original, None).expect("opens");
+    let value = |s: &Session, n: &str| s.get(id).unwrap().form.iter().find(|f| f.name.ends_with(n)).map(|f| f.value.clone()).unwrap_or_default();
+    s.apply(id, Edit::SetFieldValue { name: "form1[0].page1[0].name[0]".into(), value: FieldValue::Text("typed".into()) }).unwrap();
+    assert_eq!(value(&s, "name[0]"), vec!["typed".to_string()]);
+    assert_eq!(value(&s, "agree[0]"), vec!["1".to_string()]);
+    s.apply(id, Edit::ImportData { name: "d.xml".into(), bytes: Arc::new(b"<form1><page1/></form1>".to_vec()) }).unwrap();
+    assert_eq!(value(&s, "name[0]"), vec!["typed".to_string()], "the unbound field keeps its value");
+    assert!(value(&s, "agree[0]").is_empty(), "the bound field the file doesn't name is emptied: {:?}", value(&s, "agree[0]"));
 }
 
 /// A click on an XFA check box or radio button runs its change scripts, then its click scripts,

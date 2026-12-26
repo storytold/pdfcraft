@@ -209,8 +209,39 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
     }
+    object_under(&tpl.root.children, rest)
+}
+
+/// The template field a field's SOM path names, as [`template_field`] finds it, and also when the
+/// root subform is unnamed (the layout then starts its fields' SOM paths below the root) and for
+/// a field on a named master page (whose path starts with the page area's name and the page's
+/// number among those made from it). The layout makes pages only from the root's page set. A
+/// path that names both a body field and a master-page field resolves to the body field.
+pub(crate) fn template_field_of_form<'a>(tpl: &'a Template, som: &str) -> Option<&'a Field> {
+    let path = som_to_path(som);
+    let body = if tpl.root.common.name.is_some() {
+        template_field(tpl, som)
+    } else {
+        match object_under(&tpl.root.children, &path) {
+            Some(Node::Field(f)) => Some(&**f),
+            _ => None,
+        }
+    };
+    if body.is_some() {
+        return body;
+    }
+    let ((first, _), rest) = path.split_first()?;
+    let areas = tpl.root.page_set.iter().flat_map(|ps| &ps.areas);
+    areas.filter(|a| a.name.as_deref() == Some(first.as_str())).find_map(|a| match object_under(&a.items, rest) {
+        Some(Node::Field(f)) => Some(&**f),
+        _ => None,
+    })
+}
+
+/// The object a SOM path below the root names, from the root's children.
+fn object_under<'a>(root_children: &'a [Node], rest: &[(String, usize)]) -> Option<&'a Node> {
     let ((last, last_index), inner) = rest.split_last()?;
-    let mut children: &[Node] = &tpl.root.children;
+    let mut children: &[Node] = root_children;
     for (name, index) in inner {
         children = match named_at(children, name, *index, 0)? {
             Node::Subform(sf) => &sf.children,

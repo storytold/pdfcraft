@@ -99,7 +99,8 @@ pub use data::{DataImport, ImportNode, export_data, import_data, parse_data_file
 pub use data::{
     DataNode, DataOp, DataPath, DatasetsWrite, FieldData, FieldDatum, add_data_instances, build_data, clear_password_values, data_path,
     has_password_values, iso_to_pattern, parse_datasets, pattern_to_iso, radio_dataset_value, radio_state_for_item, read_values, read_values_with,
-    remove_data_instance, som_to_path, write_data_ops, write_data_value, write_datasets, write_datasets_reusing, write_datasets_with,
+    remove_data_instance, som_to_path, typed_values, unbound_fields, write_data_ops, write_data_value, write_datasets, write_datasets_reusing,
+    write_datasets_with,
 };
 pub use layout::{Action, BorderShape, Form, Item, MAX_PAGES, Page, Widget, WidgetKind, formatted_value, layout};
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
@@ -109,7 +110,7 @@ pub use picture::typed_date;
 pub use script::{
     FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, embedded_fields,
     field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_scripts,
-    overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
+    overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, rerender_keeping, reset_default, set_overrides, template_of,
 };
 
 #[derive(Debug, thiserror::Error)]
