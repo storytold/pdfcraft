@@ -659,7 +659,7 @@ fn english_keys() -> std::collections::BTreeSet<(String, String)> {
         }
     }
     pdfcraft_engine::catalog::TOOL_CATEGORIES.iter().for_each(|category| add(category.label));
-    let engine: [&[&str]; 9] = [
+    let engine: [&[&str]; 10] = [
         pdfcraft_engine::a11y::WORDINGS,
         pdfcraft_engine::a11y::REPORT_WORDS,
         pdfcraft_engine::pdfa::WORDINGS,
@@ -669,6 +669,7 @@ fn english_keys() -> std::collections::BTreeSet<(String, String)> {
         pdfcraft_engine::EDIT_LABELS,
         pdfcraft_engine::BATCH_LABELS,
         pdfcraft_engine::field_table::WORDINGS,
+        pdfcraft_engine::ocr::remove::WORDINGS,
     ];
     engine.into_iter().flatten().for_each(|s| add(s));
     pdfcraft_engine::sign::AppearanceLabels::default().fields().into_iter().for_each(|(_, label)| add(label));
@@ -678,6 +679,13 @@ fn english_keys() -> std::collections::BTreeSet<(String, String)> {
         keys.extend(rows(app).into_iter().filter(|(context, ..)| context != "@id").map(|(context, source, _)| (context, source)));
     }
     keys
+}
+
+/// The reason a page cannot be cleared is spliced into translated sentences, so translators must
+/// be able to find it.
+#[test]
+fn the_remove_text_refusal_reason_is_a_translation_key() {
+    assert!(english_keys().contains(&(String::new(), pdfcraft_engine::ocr::remove::REFUSED_WHY.to_string())));
 }
 
 /// The translation gaps report (`cargo xtask i18n-report`, a step of `cargo xtask ci`): for
