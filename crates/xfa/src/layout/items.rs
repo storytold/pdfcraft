@@ -79,6 +79,7 @@ pub enum WidgetKind {
         list_box: bool,
         multi: bool,
         editable: bool,
+        commit_on_exit: bool,
     },
     /// A signature field, to be signed in the app.
     Signature,

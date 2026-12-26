@@ -869,6 +869,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
                 list_box: matches!(open, "always" | "multiSelect"),
                 multi: open == "multiSelect",
                 editable: e.attribute("textEntry").is_some_and(|t| t == "1" || t == "true"),
+                commit_on_exit: e.attribute("commitOn") == Some("exit"),
             }
         }
         _ => ChoiceList::default(),

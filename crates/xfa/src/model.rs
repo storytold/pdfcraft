@@ -609,6 +609,8 @@ pub struct ChoiceList {
     pub multi: bool,
     /// `textEntry="1"`: the user may type a value that is not an item.
     pub editable: bool,
+    /// `commitOn="exit"`: defer committing the selection until focus leaves; otherwise commit on selection.
+    pub commit_on_exit: bool,
 }
 
 #[derive(Clone, Debug, PartialEq)]

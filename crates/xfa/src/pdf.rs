@@ -354,7 +354,7 @@ impl Emitter<'_> {
                     d.set(b"AA".to_vec(), Object::Dict(aa));
                 }
             }
-            WidgetKind::Choice { options, list_box, multi, editable } => {
+            WidgetKind::Choice { options, list_box, multi, editable, commit_on_exit } => {
                 d.set(b"FT".to_vec(), Object::name("Ch"));
                 if !list_box {
                     ff |= 1 << 17;
@@ -365,6 +365,9 @@ impl Emitter<'_> {
                 if *multi {
                     ff |= 1 << 21;
                 }
+                // XFA 3.3 p. 486 defaults to commit on selection; only an explicit exit
+                // leaves ISO 32000-2's CommitOnSelChange choice field flag clear.
+                ff |= i64::from(!commit_on_exit) << 26;
                 let opt: Vec<Object> = options
                     .iter()
                     .map(|(saved, shown)| {

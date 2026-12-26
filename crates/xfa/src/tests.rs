@@ -2872,6 +2872,25 @@ fn choice_lists_signatures_passwords_and_pictures_become_fields_and_images() {
     assert_choice_fields_and_picture_streams();
 }
 
+/// A generated choice field tells other PDF readers when to commit a selection.
+#[test]
+fn choice_list_commit_on_converts_to_the_acroform_flag() {
+    let xdp = fields_template("")
+        .replace(r#"<choiceList open="multiSelect"/>"#, r#"<choiceList open="multiSelect" commitOn="exit"/>"#)
+        .replace(r#"<choiceList open="onEntry" textEntry="1"/>"#, r#"<choiceList open="onEntry" textEntry="1" commitOn="select"/>"#);
+    let mut doc = Document::open(Arc::new(shell(&xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let doc = Document::open(Arc::new(write_incremental(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    let fields = pdfcraft_forms_free_fields(&doc);
+    let commits_on_select = |name| {
+        let (_, field) = fields.iter().find(|(n, _)| n == name).unwrap();
+        field.int(b"Ff").unwrap_or(0) & (1 << 26) != 0
+    };
+    assert!(commits_on_select("country"), "select is the XFA default");
+    assert!(commits_on_select("other"), "an explicit select commits on pick");
+    assert!(!commits_on_select("langs"), "an explicit exit waits until focus leaves");
+}
+
 fn assert_choice_widget_layout() {
     let form = layout_xml(&fields_template("")).unwrap();
     let p1 = &form.pages[0];
@@ -2884,12 +2903,13 @@ fn assert_choice_widget_layout() {
             list_box: false,
             multi: false,
             editable: false,
+            commit_on_exit: false,
         }
     );
     assert_eq!(country.value.as_deref(), Some("FR"), "the template default, as a saved value");
     let langs = w.iter().find(|w| w.name == "langs").unwrap();
     assert!(
-        matches!(&langs.kind, WidgetKind::Choice { options, list_box: true, multi: true, editable: false } if options.len() == 3 && options[0] == ("English".into(), "English".into()))
+        matches!(&langs.kind, WidgetKind::Choice { options, list_box: true, multi: true, editable: false, .. } if options.len() == 3 && options[0] == ("English".into(), "English".into()))
     );
     let other = w.iter().find(|w| w.name == "other").unwrap();
     assert!(matches!(&other.kind, WidgetKind::Choice { list_box: false, multi: false, editable: true, .. }));
@@ -2921,7 +2941,7 @@ fn assert_choice_fields_and_picture_streams() {
     let field = |n: &str| fields.iter().find(|(name, _)| name == n).map(|(_, d)| d.clone()).unwrap_or_else(|| panic!("no field {n}"));
     let country = field("country");
     assert_eq!(country.name(b"FT"), Some(b"Ch".as_slice()));
-    assert_eq!(country.int(b"Ff"), Some(1 << 17), "a combo box");
+    assert_eq!(country.int(b"Ff"), Some((1 << 17) | (1 << 26)), "a combo box with the default commit mode");
     let opt = doc.resolve(country.get(b"Opt").unwrap()).as_array().unwrap().clone();
     assert_eq!(opt.len(), 3);
     let pair = doc.resolve(&opt[1]).as_array().unwrap().clone();
@@ -2930,10 +2950,10 @@ fn assert_choice_fields_and_picture_streams() {
     assert_eq!(country.get(b"V").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("FR"));
     assert_eq!(country.get(b"DV").and_then(|v| v.as_string()).map(|s| s.to_text()).as_deref(), Some("FR"));
     let langs = field("langs");
-    assert_eq!(langs.int(b"Ff"), Some(1 << 21), "a multi-select list box");
+    assert_eq!(langs.int(b"Ff"), Some((1 << 21) | (1 << 26)), "a multi-select list box with the default commit mode");
     let opt = doc.resolve(langs.get(b"Opt").unwrap()).as_array().unwrap().clone();
     assert_eq!(opt[0].as_string().unwrap().to_text(), "English", "same shown text and value: a plain string");
-    assert_eq!(field("other").int(b"Ff"), Some((1 << 17) | (1 << 18)), "an editable combo box");
+    assert_eq!(field("other").int(b"Ff"), Some((1 << 17) | (1 << 18) | (1 << 26)), "an editable combo box with the default commit mode");
     assert_eq!(field("pin").int(b"Ff"), Some(1 << 13), "a password field");
     // The signature field is named by its SOM path, under a generated field for each step above it.
     assert!(fields.iter().all(|(name, _)| name != "sign"));
