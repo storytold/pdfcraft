@@ -1353,27 +1353,6 @@ pub fn turn_by_degrees(rect: [f64; 4], degrees: f64) -> Option<[f64; 6]> {
     Some([a, b, cc, d, cx - a * cx - cc * cy, cy - b * cx - d * cy])
 }
 
-/// For a `Do` at `op` that sits alone in `q re W n cm Do Q`: the index of the `re` and the `cm` matrix.
-/// That clip belongs to this image only, so it may move with it. A `cm` this move put before the
-/// `re` earlier (`q cm re W n cm Do Q`) keeps the pattern, so the image can be moved again.
-fn exclusive_clip(ops: &[Op], op: usize) -> Option<(usize, Matrix)> {
-    let at = op.checked_sub(4)?;
-    let mut q = at.checked_sub(1)?;
-    while ops.get(q)?.is("cm") {
-        q = q.checked_sub(1)?;
-    }
-    let ok = ops.get(q)?.is("q")
-        && ops.get(at)?.is("re")
-        && (ops.get(at + 1)?.is("W") || ops.get(at + 1)?.is("W*"))
-        && ops.get(at + 2)?.is("n")
-        && ops.get(at + 3)?.is("cm")
-        && ops.get(op + 1)?.is("Q");
-    if !ok {
-        return None;
-    }
-    Some((at, Matrix(ops.get(at + 3)?.nums::<6>()?)))
-}
-
 /// The `q cm … Q` whose only content after its `cm` is `start..=end` (a `Do`, or a balanced
 /// `q … Q` scope), with the index and value of that `cm`. Another transform of the same
 /// placement is folded into it, so repeated moves and resizes don't nest one more `q` each.
@@ -1390,13 +1369,6 @@ fn enclosing_transform(ops: &[Op], start: usize, end: usize, hidden: usize) -> O
     }
     let m = Matrix(cm.nums::<6>()?);
     m.0.iter().all(|v| v.is_finite()).then_some((at, m))
-}
-
-/// The `cm` to put before the clip so that user-space transform `t` also moves the clip:
-/// the clip is drawn in the CTM before the image's own `cm` (`cm` · that = `draw`).
-fn clip_matrix(draw: Matrix, cm: Matrix, t: Matrix) -> Option<Matrix> {
-    let outer = cm.invert()?.then(&draw);
-    Some(outer.then(&t).then(&outer.invert()?))
 }
 
 pub(crate) fn is_entire_page_wrapped(ops: &[Op]) -> bool {
@@ -1578,7 +1550,7 @@ impl ExtendedGStateTracker {
             b"ri" => self.current_state.rendering_intent = op.name(0).map(<[u8]>::to_vec),
             b"q" => {
                 if self.stack.len() >= 4096 {
-                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+                    return Err(EditError::Invalid("the image graphics state is nested too deeply".into()));
                 }
                 self.stack.push((self.current_state.clone(), std::rc::Rc::clone(&self.active_gs_ops)));
             }
@@ -1653,7 +1625,7 @@ impl DrawingStateTracker {
         match op.op.as_slice() {
             b"q" => {
                 if self.stack.len() >= 4096 {
-                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+                    return Err(EditError::Invalid("the image graphics state is nested too deeply".into()));
                 }
                 self.stack.push(self.current.clone());
             }
@@ -1775,7 +1747,7 @@ pub(crate) fn extract_scope_state(ops: &[Op], start: usize, target: usize, initi
         match op.op.as_slice() {
             b"q" => {
                 if depth >= 4096 {
-                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
+                    return Err(EditError::Invalid("the image graphics state is nested too deeply".into()));
                 }
                 depth = depth.saturating_add(1);
             }
@@ -2354,6 +2326,10 @@ struct ImageScopes {
     /// The CTM at the `Do`, and whether a clip applies there.
     placement: Matrix,
     clipped: bool,
+    /// An enclosing scope holding this image was skipped because a path escaped its `Q`.
+    unsafe_scope: bool,
+    /// A clip was set inside the single-image scope that the path guard skipped.
+    private_clip: bool,
 }
 
 impl ImageScopes {
@@ -2377,23 +2353,43 @@ impl ImageScopes {
 /// still open at op `hidden` ([`crate::text::first_op_after_damage`]) holds a stream that wasn't
 /// read, which may paint there: it counts as painting something else.
 fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<ImageScopes, EditError> {
+    image_scopes_of(ops, &std::collections::BTreeSet::from([target]), done, hidden)?
+        .remove(&target)
+        .ok_or_else(|| EditError::Invalid("the image operation is missing".into()))
+}
+
+/// [`image_scopes`] for every `Do` in `targets`, from one pass over the operators: a scope
+/// belongs to a target when that `Do` is the only thing it paints.
+fn image_scopes_of(
+    ops: &[Op],
+    targets: &std::collections::BTreeSet<usize>,
+    done: &str,
+    hidden: usize,
+) -> Result<std::collections::BTreeMap<usize, ImageScopes>, EditError> {
     struct Scope {
         start: usize,
         matrix: Matrix,
         inherited_clip: bool,
         inherited_path: bool,
-        selected: bool,
+        /// How many things the page had painted when this scope opened.
+        paint_start: usize,
         other_paint: bool,
+        /// A clip was set while this scope was the innermost one.
+        local_clip: bool,
     }
     let mut stack: Vec<Scope> = Vec::new();
+    let mut paints = 0usize;
+    let mut paint_indices: Vec<usize> = Vec::new();
     let mut matrix = Matrix::IDENTITY;
     let mut clipped = false;
     let mut path = false;
     let mut pending_clip = false;
     let mut text = false;
-    let mut at_image = None;
-    let mut isolated = None;
-    let mut outermost = None;
+    let mut at_image: std::collections::BTreeMap<usize, (Matrix, bool)> = std::collections::BTreeMap::new();
+    let mut isolated: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
+    let mut outermost: std::collections::BTreeMap<usize, (usize, usize, Matrix)> = std::collections::BTreeMap::new();
+    let mut unsafe_scope: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
+    let mut private_clip: std::collections::BTreeSet<usize> = std::collections::BTreeSet::new();
     for (index, op) in ops.iter().enumerate() {
         if index == hidden {
             for scope in &mut stack {
@@ -2402,24 +2398,43 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
         }
         match op.op.as_slice() {
             b"q" => {
-                if stack.len() >= 256 {
-                    return Err(EditError::Invalid("the image graphics state is too deeply nested".into()));
-                }
-                stack.push(Scope { start: index, matrix, inherited_clip: clipped, inherited_path: path, selected: false, other_paint: false });
+                // Deep nesting elsewhere on the page must not block a bare image's move: keep
+                // reading, with the operator count as the bound.
+                stack.push(Scope {
+                    start: index,
+                    matrix,
+                    inherited_clip: clipped,
+                    inherited_path: path,
+                    paint_start: paints,
+                    other_paint: false,
+                    local_clip: false,
+                });
             }
             b"Q" => {
                 if let Some(scope) = stack.pop() {
-                    if scope.selected && !scope.other_paint && !scope.inherited_path {
-                        let found = (scope.start, index, scope.matrix);
-                        if !scope.inherited_clip {
-                            isolated.get_or_insert(found);
+                    // Only an image the scope holds alone, with nothing else drawn in it.
+                    let count = paints.saturating_sub(scope.paint_start);
+                    if count == 1
+                        && let Some(&first_paint) = paint_indices.get(scope.paint_start)
+                        && targets.contains(&first_paint)
+                        && !scope.other_paint
+                    {
+                        if scope.local_clip {
+                            private_clip.insert(first_paint);
                         }
-                        // Scopes close inner first, so the last one recorded is the outermost.
-                        outermost = Some(found);
+                        if !scope.inherited_path && !path {
+                            let found = (scope.start, index, scope.matrix);
+                            if !scope.inherited_clip {
+                                isolated.entry(first_paint).or_insert(found);
+                            }
+                            // Scopes close inner first, so the last one recorded is the outermost.
+                            outermost.insert(first_paint, found);
+                        } else if path {
+                            unsafe_scope.insert(first_paint);
+                        }
                     }
                     matrix = scope.matrix;
                     clipped = scope.inherited_clip;
-                    path = scope.inherited_path;
                     pending_clip = false;
                 }
             }
@@ -2434,30 +2449,46 @@ fn image_scopes(ops: &[Op], target: usize, done: &str, hidden: usize) -> Result<
             b"W" | b"W*" => pending_clip = true,
             _ => {}
         }
-        if index == target {
+        if targets.contains(&index) {
             if text {
                 return Err(EditError::Invalid(format!("an image inside a text object cannot be {done}")));
             }
-            at_image = Some((matrix, clipped));
-            for scope in &mut stack {
-                scope.selected = true;
-            }
-        } else if matches!(
-            op.op.as_slice(),
-            b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
-        ) {
-            for scope in &mut stack {
-                scope.other_paint = true;
-            }
+            at_image.insert(index, (matrix, clipped));
+        }
+        if targets.contains(&index)
+            || matches!(
+                op.op.as_slice(),
+                b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*"
+            )
+        {
+            paint_indices.push(index);
+            paints = paints.saturating_add(1);
         }
         if matches!(op.op.as_slice(), b"n" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*") {
+            if pending_clip && let Some(scope) = stack.last_mut() {
+                scope.local_clip = true;
+            }
             clipped |= pending_clip;
             pending_clip = false;
             path = false;
         }
     }
-    let (placement, clipped) = at_image.ok_or_else(|| EditError::Invalid("the image operation is missing".into()))?;
-    Ok(ImageScopes { isolated, outermost, placement, clipped })
+    let mut out = std::collections::BTreeMap::new();
+    for target in targets {
+        let &(placement, clipped) = at_image.get(target).ok_or_else(|| EditError::Invalid("the image operation is missing".into()))?;
+        out.insert(
+            *target,
+            ImageScopes {
+                isolated: isolated.get(target).copied(),
+                outermost: outermost.get(target).copied(),
+                placement,
+                clipped,
+                unsafe_scope: unsafe_scope.contains(target),
+                private_clip: private_clip.contains(target),
+            },
+        );
+    }
+    Ok(out)
 }
 
 /// A marked-content point identifies only the clipping path written by this editor.
@@ -2466,22 +2497,159 @@ fn crop_marker() -> Op {
     Op::new("MP", vec![Object::Name(b"PdfCraftImageCrop".to_vec())])
 }
 
-fn app_crop_ranges(ops: &[Op], start: usize, target: usize) -> Vec<std::ops::Range<usize>> {
-    let mut ranges = Vec::new();
-    for (index, op) in ops.iter().enumerate().take(target).skip(start) {
-        if !op.is("MP") || op.name(0) != Some(b"PdfCraftImageCrop") {
-            continue;
-        }
-        let path_start = index.saturating_add(1);
-        let mut end = path_start;
-        while end < target && ops.get(end).is_some_and(|o| matches!(o.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re")) {
-            end = end.saturating_add(1);
-        }
-        if end > path_start && ops.get(end).is_some_and(|o| o.is("W") || o.is("W*")) && ops.get(end.saturating_add(1)).is_some_and(|o| o.is("n")) {
-            ranges.push(index..end.saturating_add(2));
+/// How many graphics-state scopes (`q` without its `Q`) are open before operator `before`; the
+/// output scanner's nesting budget is 4096.
+fn save_depth(ops: &[Op], before: usize) -> usize {
+    let mut depth = 0usize;
+    for op in ops.iter().take(before) {
+        if op.is("q") {
+            depth = depth.saturating_add(1);
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
         }
     }
-    ranges
+    depth
+}
+
+/// The deepest graphics-state stack reached while running `start..end`, including the depth
+/// already open before `start`.
+fn max_save_depth(ops: &[Op], start: usize, end: usize) -> usize {
+    let mut depth = save_depth(ops, start);
+    let mut max = depth;
+    for op in ops.iter().take(end.min(ops.len())).skip(start) {
+        if op.is("q") {
+            depth = depth.saturating_add(1);
+            max = max.max(depth);
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
+        }
+    }
+    max
+}
+
+/// The editor crops in `start..target`, and whether any `PdfCraftImageCrop` marker there was not
+/// recognized as a removable crop (its marker sits under an active path, or its path is not a
+/// clip). Callers refuse when the second value is true, even if other crops were recognized.
+fn app_crop_ranges(ops: &[Op], start: usize, target: usize) -> (Vec<std::ops::Range<usize>>, bool) {
+    let mut ranges = Vec::new();
+    let mut incomplete = false;
+    let mut path_active = path_active_before(ops, start);
+    for (index, op) in ops.iter().enumerate().take(target).skip(start) {
+        if op.is("MP") && op.name(0) == Some(b"PdfCraftImageCrop") {
+            let recognized = !path_active && {
+                let path_start = index.saturating_add(1);
+                let mut end = path_start;
+                while end < target && ops.get(end).is_some_and(|o| matches!(o.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re")) {
+                    end = end.saturating_add(1);
+                }
+                end > path_start && ops.get(end).is_some_and(|o| o.is("W") || o.is("W*")) && ops.get(end.saturating_add(1)).is_some_and(|o| o.is("n"))
+            };
+            if recognized {
+                let path_start = index.saturating_add(1);
+                let mut end = path_start;
+                while end < target && ops.get(end).is_some_and(|o| matches!(o.op.as_slice(), b"m" | b"l" | b"c" | b"v" | b"y" | b"h" | b"re")) {
+                    end = end.saturating_add(1);
+                }
+                ranges.push(index..end.saturating_add(2));
+            } else {
+                incomplete = true;
+            }
+        }
+        match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => path_active = true,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => path_active = false,
+            _ => {}
+        }
+    }
+    (ranges, incomplete)
+}
+
+/// Whether a path was being built at `upto` (before the `q` of a scope). The current path is not
+/// part of the graphics state: `q`/`Q` leave it active, and only a path-ending operator clears it.
+fn path_active_before(ops: &[Op], upto: usize) -> bool {
+    let mut active = false;
+    for op in ops.iter().take(upto) {
+        match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" | b"h" => active = true,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" | b"n" => active = false,
+            _ => {}
+        }
+    }
+    active
+}
+
+/// The innermost `q … Q` scope around `target`, including an active trailing path that the
+/// scope reader refuses for transforms.
+fn enclosing_scope(ops: &[Op], target: usize) -> Option<(usize, usize)> {
+    let mut stack = Vec::new();
+    for (index, op) in ops.iter().enumerate().take(target) {
+        if op.is("q") {
+            stack.push(index);
+        } else if op.is("Q") {
+            stack.pop();
+        }
+    }
+    let start = *stack.last()?;
+    let mut depth = 0usize;
+    for (index, op) in ops.iter().enumerate().skip(start) {
+        if op.is("q") {
+            depth += 1;
+        } else if op.is("Q") {
+            depth = depth.saturating_sub(1);
+            if depth == 0 {
+                return Some((start, index));
+            }
+        }
+    }
+    None
+}
+
+/// Whether `op` paints something in the page's operator stream.
+fn is_paint(op: &Op) -> bool {
+    matches!(op.op.as_slice(), b"Do" | b"Tj" | b"TJ" | b"'" | b"\"" | b"sh" | b"BI" | b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*")
+}
+
+/// The CTM at operator `end`, tracking `q`/`Q` and `cm` up to it.
+fn ctm_at(ops: &[Op], end: usize) -> Matrix {
+    let mut matrix = Matrix::IDENTITY;
+    let mut stack = Vec::new();
+    for op in ops.iter().take(end.min(ops.len())) {
+        match op.op.as_slice() {
+            b"q" => stack.push(matrix),
+            b"Q" => {
+                if let Some(saved) = stack.pop() {
+                    matrix = saved;
+                }
+            }
+            b"cm" => {
+                if let Some(m) = op.nums::<6>() {
+                    matrix = Matrix(m).then(&matrix);
+                }
+            }
+            _ => {}
+        }
+    }
+    matrix
+}
+
+/// The enclosing scope of a crop that is private to `target`: it holds exactly one paint (the
+/// target `Do`), closes before unread content at `hidden`, and has an editor crop marker in it.
+fn private_crop_scope(ops: &[Op], target: usize, hidden: usize) -> Option<usize> {
+    let (start, end) = enclosing_scope(ops, target)?;
+    if end >= hidden {
+        return None;
+    }
+    if ops[start.saturating_add(1)..end].iter().filter(|op| is_paint(op)).count() != 1 {
+        return None;
+    }
+    if path_active_before(ops, start) {
+        return None;
+    }
+    let (ranges, incomplete) = app_crop_ranges(ops, start, target);
+    if incomplete || ranges.is_empty() {
+        return None;
+    }
+    Some(start)
 }
 
 /// Remove only crops written by PdfCraft, preserving the document author's clipping paths.
@@ -2489,17 +2657,33 @@ fn remove_image_crop(doc: &mut Document, p: &pdfcraft_model::Page, all: &[Conten
     let pieces = joined(all);
     let ops = pieces.parse().ops;
     let target = img.op;
-    let crops = |hidden| -> Result<Vec<std::ops::Range<usize>>, EditError> {
+    let crops = |hidden| -> Result<(Vec<std::ops::Range<usize>>, bool), EditError> {
         let scope = image_scopes(&ops, target, "cropped", hidden)?;
-        Ok(scope.transform_scope(target).map(|(start, _, _)| app_crop_ranges(&ops, start, target)).unwrap_or_default())
+        if let Some((start, _, _)) = scope.transform_scope(target) {
+            return Ok(app_crop_ranges(&ops, start, target));
+        }
+        if img.has_editor_crop()
+            && let Some(start) = private_crop_scope(&ops, target, hidden)
+        {
+            return Ok(app_crop_ranges(&ops, start, target));
+        }
+        Ok((Vec::new(), false))
     };
-    let crops_there = crops(crate::text::first_op_after_damage(all, &pieces, &ops))?;
+    let incomplete = "the image's PdfCraft crop has a marker that can't be safely removed, so it isn't removed";
+    let (crops_there, incomplete_there) = crops(crate::text::first_op_after_damage(all, &pieces, &ops))?;
+    if incomplete_there {
+        return Err(EditError::Invalid(incomplete.into()));
+    }
     if crops_there.is_empty() {
         // A crop in a scope that closes past a stream not read whole may clip what that stream draws.
         // Enumeration can also see a PdfCraft crop marker whose path (`W q Q n`, for example)
         // scope detection does not treat as a removable crop; say it cannot be removed rather
         // than that no crop exists.
-        return Err(EditError::Invalid(if !crops(ops.len())?.is_empty() {
+        let (all_crops, incomplete_all) = crops(ops.len())?;
+        if incomplete_all {
+            return Err(EditError::Invalid(incomplete.into()));
+        }
+        return Err(EditError::Invalid(if !all_crops.is_empty() {
             "the image's crop may also clip what a content stream that is damaged or can't be decoded draws, so it isn't removed".into()
         } else if img.has_editor_crop() {
             "the image's PdfCraft crop cannot be safely removed from its current scope".into()
@@ -2634,13 +2818,45 @@ fn transform_image(
     // A private path crop moves with its image regardless of intervening state operators.
     // Shared crops retain the existing fixed-clip behavior, preserving neighbouring paint.
     let hidden = crate::text::first_op_after_damage(streams, &pieces, &ops);
-    let (start, end, placement) =
-        image_scopes(&ops, target, "transformed", hidden)?.transform_scope(target).unwrap_or((target, target, Matrix(image.draw_matrix)));
+    let scopes = image_scopes(&ops, target, "transformed", hidden)?;
+    let (start, end, placement) = match scopes.transform_scope(target) {
+        Some(scope) => scope,
+        None if image.has_editor_crop() => return Err(EditError::Invalid("the image crop cannot be moved independently".into())),
+        None if scopes.unsafe_scope && scopes.clipped => {
+            return Err(EditError::Invalid("the image's clip shares a path that escapes its scope; it can't be moved alone".into()));
+        }
+        None if scopes.private_clip => {
+            return Err(EditError::Invalid("the image's clip is set inside its own scope; it can't be moved alone".into()));
+        }
+        None => (target, target, Matrix(image.draw_matrix)),
+    };
     let inverse = placement.invert().ok_or_else(|| EditError::Invalid("the image has no area".into()))?;
     let local = placement.then(&Matrix(transform)).then(&inverse);
     if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
         return Err(EditError::Invalid("the image transform is too large".into()));
     }
+    let placement_ok = |old: Matrix, new: Matrix| -> bool {
+        let expected = old.then(&Matrix(transform));
+        let linear_scale = old.0[..4].iter().chain(&expected.0[..4]).fold(1.0_f64, |m, v| m.max(v.abs()));
+        let linear_tolerance = 1e-7 * linear_scale;
+        let displacement = transform[4].abs().max(transform[5].abs());
+        let translation_tolerance = 1e-7 * displacement.max(1.0);
+        let linear_ok = new.0[..4].iter().zip(&expected.0[..4]).all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= linear_tolerance);
+        let translation_ok =
+            new.0[4..].iter().zip(&expected.0[4..]).all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= translation_tolerance);
+        linear_ok && translation_ok
+    };
+    let verify_direct = || -> Result<(), EditError> {
+        let before = ctm_at(&ops, start);
+        let old = replay_image_ctm(&ops, start, target, before, None, None)
+            .ok_or_else(|| EditError::Invalid("the image transform cannot be read".into()))?;
+        let new = replay_image_ctm(&ops, start, target, local.then(&before), None, None)
+            .ok_or_else(|| EditError::Invalid("the image transform cannot be placed accurately".into()))?;
+        if !placement_ok(old, new) {
+            return Err(EditError::Invalid("the image transform cannot be placed accurately".into()));
+        }
+        Ok(())
+    };
 
     // Already alone in a `q cm … Q` (its own placement, or the wrapper an earlier edit added):
     // change that `cm` in place. The CTM inside is `local · cm · outer` either way.
@@ -2649,6 +2865,14 @@ fn transform_image(
         if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the image transform is too large".into()));
         }
+        let before = ctm_at(&ops, at);
+        let old =
+            replay_image_ctm(&ops, at, target, before, None, None).ok_or_else(|| EditError::Invalid("the image transform cannot be read".into()))?;
+        let new = replay_image_ctm(&ops, at, target, before, Some((at, folded)), None)
+            .ok_or_else(|| EditError::Invalid("the image transform cannot be placed accurately".into()))?;
+        if !placement_ok(old, new) {
+            return Err(EditError::Invalid("the image transform cannot be placed accurately".into()));
+        }
         let changed = crate::text::splice(&pieces, &ops, |index| {
             if index == at { (vec![Op::new("cm", folded.0.map(Object::Real).to_vec())], false) } else { (Vec::new(), true) }
         });
@@ -2656,6 +2880,11 @@ fn transform_image(
         doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), contents))?;
         return Ok(());
     }
+    let scope_at = if start == end { target } else { start };
+    if save_depth(&ops, scope_at) >= 4096 || (start != end && max_save_depth(&ops, start, end) >= 4096) {
+        return Err(EditError::Invalid("the image is nested too deeply to add another isolation scope".into()));
+    }
+    verify_direct()?;
     let changed = crate::text::splice(&pieces, &ops, |index| {
         if index == start {
             let mut out = vec![Op::new("q", vec![]), Op::new("cm", local.0.map(Object::Real).to_vec())];
@@ -2709,9 +2938,25 @@ fn crop_image_impl(
     if !ops.get(target).is_some_and(|op| op.is("Do")) {
         return Err(EditError::Invalid("the image operation could not be located".into()));
     }
-    let (start, end, placement) = image_scopes(&ops, target, "cropped", crate::text::first_op_after_damage(streams, &pieces, &ops))?
-        .transform_scope(target)
-        .unwrap_or((target, target, Matrix(image.draw_matrix)));
+    let hidden = crate::text::first_op_after_damage(streams, &pieces, &ops);
+    let scopes = image_scopes(&ops, target, "cropped", hidden)?;
+    let (start, end, placement) = match scopes.transform_scope(target) {
+        Some(scope) => scope,
+        None if image.has_editor_crop() => {
+            let start = private_crop_scope(&ops, target, hidden)
+                .ok_or_else(|| EditError::Invalid("the image's PdfCraft crop cannot be safely replaced".into()))?;
+            let end = enclosing_scope(&ops, target).map(|(_, end)| end).unwrap_or(start);
+            (start, end, ctm_at(&ops, start))
+        }
+        None => (target, target, Matrix(image.draw_matrix)),
+    };
+    if start == end && save_depth(&ops, target) >= 4096 {
+        return Err(EditError::Invalid("the image is nested too deeply to add a crop scope".into()));
+    }
+    let crop_at = if start == end { target } else { start.saturating_add(1) };
+    if path_active_before(&ops, crop_at) {
+        return Err(EditError::Invalid("the image's crop cannot be added while a path is unfinished".into()));
+    }
     let inverse = placement.invert().ok_or_else(|| EditError::Invalid("the image has no area".into()))?;
     let corners = [(x0, y0), (x1, y0), (x1, y1), (x0, y1)].map(|(x, y)| inverse.apply(x, y));
     if !corners.iter().all(|(x, y)| x.is_finite() && y.is_finite() && x.abs() <= 1e12 && y.abs() <= 1e12) {
@@ -2745,7 +2990,10 @@ fn crop_image_impl(
     };
     clip.insert(0, crop_marker());
     // Replace only our identified crop; an author's path must remain intact.
-    let old_crops = app_crop_ranges(&ops, start, target);
+    let (old_crops, incomplete) = app_crop_ranges(&ops, start, target);
+    if incomplete {
+        return Err(EditError::Invalid("the image's PdfCraft crop has a marker that can't be safely replaced, so it isn't replaced".into()));
+    }
     let insert_at = start.saturating_add(1);
     let changed = crate::text::splice(&pieces, &ops, |index| {
         if start == end && index == target {
@@ -2787,18 +3035,108 @@ pub(crate) fn image_ops(doc: &Document, page: usize, indexes: &[usize]) -> Resul
         .collect()
 }
 
-/// For the `Do` at `index` clipped by a path inside a scope that holds only that image: the
-/// scope's range and the `cm` that moves it by `offset`. None when the clip is shared or absent.
-fn own_clip_scope(ops: &[Op], index: usize, offset: [f64; 2], hidden: usize) -> Result<Option<(usize, usize, Matrix)>, EditError> {
-    // Scopes this can't read are left to the move's other paths, which refuse what they must.
-    let Ok(scopes) = image_scopes(ops, index, "moved", hidden) else { return Ok(None) };
-    let (true, Some((start, end, placement))) = (scopes.clipped, scopes.isolated) else { return Ok(None) };
-    let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
-    let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+/// Replay the graphics-state transforms from `from` through `to`, optionally replacing and/or
+/// inserting one `cm`, starting with `base` as the CTM.
+fn replay_image_ctm(
+    ops: &[Op],
+    from: usize,
+    to: usize,
+    base: Matrix,
+    replace: Option<(usize, Matrix)>,
+    insert: Option<(usize, Matrix)>,
+) -> Option<Matrix> {
+    let mut ctm = base;
+    let mut stack = Vec::new();
+    for i in from..=to {
+        if let Some((at, matrix)) = insert
+            && at == i
+        {
+            ctm = matrix.then(&ctm);
+        }
+        if let Some((at, matrix)) = replace
+            && at == i
+        {
+            if !ops.get(i)?.is("cm") {
+                return None;
+            }
+            ctm = matrix.then(&ctm);
+            continue;
+        }
+        let op = ops.get(i)?;
+        match op.op.as_slice() {
+            b"q" => stack.push(ctm),
+            b"Q" => ctm = stack.pop()?,
+            b"cm" => {
+                let matrix = Matrix(op.nums::<6>()?);
+                matrix.0.iter().all(|v| v.is_finite()).then_some(())?;
+                ctm = matrix.then(&ctm);
+            }
+            _ => {}
+        }
+    }
+    Some(ctm)
+}
+
+/// Whether the final image CTM changed by exactly the requested user-space translation.
+fn image_move_preserved(old: Matrix, new: Matrix, offset: [f64; 2]) -> bool {
+    let expected = old.then(&Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]]));
+    let scale = offset[0].abs().max(offset[1].abs()).max(1.0);
+    let tolerance = 1e-7 * scale;
+    new.0.iter().zip(&expected.0).all(|(a, b)| a.is_finite() && b.is_finite() && (a - b).abs() <= tolerance)
+}
+
+/// Whether folding `fold` (the `cm` index and the matrix replacing it) in place of `old_cm` keeps the final image placement moved by `offset`.
+fn folded_move_preserved(ops: &[Op], from: usize, target: usize, scope: Matrix, fold: (usize, Matrix), enclosing: bool, offset: [f64; 2]) -> bool {
+    let (at, folded) = fold;
+    let (from, base) = if enclosing { (at, ctm_at(ops, at)) } else { (from, scope) };
+    let Some(old) = replay_image_ctm(ops, from, target, base, None, None) else { return false };
+    let Some(new) = replay_image_ctm(ops, from, target, base, Some((at, folded)), None) else { return false };
+    image_move_preserved(old, new, offset)
+}
+
+/// Insert the translation after the leading transforms and before any clip, refusing if that
+/// placement does not preserve the requested move.
+fn insert_move_fallback(
+    ops: &[Op],
+    start: usize,
+    target: usize,
+    scope: Matrix,
+    offset: [f64; 2],
+    inserts: &mut std::collections::BTreeMap<usize, Matrix>,
+    wrapped: &mut std::collections::BTreeSet<usize>,
+) -> Result<(), EditError> {
+    let mut at = if start == target { target } else { start + 1 };
+    if start != target {
+        while at < target && ops.get(at).is_some_and(|op| op.is("cm")) {
+            at += 1;
+        }
+    }
+    // The translation is inserted at `at`; its local basis is the CTM there, not the scope entry.
+    let Some(ctm) = (if at > start { replay_image_ctm(ops, start, at - 1, scope, None, None) } else { Some(scope) }) else {
+        return Err(EditError::Invalid("the image transform cannot be read".into()));
+    };
+    let Some(inverse) = ctm.invert() else {
+        return Err(EditError::Invalid("the image move cannot be placed accurately".into()));
+    };
+    let [a, b, c, d, _, _] = inverse.0;
+    let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
     if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
         return Err(EditError::Invalid("the image move is too large".into()));
     }
-    Ok(Some((start, end, local)))
+    let Some(old) = replay_image_ctm(ops, start, target, scope, None, None) else {
+        return Err(EditError::Invalid("the image transform cannot be read".into()));
+    };
+    let Some(new) = replay_image_ctm(ops, start, target, scope, None, Some((at, local))) else {
+        return Err(EditError::Invalid("the image move cannot be placed accurately".into()));
+    };
+    if !image_move_preserved(old, new, offset) {
+        return Err(EditError::Invalid("the image move cannot be placed accurately".into()));
+    }
+    if start == target {
+        wrapped.insert(at);
+    }
+    inserts.entry(at).or_insert(local);
+    Ok(())
 }
 
 /// Plan all transforms before changing a stream; indexes refer to the original inventory.
@@ -2835,18 +3173,20 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
             return Err(EditError::Invalid("an image inside a text object cannot be moved in a group".into()));
         }
     }
-    // Images alone in their own `q re W n cm Do Q` take the clip with them.
-    let mut clips = std::collections::BTreeMap::new();
-    let mut crop_starts = std::collections::BTreeMap::new();
-    let mut crop_ends = std::collections::BTreeSet::new();
+    // The scopes around every moved image, from one pass: both loops below look at them.
+    let scopes_of = image_scopes_of(&ops, &plans.keys().copied().collect(), "moved", hidden)?;
     let mut folds = std::collections::BTreeMap::new();
+    // An image with no `q … Q` of its own gets one, so the `cm` cannot outlive its `Do`.
+    let mut inserts = std::collections::BTreeMap::new();
+    let mut wrapped = std::collections::BTreeSet::new();
     for image in images.iter().filter(|image| image.has_editor_crop()) {
         let Some(&(_, _, offset)) = plans.get(&image.op) else { continue };
-        let Some((start, end, placement)) = image_scopes(&ops, image.op, "moved", hidden)?.transform_scope(image.op) else {
+        let Some((start, end, placement)) = scopes_of.get(&image.op).and_then(|scopes| scopes.transform_scope(image.op)) else {
             return Err(EditError::Invalid("the image crop cannot be moved independently".into()));
         };
         let inverse = placement.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
-        let local = placement.then(&Matrix::translate(offset[0], offset[1])).then(&inverse);
+        let [a, b, c, d, _, _] = inverse.0;
+        let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
         if !local.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
             return Err(EditError::Invalid("the image move is too large".into()));
         }
@@ -2859,85 +3199,89 @@ pub(crate) fn translate_images(doc: &mut Document, page: usize, indexes: &[usize
         };
         // An enclosing cm is before the captured placement; an inside-scope cm is after it.
         // Their multiplication orders differ when that cm scales or shears a translation.
-        let folded = enclosing_transform(&ops, start, end, hidden)
-            .map(|(at, cm)| (at, local.then(&cm)))
-            .or_else(|| leading_transform().map(|(at, cm)| (at, cm.then(&local))));
-        if let Some((at, folded)) = folded {
+        let enclosing = enclosing_transform(&ops, start, end, hidden).map(|(at, cm)| (at, cm, local.then(&cm), true));
+        let leading = leading_transform().map(|(at, cm)| (at, cm, cm.then(&local), false));
+        let folded = enclosing.or(leading);
+        if let Some((at, _cm, folded, enclosing)) = folded {
             if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
                 return Err(EditError::Invalid("the image move is too large".into()));
             }
-            folds.insert(at, folded);
+            if folded_move_preserved(&ops, start, image.op, placement, (at, folded), enclosing, offset) {
+                folds.insert(at, folded);
+            } else {
+                insert_move_fallback(&ops, start, image.op, placement, offset, &mut inserts, &mut wrapped)?;
+            }
         } else {
-            crop_starts.insert(start, local);
-            crop_ends.insert(end);
+            insert_move_fallback(&ops, start, image.op, placement, offset, &mut inserts, &mut wrapped)?;
         }
         plans.remove(&image.op);
-    }
-    for index in 0..ops.len() {
-        let Some(&(_, placement, offset)) = plans.get(&index) else { continue };
-        let Some((at, cm)) = exclusive_clip(&ops, index) else { continue };
-        let translation = Matrix([1.0, 0.0, 0.0, 1.0, offset[0], offset[1]]);
-        let Some(c) = clip_matrix(placement, cm, translation).filter(|c| c.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12)) else {
-            return Err(EditError::Invalid("the image move is too large".into()));
-        };
-        plans.remove(&index);
-        // A `cm` an earlier move put before the clip takes this move too: `c · prev` is the
-        // same CTM as `prev` followed by another `cm c`, without one more operator per move.
-        let folded = at
-            .checked_sub(1)
-            .and_then(|i| Some((i, c.then(&Matrix(ops.get(i).filter(|op| op.is("cm"))?.nums::<6>()?)))))
-            .filter(|(_, m)| m.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12));
-        match folded {
-            Some((i, m)) => clips.insert(i, (m, false)),
-            None => clips.insert(at, (c, true)),
-        };
-    }
-    // A clip drawn inside a scope that holds only this image (`q re W n cm q gs Do Q Q`) belongs
-    // to it too: the scope moves, not the `Do` alone.
-    for index in plans.keys().copied().collect::<Vec<_>>() {
-        let Some(&(_, _, offset)) = plans.get(&index) else { continue };
-        let Some((start, end, local)) = own_clip_scope(&ops, index, offset, hidden)? else { continue };
-        crop_starts.insert(start, local);
-        crop_ends.insert(end);
-        plans.remove(&index);
-    }
-    // An image already alone in `q cm Do Q` moves by changing that `cm`, not by nesting another.
-    for index in 0..ops.len() {
-        let Some(&(movement, _, _)) = plans.get(&index) else { continue };
-        let Some((at, cm)) = enclosing_transform(&ops, index, index, hidden) else { continue };
-        let folded = movement.then(&cm);
-        if !folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
-            return Err(EditError::Invalid("the image move is too large".into()));
-        }
-        plans.remove(&index);
-        folds.insert(at, folded);
     }
     if plans.keys().any(|index| !ops.get(*index).is_some_and(|op| op.is("Do"))) {
         return Err(EditError::Invalid("a selected image operation is missing".into()));
     }
+    // Move each image together with the clip that belongs to it, by applying the user-space
+    // translation just inside its own graphics-state scope, exactly as a single-image move does.
+    // Folding into the `cm` an earlier move left there keeps repeated moves from adding an
+    // operator each time.
+    for (target, (_, placement, _)) in &plans {
+        let has_editor_crop = images.iter().any(|image| image.op == *target && image.has_editor_crop());
+        let (start, end, scope) = match scopes_of.get(target).and_then(|scopes| scopes.transform_scope(*target)) {
+            Some(scope) => scope,
+            None if has_editor_crop => return Err(EditError::Invalid("the image crop cannot be moved independently".into())),
+            None if scopes_of.get(target).is_some_and(|scopes| scopes.unsafe_scope && scopes.clipped) => {
+                return Err(EditError::Invalid("an image's clip shares a path that escapes its scope; it can't be moved alone".into()));
+            }
+            None if scopes_of.get(target).is_some_and(|scopes| scopes.private_clip) => {
+                return Err(EditError::Invalid("an image's clip is set inside its own scope; it can't be moved alone".into()));
+            }
+            None => (*target, *target, *placement),
+        };
+        let inverse = scope.invert().ok_or_else(|| EditError::Invalid("a selected image has no area".into()))?;
+        let [a, b, c, d, _, _] = inverse.0;
+        let local = Matrix([1.0, 0.0, 0.0, 1.0, a * offset[0] + c * offset[1], b * offset[0] + d * offset[1]]);
+        if let Some((at, cm)) = enclosing_transform(&ops, start, end, hidden) {
+            let folded = local.then(&cm);
+            if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+                if folded_move_preserved(&ops, start, *target, scope, (at, folded), true, offset) {
+                    folds.insert(at, folded);
+                    continue;
+                }
+                insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
+                continue;
+            }
+        }
+        // Just inside the scope: before its clip, or before the `Do` when it has none.
+        let at = if start == end { start } else { start + 1 };
+        let existing = ops.get(at).filter(|op| op.is("cm")).and_then(|op| op.nums::<6>()).map(Matrix);
+        if let Some(cm) = existing {
+            // An in-scope `cm` is applied before the local translation (as the editor-crop
+            // path folds it); `local.then(&cm)` would scale the translation too.
+            let folded = cm.then(&local);
+            if folded.0.iter().all(|v| v.is_finite() && v.abs() <= 1e12) {
+                if folded_move_preserved(&ops, start, *target, scope, (at, folded), false, offset) {
+                    folds.insert(at, folded);
+                    continue;
+                }
+                insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
+                continue;
+            }
+        }
+        insert_move_fallback(&ops, start, *target, scope, offset, &mut inserts, &mut wrapped)?;
+    }
     let data = crate::text::splice(&pieces, &ops, |index| {
-        if let Some(matrix) = crop_starts.remove(&index) {
-            return (vec![Op::new("q", vec![]), Op::new("cm", matrix.0.map(Object::Real).to_vec())], true);
-        }
-        if crop_ends.remove(&index) {
-            let mut out: Vec<_> = ops.get(index).cloned().into_iter().collect();
-            out.push(Op::new("Q", vec![]));
-            return (out, false);
-        }
-        if let Some((c, keep)) = clips.remove(&index) {
-            return (vec![Op::new("cm", c.0.map(Object::Real).to_vec())], keep);
-        }
         if let Some(m) = folds.remove(&index) {
             return (vec![Op::new("cm", m.0.map(Object::Real).to_vec())], false);
         }
-        let Some((matrix, _, _)) = plans.remove(&index) else { return (Vec::new(), true) };
-        let original = ops.get(index).cloned().into_iter();
-        // Local translations can be tiny under a large CTM. Preserve their precision
-        // rather than rounding them to zero or amplifying an error on the page.
-        let mut out = vec![Op::new("q", vec![]), Op::new("cm", matrix.0.map(Object::Real).to_vec())];
-        out.extend(original);
-        out.push(Op::new("Q", vec![]));
-        (out, false)
+        if let Some(local) = inserts.remove(&index) {
+            if wrapped.remove(&index) {
+                let mut out = vec![Op::new("q", vec![]), Op::new("cm", local.0.map(Object::Real).to_vec())];
+                out.extend(ops.get(index).cloned());
+                out.push(Op::new("Q", vec![]));
+                return (out, false);
+            }
+            return (vec![Op::new("cm", local.0.map(Object::Real).to_vec())], true);
+        }
+        (Vec::new(), true)
     });
     let contents = crate::text::rewritten_contents(doc, &all, data)?;
     doc.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), contents))?;

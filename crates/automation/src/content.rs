@@ -345,45 +345,82 @@ impl Automation {
 }
 
 impl Automation {
+    /// The displayed inventory guard from `object_list`: edits and layer visibility changes,
+    /// both counters monotonically increasing, so their sum identifies the same inventory.
+    fn inventory_guard(doc: &pdfcraft_engine::Document) -> u64 {
+        let (generation, layers) = doc.object_inventory_generation();
+        generation.saturating_add(layers)
+    }
+
+    fn object_generation(a: &Args, doc: &pdfcraft_engine::Document, tool: &str) -> Result<()> {
+        let value = a.get("generation").ok_or_else(|| bad(format!("the generation from object_list is required for {tool}")))?;
+        let parsed = value.as_u64().ok_or_else(|| bad("generation must be a non-negative integer from object_list"))?;
+        if parsed != Self::inventory_guard(doc) {
+            return Err(failed("the document changed; call object_list again"));
+        }
+        Ok(())
+    }
+
     /// One mixed inventory, with exact source references and the current document generation.
     pub(crate) fn object_list(&self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let doc = self.doc(a)?;
         let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
-        let objects = doc.editable_objects(page).map_err(failed)?;
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        let objects = inventory.objects;
         // The objects' text is the document's: left out when it doesn't allow copying.
         let copy = doc.allows_copying();
         let items = objects
             .iter()
             .map(|o| {
-                let rect = crate::comments::rect_to_view(info, o.rect.map(|v| v as f32));
+                let rect = crate::comments::rect_to_view_f64(info, o.rect);
                 let mut v = json!({"kind":o.target.kind.as_str(),"index":o.target.index.saturating_add(1),"type":o.content_type,
-                "rect":rect.map(|v|(f64::from(v)*100.0).round()/100.0)});
+                "rect":rect.map(|v|(v*100.0).round()/100.0)});
                 if copy {
                     v["text"] = json!(o.text);
                 }
                 v
             })
             .collect::<Vec<_>>();
-        Ok(json!({"page":page+1,"generation":doc.edit_generation(),"count":items.len(),"objects":items}))
+        let mut out = json!({"page":page+1,"generation":Self::inventory_guard(doc),"count":items.len(),"objects":items});
+        if inventory.graphics_omitted {
+            // Say so rather than present a partial list as the whole page.
+            out["graphicsOmitted"] = json!(true);
+        }
+        Ok(out)
     }
 
     /// The references `objects` names (from object_list), or with `all` every object on `page`,
-    /// as ⌘A selects them in Edit a PDF; refused when `generation` is not the document's.
+    /// as ⌘A selects them in Edit a PDF; refused when `generation` is not the document's, and
+    /// an explicit graphic reference requires it because a shifted graphic index selects another
+    /// icon. `all` includes inline vector graphics only with `generation`: on a page that has
+    /// them it is refused without it, so an existing `all: true` script can't start moving or
+    /// deleting artwork.
     fn object_targets(&self, a: &Args, page: usize) -> Result<Vec<pdfcraft_engine::ObjectTarget>> {
         use pdfcraft_engine::{MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
         let doc = self.doc(a)?;
-        if let Some(g) = a.get("generation") {
-            let g = g.as_u64().ok_or_else(|| bad("generation must be a non-negative integer from object_list"))?;
-            if g != doc.edit_generation() {
-                return Err(failed("the document changed; call object_list again"));
-            }
+        let generation_present = a.get("generation").is_some();
+        if generation_present {
+            Self::object_generation(a, doc, "object references")?;
         }
         if a.opt_bool("all")?.unwrap_or(false) {
             if a.get("objects").is_some() {
                 return Err(bad("give objects or all, not both"));
             }
-            let all: Vec<_> = doc.editable_objects(page).map_err(failed)?.into_iter().map(|o| o.target).collect();
+            let inventory = doc.object_inventory(page).map_err(failed)?;
+            if inventory.graphics_omitted {
+                return Err(failed(format!(
+                    "page {} has graphics object_list can't list, so all would leave them out; pass objects from object_list instead",
+                    page + 1
+                )));
+            }
+            if !generation_present && inventory.objects.iter().any(|o| o.target.kind == ObjectKind::Graphic) {
+                return Err(bad(format!(
+                    "page {} has inline vector graphics: pass the generation from object_list to include them with all, or list the objects to move instead",
+                    page + 1
+                )));
+            }
+            let all: Vec<_> = inventory.objects.into_iter().map(|o| o.target).collect();
             if all.is_empty() || all.len() > MAX_MOVE_OBJECTS {
                 return Err(failed(format!("page {} has {} objects; select 1–1000", page + 1, all.len())));
             }
@@ -404,8 +441,12 @@ impl Automation {
                 Some("added") => ObjectKind::Added,
                 Some("text") => ObjectKind::Text,
                 Some("image") => ObjectKind::Image,
-                _ => return Err(bad("object kind must be added, text or image (see object_list)")),
+                Some("graphic") => ObjectKind::Graphic,
+                _ => return Err(bad("object kind must be added, text, image or graphic (see object_list)")),
             };
+            if kind == ObjectKind::Graphic && !generation_present {
+                return Err(bad("graphic references need the generation from object_list"));
+            }
             let index = row
                 .get("index")
                 .and_then(Value::as_u64)
@@ -434,6 +475,75 @@ impl Automation {
         Ok(result)
     }
 
+    /// Delete one inline vector graphic (a kind "graphic" index from `object_list`). Only its
+    /// own paths go; text, pictures, Forms and the graphics state around it stay.
+    pub(crate) fn graphic_delete(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let listed_index =
+            a.get("index").and_then(Value::as_u64).filter(|i| *i > 0).ok_or_else(|| bad("index must be a positive integer from object_list"))?;
+        let index = usize::try_from(listed_index - 1).unwrap_or(usize::MAX);
+        let doc = self.doc(a)?;
+        Self::object_generation(a, doc, "graphic_delete")?;
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics (too many of them), it issues no graphic indexes and a delete must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} lists too many graphics to delete by index; call object_list again", page + 1)));
+        }
+        let graphics = doc.page_graphics(page);
+        let count = inventory.objects.iter().filter(|o| o.target.kind == pdfcraft_engine::ObjectKind::Graphic).count();
+        let graphic = graphics
+            .get(index)
+            .filter(|_| index < count)
+            .ok_or_else(|| bad(format!("page {} has no graphic {}; call object_list again", page + 1, listed_index)))?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let rect = crate::comments::rect_to_view_f64(info, graphic.rect);
+        let mut out = self.apply(a, Edit::DeletePageGraphic { page, index })?;
+        out["index"] = json!(index + 1);
+        out["rect"] = json!(rect.map(|v| (v * 100.0).round() / 100.0));
+        Ok(out)
+    }
+
+    /// Resize one inline vector graphic (a kind "graphic" index from `object_list`) so its
+    /// displayed box becomes `rect` (points, top-left origin, as `object_list` reports it).
+    /// Its paths scale about the old box's top-left corner; stroke widths and colours keep
+    /// their size (a stroked graphic with a clip of its own, and a path that also clips the content
+    /// after it, are refused). One undo step.
+    pub(crate) fn graphic_resize(&mut self, a: &Args) -> Result<Value> {
+        let page = self.page(a)?;
+        let index = a
+            .get("index")
+            .and_then(Value::as_u64)
+            .and_then(|i| i.checked_sub(1))
+            .and_then(|i| usize::try_from(i).ok())
+            .ok_or_else(|| bad("index must be a positive integer from object_list"))?;
+        let rect = a.nums::<4>("rect")?.ok_or_else(|| bad("a graphic resize needs `rect`"))?;
+        if rect[2] <= rect[0] || rect[3] <= rect[1] {
+            return Err(bad("rect must be [left, top, right, bottom] with positive width and height"));
+        }
+        let doc = self.doc(a)?;
+        Self::object_generation(a, doc, "graphic_resize")?;
+        // Validate against the inventory that issued the reference: when `object_list` omits the
+        // graphics, it issues no graphic indexes and a resize must not guess.
+        let inventory = doc.object_inventory(page).map_err(failed)?;
+        if inventory.graphics_omitted {
+            return Err(failed(format!("page {} omits graphics from object_list; call object_list again before resizing by index", page + 1)));
+        }
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let user = crate::comments::rect_to_user_f64(info, rect);
+        let mut out = self.apply(a, Edit::ResizePageGraphic { page, index, rect: user })?;
+        // Report where the graphic actually is now (clipped to the page), not the requested box.
+        let doc = self.doc(a)?;
+        let info = doc.info.pages.get(page).ok_or_else(|| bad("the page no longer exists"))?;
+        let placed = doc.page_graphics(page).get(index).map(|g| g.rect);
+        out["index"] = json!(index + 1);
+        out["rect"] = match placed {
+            Some(rect) => json!(crate::comments::rect_to_view_f64(info, rect).map(|v| (v * 100.0).round() / 100.0)),
+            None => json!(null),
+        };
+        Ok(out)
+    }
+
     /// Edit ▸ Copy (or with `cut`, Cut) of objects selected together, kept for object_paste into
     /// any open document. A cut then deletes them as one undo step.
     pub(crate) fn object_copy(&mut self, a: &Args) -> Result<Value> {
@@ -446,12 +556,14 @@ impl Automation {
         }
         let clip = doc.copy_objects(page, &targets).map_err(failed)?;
         let out = json!({ "copied": clip.objects().len(), "text": clip.text() });
-        self.objects_clipboard = Some(pdfcraft_engine::ObjectClipboard::new(clip));
+        let clipboard = pdfcraft_engine::ObjectClipboard::new(clip);
         if !cut {
+            self.objects_clipboard = Some(clipboard);
             return Ok(out);
         }
         let delete = Edit::delete_objects(page, targets).ok_or_else(|| failed("nothing to cut"))?;
         let mut result = self.apply(a, delete)?;
+        self.objects_clipboard = Some(clipboard);
         result["copied"] = out["copied"].clone();
         result["text"] = out["text"].clone();
         Ok(result)
@@ -462,11 +574,70 @@ impl Automation {
     pub(crate) fn object_paste(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let mut clipboard = self.objects_clipboard.take().ok_or_else(|| failed("copy objects first (object_copy)"))?;
+        let before = clipboard.clone();
         let count = clipboard.clip().objects().len();
+        let pasted_objects = clipboard.clip().objects().to_vec();
+        let source_crop = clipboard.clip().source_crop();
+        let pasted_graphics: Vec<[f64; 4]> =
+            pasted_objects.iter().filter_map(|o| (o.target.kind == pdfcraft_engine::ObjectKind::Graphic).then_some(o.rect)).collect();
+        let contains_graphic = !pasted_graphics.is_empty();
+        let page_crop = self.doc(a).ok().and_then(|doc| doc.info.pages.get(page).map(|p| p.crop.map(f64::from)));
+        let before_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
         let edit = self.doc(a).and_then(|doc| clipboard.paste(doc, page).map_err(failed));
+        let edit = match edit {
+            Ok(edit) => edit,
+            Err(e) => {
+                self.objects_clipboard = Some(before);
+                return Err(e);
+            }
+        };
+        let offset = match &edit {
+            pdfcraft_engine::Edit::PasteObjects { offset, .. } => *offset,
+            _ => [0.0, 0.0],
+        };
+        let mut result = match self.apply(a, edit) {
+            Ok(result) => result,
+            Err(e) => {
+                self.objects_clipboard = Some(before);
+                return Err(e);
+            }
+        };
         self.objects_clipboard = Some(clipboard);
-        let mut result = self.apply(a, edit?)?;
         result["pasted"] = json!(count);
+        let after_inventory = self.doc(a).and_then(|doc| doc.object_inventory(page).map_err(failed)).ok();
+        let placement_lost = pasted_graphics
+            .iter()
+            .filter(|r| {
+                let moved = [r[0] + offset[0], r[1] + offset[1], r[2] + offset[0], r[3] + offset[1]];
+                let visible = match page_crop {
+                    Some(crop) => [moved[0].max(crop[0]), moved[1].max(crop[1]), moved[2].min(crop[2]), moved[3].min(crop[3])],
+                    None => moved,
+                };
+                visible[2] <= visible[0] || visible[3] <= visible[1]
+            })
+            .count();
+        if placement_lost > 0 {
+            result["placementLost"] = json!(placement_lost);
+        }
+        let omitted = after_inventory.as_ref().is_some_and(|inv| inv.graphics_omitted);
+        if after_inventory.is_none() && contains_graphic {
+            result["selectionLost"] = json!(true);
+        }
+        if omitted {
+            result["graphicsOmitted"] = json!(true);
+            if contains_graphic {
+                result["selectionLost"] = json!(true);
+            }
+        } else if contains_graphic
+            && let (Some(before), Some(after)) = (before_inventory.as_ref(), after_inventory.as_ref())
+            && !before.graphics_omitted
+        {
+            let lost =
+                pdfcraft_engine::pasted_graphics_loss_objects(&before.objects, &after.objects, &pasted_objects, offset, page_crop, source_crop);
+            if lost.selection > 0 {
+                result["selectionLost"] = json!(true);
+            }
+        }
         Ok(result)
     }
 }

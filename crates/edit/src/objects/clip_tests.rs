@@ -2,6 +2,8 @@ use std::sync::Arc;
 
 use pdfcraft_cos::{Document, SaveOptions, write_incremental};
 
+use crate::object_inventory;
+
 use super::*;
 
 /// A document of `objs` (object 1 the catalog), numbered in order.
@@ -215,6 +217,17 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     let clipped = two_pages("BT /F1 20 Tf 7 Tr 20 20 Td (Mask) Tj ET 0 Tr BT /F1 20 Tf 20 200 Td (Shown) Tj ET", "");
     let shown = target(&clipped, 0, |o| o.text.as_deref() == Some("Shown"));
     assert!(copy_objects(&clipped, 0, &[shown]).is_err());
+    // A text clip whose scope closes before the selected graphic has already been restored.
+    let expired = two_pages("q BT /F1 12 Tf 7 Tr 20 20 Td (Mask) Tj ET Q 50 50 10 10 re f", "");
+    let graphic = target(&expired, 0, |o| o.target.kind == ObjectKind::Graphic);
+    let copied = copy_objects(&expired, 0, &[graphic]).unwrap();
+    let mut target_doc = expired.clone();
+    paste_objects(&mut target_doc, 1, &copied, [0.0, 0.0]).unwrap();
+    // The same clip still open while the graphic is painted makes the scanner omit graphics.
+    let active = two_pages("q BT /F1 12 Tf 7 Tr 20 20 Td (Mask) Tj ET 50 50 10 10 re f Q", "");
+    let listed = object_inventory(&active, 0).unwrap();
+    assert!(listed.graphics_omitted);
+    assert!(listed.objects.iter().all(|o| o.target.kind != ObjectKind::Graphic));
 
     // Stray `Q`, `ET` and an unfinished path or text object: the copy is still balanced.
     let stray = two_pages("Q Q ET 10 10 m 20 20 l BT /F1 20 Tf 20 200 Td (Stray) Tj", "");
@@ -225,4 +238,59 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     assert_eq!(ops.iter().filter(|o| o.is("BT")).count(), ops.iter().filter(|o| o.is("ET")).count());
     let mut work = stray.clone();
     paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
+}
+
+/// A graphic painted in a scope shared with another one keeps the colour, line width and transform
+/// set before its path: a copy pasted elsewhere draws the same.
+#[test]
+fn a_graphic_copied_from_a_shared_scope_keeps_its_paint_state() {
+    let doc = two_pages("1 0 0 RG 3 w 20 20 m 100 20 l S 0 0 1 rg 2 0 0 2 150 150 cm 0 0 25 25 re f", "");
+    let blue = target(&doc, 0, |o| o.target.kind == ObjectKind::Graphic && o.rect[0] >= 150.0);
+    let copied = copy_objects(&doc, 0, &[blue]).unwrap();
+    let ops = pdfcraft_content::parse(&copied.content).ops;
+    // the copy also carries the page's clip rectangle, whose `re` comes first
+    let path = ops.iter().rposition(|o| o.is("re")).expect("the copied square");
+    assert!(ops[..path].iter().any(|o| o.is("rg")), "the fill colour is kept: {:?}", String::from_utf8_lossy(&copied.content));
+    assert!(ops[..path].iter().any(|o| o.is("cm")), "the transform is kept: {:?}", String::from_utf8_lossy(&copied.content));
+
+    let mut work = doc.clone();
+    paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
+    let page = render(&work, 1);
+    // The square is drawn blue: its pixel is blue, not the default black.
+    let px = pixels(&page, [175.0, 175.0, 185.0, 185.0], [0.0, 0.0]);
+    let (r, g, b) = (px[0], px[1], px[2]);
+    assert!(b > 200 && r < 60 && g < 60, "the pasted square is blue: {r},{g},{b}");
+}
+
+/// A page of `n` small graphics under a first page with one to copy.
+fn crowded(n: usize) -> Document {
+    two_pages("q 10 10 5 5 re f Q", &"q 100 100 1 1 re f Q ".repeat(n))
+}
+
+/// A paste that would push the page's graphics out of the inventory is refused, as a move is, and
+/// so is a graphic paste onto a page that already omits them; one that stays within the limit is
+/// not.
+#[test]
+fn a_paste_that_would_leave_the_graphics_unlisted_is_refused() {
+    let bytes = |doc: &Document| pdfcraft_cos::write_full(doc, &SaveOptions::default()).unwrap();
+    let mut doc = crowded(10_000);
+    assert!(!object_inventory(&doc, 1).unwrap().graphics_omitted);
+    let copy = copy_objects(&doc, 0, &[target(&doc, 0, |o| o.target.kind == ObjectKind::Graphic)]).unwrap();
+    let before = bytes(&doc);
+    assert!(paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).is_err());
+    assert_eq!(bytes(&doc), before, "a refused paste changes nothing");
+
+    let mut doc = crowded(9_999);
+    let listed = object_inventory(&doc, 1).unwrap();
+    assert!(!listed.graphics_omitted);
+    paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).unwrap();
+    let pasted = object_inventory(&doc, 1).unwrap();
+    assert!(!pasted.graphics_omitted);
+    assert_eq!(pasted.objects.len(), listed.objects.len() + 1);
+
+    let mut doc = crowded(12_000);
+    assert!(object_inventory(&doc, 1).unwrap().graphics_omitted);
+    let before = bytes(&doc);
+    assert!(paste_objects(&mut doc, 1, &copy, [0.0, 0.0]).is_err());
+    assert_eq!(bytes(&doc), before, "a refused paste changes nothing");
 }

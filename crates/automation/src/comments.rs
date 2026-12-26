@@ -82,6 +82,12 @@ pub(crate) fn rect_to_user(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
+/// [`rect_to_user`] preserving f64 coordinates, for callers that must not narrow through f32.
+pub(crate) fn rect_to_user_f64(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
+    let (a, b) = (p.view_to_user_f64(r[0], r[1]), p.view_to_user_f64(r[2], r[3]));
+    [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+}
+
 /// The engine's `at` for a note or attachment icon whose top-left corner *as displayed* is the
 /// view point (x, y): the upper-left corner (`[x0, y1]`) of its `/Rect`. Notes and attachments
 /// are NoRotate, so on a turned page the icon is drawn upright with its top-left at that corner
@@ -111,6 +117,26 @@ pub(crate) fn rect_to_view(p: &PageInfo, r: [f32; 4]) -> [f32; 4] {
     };
     let (left, right) = span(a[0], b[0], p.width);
     let (top, bottom) = span(a[1], b[1], p.height);
+    [left, top, right, bottom]
+}
+
+/// [`rect_to_view`] in f64, for reporting a rectangle at the precision it was computed in.
+pub(crate) fn rect_to_view_f64(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
+    let (a, b) = (p.user_to_view_f64(r[0], r[1]), p.user_to_view_f64(r[2], r[3]));
+    let round = |v: f64| (v * 100.0).round() / 100.0;
+    let span = |a: f64, b: f64, end: f64| {
+        let (lo, hi) = (round(a.min(b)), round(a.max(b)));
+        match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => (lo, hi),
+            (false, true) => (0.0_f64.min(hi), hi),
+            (true, false) => (lo, end.max(lo)),
+            (false, false) if lo == f64::INFINITY => (end, end),
+            (false, false) if hi == f64::NEG_INFINITY => (0.0, 0.0),
+            (false, false) => (0.0, end),
+        }
+    };
+    let (left, right) = span(a[0], b[0], f64::from(p.width));
+    let (top, bottom) = span(a[1], b[1], f64::from(p.height));
     [left, top, right, bottom]
 }
 

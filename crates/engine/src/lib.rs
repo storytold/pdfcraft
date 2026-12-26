@@ -124,12 +124,17 @@ pub use pdfcraft_forms::{
 };
 
 pub use pdfcraft_a11y as a11y;
-pub use pdfcraft_edit::{Backdrop, BlockKey, BlockStyle, PageImage, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable};
+pub use pdfcraft_edit::{
+    Backdrop, BlockKey, BlockStyle, PageGraphic, PageImage, RangeStyle, TextBlock, TextLine, block_overlapping, first_undrawable,
+};
 pub use pdfcraft_measure as measure;
 pub use pdfcraft_xfa::Report as XfaLayout;
 
 pub use object_clip::{ObjectClip, ObjectClipboard};
-pub use pdfcraft_edit::{EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget};
+pub use pdfcraft_edit::{
+    EditableObject, MAX_MOVE_OBJECTS, ObjectInventory, ObjectKind, ObjectTarget, PastedGraphicsLoss, pasted_graphics_loss,
+    pasted_graphics_loss_objects, pasted_graphics_lost, pasted_graphics_placement_loss,
+};
 
 pub use pdfcraft_fonts::{MAX_SIGNATURE_CHARS, ScriptOutline, script_missing, script_outline, undrawable_message};
 
@@ -174,7 +179,7 @@ pub use edit::{BATCH_LABELS, EDIT_LABELS, Edit};
 pub use error::{CopyOf, EditError, SourceProblem};
 pub use fill_sign::{displayed_offset, text_box_at, typed_signature_graphic, typed_signature_shape};
 pub use history::{HistoryStep, Label};
-use layers::{apply_layer_state, print_layer_states, print_preview_layers, set_default_layer_state, use_layer_choices};
+use layers::{apply_layer_state, print_layer_states, print_preview_layers, set_default_layer_state};
 pub use open::{OpenContext, PreparedDocument};
 pub use page_filter::{PageOrientation, PageParity, extract_page_range, filter_pages};
 pub use pictures::{MarkFile, image_dimensions};

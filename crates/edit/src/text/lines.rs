@@ -84,6 +84,23 @@ impl TextLine {
     pub(crate) fn frame_rect(&self) -> [f64; 4] {
         self.frame
     }
+
+    /// Whether `other` sits on the same baseline within the tolerance that joins runs into a
+    /// line. Horizontal text compares baseline heights; turned text compares the perpendicular
+    /// distance between baselines. A neighbouring line whose box overlaps because the leading is
+    /// tighter than the font's ascent plus descent does not match.
+    pub fn on_same_baseline(&self, other: &TextLine) -> bool {
+        let (dir, other_dir) = (self.direction(), other.direction());
+        let same_dir = (dir.0 - other_dir.0).abs() < 1e-3 && (dir.1 - other_dir.1).abs() < 1e-3;
+        let same_size = self.size.min(other.size) >= self.size.max(other.size) * 0.8;
+        let angle = other.rotation().to_radians();
+        let (sin, cos) = if angle.is_finite() { angle.sin_cos() } else { (0.0, 1.0) };
+        let dx = self.origin.x - other.origin.x;
+        let dy = self.origin.baseline - other.origin.baseline;
+        let offset = dx.mul_add(-sin, dy * cos).abs();
+        let size = self.size.min(other.size).max(1.0);
+        same_dir && same_size && offset.is_finite() && offset < size * 0.3
+    }
 }
 
 /// One entry of a page's `/Contents`, and what it decoded to.

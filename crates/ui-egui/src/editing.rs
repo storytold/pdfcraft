@@ -5,6 +5,7 @@ use craft::behavior::edit_history::Step;
 use pdfcraft_engine::Edit;
 
 use crate::PdfCraftApp;
+use crate::content_ui::TextDraft;
 
 mod close;
 pub(crate) mod save;
@@ -31,6 +32,14 @@ enum ScrollCommit {
 }
 
 /// Keep the draft on its widget if it can still take focus, otherwise use the next available field stop.
+/// Every non-batch edit in `edit`, including those inside nested batches.
+fn leaf_edits(edit: &Edit) -> Vec<&Edit> {
+    match edit {
+        Edit::Batch { edits, .. } => edits.iter().flat_map(leaf_edits).collect(),
+        other => vec![other],
+    }
+}
+
 fn reopen_widget(
     form: &[pdfcraft_engine::FormField],
     info: &pdfcraft_render::DocInfo,
@@ -249,25 +258,7 @@ impl PdfCraftApp {
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
-        let target_arrange_image = match &edit {
-            Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } => {
-                let doc = self.session.get(id);
-                let target = doc.and_then(|d| d.page_images(*page).get(*index).cloned());
-                let ambiguous = doc.is_some_and(|d| {
-                    if let Some(t) = &target {
-                        d.page_images(*page)
-                            .iter()
-                            .filter(|img| img.name == t.name && img.object == t.object && rect_matches(img.rect, t.rect))
-                            .count()
-                            > 1
-                    } else {
-                        false
-                    }
-                });
-                target.map(|t| (t, ambiguous))
-            }
-            _ => None,
-        };
+        let target_arrange_image = arrange_image_target(self.session.get(id), &edit);
         let (form_before, page_count_before, had_xfa, signatures_before) = if let Some(d) = self.session.get(id) {
             (Some(std::sync::Arc::clone(&d.form)), d.info.pages.len(), d.xfa.is_some(), Some(std::sync::Arc::clone(&d.signatures)))
         } else {
@@ -298,6 +289,8 @@ impl PdfCraftApp {
                 let info = &doc.info;
                 let view = &mut self.views[i];
                 view.session.applied_editor = None;
+                view.session.applied_draft = None;
+                view.session.applied_composer = None;
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
@@ -388,12 +381,30 @@ impl PdfCraftApp {
                     }
                     // A paragraph that couldn't be applied opens again with its typing, instead of
                     // the box the click moved to.
-                    if let Edit::EditTextBlock { page, block, .. } = &edit
-                        && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
+                    let edits = leaf_edits(&edit);
+                    if let Some((page, block)) = edits.iter().copied().find_map(|e| match e {
+                        Edit::EditTextBlock { page, block, .. } => Some((*page, *block)),
+                        _ => None,
+                    }) && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (page, block))
                     {
                         ed.focus = true;
                         view.session.line_editor = Some(ed);
                         view.session.pending_text_open = None;
+                    }
+                    // An added-text box that couldn't be committed keeps its typing too.
+                    if edits.iter().copied().any(|e| matches!(e, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }))
+                        && let Some((draft, select_added, _, _)) = view.session.applied_draft.take()
+                    {
+                        view.session.content.draft = Some(TextDraft { focus: true, ..draft });
+                        view.session.content.select_added = select_added;
+                    }
+                    // A failed batch keeps the posted comment in its composer for retry, with the
+                    // replacement quads that Post consumed.
+                    if let Some(posted) = view.session.applied_composer.take()
+                        && view.session.comments.composer.is_none()
+                    {
+                        view.session.comments.composer = Some(posted.composer);
+                        view.session.comments.replace = posted.replace;
                     }
                 }
                 let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
@@ -990,6 +1001,7 @@ impl PdfCraftApp {
             system_clip_at_copy,
             clipboard_marker,
             superseded_by_clip: None,
+            superseded_by_objects: false,
         });
         if cut {
             self.apply_edit(ctx, Edit::DeletePages { pages: pages.clone() });
@@ -1094,8 +1106,15 @@ impl PdfCraftApp {
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
+            let before_generation = self.session.get(id).map(|d| d.object_inventory_generation());
             match self.session.field_focus_target(id, &name, obj.map(pdfcraft_engine::js::field_object_id), widget, focus) {
                 Ok(changed) => {
+                    if !changed
+                        && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation
+                        && let Some(view) = self.views.get_mut(i)
+                    {
+                        view.invalidate_content();
+                    }
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                         && let Some(view) = self.views.get_mut(i)
@@ -1128,8 +1147,15 @@ impl PdfCraftApp {
             let before: Option<(String, Vec<String>)> = self.views.get(i).and_then(|v| v.session.forms.focus.as_ref()).and_then(|e| {
                 crate::forms_ui::focused_field(e, &self.session.get(id)?.form).map(|f| (crate::forms_ui::draft_text(f), f.value.clone()))
             });
+            let before_generation = self.session.get(id).map(|d| d.object_inventory_generation());
             match self.session.field_trigger_target(id, &name, Some(object), widget, trigger) {
                 Ok(changed) => {
+                    if !changed
+                        && self.session.get(id).map(|d| d.object_inventory_generation()) != before_generation
+                        && let Some(view) = self.views.get_mut(i)
+                    {
+                        view.invalidate_content();
+                    }
                     if changed
                         && let Some(info) = self.session.get(id).map(|d| d.info.clone())
                         && let Some(view) = self.views.get_mut(i)
@@ -1263,8 +1289,13 @@ impl PdfCraftApp {
 
     fn queued_paragraph_page(&self, i: usize) -> Option<pdfcraft_cos::ObjRef> {
         let view = self.views.get(i)?;
-        let Edit::EditTextBlock { page, .. } = view.session.pending_edit.as_ref()? else { return None };
-        self.session.get(view.id)?.page_objects()?.get(*page).copied()
+        let pending = view.session.pending_edit.as_ref()?;
+        let edits = leaf_edits(pending);
+        let page = edits.iter().copied().find_map(|edit| match edit {
+            Edit::EditTextBlock { page, .. } => Some(*page),
+            _ => None,
+        })?;
+        self.session.get(view.id)?.page_objects()?.get(page).copied()
     }
 
     /// Preserve the other pane's earlier typing without applying a position-bound edit to a
@@ -1288,9 +1319,76 @@ impl PdfCraftApp {
             editor.focus = true;
             view.session.line_editor = Some(editor);
         }
+        let content_cancelled = view.session.pending_edit.as_ref().is_some_and(|pending| {
+            leaf_edits(pending)
+                .iter()
+                .copied()
+                .any(|edit| matches!(edit, Edit::AddText { .. } | Edit::UpdateContent { .. } | Edit::DeleteContent { .. }))
+        });
+        let saved_draft = if content_cancelled { view.session.applied_draft.take() } else { None };
+        if let Some(posted) = view.session.applied_composer.take()
+            && view.session.comments.composer.is_none()
+        {
+            // A page edit by the other pane can have moved the page: follow it by identity, and
+            // drop the draft when the page is gone.
+            let page = match posted.page_object {
+                Some(object) => doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object)),
+                None => Some(posted.composer.page),
+            };
+            let mut composer = posted.composer;
+            let mut keep = page.is_some();
+            if let crate::comments::ComposerKind::Edit(_) = composer.kind {
+                // An edited comment comes back only if that very annotation is still on its page,
+                // at whatever position it has now.
+                let position = page
+                    .zip(posted.page_object)
+                    .zip(posted.annotation)
+                    .and_then(|((_, page_object), annotation)| doc.annotation_position(page_object, annotation));
+                match position {
+                    Some(index) => {
+                        composer.kind = crate::comments::ComposerKind::Edit(index);
+                        if let Some(annotation) = doc.info.annotations.iter().find(|a| Some(a.page) == page && a.index == index) {
+                            composer.at = crate::comments::edit_anchor(&doc.info, annotation);
+                        }
+                    }
+                    None => keep = false,
+                }
+            }
+            if let (true, Some(page)) = (keep, page) {
+                view.session.comments.composer = Some(crate::comments::Composer { page, ..composer });
+                view.session.comments.replace = posted.replace;
+            }
+        }
         view.session.pending_text_open = None;
         view.session.pending_edit = None;
         view.session.fill_signature = None;
+        if let Some((mut draft, select_added, identity, page_object)) = saved_draft {
+            // The other pane can have moved or removed pages: follow the draft's page by identity.
+            let page = match page_object {
+                Some(object) => doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object)),
+                None => Some(draft.page),
+            };
+            // The queued copy holds the unremapped draft; it must not overwrite the remap below.
+            view.session.content.queued = None;
+            if let Some(page) = page {
+                draft.page = page;
+                let remapped = match draft.index {
+                    None => (draft.page < doc.info.pages.len()).then_some(None),
+                    Some(index) => {
+                        let items: Vec<_> = doc.added().iter().filter(|a| a.page == draft.page).collect();
+                        let found = match identity {
+                            Some(obj) => items.iter().position(|a| a.obj == obj && matches!(a.content, pdfcraft_engine::AddedContent::Text(_))),
+                            None => items.get(index).filter(|a| matches!(a.content, pdfcraft_engine::AddedContent::Text(_))).map(|_| index),
+                        };
+                        found.map(Some)
+                    }
+                };
+                if let Some(index) = remapped {
+                    view.session.content.draft = Some(TextDraft { index, focus: true, ..draft });
+                    view.session.content.select_added = select_added;
+                }
+            }
+        }
         let draft = view.session.forms.committed.take();
         view.session.marks_across_pages = None;
         view.session.comments.tool_done = false;
@@ -1925,6 +2023,17 @@ fn rect_matches(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-3)
 }
 
+/// The picture an arrange edit moves, and whether another picture on its page looks the same
+/// (same name, object and box), before the edit is applied.
+fn arrange_image_target(doc: Option<&pdfcraft_engine::Document>, edit: &Edit) -> Option<(pdfcraft_engine::PageImage, bool)> {
+    let Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } = edit else { return None };
+    let images = doc?.page_images(*page);
+    let target = images.get(*index).cloned()?;
+    let ambiguous =
+        images.iter().filter(|img| img.name == target.name && img.object == target.object && rect_matches(img.rect, target.rect)).count() > 1;
+    Some((target, ambiguous))
+}
+
 fn re_resolve_image_selection(
     view: &mut crate::DocView,
     page: usize,
@@ -1977,7 +2086,10 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::UpdateContent { page, .. }
         | Edit::DeleteContent { page, .. }
         | Edit::ReplaceImage { page, .. }
-        | Edit::PasteObjects { page, .. } => Some(*page),
+        | Edit::PasteObjects { page, .. }
+        | Edit::ResizePageGraphic { page, .. }
+        | Edit::DeletePageGraphic { page, .. }
+        | Edit::DeletePageGraphics { page, .. } => Some(*page),
         _ => None,
     }
 }
@@ -2435,6 +2547,116 @@ mod revert_draft_tests {
         app.views[main].session.pending_edit = Some(Edit::RotatePages { pages: vec![0], degrees: 90 });
         assert!(app.process_pending_edits(&ctx));
         assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
+    }
+
+    /// A Note composer posted on page 2 comes back on that page once a page before it is deleted, and
+    /// is dropped when its own page is the one deleted.
+    #[test]
+    fn a_stale_split_edit_restores_a_posted_composer_on_its_own_page() {
+        let ctx = egui::Context::default();
+        for (deleted, expected) in [(0, Some(0)), (1, None)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            let page_object = app.session.get(id).unwrap().page_objects().and_then(|objects| objects.get(1).copied());
+            assert!(page_object.is_some());
+            let composer =
+                crate::comments::Composer { page: 1, at: [10.0, 10.0], kind: crate::comments::ComposerKind::Note, text: "kept".into(), focus: true };
+            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object, annotation: None });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, Edit::DeletePages { pages: vec![deleted] }).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let restored = app.views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+            assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
+        }
+    }
+
+    /// An existing comment's Post comes back with its text once the other pane has moved the comment's
+    /// `/Annots` position or its page, pointing at the same annotation; it is dropped when the comment
+    /// itself is deleted.
+    #[test]
+    fn a_stale_split_edit_restores_an_edited_comment_by_its_object() {
+        let ctx = egui::Context::default();
+        // The other pane deletes a page before it, the other comment, or the edited comment.
+        for (case, expected) in [(0, Some(0)), (1, Some(1)), (2, None)] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            for at in [[10.0, 10.0], [100.0, 100.0]] {
+                let note = pdfcraft_engine::NewAnnotation {
+                    page: 1,
+                    shape: pdfcraft_engine::Shape::Note { at, icon: pdfcraft_engine::NoteIcon::Comment },
+                    style: Default::default(),
+                    contents: format!("{at:?}"),
+                    author: String::new(),
+                };
+                app.session.apply(id, Edit::AddAnnotation(note)).unwrap();
+            }
+            let doc = app.session.get(id).unwrap();
+            let listed: Vec<_> = doc.info.annotations.iter().filter(|a| a.page == 1).map(|a| (a.index, a.contents.clone())).collect();
+            assert!(listed.len() >= 2, "two notes on the page: {listed:?}");
+            // The comment being edited is the second one listed.
+            let (edited, edited_text) = listed[1].clone();
+            let other = listed[0].0;
+            let edit = match case {
+                0 => Edit::DeletePages { pages: vec![0] },
+                1 => Edit::DeleteAnnotation { page: 1, index: other },
+                _ => Edit::DeleteAnnotation { page: 1, index: edited },
+            };
+            let page_object = doc.page_objects().and_then(|objects| objects.get(1).copied());
+            let annotation = doc.annotation_object(1, edited);
+            assert!(page_object.is_some() && annotation.is_some());
+            let composer = crate::comments::Composer {
+                page: 1,
+                at: [10.0, 10.0],
+                kind: crate::comments::ComposerKind::Edit(edited),
+                text: "new text".into(),
+                focus: true,
+            };
+            app.views[0].session.applied_composer = Some(crate::comments::PostedComposer { composer, replace: None, page_object, annotation });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, edit).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let doc = app.session.get(id).unwrap();
+            let restored = app.views[0].session.comments.composer.as_ref().map(|c| {
+                let crate::comments::ComposerKind::Edit(index) = c.kind else { panic!("an Edit composer") };
+                let still = doc.info.annotations.iter().find(|a| a.page == c.page && a.index == index).and_then(|a| a.contents.clone());
+                (c.page, c.text.clone(), still)
+            });
+            assert_eq!(restored, expected.map(|page| (page, "new text".to_string(), edited_text)));
+        }
+    }
+
+    #[test]
+    fn a_stale_split_edit_restores_a_text_draft_on_its_own_page() {
+        use crate::content_ui::{TextDraft, default_style};
+        let ctx = egui::Context::default();
+        // Moving page 1 to the front, or deleting page 0, shifts the draft's page to index 0;
+        // deleting the draft's own page drops it.
+        let cases = [
+            (Edit::MovePages { pages: vec![1], to: 0 }, Some(0)),
+            (Edit::DeletePages { pages: vec![0] }, Some(0)),
+            (Edit::DeletePages { pages: vec![1] }, None),
+        ];
+        for (edit, expected) in cases {
+            let mut app = PdfCraftApp::for_unit_tests();
+            let bytes = app.session.create_blank(300.0, 500.0, 2).unwrap();
+            app.open_bytes(&ctx, "two.pdf", None, (*bytes).clone()).unwrap();
+            let id = app.views[0].id;
+            let page_object = app.session.get(id).unwrap().page_objects().and_then(|objects| objects.get(1).copied());
+            assert!(page_object.is_some());
+            let mut draft = TextDraft::new(1, None, [0.0; 4], "kept".into(), default_style());
+            draft.focus = true;
+            app.views[0].session.applied_draft = Some((draft, None, None, page_object));
+            app.views[0].session.pending_edit = Some(Edit::DeleteContent { page: 1, index: 0 });
+            let before = app.session.get(id).unwrap().edit_generation();
+            app.session.apply(id, edit).unwrap();
+            assert!(app.discard_stale_split_edit(0, Some(before), None, None));
+            let restored = app.views[0].session.content.draft.as_ref().map(|d| (d.page, d.text.clone()));
+            assert_eq!(restored, expected.map(|page| (page, "kept".to_string())));
+        }
     }
 
     #[test]
@@ -4102,6 +4324,10 @@ mod content_page_tests {
     fn single_page_content_edits_map_to_their_page() {
         let moved = Edit::MoveObjects { page: 3, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: 0 }], offset: [1.0, 0.0] };
         assert_eq!(content_page(&moved), Some(3));
+        // Resizing and deleting artwork rewrite one page's content only.
+        for edit in [Edit::ResizePageGraphic { page: 2, index: 0, rect: [0.0, 0.0, 1.0, 1.0] }, Edit::DeletePageGraphic { page: 2, index: 0 }] {
+            assert_eq!(content_page(&edit), Some(2), "{edit:?}");
+        }
         assert_eq!(content_page(&Edit::RotatePages { pages: vec![0], degrees: 90 }), None);
         assert_eq!(content_page(&Edit::SetInfo { key: "Title".into(), value: "x".into() }), None);
     }

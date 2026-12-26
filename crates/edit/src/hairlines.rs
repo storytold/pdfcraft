@@ -130,7 +130,7 @@ const MAX_DEPTH: usize = 32;
 const MAX_FORMS: usize = 4096;
 
 /// The width `/name gs` sets, when its ExtGState has an `/LW`.
-fn line_width_of(doc: &Document, gstates: Option<&Dict>, name: &[u8]) -> Option<f64> {
+pub(crate) fn line_width_of(doc: &Document, gstates: Option<&Dict>, name: &[u8]) -> Option<f64> {
     let gs = doc.resolve(gstates?.get(name)?);
     let lw = gs.as_dict()?.get(b"LW")?;
     doc.resolve(lw).as_f64().filter(|w| w.is_finite())

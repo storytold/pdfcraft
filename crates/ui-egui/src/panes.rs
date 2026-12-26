@@ -85,6 +85,8 @@ pub struct Panes {
     pub(crate) tab_menu: Option<(Place, u64)>,
     /// Each open document's edit generation as last seen.
     generations: HashMap<DocId, u64>,
+    /// Each open document's layer visibility generation as last seen.
+    layer_generations: HashMap<DocId, u64>,
     /// The pane being drawn now (for what belongs to one pane only).
     pub(crate) drawing: Place,
 }
@@ -194,6 +196,13 @@ impl PdfCraftApp {
                 continue;
             }
             let Some(doc) = self.session.get(id) else { continue };
+            let layer_generation = doc.layer_visibility_generation();
+            let layer_before = self.panes.layer_generations.insert(id, layer_generation);
+            if layer_before.is_some_and(|g| g != layer_generation) {
+                for v in self.views.iter_mut().filter(|v| v.id == id) {
+                    v.invalidate_content();
+                }
+            }
             let generation = doc.edit_generation();
             let before = self.panes.generations.insert(id, generation);
             if before.is_none_or(|g| g == generation) {
@@ -227,6 +236,7 @@ impl PdfCraftApp {
             }
         }
         self.panes.generations.retain(|id, _| seen.contains(id));
+        self.panes.layer_generations.retain(|id, _| seen.contains(id));
     }
 
     /// Move tab `from` along its strip: `to` is where it lands among the strip's other tabs (`tabs`,

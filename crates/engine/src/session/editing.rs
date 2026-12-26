@@ -262,6 +262,9 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.source_generation = doc.generation;
+        cx.source_visibility_generation = doc.layer_visibility_generation;
+        cx.layers = doc.info.layers.iter().map(|l| (pdfcraft_cos::ObjRef::new(l.id.0, l.id.1), l.visible)).collect();
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }
@@ -540,6 +543,7 @@ impl Session {
         }
         doc.generation += 1;
         doc.content_generation += 1;
+        doc.moved_graphics = cx.moved_graphics.take().map(|(source, page, map)| (source, cx.source_visibility_generation, doc.generation, page, map));
         if crate::history::applies_redactions(&edit)
             && let Some(editor) = doc.editor.as_mut()
         {
@@ -801,7 +805,8 @@ impl Session {
                     | Edit::AddPrinterMarks { .. }
                     | Edit::RemoveMarks { .. }
                     | Edit::RemoveBates
-            )
+            ) || matches!(e, Edit::DeletePageGraphic { .. } | Edit::DeletePageGraphics { .. })
+                || matches!(e, Edit::DeleteObjects { objects, .. } if objects.iter().any(|o| o.kind == ObjectKind::Graphic))
         });
         (touches_added, touches_marks)
     }

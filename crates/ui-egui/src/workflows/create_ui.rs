@@ -181,6 +181,7 @@ impl PdfCraftApp {
         if let Ok(Some(flavor)) = self.clipboard.read(&[TEXT])
             && let Ok(text) = String::from_utf8(flavor.data)
             && !text.trim().is_empty()
+            && !crate::app::is_object_clip_marker(&text)
         {
             return Some(Clip::Text(text));
         }
@@ -196,6 +197,7 @@ impl PdfCraftApp {
         let sys_clip = self.read_clipboard();
         if let Some(clip) = self.page_clipboard.as_ref()
             && clip.superseded_by_clip.is_none()
+            && !clip.superseded_by_objects
             && clip.matches_system_clip(&sys_clip)
         {
             let password = clip.password.as_deref().map(String::as_str);
@@ -205,10 +207,13 @@ impl PdfCraftApp {
             }
             return;
         }
-        let clip = if self.page_clipboard.as_ref().is_some_and(|c| c.matches_system_clip(&sys_clip)) {
-            self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()).or(sys_clip)
+        // After an object copy the pages (and what was copied from them) are older than the
+        // system clipboard, so only what it holds now counts.
+        let pages = self.page_clipboard.as_ref().filter(|c| !c.superseded_by_objects);
+        let clip = if pages.is_some_and(|c| c.matches_system_clip(&sys_clip)) {
+            pages.and_then(|c| c.superseded_by_clip.clone()).or(sys_clip)
         } else {
-            sys_clip.or_else(|| self.page_clipboard.as_ref().and_then(|c| c.superseded_by_clip.clone()))
+            sys_clip.or_else(|| pages.and_then(|c| c.superseded_by_clip.clone()))
         };
         match clip {
             Some(Clip::Files(_)) | None => self.notify_tr("The clipboard has no image or text"),

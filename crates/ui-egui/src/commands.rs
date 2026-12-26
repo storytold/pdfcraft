@@ -157,6 +157,8 @@ impl PdfCraftApp {
             && fired.source == craft::ui::runtime::commands::FireSource::Menu
         {
             craft::ui::runtime::overlay::close_popups(ctx);
+            // Always ask the platform for the current clipboard first: the paste event then decides
+            // whether it still holds PdfCraft's own objects or external content.
             ctx.send_viewport_cmd(egui::ViewportCommand::RequestPaste);
             return;
         }
@@ -166,11 +168,40 @@ impl PdfCraftApp {
             crate::menus::PASTE => Some("page.paste"),
             _ => None,
         };
-        if !organize && id == crate::menus::PASTE && fired.pasted.is_some() {
-            if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
-                self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
+        if id == crate::menus::PASTE && fired.pasted.is_some() {
+            let pending = fired.paste_at.and_then(|pos| {
+                let index = self.pending_paste_target.iter().position(|(_, _, _, screen, _, _)| (pos - *screen).length() <= 1.0)?;
+                self.pending_paste_target
+                    .remove(index)
+                    .map(|(doc, page, at, _, view_key, edit_generation)| (doc, page, at, view_key, edit_generation))
+            });
+            if let Some((doc, page, at, view_key, edit_generation)) = pending {
+                let current = self.session.get(doc).is_some_and(|d| d.edit_generation() == edit_generation);
+                if organize {
+                    self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                } else if current
+                    && let Some(i) = self.views.iter().position(|view| view.id == doc && view.view_key() == view_key)
+                    && self.active == Some(i)
+                {
+                    if self.views.get(i).is_some_and(|view| view.organize) {
+                        self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                    } else {
+                        self.paste_from_clipboard_resolved(ctx, i, fired.pasted.as_ref(), Some((page, at)));
+                    }
+                } else {
+                    self.notify_tr("The document changed before the paste arrived, so nothing was pasted. Try again.");
+                }
+                return;
             }
-            return;
+            if !organize {
+                if let Some(i) = self.active.filter(|&i| i < self.views.len()) {
+                    self.paste_from_clipboard_at(ctx, i, fired.pasted.as_ref(), fired.paste_at);
+                }
+                return;
+            }
+        }
+        if id == crate::menus::PASTE && fired.pasted.is_none() && fired.source == craft::ui::runtime::commands::FireSource::Key {
+            self.pending_paste_target.clear();
         }
         self.execute(ctx, page_command.filter(|_| organize).unwrap_or(id));
     }

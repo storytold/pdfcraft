@@ -324,13 +324,17 @@ impl BlockKey {
         self.rect
     }
 
+    /// Whether `block` has this key's text and box.
+    pub fn matches(&self, block: &TextBlock) -> bool {
+        block.text == self.text && block.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE)
+    }
+
     /// The paragraph in `blocks` with this text and box. `hint` is tried first, so two
     /// paragraphs drawn on top of one another are told apart by their order.
     pub fn find(&self, blocks: &[TextBlock], hint: usize) -> Option<usize> {
-        let matches = |b: &TextBlock| b.text == self.text && b.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE);
         match blocks.get(hint) {
-            Some(b) if matches(b) => Some(hint),
-            _ => blocks.iter().position(matches),
+            Some(b) if self.matches(b) => Some(hint),
+            _ => blocks.iter().position(|b| self.matches(b)),
         }
     }
 }

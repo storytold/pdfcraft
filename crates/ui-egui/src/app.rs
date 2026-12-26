@@ -44,7 +44,7 @@ mod window;
 #[cfg(target_os = "macos")]
 pub(crate) use metal_fullscreen::MetalFullscreen;
 
-pub(crate) use clipboard::{ObjectClipMark, copy_refused, print_refused};
+pub(crate) use clipboard::{ObjectClipMark, PendingCutRestore, TextCopyClipboard, copy_refused, is_object_clip_marker, print_refused};
 pub(crate) use control::AgentInput;
 pub(crate) use files::same_file;
 pub(crate) use prefs::{MAX_AUTHOR_CHARS, date_text_for_pdf};
@@ -305,6 +305,7 @@ impl PdfCraftApp {
             rename_returned: rename_ui::Returned::default(),
             active: None,
             last_frame_active: None,
+            pending_paste_target: std::collections::VecDeque::new(),
             typing_refused: false,
             mode: Mode::AllTools,
             default_mode: Mode::AllTools,
@@ -507,11 +508,16 @@ impl PdfCraftApp {
             comment_clipboard: None,
             object_clipboard: None,
             object_clip_mark: Default::default(),
+            object_clip_queued_pass: None,
+            pending_cut_restore: None,
+            text_copy_clipboard: None,
             last_snapshot: None,
             last_snapshot_of: None,
             last_copied_image: None,
             last_copied_file: None,
             clipboard,
+            object_clip_markers: true,
+            clipboard_complete_restore: true,
             page_props_draft: None,
             delete_pages_draft: None,
             form_preview: false,
@@ -865,6 +871,7 @@ impl PdfCraftApp {
     fn logic_unguarded(&mut self, ctx: &egui::Context) {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
+        self.apply_pending_cut_restore();
         // Files the operating system asked to open reach the intake before this frame opens it.
         if let Some(poll) = &self.os_events {
             poll();

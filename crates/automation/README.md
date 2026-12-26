@@ -169,14 +169,25 @@ claude mcp add pdfcraft -- pdfcraft-cli mcp --root <dir>
 
 ## Moving several page objects
 
-`object_list {doc, page}` inventories recognised paragraphs, Image/Form artwork and added items
-with generation-scoped kind/index references. `object_move {doc, page, objects, offset, generation?}`
-moves 1–1000 references atomically in displayed points (right/down), preserving source glyph bytes
-and fonts. A refusal changes nothing; success is one undo step. `all: true` takes every object on the
-page instead, as ⌘A does. `object_copy {doc, page, objects | all, cut?}` copies them with every
-resource they use and `object_paste {doc, page}` pastes them as page content that draws the same,
-into the same or another open document, stepped as the app steps a paste. See
-[the selection and movement guide](../../docs/editing-multiple-objects.md) for limits and examples.
+`object_list {doc, page}` inventories recognised paragraphs, Image/Form artwork, inline vector
+graphics and added items with generation-scoped kind/index references.
+`object_move {doc, page, objects | all, offset, generation?}` moves 1–1000 references atomically in
+displayed points (right/down), preserving source glyph bytes, fonts and vector artwork; `all: true`
+takes every object on the page instead (like ⌘A, it is refused when `object_list` reports
+`graphicsOmitted`, since the omitted graphics would be left out; pass `objects` then, and on a page with
+inline vector graphics it needs `generation` from `object_list`, else it is refused).
+`object_copy {doc, page, objects | all, cut?, generation?}` copies them with every resource they use and
+`object_paste {doc, page}` pastes them as page content that draws the same, into the same or another
+open document, stepped as the app steps a paste. Explicit `graphic` references require `generation`
+in `object_move` and `object_copy`; `graphic_delete` and `graphic_resize` require it always.
+`graphic_resize {doc, page, index, rect, generation}` gives one inline vector icon or logo a new
+displayed box, fitting its old painted bounds (including fixed-width stroke reach; a graphic cut by
+the page edge uses its full painted bounds), while stroke widths keep their size. Filled paths keep
+each point's relative position within those bounds; stroked paths adjust their points so the
+painted extent including the fixed-width stroke fits the box. `graphic_delete {doc, page, index, generation}` removes one inline vector icon or
+logo, leaving text, pictures, Forms and neighbouring artwork.
+A refusal changes nothing; success is one undo step. See [the selection and movement
+guide](../../docs/editing-multiple-objects.md) for limits and examples.
 
 ## Accessibility review record
 

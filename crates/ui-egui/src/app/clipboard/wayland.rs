@@ -8,10 +8,14 @@ struct WaylandClipboard {
     direct: SystemClipboard,
     direct_write: bool,
     sandboxed: bool,
+    pass: egui::Context,
+    // The pass in which a window write was queued: its copy reaches the page only after the pass.
+    queued_pass: std::cell::Cell<Option<u64>>,
 }
 
-pub(super) fn clipboard(ctx: &egui::Context) -> Clipboard {
-    backend(ctx, std::path::Path::new("/.flatpak-info").is_file())
+pub(super) fn clipboard(ctx: &egui::Context) -> (Clipboard, bool, bool) {
+    let sandboxed = std::path::Path::new("/.flatpak-info").is_file();
+    (backend(ctx, sandboxed), !sandboxed, !sandboxed)
 }
 
 fn backend(ctx: &egui::Context, sandboxed: bool) -> Clipboard {
@@ -41,32 +45,56 @@ fn backend(ctx: &egui::Context, sandboxed: bool) -> Clipboard {
             Err(ClipboardError::NoFormat)
         },
     );
-    Clipboard::new(WaylandClipboard { window, direct: SystemClipboard::new(), direct_write: false, sandboxed })
+    Clipboard::new(WaylandClipboard {
+        window,
+        direct: SystemClipboard::new(),
+        direct_write: false,
+        sandboxed,
+        pass: ctx.clone(),
+        queued_pass: std::cell::Cell::new(None),
+    })
 }
 
 impl WaylandClipboard {
-    // An event belongs to this user's paste. Reading a second connection could
-    // substitute a different application's older clipboard item.
+    // A direct offer this app wrote and still owns is one rich offer: read every format from it,
+    // so a focused-window paste event carrying only plain text cannot hide the HTML marker that
+    // belongs to the same selection. Without that proof, an event belongs to this user's paste;
+    // reading a second connection could substitute a different application's older clipboard item.
     fn reader(&mut self) -> &mut dyn ClipboardBackend {
-        if self.window.formats().is_empty() { &mut self.direct } else { &mut self.window }
+        let direct_owned = self.direct_write && self.direct.owns() == Some(true);
+        if direct_owned || self.window.formats().is_empty() { &mut self.direct } else { &mut self.window }
     }
 }
 
 impl ClipboardBackend for WaylandClipboard {
     fn write(&mut self, flavors: &[Flavor]) -> Result<usize, ClipboardError> {
-        // Keep a rich offer where the compositor grants data-control. The ordinary
-        // text/image alternative always travels through the focused window if denied.
-        let rich = flavors.iter().any(|f| f.mime != TEXT && f.mime != RGBA8);
-        if rich
-            && !self.sandboxed
-            && let Ok(index) = self.direct.write(flavors)
-        {
-            self.direct_write = true;
-            return Ok(index);
+        // Keep a rich offer where the compositor grants data-control. A plain text or image
+        // offer travels through the focused window if denied, but an image with a rich companion
+        // flavor must not drop that companion silently.
+        let multiple = flavors.len() > 1;
+        let rich = multiple || flavors.iter().any(|f| f.mime != TEXT && f.mime != RGBA8);
+        if rich && !self.sandboxed {
+            if let Ok(index) = self.direct.write(flavors) {
+                self.direct_write = true;
+                self.queued_pass.set(None);
+                return Ok(index);
+            }
+            // A multi-flavor offer must not fall back to the window: it publishes only one
+            // flavor, dropping the rest (the hidden marker or a text/image companion).
+            if multiple || flavors.iter().any(|f| f.mime == RGBA8) {
+                return Err(ClipboardError::NoFormat);
+            }
         }
         let index = self.window.write(flavors)?;
         self.direct_write = false;
+        self.queued_pass.set(Some(self.pass.cumulative_pass_nr()));
         Ok(index)
+    }
+
+    fn readable_any_time(&self) -> bool {
+        // A write that went through the focused window is queued for the end of this pass, so
+        // reading the clipboard back now could see an older direct offer instead.
+        self.queued_pass.get() != Some(self.pass.cumulative_pass_nr())
     }
 
     fn read(&mut self, mimes: &[&str], limit: u64) -> Result<Option<Flavor>, ClipboardError> {

@@ -289,6 +289,11 @@ pub struct PdfCraftApp {
     /// The active document during the previous frame, so a deferred keyboard Save from that frame
     /// never saves a different document that became active before the next frame's `before_input`.
     pub(crate) last_frame_active: Option<DocId>,
+    /// A canvas context-menu Paste request: its document, page, user-space point, requested
+    /// screen position, requesting view and document edit generation, recorded before the
+    /// clipboard round trip so a later paste can only use it for that request and cannot land on
+    /// another page of a different tab or after the document changed.
+    pub(crate) pending_paste_target: std::collections::VecDeque<(DocId, usize, [f64; 2], egui::Pos2, u64, u64)>,
     /// A field refused the typing committed this frame: the shortcuts pressed in the same frame
     /// (⌘S right after Enter), which fire at the start of the next, don't run behind the refusal.
     pub(crate) typing_refused: bool,
@@ -737,6 +742,14 @@ pub struct PdfCraftApp {
     pub object_clipboard: Option<pdfcraft_engine::ObjectClipboard>,
     /// What copying them put on the system clipboard (see [`app::ObjectClipMark`]).
     pub(crate) object_clip_mark: app::ObjectClipMark,
+    /// The pass in which a queued window picture write is not published yet.
+    pub(crate) object_clip_queued_pass: Option<u64>,
+    /// A refused Cut whose queued clipboard write is not readable yet; a later pass restores the
+    /// previous clipboard if that transfer still owns it.
+    pub(crate) pending_cut_restore: Option<app::PendingCutRestore>,
+    /// What the system clipboard held when a whole-document text copy started, so its result only
+    /// reaches the clipboard if no newer owner has replaced that content meanwhile.
+    pub(crate) text_copy_clipboard: Option<app::TextCopyClipboard>,
     /// The last snapshot (width, height, RGBA), also put on the clipboard.
     pub last_snapshot: Option<(u32, u32, pdfcraft_render::Pixels)>,
     /// What `last_snapshot` was taken of: (document, page, rectangle in page view points).
@@ -749,6 +762,10 @@ pub struct PdfCraftApp {
     pub last_copied_file: Option<(String, Vec<u8>)>,
     /// The clipboard every copy and paste goes through.
     pub(crate) clipboard: craft::platform::clipboard::Clipboard,
+    /// Whether the clipboard backend can keep a hidden HTML marker beside a copied picture.
+    pub(crate) object_clip_markers: bool,
+    /// Whether the clipboard backend can restore every saved flavor of a previous offer.
+    pub(crate) clipboard_complete_restore: bool,
     /// Page Properties: which pages, and the tab order they have.
     pub page_props_draft: Option<PagePropsDraft>,
     /// Delete pages: the document and pages the confirmation dialog would delete.

@@ -233,6 +233,27 @@ fn objects_pasted_exactly_over_each_other_delete_together_in_one_step() {
     assert_eq!(s.get(b).unwrap().editable_objects(0).unwrap(), pasted, "one undo brings both copies back");
 }
 
+/// Select All over paragraphs that each have an identical twin at the same place (a paste at
+/// offset 0 over the document's own copy): after the first paragraph is deleted its number names
+/// nothing, and two twins match its key. All are selected, so any left is the next to go.
+#[test]
+fn deleting_every_paragraph_of_coincident_twins_succeeds() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("a.pdf", None, source(), None).unwrap();
+    let doc = s.get(a).unwrap();
+    let texts: Vec<_> = doc.editable_objects(0).unwrap().into_iter().filter(|o| o.text.is_some()).map(|o| o.target).collect();
+    let clip = doc.copy_objects(0, &texts).unwrap();
+    let clip = match ObjectClipboard::new(clip).paste(s.get(a).unwrap(), 0).unwrap() {
+        Edit::PasteObjects { clip, .. } => clip,
+        other => panic!("{other:?}"),
+    };
+    s.apply(a, Edit::PasteObjects { page: 0, clip, offset: [0.0, 0.0] }).unwrap();
+    let all: Vec<_> = s.get(a).unwrap().editable_objects(0).unwrap().into_iter().filter(|o| o.text.is_some()).collect();
+    assert_eq!(all.len(), 4, "{all:?}");
+    s.apply(a, Edit::delete_objects(0, all.iter().map(|o| o.target).collect()).unwrap()).unwrap();
+    assert!(s.get(a).unwrap().editable_objects(0).unwrap().iter().all(|o| o.text.is_none()));
+}
+
 /// Deleting renumbers what follows in the same inventory, so paragraphs and pictures go from
 /// the last to the first, and added content (outside those inventories) after them.
 #[test]
@@ -254,4 +275,18 @@ fn several_objects_delete_last_first() {
     })
     .unwrap();
     assert_eq!(order, [('t', 3), ('t', 1), ('i', 0), ('a', 2), ('a', 0)]);
+}
+
+/// A triangle whose box meets the crop but whose ink does not is moved to the centred placement.
+#[test]
+fn a_paste_centres_a_graphic_when_only_its_box_meets_the_crop() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let a = s.open("triangle.pdf", None, pdf(&[("0 100 m 100 100 l 100 0 l h f", "<< >>")], &[]), None).unwrap();
+    let blank = s.create_blank(10.0, 10.0, 1).unwrap();
+    let b = s.open_new("small.pdf", blank).unwrap();
+    let targets: Vec<_> = s.get(a).unwrap().editable_objects(0).unwrap().into_iter().map(|o| o.target).collect();
+    let mut clipboard = ObjectClipboard::new(s.get(a).unwrap().copy_objects(0, &targets).unwrap());
+    let paste = clipboard.paste(s.get(b).unwrap(), 0).unwrap();
+    assert!(matches!(&paste, Edit::PasteObjects { offset, .. } if *offset == [-45.0, -45.0]), "{paste:?}");
+    s.apply(b, paste).unwrap();
 }

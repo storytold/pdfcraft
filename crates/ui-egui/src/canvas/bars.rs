@@ -90,6 +90,8 @@ pub(super) struct NoticeFlags {
     pub repaired: bool,
     /// Offer to lock a signature just placed into the page; false for a digitally signed document.
     pub lock_offer: bool,
+    /// Edit Text can select objects on the page.
+    pub selecting_objects: bool,
 }
 
 /// The notices above the pages, one after another: a file changed on disk first, then what a historical
@@ -104,7 +106,7 @@ pub(super) fn notices(
     signed: Option<(&'static str, Tone, &str, String, String)>,
     ui: &mut egui::Ui,
 ) -> Option<Notice> {
-    let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer } = flags;
+    let NoticeFlags { show_form_field_reminder, secured, repaired, lock_offer, selecting_objects } = flags;
     // Full screen shows the page and nothing else (#1459), so the notice bar above the pages waits
     // until it is left; filling the screen, a bar would push the page past its bottom (#576).
     if view.presenting() {
@@ -159,6 +161,16 @@ pub(super) fn notices(
     // missing image isn't mistaken for the page's real appearance.
     if view.reports.warned_pages().iter().any(|(page, _)| !view.warn_notice_dismissed.contains(page)) {
         warned_pages_bar(view, ui);
+    }
+    // Text and images stay selectable when a page's vector artwork is too complex to list, but
+    // a click on that artwork would otherwise find nothing and say nothing.
+    if selecting_objects && view.session.objects.graphics_omitted(view.current(), doc.object_inventory_generation()) {
+        bar(
+            Tone::Info,
+            IconId::new("triangle-alert"),
+            tl!("Some vector artwork on this page could not be listed, so only its text and images can be selected.").to_string(),
+        )
+        .show(ui);
     }
     // A signature just placed with Fill & Sign is a comment others can move (#2149): offer to
     // lock it into the page now. `lock_offer` is false for a digitally signed document.
