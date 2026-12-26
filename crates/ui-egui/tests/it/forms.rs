@@ -754,6 +754,65 @@ fn page_keys_still_work_with_a_check_box_or_radio_button_focused() {
     assert_eq!((focused(&h), value(&h, "pick")), (None, vec!["B".to_string()]));
 }
 
+/// Turns the mouse wheel down by `points` over the middle of the window, where the pages are.
+fn wheel_down(h: &mut Harness<'static, PdfCraftApp>, points: f32) {
+    h.hover_at(h.ctx.content_rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(12);
+}
+
+/// #10073: a focused check box or radio button was scrolled back into view in every pass, so the wheel and Page Down
+/// stopped at it and the fields further down could not be reached. Its own keys still bring it back.
+#[test]
+fn the_page_scrolls_past_a_focused_check_box_or_radio_button() {
+    for (name, key) in [("agree", egui::Key::Space), ("pick", egui::Key::ArrowRight)] {
+        for by_key in [false, true] {
+            let mut h = check_box_harness();
+            // Page 1 is taller than the window, so it is still in view with the field scrolled out of it.
+            let ctx = h.ctx.clone();
+            h.state_mut().set_option(&ctx, "zoom", "300").unwrap();
+            h.run_steps(6);
+            h.key_press(egui::Key::Home);
+            h.run_steps(12);
+            click_field(&mut h, name, 0);
+            assert!(field_in_window(&h, name), "{name} starts in view");
+            assert_eq!(focused(&h), Some((name.into(), 0)));
+            let before = value(&h, name);
+            if by_key {
+                h.key_press(egui::Key::PageDown);
+                h.run_steps(12);
+            } else {
+                for _ in 0..20 {
+                    if field_in_window(&h, name) {
+                        wheel_down(&mut h, 40.0);
+                    }
+                }
+            }
+            assert!(!field_in_window(&h, name), "{name}, by key {by_key}: the page scrolls past the field");
+
+            h.key_press(key);
+            h.run_steps(12);
+            assert_ne!(value(&h, name), before, "{name}: the key changes the field");
+            assert!(field_in_window(&h, name), "{name}, by key {by_key}: which is shown again");
+        }
+    }
+}
+
+/// Whether the first widget of the field `name` lies in the part of the window the pages are in.
+fn field_in_window(h: &Harness<'static, PdfCraftApp>, name: &str) -> bool {
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let field = doc.form.iter().find(|f| f.name == name).unwrap();
+    pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, 0)
+        .is_some_and(|rect| h.ctx.content_rect().shrink(60.0).contains_rect(rect))
+}
+
 #[test]
 fn tabbing_into_a_filled_field_selects_it_so_typing_replaces() {
     let mut h = harness();
@@ -1333,6 +1392,65 @@ fn pressing_another_text_field_validates_the_refused_value_once() {
     assert_eq!(value(&h, "qty"), ["4"]);
     let focus = h.state().views[0].session.forms.focus.clone().expect("the pressed field is open");
     assert_eq!((focus.name.as_str(), focus.text.as_str()), ("note", ""));
+}
+
+/// Review on #4525: a click on a link commits the field being typed in before the link's actions
+/// run, on its own. A value the field's validate action rejects is dropped and the link is not
+/// followed: the click went to the field; inside the link's batch of edits the refusal took the
+/// batch with it, and the hide action didn't run either. A value the field takes goes in, and the link's
+/// hide action runs after it.
+#[test]
+fn a_link_clicked_while_typing_a_refused_value_keeps_the_typing() {
+    let form = || {
+        pdf_from_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R] >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (qty) /V (4) /Rect [20 350 280 372] /P 3 0 R /F 4 /AA << /V << /S /JavaScript /JS (if (event.value > 100) { app.alert('At most 100'); event.rc = false; }) >> >> >>",
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (note) /V (shown) /Rect [20 300 280 322] /P 3 0 R /F 4 >>",
+            "<< /Type /Annot /Subtype /Link /Rect [20 200 280 240] /Border [0 0 0] /A << /S /Hide /T (note) >> >>",
+        ])
+    };
+    let note_hidden = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let doc = pdfcraft_cos::Document::open(s.session.save_bytes(s.views[0].id).unwrap()).unwrap();
+        doc.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().and_then(|d| d.int(b"F")).unwrap_or(0) & 2 != 0
+    };
+    for (typed, refused) in [("500", true), ("0", false)] {
+        let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+            crate::support::install_runtime(&cc.egui_ctx);
+            let ctx = egui::Context::default();
+            let mut app = crate::control::new_app();
+            app.set_option(&ctx, "language", "en").unwrap();
+            app.open_bytes(&ctx, "order.pdf", None, form()).unwrap();
+            app.set_option(&ctx, "left", "closed").unwrap();
+            app.set_option(&ctx, "zoom", "150").unwrap();
+            app
+        });
+        h.run_steps(6);
+        click_field(&mut h, "qty", 0);
+        h.event(egui::Event::Text(typed.into()));
+        h.run_steps(2);
+        let link = {
+            let r = h.state().views[0].page_screen_rect(0).expect("the page is on screen");
+            let k = r.width() / 300.0;
+            r.min + egui::vec2(150.0 * k, (400.0 - 220.0) * k)
+        };
+        click_at(&mut h, link);
+        if refused {
+            assert_eq!(card_count(&h), 1, "the script refused 4500");
+            // A value the validate action rejects is dropped, as other readers do: the field
+            // keeps its value and its editor doesn't reopen with the typing.
+            let focus = h.state().views[0].session.forms.focus.clone();
+            assert!(focus.as_ref().is_none_or(|f| f.name != "qty"), "{focus:?}");
+            assert_eq!(value(&h, "qty"), ["4"]);
+            assert!(!note_hidden(&h), "the link was not followed");
+        } else {
+            assert_eq!(value(&h, "qty"), ["40"], "the typing went in");
+            assert!(note_hidden(&h), "and the link hid the note");
+        }
+    }
 }
 
 /// `validated_form` plus a plain text field, `note`, under `qty`.
