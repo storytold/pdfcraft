@@ -362,6 +362,26 @@ fn embedded_times_keep_malformed_zones_and_date_display_pictures() {
     assert_eq!(lines, ["Start 14:30:00+00::00 on 2024/03/05", "Start 2:30 PM on 2024/03/05", "Start 2:30 PM on 2024/03/05"]);
 }
 
+#[test]
+fn embedded_times_use_the_edit_picture_only_without_a_display_picture() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<subform name="row" layout="tb"><occur min="1" max="-1" initial="2"/>
+ <field name="fine" id="fine" presence="hidden"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time>00:05:09.125</time></value><format><picture>time{HH:MM:SS.FFF}</picture></format></field>
+ <field name="typed" id="typed" presence="hidden"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui>
+  <value><time>00:05:00</time></value></field>
+ <draw w="6in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>From <span xfa:embed="#fine"/> to <span xfa:embed="#typed"/></p></body></exData></value></draw>
+</subform></subform></template>
+<xfa:datasets><xfa:data><form><row><fine>14:30:01.250</fine><typed>14:30:01</typed></row><row/></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    let lines: Vec<_> = form.pages.iter().flat_map(texts).collect();
+    assert_eq!(lines, ["From 14:30:01.250 to 2:30 PM", "From 00:05:09.125 to 12:05 AM"]);
+}
+
 /// Text embedding a field shows the value the data gives it: each row of a repeating subform
 /// its own row's, a page area's field the value scripts write under the area, a multi-select
 /// list its picks, a date in its display picture (XFA 3.3 p. 221) in every row; a row without
