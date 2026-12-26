@@ -153,6 +153,21 @@ pub(crate) fn arg(args: &[JsValue], i: usize) -> JsValue {
     args.get(i).cloned().unwrap_or_default()
 }
 
+/// Parse the optional nFace argument of a read-only push-button face query.
+pub(crate) fn button_face(args: &[JsValue], ctx: &mut Context) -> JsResult<usize> {
+    let value = match args.first() {
+        None => 0.0,
+        Some(v) if v.is_undefined() => 0.0,
+        Some(v) => v.to_number(ctx)?,
+    };
+    match value {
+        0.0 => Ok(0),
+        1.0 => Ok(1),
+        2.0 => Ok(2),
+        _ => Err(error("button face must be 0 (normal), 1 (down) or 2 (rollover)")),
+    }
+}
+
 pub(crate) fn error(msg: impl Into<String>) -> JsError {
     JsNativeError::typ().with_message(msg.into()).into()
 }

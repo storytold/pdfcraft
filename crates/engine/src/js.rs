@@ -362,12 +362,18 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
         s.page_rotation = geometry.page_rotations.get(page).copied().unwrap_or(0);
         s.page_crop = geometry.page_boxes.get(page).map_or([0.0; 4], |boxes| boxes[1]);
         s.rect = Some(pdfcraft_js::rotate_rect(w.rect, s.page_crop, s.page_rotation));
-        s.icon = doc
-            .get(w.obj)
-            .as_dict()
-            .and_then(|d| d.get(b"MK").map(|v| doc.resolve(v)))
-            .and_then(|v| v.as_dict().and_then(|d| d.get(b"I")).and_then(pdfcraft_cos::Object::as_ref))
-            .map(|r| ((r.num as u64) << 16) | r.generation as u64);
+        if let Some(mk) = doc.get(w.obj).as_dict().and_then(|d| d.get(b"MK").map(|v| doc.resolve(v))) {
+            let icon = |key: &[u8]| mk.as_dict().and_then(|d| d.get(key)).and_then(pdfcraft_cos::Object::as_ref).map(field_object_id);
+            s.icon = icon(b"I");
+            if f.kind == FieldKind::PushButton {
+                let caption = |key: &[u8]| {
+                    let value = doc.resolve(mk.as_dict()?.get(key)?);
+                    value.as_string().map(|text| text.to_text())
+                };
+                s.alternate_captions = [caption(b"AC"), caption(b"RC")];
+                s.alternate_icons = [icon(b"IX"), icon(b"RI")];
+            }
+        }
     }
 
     s.icon_mixed = f.widgets.iter().any(|w| {
@@ -2452,6 +2458,52 @@ mod widget_budget_review_tests {
 #[cfg(test)]
 mod icon_mixed_review_tests {
     use super::*;
+    #[test]
+    fn scripts_read_existing_alternate_button_faces_and_copy_their_icons() {
+        use pdfcraft_cos::{Dict, Object, PdfString, Stream};
+        let mut session = Session::new();
+        let mut cos = pdfcraft_cos::Document::open(session.create_blank(200.0, 300.0, 1).unwrap()).unwrap();
+        for (i, name) in ["source", "target"].into_iter().enumerate() {
+            pdfcraft_forms::add_field(
+                &mut cos,
+                0,
+                [20.0, 30.0 + i as f64 * 40.0, 120.0, 60.0 + i as f64 * 40.0],
+                &pdfcraft_forms::NewField::Button { caption: "Normal".into() },
+                Some(name),
+            )
+            .unwrap();
+        }
+        let source = pdfcraft_forms::fields(&cos).into_iter().find(|f| f.name == "source").unwrap().widgets[0].obj;
+        let mut icon = |content: &[u8]| {
+            let mut d = Dict::new();
+            d.set(b"Type".to_vec(), Object::name("XObject"));
+            d.set(b"Subtype".to_vec(), Object::name("Form"));
+            d.set(b"BBox".to_vec(), Object::Array([0, 0, 10, 10].into_iter().map(Object::Int).collect()));
+            cos.add(Object::Stream(Stream::from_raw(d, content.to_vec())))
+        };
+        let down = icon(b"0 0 10 10 re f");
+        let rollover = icon(b"0 0 10 10 re S");
+        let rc = cos.add(PdfString::text("Survol"));
+        let mut mk = cos.get(source).as_dict().unwrap().get(b"MK").and_then(|v| cos.resolve(v).as_dict().cloned()).unwrap();
+        mk.set(b"AC".to_vec(), PdfString::text("Pressé"));
+        mk.set(b"RC".to_vec(), Object::Ref(rc));
+        mk.set(b"IX".to_vec(), Object::Ref(down));
+        mk.set(b"RI".to_vec(), Object::Ref(rollover));
+        let mk = cos.add(Object::Dict(mk));
+        cos.update_dict(source, |d| d.set(b"MK".to_vec(), Object::Ref(mk))).unwrap();
+        let bytes = std::sync::Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+        let id = session.open("faces.pdf", None, bytes, None).unwrap();
+        let read = session.run_javascript(id, "var b=getField('source'), t=getField('target'); [b.buttonGetCaption(),b.buttonGetCaption(1),b.buttonGetCaption(2),t.buttonGetCaption(1),b.buttonGetIcon(1)===b.buttonGetIcon(1),b.buttonGetIcon(1)!==b.buttonGetIcon(2),t.buttonGetIcon(2)===null].join('|');", None).unwrap();
+        assert_eq!(read.result.as_deref(), Some("Normal|Pressé|Survol||true|true|true"), "{:?}", read.error);
+        let copy = session.run_javascript(id, "t.buttonSetIcon(b.buttonGetIcon(2)); t.buttonGetIcon()===b.buttonGetIcon(2);", None).unwrap();
+        assert_eq!(copy.result.as_deref(), Some("true"), "{:?}", copy.error);
+        let cos = &session.get(id).unwrap().editor.as_ref().unwrap().cos;
+        let target = pdfcraft_forms::fields(cos).into_iter().find(|f| f.name == "target").unwrap().widgets[0].obj;
+        let widget = cos.get(target);
+        let mk = cos.resolve(widget.as_dict().unwrap().get(b"MK").unwrap());
+        assert_eq!(mk.as_dict().unwrap().get(b"I").and_then(Object::as_ref), Some(rollover));
+    }
+
     /// Mixed widgets need a field-wide icon delta even when the first icon is already correct.
     #[test]
     fn mixed_icons_emit_only_after_an_explicit_setter() {

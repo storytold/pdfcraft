@@ -1,8 +1,8 @@
 use boa_engine::builtins::proxy::Proxy;
 
 use super::host::{
-    FieldKey, arg, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of, write,
-    write_value,
+    FieldKey, arg, button_face, charge, colour, error, function, host, kind_of, read, s, strings, text, text_bytes, text_line, value_for, value_of,
+    write, write_value,
 };
 use super::model::{DISPLAY_HIDDEN, DISPLAY_VISIBLE, FieldType, Request};
 use super::{Attribute, Context, JsArray, JsObject, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, js_string};
@@ -223,17 +223,15 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
 
-    /// Read the normal caption of the first button widget and refuse unsupported caption faces.
+    /// Read the requested caption of the first push-button widget.
     fn button_get_caption(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+        let face = button_face(args, c)?;
         let f = read(c, name)?;
         if f.kind != FieldType::Button {
             return Err(error(format!("{} is not a push button", f.name)));
         }
-        let face = if args.is_empty() { 0.0 } else { arg(args, 0).to_number(c)? };
-        if !face.is_finite() || face != 0.0 {
-            return Err(error("only the normal button face (0) is supported"));
-        }
-        Ok(s(f.caption.as_deref().unwrap_or("")))
+        let caption = if face == 0 { &f.caption } else { &f.alternate_captions[face - 1] };
+        Ok(s(caption.as_deref().unwrap_or("")))
     }
     /// Record a normal-caption setter even when widget zero already matches, allowing all-widget writeback.
     fn button_set_caption(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
