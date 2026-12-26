@@ -351,3 +351,38 @@ fn a_break_target_is_read_from_the_element_its_mode_is() {
     assert!((x - 0.5 * 72.0).abs() < 0.01, "fb starts the new page's first column: {x}");
     assert!(form.warnings.is_empty(), "{:?}", form.warnings);
 }
+
+#[test]
+fn false_breaks_leave_the_next_condition_in_charge_of_the_target_and_mode() {
+    let body = format!(
+        r##"{}
+        <subform layout="tb">
+          <breakBefore targetType="pageArea" startNew="1"><script contentType="application/x-javascript">false;</script></breakBefore>
+          <breakBefore targetType="contentArea" target="#right"><script>1</script></breakBefore>
+          {}
+          <breakAfter targetType="pageArea" startNew="1"><script contentType="application/x-formcalc">0</script></breakAfter>
+        </subform>{}"##,
+        field("before"),
+        field("inside"),
+        field("after")
+    );
+    let laid = layout_xml(&form(&body, "")).unwrap();
+    assert_eq!(names(&laid), [vec!["before", "inside", "after"]]);
+    assert!(left_of(&laid, 0, "inside").unwrap() > left_of(&laid, 0, "before").unwrap());
+    assert_eq!(left_of(&laid, 0, "after"), left_of(&laid, 0, "inside"));
+    assert!(laid.warnings.is_empty(), "{:?}", laid.warnings);
+}
+
+#[test]
+fn an_unreadable_break_condition_is_reported_and_keeps_the_existing_break() {
+    let body = format!(
+        r#"{}<subform layout="tb"><breakBefore targetType="pageArea">
+        <script contentType="application/x-javascript">false || this.index &gt; 0</script>
+        </breakBefore>{}</subform>"#,
+        field("first"),
+        field("second")
+    );
+    let laid = layout_xml(&form(&body, "")).unwrap();
+    assert_eq!(names(&laid), [vec!["first"], vec!["second"]]);
+    assert!(laid.warnings.iter().any(|w| w.contains("break condition")), "{:?}", laid.warnings);
+}
