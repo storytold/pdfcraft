@@ -459,6 +459,9 @@ fn large_exports_ask_before_opening_a_picker_or_starting_work() {
         assert!(h.files.requests().is_empty(), "{command}");
     }
     assert!(h.execute("export.text"));
+    // A second request before the next frame must leave the first prompt answerable.
+    let ctx = h.ctx.clone();
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Docx);
     h.steps(2);
     press(&mut h, "Continue");
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Export to Text");

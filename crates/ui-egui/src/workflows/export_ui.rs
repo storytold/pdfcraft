@@ -144,6 +144,9 @@ impl PdfCraftApp {
     }
 
     fn request_export(&mut self, ctx: &egui::Context, request: ExportRequest) {
+        if self.pending_export.is_some() {
+            return;
+        }
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
         let count = doc.info.pages.len();
