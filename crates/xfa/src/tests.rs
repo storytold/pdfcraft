@@ -4294,8 +4294,51 @@ fn radio_group_caption_embeds_the_value_of_its_own_instance() {
     let (tpl, _) = parse(&xml).unwrap();
     let data = parse_datasets(&xml).unwrap();
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
-    let shown: Vec<String> = form.pages.iter().flat_map(texts).collect();
-    assert!(shown.iter().any(|t| t.contains("Pick")), "the second instance's question: {shown:?}");
+    let page = &form.pages[0];
+    let shown = texts(page);
+    assert_eq!(shown.iter().filter(|t| *t == "Pick").count(), 1, "the question is drawn once: {shown:?}");
+    let buttons: Vec<_> = widgets(page).into_iter().filter(|w| matches!(w.kind, WidgetKind::Radio { .. })).map(|w| w.rect).collect();
+    assert_eq!(buttons.len(), 2, "one choice per instance");
+    let label = page
+        .items
+        .iter()
+        .find_map(|item| match item {
+            Item::Text(s) if s.text == "Pick" => Some(s),
+            _ => None,
+        })
+        .expect("question text");
+    // The strip is left of the second instance's choice and level with it.
+    assert!(label.x + label.face.width(&label.text) <= buttons[1].x, "the question at {} is left of the choice {:?}", label.x, buttons[1]);
+    assert!(label.baseline > buttons[1].y && label.baseline < buttons[1].bottom() + 0.01, "level with the second choice: {:?}", buttons[1]);
+}
+
+/// A question without a reserve beside choices that leave it little room is cut to the room left,
+/// so it wraps instead of running under the choices: the group is 100pt wide and its choice 60pt.
+#[test]
+fn radio_group_caption_beside_choices_takes_only_the_room_they_leave() {
+    for placement in ["left", "right"] {
+        let body = format!(
+            r#"<exclGroup name="pick" layout="tb" w="100pt">
+        <caption placement="{placement}"><font typeface="Courier" size="10pt"/><value><text>01234567890123456789</text></value></caption>
+        <field name="Yes" w="60pt" h="18pt"><ui><checkButton shape="round"/></ui></field>
+        </exclGroup>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let spans: Vec<_> = form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(s) => Some((s.x, s.x + s.face.width(&s.text))),
+                _ => None,
+            })
+            .collect();
+        assert!(!spans.is_empty(), "{placement}: the question is drawn");
+        // The group starts at 36pt: the question has the 40pt the choice leaves, on its side.
+        let (from, to) = if placement == "left" { (36.0, 76.0) } else { (96.0, 136.0) };
+        for (x, right) in spans {
+            assert!(x >= from - 0.01 && right <= to + 0.01, "{placement}: a line of the question runs {x}..{right}, outside {from}..{to}");
+        }
+    }
 }
 
 /// A check box without a width is as wide as its box and caption, at least its minW, not the rest

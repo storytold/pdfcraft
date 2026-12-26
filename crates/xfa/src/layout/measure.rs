@@ -85,7 +85,7 @@ impl Layouter<'_> {
                     let inner = (avail_w - c.margin.horizontal()).max(1.0);
                     let content = self.content_width(node, inner, ctx, depth);
                     let width = match node {
-                        Node::ExclGroup(g) if let Some(q) = self.group_caption(g, inner, ctx, outer_para) => {
+                        Node::ExclGroup(g) if let Some(q) = self.group_caption(g, inner, ctx, outer_para, depth) => {
                             if q.beside() {
                                 content + q.width
                             } else {
@@ -148,7 +148,7 @@ impl Layouter<'_> {
         match node {
             Node::Draw(d) => self.value_height(&d.value, inner_w, ctx),
             Node::Field(f) => self.field_height(f, inner_w, ctx, outer_para),
-            Node::ExclGroup(g) => match self.group_caption(g, inner_w, ctx, outer_para) {
+            Node::ExclGroup(g) => match self.group_caption(g, inner_w, ctx, outer_para, depth) {
                 Some(q) if q.beside() => self.group_height(g, (inner_w - q.width).max(0.0), ctx, depth).max(q.height),
                 Some(q) => self.group_height(g, inner_w, ctx, depth) + q.height,
                 None => self.group_height(g, inner_w, ctx, depth),
@@ -207,6 +207,11 @@ impl Layouter<'_> {
             Node::Area(a) => (&a.children, Layout::Positioned),
             _ => return avail_w,
         };
+        self.children_width(children, layout, avail_w, ctx, depth)
+    }
+
+    /// The natural width of `children` laid out by `layout` within `avail_w`.
+    fn children_width(&self, children: &[Node], layout: Layout, avail_w: f64, ctx: &Ctx, depth: usize) -> f64 {
         // Each child under the SOM index it is drawn at.
         let sibs = SomIndices::of(children);
         let visible = children.iter().enumerate().filter(|(_, k)| k.common().presence.occupies());
@@ -401,7 +406,9 @@ impl Layouter<'_> {
 
     /// Measure the question in the group's font and the surrounding paragraph.
     /// An invisible label still takes space, while a hidden label takes none.
-    pub(super) fn group_caption<'a>(&self, g: &'a ExclGroup, w: f64, ctx: &Ctx, outer_para: &Para) -> Option<GroupCaption<'a>> {
+    /// A side question without a reserve takes the width the choices leave, so that it wraps
+    /// rather than runs under them; `depth` is the group's, for measuring them.
+    pub(super) fn group_caption<'a>(&self, g: &'a ExclGroup, w: f64, ctx: &Ctx, outer_para: &Para, depth: usize) -> Option<GroupCaption<'a>> {
         let cap = g.caption.as_ref()?;
         if !cap.presence.occupies()
             || (cap.value.is_empty() && cap.reserve.is_none())
@@ -418,7 +425,16 @@ impl Layouter<'_> {
                 (natural().min(w), cap.reserve.unwrap_or_else(|| self.value_height_in(&cap.value, w, &style, &style.som)))
             }
             _ => {
-                let width = cap.reserve.unwrap_or_else(natural).min(w);
+                let width = cap.reserve.map_or_else(
+                    || {
+                        // Fields are leaves: measuring these copies caches nothing.
+                        let nodes: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
+                        let room = w - self.children_width(&nodes, g.layout, w, ctx, depth);
+                        // Choices that fill the width leave nothing to share: keep the question as it was.
+                        natural().min(if room > 0.0 { room } else { w })
+                    },
+                    |r| r.min(w),
+                );
                 (width, self.value_height_in(&cap.value, width.max(1.0), &style, &style.som))
             }
         };

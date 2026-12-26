@@ -393,7 +393,7 @@ impl Layouter<'_> {
         let selected: Option<String> =
             self.data.and_then(|d| d.text_at(&data_path(self.tpl, &ctx.som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let mut inner = rect.inset(&g.common.margin);
-        if let Some(q) = self.group_caption(g, inner.w, &ctx, outer_para) {
+        if let Some(q) = self.group_caption(g, inner.w, &ctx, outer_para, depth) {
             let mut strip = inner;
             if q.beside() {
                 strip.w = q.width;
