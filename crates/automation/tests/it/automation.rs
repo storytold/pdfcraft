@@ -11787,11 +11787,12 @@ fn action_run_never_replaces_an_entry_that_exists_check_misses() {
 fn pdfa_through_tools() {
     let dir = workdir("pdfa");
     let mut a = auto(&dir);
-    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Archive me" }))["doc"].as_u64().unwrap();
+    std::fs::write(dir.join("garamond.pdf"), unembedded_font_page("Garamond", None)).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "garamond.pdf" }))["doc"].as_u64().unwrap();
     let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
     assert_eq!(r["compliant"], false);
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.6.2.1"), "{r}");
-    // Its Helvetica isn't embedded, which conversion can't fix: the file isn't identified as
+    // Its Garamond isn't embedded, which conversion can't fix: the file isn't identified as
     // PDF/A, the result says why, and a save writes no identification (#6845).
     let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
     assert_eq!(r["compliant"], false, "{r}");
@@ -11804,8 +11805,15 @@ fn pdfa_through_tools() {
     let reopened = ok(&mut a, "doc_open", json!({ "path": "fonts.pdf" }))["doc"].as_u64().unwrap();
     assert!(ok(&mut a, "pdfa_verify", json!({ "doc": reopened, "level": "3b" }))["declared"]["pdfa"].is_null());
     assert!(a.call("pdfa_verify", &json!({ "doc": doc, "level": "9z" })).is_err());
-    // A blank page has no fonts: it converts, is identified, and the identification comes off again.
+    // A blank page has no fonts: it converts and is identified.
     let doc = ok(&mut a, "doc_create", json!({ "from": "blank" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
+    assert_eq!(r["compliant"], true, "{r}");
+    assert_eq!(r["declared"]["pdfa"], "PDF/A-3b", "{r}");
+    assert!(r.get("warnings").is_none(), "{r}");
+    // So does a page of text, whose Helvetica conversion embeds (#7658), and the identification
+    // comes off again.
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Archive me" }))["doc"].as_u64().unwrap();
     let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
     assert_eq!(r["compliant"], true, "{r}");
     assert_eq!(r["declared"]["pdfa"], "PDF/A-3b", "{r}");
@@ -11816,6 +11824,23 @@ fn pdfa_through_tools() {
     assert!(matches!(a.call("standards_remove_id", &json!({ "doc": doc, "standard": "pdfa" })), Err(ToolError::Failed(_))), "nothing left");
 }
 
+/// A page of text in `font`, which is not embedded, with `xmp` as the document's metadata.
+fn unembedded_font_page(font: &str, xmp: Option<&str>) -> Vec<u8> {
+    let body = "BT /F1 18 Tf 20 150 Td (Archive me) Tj ET";
+    let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let font = format!("<< /Type /Font /Subtype /Type1 /BaseFont /{font} /Encoding /WinAnsiEncoding >>");
+    let metadata = xmp.map(|x| format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{x}\nendstream", x.len()));
+    let mut objs = vec![
+        if xmp.is_some() { "<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>" } else { "<< /Type /Catalog /Pages 2 0 R >>" },
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
+        &font,
+        &content,
+    ];
+    objs.extend(metadata.as_deref());
+    pdf_of(&objs)
+}
+
 /// Issue #6845: a file that already declared a PDF/A level keeps that identification when
 /// conversion leaves problems (including cross-level conversion), so the warning names what it
 /// kept rather than saying the file isn't identified.
@@ -11823,22 +11848,11 @@ fn pdfa_through_tools() {
 fn pdfa_convert_reports_an_earlier_identification_it_keeps() {
     let dir = workdir("pdfa-earlier-identification");
     let xmp = r#"<?xpacket begin="" id="W5M0MpCehiHzreSzNTczkc9d"?><x:xmpmeta xmlns:x="adobe:ns:meta/"><rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#"><rdf:Description rdf:about="" xmlns:pdfaid="http://www.aiim.org/pdfa/ns/id/" pdfaid:part="2" pdfaid:conformance="B"/></rdf:RDF></x:xmpmeta><?xpacket end="w"?>"#;
-    let body = "BT /F1 18 Tf 20 150 Td (Archive me) Tj ET";
-    let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
-    let metadata = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
-    let objs = [
-        "<< /Type /Catalog /Pages 2 0 R /Metadata 6 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Resources << /Font << /F1 4 0 R >> >> /Contents 5 0 R >>",
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>",
-        &content,
-        &metadata,
-    ];
-    std::fs::write(dir.join("declared.pdf"), pdf_of(&objs)).unwrap();
+    std::fs::write(dir.join("declared.pdf"), unembedded_font_page("Garamond", Some(xmp))).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "declared.pdf" }))["doc"].as_u64().unwrap();
     assert_eq!(ok(&mut a, "pdfa_verify", json!({ "doc": doc, "level": "2b" }))["declared"]["pdfa"], "PDF/A-2b");
-    // Helvetica isn't embedded, which conversion can't fix: the identification the file already
+    // Garamond isn't embedded, which conversion can't fix: the identification the file already
     // had stays, so the warning says it was kept.
     let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "2b" }));
     assert_eq!(r["compliant"], false, "{r}");
