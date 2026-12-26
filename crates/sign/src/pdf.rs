@@ -97,7 +97,8 @@ pub struct SignatureInfo {
     pub timestamp: bool,
     /// RFC 3161 generation time, when the token was validated and (for a signature's embedded
     /// token) its authority chains to the trust store. An untrusted token's time is never
-    /// used as the validation time.
+    /// used as the validation time, and neither is a revoked authority's for an embedded token;
+    /// a document timestamp from a revoked authority is not Valid but still reports its time.
     pub timestamp_time: Option<Time>,
     pub status: Status,
     pub modification: Modification,
