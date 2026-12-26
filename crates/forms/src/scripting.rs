@@ -493,6 +493,26 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
     let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return Vec::new() };
     let mut out: Vec<(String, String)> = Vec::new();
     let mut scripts = crate::script_budget();
+    walk_script_name_tree(doc, tree, |_, pairs| {
+        for pair in pairs.chunks(2) {
+            let [k, v] = pair else { continue };
+            let key = match &*doc.resolve(k) {
+                Object::String(s) => s.to_text(),
+                _ => continue,
+            };
+            if let Some(js) = crate::script(doc, v, &mut scripts) {
+                out.push((key, js));
+            }
+        }
+        true
+    });
+    out.sort();
+    out
+}
+
+/// Visit each distinct name array in the JavaScript tree. The reader can use the entries
+/// recovered from a damaged tree; an editor needs a complete, unambiguous walk.
+fn walk_script_name_tree(doc: &Document, tree: Object, mut visit: impl FnMut(Option<ObjRef>, &[Object]) -> bool) -> bool {
     // Kids are indirect references (ISO 32000-2 §7.9.6), queued unresolved, each the first time
     // it is listed: a node listed many times, or among its own kids, must not multiply the work,
     // and the stack holds only references (a direct object there would be copied whole, once
@@ -504,45 +524,47 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
     let mut names_read: HashSet<u32> = HashSet::new();
     let mut stack = vec![tree];
     let mut visited = 0;
+    let mut complete = true;
     // Every `/Kids` entry read, over the whole walk. Nodes sharing one long `/Kids` array would
     // otherwise read all of it once per node.
     let mut queued = 0usize;
     while let Some(raw) = stack.pop() {
         visited += 1;
         if visited > 10_000 {
-            break;
+            return false;
         }
         let node = doc.resolve(&raw);
-        let Some(d) = node.as_dict() else { continue };
+        let Some(d) = node.as_dict() else {
+            complete = false;
+            continue;
+        };
+        complete &= d.contains(b"Kids") != d.contains(b"Names");
         if let Some(kids) = d.get(b"Kids") {
-            in_array(doc, kids, |kids| {
+            let array = in_array(doc, kids, |kids| {
                 // Past the limit nothing more is read, but the nodes already queued still are.
                 // Pushed in reverse, so the kids are read in the order listed.
                 let room = MAX_QUEUED_KIDS.saturating_sub(queued);
                 queued = queued.saturating_add(kids.len().min(room));
                 let new: Vec<ObjRef> = kids.iter().take(room).filter_map(Object::as_ref).filter(|r| seen.insert(r.num)).collect();
+                complete &= new.len() == kids.len();
                 stack.extend(new.into_iter().rev().map(Object::Ref));
             });
+            complete &= array;
         }
-        if let Some(pairs) = d.get(b"Names")
-            && pairs.as_ref().is_none_or(|r| names_read.insert(r.num))
-        {
-            in_array(doc, pairs, |pairs| {
-                for pair in pairs.chunks(2) {
-                    let [k, v] = pair else { continue };
-                    let key = match &*doc.resolve(k) {
-                        Object::String(s) => s.to_text(),
-                        _ => continue,
-                    };
-                    if let Some(js) = crate::script(doc, v, &mut scripts) {
-                        out.push((key, js));
-                    }
+        if let Some(pairs) = d.get(b"Names") {
+            if pairs.as_ref().is_none_or(|r| names_read.insert(r.num)) {
+                let mut accepted = true;
+                let array = in_array(doc, pairs, |pairs| accepted = visit(raw.as_ref(), pairs));
+                if !accepted {
+                    return false;
                 }
-            });
+                complete &= array;
+            } else {
+                complete = false;
+            }
         }
     }
-    out.sort();
-    out
+    complete
 }
 
 /// A document-level action trigger whose JavaScript the viewer runs (ISO 32000-2 §12.6.3,
@@ -620,16 +642,17 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
 
 /// Call `f` on the array `o` is, or refers to, read in place: resolving a direct array would
 /// copy it.
-fn in_array(doc: &Document, o: &Object, f: impl FnOnce(&[Object])) {
+fn in_array(doc: &Document, o: &Object, f: impl FnOnce(&[Object])) -> bool {
     match o {
         Object::Ref(r) => {
-            if let Some(a) = doc.get(*r).as_array() {
-                f(a);
-            }
+            let held = doc.get(*r);
+            let Some(a) = held.as_array() else { return false };
+            f(a);
         }
         Object::Array(a) => f(a),
-        _ => {}
+        _ => return false,
     }
+    true
 }
 
 /// When a page's actions run: as it becomes the page being read, or stops being it.
@@ -705,6 +728,64 @@ fn javascript(doc: &Document, action: &Object, budget: &mut pdfcraft_cos::Decode
     crate::script(doc, action, budget)
 }
 
+/// Replace the action of an existing name in a multi-level tree. Keep the key and the tree's
+/// limits, and copy the action so other names that share it retain their scripts.
+fn replace_nested_document_script(doc: &mut Document, tree: Object, name: &str, js: &str) -> Result<(), FormError> {
+    let mut found = None;
+    let mut entries = MAX_QUEUED_KIDS;
+    let mut key_bytes = crate::read::MAX_SCRIPT_BYTES;
+    let complete = walk_script_name_tree(doc, tree, |leaf, pairs| {
+        if pairs.len() > entries || !pairs.len().is_multiple_of(2) {
+            entries = 0;
+            return false;
+        }
+        entries -= pairs.len();
+        for (index, pair) in pairs.as_chunks::<2>().0.iter().enumerate() {
+            let held;
+            let key = if pair[0].as_ref().is_some() {
+                held = doc.resolve(&pair[0]);
+                held.as_string()
+            } else {
+                pair[0].as_string()
+            };
+            let Some(key) = key else { return false };
+            let Some(left) = key_bytes.checked_sub(key.bytes.len()) else {
+                key_bytes = 0;
+                return false;
+            };
+            key_bytes = left;
+            if key.text_eq(name) {
+                let Some(leaf) = leaf else { return false };
+                if found.replace((leaf, index * 2 + 1)).is_some() {
+                    return false;
+                }
+            }
+        }
+        true
+    });
+    if !complete {
+        return Err(FormError::Invalid("the document's JavaScript name tree is damaged, ambiguous or too large to edit".into()));
+    }
+    let (leaf, index) = found.ok_or_else(|| FormError::Invalid("adding a name to a nested JavaScript name tree is not supported".into()))?;
+    let node = doc.get(leaf);
+    let mut pairs = node
+        .as_dict()
+        .and_then(|d| d.get(b"Names"))
+        .and_then(|a| doc.resolve(a).as_array().cloned())
+        .ok_or_else(|| FormError::Invalid("the JavaScript name tree leaf cannot be edited".into()))?;
+    let slot = pairs.get_mut(index).ok_or_else(|| FormError::Invalid("the JavaScript name tree leaf cannot be edited".into()))?;
+    let mut action = doc
+        .resolve(slot)
+        .as_dict()
+        .filter(|a| a.name(b"S") == Some(b"JavaScript"))
+        .cloned()
+        .ok_or_else(|| FormError::Invalid("the named action is not a JavaScript".into()))?;
+    action.set(b"JS".to_vec(), PdfString::text(js));
+    *slot = Object::Dict(action);
+    doc.update_dict(leaf, |d| d.set(b"Names".to_vec(), Object::Array(pairs)))?;
+    Ok(())
+}
+
 /// Add (or replace) a document-level JavaScript named `name`.
 pub fn set_document_script(doc: &mut Document, name: &str, js: Option<&str>) -> Result<(), FormError> {
     let root = doc.root().ok_or(FormError::NoForm)?;
@@ -712,7 +793,9 @@ pub fn set_document_script(doc: &mut Document, name: &str, js: Option<&str>) -> 
     let mut names = cat.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_dict().cloned()).unwrap_or_default();
     let tree = names.get(b"JavaScript").map(|t| doc.resolve(t)).and_then(|t| t.as_dict().cloned()).unwrap_or_default();
     if tree.contains(b"Kids") {
-        return Err(FormError::Invalid("the document's JavaScript name tree has kids; edit it with a full editor".into()));
+        let js = js.ok_or_else(|| FormError::Invalid("deleting a name from a nested JavaScript name tree is not supported".into()))?;
+        let root = names.get(b"JavaScript").cloned().ok_or(FormError::NoForm)?;
+        return replace_nested_document_script(doc, root, name, js);
     }
     let mut pairs: Vec<Object> = tree.get(b"Names").map(|n| doc.resolve(n)).and_then(|n| n.as_array().cloned()).unwrap_or_default();
     let mut kept = Vec::new();
