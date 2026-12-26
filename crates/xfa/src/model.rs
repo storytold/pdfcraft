@@ -890,6 +890,10 @@ pub struct PageSet {
 
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct PageArea {
+    /// Starting number when this master supplies the first page (XFA 3.3 p. 794).
+    pub initial_number: Option<i32>,
+    /// An insert that does not advance the page number.
+    pub unnumbered: bool,
     pub name: Option<String>,
     pub id: Option<String>,
     pub width: f64,
@@ -963,5 +967,7 @@ impl std::fmt::Debug for TemplateCache {
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum PageRole {
     Number,
+    PhysicalNumber,
     Count,
+    PhysicalCount,
 }
