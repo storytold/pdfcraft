@@ -85,7 +85,7 @@ impl Interp<'_> {
             match v {
                 Val::Str(s) => bytes = bytes.saturating_add(s.len()),
                 Val::Node(i) => bytes = bytes.saturating_add(self.node(*i).map_or(0, |n| n.value.len())),
-                Val::List(items) => {
+                Val::List(items) | Val::NodeList(items) => {
                     bytes = bytes.saturating_add(items.len().saturating_mul(16));
                     todo.extend(items.iter());
                 }
@@ -116,7 +116,7 @@ impl Interp<'_> {
             Val::Num(n) => *n,
             Val::Str(s) => parse_num(s).unwrap_or(0.0),
             Val::Node(i) => self.to_num(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(0.0, |x| self.to_num(x)),
+            Val::List(items) | Val::NodeList(items) => items.first().map_or(0.0, |x| self.to_num(x)),
             _ => 0.0,
         }
     }
@@ -127,7 +127,7 @@ impl Interp<'_> {
             Val::Num(n) => num_text(*n),
             Val::Str(s) => s.clone(),
             Val::Node(i) => self.to_str(&self.node_value(*i)),
-            Val::List(items) => items.first().map_or(String::new(), |x| self.to_str(x)),
+            Val::List(items) | Val::NodeList(items) => items.first().map_or(String::new(), |x| self.to_str(x)),
             Val::Host => "host".into(),
             Val::Layout => "layout".into(),
             Val::Event => "event".into(),
@@ -146,7 +146,7 @@ impl Interp<'_> {
                 let d = self.node_value(*i);
                 self.truthy(&d)
             }
-            Val::List(items) => !items.is_empty(),
+            Val::List(items) | Val::NodeList(items) => !items.is_empty(),
             _ => true,
         }
     }
@@ -155,7 +155,7 @@ impl Interp<'_> {
         match v {
             Val::Null => true,
             Val::Node(i) => self.node(*i).is_none_or(|n| n.value.is_empty()),
-            Val::List(items) => items.is_empty(),
+            Val::List(items) | Val::NodeList(items) => items.is_empty(),
             _ => false,
         }
     }
@@ -223,7 +223,7 @@ impl Interp<'_> {
     pub(super) fn nodes_of(&self, v: &Val) -> Vec<usize> {
         match v {
             Val::Node(i) => vec![*i],
-            Val::List(items) => items.iter().flat_map(|x| self.nodes_of(x)).collect(),
+            Val::List(items) | Val::NodeList(items) => items.iter().flat_map(|x| self.nodes_of(x)).collect(),
             _ => Vec::new(),
         }
     }
@@ -231,13 +231,16 @@ impl Interp<'_> {
     pub(super) fn member(&mut self, base: Val, name: &str) -> R<Val> {
         match base {
             Val::Node(i) => self.node_member(i, name),
-            Val::List(items) if name == "length" => Ok(Val::Num(items.len() as f64)),
-            Val::List(items) => {
+            Val::NodeList(items) if name == "length" => Ok(Val::Num(items.len() as f64)),
+            Val::List(items) if name == "length" && !items.iter().any(|v| matches!(v, Val::Node(i) if child_named(self.h, *i, name).is_some())) => {
+                Ok(Val::Num(items.len() as f64))
+            }
+            Val::List(items) | Val::NodeList(items) => {
                 let mut out = Vec::new();
                 let mut seen = HashSet::new();
                 for it in items {
                     match self.member(it, name)? {
-                        Val::List(more) => {
+                        Val::List(more) | Val::NodeList(more) => {
                             for m in more {
                                 self.list_push(&mut out, &mut seen, m)?;
                             }
@@ -333,9 +336,9 @@ impl Interp<'_> {
             "isNull" => Val::Num(if n.value.is_empty() { 1.0 } else { 0.0 }),
             "mandatory" => Val::Str("disabled".into()),
             "parent" => n.parent.map_or(Val::Null, Val::Node),
-            "nodes" => Val::List(n.children.iter().copied().filter(|c| self.node(*c).is_some()).map(Val::Node).collect()),
+            "nodes" => Val::NodeList(n.children.iter().copied().filter(|c| self.node(*c).is_some()).map(Val::Node).collect()),
             "all" => match n.parent {
-                Some(p) => Val::List(instances(self.h, p, &n.name).into_iter().map(Val::Node).collect()),
+                Some(p) => Val::NodeList(instances(self.h, p, &n.name).into_iter().map(Val::Node).collect()),
                 None => Val::Node(i),
             },
             "instanceManager" => match n.parent {

@@ -2302,7 +2302,24 @@ s"#
 
     /// FormCalc resolves form objects, assigns to them and records the effects.
     #[test]
+    fn a_length_field_is_distinct_from_a_node_collection_length() {
+        let mut root = form();
+        let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();
+        for row in &mut table.children {
+            let amount = row.children.iter_mut().find(|f| f.name == "amount").unwrap();
+            amount.name = "length".into();
+            amount.som = amount.som.replace("amount", "length");
+        }
+        let event = XfaEvent { activity: "calculate".into(), target: "form1[0].page1[0].total[0]".into(), ..Default::default() };
+        let out = run_formcalc("Sum(table.row[*].length)", &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.result.as_deref(), Some("15"));
+    }
+
+    #[test]
     fn formcalc_node_lists_select_live_objects() {
+        assert_eq!(calc("var rows = table.nodes\nrows.item(1).amount.rawValue = 7\nSum(table.row[*].amount)"), "17");
+        assert_eq!(calc("var rows = null\nrows = table.nodes\nrows.item(0).amount"), "10");
+        assert_eq!(calc(r#"xfa.resolveNodes("table.row[*]").length"#), "2");
         assert_eq!(calc("table.nodes.length"), "2");
         assert_eq!(calc("table.nodes.item(0).amount"), "10");
         assert_eq!(calc(r#"xfa.resolveNodes("table.row[*]").Item(1).amount"#), "5");

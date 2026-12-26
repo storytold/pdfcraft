@@ -9,6 +9,8 @@ pub(super) enum Val {
     Node(usize),
     /// Several objects or values (`Row[*]`, `Row[*].Amount`).
     List(Vec<Val>),
+    /// A node collection from nodes, all or resolveNodes. Variables retain its objects.
+    NodeList(Vec<Val>),
     Host,
     Layout,
     Event,

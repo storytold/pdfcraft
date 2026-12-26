@@ -240,8 +240,11 @@ impl Interp<'_> {
             let v = self.eval(a)?;
             let v = if objects { v } else { self.take(v)? };
             match v {
-                Val::List(items) if nulls && items.is_empty() => out.push(Val::Null),
-                Val::List(items) => out.extend(items.into_iter().filter(|x| nulls || !matches!(x, Val::Null))),
+                Val::List(items) | Val::NodeList(items) if nulls && items.is_empty() => out.push(Val::Null),
+                Val::List(items) | Val::NodeList(items) => {
+                    let values = items.into_iter().map(|v| if objects { v } else { self.deref(v) });
+                    out.extend(values.filter(|x| nulls || !matches!(x, Val::Null)));
+                }
                 Val::Null if !nulls => {}
                 other => out.push(other),
             }
@@ -381,7 +384,7 @@ impl Interp<'_> {
                 }
                 _ => Ok(Val::Null),
             },
-            Val::List(items) if m == "item" => {
+            Val::List(items) | Val::NodeList(items) if m == "item" => {
                 // Like the JavaScript node list, return the actual node so subsequent
                 // member access and assignment still operate on the form.
                 let index = match self.arg(args, 0)? {
@@ -397,7 +400,7 @@ impl Interp<'_> {
                     _ => Val::Null,
                 })
             }
-            Val::Event | Val::Sink | Val::List(_) => Ok(Val::Null),
+            Val::Event | Val::Sink | Val::List(_) | Val::NodeList(_) => Ok(Val::Null),
             Val::Null => Err(format!("no object to call {method} on")),
             Val::Num(_) | Val::Str(_) => Err(format!("{} has no method {method}", self.to_str(&base))),
         }
@@ -405,7 +408,7 @@ impl Interp<'_> {
 
     fn set_val(&self, found: Vec<usize>, many: bool) -> Val {
         if many {
-            return Val::List(found.into_iter().map(Val::Node).collect());
+            return Val::NodeList(found.into_iter().map(Val::Node).collect());
         }
         match found.as_slice() {
             [] => Val::Null,
@@ -483,7 +486,7 @@ impl Interp<'_> {
                 }
                 Ok(())
             }
-            Val::List(items) => {
+            Val::List(items) | Val::NodeList(items) => {
                 for it in items {
                     self.charge(self.cost(&v))?;
                     self.assign_to(it, prop, v.clone())?;
