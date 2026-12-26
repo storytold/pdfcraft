@@ -127,3 +127,54 @@ fn a_normal_target_downsamples_and_an_equal_target_changes_nothing() {
     assert_eq!(dims, (300, 300));
     assert_eq!(raw, original, "a target equal to the image's own resolution must not resize or re-encode it");
 }
+
+fn smoothing_settings() -> Settings {
+    Settings { smooth_lines: Some(0.2), ..Settings::default() }
+}
+
+#[test]
+fn smoothing_survives_absurd_coordinates_matrices_and_tolerances() {
+    let mut run = String::from("0 0 m\n");
+    for i in 1..=50 {
+        run.push_str(&format!("{i} {} l\n", i * i));
+    }
+    let huge = run.replace(" l\n", "e30 l\n");
+    let nan_like = "0 0 m 1e400 1e400 l 2e400 1 l 3 3 l 4 4 l 5 5 l 6 6 l S\n";
+    for content in [
+        format!("0 0 0 0 0 0 cm\n{run}S\n"),
+        format!("1e-30 0 0 1e-30 0 0 cm\n{run}S\n"),
+        format!("1e30 0 0 1e30 0 0 cm\n{run}S\n"),
+        format!("{huge}S\n"),
+        nan_like.to_string(),
+        format!("{}Q Q Q\n{run}S\n", "q\n".repeat(5000)),
+    ] {
+        for tol in [1e-300, 0.2, 1e300, f64::NAN, f64::INFINITY, -1.0] {
+            let mut doc = doc_with(Stream::from_raw(image_dict(1, 1, 8, "DeviceGray"), vec![0]), &content);
+            let settings = Settings { smooth_lines: Some(tol), ..smoothing_settings() };
+            let _ = optimize(&mut doc, &settings);
+        }
+    }
+}
+
+#[test]
+fn smoothing_a_page_of_zigzags_finishes() {
+    let mut content = String::from("0 0 m\n");
+    for i in 1..=60_000 {
+        content.push_str(&format!("{i} {} l\n", if i % 2 == 0 { 0 } else { 5 }));
+    }
+    content.push_str("S\n");
+    let mut doc = doc_with(Stream::from_raw(image_dict(1, 1, 8, "DeviceGray"), vec![0]), &content);
+    optimize(&mut doc, &smoothing_settings()).unwrap();
+}
+
+#[test]
+fn smoothing_a_page_that_repeats_graphics_state_changes_finishes() {
+    let mut content = String::from("0 0 m\n");
+    for i in 1..=40 {
+        content.push_str(&format!("{i} {} l\n", i * i));
+    }
+    content.push_str(&"/G1 gs\n".repeat(50_000));
+    content.push_str("S\n");
+    let mut doc = doc_with(Stream::from_raw(image_dict(1, 1, 8, "DeviceGray"), vec![0]), &content);
+    optimize(&mut doc, &smoothing_settings()).unwrap();
+}

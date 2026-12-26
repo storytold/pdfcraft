@@ -1955,6 +1955,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "preset": { "type": "string", "enum": ["standard", "mobile"] },
                     "compatibility": { "type": "string", "enum": ["retain", "1.4", "1.5", "1.6", "1.7", "2.0"] },
                     "merge_fragments": { "type": "boolean" },
+                    "smooth_lines": { "oneOf": [{ "type": "number", "exclusiveMinimum": 0 }, { "const": false }], "description": "Fit curves to line runs: a tolerance in points above 0 (0.1 is a good start; positive values outside 0.001 to 10 are clamped; zero and negative values are rejected). Only a number turns it on; false leaves it off. Off by default; lossy within the tolerance. Runs of straight segments tracing a curve become Bezier curves; run ends, sharp corners, dashed lines and form XObjects stay. Counts come back as smoothed_*." },
                     "color": { "type": "object" },
                     "gray": { "type": "object" },
                     "mono": { "type": "object" },

@@ -181,6 +181,20 @@ then this, then merges identical objects and writes a full, compressed save
 progress bar). JPEG decoding comes from `zune-jpeg` (the decoder behind `image` and the
 renderer), JPEG encoding and resampling from the `image` crate.
 
+Fit curves to line runs (`smooth_lines`, a tolerance in points; off by default, and lossy
+within that tolerance) reads each page's content and turns a run of more than four consecutive
+`l` segments that traces a curve, as CAD exporters write arcs and splines, into fitted cubic `c`
+segments (or one `l` where the run is straight) when that is shorter. The fit is a least-squares
+cubic (Schneider, Graphics Gems, 1990) that must stay within the tolerance of the original lines
+on the page, measured both ways. The ends of a run are written exactly as they were; a turn of
+30 degrees or more stays a corner; a path drawn with a dash, whether set by `d` or by an
+ExtGState, is left as it is; form XObjects and patterns are not read. Page content that does not
+read cleanly, runs under a singular matrix, and coordinates beyond 10 million units are left
+alone. The fitting work is capped for the whole document and each graphics-state lookup is made once per name, so a hostile file costs a bounded time. Repeated vertices are dropped. The
+tolerance is clamped to 0.001 to 10 points; control points are rounded to the fewest decimals
+that move them at most a twentieth of the tolerance, and each curve is measured again after
+rounding. The report counts pages, segments replaced, curves, remaining lines and bytes saved.
+
 Discard embedded search index (`discard_search_index`, off by default) removes the entries of
 the catalog's `/PieceInfo` whose application name contains "index" in any letter case, such as
 `IBM-ODIndexes`, and removes `/PieceInfo` when no other entry is left. An indirect `/PieceInfo`

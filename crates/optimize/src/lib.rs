@@ -17,6 +17,8 @@
 //!   are stored as CCITT Group 4 or lossless JBIG2, or 1-bit
 //!   Flate once resampled or packed, when that is smaller. So are pictures' stencil and one-bit soft
 //!   masks, at their size.
+//! - **Fit curves to line runs** (off by default, [`Settings::smooth_lines`]): runs of straight segments that
+//!   trace a curve become Bézier curves within a tolerance.
 //! - **Discard objects:** page thumbnails, alternate images, document tags (structure tree),
 //!   print settings, form submission, import and reset actions.
 //! - **Clean up:** drop images and forms that pages list but never draw (such as a deleted
@@ -47,6 +49,8 @@ mod links;
 mod pool;
 mod predict;
 mod samples;
+mod smooth;
+mod smooth_fit;
 mod tiles;
 mod unused;
 
@@ -59,6 +63,7 @@ pub use images::{ImageMeasurement, ImageTarget, effective_resolutions, image_mea
 pub use pool::give_way_to_other_programs;
 pub use predict::FlatePredictor;
 pub use samples::{NotDecoded, Samples, decode_samples, encode_samples};
+pub use smooth::{MAX_TOLERANCE as MAX_SMOOTH_TOLERANCE, MIN_TOLERANCE as MIN_SMOOTH_TOLERANCE};
 pub use tiles::{DOWNSAMPLED_ABOVE, TileReport, tile_large_images};
 
 #[derive(Debug, thiserror::Error)]
@@ -224,6 +229,12 @@ pub struct Settings {
     /// one is converted to Flate in any case), kept only if smaller; other already-filtered
     /// images keep their stream.
     pub flate_predictor: FlatePredictor,
+    /// Fit curves to line runs (off by default, lossy within the tolerance): runs of
+    /// straight segments in page content that trace a curve become Bézier curves, as long as
+    /// the curve stays within this many points of the lines on the page (clamped to
+    /// [`MIN_SMOOTH_TOLERANCE`]..=[`MAX_SMOOTH_TOLERANCE`]). Run ends, corners of 30° or more,
+    /// dashed lines and form XObjects are left as they are; see the README.
+    pub smooth_lines: Option<f64>,
     pub discard_thumbnails: bool,
     pub discard_alternate_images: bool,
     pub discard_tags: bool,
@@ -272,6 +283,7 @@ impl Default for Settings {
             gray: ImageSettings::REDUCE,
             mono: MonoSettings::REDUCE,
             flate_predictor: FlatePredictor::Off,
+            smooth_lines: None,
             discard_thumbnails: true,
             discard_alternate_images: true,
             discard_tags: false,
@@ -385,6 +397,14 @@ pub struct Report {
     /// Images (soft masks included) stored with Flate under a PNG predictor, by the image step or
     /// by Clean Up.
     pub images_predicted: usize,
+    /// Pages whose content had line runs turned into curves, the line segments those runs held,
+    /// the curves and straight segments that replaced them, and the content bytes saved before
+    /// compression.
+    pub smoothed_pages: usize,
+    pub smoothed_segments: usize,
+    pub smoothed_curves: usize,
+    pub smoothed_lines: usize,
+    pub smoothed_bytes_saved: usize,
     pub thumbnails: usize,
     pub alternate_images: usize,
     pub tags_removed: bool,
@@ -444,6 +464,9 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     let mut budget = ImageBudget::new(doc);
     if settings.merge_fragments {
         fragments::run(doc, &pages, &mut report, progress, &mut budget)?;
+    }
+    if let Some(tol) = settings.smooth_lines {
+        smooth::run(doc, &pages, tol, &mut report, progress)?;
     }
     images::run(doc, &pages, settings, &mut report, progress, &mut budget)?;
     if !progress(Stage::CleanUp) {

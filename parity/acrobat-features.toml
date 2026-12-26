@@ -7929,11 +7929,11 @@ title = "Convert smooth lines to curves"
 area = "K"
 tier = "P3"
 milestone = "M11"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["optimize.advanced"]
+tools = ["doc_optimize"]
+evidence = ["crates/optimize/tests/it/optimize.rs::a_run_of_chords_becomes_curves_and_the_page_looks_the_same", "crates/optimize/tests/it/optimize.rs::dashed_lines_and_sharp_corners_are_kept_by_smoothing", "crates/optimize/tests/it/optimize.rs::a_dash_set_by_a_graphics_state_keeps_the_lines", "crates/automation/tests/it/automation.rs::optimizing_turns_smooth_line_runs_into_curves_through_tools"]
+notes = "Headless only: doc_optimize smooth_lines (a tolerance in points, off by default, lossy within it) turns runs of straight page-content segments that trace a curve into fitted cubic curves; run ends, corners of 30 degrees or more, dashed paths and form XObjects stay. The tolerance and the fit are PdfCraft's own, not measured against another product. No Optimize PDF panel switch yet."
 
 [[feature]]
 id = "optimize.compress-structure"

@@ -519,7 +519,9 @@ impl Automation {
     }
 
     pub(crate) fn doc_optimize(&mut self, a: &Args) -> Result<Value> {
-        use pdfcraft_engine::optimize::{Compatibility, Compression, FlatePredictor, ImageSettings, MonoCompression, Preset};
+        use pdfcraft_engine::optimize::{
+            Compatibility, Compression, FlatePredictor, ImageSettings, MAX_SMOOTH_TOLERANCE, MIN_SMOOTH_TOLERANCE, MonoCompression, Preset,
+        };
         const MONO_KEYS: [&str; 4] = ["downsample", "ppi", "above_ppi", "compression"];
         let id = self.doc(a)?.id;
         let before = self.doc(a)?.bytes.len();
@@ -589,6 +591,18 @@ impl Automation {
                     _ => return Err(unknown(c)),
                 };
             }
+        }
+        if let Some(t) = a.get("smooth_lines") {
+            // A number of points turns it on; false or null leaves it off.
+            settings.smooth_lines = match t {
+                Value::Bool(false) | Value::Null => None,
+                _ => Some(
+                    t.as_f64()
+                        .filter(|t| t.is_finite() && *t > 0.0)
+                        .ok_or_else(|| ToolError::InvalidArgs(format!("smooth_lines must be a tolerance in points above 0, or false, not {t}")))?
+                        .clamp(MIN_SMOOTH_TOLERANCE, MAX_SMOOTH_TOLERANCE),
+                ),
+            };
         }
         if let Some(p) = a.opt_str("flate_predictor")? {
             settings.flate_predictor =
@@ -689,6 +703,11 @@ impl Automation {
             "object_streams": settings.effective_object_streams(),
             "bytes_before": before,
             "bytes_after": bytes.len(),
+            "smoothed_pages": o.smoothed_pages,
+            "smoothed_segments": o.smoothed_segments,
+            "smoothed_curves": o.smoothed_curves,
+            "smoothed_lines": o.smoothed_lines,
+            "smoothed_bytes_saved": o.smoothed_bytes_saved,
             "merged_images": o.merged_images,
             "fragments_merged": o.fragments_merged,
             "images": o.images,

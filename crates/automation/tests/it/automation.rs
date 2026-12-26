@@ -2130,6 +2130,23 @@ fn the_advertised_redact_mark_schema_offers_every_pattern() {
 
 #[cfg(feature = "mcp")]
 #[test]
+/// `doc_optimize` refuses `smooth_lines: true`, so the advertised schema must not offer it: only a
+/// tolerance above 0 or `false`.
+fn the_smooth_lines_schema_offers_only_a_positive_number_or_false() {
+    let mut s = McpServer::new(Automation::new());
+    let list = rpc(&mut s, 1, "tools/list", json!({}));
+    let tool = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "doc_optimize").expect("doc_optimize is listed");
+    let prop = &tool["inputSchema"]["properties"]["smooth_lines"];
+    assert!(prop.get("type").is_none(), "a bare boolean type would offer true: {prop}");
+    let alts = prop["oneOf"].as_array().expect("oneOf");
+    assert!(alts.iter().any(|a| a["type"] == "number" && a["exclusiveMinimum"] == 0), "{prop}");
+    assert!(alts.iter().any(|a| a["const"] == false), "{prop}");
+    assert_eq!(alts.len(), 2, "exactly a positive number and false are offered: {prop}");
+    assert!(alts.iter().all(|a| a["const"] != true && a["type"] != "boolean"), "true must not be offered: {prop}");
+}
+
+#[cfg(feature = "mcp")]
+#[test]
 fn mcp_compact_lists_the_core_tools_and_two_meta_tools() {
     let mut s = McpServer::new(Automation::new()).with_compact(true);
     let list = rpc(&mut s, 1, "tools/list", json!({}));
@@ -10205,6 +10222,47 @@ fn optimizing_discards_an_embedded_search_index_through_tools() {
     let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "small.pdf", "discard_search_index": true }));
     assert_eq!(r["search_indexes"], 1, "{r}");
     assert_eq!(piece_info("small.pdf"), ["Illustrator"]);
+}
+
+#[test]
+fn optimizing_turns_smooth_line_runs_into_curves_through_tools() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream};
+    let dir = workdir("optimize-smooth-lines");
+    let mut content = String::from("3 w\n400 300 m\n");
+    for i in 1..=300 {
+        let a = std::f64::consts::PI * f64::from(i) / 300.0;
+        content.push_str(&format!("{:.3} {:.3} l\n", 300.0 + 100.0 * a.cos(), 300.0 + 100.0 * a.sin()));
+    }
+    content.push_str("S\n");
+    let mut cos = Document::new_empty();
+    let pages = cos.root().and_then(|r| cos.get(r).as_dict().and_then(|d| d.reference(b"Pages"))).unwrap();
+    let c = cos.add(Object::Stream(Stream::from_raw(Dict::new(), content.clone().into_bytes())));
+    let mut p = Dict::new();
+    p.set(b"Type".to_vec(), Object::name("Page"));
+    p.set(b"Parent".to_vec(), Object::Ref(pages));
+    p.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), 612.into(), 792.into()]));
+    p.set(b"Contents".to_vec(), Object::Ref(c));
+    let page = cos.add(Object::Dict(p));
+    cos.update_dict(pages, |d| {
+        d.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(page)]));
+        d.set(b"Count".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    std::fs::write(dir.join("arc.pdf"), pdfcraft_cos::write_full(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "arc.pdf" }))["doc"].as_u64().unwrap();
+    let kept = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "kept.pdf" }));
+    assert_eq!(kept["smoothed_curves"], 0, "{kept}");
+    let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "smooth.pdf", "smooth_lines": 0.2 }));
+    assert_eq!(r["smoothed_pages"], 1, "{r}");
+    assert_eq!(r["smoothed_segments"], 300, "{r}");
+    assert!(r["smoothed_curves"].as_u64().unwrap() >= 1, "{r}");
+    let size = |n: &str| std::fs::metadata(dir.join(n)).unwrap().len();
+    assert!(size("smooth.pdf") < size("kept.pdf"), "{} vs {}", size("smooth.pdf"), size("kept.pdf"));
+    let off = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "off.pdf", "smooth_lines": false }));
+    assert_eq!(off["smoothed_pages"], 0, "{off}");
+    let bad = err(&mut a, "doc_optimize", json!({ "doc": doc, "path": "bad.pdf", "smooth_lines": -1 }));
+    assert!(matches!(bad, ToolError::InvalidArgs(_)), "a negative tolerance is refused: {bad}");
 }
 
 #[test]
