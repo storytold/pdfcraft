@@ -547,6 +547,7 @@ impl PdfCraftApp {
                 }
                 if let Some(view) = self.views.get_mut(i) {
                     view.session.comments.history_stepped();
+                    view.session.measure.drop_picked();
                 }
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     let view = &mut self.views[i];

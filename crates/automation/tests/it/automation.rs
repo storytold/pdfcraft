@@ -12930,6 +12930,34 @@ fn measurements_calibrate_draw_save_reopen_and_export() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #10804: X, Y and the angle are along the page as displayed, like the points, in `measure_info`
+/// and `measure_list` alike. A measurement saved before the page is turned turns with it.
+#[test]
+fn a_reading_on_a_turned_page_follows_the_page_as_displayed() {
+    let dir = workdir("measure-turned");
+    let mut a = auto(&dir);
+    let level = json!([[40, 120], [140, 120]]);
+    let direction = |reading: &Value| ["delta_x", "delta_y", "angle"].map(|k| reading[k].as_f64().unwrap());
+    let near = |got: [f64; 3], want: [f64; 3]| got.iter().zip(want).all(|(g, w)| (g - w).abs() < 1e-6);
+    let inches = 100.0 / 72.0;
+    // The line saved on the upright page, as shown once the page is turned clockwise.
+    for (turn, earlier) in [(0, [inches, 0.0, 0.0]), (90, [0.0, -inches, -90.0]), (180, [-inches, 0.0, 180.0]), (270, [0.0, inches, 90.0])] {
+        let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":level}));
+        if turn != 0 {
+            ok(&mut a, "page_rotate", json!({"doc":doc,"pages":[1],"degrees":turn}));
+        }
+        ok(&mut a, "measure_distance", json!({"doc":doc,"page":1,"points":level}));
+        let live = ok(&mut a, "measure_info", json!({"doc":doc,"page":1,"points":level}));
+        assert!(near(direction(&live["reading"]), [inches, 0.0, 0.0]), "turned {turn}: {live}");
+        let listed = ok(&mut a, "measure_list", json!({"doc":doc}));
+        let [before, after] = listed["measurements"].as_array().unwrap().as_slice() else { panic!("{listed}") };
+        assert!(near(direction(&before["reading"]), earlier), "saved, then turned {turn}: {before}");
+        assert!(near(direction(&after["reading"]), [inches, 0.0, 0.0]), "saved on a page turned {turn}: {after}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 #[test]
 fn measure_angle_draws_saves_reopens_and_ignores_the_scale() {
     let dir = workdir("measure-angle");

@@ -21,7 +21,7 @@ use craft::ui::{
 };
 use pdfcraft_engine::{
     Document, Edit, Style,
-    measure::{self, Kind, NewMeasurement, PageUnit, Point, Reading, Scale},
+    measure::{self, Kind, Measurement, NewMeasurement, PageUnit, Point, Reading, Scale},
 };
 // PLAN: assumed `pdfcraft_render::DocInfo` as the type of `Document::info` (pdf-canvas-w9 passes `cx.info`)
 
@@ -95,8 +95,10 @@ pub struct MeasureView {
     reads: Option<JobQueue<(), PathsRead>>,
     /// The (page, edit generation) whose snapping geometry `reads` is reading.
     pending_read: Option<(usize, u64)>,
-    /// Saved measurements per edit generation, for the panel.
-    listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// Saved measurements per (edit generation, content generation), for the panel.
+    listing: Option<(u64, u64, Result<measure::Listing, String>)>,
+    /// The saved measurement picked in the panel, while `reading` and `scale` are its own.
+    picked: Option<Measurement>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -132,6 +134,7 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            picked: None,
             hover: None,
             hover_at: None,
         }
@@ -237,6 +240,73 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.picked = None;
+    }
+
+    /// Show a saved measurement's reading and scale, or none.
+    pub(crate) fn pick(&mut self, picked: Option<Measurement>) {
+        self.reading = picked.as_ref().map(|m| m.reading.clone());
+        self.scale = picked.as_ref().map(|m| m.scale.clone());
+        self.picked = picked;
+    }
+
+    /// List the saved measurements again when `doc` has changed.
+    pub(crate) fn refresh_listing(&mut self, doc: &Document) {
+        if self.listing.as_ref().is_some_and(|(edit, ..)| *edit == doc.edit_generation()) {
+            return;
+        }
+        let content = doc.content_generation();
+        let same_content = self.listing.as_ref().is_some_and(|(_, listed, _)| *listed == content);
+        self.listing = Some((doc.edit_generation(), content, doc.measurements()));
+        self.refresh_picked(same_content);
+    }
+
+    /// Read the picked measurement again from a new listing: an edit such as turning its page
+    /// changes its reading. An edit keeps its annotation object but can change its place; a save
+    /// (`same_content`) keeps its place but can number the objects anew. One that is gone, or that
+    /// can't be told from another, is no longer shown.
+    fn refresh_picked(&mut self, same_content: bool) {
+        let Some(picked) = &self.picked else { return };
+        let same = |m: &Measurement| {
+            if same_content {
+                (m.page, m.index) == (picked.page, picked.index)
+            } else {
+                m.object.is_some() && m.object == picked.object && m.id == picked.id
+            }
+        };
+        let listed = self.listing.as_ref().and_then(|(.., listing)| listing.as_ref().ok());
+        let found = listed.and_then(|l| l.measurements.iter().find(|m| same(m))).cloned();
+        self.pick(found);
+    }
+
+    /// Read the picked measurement again, if there is one, whether the panel is showing or not.
+    /// Just before and just after a save, so that no listing is compared across both the save's
+    /// new object numbers and an edit.
+    pub(crate) fn follow_picked(&mut self, doc: &Document) {
+        if self.picked.is_some() {
+            self.refresh_listing(doc);
+        }
+    }
+
+    /// Undo, Redo, Revert or signing just ran. The version it left can number its objects
+    /// otherwise, so the picked measurement is no longer known for sure: it is let go.
+    pub(crate) fn drop_picked(&mut self) {
+        if self.picked.is_some() {
+            self.pick(None);
+        }
+    }
+
+    /// Show the reading of the measurement being drawn, or why it has none: either way a saved
+    /// one is no longer shown.
+    fn show_live(&mut self, reading: Result<Reading, String>) {
+        self.picked = None;
+        match reading {
+            Ok(reading) => self.reading = Some(reading),
+            Err(e) => {
+                self.reading = None;
+                self.error = Some(e);
+            }
+        }
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -435,15 +505,14 @@ impl<'a> MeasureTool<'a> {
 
     /// The live reading of the vertices, with the pointer's point as the next one when `with_hover`.
     fn refresh_reading(&mut self, with_hover: bool) {
-        if self.view.page.is_none() || self.view.points.is_empty() {
+        let Some(page) = self.view.page else { return };
+        if self.view.points.is_empty() {
             return;
         }
         let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
-            match measure::reading(self.tool.kind(), &points, scale) {
-                Ok(reading) => self.view.reading = Some(reading),
-                Err(e) => self.view.error = Some(e.to_string()),
-            }
+            let reading = self.doc.measurement_reading(page, self.tool.kind(), &points, scale);
+            self.view.show_live(reading);
         }
     }
 
@@ -677,9 +746,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
     let state = &mut app.views[index].session.measure;
-    if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
-        state.listing = Some((doc.edit_generation(), doc.measurements()));
-    }
+    state.refresh_listing(doc);
     if state.seeded_page != Some(page) {
         state.seeded_page = Some(page);
         // One page unit (the one the scale's unit gives) and what it measures.
@@ -794,7 +861,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
     let mut select = None;
-    match state.listing.as_ref().map(|(_, l)| l) {
+    match state.listing.as_ref().map(|(.., l)| l) {
         None => {}
         Some(Ok(listing)) => {
             Notice::new(Tone::Neutral, crate::i18n::fmt(tl!("Saved measurements: {n}"), &[("n", &listing.measurements.len().to_string())])).show(ui);
@@ -836,7 +903,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
                 {
-                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
+                    select = Some(m.clone());
                 }
             }
         }
@@ -878,11 +945,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Err(e) => state.error = Some(e.to_string()),
         }
     }
-    if let Some((page, annotation, reading, scale)) = select {
-        app.views[index].go_to_page(page);
-        app.views[index].session.comments.select_only((page, annotation));
-        app.views[index].session.measure.reading = Some(reading);
-        app.views[index].session.measure.scale = Some(scale);
+    if let Some(measurement) = select {
+        app.views[index].go_to_page(measurement.page);
+        app.views[index].session.comments.select_only((measurement.page, measurement.index));
+        app.views[index].session.measure.pick(Some(measurement));
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
@@ -952,7 +1018,7 @@ fn export_csv(app: &mut PdfCraftApp) {
 }
 
 #[cfg(test)]
-mod tests {
+pub(crate) mod tests {
     use super::*;
     use craft::host::{Jobs, ManualJobs};
     use std::sync::Arc;
@@ -981,6 +1047,91 @@ mod tests {
     fn manual_reads() -> JobQueue<(), PathsRead> {
         let jobs: Arc<dyn Jobs> = Arc::new(ManualJobs::new());
         JobQueue::new(jobs, Wake::none(), QueueOptions { lanes: 0, name: "measure-snap", ..QueueOptions::default() })
+    }
+
+    /// A one-page PDF with a level distance at each (`/NM` entry or nothing, height, units per
+    /// point), in objects numbered after twenty that nothing uses.
+    pub(crate) fn measured_pdf(lines: &[(&str, u32, u32)]) -> Vec<u8> {
+        let first = 25;
+        let annots: Vec<String> = (first..).take(lines.len()).map(|n| format!("{n} 0 R")).collect();
+        let mut pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>")
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [{}] >>", annots.join(" ")))
+            .stream("", "")
+            .objs(["<< /Unused true >>"; 20]);
+        assert_eq!(pdf.next_obj(), first);
+        for (name, y, scale) in lines {
+            let format = |c: u32| format!("[<< /Type /NumberFormat /U (m) /C {c} /D 100 >>]");
+            let measure = format!("<< /Type /Measure /Subtype /RL /R (scale) /X {} /D {} /A {} >>", format(*scale), format(1), format(1));
+            pdf = pdf.obj(format!(
+                "<< /Type /Annot /Subtype /Line /IT /LineDimension {name} /Rect [10 {y} 60 {}] /L [10 {y} 60 {y}] /Measure {measure} >>",
+                y + 10
+            ));
+        }
+        pdf.build()
+    }
+
+    /// A session on [`measured_pdf`] and the panel's state with the measurement at `index` picked.
+    fn picked_in(lines: &[(&str, u32, u32)], index: usize) -> (pdfcraft_engine::Session, pdfcraft_engine::DocId, MeasureView) {
+        let mut session = pdfcraft_engine::Session::new();
+        let id = session.open_new("plan.pdf", Arc::new(measured_pdf(lines))).unwrap();
+        let mut state = MeasureView::default();
+        state.refresh_listing(session.get(id).unwrap());
+        let listing = state.listing.as_ref().and_then(|(.., l)| l.as_ref().ok()).expect("listed");
+        assert_eq!(listing.measurements.len(), lines.len(), "{:?}", listing.unsupported);
+        let picked = listing.measurements[index].clone();
+        state.pick(Some(picked));
+        (session, id, state)
+    }
+
+    /// Deleting the picked measurement doesn't show another that has its name, or its points.
+    #[test]
+    fn a_deleted_pick_is_not_replaced_by_one_that_looks_like_it() {
+        for lines in [[("/NM (same)", 40, 1), ("/NM (same)", 80, 2)], [("", 40, 1), ("", 40, 2)]] {
+            let (mut session, id, mut state) = picked_in(&lines, 0);
+            session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            state.refresh_listing(session.get(id).unwrap());
+            assert_eq!((&state.reading, &state.scale, &state.picked), (&None, &None, &None), "{lines:?}");
+
+            // The other one deleted, the picked one stays, at its new place.
+            let (mut session, id, mut state) = picked_in(&lines, 1);
+            let before = state.reading.clone();
+            session.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+            state.refresh_listing(session.get(id).unwrap());
+            assert!(before.is_some() && state.reading == before, "{lines:?}: {:?}", state.reading);
+            assert_eq!(state.picked.as_ref().map(|m| m.index), Some(0), "{lines:?}");
+        }
+    }
+
+    /// A measurement without a name stays picked when it is moved, and when a save rewrites the
+    /// file with its objects numbered anew.
+    #[test]
+    fn a_pick_without_a_name_follows_a_move_and_a_rewriting_save() {
+        let (mut session, id, mut state) = picked_in(&[("", 40, 1), ("", 40, 2)], 1);
+        let (points, reading) = (state.picked.as_ref().map(|m| m.points.clone()), state.reading.clone());
+        session.apply(id, Edit::MoveAnnotation { page: 0, index: 1, dx: 5.0, dy: 7.0 }).unwrap();
+        state.refresh_listing(session.get(id).unwrap());
+        assert!(reading.is_some() && state.reading == reading, "{:?}", state.reading);
+        assert_ne!(state.picked.as_ref().map(|m| m.points.clone()), points, "read where it is now");
+
+        let object = state.picked.as_ref().and_then(|m| m.object);
+        let saved = session.save_full_bytes(id).unwrap();
+        session.mark_saved(id, saved, None).unwrap();
+        state.refresh_listing(session.get(id).unwrap());
+        assert_eq!(state.reading, reading);
+        assert_ne!(state.picked.as_ref().and_then(|m| m.object), object, "the save numbered the objects anew");
+    }
+
+    /// A live reading that fails leaves no saved reading beside the error, nor one to come back.
+    #[test]
+    fn a_failed_live_reading_lets_the_picked_measurement_go() {
+        let (mut session, id, mut state) = picked_in(&[("", 40, 1)], 0);
+        state.show_live(Err("too many points".into()));
+        assert_eq!((&state.reading, state.error.as_deref()), (&None, Some("too many points")));
+        session.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+        state.refresh_listing(session.get(id).unwrap());
+        assert_eq!(state.reading, None);
     }
 
     /// What Apply scale builds from the panel's fields, then a distance read with it.

@@ -420,6 +420,18 @@ impl Document {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         Ok(measure::groups::groups(&e.cos))
     }
+    /// The live reading of `points` (user space) on `page`, its deltas and angle along the page as
+    /// displayed, like the readings of [`Self::measurements`].
+    pub fn measurement_reading(
+        &self,
+        page: usize,
+        kind: measure::Kind,
+        points: &[measure::Point],
+        scale: &measure::Scale,
+    ) -> Result<measure::Reading, String> {
+        let rotation = self.info.pages.get(page).map_or(0, |p| i64::from(p.rotation));
+        measure::reading(kind, points, scale).map(|r| r.displayed(rotation)).map_err(|e| e.to_string())
+    }
     pub fn measurement_scale(&self, page: usize, at: measure::Point) -> Result<measure::Scale, String> {
         let e = self.editor.as_ref().ok_or("the document can't be read")?;
         measure::scale_at(&e.cos, page, at).map_err(|e| e.to_string())

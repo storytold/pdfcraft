@@ -595,6 +595,7 @@ impl PdfCraftApp {
             app.sign_graphic = choice;
             for view in app.views.iter_mut().filter(|v| v.id == doc_id) {
                 view.invalidate_content();
+                view.session.measure.drop_picked();
                 view.imported_image_baseline = None;
                 view.imported_image_dirty.set(None);
             }

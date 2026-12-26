@@ -1514,6 +1514,89 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// #10804: on a turned page the Measure panel reads a line as it is shown, while it is drawn and
+/// once it is saved.
+#[test]
+fn a_level_line_on_a_turned_page_reads_level_while_drawn_and_saved() {
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    h.set_option("zoom", "100").unwrap();
+    // A perimeter keeps its reading until Enter, where a distance ends at its second point.
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.perimeter"}));
+    h.run_steps(3);
+    // The turned page is 300 points wide and 200 high.
+    for x in [60.0_f32, 200.0] {
+        let r = h.state().views[0].page_screen_rect(0).unwrap();
+        ok(&mut h, &c, "ui.click", json!({"x":r.left()+x*r.width()/300.0,"y":r.center().y}));
+        h.run_steps(2);
+    }
+    let level = |r: &pdfcraft_engine::measure::Reading| r.delta_x > 1.0 && r.delta_y.abs() < 0.01 && r.angle.abs() < 0.5;
+    let live = h.state().views[0].session.measure.reading.clone().expect("a reading while drawing");
+    assert!(level(&live), "{live:?}");
+    ok(&mut h, &c, "ui.key", json!({"key":"Enter"}));
+    h.run_steps(3);
+    let saved = h.state().session.get(doc).unwrap().measurements().unwrap().measurements;
+    assert_eq!(saved.len(), 1);
+    assert!(level(&saved[0].reading), "{:?}", saved[0].reading);
+}
+
+/// #10804: the measurement picked in the panel is read again after an edit: its direction follows
+/// its page when that is turned, it stays the one shown when another is deleted, and it goes with
+/// its own deletion, or with an undo, as the comment selection does.
+#[test]
+fn a_picked_measurement_is_read_again_after_an_edit() {
+    use pdfcraft_engine::{
+        Edit, Style,
+        measure::{Kind, NewMeasurement, Reading, Scale},
+    };
+    let (mut h, _) = harness_pages(1);
+    let ctx = h.ctx.clone();
+    for (label, y, end) in [("First segment", 40.0, 80.0), ("Second segment", 80.0, 110.0)] {
+        let edit = Edit::AddMeasurement(NewMeasurement {
+            page: 0,
+            kind: Kind::Distance,
+            points: vec![[20.0, y], [end, y]],
+            scale: Scale::default(),
+            style: Style::default(),
+            label: label.into(),
+            author: String::new(),
+        });
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+    }
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    assert!(h.execute("measure.scale"));
+    h.run_steps(5);
+    h.get_by_label_contains("Second segment").click();
+    h.run_steps(3);
+    let shown = |h: &Harness<'static, PdfCraftApp>| -> Option<Reading> { h.state().views[0].session.measure.reading.clone() };
+    let upright = shown(&h).expect("the picked reading");
+    assert!(upright.angle.abs() < 1e-6 && upright.delta_x > 0.0, "{upright:?}");
+
+    assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+    h.run_steps(3);
+    let turned = shown(&h).expect("still picked");
+    assert!((turned.angle + 90.0).abs() < 1e-6 && turned.delta_x.abs() < 1e-6, "{turned:?}");
+    assert!((turned.value - upright.value).abs() < 1e-6, "{turned:?}");
+
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    h.run_steps(3);
+    assert_eq!(shown(&h), Some(turned), "the first measurement went, not the picked one");
+    assert!(h.state_mut().apply_edit(&ctx, Edit::DeleteAnnotation { page: 0, index: 0 }));
+    h.run_steps(3);
+    assert_eq!(shown(&h), None);
+
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    h.get_by_label_contains("Second segment").click();
+    h.run_steps(3);
+    assert!(shown(&h).is_some(), "picked again");
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    assert_eq!(shown(&h), None);
+}
+
 #[test]
 fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
     use pdfcraft_engine::{
