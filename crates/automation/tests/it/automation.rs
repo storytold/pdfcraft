@@ -4829,6 +4829,46 @@ fn a_shrinking_header_and_footer_moves_the_page_content_out_of_their_way_through
     assert!(restored.iter().zip(before).all(|(r, b)| (r - b).abs() < 0.01), "{before:?} → {restored:?}");
 }
 
+/// #6976: one call puts page numbers on the outside edge of every page. Turning only that off is an
+/// update like any other: the header and footer it changed has a new id.
+#[test]
+fn a_header_and_footer_swaps_sides_on_even_pages_through_tools() {
+    let dir = workdir("hf-swap");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    // Each page's distance from the number's box to its left and right edges (200 points apart).
+    let edges = |a: &mut Automation| -> Vec<(f64, f64)> {
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": "No." }));
+        let at = |m: &Value, k: usize| m["rects"][0][k].as_f64().unwrap_or_else(|| panic!("{found}"));
+        found["matches"].as_array().unwrap().iter().map(|m| (at(m, 0), 200.0 - at(m, 2))).collect()
+    };
+    let numbers = json!({ "doc": doc, "footer_right": "No.", "margins": [36, 36, 72, 18], "swap_even": true });
+    ok(&mut a, "doc_header_footer", numbers);
+    let swapped = edges(&mut a);
+    assert_eq!(swapped.len(), 3);
+    assert!(swapped.iter().enumerate().all(|(i, (left, right))| (left < right) == (i == 1)), "{swapped:?}");
+    assert!((swapped[1].0 - swapped[0].1).abs() < 1.0, "as far from the outside edge: {swapped:?}");
+
+    let listed = only_header_footer(&mut a, doc);
+    assert_eq!(listed["swap_even"], json!(true));
+    let id = listed["id"].clone();
+    let plain = json!({ "doc": doc, "update": id, "footer_right": "No.", "margins": [36, 36, 72, 18] });
+    ok(&mut a, "doc_header_footer", plain);
+    let plain = edges(&mut a);
+    assert_eq!(plain.len(), 3, "{plain:?}");
+    assert!(plain.iter().all(|(left, right)| right < left), "{plain:?}");
+    let listed = only_header_footer(&mut a, doc);
+    assert_ne!(listed["id"], id);
+    assert!(listed.get("swap_even").is_none(), "{listed}");
+}
+
+/// The document's only header and footer, as doc_header_footers lists it.
+fn only_header_footer(a: &mut Automation, doc: u64) -> Value {
+    let listed = ok(a, "doc_header_footers", json!({ "doc": doc }));
+    assert_eq!(listed["header_footers"].as_array().unwrap().len(), 1, "{listed}");
+    listed["header_footers"][0].clone()
+}
+
 #[test]
 fn watermarks_move_from_the_page_centre_through_tools() {
     let dir = workdir("wm-offset");

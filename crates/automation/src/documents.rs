@@ -112,7 +112,7 @@ fn header_footer_id(digest: u64, serial: u64) -> String {
 fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
     use std::hash::{Hash, Hasher};
     // Every field, so a new one can't be left out.
-    let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink } = settings;
+    let pdfcraft_engine::HeaderFooter { text, font, font_size, color, underline, margins, start_number, shrink, swap_even } = settings;
     let mut h = id_hasher();
     text.hash(&mut h);
     h.write_u8(match font {
@@ -127,6 +127,7 @@ fn settings_digest(settings: &pdfcraft_engine::HeaderFooter) -> u64 {
     underline.hash(&mut h);
     start_number.hash(&mut h);
     shrink.hash(&mut h);
+    swap_even.hash(&mut h);
     h.finish()
 }
 
@@ -779,6 +780,9 @@ impl Automation {
             .iter()
             .map(|(m, id)| {
                 let mut out = json!({ "id": id, "pages": m.pages.iter().map(|p| p + 1).collect::<Vec<_>>() });
+                if m.settings.swap_even {
+                    out["swap_even"] = json!(true);
+                }
                 if copying {
                     let boxes = ["header_left", "header_center", "header_right", "footer_left", "footer_center", "footer_right"];
                     let text: serde_json::Map<String, Value> =
@@ -872,6 +876,7 @@ impl Automation {
                     hf.start_number = s.clamp(1, u32::MAX as i64) as u32;
                 }
                 hf.shrink = a.opt_bool("shrink")?.unwrap_or(false);
+                hf.swap_even = a.opt_bool("swap_even")?.unwrap_or(false);
                 match updating {
                     Some(mark) => Edit::UpdateHeaderFooter { old: mark.settings, pages, settings: hf },
                     None => Edit::AddHeaderFooter { pages, settings: hf, replace },
