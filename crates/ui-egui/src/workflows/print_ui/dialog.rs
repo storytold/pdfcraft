@@ -144,7 +144,12 @@ impl PdfCraftApp {
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
-        let mut dialog = HostedPrint::new(state, fields, sections).layout(PrintLayout::Document).held_ok();
+        let mut dialog = HostedPrint::new(state, fields, sections)
+            .layout(PrintLayout::Document)
+            .json_form(|_, fields| {
+                fields.remove(body::PAPER_CHOICES);
+            })
+            .held_ok();
         dialog.set_driver(DriverControls::Properties);
         // A long fleet: the printer list searches, Save as PDF stays at its end (production 0c39992c9).
         dialog.set_printer_search(true);

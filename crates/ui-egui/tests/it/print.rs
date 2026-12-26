@@ -2247,3 +2247,154 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+fn print_access_key(h: &mut Rig, modifiers: egui::Modifiers, key: egui::Key) {
+    h.key_press_modifiers(modifiers, key);
+    h.run_steps(2);
+}
+
+/// Access keys focus a real control without changing the configured paper or layout.
+#[test]
+fn print_shortcuts_focus_paper_and_size_without_changing_settings() {
+    use egui::{Key, Modifiers};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    // The same visible Paper row is writable by the existing dialog automation route.
+    h.set("paper", json!("A4"));
+    assert_eq!(h.state().print_draft.paper, paper("A4"));
+    let (ctx, id) = (h.ctx.clone(), h.id());
+    for invalid in [json!(42), json!("detecting"), json!("Not an offered paper size")] {
+        assert!(h.state_mut().dialogs.set_json_field(&ctx, id, "paper", invalid).is_err());
+    }
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::P);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Paper").is_focused());
+    assert_eq!(h.state().print_draft, before);
+    print_access_key(&mut h, Modifiers::NONE, Key::Space);
+    assert!(!craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty());
+    print_access_key(&mut h, Modifiers::NONE, Key::Escape);
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    assert_eq!(h.state().print_draft, before);
+    print_access_key(&mut h, Modifiers::NONE, Key::Tab);
+    assert!(!h.get_by_role_and_label(Role::RadioButton, "Size").is_focused(), "the focus can leave the row");
+    print_access_key(&mut h, Modifiers::SHIFT, Key::Tab);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused(), "reverse traversal returns to Size");
+    assert_eq!(h.state().print_draft, before, "Tab and Shift+Tab did not activate a control");
+    assert!(h.is_open(), "reverse traversal stays within Print");
+}
+
+/// Enter goes to the control reached by the access key, not the dialog's default Print action.
+#[test]
+fn print_shortcuts_enter_activates_only_the_focused_control() {
+    use egui::{Key, Modifiers};
+    use pdfcraft_ui_egui::PrintHandling;
+    let mut h = harness();
+    h.open();
+    h.settle();
+    h.set("paper", json!("A4"));
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::P);
+    assert!(h.get_by_role_and_label(Role::ComboBox, "Paper").is_focused());
+    assert_eq!(h.state().print_draft, before, "focusing Paper does not pick a size");
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(h.is_open());
+    assert!(!craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty(), "Enter opens Paper's options");
+    assert_eq!(h.state().print_draft, before, "opening Paper does not pick a different size");
+    // Arrow keys choose provisionally; Enter confirms the chosen row rather than printing.
+    print_access_key(&mut h, Modifiers::NONE, Key::ArrowDown);
+    assert_eq!(h.state().print_draft.paper, paper("A5"));
+    let chosen = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert!(craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty());
+    assert!(h.is_open(), "confirming Paper does not print");
+    assert_eq!(h.state().print_draft, chosen);
+
+    h.get_by_role_and_label(Role::RadioButton, "Multiple").click();
+    h.run_steps(2);
+    assert_eq!(h.state().print_draft.handling, PrintHandling::Multiple);
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    assert_eq!(h.state().print_draft, before, "focusing Size does not activate it");
+    print_access_key(&mut h, Modifiers::NONE, Key::Enter);
+    assert_eq!(h.state().print_draft.handling, PrintHandling::Size, "Enter activates Size");
+    assert_eq!(h.state().print_draft.paper, chosen.paper, "switching handling keeps the chosen paper");
+    assert!(h.is_open(), "activating Size does not print");
+}
+
+#[test]
+fn print_shortcuts_do_not_type_into_the_page_range() {
+    use egui::{Key, Modifiers};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    use egui::os::OperatingSystem::{Mac, Nix};
+    for (os, key, text, role, target) in [
+        (Nix, Key::S, "s", Role::RadioButton, "Size"),
+        (Nix, Key::P, "p", Role::ComboBox, "Paper"),
+        (Mac, Key::S, "ß", Role::RadioButton, "Size"),
+        (Mac, Key::P, "π", Role::ComboBox, "Paper"),
+    ] {
+        h.ctx.set_os(os);
+        h.set("range", json!("1-1"));
+        h.get_by_role_and_label(Role::TextInput, "Pages").focus();
+        h.run_steps(2);
+        let before = h.state().print_draft.clone();
+        h.input_mut().events.extend([
+            egui::Event::Key { key, physical_key: None, pressed: true, repeat: false, modifiers: Modifiers::ALT },
+            egui::Event::Text(text.into()),
+        ]);
+        h.run_steps(2);
+        assert_eq!(h.state().print_draft, before, "the native Key/Text pair did not edit the page range");
+        assert!(h.get_by_role_and_label(role, target).is_focused());
+    }
+}
+
+#[test]
+fn print_shortcuts_preserve_nonshortcut_text() {
+    use egui::{Key, Modifiers};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    for (modifiers, text) in [(Modifiers::NONE, "s"), (Modifiers::ALT | Modifiers::CTRL, "ß")] {
+        h.set("range", json!("1-1"));
+        h.get_by_role_and_label(Role::TextInput, "Pages").focus();
+        h.run_steps(2);
+        h.input_mut()
+            .events
+            .extend([egui::Event::Key { key: Key::S, physical_key: None, pressed: true, repeat: false, modifiers }, egui::Event::Text(text.into())]);
+        h.run_steps(2);
+        assert_eq!(h.state().print_draft.range, format!("1-1{text}"));
+        assert!(!h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    }
+}
+
+#[test]
+fn print_shortcuts_preserve_other_modifiers_and_open_popups() {
+    use egui::{Key, Modifiers};
+    let mut h = harness();
+    h.open();
+    h.settle();
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    for modifiers in [Modifiers::NONE, Modifiers::ALT | Modifiers::SHIFT, Modifiers::ALT | Modifiers::CTRL, Modifiers::ALT | Modifiers::COMMAND] {
+        print_access_key(&mut h, modifiers, Key::P);
+        assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused(), "unexpected paper shortcut: {modifiers:?}");
+    }
+    h.get_by_role_and_label(Role::ComboBox, "Paper").click();
+    h.run_steps(2);
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    assert!(!craft_ui::runtime::overlay::open_popups(&h.ctx).is_empty());
+    assert!(!h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    print_access_key(&mut h, Modifiers::NONE, Key::Escape);
+    h.get_by_role_and_label(Role::RadioButton, "Multiple").click();
+    h.run_steps(2);
+    let before = h.state().print_draft.clone();
+    print_access_key(&mut h, Modifiers::ALT, Key::S);
+    assert!(h.get_by_role_and_label(Role::RadioButton, "Size").is_focused());
+    assert_eq!(h.state().print_draft, before, "focus does not switch the handling mode");
+    print_access_key(&mut h, Modifiers::NONE, Key::Space);
+    h.get_by_label("Fit");
+    assert!(h.is_open());
+}
