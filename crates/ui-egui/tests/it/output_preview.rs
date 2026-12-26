@@ -244,10 +244,10 @@ fn a_profile_loaded_from_a_duplicate_tab_shows_on_that_tab() {
     wait(&mut h, None, "the profile", |h| count(h, "Profile file: press.icc") == 1);
 }
 
-/// Picks a path, says the file there is too large, and fails any read of it.
-struct Oversized(ScriptedFiles);
+/// Picks a path, says what kind of file of what size is there, and fails any read of it through the host.
+struct Reported(ScriptedFiles, bool, u64);
 
-impl Files for Oversized {
+impl Files for Reported {
     fn pick(&self, request: PickRequest) -> PickId {
         self.0.pick(request)
     }
@@ -261,7 +261,7 @@ impl Files for Oversized {
         self.0.pending_pick()
     }
     fn read_metadata(&self, _: &Path) -> Result<(bool, u64), FileError> {
-        Ok((true, pdfcraft_render::MAX_PROFILE_BYTES as u64 + 1))
+        Ok((self.1, self.2))
     }
     fn read(&self, path: &Path) -> Result<Vec<u8>, FileError> {
         Err(FileError::NotFound(path.to_owned()))
@@ -283,9 +283,9 @@ impl Files for Oversized {
     }
 }
 
-#[test]
-fn output_preview_refuses_an_oversized_profile_without_reading_it() {
-    let files = Arc::new(Oversized(ScriptedFiles::answering(vec![Picked::Paths(vec![PathBuf::from("/picked/huge.icc")])])));
+/// Picks `path`, reported as `(is_file, len)`, and waits for a message containing `refusal`.
+fn refuses_picked_path(path: PathBuf, is_file: bool, len: u64, refusal: &str) {
+    let files = Arc::new(Reported(ScriptedFiles::answering(vec![Picked::Paths(vec![path])]), is_file, len));
     let document = fixture();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         support::install_runtime(&cc.egui_ctx);
@@ -299,7 +299,25 @@ fn output_preview_refuses_an_oversized_profile_without_reading_it() {
     assert!(h.execute("prepress.output_preview"));
     wait(&mut h, None, "the inks", |h| count(h, "Gold") == 1);
     h.get_by_label("Load simulation profile…").click();
-    wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains("larger than 16 MB").next().is_some());
+    wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains(refusal).next().is_some());
+}
+
+#[test]
+fn output_preview_refuses_an_oversized_profile_without_reading_it() {
+    refuses_picked_path(PathBuf::from("/picked/huge.icc"), true, pdfcraft_render::MAX_PROFILE_BYTES as u64 + 1, "larger than 16 MB");
+}
+
+#[test]
+fn output_preview_bounds_the_read_of_a_profile_that_grew_after_its_size_was_read() {
+    let path = std::env::temp_dir().join(format!("pdfcraft-grown-profile-{}.icc", std::process::id()));
+    std::fs::write(&path, vec![0u8; pdfcraft_render::MAX_PROFILE_BYTES + 1024]).unwrap();
+    refuses_picked_path(path.clone(), true, 512, "larger than 16 MB");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+fn output_preview_refuses_a_picked_path_that_is_not_a_regular_file() {
+    refuses_picked_path(PathBuf::from("/picked/device.icc"), false, 0, "not a regular file");
 }
 
 #[test]
