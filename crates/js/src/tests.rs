@@ -775,6 +775,37 @@ fn errors_and_runaway_scripts_are_contained() {
     assert!(o.error.as_deref().unwrap_or("").contains("null") || o.error.is_some());
 }
 
+/// Common invoice variable names must remain usable as script globals (#8720).
+#[test]
+fn offline_service_names_remain_writable_globals() {
+    for script in ["var Net = 100 - 20; event.value = Net", "Net = 80; event.value = Net", "var SOAP = 80; event.value = SOAP"] {
+        let o = go(script, &Event::field("Calculate", "total", ""));
+        assert_eq!(o.error, None);
+        assert_eq!(o.value, "80", "{script}");
+    }
+}
+
+/// A script can recognize unsupported service calls and use an offline fallback (#8720).
+#[test]
+fn unavailable_network_methods_throw_named_errors() {
+    let script = "var count = 0; var arg = { get cURL(){ throw 1 } };
+        for (var call of [SOAP.connect, SOAP.request, Net.SOAP.connect, Net.SOAP.request, Net.HTTP.request]) {
+            try { call(arg) } catch(e) { if(e.name === 'NotSupportedError' && e.message.includes('PdfCraft')) count++; }
+        }
+        count";
+    let o = go(script, &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("5"));
+    assert!(o.requests.is_empty());
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let x = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(x.error, None);
+    assert_eq!(x.result, o.result);
+    assert!(x.effects.is_empty());
+    let failed = go("Net.HTTP.request({})", &Event::doc("Open"));
+    assert!(failed.error.as_deref().is_some_and(|e| e.contains("Net.HTTP.request")), "{failed:?}");
+}
+
 #[test]
 fn the_sandbox_has_no_host_access() {
     let o = go(

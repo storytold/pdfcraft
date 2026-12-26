@@ -505,6 +505,30 @@ fn color_object(ctx: &mut Context) -> JsObject {
 /// The XFA version scripts see as `xfa_version`.
 const XFA_VERSION: f64 = 3.5;
 
+/// Both script engines are offline. Report the API a form tried to call without
+/// inspecting its arguments, starting a request or recording a URL.
+pub(crate) fn install_offline_services(ctx: &mut Context) -> JsResult<()> {
+    fn unavailable(method: &'static str) -> NativeFunction {
+        NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let e = super::JsNativeError::error().with_message(format!("PdfCraft does not support {method}")).into_opaque(ctx);
+            e.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(e.into()))
+        })
+    }
+    let soap = ObjectInitializer::new(ctx)
+        .function(unavailable("SOAP.connect"), js_string!("connect"), 1)
+        .function(unavailable("SOAP.request"), js_string!("request"), 1)
+        .build();
+    let http = ObjectInitializer::new(ctx).function(unavailable("Net.HTTP.request"), js_string!("request"), 1).build();
+    let net = ObjectInitializer::new(ctx)
+        .property(js_string!("SOAP"), soap.clone(), Attribute::READONLY)
+        .property(js_string!("HTTP"), http, Attribute::READONLY)
+        .build();
+    ctx.register_global_property(js_string!("SOAP"), soap, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
+    ctx.register_global_property(js_string!("Net"), net, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
+    Ok(())
+}
+
 /// Read the current zoom percentage, defaulting unset snapshots to actual size.
 fn zoom_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let z = host(ctx)?.borrow().doc.zoom;
@@ -640,6 +664,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
+    crate::globals::install_offline_services(ctx)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(println), js_string!("println"), 1)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
