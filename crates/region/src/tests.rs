@@ -3,7 +3,7 @@
 
 use std::sync::Arc;
 
-use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
+use pdfcraft_cos::{Document, ObjRef, Object, PdfString, SaveOptions, write_full};
 use pdfcraft_testkit::Pdf;
 
 use super::{RegionError, extract_region};
@@ -634,4 +634,16 @@ fn a_layer_drawn_only_through_a_form_that_the_cut_emptied_leaves_the_file() {
     assert!(!contains(&outside, "FORMTEXT") && !contains(&outside, "USEDLAYERNAME"), "nothing of the form or its layer stays");
     let inside = cut(page_with("/OC /OC1 BDC q 1 0 0 1 30 300 cm /X Do Q EMC", resources, &[form]));
     assert!(contains(&inside, "FORMTEXT") && contains(&inside, "USEDLAYERNAME"), "a form that still paints keeps its layer");
+}
+
+#[test]
+fn a_layer_folder_in_the_panel_order_stays_while_a_layer_in_it_does() {
+    let keep = |o: &Object| o.as_ref() == Some(ObjRef::new(6, 0));
+    let used = Object::Ref(ObjRef::new(6, 0));
+    let gone = Object::Ref(ObjRef::new(9, 0));
+    let label = Object::String(PdfString::text("Folder"));
+    let order = vec![label.clone(), Object::Array(vec![gone.clone(), used.clone()]), label, Object::Array(vec![gone])];
+    let kept = super::layers::order_kept(&order, &keep, 0);
+    assert_eq!(kept.len(), 2, "one folder with its label stays, the emptied one goes");
+    assert!(matches!(&kept[1], Object::Array(a) if a.len() == 1));
 }

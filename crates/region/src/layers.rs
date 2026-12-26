@@ -37,7 +37,10 @@ pub(crate) fn drop_unused(doc: &mut Document) -> Result<usize, String> {
     next.remove(b"Configs");
     if let Some(d) = props.get(b"D").map(|d| doc.resolve(d)).and_then(|d| d.as_dict().cloned()) {
         let mut d = d;
-        for key in [b"ON".as_slice(), b"OFF", b"Locked", b"Order"] {
+        if let Some(a) = d.get(b"Order").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) {
+            d.set(b"Order".to_vec(), Object::Array(order_kept(&a, &keep, 0)));
+        }
+        for key in [b"ON".as_slice(), b"OFF", b"Locked"] {
             if let Some(a) = d.get(key).map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) {
                 d.set(key.to_vec(), Object::Array(a.into_iter().filter(|o| keep(o)).collect()));
             }
@@ -50,6 +53,32 @@ pub(crate) fn drop_unused(doc: &mut Document) -> Result<usize, String> {
     }
     doc.update_dict(root, |c| c.set(b"OCProperties".to_vec(), Object::Dict(next))).map_err(|e| e.to_string())?;
     Ok(dropped)
+}
+
+/// The panel order with the layers `keep` refuses removed: a folder (a nested array) stays while
+/// something in it does, with its label (the string before it).
+pub(crate) fn order_kept(items: &[Object], keep: &dyn Fn(&Object) -> bool, depth: usize) -> Vec<Object> {
+    let mut out = Vec::new();
+    let mut label: Option<&Object> = None;
+    for item in items {
+        match item {
+            Object::Array(inner) if depth < 16 => {
+                let inner = order_kept(inner, keep, depth.saturating_add(1));
+                if !inner.is_empty() {
+                    out.extend(label.take().cloned());
+                    out.push(Object::Array(inner));
+                }
+                label = None;
+            }
+            Object::String(_) => label = Some(item),
+            o if keep(o) => {
+                label = None;
+                out.push(o.clone());
+            }
+            _ => label = None,
+        }
+    }
+    out
 }
 
 /// Every object reachable from `start` without going up through `/Parent`.
