@@ -965,6 +965,20 @@ fn inherited_attribute(
     found.map(|(v, owner)| (v, Some(owner)))
 }
 
+/// Whether `v` leads to something not yet in `seen`: a direct object always does; a reference is
+/// followed hop by hop (an object may be nothing but a reference to another) and marks each object on
+/// the way, so that aliases of one object lead to it once, and a loop of references to none.
+fn first_visit(doc: &Document, v: &Object, seen: &mut std::collections::HashSet<ObjRef>) -> bool {
+    let mut next = if let Object::Ref(r) = v { Some(*r) } else { None };
+    while let Some(r) = next {
+        if !seen.insert(r) {
+            return false;
+        }
+        next = if let Object::Ref(n) = &*doc.get(r) { Some(*n) } else { None };
+    }
+    true
+}
+
 #[cfg(test)]
 thread_local! {
     /// The signature reference dictionaries [`check_permissions`] has read.
@@ -977,9 +991,9 @@ thread_local! {
 /// the dictionaries of type `Sig` among the document's objects, those the permissions dictionary
 /// holds and the values of signature fields, held directly or by reference; a field's type and
 /// value may be inherited from its parents (12.7.4.1, Table 226), however far up, each parent read
-/// once. Each signature and each reference dictionary held by reference is read once, however many
-/// fields or signatures, or references to them, hold it. PDF/A-4 numbers its
-/// own permissions rule differently (ISO 19005-4 6.1.11), so this one is for PDF/A-2 and PDF/A-3.
+/// once. Each signature, reference array and reference dictionary held by reference is read once,
+/// however many fields or signatures, or references to them (aliases included), hold it. PDF/A-4
+/// numbers its own permissions rule differently (ISO 19005-4 6.1.11), so this one is for PDF/A-2 and PDF/A-3.
 fn check_permissions(
     doc: &Document,
     level: Level,
@@ -1041,16 +1055,12 @@ fn check_permissions(
     let mut read = std::collections::HashSet::new();
     'signatures: for signature in &signatures {
         let Some(references) = signature.as_dict().and_then(|s| s.get(b"Reference")) else { continue };
-        if let Object::Ref(r) = references
-            && !read.insert(*r)
-        {
+        if !first_visit(doc, references, &mut read) {
             continue;
         }
         let references = doc.resolve(references);
         for reference in references.as_array().into_iter().flatten() {
-            if let Object::Ref(r) = reference
-                && !read.insert(*r)
-            {
+            if !first_visit(doc, reference, &mut read) {
                 continue;
             }
             #[cfg(test)]

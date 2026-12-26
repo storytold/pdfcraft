@@ -2621,20 +2621,43 @@ fn a_signature_many_fields_hold_is_read_once_clause_6_1_12() {
 
 #[test]
 fn references_to_one_signature_read_it_once_clause_6_1_12() {
-    // Fifty objects that are only a reference to the signature (object 4), each the value of a field:
-    // its one direct reference dictionary is read once, not once for each alias.
+    // Fifty objects that are only a reference to the signature (object 5), each the value of a field.
+    // `DocMDP` holds an unrelated dictionary and the signature has no `/Type`, so the field values,
+    // reached through their aliases, are the only way to it: its one direct reference dictionary is
+    // read once, not once for each alias.
     let mut objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 4 0 R >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
-        "<< /Type /Sig /Reference [<< /TransformMethod /DocMDP /DigestMethod /SHA1 >>] >>".into(),
+        "<< /TransformMethod /DocMDP >>".into(),
+        "<< /Reference [<< /TransformMethod /FieldMDP /DigestMethod /SHA1 >>] >>".into(),
     ];
-    objs.extend((0..50).map(|_| "4 0 R".to_string()));
-    objs.extend((0..50).map(|i| format!("<< /FT /Sig /T (S{i}) /V {} 0 R >>", 5 + i)));
+    objs.extend((0..50).map(|_| "5 0 R".to_string()));
+    objs.extend((0..50).map(|i| format!("<< /FT /Sig /T (S{i}) /V {} 0 R >>", 6 + i)));
     let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
     SIGNATURE_REFERENCES_READ.with(|n| n.set(0));
     assert_eq!(permissions_said(&build(&objs, "")), ["With DocMDP permissions, a signature reference dictionary holds DigestMethod"]);
     assert_eq!(SIGNATURE_REFERENCES_READ.with(std::cell::Cell::get), 1);
+}
+
+#[test]
+fn references_to_one_reference_array_read_it_once_clause_6_1_12() {
+    // Fifty signatures each name the one array of reference dictionaries (object 4) through an alias of
+    // their own, and one of its entries through an alias too: each of its two dictionaries is read
+    // once, not once for each signature.
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 5 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "[<< /TransformMethod /FieldMDP /DigestMethod /SHA1 >> 5 0 R]".into(),
+    ];
+    objs.push("<< /TransformMethod /DocMDP >>".into());
+    objs.extend((0..50).map(|_| "4 0 R".to_string()));
+    objs.extend((0..50).map(|i| format!("<< /Type /Sig /Reference {} 0 R >>", 6 + i)));
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    SIGNATURE_REFERENCES_READ.with(|n| n.set(0));
+    assert_eq!(permissions_said(&build(&objs, "")), ["With DocMDP permissions, a signature reference dictionary holds DigestMethod"]);
+    assert_eq!(SIGNATURE_REFERENCES_READ.with(std::cell::Cell::get), 2);
 }
 
 #[test]
