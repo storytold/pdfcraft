@@ -411,10 +411,17 @@ impl Automation {
         let hash = review_hash(doc.bytes.as_slice());
         let path = self.resolve(a.str("path")?, true)?;
         if path.exists() {
-            let prior = read_review_sidecar(&path)?;
-            let prior = parse_review_sidecar(&prior)?;
-            if prior["sha256"] != hash && !a.opt_bool("replace")?.unwrap_or(false) {
-                return Err(failed("review sidecar belongs to a different PDF revision; pass replace: true to replace it"));
+            let replace = a.opt_bool("replace")?.unwrap_or(false);
+            if self.resolve(a.str("path")?, false).is_ok() {
+                let prior = read_review_sidecar(&path)?;
+                let prior = parse_review_sidecar(&prior)?;
+                if prior["sha256"] != hash && !replace {
+                    return Err(failed("review sidecar belongs to a different PDF revision; pass replace: true to replace it"));
+                }
+            } else if !replace {
+                // Write authority alone never reads: the file is not opened, so what it holds (or
+                // whether it parses) is not told to a caller that may not read it.
+                return Err(failed("the destination exists: pass replace: true to replace it"));
             }
         }
         let (y, m, d) = self.session.today();
