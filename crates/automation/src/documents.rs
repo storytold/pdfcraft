@@ -270,22 +270,54 @@ impl Automation {
             None => (requested, None),
         };
         let path = self.resolve(requested, false)?;
-        let bytes = read_input(&path)?;
-        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), a.opt_str("password")?).map_err(failed)?;
-        let errors = self.session.take_js_errors(id);
-        let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
-        let mut value = self.with_save_in_place(doc, summary(doc));
+        let (_, mut value) = self.open_resolved(&path, a.opt_str("password")?)?;
         if let Some(destination) = destination {
+            let doc = self.doc(a)?;
             let (applied, destination, warning) = crate::links::destination_report(doc, destination);
             value["destination_applied"] = json!(applied);
             value["destination"] = destination;
             value["warning"] = json!(warning);
         }
-        // warnings lists the errors of the form's scripts that ran on open, including the messages that the scripts were stopped or turned off.
+        Ok(value)
+    }
+
+    /// Open the resolved file `path` as a new document: its summary with `save_in_place` and
+    /// `warnings` listing the errors of the form's scripts that ran on open, including the
+    /// messages that the scripts were stopped or turned off.
+    pub(crate) fn open_resolved(&mut self, path: &Path, password: Option<&str>) -> Result<(DocId, Value)> {
+        let bytes = read_input(path)?;
+        let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+        let id = self.session.open(name, Some(path.to_string_lossy().into_owned()), Arc::new(bytes), password).map_err(failed)?;
+        let errors = self.session.take_js_errors(id);
+        let doc = self.session.get(id).ok_or_else(|| failed("the document vanished"))?;
+        let mut value = self.with_save_in_place(doc, summary(doc));
         if !errors.is_empty() {
             value["warnings"] = json!(errors);
         }
+        Ok((id, value))
+    }
+
+    /// File ▸ Open next / previous PDF in folder (#4267): open the PDF beside the document at
+    /// `doc` in its own folder, in natural filename order (`scan2.pdf` before `scan10.pdf`).
+    /// The current document stays open. At the first or last PDF nothing opens and the result
+    /// says so (`opened: false`, `at_end: "first"` or `"last"`).
+    pub(crate) fn doc_open_in_folder(&mut self, a: &Args, forward: bool) -> Result<Value> {
+        let own = self.doc(a)?.path.clone().ok_or_else(|| failed(pdfcraft_engine::FolderError::NoFolder))?;
+        let direction = if forward { "next" } else { "previous" };
+        let Some(next) = pdfcraft_engine::folder_nav::neighbor(Path::new(&own), forward).map_err(failed)? else {
+            let message = if forward { "This is the last PDF in its folder" } else { "This is the first PDF in its folder" };
+            return Ok(json!({
+                "opened": false,
+                "direction": direction,
+                "at_end": if forward { "last" } else { "first" },
+                "message": message,
+            }));
+        };
+        // The neighbor was listed from the document's folder; resolve it again to hold it to the roots.
+        let next = self.resolve(&next.to_string_lossy(), false)?;
+        let (_, mut value) = self.open_resolved(&next, a.opt_str("password")?)?;
+        value["opened"] = json!(true);
+        value["direction"] = json!(direction);
         Ok(value)
     }
 

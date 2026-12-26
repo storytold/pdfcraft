@@ -469,6 +469,13 @@ impl PdfCraftApp {
             },
             commands::Needs::Printing if self.active.is_some() => crate::print_refused().to_string(),
             commands::Needs::TwoPageView if self.active.is_some() => tl!("Switch to two-page view first to show the cover page").to_string(),
+            commands::Needs::Document
+                if self.active.is_some()
+                    && cfg!(target_arch = "wasm32")
+                    && matches!(spec.id, "file.open_next_in_folder" | "file.open_previous_in_folder") =>
+            {
+                tl!("Opening the next PDF in a folder needs the desktop app").to_string()
+            }
             commands::Needs::Document if self.active.is_some() && spec.id == "view.previous_view" => tl!("No previous view").to_string(),
             commands::Needs::Document if self.active.is_some() && spec.id == "view.next_view" => tl!("No next view").to_string(),
             commands::Needs::Document if self.active.is_some() && spec.id == "comment.copy" => tl!("Select a comment to copy").to_string(),
@@ -521,6 +528,8 @@ impl PdfCraftApp {
                 Some(p) => self.open_recent(&p),
                 None => self.notify_tr("No recent files"),
             },
+            "file.open_next_in_folder" => self.step_folder(true),
+            "file.open_previous_in_folder" => self.step_folder(false),
             "file.clear_recent" if self.recent.is_empty() => self.notify_tr("No recent files"),
             "file.clear_recent" => self.recent.clear(),
             "file.pin_folder" => self.pin_folder_dialog(),

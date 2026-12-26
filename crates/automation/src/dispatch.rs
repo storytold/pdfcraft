@@ -63,6 +63,8 @@ impl Automation {
         let out = match name {
             "doc_bates_multi" => self.doc_bates_multi(&a)?,
             "doc_open" => self.doc_open(&a)?,
+            "doc_open_next_in_folder" => self.doc_open_in_folder(&a, true)?,
+            "doc_open_previous_in_folder" => self.doc_open_in_folder(&a, false)?,
             "doc_batch" => self.doc_batch(&a)?,
             // The listing reads session state only: whether a document may be saved in place
             // is a filesystem check, so doc_open and doc_info report it, one document at a time.

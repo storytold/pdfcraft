@@ -241,6 +241,7 @@ impl PdfCraftApp {
                 then: None,
                 priority: craft::host::queue::Priority::VISIBLE,
                 target_group: None,
+                replace_clean: None,
             });
         }
         #[cfg(target_arch = "wasm32")]

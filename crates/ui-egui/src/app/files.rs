@@ -170,6 +170,7 @@ impl PdfCraftApp {
             ready: None,
             reopen: false,
             target_group: request.target_group,
+            replace_clean: request.replace_clean,
         });
         self.refresh_opening_notice();
         token
@@ -315,6 +316,9 @@ impl PdfCraftApp {
                         }
                         if let Some(meta) = &pending.recovered {
                             self.finish_recovery(meta);
+                        }
+                        if pending.activate {
+                            self.replace_clean_tab(pending.replace_clean, id);
                         }
                         if let Some(command) = pending.then {
                             self.execute(ctx, command);
@@ -847,6 +851,7 @@ impl PdfCraftApp {
                 then: p.then,
                 priority: Priority::VISIBLE,
                 target_group: p.target_group,
+                replace_clean: None,
             });
             if let Some(pending) = self.pending_opens.iter_mut().find(|pending| pending.token == token) {
                 pending.display_override = p.display_override;
@@ -963,7 +968,28 @@ impl PdfCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path(&mut self, path: &str) -> OpenOutcome {
-        self.open_path_request(path, None, None, None)
+        self.open_path_request(path, None, None, None, None)
+    }
+
+    /// Open `path` as the next step from a clean tab `replace_clean`, which closes once the
+    /// neighbor is in front and the tab still has no unsaved work.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn open_path_replacing(&mut self, path: &str, replace_clean: Option<DocId>) -> OpenOutcome {
+        self.open_path_request(path, None, None, None, replace_clean)
+    }
+
+    /// Close `source` when it still shows no unsaved work and is not the opened document itself.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn replace_clean_tab(&mut self, source: Option<DocId>, opened: DocId) {
+        let Some(source) = source else { return };
+        if source == opened {
+            return;
+        }
+        let Some(index) = self.views.iter().position(|view| view.id == source) else { return };
+        if self.has_unsaved_work(index) {
+            return;
+        }
+        self.close_tab(index);
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -972,7 +998,7 @@ impl PdfCraftApp {
         path: &str,
         group_target: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        self.open_path_request(path, None, None, group_target)
+        self.open_path_request(path, None, None, group_target, None)
     }
 
     /// Keep a chosen tool with its file until preparation and any password entry finish. The
@@ -980,7 +1006,7 @@ impl PdfCraftApp {
     /// the file opened, focused its tab, was handed to the background worker, or failed.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) fn open_path_then(&mut self, ctx: &egui::Context, path: &str, then: Option<&'static str>) -> OpenOutcome {
-        let outcome = self.open_path_request(path, then, None, None);
+        let outcome = self.open_path_request(path, then, None, None, None);
         // A file that was open already is focused at once, and the tool it was opened for runs on it.
         if let (OpenOutcome::Focused, Some(command)) = (&outcome, then) {
             self.execute(ctx, command);
@@ -995,13 +1021,14 @@ impl PdfCraftApp {
         then: Option<&'static str>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+        replace_clean: Option<DocId>,
     ) -> OpenOutcome {
         let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
-            Some((file, destination)) => self.open_file_request(&file, Some(destination), then, display_override, target_group),
-            None => self.open_file_request(path, None, then, display_override, target_group),
+            Some((file, destination)) => self.open_file_request(&file, Some(destination), then, display_override, target_group, replace_clean),
+            None => self.open_file_request(path, None, then, display_override, target_group, replace_clean),
         }
     }
 
@@ -1015,6 +1042,7 @@ impl PdfCraftApp {
         then: Option<&'static str>,
         display_override: Option<(canvas::PageDisplay, bool)>,
         target_group: Option<crate::last_session::OpenGroup>,
+        replace_clean: Option<DocId>,
     ) -> OpenOutcome {
         // An agent in the open window opens only from its read folder (`agent_scope`).
         if let Err(refused) = crate::agent_scope::check(std::path::Path::new(path), crate::agent_scope::FileUse::Read) {
@@ -1035,6 +1063,9 @@ impl PdfCraftApp {
                 self.apply_destination_at(i, destination);
             }
             self.attach_tab_to_target_group(i, target_group);
+            if let Some(opened) = self.views.get(i).map(|view| view.id) {
+                self.replace_clean_tab(replace_clean, opened);
+            }
             return OpenOutcome::Focused;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
@@ -1047,6 +1078,9 @@ impl PdfCraftApp {
             }
             if target_group.is_some() {
                 pending.target_group = target_group;
+            }
+            if replace_clean.is_some() {
+                pending.replace_clean = replace_clean;
             }
             return OpenOutcome::Pending;
         }
@@ -1084,6 +1118,7 @@ impl PdfCraftApp {
             then,
             priority: Priority::NEAR,
             target_group,
+            replace_clean,
         });
         if let Some(pending) = self.pending_opens.iter_mut().find(|pending| pending.token == token) {
             pending.display_override = display_override;
@@ -1100,7 +1135,7 @@ impl PdfCraftApp {
         front: bool,
         group: Option<crate::last_session::OpenGroup>,
     ) {
-        if !matches!(self.open_file_request(path, Some(place), None, None, group), OpenOutcome::Pending) {
+        if !matches!(self.open_file_request(path, Some(place), None, None, group, None), OpenOutcome::Pending) {
             return;
         }
         if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
@@ -1140,7 +1175,7 @@ impl PdfCraftApp {
     /// Open one native file with a transient display override, including after a password prompt.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_path_with_display(&mut self, path: &str, layout: canvas::PageDisplay, continuous: bool) {
-        self.open_path_request(path, None, Some((layout, continuous)), None);
+        self.open_path_request(path, None, Some((layout, continuous)), None, None);
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.

@@ -35,6 +35,7 @@ pub mod export;
 pub mod field_table;
 mod fill_sign;
 pub mod find_replace;
+pub mod folder_nav;
 mod history;
 mod image_alpha;
 pub mod js;
@@ -79,6 +80,7 @@ mod xfa_form;
 
 use std::sync::Arc;
 
+pub use folder_nav::{FolderError, MAX_FOLDER_ENTRIES, natural_cmp, neighbor};
 pub use links::{
     MAX_REMOTE_DOCUMENT_BYTES, RemoteDocumentPathError, read_remote_document, remote_document_path_is_absolute, resolve_remote_document_path,
 };

@@ -1906,6 +1906,56 @@ fn command_list_reports_enablement_and_tools() {
     assert_eq!(undo["label"], "Undo Rotate page");
 }
 
+#[test]
+fn folder_navigation_opens_neighbors_in_natural_order_and_reports_ends() {
+    let dir = workdir("folder-nav");
+    std::fs::write(dir.join("scan2.pdf"), fixture(1)).unwrap();
+    std::fs::write(dir.join("scan10.pdf"), fixture(4)).unwrap();
+    std::fs::write(dir.join("notes.txt"), b"not a PDF").unwrap();
+    let mut a = auto(&dir);
+    let first = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }));
+    let first_id = first["doc"].as_u64().unwrap();
+
+    let before = ok(&mut a, "doc_open_previous_in_folder", json!({ "doc": first_id }));
+    assert_eq!(before["opened"], false);
+    assert_eq!(before["direction"], "previous");
+    assert_eq!(before["at_end"], "first");
+    assert!(before["message"].as_str().unwrap().contains("first PDF in its folder"));
+
+    let second = ok(&mut a, "doc_open_next_in_folder", json!({ "doc": first_id }));
+    assert_eq!(second["opened"], true);
+    assert_eq!(second["direction"], "next");
+    assert_eq!(second["name"], "b.pdf");
+    assert_ne!(second["doc"], first_id, "the neighbor opens as a new document");
+    assert_eq!(second["save_in_place"], true);
+
+    // Natural order: scan2.pdf comes before scan10.pdf, and non-PDF files are skipped.
+    let scan2 = ok(&mut a, "doc_open", json!({ "path": "scan2.pdf" }));
+    let scan10 = ok(&mut a, "doc_open_next_in_folder", json!({ "doc": scan2["doc"] }));
+    assert_eq!(scan10["name"], "scan10.pdf");
+    assert_eq!(scan10["pages"], 4);
+    let end = ok(&mut a, "doc_open_next_in_folder", json!({ "doc": scan10["doc"] }));
+    assert_eq!(end["opened"], false);
+    assert_eq!(end["at_end"], "last");
+    assert!(end["message"].as_str().unwrap().contains("last PDF in its folder"));
+    let back = ok(&mut a, "doc_open_previous_in_folder", json!({ "doc": scan10["doc"] }));
+    assert_eq!(back["name"], "scan2.pdf");
+
+    // A document with no file has no folder.
+    ok(&mut a, "page_extract", json!({ "doc": first_id, "pages": [1] }));
+    let list = ok(&mut a, "doc_list", json!({}));
+    let unsaved = list["documents"].as_array().unwrap().iter().find(|d| d["path"].is_null()).unwrap()["doc"].as_u64().unwrap();
+    let error = err(&mut a, "doc_open_next_in_folder", json!({ "doc": unsaved }));
+    assert!(error.to_string().contains("isn't saved in a folder"), "{error}");
+
+    // The File commands map to these tools.
+    let list = ok(&mut a, "command_list", json!({ "doc": first_id, "filter": "file.open" }));
+    let tool = |id: &str| list["commands"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap()["tool"].clone();
+    assert_eq!(tool("file.open_next_in_folder"), "doc_open_next_in_folder");
+    assert_eq!(tool("file.open_previous_in_folder"), "doc_open_previous_in_folder");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 // ---- MCP ---------------------------------------------------------------------------------------
 
 #[cfg(feature = "mcp")]
