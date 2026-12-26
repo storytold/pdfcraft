@@ -5343,6 +5343,83 @@ fn data_exports_as_datasets_xml_or_an_xdp_and_imports_from_any_of_them() {
 }
 
 #[test]
+fn forced_data_values_keep_ordered_content_and_are_editable_as_scalars() {
+    use crate::data::DataOp;
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+  <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+  <field name="description" w="200pt" h="20pt"><ui><textEdit/></ui></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>
+<description xfa:dataNode="dataValue" source="kept">Part <details xfa:dataNode="dataGroup"><value>12</value><value>34</value></details> done</description>
+<ordinary><value>A</value><value>B</value></ordinary><scalar xfa:dataNode="dataValue"><value>A</value><value>B</value></scalar><padded xfa:dataNode="dataValue"> <value>A</value> </padded>
+</form></xfa:data></xfa:datasets></xdp:xdp>"#;
+    let path = som_to_path("form[0].description[0]");
+    let detail = som_to_path("form[0].description[0].details[0]");
+    let child = som_to_path("form[0].description[0].details[0].value[0]");
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    let mut data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.value_at(&path).as_deref(), Some("Part 1234 done"));
+    assert_eq!(data.value_at(&detail).as_deref(), Some("1234"));
+    assert_eq!(data.value_at(&som_to_path("form[0].ordinary[0]")).as_deref(), Some("A\nB"));
+    assert_eq!(data.value_at(&som_to_path("form[0].scalar[0]")).as_deref(), Some("AB"));
+    let (tpl, _) = parse(xdp).unwrap();
+    let tree = form_tree(&tpl, Some(&data), &Overrides::default());
+    assert_eq!(tree.root.children.iter().find(|f| f.name == "description").unwrap().value, "Part 1234 done");
+    let laid = layout(&tpl, Some(&data)).unwrap();
+    assert_eq!(laid.pages.iter().flat_map(widgets).find(|f| f.name == "description").unwrap().value.as_deref(), Some("Part 1234 done"));
+    // Importing the exported packet must retain where text occurs relative to child elements.
+    let blank = xdp.replace("Part <details xfa:dataNode=\"dataGroup\"><value>12</value><value>34</value></details> done", "");
+    let mut imported = Document::open(Arc::new(shell(&blank))).unwrap();
+    let xml = crate::export_data(&doc, false, "forced.pdf").unwrap();
+    crate::import_data(&mut imported, &xml, Some("form"), None).unwrap();
+    assert_eq!(crate::data_of(&imported).unwrap().value_at(&path), data.value_at(&path));
+    // Merely saving the displayed value leaves the original mixed content and attributes alone.
+    let before = read_packets(&doc).unwrap().unwrap().xdp;
+    let unchanged = write_data_value(&mut doc, &path, "Part 1234 done").unwrap();
+    assert!(!unchanged.written && unchanged.warnings.is_empty(), "{unchanged:?}");
+    assert_eq!(read_packets(&doc).unwrap().unwrap().xdp, before);
+    let padded = som_to_path("form[0].padded[0]");
+    assert_eq!(data.value_at(&padded).as_deref(), Some(" A "));
+    data.apply(&DataOp::Value { path: padded.clone(), text: " A ".into() });
+    assert!(!data.get(&padded).unwrap().children.is_empty());
+    assert!(!write_data_value(&mut doc, &padded, " A ").unwrap().written);
+    // A descendant write updates the enclosing scalar in memory and on disk.
+    let op = DataOp::Value { path: child, text: "56".into() };
+    data.apply(&op);
+    assert_eq!(data.value_at(&path).as_deref(), Some("Part 5634 done"));
+    let changed = crate::data::write_data_ops(&mut doc, &[op], None).unwrap();
+    assert!(changed.written && changed.warnings.is_empty(), "{changed:?}");
+    assert_eq!(crate::data_of(&doc).unwrap().value_at(&path), data.value_at(&path));
+    // Removing a child cannot remove the preceding space from its enclosing scalar. A child
+    // added later occurs after the existing text, as it does in the rewritten XML.
+    let remove = DataOp::Remove(detail.clone());
+    data.apply(&remove);
+    assert!(crate::data::write_data_ops(&mut doc, &[remove], None).unwrap().written);
+    assert_eq!(data.value_at(&path).as_deref(), Some("Part  done"));
+    assert_eq!(crate::data_of(&doc).unwrap().value_at(&path), data.value_at(&path));
+    let add = DataOp::Value { path: detail.clone(), text: "!".into() };
+    data.apply(&add);
+    assert!(crate::data::write_data_ops(&mut doc, &[add], None).unwrap().written);
+    assert_eq!(data.value_at(&path).as_deref(), Some("Part  done!"));
+    assert_eq!(crate::data_of(&doc).unwrap().value_at(&path), data.value_at(&path));
+    // A new scalar value replaces only the forced value's content, retaining the directives
+    // and attributes on the element itself. Ordinary choice groups still retain their picks.
+    let replace = DataOp::Value { path: path.clone(), text: "Replacement & text".into() };
+    data.apply(&replace);
+    let result = crate::data::write_data_ops(&mut doc, &[replace], None).unwrap();
+    assert!(result.written && result.warnings.is_empty(), "{result:?}");
+    let parsed = crate::data_of(&doc).unwrap();
+    assert_eq!(parsed.value_at(&path).as_deref(), Some("Replacement & text"));
+    assert_eq!(parsed.value_at(&path), data.value_at(&path));
+    assert!(parsed.get(&detail).is_none() && data.get(&detail).is_none());
+    assert_eq!(parsed.value_at(&som_to_path("form[0].ordinary[0]")).as_deref(), Some("A\nB"));
+    let packet = read_packets(&doc).unwrap().unwrap().xdp;
+    assert!(packet.contains(r#"<description xfa:dataNode="dataValue" source="kept">Replacement &amp; text</description>"#));
+}
+
+#[test]
 fn bare_namespaced_data_imports_by_its_local_root_name() {
     use crate::data::{export_data, import_data, parse_data_file};
     const NS: &str = "urn:example:invoice";

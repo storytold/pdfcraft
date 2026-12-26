@@ -7,6 +7,7 @@
 //! elements. Areas are named in SOM expressions but are not data scopes, so their contents bind
 //! under the area's parent ([`data_path`]). Explicit `bind ref` expressions are not followed.
 
+use std::borrow::Cow;
 use std::collections::HashMap;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
@@ -63,6 +64,10 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// A data value forced by `xfa:dataNode="dataValue"`, including descendants of one.
+    pub forced_value: bool,
+    /// Offsets into the direct text before each element child, for forced mixed content.
+    pub child_text_offsets: Vec<usize>,
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
@@ -108,23 +113,59 @@ impl DataNode {
         self.get(parent).map_or(0, |n| n.children.iter().filter(|c| c.name == name).count())
     }
 
+    /// The node's own character data; `scalar_at` also includes a forced value's descendants.
     pub fn text_at(&self, path: &[(String, usize)]) -> Option<&str> {
         self.get(path).map(|n| n.text.as_str())
     }
 
-    /// The value at `path`: its text, or, for a container whose children are all `value`
+    /// The scalar text at `path`, including the ordered text of an explicitly forced data value.
+    /// Ordinary leaf text is borrowed and a forced composite is assembled only when it is read.
+    pub fn scalar_at(&self, path: &[(String, usize)]) -> Option<Cow<'_, str>> {
+        self.get(path).map(DataNode::scalar)
+    }
+
+    fn scalar(&self) -> Cow<'_, str> {
+        if !self.forced_value || self.children.is_empty() {
+            return Cow::Borrowed(&self.text);
+        }
+        let mut out = String::new();
+        self.append_scalar(&mut out);
+        Cow::Owned(out)
+    }
+
+    /// Append to one buffer instead of keeping a copy of every descendant's text at each level.
+    fn append_scalar(&self, out: &mut String) {
+        if !self.forced_value || self.children.is_empty() {
+            out.push_str(&self.text);
+            return;
+        }
+        let mut start = 0;
+        for (i, child) in self.children.iter().enumerate() {
+            let end = self.child_text_offsets.get(i).copied().unwrap_or(self.text.len());
+            if let Some(part) = self.text.get(start..end) {
+                out.push_str(part);
+            }
+            child.append_scalar(out);
+            start = end;
+        }
+        if let Some(part) = self.text.get(start..) {
+            out.push_str(part);
+        }
+    }
+
+    /// The value at `path`: scalar text, or, for a data group whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
         let n = self.get(path)?;
         if !n.holds_picks() {
-            return Some(n.text.clone());
+            return Some(n.scalar().into_owned());
         }
         Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
     }
 
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
     pub(crate) fn holds_picks(&self) -> bool {
-        !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")
+        !self.forced_value && !self.children.is_empty() && self.children.iter().all(|c| c.name == "value")
     }
 }
 
@@ -153,6 +194,9 @@ impl DataNode {
     /// The node at `path`, made (with empty siblings before it) where missing; `None` past
     /// the index cap.
     fn ensure(&mut self, path: &[(String, usize)], budget: &mut usize) -> Option<&mut DataNode> {
+        if path.len() > MAX_DEPTH {
+            return None;
+        }
         let mut node = self;
         for (name, idx) in path {
             if *idx >= MAX_INDEX {
@@ -168,7 +212,10 @@ impl DataNode {
             }
             *budget -= need;
             for _ in have..=*idx {
-                node.children.push(DataNode { name: name.clone(), ..Default::default() });
+                if node.forced_value {
+                    node.child_text_offsets.push(node.text.len());
+                }
+                node.children.push(DataNode { name: name.clone(), forced_value: node.forced_value, ..Default::default() });
             }
             node = node.children.iter_mut().filter(|c| &c.name == name).nth(*idx)?;
         }
@@ -183,6 +230,17 @@ impl DataNode {
         match op {
             DataOp::Value { path, text } => {
                 if let Some(n) = self.ensure(path, &mut budget) {
+                    if n.forced_value {
+                        // As in the packet writer, retain existing mixed markup while its
+                        // displayed value is unchanged. A new scalar replaces the content.
+                        let current = n.scalar();
+                        if n.children.is_empty() || (current.as_ref() != text && current.trim() != text) {
+                            n.children.clear();
+                            n.child_text_offsets.clear();
+                            n.text.clone_from(text);
+                        }
+                        return;
+                    }
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
                     let picks = if n.children.is_empty() { n.group } else { n.children.iter().all(|c| c.name == "value" && c.children.is_empty()) };
@@ -215,6 +273,9 @@ impl DataNode {
                 }
                 if let Some(at) = node.children.iter().enumerate().filter(|(_, c)| &c.name == name).nth(*idx).map(|(at, _)| at) {
                     node.children.remove(at);
+                    if node.forced_value && at < node.child_text_offsets.len() {
+                        node.child_text_offsets.remove(at);
+                    }
                 }
             }
         }

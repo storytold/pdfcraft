@@ -76,7 +76,7 @@ impl Layouter<'_> {
                 let field_name = f.common.name.clone().unwrap_or_else(|| "an image field".into());
                 let text: Vec<u8> = self
                     .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
+                    .and_then(|d| d.scalar_at(&data_path(self.tpl, &som_path())))
                     .map(|t| t.bytes().filter(|b| !b.is_ascii_whitespace()).collect())
                     .unwrap_or_default();
                 let from_data = if text.is_empty() {
@@ -110,8 +110,8 @@ impl Layouter<'_> {
                 self.warn_once("barcode fields show their value as text, not as bars");
                 let value = self
                     .data
-                    .and_then(|d| d.text_at(&data_path(self.tpl, &som_path())))
-                    .map(str::to_string)
+                    .and_then(|d| d.scalar_at(&data_path(self.tpl, &som_path())))
+                    .map(|text| text.into_owned())
                     .or_else(|| f.value.plain())
                     .unwrap_or_default();
                 if !value.trim().is_empty() {

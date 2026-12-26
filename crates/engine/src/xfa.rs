@@ -854,7 +854,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        if self.data.as_ref().and_then(|d| d.scalar_at(&path)).as_deref().unwrap_or("") != text {
             self.value_op(som, path, text);
             changed = true;
         }
@@ -1001,7 +1001,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
             let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
             for path in paths {
-                if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
+                if self.data.as_ref().and_then(|d| d.scalar_at(&path)).as_deref().unwrap_or("") != default {
                     self.embedded_changed = true;
                     self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
                     self.changes.values += 1;
