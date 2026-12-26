@@ -801,7 +801,7 @@ impl PdfCraftApp {
         };
         let mut dialog = PasswordDialog::new(purpose);
         if let Some(error) = error {
-            dialog = dialog.error(craft::ui::runtime::env::Label::from(error));
+            dialog = dialog.error(craft::ui::runtime::env::Label::from(tl!(&error).to_string()));
         }
         // Open while a prompt waits: a wrong password sets the prompt again, which opens the dialog again.
         let mut open = true;

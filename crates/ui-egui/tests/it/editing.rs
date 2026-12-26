@@ -3038,6 +3038,35 @@ fn the_security_notice_unlocks_with_the_permissions_password() {
     assert!(!h.state().session.get(h.state().active_ids().unwrap().1).unwrap().dirty, "unlocking is not an edit");
 }
 
+/// A wrong password is answered in the interface language, for the password that opens a file and
+/// for the one that lifts its restrictions.
+#[test]
+fn a_wrong_password_is_said_in_the_interface_language() {
+    const WRONG: &str = "Incorrect password. Try again.";
+    if support::skip_without_catalogs("a_wrong_password_is_said_in_the_interface_language") {
+        return;
+    }
+    let german = pdfcraft_ui_egui::i18n::Lang::from_code("de").expect("German is available");
+    let said = pdfcraft_ui_egui::i18n::tr(german, WRONG).to_owned();
+    assert_ne!(said, WRONG, "the catalog translates the message");
+
+    let mut h = harness(1, |app| app.open_bytes(&egui::Context::default(), "secret.pdf", None, protected("reader", "owner", -4)).unwrap());
+    h.set_option("language", "de").unwrap();
+    h.submit_password(Some("wrong".into()));
+    support::wait_until(&mut h, "the prompt again", |app| app.password_prompt.as_ref().is_some_and(|p| p.error.is_some()));
+    h.run_steps(2);
+    h.get_by_label(&said);
+
+    let mut h = harness(1, |app| app.open_bytes(&egui::Context::default(), "locked.pdf", None, protected("", "owner", 0b0100)).unwrap());
+    h.get_by_label("Unlock…").click();
+    h.run_steps(2);
+    h.set_option("language", "de").unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().submit_unlock(&ctx, Some("wrong".into()));
+    h.run_steps(2);
+    h.get_by_label(&said);
+}
+
 /// The open password is not the permissions password. Opening with it leaves the file restricted,
 /// and entering it again at Unlock… must say what is needed instead of "Incorrect password".
 #[test]
