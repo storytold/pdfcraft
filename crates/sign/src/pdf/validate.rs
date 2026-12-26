@@ -1,5 +1,5 @@
 use super::changes::classify_changes;
-use super::listing::{DigestCache, Field, list, nums, sig_fields, text};
+use super::listing::{DigestCache, Field, list, nums, sig_fields, text, walk_sig_fields};
 use super::locks::{Locked, locked_fields};
 use super::types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, kind};
 use super::{
@@ -84,6 +84,30 @@ fn set_certification(doc: &Document, v: &Dict, info: &mut SignatureInfo) {
     if asked.is_some() && info.certify.is_none() {
         info.details.push(note);
     }
+}
+
+/// The revision's fields could not all be read, so which permission it carried is unknown: the
+/// changes are reported as unverified rather than permitted or refused. A verified revocation is
+/// final, so it stays invalid.
+fn note_unknown_permissions(info: &mut SignatureInfo, revoked: bool) {
+    if !revoked {
+        info.status = Status::Unknown;
+    }
+    info.details.push(Detail::plain(
+        "The document has been modified since this signature was applied, and the fields of the revision it covers could not all be read, so the changes it permits are unknown.",
+    ));
+}
+
+/// The fields of `old`, a signed revision, whose signature's byte range ends at `covered`, each
+/// with that signature.
+fn signatures_ending_at(old: &Document, fields: Vec<Field>, covered: usize) -> Vec<(Field, Dict)> {
+    fields
+        .into_iter()
+        .filter_map(|f| {
+            let v = f.signature(old)?;
+            nums(old, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some((f, v))
+        })
+        .collect()
 }
 
 /// Whether `covered` spans the entire file (ignoring trailing whitespace and NUL padding).
@@ -378,34 +402,19 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
     }
 }
 
-/// The verdict once the signature value has been checked: chain and trust, the signing time
-/// against the certificate's validity, and what later revisions changed.
-fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
-    let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
-    let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
-    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
-    // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
-    let at = info.timestamp_time.or(info.signing_time);
-    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
-    let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
-    // The first trusted certificate going up the chain, and what makes it trusted.
-    let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
-    let trusted = anchor.is_some();
-    info.chain = chain;
-    info.certificate = Some(cert.clone());
-    if let Some(why) = refused
-        && !trusted
-    {
-        info.details.push(why);
-    }
-    // Revocation evidence embedded in the document security store, if any. A verified
-    // revocation is final: later blocks must not soften the verdict.
-    let signer = info.chain.first().cloned();
-    let revocation = check_dss_revocation(doc, signer.as_ref(), &at, info);
-    let revoked = revocation == DssRevocation::Revoked;
-    // Changes after signing.
+/// What later revisions changed, judged by the permissions of the revision `info`'s signature
+/// ended; the lock check of its field; and whether the field walk over that revision was cut
+/// short, which leaves its permissions unknown.
+fn changes_after_signing(
+    doc: &Document,
+    bytes: &[u8],
+    cache: &DigestCache,
+    covered: usize,
+    info: &mut SignatureInfo,
+) -> (Modification, Locked, bool) {
+    let mut permissions_unknown = false;
     let mut locks = Locked::Kept;
-    info.modification = if whole_file(bytes, covered) {
+    let modification = if whole_file(bytes, covered) {
         Modification::None
     } else {
         // The permissions are the signed revision's: a later one can rewrite `/P` (#1788) or the
@@ -415,24 +424,25 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
         let old = cache.revision(doc, bytes, covered);
         // Every field of the signed revision whose signature ends it; the one this signature is
         // listed under, when it is there, is the one it was made in.
-        let mut ending: Vec<_> = old
-            .as_ref()
-            .map(|old| {
-                sig_fields(old)
-                    .into_iter()
-                    .filter_map(|f| {
-                        let v = f.signature(old)?;
-                        nums(old, &v, b"ByteRange").is_some_and(|b| b.len() == 4 && b[2] + b[3] == covered as f64).then_some((f, v))
-                    })
-                    .collect()
-            })
-            .unwrap_or_default();
+        //
+        // When the field walk cannot reach every field, the signature that ends this revision is
+        // unknown, so no permission is claimed: one read from the current revision would let a
+        // later `/P` rewrite speak for the signed one.
+        let (revision_fields, whole_form) = old.as_ref().map_or((Vec::new(), true), walk_sig_fields);
+        permissions_unknown = !whole_form;
+        if permissions_unknown {
+            info.certify = None;
+        }
+        let mut ending = old.as_ref().map(|old| signatures_ending_at(old, revision_fields, covered)).unwrap_or_default();
         let bound = ending.iter().position(|(f, _)| f.name == info.field);
         let candidates = match bound {
             Some(i) => vec![ending.swap_remove(i)],
             None => std::mem::take(&mut ending),
         };
         match (old, candidates.first()) {
+            // Judged as the strictest permission allows when the signed one is unknown, never as
+            // an approval signature's permitted changes.
+            (Some(old), _) if permissions_unknown => classify_changes(doc, Some(old), Some(1)),
             (Some(old), Some((field, v))) => {
                 set_certification(&old, v, info);
                 // The fields this signature locks, as the signed revision has them, against the
@@ -458,15 +468,55 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
             _ => classify_changes(doc, None, info.certify),
         }
     };
+    (modification, locks, permissions_unknown)
+}
+
+/// The verdict once the signature value has been checked: chain and trust, the signing time
+/// against the certificate's validity, and what later revisions changed.
+fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignature<'_>) {
+    let SignatureValidation { doc, bytes, trust, info, cache, .. } = context;
+    let VerifiedSignature { covered, certificate: cert, embedded, cms_time, unverified_time } = verified;
+    info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
+    // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
+    let at = info.timestamp_time.or(info.signing_time);
+    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
+    let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
+    // The first trusted certificate going up the chain, and what makes it trusted.
+    let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
+    let trusted = anchor.is_some();
+    info.chain = chain;
+    info.certificate = Some(cert.clone());
+    if let Some(why) = refused
+        && !trusted
+    {
+        info.details.push(why);
+    }
+    // Revocation evidence embedded in the document security store, if any. A verified
+    // revocation is final: later blocks must not soften the verdict.
+    let signer = info.chain.first().cloned();
+    let revocation = check_dss_revocation(doc, signer.as_ref(), &at, info);
+    let revoked = revocation == DssRevocation::Revoked;
+    // Changes after signing. `permissions_unknown`: the walk over the signed revision's fields was
+    // cut short, so the permission that revision granted is unknown.
+    let (modification, locks, permissions_unknown) = changes_after_signing(doc, bytes, cache, covered, info);
+    info.modification = modification;
     let mut problems = false;
     // The changes are handed over as the words they are, not stitched into the sentence, so an
     // interface can say both in its own language.
+    if permissions_unknown {
+        note_unknown_permissions(info, revoked);
+        problems = true;
+    }
     match &info.modification {
         Modification::None => info.details.push(Detail::plain("This document has not been modified since this signature was applied.")),
-        Modification::Allowed(kinds) => info.details.push(Detail::of(
+        Modification::Allowed(kinds) if !permissions_unknown => info.details.push(Detail::of(
             "The document has been modified since this signature was applied, but the changes are permitted ({}).",
             Fill::Changes(kinds.clone()),
         )),
+        // Everything a P 1 certification would permit, which is nothing beyond metadata. The
+        // changes themselves are reported as unverified above, not as permitted or refused.
+        Modification::Allowed(_) => {}
+        Modification::Disallowed(_) if permissions_unknown => {}
         Modification::Disallowed(kinds) => {
             let said = Detail::of(
                 "The document has been altered since this signature was applied in ways it does not permit ({}).",
