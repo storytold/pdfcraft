@@ -120,6 +120,27 @@ fn saving_over_the_open_document_is_refused_and_leaves_it_alone() {
 }
 
 #[test]
+fn a_document_renamed_while_the_picker_waits_is_still_not_overwritten() {
+    let d = dir("renamed");
+    let open = d.join("a.pdf");
+    let original = crate::support::fixtures::pdf_pages(1);
+    std::fs::write(&open, &original).unwrap();
+    let files = Arc::new(ScriptedFiles::held());
+    let mut h = harness(files.clone(), original, Some(open.display().to_string()));
+    mark(&mut h, [0.0, 0.0, 100.0, 40.0]);
+    h.get_by_label("Save as PDF…").click();
+    h.run_steps(3);
+    let id = h.state().views[0].id;
+    let moved = h.state_mut().session.rename_file(id, "b.pdf").expect("the open document is renamed while the picker is open");
+    assert!(files.answer(Picked::Paths(vec![PathBuf::from(&moved)])).is_some(), "the picker was waiting");
+    h.run_steps(6);
+    assert!(files.written().is_empty(), "nothing is written over the document now at {moved}");
+    let notice = crate::support::shown_notice(&h).unwrap_or_default();
+    assert!(notice.starts_with("Choose another file"), "{notice}");
+    let _ = std::fs::remove_dir_all(&d);
+}
+
+#[test]
 fn a_comment_that_could_not_be_drawn_in_is_named_in_the_message() {
     let out = PathBuf::from("/areas/c.pdf");
     let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));

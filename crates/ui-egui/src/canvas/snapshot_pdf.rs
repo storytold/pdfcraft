@@ -35,7 +35,6 @@ impl PdfCraftApp {
             Err(EditError::NotPermitted(_)) => return self.notify_tr("This document's security settings don't allow saving part of a page"),
             Err(e) => return self.notify_fmt("Couldn't save the area as a PDF: {e}", &[("e", &e.to_string())]),
         };
-        let open: Vec<PathBuf> = self.views.iter().filter_map(|v| self.session.get(v.id)?.path.clone()).map(PathBuf::from).collect();
         let folder = self.session.get(id).and_then(|d| d.path.clone()).and_then(|p| Path::new(&p).parent().map(Path::to_path_buf));
         let stem = self.session.get(id).map_or_else(String::new, |d| d.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string());
         let request =
@@ -48,7 +47,7 @@ impl PdfCraftApp {
             self.save_file(request, bytes.to_vec(), move |app, _, picked| app.area_pdf_delivered(&picked, flatten_error.as_deref()));
             return;
         }
-        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, &open, &bytes, flatten_error.as_deref()));
+        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, &bytes, flatten_error.as_deref()));
     }
 
     /// Say what the browser's save did with the area.
@@ -71,8 +70,10 @@ impl PdfCraftApp {
 
     /// Write the cut to `path` and say what happened. No open document is the target: the area
     /// would replace the whole file, and leave that tab stale.
-    fn write_area_pdf(&mut self, path: &Path, open: &[PathBuf], bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>) {
+    fn write_area_pdf(&mut self, path: &Path, bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>) {
         let shown = path.display().to_string();
+        // Read now, not when the picker opened: a Save As meanwhile may have moved a document here.
+        let open: Vec<PathBuf> = self.views.iter().filter_map(|v| self.session.get(v.id)?.path.clone()).map(PathBuf::from).collect();
         if open.iter().any(|o| same_file(o, path)) {
             return self.notify_tr("Choose another file: saving over the open document would replace all of it with this area");
         }
