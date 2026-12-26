@@ -1263,7 +1263,8 @@ impl PdfCraftApp {
             self.attachment_zones.remove(&id);
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
-            self.session.close(id);
+            let scripts = self.session.close_with_scripts(id);
+            self.report_close_scripts(scripts);
         }
         self.active = match self.active {
             _ if self.views.is_empty() => None,
@@ -1272,6 +1273,19 @@ impl PdfCraftApp {
             Some(a) if a == index => self.after_close(place, index),
             other => other,
         };
+    }
+
+    pub(crate) fn report_close_scripts(&mut self, mut scripts: pdfcraft_engine::js::JsOutput) {
+        self.js_console.log.extend(scripts.console);
+        self.js_console.log.extend(scripts.errors.iter().map(|e| format!("Error: {e}")));
+        if let Some(error) = scripts.errors.first() {
+            scripts.alerts.push(pdfcraft_engine::js::Message {
+                text: error.clone(),
+                icon: pdfcraft_engine::js::MessageIcon::Error,
+                ..Default::default()
+            });
+        }
+        self.show_script_messages(scripts.alerts);
     }
 
     /// Moves the tab at `from` so it sits at `to` (#1537). The same document stays active
@@ -1297,6 +1311,26 @@ fn looks_like_pdf(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::PdfCraftApp;
+
+    #[test]
+    fn xfa_doc_close_waits_for_the_last_view_and_respects_disabled_scripts() {
+        let ctx = egui::Context::default();
+        let xml = pdfcraft_xfa::fixtures::scripted_template().replacen(
+            "</validate></field>",
+            r#"</validate><event activity="docClose" ref="$host"><script contentType="application/x-javascript">xfa.host.messageBox("Done");</script></event></field>"#,
+            1,
+        );
+        for enabled in [true, false] {
+            let mut app = PdfCraftApp::for_unit_tests();
+            app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+            app.session.set_javascript(enabled);
+            app.split_tab(&ctx, 0, false);
+            app.close_tab(0);
+            assert!(app.script_messages.is_empty());
+            app.close_tab(0);
+            assert_eq!(app.script_messages.front().map(|message| message.text.as_str()), enabled.then_some("Done"));
+        }
+    }
 
     #[test]
     fn the_open_password_is_named_as_such() {

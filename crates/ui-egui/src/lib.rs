@@ -618,6 +618,7 @@ pub struct PdfCraftApp {
     pub os_events: Option<Box<dyn Fn()>>,
     /// The "save changes?" questions of a closing tab or a quit, asked one document at a time.
     pub(crate) close_guard: Option<craft::quit::CloseGuard<DocId>>,
+    pub(crate) quit_after_scripts: bool,
     /// The open `UnsavedChangesDialog` belonging to `close_guard`, kept across a frame panic.
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
     /// Original values and document revision for the editable Properties tabs.
