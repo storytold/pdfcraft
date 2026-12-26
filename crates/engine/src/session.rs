@@ -73,13 +73,17 @@ impl Session {
         self.field_defaults.iter().filter_map(|(key, look)| Some((crate::FormFieldKind::from_key(key)?, *look)))
     }
 
+    pub fn validate_field_default(kind: crate::FormFieldKind, look: crate::FieldLook) -> Result<(), String> {
+        if kind == crate::FormFieldKind::Signature {
+            return Err("Signature fields do not have a default appearance.".into());
+        }
+        look.patch(kind).validate().map_err(|e| e.to_string())
+    }
+
     /// Change the appearance of future fields only. An absent look restores the built-in default.
     pub fn set_field_default(&mut self, kind: crate::FormFieldKind, look: Option<crate::FieldLook>) -> Result<(), String> {
         if let Some(look) = look {
-            if kind == crate::FormFieldKind::Signature {
-                return Err("Signature fields do not have a default appearance.".into());
-            }
-            look.patch(kind).validate().map_err(|e| e.to_string())?;
+            Self::validate_field_default(kind, look)?;
             Arc::make_mut(&mut self.field_defaults).insert(kind.key(), look);
         } else {
             Arc::make_mut(&mut self.field_defaults).remove(kind.key());

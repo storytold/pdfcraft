@@ -110,6 +110,14 @@ pub(crate) fn finish(ctx: &egui::Context, app: &mut PdfCraftApp) {
         });
     }
     let Some(props) = filed else { return };
+    if let Some((kind, Some(look))) = default
+        && pdfcraft_engine::Session::validate_field_default(kind, look).is_err()
+    {
+        if let Some(dialog) = app.dialogs.get_mut::<FieldPropsDialog>() {
+            dialog.held.answer(Err(Label::from(tl!("The default appearance could not be saved."))));
+        }
+        return;
+    }
 
     let form = |app: &PdfCraftApp| app.active_ids().and_then(|(_, id)| app.session.get(id)).map(|doc| doc.form.clone());
     // A rename also renames the field in the formulas that read it.

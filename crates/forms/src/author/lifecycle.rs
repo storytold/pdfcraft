@@ -195,6 +195,8 @@ pub fn add_field_with_look(
             };
             if let Some(patch) = &patch {
                 super::look::patch_widget_look(doc, &w, patch)?;
+                let da = super::look::patch_da("/ZaDb 0 Tf 0 g", None, patch);
+                doc.update_dict(widget, |d| d.set(b"DA".to_vec(), PdfString::literal(da.into_bytes())))?;
             }
             let ap = appearance::check_box_states(doc, &w, FieldKind::Radio, export, "/ZaDb 0 Tf 0 g");
             doc.update_dict(widget, |d| d.set(b"AP".to_vec(), Object::Dict(ap)))?;

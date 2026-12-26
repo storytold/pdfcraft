@@ -716,6 +716,12 @@ fn default_appearance_survives_settings_and_cancel_leaves_it_alone() {
     let mut fresh = harness();
     fresh.state_mut().apply_settings(&settings);
     assert_eq!(fresh.state().session.field_default(FormFieldKind::Text), Some(look));
+    let mut invalid = settings;
+    let mut defaults: serde_json::Value = serde_json::from_str(invalid.view.field_defaults.as_ref().unwrap()).unwrap();
+    defaults[0]["width"] = serde_json::json!(13);
+    invalid.view.field_defaults = Some(defaults.to_string());
+    fresh.state_mut().apply_settings(&invalid);
+    assert_eq!(fresh.state().session.field_default(FormFieldKind::Text), Some(look));
     open_props(&mut h, "city");
     tab(&mut h, "Appearance");
     h.get_by_label("Reset default appearance").click();

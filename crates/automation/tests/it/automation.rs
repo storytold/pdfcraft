@@ -6907,6 +6907,9 @@ fn field_appearance_defaults_through_tools() {
     add(&mut a, "source");
     ok(&mut a, "form_set_props", json!({"doc": doc, "field": "source", "appearance": {"border": "none", "fill": "none", "font": "courier"}}));
     let saved = ok(&mut a, "form_field_default", json!({"doc": doc, "field": "source"}));
+    assert_eq!(saved["defaults"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["defaults"][0]["type"], "text");
+    assert_eq!(saved["defaults"][0]["font"], "Courier");
     assert!(saved["defaults"][0]["fill"].is_null() && saved["defaults"][0]["border"].is_null());
     add(&mut a, "next");
     let copied = ok(&mut a, "form_field_default", json!({"doc": doc, "field": "next"}));

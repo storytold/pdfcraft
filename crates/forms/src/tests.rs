@@ -3031,6 +3031,24 @@ fn new_text_fields_fit_their_box() {
 }
 
 #[test]
+fn a_new_radio_button_uses_its_default_mark_colour_without_recolouring_the_group() {
+    let mut doc = one_page();
+    let group = add_field(&mut doc, 0, [50.0, 600.0, 70.0, 620.0], &NewField::Radio { group: None, export: "A".into() }, None).unwrap();
+    let mut style = look(&doc, field(&fields(&doc), &group));
+    style.text = [1.0, 0.0, 0.0];
+    let button = NewField::Radio { group: Some(group.clone()), export: "B".into() };
+    add_field_with_look(&mut doc, 0, [80.0, 600.0, 100.0, 620.0], &button, None, Some(style)).unwrap();
+    let all = fields(&doc);
+    let widgets = &field(&all, &group).widgets;
+    let colour = |widget: &Widget| {
+        let value = doc.get(widget.obj);
+        value.as_dict().unwrap().get(b"DA").and_then(Object::as_string).map(|s| appearance::parse_da(&s.to_text()).color)
+    };
+    assert_ne!(colour(&widgets[0]), colour(&widgets[1]));
+    assert_eq!(colour(&widgets[1]).as_deref(), Some("1 0 0 rg"));
+}
+
+#[test]
 fn appearance_properties_restyle_every_widget() {
     let mut doc = one_page();
     add_field(&mut doc, 0, [50.0, 700.0, 250.0, 720.0], &NewField::Text { multiline: false }, Some("name")).unwrap();
