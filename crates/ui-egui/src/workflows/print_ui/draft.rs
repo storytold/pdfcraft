@@ -1,3 +1,4 @@
+use super::properties_paper::{self, PropertiesPapers};
 use super::setups::{self, PrinterSetup};
 use super::{Binding, BookletSubset, Content, Layout, Orientation, PageOrder, SizeMode, Subset, print, spool};
 use pdfcraft_engine::print::PAPERS;
@@ -203,15 +204,23 @@ pub fn default_papers() -> Vec<(String, (f64, f64))> {
 
 impl PrintDraft {
     /// Apply a per-job driver dialog transactionally. Cancellation and errors keep the old choice.
-    pub(super) fn driver_dialog_with(&mut self, dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>) -> Result<bool, String> {
-        let Some(printer) = self.printer.as_deref() else { return Ok(false) };
+    /// `papers` reads what the accepted settings hold, so a paper or landscape chosen in the
+    /// dialog becomes the draft's ([`properties_paper`](super::properties_paper)).
+    pub(super) fn driver_dialog_with(
+        &mut self,
+        dialog: impl FnOnce(&mut spool::Job) -> Result<bool, String>,
+        papers: impl FnOnce(&str, &spool::DriverSettings) -> PropertiesPapers,
+    ) -> Result<bool, String> {
+        let Some(printer) = self.printer.clone() else { return Ok(false) };
         let mut job = self.job("");
         if dialog(&mut job)? {
             let settings = job
                 .driver_settings
                 .filter(|s| s.printer() == printer)
                 .ok_or_else(|| "The printer did not return settings for the selected printer.".to_string())?;
+            let chosen = properties_paper::chosen(&papers(&printer, &settings));
             self.driver_settings = Some(PrivateDriverSettings(settings));
+            self.adopt_properties_paper(chosen);
             return Ok(true);
         }
         Ok(false)
@@ -650,6 +659,10 @@ impl PrintDraft {
 mod private_driver_tests {
     use super::*;
 
+    fn no_papers(_: &str, _: &spool::DriverSettings) -> PropertiesPapers {
+        PropertiesPapers { opened: None, returned: None }
+    }
+
     fn settings(printer: &str, marker: u8) -> spool::DriverSettings {
         let mut bytes = vec![marker; 228];
         bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
@@ -662,17 +675,23 @@ mod private_driver_tests {
         let mut draft = PrintDraft { printer: Some("Office".into()), copies: 3, duplex: Some(spool::Duplex::LongEdge), ..PrintDraft::default() };
         let accepted = settings("Office", 0x5a);
         draft
-            .driver_dialog_with(|job| {
-                job.driver_settings = Some(accepted.clone());
-                Ok(true)
-            })
+            .driver_dialog_with(
+                |job| {
+                    job.driver_settings = Some(accepted.clone());
+                    Ok(true)
+                },
+                no_papers,
+            )
             .unwrap();
         draft
-            .driver_dialog_with(|job| {
-                assert!(job.driver_settings.is_some());
-                job.driver_settings = None;
-                Ok(false)
-            })
+            .driver_dialog_with(
+                |job| {
+                    assert!(job.driver_settings.is_some());
+                    job.driver_settings = None;
+                    Ok(false)
+                },
+                no_papers,
+            )
             .unwrap();
         let mut sent = None;
         let mut fake_spooler = |job: spool::Job| sent = Some(job);
@@ -685,18 +704,24 @@ mod private_driver_tests {
         assert!(!format!("{draft:?}").contains("90, 90"));
         assert!(
             draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = None;
-                    Ok(true)
-                })
+                .driver_dialog_with(
+                    |job| {
+                        job.driver_settings = None;
+                        Ok(true)
+                    },
+                    no_papers
+                )
                 .is_err()
         );
         assert!(
             draft
-                .driver_dialog_with(|job| {
-                    job.driver_settings = Some(settings("Other", 1));
-                    Ok(true)
-                })
+                .driver_dialog_with(
+                    |job| {
+                        job.driver_settings = Some(settings("Other", 1));
+                        Ok(true)
+                    },
+                    no_papers
+                )
                 .is_err()
         );
         assert!(draft.job("fixture").driver_settings == Some(accepted));
@@ -705,5 +730,105 @@ mod private_driver_tests {
         draft.printer = None;
         assert!(draft.job("fixture").driver_settings.is_none());
         assert!(PrintDraft::default().driver_settings.is_none());
+    }
+
+    const A3: (f64, f64) = (841.89, 1190.55);
+    const A4: (f64, f64) = (595.28, 841.89);
+    const LETTER: (f64, f64) = (612.0, 792.0);
+
+    /// An Office draft on A4, as the dialog's paper control chose it.
+    fn on_a4() -> PrintDraft {
+        let mut draft = PrintDraft { printer: Some("Office".into()), ..PrintDraft::default() };
+        draft.paper = draft.matching_paper(A4).unwrap();
+        draft.paper_overridden = true;
+        draft
+    }
+
+    /// Properties opens on `opened` and the user leaves it with `returned`.
+    fn properties(draft: &mut PrintDraft, opened: Option<(f64, f64)>, returned: Option<(f64, f64)>) {
+        let accepted = settings("Office", 7);
+        let paper = |size| ("Driver".to_string(), size);
+        draft
+            .driver_dialog_with(
+                |job| {
+                    job.driver_settings = Some(accepted.clone());
+                    Ok(true)
+                },
+                |printer, _| {
+                    assert_eq!(printer, "Office");
+                    PropertiesPapers { opened: opened.map(paper), returned: returned.map(paper) }
+                },
+            )
+            .unwrap();
+        assert!(draft.driver_settings.is_some());
+    }
+
+    #[test]
+    fn a_paper_chosen_in_properties_becomes_the_drafts() {
+        let mut draft = on_a4();
+        draft.orientation = Orientation::Auto;
+        properties(&mut draft, Some(A3), Some(LETTER));
+        assert_eq!(draft.paper_size(), LETTER);
+        assert_eq!(draft.orientation, Orientation::Auto, "portrait is what Properties opened on, not a choice");
+    }
+
+    #[test]
+    fn leaving_the_opening_paper_alone_keeps_the_dialogs_paper() {
+        let mut draft = on_a4();
+        draft.orientation = Orientation::Landscape;
+        properties(&mut draft, Some(A3), Some(A3));
+        assert_eq!(draft.paper_size(), A4, "only something else changed in Properties");
+        assert_eq!(draft.orientation, Orientation::Landscape);
+    }
+
+    #[test]
+    fn landscape_chosen_in_properties_keeps_the_dialogs_paper() {
+        let mut draft = on_a4();
+        properties(&mut draft, Some(A3), Some((A3.1, A3.0)));
+        assert_eq!(draft.paper_size(), A4);
+        assert_eq!(draft.orientation, Orientation::Landscape);
+        let mut draft = on_a4();
+        properties(&mut draft, Some(A3), Some((LETTER.1, LETTER.0)));
+        assert_eq!(draft.paper_size(), LETTER);
+        assert_eq!(draft.orientation, Orientation::Landscape);
+    }
+
+    #[test]
+    fn a_custom_size_from_properties_is_added() {
+        let mut draft = on_a4();
+        let before = draft.papers.len();
+        properties(&mut draft, Some(A3), Some((300.0, 400.0)));
+        assert_eq!(draft.paper_size(), (300.0, 400.0));
+        assert_eq!(draft.papers.len(), before + 1);
+    }
+
+    #[test]
+    fn a_driver_that_cannot_say_changes_nothing() {
+        for (opened, returned) in [(None, Some(LETTER)), (Some(A3), None), (None, None)] {
+            let mut draft = on_a4();
+            properties(&mut draft, opened, returned);
+            assert_eq!(draft.paper_size(), A4);
+        }
+    }
+
+    #[test]
+    fn label_stock_and_a_refused_dialog_keep_the_papers() {
+        let mut draft = on_a4();
+        draft.set_handling(Handling::Label);
+        let (paper, orientation) = (draft.paper, draft.orientation);
+        properties(&mut draft, Some(A3), Some((LETTER.1, LETTER.0)));
+        assert_eq!((draft.paper, draft.orientation), (paper, orientation));
+        let mut draft = on_a4();
+        let cancelled = draft.driver_dialog_with(|_| Ok(false), |_, _| panic!("a cancelled dialog reads no paper"));
+        assert_eq!(cancelled, Ok(false));
+        let other = draft.driver_dialog_with(
+            |job| {
+                job.driver_settings = Some(settings("Other", 1));
+                Ok(true)
+            },
+            |_, _| panic!("settings for another printer are refused before any paper is read"),
+        );
+        assert!(other.is_err());
+        assert_eq!(draft.paper_size(), A4);
     }
 }

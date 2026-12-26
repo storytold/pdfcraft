@@ -334,6 +334,63 @@ fn driver_properties_are_private_to_the_draft_and_reach_the_spooler() {
     assert!(h.state().print_draft.driver_settings.is_none());
 }
 
+/// The print dialog on "Office", whose driver opens Properties on A3. `returned` is the paper and
+/// sheet turn Properties hands back; the user chose A4 in the dialog first.
+fn properties_returning(returned: Option<(&'static str, (f64, f64))>) -> Rig {
+    properties_on(Some(("A3".into(), (841.89, 1190.55))), returned)
+}
+
+/// As [`properties_returning`], with `opening` the default paper the printer's papers read finds.
+fn properties_on(opening: Option<(String, (f64, f64))>, returned: Option<(&'static str, (f64, f64))>) -> Rig {
+    let mut h = harness();
+    list_printers(&mut h, &["Office"]);
+    h.state_mut().printer_papers_source = Some(Arc::new(|_| Vec::new()));
+    h.state_mut().default_paper_source = Some(Arc::new(move |_| opening.clone()));
+    h.state_mut().driver_paper_source = Some(Arc::new(move |_| returned.map(|(name, size)| (name.to_string(), size))));
+    let mut bytes = vec![0x5a; 228];
+    bytes[68..70].copy_from_slice(&220u16.to_le_bytes());
+    bytes[70..72].copy_from_slice(&8u16.to_le_bytes());
+    let chosen = spool::DriverSettings::new("Office", spool::rgb::DevMode::from_bytes(bytes).unwrap());
+    h.state_mut().driver_dialog = Some(Arc::new(move |job, _| {
+        job.driver_settings = Some(chosen.clone());
+        Ok(true)
+    }));
+    h.open();
+    h.settle();
+    h.pick(Some("Office"));
+    h.settle();
+    h.set("paper", json!("A4"));
+    h.settle();
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    h.get_by_role_and_label(Role::Button, "Properties…").click();
+    h.run_steps(3);
+    assert!(h.state().print_draft.driver_settings.is_some());
+    h
+}
+
+#[test]
+fn paper_chosen_in_driver_properties_becomes_the_dialogs_paper() {
+    let h = properties_returning(Some(("Letter", (612.0, 792.0))));
+    assert_eq!(h.state().print_draft.paper_name(), "US Letter");
+}
+
+#[test]
+fn driver_properties_without_a_known_opening_paper_keep_the_dialogs_paper() {
+    // The printer's default paper could not be read, so what Properties opened on is unknown.
+    let h = properties_on(None, Some(("Letter", (612.0, 792.0))));
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+}
+
+#[test]
+fn driver_properties_changing_something_else_keep_the_dialogs_paper() {
+    // Properties opened on A3, the printer's default, and hands A3 back untouched.
+    let h = properties_returning(Some(("A3", (841.89, 1190.55))));
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    // A driver that can't say what paper it returned changes nothing either.
+    let h = properties_returning(None);
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+}
+
 #[test]
 fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
     let mut h = harness();
