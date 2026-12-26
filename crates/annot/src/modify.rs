@@ -7,8 +7,8 @@ use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
-    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
-    Shape, Style, StyleChange, TextReplacement,
+    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_LOCKED_CONTENTS, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation,
+    ReviewState, Rgb, Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
 use std::sync::Arc;
@@ -313,13 +313,16 @@ pub fn with_replies_and_popups(doc: &Document, list: &[Object], doomed: impl Int
 }
 
 /// Change a comment's text. Text boxes are redrawn to show it, and their rectangle follows the
-/// new text: the wrap width and top edge stay, the height fits the wrapped lines. A circle snug
-/// around its text stays snug around the new text, centred where it was.
+/// new text unless Locked (ISO 32000-2 Table 167 forbids changing position and size): the wrap
+/// width and top edge stay, the height fits the wrapped lines. A circle snug around its text
+/// stays snug around the new text, centred where it was.
 pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
+    unlocked_contents(doc, r)?;
     let before = annot_dict(doc, r);
     let free_text = before.name(b"Subtype") == Some(b"FreeText");
     refuse_undrawable_thai(free_text, text)?;
+    let locked = annotation_flags(doc, &before) & FLAG_LOCKED != 0;
     let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
@@ -339,15 +342,20 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         touch(d, meta);
     })?;
     if free_text {
-        // The box grows and shrinks with the text instead of clipping it. A locked box keeps its
-        // text editable (as in Acrobat), so the re-fit ignores the lock. New text is drawn even
-        // where the standard fonts can't draw some of it (marked and reported, see
-        // `draw_appearance`). A circle snug around its text stays snug around the new text; one
-        // made larger by hand keeps its size, only growing for more lines.
-        let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, text, false) };
-        match fit {
-            Some(rect) => apply_text_box(doc, r, rect, meta, true)?,
-            None => draw_appearance(doc, r)?,
+        // Locked (Table 167 bit 8) keeps text editable while forbidding position/size changes,
+        // so redraw in place and roll back /Contents and /RC if redraw fails. Otherwise the box
+        // grows and shrinks with the text (snug circles stay snug).
+        if locked {
+            if let Err(e) = draw_appearance(doc, r) {
+                doc.set(r, Object::Dict(before));
+                return Err(e);
+            }
+        } else {
+            let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, text, false) };
+            match fit {
+                Some(rect) => apply_text_box(doc, r, rect, meta, true)?,
+                None => draw_appearance(doc, r)?,
+            }
         }
     }
     Ok(())
@@ -479,6 +487,11 @@ pub(crate) fn unlocked(doc: &Document, r: ObjRef) -> Result<(), AnnotError> {
     if flags(doc, r) & FLAG_LOCKED != 0 { Err(AnnotError::Invalid("the comment is locked".into())) } else { Ok(()) }
 }
 
+/// Refuse to change contents of an annotation whose contents are locked (ISO 32000-2 Table 167 bit 10).
+pub(crate) fn unlocked_contents(doc: &Document, r: ObjRef) -> Result<(), AnnotError> {
+    if flags(doc, r) & FLAG_LOCKED_CONTENTS != 0 { Err(AnnotError::Invalid("the comment's contents are locked".into())) } else { Ok(()) }
+}
+
 /// Open, close or move a comment's pop-up window (Acrobat: double-click a comment to open it,
 /// drag its title bar to move it). `rect` is the pop-up's new `/Rect` in user space; `open` its
 /// `/Open`. A comment without a `/Popup` gets one, placed to the right of the comment as new
@@ -561,6 +574,14 @@ pub fn set_popup(doc: &mut Document, page: usize, index: usize, rect: Option<[f6
 pub fn set_locked(doc: &mut Document, page: usize, index: usize, locked: bool) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     let f = if locked { flags(doc, r) | FLAG_LOCKED } else { flags(doc, r) & !FLAG_LOCKED };
+    doc.update_dict(r, |d| d.set(b"F".to_vec(), Object::Int(f)))?;
+    Ok(())
+}
+
+/// Lock or unlock a comment's contents (the LockedContents flag, ISO 32000-2 Table 167 bit 10).
+pub fn set_locked_contents(doc: &mut Document, page: usize, index: usize, locked: bool) -> Result<(), AnnotError> {
+    let (_, r) = annot_ref(doc, page, index)?;
+    let f = if locked { flags(doc, r) | FLAG_LOCKED_CONTENTS } else { flags(doc, r) & !FLAG_LOCKED_CONTENTS };
     doc.update_dict(r, |d| d.set(b"F".to_vec(), Object::Int(f)))?;
     Ok(())
 }
@@ -1376,6 +1397,9 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     if annotation_flags(doc, d) & FLAG_LOCKED != 0 {
         return Err(AnnotError::Invalid("the comment is locked".into()));
     }
+    if annotation_flags(doc, d) & FLAG_LOCKED_CONTENTS != 0 {
+        return Err(AnnotError::Invalid("the comment's contents are locked".into()));
+    }
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     // A stale appearance would contradict the new style.
     if !crate::draw::can_draw(doc, d) {
@@ -1501,6 +1525,7 @@ pub fn set_border_color(doc: &mut Document, page: usize, index: usize, color: Op
 pub fn set_font_size(doc: &mut Document, page: usize, index: usize, size: f64, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    unlocked_contents(doc, r)?;
     let d = annot_dict(doc, r);
     if d.name(b"Subtype") != Some(b"FreeText") {
         return Err(AnnotError::Invalid("only text boxes, typewriter text and callouts have a font size".into()));
@@ -1539,6 +1564,7 @@ pub fn fillable(subtype: &str) -> bool {
 pub fn set_fill(doc: &mut Document, page: usize, index: usize, fill: Option<Rgb>, meta: &Meta) -> Result<(), AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    unlocked_contents(doc, r)?;
     let d = annot_dict(doc, r);
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     if !fillable(&subtype) {
@@ -1718,6 +1744,7 @@ pub fn add_text_replacement(doc: &mut Document, replacement: TextReplacement<'_>
 pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]], radius: f64, meta: &Meta) -> Result<bool, AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
+    unlocked_contents(doc, r)?;
     let d = annot_dict(doc, r);
     if d.name(b"Subtype") != Some(b"Ink") {
         return Err(AnnotError::Invalid("only drawings can be erased".into()));
