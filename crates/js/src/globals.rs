@@ -533,6 +533,14 @@ fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(s(&host(ctx)?.borrow().doc.file_name))
 }
 
+fn base_url_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(s(&host(ctx)?.borrow().doc.base_url))
+}
+
+fn base_url_set(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(error("PdfCraft does not support setting Doc.baseURL"))
+}
+
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
 fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let info = host(ctx)?.borrow().doc.info.clone();
@@ -598,6 +606,9 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
         global.define_property_or_throw(JsString::from(name), PropertyDescriptor::builder().get(getter).configurable(true), ctx)?;
     }
+    let base_get = function(ctx, NativeFunction::from_fn_ptr(base_url_get));
+    let base_set = function(ctx, NativeFunction::from_fn_ptr(base_url_set));
+    global.define_property_or_throw(js_string!("baseURL"), PropertyDescriptor::builder().get(base_get).set(base_set).configurable(true), ctx)?;
     // `this.templates`: every page template, as Template objects (#1429).
     let names: Vec<String> = host(ctx)?.borrow().doc.templates.iter().map(|(n, _)| n.clone()).collect();
     let templates: Vec<JsValue> = names.iter().map(|n| template_object(ctx, n).into()).collect();
