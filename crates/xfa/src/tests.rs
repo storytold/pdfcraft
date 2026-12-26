@@ -5698,12 +5698,25 @@ fn traversal_script_takes_precedence_over_ref_without_guessing_a_computed_target
         let names = widgets(&form.pages[0]).iter().map(|w| w.name.clone()).collect::<Vec<_>>();
         (names, form.warnings)
     };
-    for script in [r#"<script>"c[0]"</script>"#, r#"<script contentType="application/x-javascript">'c[0]';</script>"#] {
+    for script in [
+        r#"<script>"c[0]"</script>"#,
+        r#"<script contentType="application/x-javascript">'c[0]';</script>"#,
+        r#"<script>"c[0]"; go to c</script>"#,
+        r#"<script>// go to c&#10;"c[0]" // there&#13;&#10;; done</script>"#,
+        r#"<script contentType="application/x-javascript">/* go */ 'c[0]' /* to c */; // there</script>"#,
+    ] {
         let (names, warnings) = order(script, "b[0]");
         assert_eq!(names, ["a", "c", "b"]);
         assert!(warnings.is_empty(), "{warnings:?}");
     }
-    for script in [r#"<script>"b" + "[0]"</script>"#, r#"<script runAt="server">"c[0]"</script>"#, r#"<script>"c[0]" + suffix</script>"#] {
+    for script in [
+        r#"<script>"b" + "[0]"</script>"#,
+        r#"<script runAt="server">"c[0]"</script>"#,
+        r#"<script>"c[0]" + suffix</script>"#,
+        r#"<script>"c[0]" ; note&#10;+ suffix</script>"#,
+        r#"<script contentType="application/x-javascript">'c[0]' // note&#13;+ suffix</script>"#,
+        r#"<script contentType="application/x-javascript">'c[0]' /* left open</script>"#,
+    ] {
         let (names, warnings) = order(script, "c[0]");
         assert_eq!(names, ["a", "b", "c"], "{script}");
         assert!(warnings.iter().any(|w| w.contains("traversal")), "{warnings:?}");
@@ -5713,6 +5726,10 @@ fn traversal_script_takes_precedence_over_ref_without_guessing_a_computed_target
     assert_eq!(names, ["a", "b", "c"]);
     assert_eq!(warnings.len(), 1);
     assert_eq!(order("", "c[0]").0, ["a", "c", "b"]);
+    // An unresolved script is still the operation's link; an empty reference is not.
+    let later = r#"<script>"c[0]" + suffix</script></traverse><traverse ref="c[0]">"#;
+    assert_eq!(order(later, "b[0]").0, ["a", "b", "c"]);
+    assert_eq!(order(r#"</traverse><traverse ref="c[0]">"#, "").0, ["a", "c", "b"]);
 }
 
 /// `#draw[1]` counts every draw, named or not, and a dotted reference goes down from the

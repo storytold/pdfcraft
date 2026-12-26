@@ -287,8 +287,25 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
 /// Longest traversal reference kept (a SOM path); longer ones are ignored.
 const MAX_TRAVERSE_REF: usize = 1024;
 
-/// A single literal string is a constant traversal result. Do not run code during
-/// layout, interpret escapes, or take just the first part of a longer expression.
+/// What follows the whitespace and comments at the start of `source`. FormCalc comments
+/// start with `;` or `//`, JavaScript's with `//` or `/*`; `None` for one left open.
+fn skip_trivia(mut source: &str, js: bool) -> Option<&str> {
+    loop {
+        source = source.trim_start();
+        if js && let Some(block) = source.strip_prefix("/*") {
+            source = block.split_once("*/")?.1;
+        } else if source.starts_with("//") || (!js && source.starts_with(';')) {
+            let end = source.find(|c| matches!(c, '\n' | '\r') || (js && matches!(c, '\u{2028}' | '\u{2029}')));
+            source = end.and_then(|at| source.get(at..)).unwrap_or_default();
+        } else {
+            return Some(source);
+        }
+    }
+}
+
+/// A single literal string, with or without comments around it, is a constant traversal
+/// result. Do not run code during layout, interpret escapes, or take just the first part
+/// of a longer expression.
 fn literal_destination(script: XmlNode) -> Option<String> {
     if !matches!(script.attribute("runAt").map(str::trim), None | Some("client" | "both")) || script.attribute("binding").is_some() {
         return None;
@@ -311,14 +328,17 @@ fn literal_destination(script: XmlNode) -> Option<String> {
             source.push_str(text);
         }
     }
-    let source = source.trim();
-    let source = if js { source.strip_suffix(';').unwrap_or(source).trim_end() } else { source };
+    let source = skip_trivia(&source, js)?;
     let quote = source.chars().next()?;
     if quote != '"' && !(js && quote == '\'') {
         return None;
     }
-    let value = source.strip_prefix(quote)?.strip_suffix(quote)?;
-    if value.contains([quote, '\\', '\n', '\r']) {
+    let (value, rest) = source.strip_prefix(quote)?.split_once(quote)?;
+    let mut rest = skip_trivia(rest, js)?;
+    if js && let Some(after) = rest.strip_prefix(';') {
+        rest = skip_trivia(after, js)?;
+    }
+    if !rest.is_empty() || value.contains(['\\', '\n', '\r']) {
         return None;
     }
     let target = value.trim();
@@ -326,25 +346,29 @@ fn literal_destination(script: XmlNode) -> Option<String> {
 }
 
 /// Keep the first link per operation. A script supersedes the reference even
-/// when its result cannot be determined at layout time (XFA 3.3 p. 875).
+/// when its result cannot be determined at layout time (XFA 3.3 p. 875), and
+/// then still counts as that operation's link.
 fn parse_traversal(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Traversal {
     let mut out = Traversal::default();
+    let (mut first_taken, mut next_taken) = (false, false);
     for t in n.into_iter().flat_map(|n| children(n, "traverse")) {
-        let slot = match t.attribute("operation").map(str::trim).unwrap_or("next") {
-            "first" => &mut out.first,
-            "next" => &mut out.next,
+        let (slot, taken) = match t.attribute("operation").map(str::trim).unwrap_or("next") {
+            "first" => (&mut out.first, &mut first_taken),
+            "next" => (&mut out.next, &mut next_taken),
             _ => continue,
         };
-        if slot.is_some() {
+        if *taken {
             continue;
         }
         if let Some(script) = child(t, "script") {
+            *taken = true;
             *slot = literal_destination(script);
             const SKIPPED: &str = "a traversal script cannot be resolved during layout and is ignored";
             if slot.is_none() && warnings.len() < 100 && !warnings.iter().any(|w| w == SKIPPED) {
                 warnings.push(SKIPPED.into());
             }
         } else if let Some(r) = t.attribute("ref").map(str::trim).filter(|r| !r.is_empty() && r.len() <= MAX_TRAVERSE_REF) {
+            *taken = true;
             *slot = Some(r.to_string());
         }
     }
