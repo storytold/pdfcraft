@@ -103,6 +103,25 @@ fn click(h: &mut Harness<'static, PdfCraftApp>, pos: Pos2) {
 }
 
 #[test]
+fn the_select_cursor_has_a_contrasting_outline_over_text() {
+    use craft::behavior::{Cursor, CursorIcon, PaintedCursor};
+    use craft::ui::runtime::cursor::current;
+
+    let (mut h, at) = harness(readable_zoom);
+    assert!(matches!(current(&h.ctx), Some(Cursor::Painted(PaintedCursor::IBeam))), "use the beam with a halo over text");
+
+    let page = h.state().views[0].page_screen_rect(0).expect("page on screen");
+    h.hover_at(egui::pos2(page.center().x, page.bottom() - 10.0));
+    h.run_steps(1);
+    assert_eq!(current(&h.ctx), Some(Cursor::System(CursorIcon::Default)), "blank page area shows the arrow");
+
+    h.event(Event::ModifiersChanged(Modifiers::ALT));
+    h.hover_at(at);
+    h.run_steps(1);
+    assert_eq!(current(&h.ctx), Some(Cursor::System(CursorIcon::Crosshair)), "column selection keeps its crosshair");
+}
+
+#[test]
 fn quick_clicks_with_the_highlighter_mark_only_the_word() {
     let (mut h, at) = harness(|app| assert!(app.execute(&egui::Context::default(), "comment.highlight")));
     for _ in 0..4 {

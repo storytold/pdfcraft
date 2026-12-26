@@ -1,6 +1,6 @@
 //! The Select tool on the page view: the framework's text selection, and the pick of a picture under a click.
 
-use craft::behavior::{CancelReason, Cursor};
+use craft::behavior::{CancelReason, Cursor, CursorIcon, PaintedCursor};
 use craft::pages::ui::{PageTexts, PlacedPage, TextSelectState, TextSelectTool, TextSelection};
 use craft::ui::canvas::{CanvasTool, ToolAction, ToolContext, ToolKey, ToolPath, ToolPointer};
 use craft::ui::primitives::Draw;
@@ -107,7 +107,10 @@ impl<'a> PageSelectTool<'a> {
 
 impl CanvasTool for PageSelectTool<'_> {
     fn cursor(&self, cx: &ToolContext<'_>) -> Cursor {
-        self.text.cursor(cx)
+        match self.text.cursor(cx) {
+            Cursor::System(CursorIcon::Text) => Cursor::Painted(PaintedCursor::IBeam),
+            cursor => cursor,
+        }
     }
 
     fn press(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) -> ToolAction {
