@@ -340,7 +340,11 @@ impl Session {
         }
         scripts.extend(pdfcraft_forms::page_scripts(&cos, page, PageEvent::Open).into_iter().map(|s| ("Open", s)));
         for (name, s) in scripts {
-            let event = pdfcraft_js::Event { kind: "Page".into(), target: s.field, ..pdfcraft_js::Event::doc(name) };
+            let (kind, name) = match s.screen_event {
+                Some(activity) => ("Screen", activity),
+                None => ("Page", name),
+            };
+            let event = pdfcraft_js::Event { kind: kind.into(), target: s.field, ..pdfcraft_js::Event::doc(name) };
             self.live_step(id, &s.script, event, None, &mut run);
         }
         run
