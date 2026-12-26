@@ -96,7 +96,7 @@ impl DocView {
         // The search runs on each page alone, so a selection across pages is no phrase to find:
         // the bar opens with the last search, as for Select All.
         let selection = self.session.text.selection.filter(|s| !self.session.all_text && s.pages().start() == s.pages().end());
-        let phrase = selection.and_then(|_| self.selected_text().as_deref().and_then(find_phrase));
+        let phrase = selection.and_then(|s| self.doc_texts().find_selection(s)).as_deref().and_then(find_phrase);
         // The page of the selection, which in a two-page view or a scroll that shows two is not
         // always the one the view counts as current.
         let anchor = selection.map_or_else(|| self.current(), |s| s.page);

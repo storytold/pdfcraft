@@ -143,22 +143,34 @@ impl PageText {
     /// Reading-order text above a horizontal cutoff in the page's top-left-origin view space.
     /// Glyph indices continue to refer to the unfiltered text layer.
     pub fn text_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
+        self.text_with_breaks(range, bottom, |_, _| Some('\n'))
+    }
+
+    /// The same selected glyphs as [`Self::text_above`], with physical line breaks read as
+    /// [`Self::find`] reads them. A gap in the selection (a skipped footer) is not a wrap.
+    pub fn text_for_find_above(&self, range: std::ops::Range<usize>, bottom: f32) -> String {
+        self.text_with_breaks(range, bottom, |prev, i| (prev + 1 != i || search::selection_line_gap(self, i)).then_some(' '))
+    }
+
+    fn text_with_breaks(&self, range: std::ops::Range<usize>, bottom: f32, line_break: impl Fn(usize, usize) -> Option<char>) -> String {
         let mut s = String::new();
-        let mut prev_line = None;
+        let mut prev = None;
         for i in range {
             let Some(g) = self.glyphs.get(i) else { break };
             if !g.above(bottom) {
                 continue;
             }
-            if prev_line.is_some() {
-                if prev_line != Some(self.line_of[i]) {
-                    s.push('\n');
+            if let Some(p) = prev {
+                if self.line_of[p] != self.line_of[i] {
+                    if let Some(separator) = line_break(p, i) {
+                        s.push(separator);
+                    }
                 } else if self.space_before[i] {
                     s.push(' ');
                 }
             }
             s.push_str(&g.text);
-            prev_line = Some(self.line_of[i]);
+            prev = Some(i);
         }
         s
     }

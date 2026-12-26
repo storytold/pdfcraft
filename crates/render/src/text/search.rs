@@ -176,6 +176,31 @@ fn divides(page: &PageText, texts: &[String], i: usize) -> bool {
         && texts.get(next).and_then(|t| t.chars().find(|&c| !is_invisible(c))).is_some_and(char::is_alphabetic)
 }
 
+/// Whether this physical line break is a divided word or a wrapped CJK line. Keep the base
+/// lazy: a soft hyphen runs on regardless of the character before it.
+fn line_runs_on(page: &PageText, i: usize, last_base: impl FnOnce() -> Option<char>) -> bool {
+    last_kept(page, i) == Some('\u{AD}') || (last_base().is_some_and(unspaced) && first_visible(page, i).is_some_and(unspaced) && wraps(page, i))
+}
+
+/// For a selected line end, recover the base the page search has seen, even if the selection
+/// starts on a variation selector. Selectors and invisible glyphs don't replace the base but
+/// an inferred word gap before them does. A line of only those glyphs cannot start a CJK wrap;
+/// it carries the preceding base only across a soft hyphen.
+pub(super) fn selection_line_gap(page: &PageText, i: usize) -> bool {
+    page.space_before.get(i) == Some(&true)
+        || !line_runs_on(page, i, || {
+            for k in (0..i).rev() {
+                if let Some(c) = page.glyphs.get(k)?.text.chars().rev().find(|&c| !is_invisible(c) && !is_variation_selector(c)) {
+                    return Some(c);
+                }
+                if page.space_before.get(k) == Some(&true) || (breaks_before(page, k) && last_kept(page, k) != Some('\u{AD}')) {
+                    return Some(' ');
+                }
+            }
+            None
+        })
+}
+
 /// The page's characters in one `reading`, each with the glyph it came from, and whether a
 /// skipped ZERO WIDTH SPACE came right before each one: it draws nothing, but it is a word
 /// boundary (UAX #29 breaks on both sides of it), which Thai and Khmer write between words with
@@ -189,17 +214,9 @@ fn characters(page: &PageText, texts: &[String], divided: &[bool], reading: Hyph
     let mut last_base: Option<char> = None;
     for (i, text) in texts.iter().enumerate() {
         let line_break = breaks_before(page, i);
-        // A soft hyphen marks where a word may be divided at a line end (ISO 32000-2 §14.8.2.3), so
-        // a line that ends in one runs on to the next with no word break between them.
-        // Other invisible characters after the soft hyphen don't hide it.
-        let soft_break = line_break && last_kept(page, i) == Some('\u{AD}');
-        // So does a line of Chinese or Japanese that runs on to the next. The characters on both
-        // sides of the break are the visible ones: invisible characters are skipped below, and a
-        // variation selector after the last one only picks its glyph.
-        let joined = line_break && last_base.is_some_and(unspaced) && first_visible(page, i).is_some_and(unspaced) && wraps(page, i);
-        // And, in the readings that join it, a line that ends in a visible hyphen between letters.
+        // A visible hyphen between letters joins its lines only in the corresponding readings.
         let after_divide = reading != Hyphen::Written && i.checked_sub(1).and_then(|p| divided.get(p)).copied().unwrap_or(false);
-        let gap = page.space_before.get(i).copied().unwrap_or(false) || (line_break && !(joined || soft_break || after_divide));
+        let gap = page.space_before.get(i).copied().unwrap_or(false) || (line_break && !(after_divide || line_runs_on(page, i, || last_base)));
         if i > 0 && gap && chars.last().is_some_and(|c| c.0 != ' ') {
             chars.push((' ', i));
             last_base = Some(' ');
