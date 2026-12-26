@@ -900,11 +900,13 @@ pub fn tools() -> Vec<ToolDef> {
             "Add an SVG drawing to a page",
             "Add an SVG file (or .svgz) as vector page content: in rect (points from the top-left of the page), or centred at its natural size (shrunk to fit). Paths, strokes, gradients, patterns, clips, masks, opacity and blend modes are carried; text, filters and raster images in the drawing are not carried. Undoable.",
         )
+        .cmd("edit.svg")
         .with(schema(
             json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "path": { "type": "string" }, "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 } }),
             &["doc", "page", "path"],
         )),
         t("page_insert_svg", "Insert an SVG drawing as a new page", "Insert a page the size of an SVG drawing (96 px per inch) holding the drawing as vector content, so it becomes page `at`. Undoable.")
+            .cmd("page.insert_svg")
             .with(schema(json!({ "doc": doc(), "at": { "type": "integer", "minimum": 1 }, "path": { "type": "string" } }), &["doc", "at", "path"])),
         t("content_update", "Edit added content", "Move/resize (rect), retype (text) or restyle (font, size, bold, italic, color or gray or cmyk as page_add_text takes them, align, char_spacing in points) an added item (page, index from content_list). Images: rotate (degrees, multiple of 90, counter-clockwise), flip_h / flip_v (toggle), crop [left, bottom, right, top] as fractions trimmed, image (a file that replaces the picture). Undoable.")
             .with(schema(

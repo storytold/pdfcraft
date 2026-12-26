@@ -1,0 +1,94 @@
+//! Edit a PDF ▸ Add SVG drawing and Organize ▸ Insert SVG as page: pick a `.svg` or `.svgz` file
+//! and hand it to the engine's `PlaceSvg` and `InsertSvgPage` edits, one undo step each.
+
+use craft::host::{PickRequest, Picked};
+use pdfcraft_engine::Edit;
+
+use crate::PdfCraftApp;
+
+/// The most a picked drawing may weigh before it is refused unread. The importer's own limit on
+/// the unpacked text is lower; this only keeps a mistaken pick (a video, a disc image) from being
+/// read into memory.
+const MAX_SVG_FILE_BYTES: u64 = 64 << 20;
+
+/// What a pick is for.
+#[derive(Clone, Copy)]
+enum Use {
+    /// Drawn on the current page.
+    OnPage,
+    /// A page of its own, after the selected pages.
+    AsPage,
+}
+
+impl PdfCraftApp {
+    /// Edit a PDF ▸ Add content ▸ SVG drawing: pick a file and draw it in the middle of the
+    /// current page.
+    pub fn add_svg_dialog(&mut self) {
+        self.pick_svg(tl!("Choose an SVG drawing"), Use::OnPage);
+    }
+
+    /// Organize ▸ Insert SVG as page: pick a file and add a page the size of the drawing after
+    /// the selected pages.
+    pub fn insert_svg_page_dialog(&mut self) {
+        self.pick_svg(tl!("Choose an SVG drawing"), Use::AsPage);
+    }
+
+    fn pick_svg(&mut self, title: &str, then: Use) {
+        if self.active.is_none() {
+            self.notify_tr("Open a document first");
+            return;
+        }
+        let key = match then {
+            Use::OnPage => "svg.add",
+            Use::AsPage => "svg.insert",
+        };
+        let request = PickRequest::open(key).title(title).filter(tl!("SVG drawings"), &["svg", "svgz"]);
+        // The page the drawing goes on, or after, is the one chosen now: a pick that arrives
+        // after the document changed is refused.
+        let target = self.pick_target(self.active_ids().map(|(_, id)| id));
+        self.pick_file(request, target, move |app, ctx, picked| {
+            let file = match picked {
+                #[cfg(not(target_arch = "wasm32"))]
+                Picked::Paths(paths) => paths.first().map(|p| read_svg(p)),
+                Picked::Contents(files) => files.into_iter().next().map(Ok),
+                _ => None,
+            };
+            match file {
+                Some(Ok((name, bytes))) => app.use_svg(ctx, then, name, bytes),
+                Some(Err(message)) => app.notify(message),
+                None => {}
+            }
+        });
+    }
+
+    /// Draw or insert the picked file.
+    fn use_svg(&mut self, ctx: &egui::Context, then: Use, name: String, bytes: Vec<u8>) {
+        if bytes.is_empty() {
+            self.notify_fmt("{name} is empty, so there is no drawing to add.", &[("name", &name)]);
+            return;
+        }
+        let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return };
+        let bytes = std::sync::Arc::new(bytes);
+        let edit = match then {
+            Use::OnPage => Edit::PlaceSvg { page: view.current(), rect: None, name, bytes },
+            Use::AsPage => {
+                let after = view.target_pages().last().map_or(0, |p| p + 1);
+                Edit::InsertSvgPage { at: after, name, bytes }
+            }
+        };
+        self.apply_edit(ctx, edit);
+    }
+}
+
+/// Read a picked drawing, or say why it can't be.
+#[cfg(not(target_arch = "wasm32"))]
+fn read_svg(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
+    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| "drawing.svg".into());
+    if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SVG_FILE_BYTES) {
+        return Err(crate::i18n::fmt(tl!("{name} is too large to be a drawing (over 64 MB)."), &[("name", &name)]));
+    }
+    match std::fs::read(path) {
+        Ok(bytes) => Ok((name, bytes)),
+        Err(e) => Err(crate::i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &name), ("e", &e.to_string())])),
+    }
+}
