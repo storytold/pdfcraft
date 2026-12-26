@@ -265,9 +265,9 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
                     let mut pool = crate::timestamp::token_certs(raw);
                     pool.extend(trust.certs.iter().cloned());
                     let tsa = t.signer_certificate();
-                    let trusted_tsa = tsa
-                        .as_ref()
-                        .is_some_and(|c| c.valid_at(t.gen_time) && build_chain(c, &pool, Some(t.gen_time)).iter().any(|x| trust.trusts(x)));
+                    let trusted_tsa = tsa.as_ref().is_some_and(|c| {
+                        c.valid_at(t.gen_time) && trust.tsa_anchor_of_chain(&build_chain(c, &pool, Some(t.gen_time)), Some(t.gen_time)).is_some()
+                    });
                     if !trusted_tsa {
                         unverified_time = Some(t.gen_time);
                     } else if tsa.as_ref().is_some_and(Certificate::may_timestamp) {
@@ -387,9 +387,10 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
     let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
+    // The first trusted certificate going up the chain, and what makes it trusted. Judged by the
+    // trusted certificate's own fields: a re-encoded copy in the document never widens them.
+    let anchor = trust.anchor_of_chain(&chain, at).map(|(t, s)| (t.display_name(), s));
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
-    // The first trusted certificate going up the chain, and what makes it trusted.
-    let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
     let trusted = anchor.is_some();
     info.chain = chain;
     info.certificate = Some(cert.clone());
@@ -829,7 +830,9 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         // nothing either (its detail is already recorded above): never upgrade that to Valid.
         // Nor does one whose certificate is not issued for time stamping.
         let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+        let trusted_tsa = token
+            .signer_certificate()
+            .is_some_and(|c| trust.tsa_anchor_of_chain(&build_chain(&c, &pool, Some(token.gen_time)), Some(token.gen_time)).is_some());
         if trusted_tsa && may_stamp {
             info.status = Status::Valid;
             info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));
