@@ -279,7 +279,7 @@ mod tests {
     use pdfcraft_cos::{Dict, Document, Object, PdfString, Stream};
 
     use super::resolve;
-    use crate::model::{Common, Draw, Node, Subform, Template, Value};
+    use crate::model::{Aspect, Common, Draw, Node, Subform, Template, Value};
 
     #[test]
     fn resolve_follows_chained_indirect_references_in_xfa_images_name_tree() {
@@ -326,7 +326,12 @@ mod tests {
             root: Subform {
                 children: vec![Node::Draw(Box::new(Draw {
                     common: Common::default(),
-                    value: Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("logo.png".into()) },
+                    value: Value::Image {
+                        content_type: "image/png".into(),
+                        data: Vec::new(),
+                        href: Some("logo.png".into()),
+                        aspect: Aspect::default(),
+                    },
                 }))],
                 ..Subform::default()
             },
@@ -339,7 +344,12 @@ mod tests {
             tpl.root.children.first(),
             Some(&Node::Draw(Box::new(Draw {
                 common: Common::default(),
-                value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("logo.png".into()) },
+                value: Value::Image {
+                    content_type: "image/png".into(),
+                    data: b"PNGDATA".to_vec(),
+                    href: Some("logo.png".into()),
+                    aspect: Aspect::default()
+                },
             })))
         );
     }
@@ -382,7 +392,12 @@ mod tests {
             root: Subform {
                 children: vec![Node::Draw(Box::new(Draw {
                     common: Common::default(),
-                    value: Value::Image { content_type: "image/png".into(), data: Vec::new(), href: Some("deep.png".into()) },
+                    value: Value::Image {
+                        content_type: "image/png".into(),
+                        data: Vec::new(),
+                        href: Some("deep.png".into()),
+                        aspect: Aspect::default(),
+                    },
                 }))],
                 ..Subform::default()
             },
@@ -395,7 +410,12 @@ mod tests {
             tpl.root.children.first(),
             Some(&Node::Draw(Box::new(Draw {
                 common: Common::default(),
-                value: Value::Image { content_type: "image/png".into(), data: b"PNGDATA".to_vec(), href: Some("deep.png".into()) },
+                value: Value::Image {
+                    content_type: "image/png".into(),
+                    data: b"PNGDATA".to_vec(),
+                    href: Some("deep.png".into()),
+                    aspect: Aspect::default()
+                },
             })))
         );
     }
