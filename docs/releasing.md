@@ -234,6 +234,59 @@ freedesktop runtime comes from Flathub.
 Locally (on Linux, with nfpm): `packaging/linux/package.sh` or `--formats "deb tar"`; then
 `packaging/linux/flatpak-bundle.sh` for the Flatpak.
 
+#### Local CLI container
+
+The [CLI Dockerfile](../packaging/linux/cli.Dockerfile) packages the existing Linux CLI
+and its notices on a non-root, glibc-based runtime. It does not publish an image.
+Use Docker Buildx with a clean build context containing one unpacked CLI release per
+target architecture. For example, from the repository root with the verified x86_64
+archive in `dist/`, run the following on an amd64 host.
+
+```sh
+(
+  set -eu
+  version=0.23.2
+  context=$(mktemp -d)
+  trap 'rm -rf "$context"' EXIT
+  mkdir "$context/cli-amd64"
+  tar -xzf "dist/pdfcraft-cli-$version-linux-x86_64.tar.gz" --strip-components=1 -C "$context/cli-amd64"
+  docker buildx build --platform linux/amd64 --load -t "pdfcraft-cli:$version" \
+    -f packaging/linux/cli.Dockerfile "$context"
+  docker run --rm --network none "pdfcraft-cli:$version" --version
+)
+```
+
+Check the reported version against the archive. For arm64 use the `aarch64` tarball,
+`$context/cli-arm64` and `linux/arm64`. To produce a two-platform archive with a Buildx
+builder that supports OCI export, extract both tarballs of the same version into
+their respective subdirectories and run a separate build with
+`--platform linux/amd64,linux/arm64 --output type=oci,dest=pdfcraft-cli.oci.tar`
+in place of `--platform linux/amd64 --load -t ...`. That export only writes the
+archive. It loads no image into the local Docker image store, so do not run
+`docker run` with the version tag after it: Docker would use an older local image
+with that tag or try to pull it. Run the version check and the examples below on
+the `--load` build of each architecture, and treat the archive as an unverified
+export of the same context.
+
+The default command shows help. To inspect a file or start the [MCP server](mcp.md)
+over stdio, put the input files in `input/` and create an empty `output/` first.
+The example passes the calling Linux user's numeric IDs, which gives the container the
+same access to the mounts only on a Docker daemon without user-namespace remapping.
+With rootless Docker or a remapped daemon, `--user` IDs are container IDs that map to
+other host IDs, so the container may be unable to read an owner-only PDF or write
+`output/`. Then map the caller explicitly (in rootless Docker, `--user 0:0` is the
+calling host user) or make the two directories accessible to the mapped ID, and check
+that the container can read `input/` and write `output/`. These commands use the locally loaded `pdfcraft-cli:0.23.2` image
+from the `--load` build above. Keep stdin open with `-i` and omit a terminal for MCP.
+
+```sh
+docker run --rm --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" pdfcraft-cli:0.23.2 info /input/document.pdf
+docker run --rm -i --network none --user "$(id -u):$(id -g)" \
+  -v "$PWD/input:/input:ro" -v "$PWD/output:/output:rw" pdfcraft-cli:0.23.2 \
+  mcp --automation-read-root /input --automation-write-root /output
+```
+
 ### FreeBSD
 
 GitHub has no FreeBSD runners, so the `freebsd` job runs `packaging/freebsd/package.sh` in a FreeBSD
