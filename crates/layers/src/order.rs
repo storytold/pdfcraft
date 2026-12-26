@@ -144,7 +144,7 @@ pub(crate) fn load(doc: &Document, make_up: bool, counts: &RefCounts) -> Result<
 }
 
 /// [`load`] without counting who holds what: the arrangement's shape only, for a question that
-/// does not depend on ownership of the arrays. Nothing is refused for being shared.
+/// does not depend on ownership of the arrays. Who else holds an array is not counted.
 pub(crate) fn load_shape(doc: &Document) -> Result<Loaded, OrderError> {
     load_with(doc, false, None)
 }
