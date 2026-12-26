@@ -207,15 +207,13 @@ impl StackDialog for PdfaDialog {
             .extra_buttons([FooterButton::new(tl!("Verify").to_string(), DialogRole::Other)])
             .show(ui, |ui, _, f| {
                 Text::new(crate::i18n::fmt(tl!("Declared conformance: {shown}"), &[("shown", &shown.declared)])).show(ui);
-                if let Some(label) = &shown.remove
-                    && Button::new(label.clone()).show(ui).clicks > 0
-                {
-                    *action = Some(Action::Remove);
-                }
                 if !shown.intents.is_empty() {
                     let list = shown.intents.join(", ");
                     Text::new(crate::i18n::fmt(tl!("Output intent: {list}"), &[("list", &list)])).shade(Shade::Muted).show(ui);
                 }
+                // The level is the body's first stop and Remove PDF/A identification comes after it: with
+                // Save as PDF/A disabled (a PDF/A-4 level) the dialog opens on its body's first stop, and an
+                // Enter there must not remove the identification.
                 let levels = LEVELS.map(|l| Entry::new(l, l.label().to_string()));
                 let caption = tl!("Conformance level:").to_string();
                 Field::new(caption.clone()).show(ui, |ui, _| {
@@ -223,6 +221,11 @@ impl StackDialog for PdfaDialog {
                         f.level = l;
                     }
                 });
+                if let Some(label) = &shown.remove
+                    && Button::new(label.clone()).show(ui).clicks > 0
+                {
+                    *action = Some(Action::Remove);
+                }
                 match &shown.issues {
                     None => {
                         Text::new(tl!("Verify to see what the document needs.").to_string()).shade(Shade::Muted).show(ui);

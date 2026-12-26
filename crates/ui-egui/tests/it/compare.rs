@@ -326,16 +326,13 @@ fn pdfa_dialog_opens_on_the_declared_level_and_verifies_pdfa4_only() {
     let id = h.state().active_ids().unwrap().1;
     h.get_by_label("Save as PDF/A").click();
     h.run_steps(2);
-    // The Enter meant here is the dialog's own, not a press of whichever body button holds the
-    // focus (Remove PDF/A identification can), so nothing holds it.
-    h.ctx.memory_mut(|m| {
-        if let Some(focused) = m.focused() {
-            m.surrender_focus(focused);
-        }
-    });
     h.key_press(egui::Key::Enter);
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().can_undo(), None);
+    assert!(crate::support::dialog_open(&h));
+    // The focused level took the Enter and opened its list; Escape closes the list, not the dialog.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
     assert!(crate::support::dialog_open(&h));
     // Another active document gets its own level, and the dialog forgets the last result.
     for (i, level) in [(1, Level::A4e), (2, Level::A3b), (3, Level::A2b)] {
@@ -360,6 +357,35 @@ fn pdfa_dialog_opens_on_the_declared_level_and_verifies_pdfa4_only() {
     assert!(h.execute("standards.pdfa"));
     h.run_steps(2);
     assert_eq!(h.state().pdfa.level, Level::A2b);
+}
+
+/// Save as PDF/A is disabled for a PDF/A-4 level, so the dialog opens on its body's first stop
+/// rather than on that button. Enter pressed straight after opening keeps the identification: it
+/// is not a press of Remove PDF/A identification.
+#[test]
+fn pdfa_dialog_enter_on_opening_keeps_the_identification() {
+    let doc = pdfa4("");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "a4.pdf", None, doc.clone()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    assert!(h.execute("standards.pdfa"));
+    h.run_steps(2);
+    assert!(h.get_by_label("Save as PDF/A").accesskit_node().is_disabled());
+    assert!(!h.get_by_label("Remove PDF/A identification").accesskit_node().is_focused(), "the destructive button does not open focused");
+    let id = h.state().active_ids().unwrap().1;
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), None, "Enter changed the document");
+    assert!(crate::support::dialog_open(&h));
+    h.get_by_label("Declared conformance: PDF/A-4");
+    // The Enter went to the conformance level, the body's first stop, which opened its list.
+    h.get_by_label("PDF/A-4f");
+    assert_eq!(h.state().pdfa.level, Level::A4);
 }
 
 #[test]
