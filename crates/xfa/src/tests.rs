@@ -61,6 +61,20 @@ fn rich_text_ignores_unknown_subtrees_and_keeps_known_container_content() {
     assert!(!tpl.embedded.contains("hiddenField"));
 }
 
+#[test]
+fn rich_text_accepts_the_template_namespace_on_exdata_only() {
+    let body = r#"<draw w="7in"><value><exData contentType="text/html">
+        <html xmlns="http://www.w3.org/1999/xhtml"><body><p>Wrapped</p></body></html>
+        </exData></value></draw>
+        <draw w="7in"><value><exData contentType="text/html">Bare</exData></value></draw>
+        <draw w="7in"><value><exData contentType="text/html"><body xmlns="urn:foreign">Hidden</body></exData></value></draw>"#;
+    let xdp = one_area_form(r#"layout="tb""#, body).replace("http://www.xfa.org/schema/xfa-template/3.3/", "urn:xfa-template");
+    let form = layout_xml(&xdp).unwrap();
+    let shown = texts(&form.pages[0]).join(" ");
+    assert!(shown.contains("Wrapped") && shown.contains("Bare"), "{shown}");
+    assert!(!shown.contains("Hidden"), "{shown}");
+}
+
 /// Measurements in points, inches, millimeters and centimeters convert to points; per XFA 3.3
 /// §Measurements (p. 36–38), a bare number is inches in template attributes (`measure`) and
 /// points in rich-text CSS (`measure_css`); an `em` length, a non-number or a NaN is `None`.

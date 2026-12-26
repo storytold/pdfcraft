@@ -553,7 +553,8 @@ fn is_rich_namespace(n: XmlNode) -> bool {
 /// Rich text: XHTML `body > p > span…`. `br` starts a new paragraph; `xfa:embed` spans become
 /// embedded fields; the text of an `<a href>` keeps where it links to.
 fn parse_rich(body: XmlNode) -> RichText {
-    if !is_rich_namespace(body) {
+    // The fallback exData wrapper uses the enclosing template's namespace.
+    if body.tag_name().name() != "exData" && !is_rich_namespace(body) {
         return RichText::default();
     }
     #[derive(Clone, Default)]
