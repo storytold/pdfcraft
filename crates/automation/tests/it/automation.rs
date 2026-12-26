@@ -7443,6 +7443,73 @@ fn redacting_italian_international_slash_numbers_through_tools() {
 }
 
 #[test]
+/// #9786: each national ID pattern, selected by its id, marks its number and nothing else; once
+/// applied and saved, the numbers are gone and the near misses beside them remain.
+fn redacting_national_id_numbers_through_tools() {
+    let dir = workdir("redact-national-ids");
+    let lines = [
+        "NINO AB 12 34 56 C (not GB 12 34 56 A)",
+        "NHS 943 476 5919 (not 943 476 5918)",
+        "SIN 130 692 544 (not 130 692 545)",
+        "IdNr 86 095 742 719 (not 86 095 742 718)",
+        "VSNR 15 070649 C 103 (not 15 070649 C 104)",
+        "NIR 1 84 12 76 451 089 46 (not 1 84 12 76 451 089 47)",
+        "Medicare 2123 45670 1 (not 2123 45671 1)",
+    ];
+    std::fs::write(dir.join("ids.txt"), lines.join("\n")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "ids.txt" }))["doc"].as_u64().unwrap();
+    for id in ["uk-nino", "uk-nhs", "ca-sin", "de-tax-id", "de-pension", "fr-nir", "au-medicare"] {
+        assert_eq!(ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": id }))["marked"], 1, "{id}");
+    }
+    assert_eq!(ok(&mut a, "redact_apply", json!({ "doc": doc }))["applied"], 7);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "redacted.pdf" }))["doc"].as_u64().unwrap();
+    let text = &page_text(&mut a, reopened)[0];
+    for gone in ["AB 12 34 56 C", "943 476 5919", "130 692 544", "86 095 742 719", "15 070649 C 103", "1 84 12 76 451 089 46", "2123 45670 1"] {
+        assert!(!text.contains(gone), "{gone} is still there: {text}");
+    }
+    for kept in ["GB 12 34 56 A", "943 476 5918", "130 692 545", "86 095 742 718", "15 070649 C 104", "1 84 12 76 451 089 47", "2123 45671 1"] {
+        assert!(text.contains(kept), "{kept} was removed: {text}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
+/// #9786: on a real page, where lines are joined by a space, an ID next to an unrelated number on
+/// the line before or after is still redacted, while numbers inside a table row, a chart axis, a
+/// thousands-separated run or a phone number stay.
+fn national_id_patterns_read_ids_beside_other_numbers_on_a_page() {
+    let dir = workdir("redact-national-ids-layout");
+    let lines = [
+        "Employee 1047",
+        "SIN 130 692 544",
+        "12 Main Street",
+        "Smith, Jane 943 476 5919 F",
+        "2024-01-05",
+        "Axis 140 254 222 276 371 322",
+        "Rows 9,142 895 267,101,325",
+        "Call +1 831 457 8649 today",
+    ];
+    std::fs::write(dir.join("layout.txt"), lines.join("\n")).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({ "from": "text", "path": "layout.txt" }))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "ca-sin" }))["marked"], 1, "the SIN between two numbered lines");
+    assert_eq!(ok(&mut a, "redact_mark", json!({ "doc": doc, "pattern": "uk-nhs" }))["marked"], 1, "the NHS number in the table row");
+    assert_eq!(ok(&mut a, "redact_apply", json!({ "doc": doc }))["applied"], 2);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf" }));
+    let reopened = ok(&mut a, "doc_open", json!({ "path": "redacted.pdf" }))["doc"].as_u64().unwrap();
+    let text = &page_text(&mut a, reopened)[0];
+    for gone in ["130 692 544", "943 476 5919"] {
+        assert!(!text.contains(gone), "{gone} is still there: {text}");
+    }
+    for kept in ["Employee 1047", "12 Main Street", "Smith, Jane", "2024-01-05", "254 222 276", "895 267", "831 457 8649"] {
+        assert!(text.contains(kept), "{kept} was removed: {text}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[test]
 /// A client obeying the advertised schema can select iban, and the mark made through the tool
 /// covers the spaced number and nothing else.
 fn redacting_an_iban_through_tools() {
