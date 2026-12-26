@@ -20136,3 +20136,24 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+#[test]
+fn actual_text_paint_position_tracks_contributing_shows() {
+    // The logical span expands to one text line, but its last paint is the last
+    // show, never the closing marked-content delimiter. Check both one stream
+    // and a span that crosses the boundary between two streams.
+    let first = b"BT /F1 12 Tf 72 700 Td /Span <</ActualText (Hello)>> BDC (A) Tj ";
+    let last = b"/Span <</ActualText (ello)>> BDC (B) Tj (C) Tj EMC EMC ET";
+    for pieces in [vec![[first.as_slice(), last.as_slice()].concat()], vec![first.to_vec(), last.to_vec()]] {
+        let mut doc = text_page("");
+        set_image_content(&mut doc, 0, &pieces.iter().map(Vec::as_slice).collect::<Vec<_>>());
+        let page = &pdfcraft_model::pages(&doc)[0];
+        let glyphs = text::glyph_text_lines(&doc, page).unwrap();
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!(lines.len(), 1);
+        assert_eq!(lines[0].text, "Hello");
+        let glyph_last = glyphs.iter().map(|line| line.last_paint_pos()).max().unwrap();
+        assert_eq!(lines[0].last_paint_pos(), glyph_last);
+        assert!(lines[0].last_paint_pos() > lines[0].first_paint_pos());
+    }
+}

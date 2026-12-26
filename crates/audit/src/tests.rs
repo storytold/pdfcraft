@@ -77,10 +77,16 @@ fn one_page(content: &[u8], page_extra: &str) -> Vec<u8> {
 
 /// One page with two content streams (`/Contents [4 0 R 5 0 R]`).
 fn two_streams(s1: &[u8], s2: &[u8]) -> Vec<u8> {
+    two_streams_with_entries(s1, "", s2)
+}
+
+fn two_streams_with_entries(s1: &[u8], entries: &str, s2: &[u8]) -> Vec<u8> {
     let mut b = Builder::new();
     b.add("<< /Type /Catalog /Pages 2 0 R >>");
     b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
-    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [4 0 R 5 0 R] /Resources << /Font << /F1 6 0 R >> >> >>");
+    b.add(&format!(
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents [{entries} 4 0 R 5 0 R] /Resources << /Font << /F1 6 0 R >> >> >>"
+    ));
     b.add_stream(s1);
     b.add_stream(s2);
     b.add(FONT);
@@ -1209,7 +1215,7 @@ fn covered_text_across_findings_is_bounded() {
         content.extend_from_slice(format!("-{i} 690 50000 20 re f\n").as_bytes());
     }
     let result = audit_redactions(&open(one_page(&content, "")));
-    assert!(matches!(result, Err(crate::AuditError::TooMuchOutput)), "{:?}", result.map(|f| f.len()));
+    assert!(matches!(result, Err(crate::AuditError::PartialOutput { findings }) if !findings.is_empty()));
 }
 
 /// #10677: distant page decoration must leave room to report a genuine cover.
@@ -1360,10 +1366,11 @@ fn withheld_covered_text_is_not_assembled() {
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
     let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
-    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
+    let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true, |_, _| panic!("the text must not be copied")).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
-    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false).expect("within the budget"), None);
-    let copied = budget.hidden_text(&lines, true, &[PAGE], |_| true).expect("within the budget");
+    assert_eq!(budget.hidden_text(&lines, false, &[PAGE], |_| false, |_, _| panic!("the text must not be copied")).expect("within the budget"), None);
+    let copied =
+        budget.hidden_text(&lines, true, &[PAGE], |_| true, |line, out| crate::covered_words(&[PAGE], line, out)).expect("within the budget");
     assert_eq!(copied.as_deref(), Some("SECRET DATA 123"));
 }
 
@@ -1388,7 +1395,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let mut doc = Document::new_empty();
     let spaces = doc.add(Stream::flate(Dict::new(), &vec![b' '; 1 << 20]));
     let contents: Dict = [(b"Contents".to_vec(), Object::Array(vec![Object::Ref(spaces); 300]))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &contents, &Default::default()).is_err(), "repeated content streams");
+    assert!(crate::cover::filled_rects(&doc, &contents, &Default::default(), [0.0, 0.0, 612.0, 792.0]).is_err(), "repeated content streams");
 
     let form_dict: Dict = [(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()))].into_iter().collect();
     let form = doc.add(Stream::flate(form_dict, &vec![b' '; 1 << 20]));
@@ -1396,7 +1403,7 @@ fn repeated_stream_references_share_one_decode_budget() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(crate::cover::filled_rects(&doc, &page, &Default::default()).is_err(), "repeated form draws");
+    assert!(crate::cover::filled_rects(&doc, &page, &Default::default(), [0.0, 0.0, 612.0, 792.0]).is_err(), "repeated form draws");
 }
 
 #[test]
@@ -1410,7 +1417,7 @@ fn form_entries_past_the_page_allowance_fail_the_audit() {
     let xobjects: Dict = [(b"X".to_vec(), Object::Ref(form))].into_iter().collect();
     let resources: Dict = [(b"XObject".to_vec(), Object::Dict(xobjects))].into_iter().collect();
     let page: Dict = [(b"Contents".to_vec(), Object::Ref(draws)), (b"Resources".to_vec(), Object::Dict(resources))].into_iter().collect();
-    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyForms)));
+    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default(), [0.0, 0.0, 612.0, 792.0]), Err(crate::AuditError::TooManyForms)));
 }
 
 /// One fill of rectangles side by side hides the word they span, though each alone covers a quarter
@@ -1434,7 +1441,10 @@ fn a_path_of_a_million_rectangles_is_refused_before_it_is_kept() {
     content.extend_from_slice(b"f\n");
     let doc = open(one_page(&content, ""));
     let page = pdfcraft_model::pages(&doc).remove(0).dict;
-    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyComparisons)));
+    assert!(matches!(
+        crate::cover::filled_rects(&doc, &page, &Default::default(), [0.0, 0.0, 612.0, 792.0]),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
 }
 
 /// The path bound holds for closed `m`/`l` rectangles too, but only a fill that would keep them
@@ -1448,10 +1458,16 @@ fn the_path_bound_counts_closed_quads_and_only_when_filled() {
         (doc, page)
     };
     let (doc, page) = page_of(format!("0 g\n{quads}f\n"));
-    assert!(matches!(crate::cover::filled_rects(&doc, &page, &Default::default()), Err(crate::AuditError::TooManyComparisons)));
+    assert!(matches!(
+        crate::cover::filled_rects(&doc, &page, &Default::default(), [0.0, 0.0, 612.0, 792.0]),
+        Err(crate::AuditError::TooManyComparisons)
+    ));
     for tail in ["W n", "n", "S"] {
         let (doc, page) = page_of(format!("0 g\n{}{tail}\n", "1 1 2 2 re\n".repeat(70_000)));
-        assert!(crate::cover::filled_rects(&doc, &page, &Default::default()).expect("nothing is filled").is_empty(), "{tail}");
+        assert!(
+            crate::cover::filled_rects(&doc, &page, &Default::default(), [0.0, 0.0, 612.0, 792.0]).expect("nothing is filled").0.is_empty(),
+            "{tail}"
+        );
     }
 }
 
@@ -1838,7 +1854,7 @@ fn every_finding_record_counts_against_the_output_bound() {
     let exact = crate::Limits { comparisons: usize::MAX, covered_text: 3 * one };
     assert_eq!(crate::audit(&doc, exact).expect("within the budget").len(), 3);
     let short = crate::Limits { covered_text: 3 * one - 1, ..exact };
-    assert!(matches!(crate::audit(&doc, short), Err(crate::AuditError::TooMuchOutput)));
+    assert!(matches!(crate::audit(&doc, short), Err(crate::AuditError::PartialOutput { findings }) if findings.len() == 2));
 }
 
 #[test]
@@ -1954,6 +1970,7 @@ fn white_cover_distinguishes_painted_and_clip_only_glyph_sources() {
     let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
     let line = &lines[0];
     let mut cover = crate::cover::FilledRect {
+        image: None,
         rect: line.rect,
         rgb: [1.0; 3],
         pos: (0, 10),
@@ -2039,6 +2056,424 @@ fn nested_marked_content_inside_hidden_oc_is_not_reported() {
     assert!(findings.is_empty(), "box inside nested marked content on hidden OC layer must not be reported: {findings:?}");
 }
 
+const IMAGE_TEXT: &[u8] = b"BT /F1 24 Tf 72 700 Td (Hello secret world) Tj ET\n";
+const IMAGE_DRAW: &[u8] = b"q 72 0 0 28 130 692 cm /Im Do Q\n";
+
+/// Build a synthetic Letter page with text, an image XObject, reusable graphics states and
+/// optional extra streams for forms or soft masks, using stable object numbers.
+fn image_page(content: &[u8], image: &[u8], image_dict: &str, extras: &[(&[u8], &str)]) -> Vec<u8> {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R /Fm 7 0 R >> /ExtGState << /Half << /ca 0.5 >> /Empty << /ca 0 >> /Other << /CA 0.5 >> /Soft << /SMask << /S /Alpha >> >> /Normal << /SMask /None /BM /Normal >> /Screen << /BM /Screen >> /Over << /op true >> /NoOver << /op false >> >> >> >>");
+    b.add_stream(content);
+    b.add(FONT);
+    b.add_stream_with(image, &format!("/Type /XObject /Subtype /Image {image_dict}"));
+    for &(data, dict) in extras {
+        b.add_stream_with(data, dict);
+    }
+    b.build()
+}
+/// Build an image-audit page whose image is one 8-bit DeviceGray sample.
+fn gray_image(content: &[u8], sample: u8) -> Vec<u8> {
+    image_page(content, &[sample], "/Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[])
+}
+/// Concatenate content fragments without inserting separators; callers supply token boundaries.
+fn joined(parts: &[&[u8]]) -> Vec<u8> {
+    parts.concat()
+}
+
+/// Image XObjects, stencil masks and inline images from #3117 are reported as covers while
+/// the hidden text remains extractable, with the expected user-space cover rectangle.
+#[test]
+fn image_covers_from_issue_3117_are_found() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for bytes in [
+        gray_image(&content, 0),
+        image_page(&content, &[0], "/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1", &[]),
+        one_page(&joined(&[IMAGE_TEXT, b"q 72 0 0 28 130 692 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q"]), ""),
+    ] {
+        let doc = open(bytes);
+        assert!(pdfcraft_edit::text_lines(&doc, 0).unwrap().iter().any(|l| l.text.contains("secret")));
+        let f = audit_redactions(&doc).unwrap();
+        assert_eq!(f.len(), 1, "{f:?}");
+        assert!(f[0].covered_text.contains("secret"));
+        assert_eq!(f[0].rect, [130.0, 692.0, 202.0, 720.0]);
+    }
+}
+/// Images behind text, high-contrast white samples and unpainted stencil bits are not covers.
+#[test]
+fn image_backgrounds_white_samples_and_empty_stencils_are_not_covers() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for bytes in [
+        gray_image(&joined(&[IMAGE_DRAW, IMAGE_TEXT]), 0),
+        gray_image(&content, 255),
+        gray_image(&joined(&[IMAGE_TEXT, b"1 g ", IMAGE_DRAW]), 255),
+        image_page(&content, &[255], "/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1", &[]),
+    ] {
+        assert!(audit_redactions(&open(bytes)).unwrap().is_empty());
+    }
+}
+/// Stencil Decode polarity selects painted bits and the current fill determines contrast;
+/// ordinary image samples retain their own colour regardless of the current fill.
+#[test]
+fn image_stencil_decode_and_fill_are_respected() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for (sample, decode, expected) in [(0, "[0 1]", 1), (255, "[0 1]", 0), (0, "[1 0]", 0), (255, "[1 0]", 1)] {
+        let bytes = image_page(&content, &[sample], &format!("/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1 /Decode {decode}"), &[]);
+        assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), expected);
+    }
+    let content = joined(&[IMAGE_TEXT, b"1 g\n", IMAGE_DRAW]);
+    let bytes = image_page(&content, &[0], "/Width 1 /Height 1 /ImageMask true /BitsPerComponent 1", &[]);
+    assert!(audit_redactions(&open(bytes)).unwrap().is_empty());
+    // Ordinary images ignore the current nonstroking colour.
+    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+}
+/// Reflection, rotation, composed transforms and shear use actual image polygons, so a thin
+/// diagonal whose bounding box overlaps text does not become a false cover.
+#[test]
+fn image_ctm_and_exact_rotated_geometry_are_respected() {
+    for draw in
+        [b"q -72 0 0 28 202 692 cm /Im Do Q".as_slice(), b"q 0 28 -72 0 202 692 cm /Im Do Q", b"q 1 0 0 1 130 692 cm 72 0 0 28 0 0 cm /Im Do Q"]
+    {
+        assert_eq!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, draw]), 0))).unwrap().len(), 1);
+    }
+    // A thin diagonal's bounding box covers the word, its actual painted area does not.
+    let draw = b"q 72 28 -0.1 0.1 130 692 cm /Im Do Q";
+    assert!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, draw]), 0))).unwrap().is_empty());
+    // A sheared image that really covers the word is still detected.
+    let draw = b"q 100 0 10 40 120 685 cm /Im Do Q";
+    assert_eq!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, draw]), 0))).unwrap().len(), 1);
+}
+/// Image detection intersects active and nested clips and restores them with `Q`, retaining
+/// real overlaps and discarding clipped-out or insufficient painted coverage.
+#[test]
+fn image_clips_apply_only_to_images_and_restore_with_q() {
+    for clip in [b"0 0 10 10 re W n\n".as_slice(), b"130 692 1 28 re W* n\n", b"0 0 10 10 re W n 100 100 10 10 re W n\n"] {
+        let content = joined(&[IMAGE_TEXT, b"q ", clip, IMAGE_DRAW, b" Q"]);
+        assert!(audit_redactions(&open(gray_image(&content, 0))).unwrap().is_empty());
+    }
+    let content = joined(&[IMAGE_TEXT, b"q 0 0 10 10 re W n Q\n", IMAGE_DRAW]);
+    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+    let content = joined(&[IMAGE_TEXT, b"q 130 692 72 28 re W n\n", IMAGE_DRAW, b"Q"]);
+    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+}
+/// Nonstroking alpha survives ExtGStates that omit it and is restored by `Q`; transparent
+/// and translucent images follow the existing policy of not counting as opaque covers.
+#[test]
+fn image_alpha_retains_unspecified_extgstate_entries() {
+    for prefix in [b"/Half gs ".as_slice(), b"/Empty gs ", b"/Half gs /Other gs "] {
+        assert!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, prefix, IMAGE_DRAW]), 0))).unwrap().is_empty());
+    }
+    let content = joined(&[IMAGE_TEXT, b"q /Half gs Q ", IMAGE_DRAW]);
+    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+}
+/// Images reached through forms obey the form BBox and matrix and can cover earlier page text.
+#[test]
+fn image_form_matrix_bbox_and_paint_order() {
+    let draw = b"q 72 0 0 28 130 692 cm /Im Do Q";
+    for (bbox, expected) in [("[0 0 0 0]", 0), ("[0 0 10 10]", 0), ("[130 692 202 720]", 1)] {
+        // Forms must have their own resources; Im references the page's image object.
+        let form = format!("/Subtype /Form /BBox {bbox} /Resources << /XObject << /Im 6 0 R >> >>");
+        let content = joined(&[IMAGE_TEXT, b"/Fm Do"]);
+        let bytes = image_page(&content, &[0], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[(draw, &form)]);
+        assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), expected);
+    }
+    let form = "/Subtype /Form /BBox [0 0 1 1] /Matrix [72 0 0 28 130 692] /Resources << /XObject << /Im 6 0 R >> >>";
+    let bytes =
+        image_page(&joined(&[IMAGE_TEXT, b"/Fm Do"]), &[0], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[(b"/Im Do", form)]);
+    assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), 1);
+}
+/// Sample rows run top to bottom, and only fully opaque soft-mask samples contribute area;
+/// coverage of the upper and lower halves is measured against the word's actual position.
+#[test]
+fn image_sample_rows_and_partial_soft_masks() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    let image = "/Width 1 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /SMask 7 0 R";
+    let mask = "/Subtype /Image /Width 1 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    for (alpha, expected) in [([255, 255], 1), ([0, 0], 0), ([128, 128], 0), ([0, 255], 0)] {
+        let bytes = image_page(&content, &[0, 0], image, &[(&alpha, mask)]);
+        assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), expected);
+    }
+    // Top half is black. It covers enough of the word; the bottom half alone does not.
+    for (data, expected) in [([0, 255], 1), ([255, 0], 0)] {
+        let bytes = image_page(&content, &data, "/Width 1 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8", &[]);
+        assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), expected);
+    }
+}
+/// Unsupported formats, excessive or truncated samples, complex clips, transparency and
+/// optional content fail the audit instead of producing an incomplete clean result.
+#[test]
+fn image_incomplete_analysis_is_an_error() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for dict in [
+        "/Width 1 /Height 1 /ColorSpace /CalGray /BitsPerComponent 8",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /DCTDecode",
+        "/Width 1000001 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        "/Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Interpolate true",
+        "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]",
+    ] {
+        assert!(audit_redactions(&open(image_page(&content, &[0], dict, &[]))).is_err(), "{dict}");
+    }
+    for prefix in [b"0 0 m 10 10 l W n ".as_slice(), b"/Soft gs ", b"/OC /Hidden BDC "] {
+        assert!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, prefix, IMAGE_DRAW]), 0))).is_err());
+    }
+    let bytes = one_page(b"BI /W 1 /H 1 /BPC 8 /CS /G ID truncated", "");
+    assert!(audit_redactions(&open(bytes)).is_err());
+}
+
+/// Inline abbreviations and lossless filters decode correctly alongside packed samples,
+/// inverted Decode arrays and supported DeviceRGB/DeviceCMYK image colours.
+#[test]
+fn image_inline_filters_decode_and_packed_samples() {
+    for image in [b"BI /W 1 /H 1 /CS /G /BPC 8 /F /AHx ID 00> EI".as_slice(), b"BI /W 1 /H 1 /IM true /BPC 1 /D [1 0] ID \xff EI"] {
+        let content = joined(&[IMAGE_TEXT, b"q 72 0 0 28 130 692 cm ", image, b" Q"]);
+        assert_eq!(audit_redactions(&open(one_page(&content, ""))).unwrap().len(), 1);
+    }
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for (data, dict) in [
+        (&[0, 0, 0][..], "/Width 1 /Height 1 /ColorSpace /DeviceRGB /BitsPerComponent 8"),
+        (&[0, 0, 0, 255][..], "/Width 1 /Height 1 /ColorSpace /DeviceCMYK /BitsPerComponent 8"),
+        (&[0][..], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 1"),
+        (&[255][..], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Decode [1 0]"),
+    ] {
+        assert_eq!(audit_redactions(&open(image_page(&content, data, dict, &[]))).unwrap().len(), 1);
+    }
+}
+/// Image comparisons and stored coverage vertices consume bounded work and error on excess.
+#[test]
+fn image_comparisons_and_coverage_are_bounded() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    let doc = open(gray_image(&content, 0));
+    let limits = crate::Limits { comparisons: 1, covered_text: usize::MAX };
+    assert!(matches!(crate::audit(&doc, limits), Err(crate::AuditError::TooManyComparisons)));
+    let doc = open(image_page(&content, &vec![0; 100_001], "/Width 1 /Height 100001 /BitsPerComponent 8 /ColorSpace /DeviceGray", &[]));
+    assert!(audit_redactions(&doc).is_err());
+}
+#[test]
+fn image_comparison_limit_keeps_earlier_findings() {
+    // Use ordinary page content and small internal allowances to exercise both comparison charges.
+    let content = joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f\n", IMAGE_DRAW, b"\n1 g 70 690 250 35 re f"]);
+    let doc = open(gray_image(&content, 0));
+    let pages = pdfcraft_model::pages(&doc);
+    let lines = pdfcraft_edit::glyph_text_lines(&doc, &pages[0]).expect("read text");
+    assert_eq!(lines.len(), 1);
+    let words = lines[0].ink.len().max(lines[0].runs().count()).max(1);
+    let text_cost = lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
+    let (covers, _) = crate::cover::filled_rects(&doc, &pages[0].dict, &Default::default(), pages[0].crop(&doc)).expect("walk page");
+    assert!(covers[0].image.is_none());
+    let image_cost = covers[1].image.as_ref().expect("image cover").cost() * words * 4;
+    // Nearby-line filtering now charges one box check on this one-line page too.
+    let path_cost = 1 + words + text_cost;
+    for comparisons in [path_cost, path_cost + image_cost, path_cost + image_cost + words] {
+        let limits = crate::Limits { comparisons, covered_text: usize::MAX };
+        let result = crate::audit(&doc, limits);
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+                if reason.contains("covers and text lines") && findings.len() == 1
+                    && findings[0].kind == FindingKind::CoveredText),
+            "{comparisons}: {result:#?}"
+        );
+    }
+    // With only enough allowance to finish the image, the later path check fails
+    // closed and still returns both findings from the completed checks.
+    let limits = crate::Limits { comparisons: 2 * path_cost + image_cost, covered_text: usize::MAX };
+    let result = crate::audit(&doc, limits);
+    let complete = audit_redactions(&doc).unwrap();
+    assert_eq!(complete.len(), 3);
+    assert!(
+        matches!(&result, Err(crate::AuditError::PartialImages { findings, .. })
+            if findings.len() == 2 && findings.iter().zip(&complete).all(|(a, b)| a.kind == b.kind && a.rect == b.rect)),
+        "{result:#?}"
+    );
+}
+
+#[test]
+fn view_work_limit_keeps_established_findings() {
+    let extra = "null ".repeat(4097);
+    let applications =
+        [extra.clone(), format!("<< /Event /View /Category [/View {extra}] >>"), format!("<< /Event /View /Category [/View] /OCGs [{extra}] >>")];
+    for entries in applications {
+        let mut b = Builder::new();
+        b.add(&format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /D << /AS [{entries}] >> >> >>"));
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(&joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f"]));
+        b.add(FONT);
+        let result = audit_redactions(&open(b.build()));
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+                if reason.contains("View analysis") && findings.len() == 1
+                    && findings[0].kind == FindingKind::CoveredText),
+            "{result:#?}"
+        );
+    }
+}
+
+/// Compound clipping paths fail as unsupported, while simple convex polygon clips are
+/// evaluated exactly for both included and excluded image coverage.
+#[test]
+fn image_compound_clipping_requires_complete_analysis() {
+    let content = joined(&[IMAGE_TEXT, b"0 0 10 10 re 130 692 72 28 re W n ", IMAGE_DRAW]);
+    assert!(audit_redactions(&open(gray_image(&content, 0))).is_err());
+    for (path, expected) in [(b"0 0 m 10 0 l 10 10 l 0 10 l h W n ".as_slice(), 0), (b"130 692 m 202 692 l 202 720 l 130 720 l h W n ", 1)] {
+        assert_eq!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, path, IMAGE_DRAW]), 0))).unwrap().len(), expected);
+    }
+}
+
+#[test]
+fn malformed_clip_sequences_leave_image_analysis_incomplete() {
+    let bad_paths = [b"0 0 10 10 re W \n".as_slice(), b"0 0 m 10 0 l 10 10 l W 130 692 l n \n"];
+    for path in bad_paths {
+        let doc = open(gray_image(&joined(&[IMAGE_TEXT, path, IMAGE_DRAW, b" n"]), 0));
+        assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::Image(_))));
+    }
+}
+
+/// Joined text lines retain each run's paint order: images cover earlier overlapped glyphs,
+/// and do not hide text painted after the image merely because its line starts earlier.
+#[test]
+fn image_paint_order_is_checked_per_run_of_a_joined_line() {
+    // Geometry joins these separate text-showing operators into one line. The image precedes
+    // every glyph it overlaps, even though it follows the line's first operator.
+    let content = joined(&[b"BT /F1 24 Tf 72 700 Td (Hello ) Tj ET\n", IMAGE_DRAW, b"BT /F1 24 Tf 133.344 700 Td (secret world) Tj ET"]);
+    assert!(audit_redactions(&open(gray_image(&content, 0))).unwrap().is_empty());
+    let wide_image = b"q 180 0 0 28 130 692 cm /Im Do Q\n";
+    let content = joined(&[b"BT /F1 24 Tf 72 700 Td (Hello secret ) Tj ET\n", wide_image, b"BT /F1 24 Tf 205.368 700 Td (world) Tj ET"]);
+    let findings = audit_redactions(&open(gray_image(&content, 0))).unwrap();
+    assert_eq!(findings.len(), 1);
+    assert_eq!(findings[0].covered_text, "Hello secret");
+}
+
+/// A page combining images with text inside forms errors because that text is not fully audited.
+#[test]
+fn image_with_unaudited_form_text_is_incomplete() {
+    let content = b"/Fm Do\n";
+    let form = "/Subtype /Form /BBox [0 0 612 792] /Resources << /Font << /F1 5 0 R >> /XObject << /Im 6 0 R >> >>";
+    let bytes =
+        image_page(content, &[0], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[(&joined(&[IMAGE_TEXT, IMAGE_DRAW]), form)]);
+    assert!(audit_redactions(&open(bytes)).is_err());
+}
+/// Optional-content scope follows marked-content boundaries, independently of graphics-state
+/// save/restore; an image inside it requires further analysis, even after `Q`.
+#[test]
+fn image_optional_content_state_does_not_follow_q_and_q_restore() {
+    let content = joined(&[IMAGE_TEXT, b"q /OC /L1 BDC Q ", IMAGE_DRAW, b"EMC"]);
+    assert!(audit_redactions(&open(gray_image(&content, 0))).is_err());
+    let content = joined(&[IMAGE_TEXT, b"/OC /L1 BDC EMC ", IMAGE_DRAW]);
+    assert_eq!(audit_redactions(&open(gray_image(&content, 0))).unwrap().len(), 1);
+}
+/// Overflowing or out-of-range transforms fail image analysis before geometry can be trusted.
+#[test]
+fn image_extreme_geometry_is_incomplete() {
+    for draw in [b"q 1e300 0 0 28 130 692 cm /Im Do Q".as_slice(), b"q 1000000000000 0 0 28 130 692 cm /Im Do Q"] {
+        assert!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, draw]), 0))).is_err());
+    }
+}
+
+/// Excessive graphics-state saves return an incomplete-audit error rather than grow unbounded.
+#[test]
+fn image_graphics_state_stack_is_bounded() {
+    let content = joined(&[IMAGE_TEXT, &b"q ".repeat(4097), IMAGE_DRAW]);
+    assert!(audit_redactions(&open(gray_image(&content, 0))).is_err());
+}
+
+/// Disconnected dark samples and stencil bits contribute their combined painted area,
+/// excluding light samples and holes rather than treating the image bounds as opaque.
+#[test]
+fn image_sparse_samples_are_measured_as_a_union() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    for (data, expected) in [([0, 255, 0], 1), ([0, 255, 255], 0), ([255, 255, 255], 0)] {
+        let bytes = image_page(&content, &data, "/Width 3 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[]);
+        assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), expected);
+    }
+    let bytes = image_page(&content, &[0b01000000], "/Width 3 /Height 1 /ImageMask true /BitsPerComponent 1", &[]);
+    assert_eq!(audit_redactions(&open(bytes)).unwrap().len(), 1);
+}
+/// Split content streams share transforms and paint order for inline images, detecting
+/// images after text while leaving images painted before it unflagged.
+#[test]
+fn image_state_and_order_carry_across_content_streams() {
+    let first = joined(&[IMAGE_TEXT, b"q 72 0 0 28 130 692 cm\n"]);
+    let second = b"BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q";
+    assert_eq!(audit_redactions(&open(two_streams(&first, second))).unwrap().len(), 1);
+    let before = joined(&[b"q 72 0 0 28 130 692 cm\n", second]);
+    assert!(audit_redactions(&open(two_streams(&before, IMAGE_TEXT))).unwrap().is_empty());
+}
+
+#[test]
+fn null_and_undefined_content_entries_keep_image_paint_order() {
+    let entries = "null 99 0 R 4 1 R";
+    let cover = b"q 72 0 0 28 130 692 cm BI /W 1 /H 1 /CS /G /BPC 8 ID \x00 EI Q";
+    let doc = open(two_streams_with_entries(IMAGE_TEXT, entries, cover));
+    assert_eq!(audit_redactions(&doc).unwrap().len(), 1);
+    let doc = open(two_streams_with_entries(cover, entries, IMAGE_TEXT));
+    assert!(audit_redactions(&doc).unwrap().is_empty());
+}
+
+#[test]
+fn unreadable_indexed_content_entry_fails_the_audit() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 >>");
+    b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >>");
+    b.add("<< /Length ) >>");
+    let doc = open(b.build());
+    assert!(doc.try_get(4).is_err());
+    assert!(matches!(audit_redactions(&doc), Err(crate::AuditError::Cos(_))));
+}
+
+/// Unsupported blend, soft-mask and overprint states fail closed; explicit resets to normal
+/// opaque compositing restore the ability to report an image cover.
+#[test]
+fn image_compositing_requires_opaque_normal_paint() {
+    for prefix in [b"/Screen gs ".as_slice(), b"/Over gs "] {
+        assert!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, prefix, IMAGE_DRAW]), 0))).is_err());
+    }
+    for prefix in [b"/Screen gs /Normal gs ".as_slice(), b"/Soft gs /Normal gs ", b"/Over gs /NoOver gs "] {
+        assert_eq!(audit_redactions(&open(gray_image(&joined(&[IMAGE_TEXT, prefix, IMAGE_DRAW]), 0))).unwrap().len(), 1);
+    }
+}
+
+/// Synthetic image streams exercise decoder failures independently of the page's path covers.
+#[test]
+fn image_decode_failures_keep_findings() {
+    let path = b"0 g 70 690 250 35 re f\n";
+    let xobject = joined(&[IMAGE_TEXT, path, IMAGE_DRAW]);
+    let inline = joined(&[IMAGE_TEXT, path, b"q 72 0 0 28 130 692 cm BI /W 1 /H 1 /CS /G /BPC 8 /F [/AHx /DCT] ID 00> EI Q"]);
+    const GRAY: &str = "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    let cases = [
+        ("image", image_page(&xobject, &[0], &format!("{GRAY} /Filter /DCTDecode"), &[])),
+        ("soft mask", image_page(&xobject, &[0], &format!("{GRAY} /SMask 7 0 R"), &[(&[0], &format!("{GRAY} /Filter /DCTDecode"))])),
+        ("inline", one_page(&inline, "")),
+    ];
+    let results = cases.map(|(kind, bytes)| (kind, audit_redactions(&open(bytes))));
+    assert!(
+        results.iter().all(|(_, result)| matches!(result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].covered_text == "Hello secret world")),
+        "{results:#?}"
+    );
+}
+
+#[test]
+fn invalid_later_page_content_keeps_earlier_findings() {
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    b.add_stream(&joined(&[IMAGE_TEXT, b"0 g 70 690 250 35 re f"]));
+    b.add(FONT);
+    b.add("<< /Type /Page /Parent 2 0 R /Contents [42] >>");
+    let result = audit_redactions(&open(b.build()));
+    assert!(
+        matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("unreadable page content entry") && findings.len() == 1 && findings[0].page == 0
+            && findings[0].covered_text == "Hello secret world"),
+        "{result:#?}"
+    );
+}
+
 #[test]
 fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
     // 1. Selecting a Device space via `cs` resets fill colour to black even without `sc`/`scn`.
@@ -2080,4 +2515,254 @@ fn cs_resets_initial_fill_handles_unreadable_lookup_and_caps_indexed_table() {
         format!("BT /F1 24 Tf 100 700 Td (SECRET) Tj ET\n[/Indexed /DeviceRGB 1 <{oversized_hex}>] cs\n{q_ops}0 sc\n98 688 94 32 re f\n{q_tail}");
     let findings = audit_redactions(&open(one_page(content.as_bytes(), ""))).expect("audit must run");
     assert_eq!(findings.len(), 1, "{findings:?}");
+}
+
+#[test]
+fn view_override_matches_renderer_for_explicitly_off_groups() {
+    fn state(event: &str, category: &str) -> (std::collections::HashSet<pdfcraft_cos::ObjRef>, Option<String>) {
+        let mut b = Builder::new();
+        b.add(&format!(
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R 5 0 R 6 0 R] /D << /OFF [4 0 R 5 0 R 6 0 R] /AS [<< /Event /{event} /Category [{category}] /OCGs [4 0 R 5 0 R] >>] >> >> >>",
+        ));
+        b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R >>");
+        b.add("<< /Type /OCG /Name (On) /Usage << /View << /ViewState /ON >> >> >>");
+        b.add("<< /Type /OCG /Name (Off) /Usage << /View << /ViewState /OFF >> >> >>");
+        b.add("<< /Type /OCG /Name (Unmanaged) >>");
+        b.add("/View");
+        crate::cover::off_layers(&open(b.build()))
+    }
+
+    let off = |event, category| {
+        let (groups, error) = state(event, category);
+        assert!(error.is_none(), "{error:?}");
+        let mut numbers = groups.iter().map(|group| group.num).collect::<Vec<_>>();
+        numbers.sort_unstable();
+        numbers
+    };
+    assert_eq!(off("View", "/Zoom /View"), [5, 6]);
+    assert_eq!(off("Print", "/View"), [4, 5, 6]);
+    assert_eq!(off("View", "/Zoom"), [4, 5, 6]);
+    assert_eq!(off("View", "7 0 R"), [4, 5, 6], "the renderer takes raw category names");
+}
+
+#[test]
+fn image_copy_policy_keeps_findings_without_revealing_restricted_text() {
+    let content = joined(&[IMAGE_TEXT, IMAGE_DRAW]);
+    let mut doc = open(gray_image(&content, 0));
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .expect("encrypt");
+    let bytes = Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).expect("save"));
+    let user = Document::open_with_password(bytes.clone(), None).expect("open as user");
+    let owner = Document::open_with_password(bytes, Some("owner")).expect("open as owner");
+    let user = audit_redactions(&user).expect("audit as user");
+    let owner = audit_redactions(&owner).expect("audit as owner");
+    assert_eq!(user.len(), 1);
+    assert_eq!(owner.len(), 1);
+    assert_eq!(user[0].rect, owner[0].rect);
+    assert!(user[0].covered_text.is_empty());
+    assert!(!owner[0].covered_text.is_empty());
+}
+
+#[test]
+fn image_line_box_fallback_copies_only_earlier_runs() {
+    let doc = open(one_page(b"BT /F1 14 Tf 100 700 Td (First) Tj ( later) Tj ET", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let mut lines = pdfcraft_edit::glyph_text_lines(&doc, &pages[0]).expect("read text");
+    assert_eq!(lines.len(), 1);
+    let line = &mut lines[0];
+    let image_pos = line.painted_runs().nth(1).expect("later run").0;
+    line.ink.clear();
+    let mut collected = String::new();
+    crate::covered_image_words(line, image_pos, |_| false, &mut collected);
+    assert_eq!(collected, "First");
+}
+
+#[test]
+fn incomplete_parse_keeps_only_established_prefix_paint() {
+    // A graphics-only page. The stray delimiter makes the operator reader incomplete.
+    let doc = open(one_page(b"0 g 30 30 20 20 re f ] 100 100 20 20 re f", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let (covers, error) = crate::cover::filled_rects(&doc, &pages[0].dict, &Default::default(), pages[0].crop(&doc)).expect("walk prefix");
+    assert!(error.as_deref().is_some_and(|error| error.contains("incomplete page content parse")));
+    assert_eq!(covers.len(), 1);
+    assert_eq!(covers[0].rect, [30.0, 30.0, 50.0, 50.0]);
+}
+
+#[test]
+fn unknown_view_visibility_keeps_only_unconditional_paint() {
+    // An ordinary page with separate unconditional and optional rectangles. Inject the
+    // analysis failure directly; the fixture does not need to exhaust a real work limit.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << >> >> >>");
+    b.add("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << /Layer 5 0 R >> >> >>");
+    b.add_stream(b"0 g 30 30 20 20 re f /OC /Layer BDC 100 100 20 20 re f EMC 200 200 20 20 re f");
+    b.add("<< /Type /OCG /Name (Example layer) >>");
+    let doc = open(b.build());
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let blank = Default::default();
+    let crop = page.crop(&doc);
+    assert_eq!(crate::cover::filled_rects(&doc, &page.dict, &blank, crop).expect("known View").0.len(), 3);
+    let diagnostic = "injected View analysis limit".to_owned();
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &blank,
+        crop,
+        (Default::default(), Some(diagnostic.clone())),
+        pdfcraft_cos::DecodeBudget::page(),
+        Default::default(),
+    )
+    .expect("known covers still walked");
+    assert_eq!(error, Some(diagnostic));
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0], [200.0, 200.0, 220.0, 220.0]]);
+}
+
+#[test]
+fn insufficient_decode_allowance_keeps_the_readable_prefix() {
+    // The streams are valid. A small injected allowance refuses the second one.
+    let first = b"0 g 30 30 20 20 re f";
+    let second = b"0 g 100 100 20 20 re f";
+    let doc = open(two_streams(first, second));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let blank = Default::default();
+    let crop = page.crop(&doc);
+    assert_eq!(crate::cover::filled_rects(&doc, &page.dict, &blank, crop).expect("normal budget").0.len(), 2);
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &blank,
+        crop,
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(first.len(), 1),
+        Default::default(),
+    )
+    .expect("walk decoded prefix");
+    assert!(error.is_some(), "unread suffix must not give a clean audit");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+}
+
+#[test]
+fn refused_page_without_readable_prefix_reports_incomplete_images() {
+    // A small valid stream and an injected allowance, not a document exhausting the production bound.
+    let doc = open(one_page(b"0 g 30 30 20 20 re f", ""));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let result = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(1, 1),
+        Default::default(),
+    );
+    assert!(matches!(result, Err(crate::AuditError::Image(_))));
+}
+
+#[test]
+fn report_limit_retains_only_admitted_findings_and_diagnostic_omits_text() {
+    // A small internal allowance, not a document that exhausts the production budget.
+    let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f 94 689 122 42 re f", ""));
+    let expected = audit_redactions(&doc).unwrap();
+    assert_eq!(expected.len(), 2);
+    let one = std::mem::size_of::<AuditFinding>() + expected[0].covered_text.len();
+    let result = crate::audit(&doc, crate::Limits { comparisons: usize::MAX, covered_text: one });
+    let error = result.unwrap_err();
+    assert!(!format!("{error:?}").contains("example"));
+    assert!(matches!(error, crate::AuditError::PartialOutput { findings } if findings == expected[..1]));
+    let error = crate::AuditError::PartialImages { reason: "injected read error".into(), findings: expected };
+    assert!(!format!("{error:?}").contains("example"));
+}
+
+#[test]
+fn shared_form_decode_refusal_keeps_confirmed_covers() {
+    let path = b"0 g 30 30 20 20 re f";
+    let content = joined(&[path, b" /Im Do /Fm Do 100 100 20 20 re f"]);
+    let form = "/Subtype /Form /BBox [0 0 612 792]";
+    let bytes = image_page(&content, &[0], "/Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", &[(b"0 g 60 60 20 20 re f", form)]);
+    let doc = open(bytes);
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::new(content.len(), 2),
+        Default::default(),
+    )
+    .expect("readable prefix");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+    assert!(error.is_some());
+}
+
+#[test]
+fn clipping_work_refusal_keeps_existing_cover_and_incomplete_diagnostic() {
+    // One ordinary rectangle and a one-sample image. Use an injected tiny work
+    // allowance instead of a document that exhausts the production bound.
+    let doc = open(gray_image(b"0 g 30 30 20 20 re f q 100 100 10 10 re W n /Im Do Q", 0));
+    let pages = pdfcraft_model::pages(&doc);
+    let page = &pages[0];
+    let (covers, error) = crate::cover::filled_rects_with_context(
+        &doc,
+        &page.dict,
+        &Default::default(),
+        page.crop(&doc),
+        (Default::default(), None),
+        pdfcraft_cos::DecodeBudget::page(),
+        crate::image::Budget::with_clip_work(0),
+    )
+    .expect("readable prefix");
+    assert_eq!(covers.iter().map(|cover| cover.rect).collect::<Vec<_>>(), [[30.0, 30.0, 50.0, 50.0]]);
+    assert_eq!(error.as_deref(), Some("image clipping work bound exceeded"));
+}
+
+#[test]
+fn later_unreadable_form_keeps_earlier_page_findings() {
+    // A normal two-page fixture; the second has an unsupported form stream
+    // filter. No large data or work exhaustion is needed.
+    let mut b = Builder::new();
+    b.add("<< /Type /Catalog /Pages 2 0 R >>");
+    b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+    b.add_stream(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f");
+    b.add(FONT);
+    b.add("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << /XObject << /Fm 8 0 R >> >> >>");
+    b.add_stream(b"/Fm Do");
+    b.add_stream_with(b"0 g 30 30 20 20 re f", "/Type /XObject /Subtype /Form /BBox [0 0 100 100] /Filter /DCTDecode");
+    let result = audit_redactions(&open(b.build()));
+    assert!(matches!(result, Err(crate::AuditError::PartialImages { reason, findings })
+        if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].page == 0));
+}
+
+#[test]
+fn later_undecodable_page_keeps_earlier_findings() {
+    for contents in ["7 0 R", "[7 0 R]"] {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f");
+        b.add(FONT);
+        b.add(&format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>"));
+        b.add_stream_with(b"unreadable", "/Filter /DCTDecode");
+        let result = audit_redactions(&open(b.build()));
+        assert!(
+            matches!(&result, Err(crate::AuditError::PartialImages { reason, findings })
+            if reason.contains("DCTDecode") && findings.len() == 1 && findings[0].page == 0),
+            "{result:?}"
+        );
+    }
 }

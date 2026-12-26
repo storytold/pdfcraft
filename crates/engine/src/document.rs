@@ -892,8 +892,13 @@ impl Document {
     /// marks that were never applied. Fails closed: any read error is returned, never an
     /// empty list.
     pub fn audit_redactions(&self) -> Result<Vec<pdfcraft_audit::AuditFinding>, String> {
-        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
-        pdfcraft_audit::audit_redactions(&editor.cos).map_err(|e| e.to_string())
+        self.audit_redactions_detailed().map_err(|e| e.to_string())
+    }
+
+    /// The audit with any established findings retained in an incomplete-image error.
+    pub fn audit_redactions_detailed(&self) -> Result<Vec<pdfcraft_audit::AuditFinding>, pdfcraft_audit::AuditError> {
+        let editor = self.editor.as_ref().ok_or(pdfcraft_audit::AuditError::UnreadableDocument)?;
+        pdfcraft_audit::audit_redactions(&editor.cos)
     }
 
     /// Every page's media, crop, bleed, trim and art boxes (user space), for Set Page Boxes.

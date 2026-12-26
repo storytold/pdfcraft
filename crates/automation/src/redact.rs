@@ -239,7 +239,12 @@ impl Automation {
 
     pub(crate) fn doc_audit_redactions(&self, a: &Args) -> Result<Value> {
         let d = self.doc(a)?;
-        let findings = d.audit_redactions().map_err(ToolError::Failed)?;
+        let (findings, incomplete) = match d.audit_redactions_detailed() {
+            Ok(findings) => (findings, None),
+            Err(pdfcraft_engine::AuditError::PartialImages { reason, findings }) => (findings, Some(format!("image audit incomplete: {reason}"))),
+            Err(pdfcraft_engine::AuditError::PartialOutput { findings }) => (findings, Some(pdfcraft_engine::AuditError::TooMuchOutput.to_string())),
+            Err(error) => return Err(ToolError::Failed(error.to_string())),
+        };
         let items: Vec<Value> = findings
             .into_iter()
             .map(|f| {
@@ -252,7 +257,11 @@ impl Automation {
                 })
             })
             .collect();
-        Ok(json!({ "findings": items, "count": items.len() }))
+        let report = json!({ "findings": items, "count": items.len() });
+        if let Some(reason) = incomplete {
+            return Err(ToolError::FailedWithPartial { message: reason, result: report });
+        }
+        Ok(report)
     }
 
     /// `doc_remove_hidden`: remove the listed categories of hidden information, or all of them
