@@ -1404,12 +1404,14 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
+    let match_template = sf.attribute("mergeMode") == Some("matchTemplate");
     let mut tpl = Template {
         root: root_sf,
         page_roles,
         embedded,
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
+        match_template,
         cache: Default::default(),
     };
     let mut paths = std::collections::BTreeSet::new();

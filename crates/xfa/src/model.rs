@@ -923,6 +923,9 @@ pub struct Template {
     /// The data paths of fields whose data the page draws as text, not in a widget
     /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
     pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The root subform's `mergeMode="matchTemplate"` (XFA 3.3 p. 172): fields bind direct
+    /// matches only, and a field with no data node gets one (p. 185).
+    pub match_template: bool,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }
