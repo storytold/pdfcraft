@@ -343,7 +343,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(noop), js_string!("clear"), 0)
         .build();
     ctx.register_global_property(js_string!("console"), console, rw)?;
+    let (encode, decode) = crate::text_stream::converters(ctx);
     let util = ObjectInitializer::new(ctx)
+        .function(encode, js_string!("streamFromString"), 2)
+        .function(decode, js_string!("stringFromStream"), 2)
         .function(NativeFunction::from_fn_ptr(printf), js_string!("printf"), 1)
         .function(NativeFunction::from_fn_ptr(printd), js_string!("printd"), 2)
         .function(NativeFunction::from_fn_ptr(printx), js_string!("printx"), 2)

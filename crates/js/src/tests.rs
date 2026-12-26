@@ -298,6 +298,67 @@ fn choice_and_check_box_object_model() {
 }
 
 #[test]
+fn text_streams_default_null_charsets_to_utf8() {
+    let script = r#"var stream = util.streamFromString('é', null);
+    var refused = false;
+    try { util.stringFromStream(stream, 'unsupported') } catch(e) { refused = true }
+    [refused, util.stringFromStream(stream, null)].join('|')"#;
+    let out = go(script, &Event::doc("Console"));
+    assert_eq!(out.result.as_deref(), Some("true|é"), "{:?}", out.error);
+}
+
+#[test]
+fn text_streams_convert_numeric_field_values() {
+    let out = go("var x=getField('qty').value; typeof x + '|' + util.stringFromStream(util.streamFromString(x))", &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("number|4"));
+}
+
+#[test]
+fn text_streams_require_input_and_limit_converted_bytes() {
+    let script = r#"var errors=[];
+    try {util.streamFromString()} catch(e) {errors.push(e.message)}
+    try {util.streamFromString({toString:function(){return 'é'.repeat(1024).repeat(513)}})} catch(e) {errors.push(e.message)}
+    errors.join('|')"#;
+    let out = go(script, &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("util.streamFromString needs a string|util.streamFromString exceeds the 1 MiB UTF-8 limit"));
+}
+
+#[test]
+fn text_streams_read_utf8_bytes_in_both_hosts() {
+    let script = r#"var a=util.streamFromString('é🌱ok','UTF-8'), b=util.streamFromString('é🌱');
+    [a.read(0), a.read(1), a.read(5), util.stringFromStream(a), a.read(1),
+     util.stringFromStream(b,'utf-8'), util.stringFromStream(b), util.streamFromString('a').read(99)].join('|')"#;
+    let o = go(script, &Event::doc("Console"));
+    let event = xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() };
+    let x = xfa::run_xfa(script, &event, &xfa::XfaDoc::default(), &xfa_model::form(), Limits::default());
+    assert_eq!(o.error, None);
+    assert_eq!(x.error, None);
+    assert_eq!(o.result.as_deref(), Some("|C3|A9F09F8CB1|ok||é🌱||61"));
+    assert_eq!(x.result, o.result);
+    assert!(o.requests.is_empty() && x.effects.is_empty());
+}
+
+#[test]
+fn text_streams_refuse_invalid_reads_without_consuming_bytes() {
+    let script = r#"var a=util.streamFromString('é'); a.read(1);
+        var failed=0;
+        for (var invalid of [-1, 0.5, Infinity, NaN]) {
+            try { a.read(invalid) } catch(e) {failed++}
+        }
+        try { util.stringFromStream(a) } catch(e) {failed++}
+        try { util.stringFromStream({read:function(){return '00'}}) } catch(e) {failed++}
+        try { util.stringFromStream(a,'utf-16') } catch(e) {failed++}
+        try { util.streamFromString('x','unknown') } catch(e) {failed++}
+        try { util.streamFromString('a'.repeat(1024).repeat(1025)) } catch(e) {failed++}
+        failed + '|' + a.read(1)"#;
+    let o = go(script, &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("9|A9"));
+}
+
+#[test]
 fn util_printf_zero_pads_hexadecimal_fields() {
     let o = go("util.printf('%04x|%4x|%02x|%04x|%04s', 255, 255, 4096, 0, 'xy')", &Event::doc("Console"));
     assert_eq!(o.error, None);

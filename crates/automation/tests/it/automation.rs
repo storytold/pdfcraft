@@ -11283,6 +11283,17 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn javascript_text_stream_through_tools() {
+    let dir = workdir("js_text_stream");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let read = ok(&mut a, "js_run", json!({ "doc": doc, "script": "var stream = util.streamFromString('Aé'); stream.read(1)" }));
+    assert_eq!(read["result"], "41");
+    let rest = ok(&mut a, "js_run", json!({ "doc": doc, "script": "util.stringFromStream(stream)" }));
+    assert_eq!(rest["result"], "é");
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
