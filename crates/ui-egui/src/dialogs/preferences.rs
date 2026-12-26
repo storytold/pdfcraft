@@ -996,6 +996,7 @@ mod workspace_tests {
     #[test]
     fn only_a_workspace_pick_replaces_a_live_read_choice() {
         let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
         let mut app = PdfCraftApp::for_unit_tests();
         let mut session = PreferencesSession::new(&app);
         app.set_option(&ctx, "default-mode", "read").unwrap();
@@ -1010,6 +1011,7 @@ mod workspace_tests {
         prefs.apply().unwrap();
         assert_eq!(prefs.app.preferred_workspace(), Mode::Read);
         assert_eq!(prefs.app.read_mode_override, None);
+        let _ = ctx.end_pass();
     }
 }
 
