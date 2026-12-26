@@ -9161,3 +9161,27 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn barcode_data_keeps_xml_characters_when_built_and_merged() {
+    let mut doc = Document::open(Arc::new(static_shell("<form1><code>old</code></form1>"))).unwrap();
+    let code =
+        |text: &str| FieldDatum { obj: pdfcraft_cos::ObjRef::new(500, 0), name: "form1[0].code[0]".into(), data: FieldData::Text(text.into()) };
+    let legal = "ID\u{7f}\u{85}\u{9f}\r\n\t&";
+    let fields = [code(legal)];
+    let written = write_datasets(&mut doc, &fields).unwrap();
+    assert!(written.written && written.warnings.is_empty(), "{written:?}");
+    let path = som_to_path(&fields[0].name);
+    assert_eq!(parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap().text_at(&path), Some(legal));
+
+    // GS, RS and EOT cannot be serialized even as character references.
+    let mixed = [code(&format!("{legal}\u{1d}A\u{1e}B\u{4}"))];
+    let expected = format!("{legal}AB");
+    let fresh = build_data(&doc, &mixed);
+    assert_eq!(fresh, build_data(&doc, &[code(&expected)]));
+    let packet = format!(r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">{fresh}</xfa:datasets>"#);
+    assert_eq!(parse_datasets(&packet).unwrap().text_at(&path), Some(expected.as_str()));
+    let written = write_datasets(&mut doc, &mixed).unwrap();
+    assert!(written.written && written.warnings.iter().any(|w| w.contains("code")), "{written:?}");
+    assert_eq!(parse_datasets(&String::from_utf8(xfa_bytes(&doc)).unwrap()).unwrap().text_at(&path), Some(expected.as_str()));
+}
