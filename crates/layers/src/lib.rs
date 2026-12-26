@@ -19,6 +19,7 @@ mod config;
 mod delete;
 mod merge;
 mod outputs;
+mod owners;
 mod scan;
 mod scrub;
 mod slot;
@@ -28,7 +29,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 pub use delete::{ContentPolicy, DeleteOutcome, delete_layer};
 pub use merge::{MergeOutcome, merge_layers};
-pub use write::{add_layer, set_properties};
+pub use write::{add_layer, set_properties, set_properties_all};
 
 /// When a layer prints or exports.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]

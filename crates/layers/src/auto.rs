@@ -15,18 +15,18 @@ pub(crate) struct Caps {
     items: usize,
     spend_categories: bool,
     single_name: bool,
-    /// A reference in `/Category` is followed to the name it holds.
-    follow_refs: bool,
+    /// Category names count only when written directly, not through a reference.
+    direct_names: bool,
 }
 
 /// The View event as the renderer's layer inspector reads it.
 pub(crate) const VIEW: Caps =
-    Caps { applications: 256, categories: 16, items: 4096, spend_categories: false, single_name: false, follow_refs: false };
+    Caps { applications: 256, categories: 16, items: 4096, spend_categories: false, single_name: false, direct_names: true };
 
 /// The Print and Export events as the engine reads them when printing: groups and category names
 /// share one budget, and a lone category name stands for an array of one.
 pub(crate) const OUTPUT: Caps =
-    Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true, follow_refs: true };
+    Caps { applications: 1024, categories: usize::MAX, items: 65_536, spend_categories: true, single_name: true, direct_names: false };
 
 /// The category names of `application`, within `caps` and the `left` items of its budget.
 pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: &mut usize) -> Vec<Vec<u8>> {
@@ -41,7 +41,11 @@ pub(crate) fn categories(doc: &Document, application: &Dict, caps: &Caps, left: 
             names
                 .iter()
                 .take(count)
-                .filter_map(|n| if caps.follow_refs { doc.resolve(n).as_name().map(<[u8]>::to_vec) } else { n.as_name().map(<[u8]>::to_vec) })
+                .filter_map(|n| match n {
+                    Object::Name(n) => Some(n.to_vec()),
+                    other if !caps.direct_names => doc.resolve(other).as_name().map(<[u8]>::to_vec),
+                    _ => None,
+                })
                 .collect()
         }
         Object::Name(n) if caps.single_name => vec![n.to_vec()],

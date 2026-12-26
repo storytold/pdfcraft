@@ -171,6 +171,43 @@ fn a_rule_sharing_an_array_with_the_configuration_leaves_the_configuration_alone
     assert!(groups.contains("num: 5") && !groups.contains("num: 6"), "{groups}");
 }
 
+/// The layers an array object lists, by object number.
+fn listed(doc: &Document, num: u32) -> Vec<u32> {
+    let object = doc.get(at(num));
+    let Object::Array(items) = &*object else { panic!("object {num} is an array") };
+    items.iter().filter_map(|i| i.as_ref().map(|r| r.num)).collect()
+}
+
+#[test]
+fn an_array_two_configuration_entries_share_loses_the_layer_once_for_both() {
+    // Object 7 is both /ON and /OFF of the default configuration and names One and Two.
+    let config = "/ON 7 0 R /OFF 7 0 R";
+    let extra = [("[5 0 R 6 0 R]", None)];
+    let (mut doc, one, two) = build(&["x"], config, "", &extra);
+    delete_layer(&mut doc, one, ContentPolicy::KeepUnlayered).unwrap();
+    assert_eq!(listed(&doc, 7), [6], "the shared array lost the deleted layer");
+    let (mut doc, one, two2) = build(&["x"], config, "", &extra);
+    assert_eq!(two, two2);
+    merge_layers(&mut doc, one, &[two]).unwrap();
+    assert_eq!(listed(&doc, 7), [5], "the shared array lost the merged layer");
+}
+
+#[test]
+fn an_array_a_rule_shares_with_the_configuration_is_not_edited_by_a_refused_delete() {
+    // Object 7 is the configuration's /ON and the rule's /OCGs; the rule names both layers.
+    let config = "/BaseState /OFF /ON 7 0 R";
+    let extra =
+        [("[5 0 R 6 0 R]", None), ("<< /Type /OCMD /OCGs 7 0 R >>", None), ("<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /OC 8 0 R >>", None)];
+    let (mut doc, one, _) = build(&["x"], config, "9 0 R", &extra);
+    let before = bytes(&doc);
+    assert_eq!(
+        delete_layer(&mut doc, one, ContentPolicy::KeepUnlayered),
+        Err(LayerError::InMembership(8, 0)),
+        "a rule over several layers is refused"
+    );
+    assert_eq!(bytes(&doc), before, "the shared array is untouched");
+}
+
 /// Object 3 holds `[L]`, reached as `3 1 R` by `/OCGs` and as `3 0 R` by `/OFF`: a repaired file's
 /// two ways to the one object.
 fn aliased() -> Document {

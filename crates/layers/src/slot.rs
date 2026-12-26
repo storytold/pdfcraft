@@ -7,6 +7,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::LayerError;
+use crate::owners::RefCounts;
 
 /// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
 const MAX_REF_HOPS: usize = 32;
@@ -30,24 +31,29 @@ pub(crate) fn chase(doc: &Document, head: ObjRef) -> Option<(ObjRef, Arc<Object>
 }
 
 /// The objects that hold the values of more than one of the entries describing a configuration
-/// (`/OCGs`, `/Order`, `/ON`, `/OFF`, `/Locked`, `/AS` and the usage applications in it), so a
-/// change to one of them must not show through the others. Everything is shared in
+/// (`/OCGs`, `/Order`, `/ON`, `/OFF`, `/Locked`, `/AS` and the usage applications in it), or that
+/// anything else in the document names too, so a change to one of them must not show through the
+/// others: an edit to such an array is written to the parent instead. Everything is shared in
 /// [`Self::everything`].
 pub(crate) struct Shared {
     all: bool,
     /// Object numbers: a repaired file can reach one object under two generations.
     objects: HashSet<u32>,
+    /// Object numbers another part of the document (a page's membership dictionary, say) holds too.
+    outside: HashSet<u32>,
+    /// Ownership outside the configuration could not be shown for any object.
+    outside_all: bool,
 }
 
 impl Shared {
     pub(crate) fn nothing() -> Self {
-        Self { all: false, objects: HashSet::new() }
+        Self { all: false, objects: HashSet::new(), outside: HashSet::new(), outside_all: false }
     }
 
     /// Nothing is written in place: for dictionaries that describe one layer, where an object
     /// that looks private may be another layer's too.
     pub(crate) fn everything() -> Self {
-        Self { all: true, objects: HashSet::new() }
+        Self { all: true, objects: HashSet::new(), outside: HashSet::new(), outside_all: false }
     }
 
     /// The objects named more than once by `ocp` (the catalog's `/OCProperties`), its default
@@ -55,15 +61,20 @@ impl Shared {
     /// themselves included. When `/Order` is too large or too deep to read whole, or the
     /// entries to read run past one budget for all the configurations, everything counts as
     /// shared.
-    pub(crate) fn of(doc: &Document, ocp: &Dict) -> Self {
+    pub(crate) fn of(doc: &Document, ocp: &Dict, counts: &RefCounts) -> Self {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
+        let mut outside = HashSet::new();
         let mut note = |entry: Option<&Object>| {
             if let Some(Object::Ref(head)) = entry
                 && let Some((at, _)) = chase(doc, *head)
-                && !seen.insert(at.num)
             {
-                shared.insert(at.num);
+                if !seen.insert(at.num) {
+                    shared.insert(at.num);
+                }
+                if !counts.lone(doc, *head) {
+                    outside.insert(at.num);
+                }
             }
         };
         let mut whole = true;
@@ -85,11 +96,17 @@ impl Shared {
                 whole &= note_config(doc, alternate, &mut note, &mut budget);
             }
         }
-        Self { all: !whole, objects: shared }
+        Self { all: !whole, objects: shared, outside, outside_all: !counts.complete() }
     }
 
-    fn holds(&self, object: ObjRef) -> bool {
+    /// Whether another entry of the configuration holds `object` too.
+    pub(crate) fn holds(&self, object: ObjRef) -> bool {
         self.all || self.objects.contains(&object.num)
+    }
+
+    /// Whether something outside the configuration may hold `object` too, or that can't be ruled out.
+    pub(crate) fn held_elsewhere(&self, object: ObjRef) -> bool {
+        self.outside_all || self.outside.contains(&object.num)
     }
 }
 
@@ -185,7 +202,7 @@ impl Slot {
         match entry {
             Some(Object::Ref(head)) => match chase(doc, *head) {
                 Some((at, before)) => {
-                    let target = Target { head: *head, at, shared: shared.holds(at), before: before.clone() };
+                    let target = Target { head: *head, at, shared: shared.holds(at) || shared.held_elsewhere(at), before: before.clone() };
                     Self { value: Object::clone(&before), target: Some(target) }
                 }
                 None => Self { target: None, value: Object::Null },

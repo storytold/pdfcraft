@@ -1042,7 +1042,8 @@ fn carry_renumbered_layer_choices(old: &[pdfcraft_render::Layer], new: &mut [pdf
         let nth = seen.entry(layer.name.as_str()).or_insert(0);
         let counterpart = old.iter().filter(|o| o.name == layer.name).nth(*nth);
         *nth += 1;
-        layer.visible = counterpart.map_or(layer.initial, |o| o.visible);
+        // As elsewhere: the choice made on a layer stands unless its file default was edited.
+        layer.visible = counterpart.filter(|o| o.initial == layer.initial).map_or(layer.initial, |o| o.visible);
     }
 }
 

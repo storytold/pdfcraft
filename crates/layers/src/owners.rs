@@ -1,0 +1,171 @@
+//! Who else holds an object: the references to each object counted over the whole document, so an
+//! array edited in place is known to be no other entry's too (a page's optional content
+//! membership dictionary may name the same array).
+
+use std::collections::HashMap;
+
+use pdfcraft_cos::{Document, ObjRef, Object};
+
+/// Most objects read to count references; a larger document counts as having no proven owner.
+const MAX_OBJECTS: usize = 200_000;
+/// Most values looked at over all objects.
+const MAX_NODES: usize = 8_000_000;
+/// Most references followed from one entry to its value.
+const MAX_HOPS: usize = 32;
+
+pub(crate) struct RefCounts {
+    counts: HashMap<ObjRef, u32>,
+    /// Whether every object was read; when not, nothing is proven to have one owner.
+    complete: bool,
+    max_nodes: usize,
+}
+
+impl RefCounts {
+    pub(crate) fn of(doc: &Document) -> Self {
+        Self::with_limits(doc, MAX_OBJECTS, MAX_NODES)
+    }
+
+    /// The counts, held to at most `max_objects` objects and `max_nodes` values, which bound the
+    /// time and the map (one entry per distinct reference, so at most `max_nodes`).
+    fn with_limits(doc: &Document, max_objects: usize, max_nodes: usize) -> Self {
+        #[cfg(test)]
+        SCANS.with(|n| n.set(n.get() + 1));
+        let numbers = doc.object_numbers();
+        let mut me = Self { counts: HashMap::new(), complete: numbers.len() <= max_objects, max_nodes };
+        if !me.complete {
+            return me;
+        }
+        let mut nodes = 0usize;
+        me.tally(&Object::Dict(doc.trailer().clone()), &mut nodes);
+        for (_, object) in doc.scan_objects_checked() {
+            match object {
+                Ok(object) => me.tally(&object, &mut nodes),
+                Err(_) => me.complete = false,
+            }
+            if !me.complete {
+                break;
+            }
+        }
+        me
+    }
+
+    fn tally(&mut self, root: &Object, nodes: &mut usize) {
+        let mut stack = vec![root];
+        while let Some(object) = stack.pop() {
+            *nodes = nodes.saturating_add(1);
+            if *nodes > self.max_nodes {
+                self.complete = false;
+                return;
+            }
+            match object {
+                Object::Ref(r) => {
+                    let n = self.counts.entry(*r).or_insert(0);
+                    *n = n.saturating_add(1);
+                }
+                Object::Array(items) => stack.extend(items.iter()),
+                Object::Dict(d) => stack.extend(d.iter().map(|(_, v)| v)),
+                Object::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+    }
+
+    /// Whether every read was made, so a count of one is a proof.
+    pub(crate) fn complete(&self) -> bool {
+        self.complete
+    }
+
+    /// Whether the entry holding `head` is the only holder of the objects on the chain from it to
+    /// its value. False when that can't be shown.
+    pub(crate) fn lone(&self, doc: &Document, head: ObjRef) -> bool {
+        if !self.complete {
+            return false;
+        }
+        let mut at = head;
+        for _ in 0..MAX_HOPS {
+            if self.counts.get(&at).copied().unwrap_or(0) > 1 {
+                return false;
+            }
+            match &*doc.get(at) {
+                Object::Ref(next) => at = *next,
+                _ => return true,
+            }
+        }
+        false
+    }
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Documents scanned on this thread, for tests of how often a run scans.
+    pub(crate) static SCANS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_cos::Dict;
+
+    fn doc_with_shared_array() -> (Document, ObjRef, ObjRef) {
+        let mut doc = Document::new_empty();
+        let array = doc.add(Object::Array(vec![]));
+        let once = doc.add(Object::Array(vec![]));
+        let mut d = Dict::new();
+        d.set("A", Object::Ref(array));
+        d.set("B", Object::Ref(array));
+        d.set("C", Object::Ref(once));
+        doc.add(Object::Dict(d));
+        (doc, array, once)
+    }
+
+    #[test]
+    fn an_array_named_twice_is_not_lone_and_one_named_once_is() {
+        let (doc, array, once) = doc_with_shared_array();
+        let counts = RefCounts::of(&doc);
+        assert!(counts.complete());
+        assert!(!counts.lone(&doc, array));
+        assert!(counts.lone(&doc, once));
+    }
+
+    #[test]
+    fn past_the_object_limit_nothing_is_proven_lone() {
+        let (doc, _, once) = doc_with_shared_array();
+        let counts = RefCounts::with_limits(&doc, 1, MAX_NODES);
+        assert!(!counts.complete());
+        assert!(!counts.lone(&doc, once));
+    }
+
+    #[test]
+    fn past_the_value_limit_nothing_is_proven_lone() {
+        let (doc, _, once) = doc_with_shared_array();
+        let counts = RefCounts::with_limits(&doc, MAX_OBJECTS, 2);
+        assert!(!counts.complete());
+        assert!(!counts.lone(&doc, once));
+    }
+
+    #[test]
+    fn a_batch_of_layers_reads_the_references_once() {
+        let mut doc = Document::new_empty();
+        let layers: Vec<ObjRef> = (0..5)
+            .map(|i| {
+                let mut g = Dict::new();
+                g.set("Type", Object::name("OCG"));
+                g.set("Name", Object::String(pdfcraft_cos::PdfString::text(&format!("L{i}"))));
+                doc.add(Object::Dict(g))
+            })
+            .collect();
+        let mut ocp = Dict::new();
+        ocp.set("OCGs", Object::Array(layers.iter().map(|r| Object::Ref(*r)).collect()));
+        ocp.set("D", Object::Dict(Dict::new()));
+        let mut catalog = Dict::new();
+        catalog.set("Type", Object::name("Catalog"));
+        catalog.set("OCProperties", Object::Dict(ocp));
+        let root = doc.add(Object::Dict(catalog));
+        doc.trailer_mut().set("Root", Object::Ref(root));
+        let edit = crate::LayerEdit { visible: Some(false), print: Some(crate::OutputState::Never), ..crate::LayerEdit::default() };
+        SCANS.with(|n| n.set(0));
+        crate::set_properties_all(&mut doc, &layers, &edit).unwrap();
+        assert_eq!(SCANS.with(std::cell::Cell::get), 1, "one scan for five layers, trial and real writes included");
+        assert!(layers.iter().all(|l| !crate::properties(&doc, *l).unwrap().visible));
+    }
+}
