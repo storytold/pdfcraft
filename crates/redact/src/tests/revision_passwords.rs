@@ -4,7 +4,7 @@
 //! revision, never by value, and a file that cannot be read in full is disclosed, not guessed at.
 
 use super::*;
-use crate::revision_passwords::{MAX_REVISIONS, StoredPasswordValue, scan_stored_password_values};
+use crate::revision_passwords::{MAX_REVISIONS, StoredPasswordValue, plan_revisions, scan_stored_password_values};
 
 /// A one-page form with a password text field named `pin`, `/V` set to `value` when given.
 /// Returns the file and where its xref starts.
@@ -56,8 +56,14 @@ fn open(bytes: &[u8]) -> Option<Document> {
 }
 
 fn scan(bytes: &[u8]) -> crate::revision_passwords::PasswordValueScan {
-    let ends = open(bytes).map(|d| d.revision_ends()).filter(|e| !e.is_empty()).unwrap_or_else(|| vec![bytes.len()]);
-    scan_stored_password_values(bytes, &ends, open)
+    let first = open(bytes);
+    let listed = first.as_ref().map(|d| d.revision_ends()).unwrap_or_default();
+    let plan = plan_revisions(bytes, listed, first.as_ref().is_some_and(|d| d.reconstructed()));
+    let mut found = scan_stored_password_values(bytes, &plan.ends, open);
+    if plan.history_unlisted {
+        found.note_unlisted_history();
+    }
+    found
 }
 
 #[test]
@@ -119,6 +125,54 @@ fn an_absurd_count_of_revisions_is_bounded_and_disclosed() {
     assert_eq!(found.revisions, MAX_REVISIONS * 4);
     assert!(opened <= MAX_REVISIONS, "opened {opened}");
     assert!(found.unreadable_revisions >= MAX_REVISIONS * 3);
+}
+
+#[test]
+fn the_bounds_cut_off_the_oldest_revisions_never_the_one_a_reader_opens() {
+    let file = with_update(Some("hunter2"));
+    let first_end = base(Some("hunter2"), PASSWORD).0.len();
+    let mut ends = vec![first_end; MAX_REVISIONS * 2];
+    ends.push(file.len());
+    let mut lengths = Vec::new();
+    let found = scan_stored_password_values(&file, &ends, |b| {
+        lengths.push(b.len());
+        open(b)
+    });
+    assert!(lengths.contains(&file.len()), "the newest revision was never opened");
+    assert_eq!(lengths.len(), MAX_REVISIONS);
+    assert_eq!(found.in_latest().count(), 1, "{found:?}");
+    assert_eq!(found.unreadable_revisions, MAX_REVISIONS + 1);
+}
+
+#[test]
+fn an_update_without_its_eof_is_scanned_as_the_revision_a_reader_opens() {
+    let mut file = with_update(None);
+    let cut = file.len() - b"%%EOF\n".len();
+    file.truncate(cut);
+    let found = scan(&file);
+    assert_eq!(found.revisions, 2, "{found:?}");
+    assert_eq!((found.in_latest().count(), found.in_superseded().count()), (0, 1), "{found:?}");
+}
+
+#[test]
+fn a_startxref_after_the_last_end_makes_the_whole_file_a_further_revision() {
+    let bytes = b"%PDF-1.4 .. %%EOF\nbody startxref\n9";
+    let plan = plan_revisions(bytes, vec![17], false);
+    assert_eq!(plan.ends, vec![17, bytes.len()]);
+    let plan = plan_revisions(b"%PDF-1.4 .. %%EOF\n", vec![17], false);
+    assert_eq!(plan.ends, vec![17], "no startxref after the end: nothing more to scan");
+    assert_eq!(plan_revisions(b"abc", vec![], true).ends, vec![3]);
+}
+
+#[test]
+fn a_file_whose_index_was_rebuilt_counts_its_unlisted_history_as_unread() {
+    let mut file = with_update(None);
+    let tail = file.len() - b"%%EOF\n".len();
+    // The last `startxref` offset points at nothing: the reader rebuilds the index from the objects.
+    let at = file[..tail].windows(10).rposition(|w| w == b"startxref\n").expect("fixture has startxref") + 10;
+    file.splice(at..tail, b"3\n".iter().copied());
+    let found = scan(&file);
+    assert_eq!(found.unreadable_revisions, 1, "{found:?}");
 }
 
 #[test]
@@ -410,4 +464,100 @@ fn a_kids_array_that_will_not_load_at_any_hop_counts_its_revision_as_unreadable(
     // The same chain, every object loading, is read.
     let found = scan(&form_with("[4 0 R]", &[form, "6 0 R", "[7 0 R]", &format!("<< {PIN} /V (hunter2) >>")]));
     assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 1), "{found:?}");
+}
+
+/// A password field `pin` with one separate widget (object 5, no `/T`) carrying `widget`.
+fn with_widget(field_extra: &str, widget: &str, rest: &[&str]) -> Vec<u8> {
+    let mut objs = vec![format!("<< {PIN}{field_extra} /Kids [5 0 R] >>"), format!("<< /Subtype /Widget /Parent 4 0 R /Rect [0 0 9 9]{widget} >>")];
+    objs.extend(rest.iter().map(|o| (*o).to_owned()));
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    form_with("[4 0 R]", &refs)
+}
+
+#[test]
+fn a_value_stored_on_a_separate_widget_is_found() {
+    let found = scan(&with_widget("", " /V (hunter2)", &[]));
+    assert_eq!(found.stored, vec![StoredPasswordValue { field: "pin".into(), revision: 0 }], "{found:?}");
+    // Both the field and its widget store one: the field is named once.
+    let both = scan(&with_widget(" /V (a)", " /V (b)", &[]));
+    assert_eq!(both.stored.len(), 1, "{both:?}");
+    // An empty widget value holds nothing.
+    assert!(scan(&with_widget("", " /V ()", &[])).stored.is_empty());
+    // A widget value that will not load is disclosed.
+    let broken = scan(&with_widget("", " /V 6 0 R", &[BROKEN]));
+    assert_eq!((broken.unreadable_revisions, broken.stored.len()), (1, 0), "{broken:?}");
+}
+
+#[test]
+fn the_default_value_a_form_author_wrote_is_not_a_stored_password() {
+    let same = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V (changeme) /DV (changeme) >>")]));
+    assert!(same.stored.is_empty(), "{same:?}");
+    let typed = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V (hunter2) /DV (changeme) >>")]));
+    assert_eq!(typed.stored.len(), 1, "{typed:?}");
+    // An unreadable element still marks the revision when the readable one is the default.
+    let unread = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [(changeme) 5 0 R] /DV (changeme) >>"), BROKEN]));
+    assert_eq!(unread.unreadable_revisions, 1, "{unread:?}");
+}
+
+#[test]
+fn a_password_in_xfa_form_data_is_reported_by_revision_not_by_value() {
+    let with = |data: &str| pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::fields_template(data));
+    let held = scan(&with("<form><page1><pin>hunter2</pin></page1></form>"));
+    assert_eq!(held.xfa_revisions, vec![0], "{held:?}");
+    assert!(held.xfa_in_latest());
+    let clean = scan(&with(""));
+    assert!(clean.xfa_revisions.is_empty() && !clean.xfa_in_latest(), "{clean:?}");
+}
+
+/// Objects 5 on form a chain of `hops` references from `/Kids 5 0 R`, ending in an array that lists
+/// a password field.
+fn long_kids_chain(hops: usize) -> Vec<u8> {
+    let mut objs = vec!["<< /T (form) /Kids 5 0 R >>".to_owned()];
+    objs.extend((0..hops).map(|i| format!("{} 0 R", 6 + i)));
+    objs.push(format!("[{} 0 R]", 6 + hops));
+    objs.push(format!("<< {PIN} /V (hunter2) >>"));
+    let refs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    form_with("[4 0 R]", &refs)
+}
+
+#[test]
+fn a_kids_chain_longer_than_a_read_follows_counts_its_revision_as_unreadable() {
+    // 32 further references after the first are followed; one more leaves the array unread.
+    let long = scan(&long_kids_chain(33));
+    assert_eq!((long.unreadable_revisions, long.stored.len()), (1, 0), "{long:?}");
+    let fits = scan(&long_kids_chain(32));
+    assert_eq!((fits.unreadable_revisions, fits.stored.len()), (0, 1), "{fits:?}");
+}
+
+#[test]
+fn an_acroform_or_fields_that_will_not_load_at_a_later_hop_counts_its_revision_as_unreadable() {
+    let fields_hop = scan(&form_with("4 0 R", &["5 0 R", BROKEN]));
+    assert_eq!(fields_hop.unreadable_revisions, 1, "{fields_hop:?}");
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+        "5 0 R".into(),
+        BROKEN.into(),
+    ];
+    let acro_hop = scan(&assemble(&objs));
+    assert_eq!(acro_hop.unreadable_revisions, 1, "{acro_hop:?}");
+    // A second hop that names nothing is no failure.
+    assert_eq!(scan(&form_with("4 0 R", &["9 0 R"])).unreadable_revisions, 0);
+}
+
+#[test]
+fn a_widget_listed_under_a_field_of_a_covered_parent_is_read_once_under_that_field() {
+    // Widget 4 names field 5 as its parent but 5's `/Kids` leave it out; 5 hangs under listed 6.
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+        "<< /Subtype /Widget /Rect [0 0 9 9] /Parent 5 0 R /V (hunter2) >>".into(),
+        format!("<< /T (pin) /FT /Tx /Ff {PASSWORD} /Parent 6 0 R >>"),
+        "<< /T (grp) /Kids [5 0 R] >>".into(),
+    ];
+    let found = scan(&assemble(&objs));
+    assert_eq!(found.stored, vec![StoredPasswordValue { field: "grp.pin".into(), revision: 0 }], "{found:?}");
+    assert_eq!(found.unreadable_revisions, 0, "{found:?}");
 }

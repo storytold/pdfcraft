@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{DecodeBudget, Document, Object, PdfString};
-use pdfcraft_forms::{FieldKind, flags, try_get_ref};
+use pdfcraft_forms::{Field, FieldKind, flags, try_get_ref};
 
 /// The most revisions one scan opens; the rest are counted as unreadable.
 pub const MAX_REVISIONS: usize = 1024;
@@ -48,6 +48,9 @@ pub struct PasswordValueScan {
     pub unreadable_revisions: usize,
     /// Every stored value found, in revision order.
     pub stored: Vec<StoredPasswordValue>,
+    /// Zero-based revisions whose XFA datasets hold a password value, or whose form could not be
+    /// checked for one (the XFA reader does not name the fields).
+    pub xfa_revisions: Vec<usize>,
 }
 
 impl PasswordValueScan {
@@ -70,55 +73,142 @@ impl PasswordValueScan {
 /// `ends` are the revision end offsets, oldest first (`bytes[..ends[i]]` is revision `i`).
 /// `open` reads one revision's bytes, with the password the whole file was opened with so an
 /// encrypted file's revisions decrypt. The scan is read-only and never returns a value.
+///
+/// Revisions are opened newest first, so the bounds cut off the oldest history and never the file
+/// as a reader opens it.
 pub fn scan_stored_password_values<F>(bytes: &[u8], ends: &[usize], mut open: F) -> PasswordValueScan
 where
     F: FnMut(&[u8]) -> Option<Document>,
 {
     let mut scan = PasswordValueScan { revisions: ends.len(), ..PasswordValueScan::default() };
-    let mut opened = 0usize;
-    for (revision, &end) in ends.iter().enumerate() {
-        let prefix = bytes.get(..end).filter(|p| revision < MAX_REVISIONS && opened.saturating_add(p.len()) <= MAX_SCAN_BYTES);
+    let (mut opened, mut opened_bytes) = (0usize, 0usize);
+    for (revision, &end) in ends.iter().enumerate().rev() {
+        let prefix = bytes.get(..end).filter(|p| opened < MAX_REVISIONS && opened_bytes.saturating_add(p.len()) <= MAX_SCAN_BYTES);
         let Some(prefix) = prefix else {
             scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
             continue;
         };
-        opened = opened.saturating_add(prefix.len());
+        opened += 1;
+        opened_bytes = opened_bytes.saturating_add(prefix.len());
         let Some(doc) = open(prefix) else {
             scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
             continue;
         };
-        let read = pdfcraft_forms::fields_with_adopted(&doc);
-        let mut values = DecodeBudget::new(MAX_VALUE_BYTES, 0);
-        // A form read cut short has fields this scan never saw, and a value it could not look at
-        // is not one it found absent: what it found stands, and the revision is disclosed as not
-        // fully read.
-        let mut unread = read.truncated;
-        for field in read.items {
-            if field.kind != FieldKind::Text || !field.has(flags::PASSWORD) {
-                continue;
-            }
-            // The walk reports a text value of `Off` as no value; the stored `/V` is still there.
-            let stored = match stored_value(&doc, field.raw_value.as_ref(), &mut values) {
-                Stored::No => field.value.iter().any(|v| !v.is_empty()),
-                Stored::Yes => true,
-                Stored::Both => {
-                    unread = true;
-                    true
-                }
-                Stored::Unreadable => {
-                    unread = true;
-                    false
-                }
-            };
-            if stored {
-                scan.stored.push(StoredPasswordValue { field: field.name, revision });
-            }
+        scan_revision(&doc, revision, &mut scan);
+    }
+    scan.stored.sort_by_key(|s| s.revision);
+    scan.xfa_revisions.sort_unstable();
+    scan
+}
+
+/// Read one opened revision into `scan`.
+fn scan_revision(doc: &Document, revision: usize, scan: &mut PasswordValueScan) {
+    let read = pdfcraft_forms::fields_with_adopted(doc);
+    let mut values = DecodeBudget::new(MAX_VALUE_BYTES, 0);
+    // A form read cut short has fields this scan never saw, and a value it could not look at
+    // is not one it found absent: what it found stands, and the revision is disclosed as not
+    // fully read.
+    let mut unread = read.truncated;
+    for field in read.items {
+        if field.kind != FieldKind::Text || !field.has(flags::PASSWORD) {
+            continue;
         }
-        if unread {
-            scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
+        let (stored, unseen) = field_stored(doc, &field, &mut values);
+        unread |= unseen;
+        if stored {
+            scan.stored.push(StoredPasswordValue { field: field.name, revision });
         }
     }
-    scan
+    if pdfcraft_xfa::has_password_values(doc) {
+        scan.xfa_revisions.push(revision);
+    }
+    if unread {
+        scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
+    }
+}
+
+/// How many separate widgets of one field have their own `/V` read.
+const MAX_WIDGETS: usize = 1024;
+
+/// Whether a password field stores a value, and whether some of what it might store could not be
+/// read: its own `/V` (unless that is the default its author wrote, which a save restores), or the
+/// `/V` of one of its separate widgets.
+fn field_stored(doc: &Document, field: &Field, budget: &mut DecodeBudget) -> (bool, bool) {
+    let typed = field.value.iter().any(|v| !v.is_empty());
+    let (mut text, mut unread) = match stored_value(doc, field.raw_value.as_ref(), budget) {
+        // The walk reports a text value of `Off` as no value; the stored `/V` is still there.
+        Stored::No => (typed, false),
+        other => tally(&other),
+    };
+    if typed && field.value.first() == field.default.first() {
+        text = false;
+    }
+    for (n, widget) in field.widgets.iter().filter(|w| w.obj != field.obj).enumerate() {
+        if n == MAX_WIDGETS {
+            unread = true;
+            break;
+        }
+        let Ok(held) = try_get_ref(doc, widget.obj) else {
+            unread = true;
+            continue;
+        };
+        let Some(v) = held.as_dict().and_then(|d| d.get(b"V")) else { continue };
+        let (t, u) = tally(&stored_value(doc, Some(v), budget));
+        text |= t;
+        unread |= u;
+    }
+    (text, unread)
+}
+
+/// `(holds text, could not be read in full)` for a classified value.
+fn tally(s: &Stored) -> (bool, bool) {
+    match s {
+        Stored::Yes => (true, false),
+        Stored::No => (false, false),
+        Stored::Unreadable => (false, true),
+        Stored::Both => (true, true),
+    }
+}
+
+/// The revision ends to scan, and whether the file's earlier revisions could not be listed.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct RevisionPlan {
+    /// Oldest first; the last is the file as a reader opens it.
+    pub ends: Vec<usize>,
+    /// The reader rebuilt the file's index, so its earlier revisions are not listed and not scanned.
+    pub history_unlisted: bool,
+}
+
+/// The ends to scan for a file whose reader listed `listed` (`Document::revision_ends`) and says
+/// whether it rebuilt the index (`Document::reconstructed`). A rebuilt file, or one whose list is
+/// empty, is scanned as one revision. An update the list leaves out because it has no `%%EOF` (a
+/// `startxref` follows the last listed end) is scanned too, as the last revision: it is what a
+/// reader opens.
+pub fn plan_revisions(bytes: &[u8], listed: Vec<usize>, reconstructed: bool) -> RevisionPlan {
+    let mut ends = listed;
+    match ends.last().copied() {
+        None => ends.push(bytes.len()),
+        Some(last) => {
+            if bytes.get(last..).is_some_and(|tail| tail.windows(STARTXREF.len()).any(|w| w == STARTXREF)) {
+                ends.push(bytes.len());
+            }
+        }
+    }
+    RevisionPlan { ends, history_unlisted: reconstructed }
+}
+
+const STARTXREF: &[u8] = b"startxref";
+
+impl PasswordValueScan {
+    /// Record that earlier revisions could not be listed: at least one revision was not read.
+    pub fn note_unlisted_history(&mut self) {
+        self.unreadable_revisions = self.unreadable_revisions.max(1);
+    }
+
+    /// Whether the revision a reader opens has XFA data holding a password.
+    pub fn xfa_in_latest(&self) -> bool {
+        self.revisions.checked_sub(1).is_some_and(|last| self.xfa_revisions.contains(&last))
+    }
 }
 
 /// How much text of stored values one revision's scan decodes in all (the form reader's own limit

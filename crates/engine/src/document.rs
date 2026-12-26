@@ -3,6 +3,7 @@
 use std::sync::{Arc, OnceLock};
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
+use pdfcraft_redact::revision_passwords;
 use pdfcraft_render::{DocInfo, RenderConfig, RenderPool};
 
 use crate::history::Editor;
@@ -891,7 +892,7 @@ impl Document {
     /// Password-field values the saved file still stores in any of its revisions: field names and
     /// revision numbers, never the values. Reads the file as saved, not unsaved edits, because
     /// only a saved revision holds anything.
-    pub fn stored_password_values(&self) -> pdfcraft_redact::revision_passwords::PasswordValueScan {
+    pub fn stored_password_values(&self) -> revision_passwords::PasswordValueScan {
         // The saved file opens with the passwords it was saved under, not the working ones an
         // unsaved Protect or RemoveProtection has changed.
         let bytes = self.file_bytes();
@@ -899,8 +900,14 @@ impl Document {
         let open_shared = |b: Arc<Vec<u8>>| pdfcraft_cos::Document::open_with_password(b, password).ok();
         let open = |b: &[u8]| open_shared(Arc::new(b.to_vec()));
         // A file that does not open, or opens with no saved revision to list, is one revision.
-        let ends = open_shared(bytes.clone()).map(|d| d.revision_ends()).filter(|e| !e.is_empty()).unwrap_or_else(|| vec![bytes.len()]);
-        pdfcraft_redact::revision_passwords::scan_stored_password_values(&bytes, &ends, open)
+        let first = open_shared(bytes.clone());
+        let listed = first.as_ref().map(|d| d.revision_ends()).unwrap_or_default();
+        let plan = revision_passwords::plan_revisions(&bytes, listed, first.as_ref().is_some_and(|d| d.reconstructed()));
+        let mut scan = revision_passwords::scan_stored_password_values(&bytes, &plan.ends, open);
+        if plan.history_unlisted {
+            scan.note_unlisted_history();
+        }
+        scan
     }
 
     /// Verification: faux redactions (opaque covers over extractable text) and redaction

@@ -6170,7 +6170,7 @@ status = "partial"
 commands = []
 tools = ["doc_stored_passwords"]
 evidence = ["crates/redact/src/tests/revision_passwords.rs::a_value_an_earlier_revision_stores_is_found_after_a_later_one_withholds_it", "crates/automation/tests/it/stored_passwords.rs::an_earlier_revision_that_stores_a_password_value_is_named_and_the_value_is_not"]
-notes = "Not an Acrobat panel: ISO 32000-1 12.7.4.3 says a reader should not store a password field's value, and an incremental update leaves an earlier revision's value in the file. doc_stored_passwords names the field and the revision, never the value; a revision that cannot be opened (or past the scan's bounds) is counted as unreadable. Headless only for now, no panel; the removal is Remove Hidden Information followed by a full save."
+notes = "Not an Acrobat panel: ISO 32000-1 12.7.4.3 says a reader should not store a password field's value, and an incremental update leaves an earlier revision's value in the file. doc_stored_passwords names the field and the revision, never the value; a revision that cannot be opened, was read only in part, or lies past the scan's bounds (the newest are read first) is counted as unreadable, and so is a file whose index had to be rebuilt. XFA form data is reported per revision without field names. Headless only for now, no panel; a full rewrite, such as doc_save to a new path, removes the superseded revisions."
 
 [[feature]]
 id = "protect.sanitize"

@@ -96,4 +96,5 @@ fn a_file_with_one_revision_and_no_password_value_reports_none() {
     let found = ok(&mut a, "doc_stored_passwords", json!({ "doc": doc }));
     assert_eq!(found["revisions"], 1, "{found}");
     assert_eq!(found["stored"], json!([]), "{found}");
+    assert_eq!((&found["xfa_revisions"], &found["xfa_in_latest"]), (&json!([]), &json!(false)), "{found}");
 }

@@ -665,21 +665,24 @@ fn chain_unloadable(doc: &Document, o: &Object) -> bool {
             Ok(held) => next = Object::as_ref(&held),
         }
     }
-    false
+    // The chain is longer than a read follows: what it ends in is unread, unless it ends in
+    // nothing (a free slot or another generation reads as null).
+    next.is_some_and(|r| !try_get_ref(doc, r).is_ok_and(|held| matches!(&*held, Object::Null)))
 }
 
 /// Mirrors the references `Document::resolve` follows after the first (craft-pdf).
 const CHAIN_HOPS: usize = 32;
 
-/// Whether the `/AcroForm` or its `/Fields` is an indirect object that would not load.
+/// Whether the `/AcroForm` or its `/Fields` is an indirect object, at any hop of a chain of
+/// references, that would not load.
 fn form_object_unloadable(doc: &Document) -> bool {
     let Some(root) = doc.root() else { return false };
     let Some(af) = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) else { return false };
-    if af.as_ref().is_some_and(|r| unloadable(doc, r)) {
+    if chain_unloadable(doc, &af) {
         return true;
     }
     let fields = doc.resolve(&af).as_dict().and_then(|a| a.get(b"Fields").cloned());
-    fields.and_then(|f| f.as_ref()).is_some_and(|r| unloadable(doc, r))
+    fields.is_some_and(|f| chain_unloadable(doc, &f))
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its

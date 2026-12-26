@@ -249,6 +249,8 @@ impl Automation {
             "unreadable_revisions": scan.unreadable_revisions,
             "in_latest": scan.in_latest().count(),
             "in_superseded": scan.in_superseded().count(),
+            "xfa_revisions": scan.xfa_revisions.iter().map(|r| r + 1).collect::<Vec<_>>(),
+            "xfa_in_latest": scan.xfa_in_latest(),
             "stored": stored,
         }))
     }

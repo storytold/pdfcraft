@@ -792,7 +792,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "doc_stored_passwords",
             "Find stored password values",
-            "Password text fields whose value an earlier saved revision of the file still stores (a save that withholds the value leaves the earlier revision as it was). Returns the field name and revision number of each, never the value: `revisions`, `unreadable_revisions` (revisions that could not be opened, so their fields are unknown), `in_latest` and `in_superseded` counts, and `stored` as {field, revision (1 = oldest), latest}. A superseded revision can be removed only by a full rewrite (Remove Hidden Information, then Save As).",
+            "Password text fields whose value a saved revision of the file still stores (a save that withholds the value leaves the earlier revision as it was). Returns the field name and revision number of each, never the value: `revisions`, `unreadable_revisions` (revisions that could not be opened, or were read only in part, so `stored` may miss fields of theirs; a file whose index had to be rebuilt counts at least one, because its earlier revisions cannot be listed), `in_latest` and `in_superseded` counts, `stored` as {field, revision (1 = oldest), latest}, and `xfa_revisions` / `xfa_in_latest` (revisions whose XFA form data holds a password, or whose form could not be checked for one; the fields are not named). A superseded revision is removed only by a full rewrite, such as doc_save to a new path.",
         )
         .ro()
         .with(schema(json!({ "doc": doc() }), &["doc"])),
