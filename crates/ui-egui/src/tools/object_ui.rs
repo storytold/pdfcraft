@@ -156,6 +156,17 @@ impl ObjectSelection {
         }
     }
 
+    /// The pictures the menu of picture `hit` on `page` acts on: all those selected together when it
+    /// is one of them, else it alone.
+    pub(crate) fn pictures_selected(&self, images: &[pdfcraft_engine::PageImage], page: usize, hit: usize) -> Vec<usize> {
+        let selected: Vec<usize> = self
+            .selection()
+            .filter(|(on, _)| *on == page)
+            .map(|(_, targets)| targets.into_iter().filter(|t| t.kind == ObjectKind::Image && t.index < images.len()).map(|t| t.index).collect())
+            .unwrap_or_default();
+        if selected.contains(&hit) { selected } else { vec![hit] }
+    }
+
     /// Edit text's input is blocked: a dialog, the palette, another window or another tab has it.
     pub(crate) fn input_blocked(&self) -> bool {
         self.input_blocked
@@ -976,6 +987,19 @@ pub(crate) fn move_error(error: &pdfcraft_engine::EditError) -> String {
         "text used as a clipping path cannot be moved in a group" => tl!("Text used as a clipping path cannot be moved with this selection.").into(),
         _ => tl!("These objects could not be moved. Select them again and try a smaller move.").into(),
     }
+}
+
+/// The one edit that gives the pictures `indexes` of `page` their own proportions back; `None` when
+/// none of them is out of them.
+pub(crate) fn restore_proportions(page: usize, images: &[pdfcraft_engine::PageImage], indexes: &[usize]) -> Option<Edit> {
+    let edits: Vec<Edit> = indexes
+        .iter()
+        .filter_map(|&index| {
+            let change = pdfcraft_engine::ImageEdit::Transform(images.get(index)?.restore_proportions()?);
+            Some(Edit::EditPageImage { page, index, change })
+        })
+        .collect();
+    (!edits.is_empty()).then(|| Edit::Batch { label: "Restore original proportions".into(), edits })
 }
 
 /// The heavy accent outline round each selected object, which sets it apart from the thin neutral boxes of

@@ -6000,6 +6000,14 @@ fn editing_page_images_through_tools() {
     assert_eq!(r["undo"], "Move image");
     let moved = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"].clone();
     assert_eq!(moved, json!([5.0, 5.0, 25.0, 35.0]));
+    // A stretched picture gets its pixels' proportions back, once.
+    ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "move", "rect": [5, 5, 95, 25] }));
+    let moved = ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"].clone();
+    let restore = json!({ "doc": made, "page": 1, "image": 1, "action": "restore_proportions" });
+    ok(&mut a, "image_edit", restore.clone());
+    assert_ne!(ok(&mut a, "page_images", json!({ "doc": made, "page": 1 }))["images"][0]["rect"], moved);
+    assert!(matches!(a.call("image_edit", &restore), Err(ToolError::InvalidArgs(_))));
+    ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "move", "rect": [5, 5, 25, 35] }));
     // Crop keeps part of it in place: the placement stays, visible_rect says what shows.
     let r = ok(&mut a, "image_edit", json!({ "doc": made, "page": 1, "image": 1, "action": "crop", "rect": [10, 10, 25, 30] }));
     assert_eq!(r["undo"], "Crop image");

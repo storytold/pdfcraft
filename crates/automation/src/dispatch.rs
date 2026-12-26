@@ -518,6 +518,13 @@ impl Automation {
                         "bring_forward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::BringForward),
                         "send_backward" => ImageEdit::Arrange(pdfcraft_engine::ArrangeOrder::SendBackward),
                         "remove_crop" => ImageEdit::RemoveCrop,
+                        "restore_proportions" => ImageEdit::Transform(
+                            self.doc(&a)?
+                                .page_images(page)
+                                .get(index)
+                                .and_then(pdfcraft_engine::PageImage::restore_proportions)
+                                .ok_or_else(|| ToolError::InvalidArgs("the image already has its original proportions".into()))?,
+                        ),
                         "ungroup" => ImageEdit::Ungroup,
                         "opacity" => ImageEdit::Opacity(
                             a.get("opacity")

@@ -13,6 +13,7 @@ use craft::ui::contract::{Access, Bind, Common, Component, Cx, MeasureCx, PaintU
 use craft::ui::display::Divider;
 use craft::ui::menu::{Menu, MenuIcon, MenuIconRow, MenuItem};
 use craft::ui::primitives::Serials;
+use craft::ui::runtime::env::Env;
 use craft::ui::style::{ComponentStyle, Metrics, StyleCx};
 
 pub(crate) use pdfcraft_content::Matrix;
@@ -270,6 +271,20 @@ pub(crate) fn picture_controls(
     edit
 }
 
+/// Whether the button went down on a side of the box rather than on a corner or inside it, as
+/// `hit` (the box's own hit test) tells it. Asked in the pass of the press alone and remembered, so a
+/// page that scrolls under the drag doesn't change the answer.
+fn side_pressed(ui: &egui::Ui, hit: impl FnOnce(Pos2, &StyleCx<'_>) -> Option<BoxPart>) -> bool {
+    let id = ui.scope_id().with("picture side handle");
+    let Some(at) = ui.input(|i| if i.pointer.primary_pressed() { i.pointer.press_origin() } else { None }) else {
+        return ui.data(|d| d.get_temp(id)).unwrap_or(false);
+    };
+    let env = Env::of(ui);
+    let side = matches!(hit(at, &StyleCx::of_env(ui.ctx(), &env)), Some(BoxPart::Edge(_)));
+    ui.data_mut(|data| data.insert_temp(id, side));
+    side
+}
+
 fn box_controls(
     ui: &mut egui::Ui,
     body: &PageBody<'_>,
@@ -294,18 +309,21 @@ fn box_controls(
     let bounds = bounds_of(&quad);
     let visible = image.visible_rect.unwrap_or(image.rect);
     let pivot = view.to_doc(user_to_screen(xf, info, page, (visible[0] + visible[2]) * 0.5, (visible[1] + visible[3]) * 0.5));
-    let rules = BoxRules::in_mode(TransformMode::Free)
-        .with_scale(ScaleRule::LargerAxis)
-        .with_allow(BoxAllow::new(true, false, false))
-        .with_min_side(least_side(ui, placed));
-    let shown = TransformBox::new(tl!("Picture"), Bind::given(BoxState::new(quad, pivot)), bounds, 0.0)
-        .rules(rules)
-        .reference_point(false)
-        .rotate_zone(RotateZone::Knob)
-        .look(BoxLook::Document)
-        // The arrow keys nudge through the tool (`EditTextTool::key`).
-        .session_arrows(false)
-        .show_at(ui, body.rect);
+    let state = BoxState::new(quad, pivot);
+    let least = least_side(ui, placed);
+    let control = |scale| {
+        let rules = BoxRules::in_mode(TransformMode::Free).with_scale(scale).with_allow(BoxAllow::new(true, false, false)).with_min_side(least);
+        TransformBox::new(tl!("Picture"), Bind::given(state), bounds, 0.0)
+            .rules(rules)
+            .reference_point(false)
+            .rotate_zone(RotateZone::Knob)
+            .look(BoxLook::Document)
+            // The arrow keys nudge through the tool (`EditTextTool::key`).
+            .session_arrows(false)
+    };
+    // A side stretches its one axis; a corner keeps the proportions.
+    let side = side_pressed(ui, |at, style| control(ScaleRule::LargerAxis).hit_part(&state, view, body.rect, at, style));
+    let shown = control(if side { ScaleRule::Free } else { ScaleRule::LargerAxis }).show_at(ui, body.rect);
     let to_user = |p: Point| screen_to_user(xf, info, page, view.to_screen(p));
     let mut edit = None;
     for event in shown.edit.events.iter() {
@@ -800,6 +818,12 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
     }
     if item(ui, true, tl!("Flip vertical")) {
         session.pending_edit = edit(E::Flip { horizontal: flip_user_axis(false, rotation) });
+    }
+    // The picture alone, or every picture of the selection it belongs to.
+    let among_selected = session.objects.pictures_selected(images, page, hit);
+    let restore = crate::object_ui::restore_proportions(page, images, &among_selected);
+    if item(ui, restore.is_some(), tl!("Restore original proportions")) {
+        session.pending_edit = restore;
     }
     let _ = Menu::submenu_row(ui, tl!("Arrange image"), |ui, _| {
         use pdfcraft_engine::ArrangeOrder as A;

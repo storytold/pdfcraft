@@ -20181,3 +20181,40 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     set_image_content(&mut doc, 0, &[b"q 200 0 0 100 100 100 cm /Im0 Do Q /Pattern cs /P scn 0 0 10 10 re f"]);
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
+
+/// Restoring proportions keeps a stretched picture's centre and first side and sets the other from
+/// its own proportions: the pixels' for an image, an even scale for a form; turned ones along their
+/// own axes.
+#[test]
+fn restoring_proportions_undoes_a_stretch() {
+    let sides = |m: [f64; 6]| (m[0].hypot(m[1]), m[2].hypot(m[3]));
+    let content = "q 4 0 0 2 100 100 cm /Fm0 Do Q";
+    let form_page = Document::open(Arc::new(
+        format!(
+            "%PDF-1.7\n1 0 obj\n<< /Type /Catalog /Pages 2 0 R >>\nendobj\n2 0 obj\n<< /Type /Pages /Kids [3 0 R] /Count 1 >>\nendobj\n\
+             3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /XObject << /Fm0 5 0 R >> >> >>\nendobj\n\
+             4 0 obj\n<< /Length {} >>\nstream\n{content}\nendstream\nendobj\n\
+             5 0 obj\n<< /Type /XObject /Subtype /Form /BBox [0 0 60 30] /Length 14 >>\nstream\n0 0 60 30 re f\nendstream\nendobj\n\
+             trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n",
+            content.len()
+        )
+        .into_bytes(),
+    ))
+    .unwrap();
+    // A form is in proportion when its placement scales both axes alike.
+    // The turned one: 30 degrees, then 300 by 100.
+    let turned = "q 259.8076211353316 150 -50 86.60254037844386 200 200 cm /Im0 Do Q";
+    for (mut doc, ratio) in [(image_page_with("q 300 0 0 100 100 100 cm /Im0 Do Q"), 2.0), (image_page_with(turned), 2.0), (form_page, 1.0)] {
+        let before = images::page_images(&doc, 0).unwrap().remove(0);
+        let t = before.restore_proportions().expect("stretched");
+        images::change_image(&mut doc, 0, 0, &images::ImageChange::Transform(t)).unwrap();
+        let after = images::page_images(&doc, 0).unwrap().remove(0);
+        let (width, height) = sides(after.matrix);
+        assert!((width / height - ratio).abs() < 1e-6, "{width} by {height}");
+        assert!((width - sides(before.matrix).0).abs() < 1e-6, "the width stays");
+        let centre = |r: [f64; 4]| [(r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0];
+        let (from, to) = (centre(before.rect), centre(after.rect));
+        assert!((from[0] - to[0]).abs() < 1e-6 && (from[1] - to[1]).abs() < 1e-6, "{from:?} {to:?}");
+        assert!(after.restore_proportions().is_none(), "nothing left to restore");
+    }
+}

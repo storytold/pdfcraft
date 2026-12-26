@@ -71,6 +71,32 @@ impl PageImage {
         })
     }
 
+    /// The transform (user space, applied after the placement) that gives the picture back its own
+    /// proportions, keeping its centre and width: a raster image's are its pixels', a form's the
+    /// ones it has when its placement scales both axes alike. `None` when it already has them.
+    pub fn restore_proportions(&self) -> Option<[f64; 6]> {
+        let (placement, own) = if self.is_form {
+            (self.draw_matrix, 1.0)
+        } else if self.width > 0 && self.height > 0 {
+            (self.matrix, f64::from(self.width) / f64::from(self.height))
+        } else {
+            return None;
+        };
+        let [a, b, c, d, ..] = placement;
+        let det = a * d - b * c;
+        // The factor on the second axis that makes the sides stand in the picture's own ratio.
+        let k = a.hypot(b) / (own * c.hypot(d));
+        if !det.is_finite() || det == 0.0 || !k.is_finite() || k <= 0.0 || (k - 1.0).abs() < 1e-3 {
+            return None;
+        }
+        let (xx, xy) = ((a * d - k * c * b) / det, (k - 1.0) * a * c / det);
+        let (yx, yy) = ((1.0 - k) * b * d / det, (k * d * a - b * c) / det);
+        let [x0, y0, x1, y1] = self.rect;
+        let (x, y) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0);
+        let t = [xx, yx, xy, yy, x - xx * x - xy * y, y - yx * x - yy * y];
+        t.iter().all(|v| v.is_finite()).then_some(t)
+    }
+
     /// Whether a user-space point belongs to the placed artwork and every active clip.
     pub fn contains(&self, point: [f64; 2]) -> bool {
         if !point.iter().all(|v| v.is_finite()) {

@@ -193,6 +193,7 @@ pub const BATCH_LABELS: &[&str] = &[
     field_table::LABEL,
     field_table::COPY_LABEL,
     "Style",
+    "Restore original proportions",
     crate::find_replace::REPLACE_ALL,
 ];
 

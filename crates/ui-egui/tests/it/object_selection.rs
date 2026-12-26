@@ -958,3 +958,109 @@ fn several_selected_objects_each_get_the_selected_box() {
     let widest_idle = idle.iter().map(|b| b.0).fold(0.0, f32::max);
     assert!(!idle.is_empty() && selected.iter().all(|b| b.0 > widest_idle * 1.5), "{selected:?} {idle:?}");
 }
+
+/// A 400 x 500 page with a 4 x 2 pixel picture 200 by 100 at the top and another below it, under
+/// Edit text.
+fn pictures_harness(content: &str) -> Harness<'static, PdfCraftApp> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /XObject << /Im0 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Filter /ASCIIHexDecode /Length 17 >>\nstream\n3060903060903060>\nendstream"
+            .to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for (i, object) in objects.iter().enumerate() {
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "pictures.pdf", None, pdf.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// The width and height of each picture's sides, in page points.
+fn picture_sides(h: &Harness<'static, PdfCraftApp>) -> Vec<(f64, f64)> {
+    let app = h.state();
+    let images = app.session.get(app.views[0].id).unwrap().page_images(0);
+    images.iter().map(|i| (i.matrix[0].hypot(i.matrix[1]), i.matrix[2].hypot(i.matrix[3]))).collect()
+}
+
+fn right_click(h: &mut Harness<'static, PdfCraftApp>, p: Pos2) {
+    h.hover_at(p);
+    h.run_steps(2);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+    }
+    h.run_steps(6);
+}
+
+/// A corner keeps a picture's proportions, a side stretches its one axis, and the menu brings the
+/// pixels' proportions back as one undo step.
+#[test]
+fn a_side_handle_stretches_a_picture_and_the_menu_restores_it() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 200 0 0 100 100 300 cm /Im0 Do Q");
+    let p = at(&h, 200.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    let (a, b) = (at(&h, 300.0, 150.0), at(&h, 340.0, 150.0));
+    drag(&mut h, a, b);
+    let (width, height) = picture_sides(&h)[0];
+    assert!(width > 225.0 && (height - 100.0).abs() < 0.5, "the right side stretches the width alone: {width} by {height}");
+    let (a, b) = (at(&h, 340.0, 200.0), at(&h, 372.0, 215.0));
+    drag(&mut h, a, b);
+    let (wider, taller) = picture_sides(&h)[0];
+    assert!(taller > height + 5.0 && (wider / taller - width / height).abs() < 0.01, "a corner keeps the ratio: {wider} by {taller}");
+    let p = at(&h, 200.0, 150.0);
+    right_click(&mut h, p);
+    h.get_by_label("Restore original proportions").click();
+    h.run_steps(6);
+    let (restored_width, restored_height) = picture_sides(&h)[0];
+    assert!((restored_width / restored_height - 2.0).abs() < 1e-6 && (restored_width - wider).abs() < 1e-6, "{restored_width} {restored_height}");
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    let (w, hgt) = picture_sides(&h)[0];
+    assert!((w - wider).abs() < 1e-6 && (hgt - taller).abs() < 1e-6, "one undo step: {w} {hgt}");
+}
+
+/// A side is grabbed anywhere along it, not only at the handle in its middle.
+#[test]
+fn a_side_grabbed_off_its_middle_stretches_one_axis() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 200 0 0 100 100 300 cm /Im0 Do Q");
+    let p = at(&h, 200.0, 150.0);
+    click(&mut h, p, Modifiers::NONE);
+    let (a, b) = (at(&h, 150.0, 200.0), at(&h, 150.0, 230.0));
+    drag(&mut h, a, b);
+    let (width, height) = picture_sides(&h)[0];
+    assert!((width - 200.0).abs() < 0.5 && height > 115.0, "the bottom side stretches the height alone: {width} by {height}");
+}
+
+/// With several pictures selected the menu restores each of them in one step.
+#[test]
+fn restoring_proportions_applies_to_every_selected_picture() {
+    let _gpu = crate::gpu();
+    let mut h = pictures_harness("q 300 0 0 100 50 350 cm /Im0 Do Q q 100 0 0 150 50 100 cm /Im0 Do Q");
+    let (a, b) = (at(&h, 20.0, 20.0), at(&h, 380.0, 450.0));
+    drag(&mut h, a, b);
+    h.get_by_label("2 objects selected");
+    let p = at(&h, 200.0, 100.0);
+    right_click(&mut h, p);
+    h.get_by_label("Restore original proportions").click();
+    h.run_steps(6);
+    for (width, height) in picture_sides(&h) {
+        assert!((width / height - 2.0).abs() < 1e-6, "{width} by {height}");
+    }
+    assert!(h.execute("edit.undo"));
+    h.run_steps(4);
+    assert!(picture_sides(&h).iter().all(|(w, h)| (w / h - 2.0).abs() > 0.1), "one undo step brings both stretches back");
+}
