@@ -86,6 +86,9 @@ pub enum WidgetKind {
     Image,
     /// A date field with its Acrobat format pattern (`yyyy-mm-dd`).
     Date(String),
+    /// A number field shown through its display picture, as Acrobat's `AFNumber_Format` with
+    /// these arguments shows it.
+    Number(crate::number::NumberFormat),
     /// A time field (#8411) with its Acrobat time pattern (`h:MM tt`): it holds the time in that
     /// pattern, and the data holds it canonically (`HH:MM:SS`).
     Time(String),
