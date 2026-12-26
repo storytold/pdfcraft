@@ -8320,6 +8320,46 @@ fn detected_fields_have_no_border_or_fill() {
     assert!(look.border.is_some() && look.fill.is_some(), "{look:?}");
 }
 
+/// #10759: a printed form that reads upright through its page's `/Rotate` gets the fields it gets
+/// on a plain page, turned with it; one that was turned after it was made keeps them level with its
+/// text.
+#[test]
+fn a_form_upright_through_the_page_rotation_gets_the_same_fields() {
+    let plain = String::from_utf8(paper_form()).unwrap();
+    let content = plain.split("stream\n").nth(1).unwrap().split("\nendstream").next().unwrap();
+    let detect = |pdf: Vec<u8>, degrees: i64| {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("paper.pdf", None, Arc::new(pdf), None).unwrap();
+        if degrees != 0 {
+            s.apply(id, Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+        }
+        s.auto_detect_fields(id, &[]).unwrap();
+        let d = s.get(id).unwrap();
+        let info = &d.info.pages[0];
+        let shown = |r: [f64; 4]| {
+            let (a, b) = (info.user_to_view(r[0] as f32, r[1] as f32), info.user_to_view(r[2] as f32, r[3] as f32));
+            [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
+        };
+        d.form.iter().map(|f| (f.name.clone(), f.kind, shown(f.widgets[0].rect), f.widgets[0].rotation)).collect::<Vec<_>>()
+    };
+    let expected = detect(paper_form(), 0);
+    assert!(expected.len() >= 4, "{expected:?}");
+    for (degrees, w, h, turned) in [(90, 300, 420, "0 1 -1 0 300 0"), (180, 420, 300, "-1 0 0 -1 420 300"), (270, 300, 420, "0 -1 1 0 0 420")] {
+        let found = detect(paper_form_with(w, h, &format!("q {turned} cm {content} Q")), degrees);
+        assert_eq!(found.len(), expected.len(), "/Rotate {degrees}: {found:?}");
+        for (f, e) in found.iter().zip(&expected) {
+            assert_eq!((&f.0, f.1, f.3), (&e.0, e.1, degrees), "/Rotate {degrees}");
+            assert!(f.2.iter().zip(e.2).all(|(a, b)| (a - b).abs() < 1.0), "/Rotate {degrees}: {f:?} is where {e:?} is");
+        }
+        let sideways = detect(paper_form(), degrees);
+        assert_eq!(
+            sideways.iter().map(|f| (&f.0, f.3)).collect::<Vec<_>>(),
+            expected.iter().map(|e| (&e.0, 0)).collect::<Vec<_>>(),
+            "/Rotate {degrees}"
+        );
+    }
+}
+
 fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
     let objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
