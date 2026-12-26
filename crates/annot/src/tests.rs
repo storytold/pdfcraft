@@ -2533,6 +2533,20 @@ fn a_stated_link_border_is_drawn_for_display_only() {
     assert_eq!(set_appearance(&mut doc, ObjRef::new(3, 0)), Err(AnnotError::Unsupported("Link".into())));
 }
 
+/// A link whose `/Subtype` is given by reference was skipped before its border was read.
+#[test]
+fn a_link_named_by_reference_gets_its_border() {
+    let doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        b"<< /Type /Annot /Subtype 5 0 R /Rect [40 700 200 730] /Border [0 0 2] >>",
+        b"/Link",
+    ]);
+    let shown = with_missing_appearances(&doc).expect("a border");
+    assert!(ap_content(&shown, &list(&shown, 0)[0]).contains(" re S"));
+}
+
 /// The display drawing carries the link's `/OC`, still a reference to the layer, so the renderer
 /// hides the border while that layer is off. The layers' own states are not read here.
 #[test]

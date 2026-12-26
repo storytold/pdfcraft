@@ -440,14 +440,15 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
                 continue;
             }
             let d = annot_dict(doc, r);
-            if matches!(d.name(b"Subtype"), None | Some(b"Widget" | b"Popup")) {
+            // A link's `/Subtype` may be given by reference (ISO 32000-2 §7.3.10).
+            let link = d.get(b"Subtype").is_some_and(|s| doc.resolve(s).as_name() == Some(b"Link"));
+            if !link && matches!(d.name(b"Subtype"), None | Some(b"Widget" | b"Popup")) {
                 continue;
             }
             let has_normal = d.get(b"AP").is_some_and(|ap| doc.resolve(ap).as_dict().is_some_and(|ap| ap.contains(b"N")));
             if has_normal {
                 continue;
             }
-            let link = d.name(b"Subtype") == Some(b"Link");
             let layer = if link { d.get(b"OC").cloned() } else { None };
             let d = if link { appearance::border_entries(&d) } else { d };
             let crop = is_drawn_from_points(doc, &d)
