@@ -1235,6 +1235,24 @@ pub fn focus_template() -> String {
     )
 }
 
+/// A drop-down whose scripts record the order in which the list opens.
+pub fn choice_open_template() -> String {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <field name="city" w="2in" h="0.3in">
+  <ui><choiceList open="userControl"/></ui>
+  <items><text>Oslo</text><text>Bergen</text></items>
+  <event activity="preOpen"><script contentType="application/x-javascript">log.rawValue = "before";</script></event>
+  <event activity="postOpen"><script contentType="application/x-javascript">log.rawValue = log.rawValue + " after";</script></event>
+ </field>
+ <field name="log" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform>
+</template>
+</xdp:xdp>"#
+        .into()
+}
+
 /// A form whose two draws link their pictures instead of embedding them: `.\logo.png`, which the
 /// PDF keeps in its `XFAImages` name tree (a [`tiny_png`], under a `Kids` node, as producers
 /// split the tree), and `.\missing.png`, which it doesn't (XFA 3.3 pp. 257–258).

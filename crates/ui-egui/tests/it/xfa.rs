@@ -258,6 +258,24 @@ fn an_xfa_click_is_kept_when_the_view_changes_while_it_asks() {
     until(&mut h, "the answer is used", |h| qty(h) == "0");
 }
 
+#[test]
+fn xfa_dropdown_opens_once_per_visit_and_runs_both_scripts_in_order() {
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::choice_open_template()));
+    crate::support::settle(&mut h);
+    for _ in 0..2 {
+        click_field(&mut h, "city");
+        h.run_steps(3);
+        h.get_by_label("Bergen");
+        let app = h.state();
+        let doc = app.session.get(app.views[0].id).unwrap();
+        let log = doc.form.iter().find(|f| f.name == "log").unwrap();
+        assert_eq!(log.value, ["before after"], "{:?}", app.js_console.log);
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+        assert!(h.state().views[0].session.forms.focus.is_none());
+    }
+}
+
 /// Every way the focus moves (a click, Tab, Shift+Tab, Escape) runs the field it left's exit
 /// script and the field it reached's enter script, changed or not; typing a change and tabbing
 /// out runs the exit once, not twice. A script's message shows as a notice.

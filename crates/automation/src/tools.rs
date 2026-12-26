@@ -601,7 +601,7 @@ pub fn tools() -> Vec<ToolDef> {
             json!({
                 "doc": doc(),
                 "field": { "type": "string", "description": "Field name (from form_fields)." },
-                "event": { "type": "string", "enum": ["enter", "exit"] },
+                "event": { "type": "string", "enum": ["enter", "exit", "preOpen", "postOpen"], "description": "Use preOpen and postOpen for the separate events before and after showing an XFA drop-down list." },
                 "widget": { "type": "integer", "minimum": 1, "description": "Widget of the field (1-based, default 1): a radio button of the group, or a copy of the field." },
             }),
             &["doc", "field", "event"],

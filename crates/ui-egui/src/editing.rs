@@ -1060,17 +1060,34 @@ impl PdfCraftApp {
     /// that changes the field being edited (an enter clearing a placeholder) shows in its editor
     /// ([`crate::forms_ui::refresh_draft`]), so leaving the field doesn't write the old value back.
     fn run_focus_scripts(&mut self, ctx: &egui::Context, i: usize) {
+        use pdfcraft_engine::js::FieldFocus;
         let Some(view) = self.views.get_mut(i) else { return };
         // The field's object too: moving between fields sharing a name is a move (#344 review).
         let now = view.session.forms.focus.as_ref().map(|f| (f.name.clone(), f.obj, f.widget));
-        if view.session.forms.focused == now {
+        let moved = view.session.forms.focused != now;
+        let post = if moved || view.session.forms.list_attempted {
+            view.session.forms.list_attempted = false;
+            view.session.forms.opening_list.take()
+        } else {
+            None
+        };
+        if !moved && post.is_none() {
             return;
         }
-        let left = std::mem::replace(&mut view.session.forms.focused, now.clone());
+        let left = moved.then(|| std::mem::replace(&mut view.session.forms.focused, now.clone())).flatten();
         let id = view.id;
         let edited = view.session.forms.focus.clone();
-        use pdfcraft_engine::js::FieldFocus;
-        for ((name, obj, widget), focus) in [left.map(|l| (l, FieldFocus::Exit)), now.map(|n| (n, FieldFocus::Enter))].into_iter().flatten() {
+        let pre = moved && edited.as_ref().is_some_and(|f| f.list_open) && self.session.get(id).is_some_and(|doc| doc.info.xfa.is_some());
+        if pre {
+            view.session.forms.opening_list = now.clone();
+        }
+        let events = [
+            post.map(|f| (f, FieldFocus::PostOpen)),
+            left.map(|f| (f, FieldFocus::Exit)),
+            now.clone().filter(|_| moved).map(|f| (f, FieldFocus::Enter)),
+            now.filter(|_| pre).map(|f| (f, FieldFocus::PreOpen)),
+        ];
+        for ((name, obj, widget), focus) in events.into_iter().flatten() {
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
