@@ -8143,6 +8143,21 @@ fn js_get_page_box_reads_effective_boxes_without_editing_the_document() {
 }
 
 #[test]
+fn js_get_page_rotation_reads_the_latest_document_without_an_edit() {
+    let (mut s, id) = session_with(2);
+    let script = "JSON.stringify([this.getPageRotation(), this.getPageRotation(1)])";
+    let out = s.run_javascript(id, script, None).expect("script runs");
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("[0,0]"));
+    s.apply(id, Edit::RotatePages { pages: vec![1], degrees: -90 }).expect("rotate second page");
+    let before = s.get(id).unwrap().can_undo().map(str::to_owned);
+    let out = s.run_javascript(id, script, None).expect("script runs after rotation");
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("[0,270]"));
+    assert_eq!(s.get(id).unwrap().can_undo(), before.as_deref(), "reading rotation creates no undo step");
+}
+
+#[test]
 fn automatic_field_scripts_cannot_print() {
     use pdfcraft_forms::{FieldEvent, Scripts};
     let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();

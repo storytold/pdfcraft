@@ -258,6 +258,22 @@ fn exec_menu_item(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(JsValue::undefined())
 }
 
+/// A zero-based page argument, defaulting to the first page when omitted.
+fn page_index(value: JsValue, ctx: &mut Context, method: &str) -> JsResult<usize> {
+    if value.is_undefined() {
+        return Ok(0);
+    }
+    let invalid = || error(format!("{method} page must be a non-negative in-range integer"));
+    if !value.is_number() {
+        return Err(invalid());
+    }
+    let page = value.to_number(ctx)?;
+    if !page.is_finite() || page < 0.0 || page.fract() != 0.0 || page >= usize::MAX as f64 {
+        return Err(invalid());
+    }
+    Ok(page as usize)
+}
+
 /// Return a page box in Acrobat's rotated-user-space order: left, top, right, bottom.
 fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let name = arg(args, 0);
@@ -274,19 +290,7 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         "Art" | "ArtBox" => 4,
         _ => return Err(error("getPageBox box name must be Media, Crop, Trim, Bleed, or Art")),
     };
-    let page_value = arg(args, 1);
-    let page = if page_value.is_undefined() {
-        0
-    } else {
-        if !page_value.is_number() {
-            return Err(error("getPageBox page must be a non-negative in-range integer"));
-        }
-        let page = page_value.to_number(ctx)?;
-        if !page.is_finite() || page < 0.0 || page.fract() != 0.0 || page >= usize::MAX as f64 {
-            return Err(error("getPageBox page must be a non-negative in-range integer"));
-        }
-        page as usize
-    };
+    let page = page_index(arg(args, 1), ctx, "getPageBox")?;
     let (rect, rotation, crop) = {
         let h = host(ctx)?.borrow();
         let boxes = h.doc.page_boxes.get(page).ok_or_else(|| error("getPageBox page is outside the document"))?;
@@ -298,6 +302,13 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
         return Err(error("getPageBox returned non-finite coordinates"));
     }
     Ok(JsArray::from_iter(rotated.into_iter().map(JsValue::from), ctx).into())
+}
+
+/// The effective clockwise rotation of a page, as exposed by the document snapshot.
+fn get_page_rotation(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let page = page_index(arg(args, 0), ctx, "getPageRotation")?;
+    let rotation = host(ctx)?.borrow().doc.page_rotations.get(page).copied().ok_or_else(|| error("getPageRotation page is outside the document"))?;
+    Ok(JsValue::from(rotation as f64))
 }
 
 /// Write a bounded line to the script console.
@@ -545,7 +556,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -554,6 +565,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
+        ("getPageRotation", 1, NativeFunction::from_fn_ptr(get_page_rotation)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
