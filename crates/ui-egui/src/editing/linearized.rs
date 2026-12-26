@@ -138,11 +138,11 @@ mod tests {
         assert!(reason.contains("digitally signed"), "the reason is readable: {reason}");
         app.posted_notices.clear();
         assert!(!app.execute(&ctx, "file.save_linearized"));
+        let notices = format!("{:?}", app.posted_notices);
         h.run_steps(2);
+        assert!(notices.contains("digitally signed"), "the refusal is said: {notices}");
         assert!(files.requests().is_empty(), "no question is asked");
         assert!(files.written().is_empty(), "nothing is written");
-        let notices = format!("{:?}", h.state().posted_notices);
-        assert!(notices.contains("digitally signed"), "the refusal is said: {notices}");
     }
 
     #[test]
