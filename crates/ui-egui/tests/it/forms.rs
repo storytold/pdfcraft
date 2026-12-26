@@ -754,6 +754,65 @@ fn page_keys_still_work_with_a_check_box_or_radio_button_focused() {
     assert_eq!((focused(&h), value(&h, "pick")), (None, vec!["B".to_string()]));
 }
 
+/// Turns the mouse wheel down by `points` over the middle of the window, where the pages are.
+fn wheel_down(h: &mut Harness<'static, PdfCraftApp>, points: f32) {
+    h.hover_at(h.ctx.content_rect().center());
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -points),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::default(),
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(12);
+}
+
+/// #10073: a focused check box or radio button was scrolled back into view in every pass, so the wheel and Page Down
+/// stopped at it and the fields further down could not be reached. Its own keys still bring it back.
+#[test]
+fn the_page_scrolls_past_a_focused_check_box_or_radio_button() {
+    for (name, key) in [("agree", egui::Key::Space), ("pick", egui::Key::ArrowRight)] {
+        for by_key in [false, true] {
+            let mut h = check_box_harness();
+            // Page 1 is taller than the window, so it is still in view with the field scrolled out of it.
+            let ctx = h.ctx.clone();
+            h.state_mut().set_option(&ctx, "zoom", "300").unwrap();
+            h.run_steps(6);
+            h.key_press(egui::Key::Home);
+            h.run_steps(12);
+            click_field(&mut h, name, 0);
+            assert!(field_in_window(&h, name), "{name} starts in view");
+            assert_eq!(focused(&h), Some((name.into(), 0)));
+            let before = value(&h, name);
+            if by_key {
+                h.key_press(egui::Key::PageDown);
+                h.run_steps(12);
+            } else {
+                for _ in 0..20 {
+                    if field_in_window(&h, name) {
+                        wheel_down(&mut h, 40.0);
+                    }
+                }
+            }
+            assert!(!field_in_window(&h, name), "{name}, by key {by_key}: the page scrolls past the field");
+
+            h.key_press(key);
+            h.run_steps(12);
+            assert_ne!(value(&h, name), before, "{name}: the key changes the field");
+            assert!(field_in_window(&h, name), "{name}, by key {by_key}: which is shown again");
+        }
+    }
+}
+
+/// Whether the first widget of the field `name` lies in the part of the window the pages are in.
+fn field_in_window(h: &Harness<'static, PdfCraftApp>, name: &str) -> bool {
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let field = doc.form.iter().find(|f| f.name == name).unwrap();
+    pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, field, 0)
+        .is_some_and(|rect| h.ctx.content_rect().shrink(60.0).contains_rect(rect))
+}
+
 #[test]
 fn tabbing_into_a_filled_field_selects_it_so_typing_replaces() {
     let mut h = harness();

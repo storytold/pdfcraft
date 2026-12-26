@@ -885,6 +885,37 @@ fn expanding_all_tools_from_edit_puts_edit_text_down() {
 }
 
 #[test]
+fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
+    use craft::behavior::dock::{PanelPlace, PanelState};
+    use pdfcraft_ui_egui::side_panels::{PanelId, dock_method};
+
+    let mut h = harness(|app| {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(app, "ui.dock.apply", &params).unwrap().unwrap();
+        assert!(matches!(app.dock.layout().place(&PanelId::Bookmarks), Some(PanelPlace::Node(_))));
+        let pdf = String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageMode /UseOutlines");
+        app.open_bytes(&egui::Context::default(), "outline.pdf", None, pdf.into_bytes()).unwrap();
+    });
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let check_notices = |h: &Harness<'_, PdfCraftApp>| {
+        let notices = support::shown_notices(h);
+        assert!(!notices.iter().any(|n| n.contains("The dock does not allow")), "{notices:?}");
+    };
+    check_notices(&h);
+    let before = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks is docked");
+    assert!(matches!(before, PanelPlace::Node(_)));
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(3);
+    assert_ne!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    h.state_mut().choose_right_panel(Some(RightPanel::Bookmarks));
+    h.run_steps(3);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let after = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks reopened");
+    assert_eq!(after, before);
+    check_notices(&h);
+}
+
+#[test]
 fn opening_a_pdf_shows_comments_and_bookmarks() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     // Documents with comments open on the Comments panel, like Acrobat.
@@ -2867,6 +2898,51 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.run_steps(3);
     // The watermark question is open on the dialog host: its Cancel is on screen.
     h.get_by_label("Cancel");
+}
+
+/// A menu row takes `&` as the mark of its shortcut letter, so a label or a name that holds one is escaped.
+#[test]
+fn menus_keep_the_ampersand_of_labels_and_names() {
+    let mut h = harness(|app| {
+        for name in ["Q&A.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).expect("fixture opens");
+        }
+        let group = app.create_tab_group("R&D & more".into(), pdfcraft_ui_egui::TabGroupColor::Blue);
+        app.add_tab_to_group(0, group);
+    });
+    let menu_row = |h: &Harness<'static, PdfCraftApp>, label: &str| h.query_by_role_and_label(egui::accesskit::Role::MenuItem, label).is_some();
+    support::outside_menus(&h, "Edit").click();
+    h.run_steps(3);
+    h.get_by_label("Header and footer").click();
+    h.run_steps(3);
+    for label in ["Add header & footer…", "Update header & footer…", "Remove header & footer"] {
+        assert!(menu_row(&h, label), "{label}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Add tab to group").click();
+    h.run_steps(3);
+    assert!(menu_row(&h, "● R&D & more"));
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+
+    assert!(h.execute("page.combine"));
+    h.run_steps(3);
+    h.get_by_label("Add open documents").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Q&A.pdf").click();
+    h.run_steps(3);
+    h.get_by_label("Grid view").click();
+    h.run_steps(3);
+    // The document's tab has the same name.
+    h.get_by(|n| n.role() != egui::accesskit::Role::Tab && n.label().as_deref() == Some("Q&A.pdf")).click_secondary();
+    h.run_steps(3);
+    assert!(menu_row(&h, "Remove Q&A.pdf"));
 }
 
 /// #8989: the editable page label is centred in its rail field without changing navigation,

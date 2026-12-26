@@ -8,6 +8,7 @@ use std::collections::HashSet;
 
 use craft::behavior::{EditEvent, Flow, IconId, SelectionChange, keyed};
 use craft::host::target::WindowState;
+use craft::keymap::mnemonic::literal;
 use craft::platform::open::CAN_REVEAL;
 use craft::ui::buttons::Button;
 use craft::ui::contract::overlay::Dismiss;
@@ -486,7 +487,7 @@ fn show_tab_context_menu(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place,
     let menu = Menu::context(tl!("Tab").to_string(), response).open(Bind::bound(&mut open)).show(ui, |ui, _| {
         let group_label = |g: &crate::tab_group::TabGroup| {
             let label = if g.title.is_empty() { tl!(g.color.name()) } else { g.title.as_str() };
-            format!("● {label}")
+            literal(&format!("● {label}"))
         };
 
         // Grouping options (Edge standard)
