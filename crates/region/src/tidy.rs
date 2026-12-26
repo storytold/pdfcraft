@@ -7,9 +7,9 @@
 
 use pdfcraft_cos::{Document, Object};
 
-/// Page keys that point at other pages, other content or a picture of the whole page.
-const PAGE_KEYS: &[&[u8]] =
-    &[b"TrimBox", b"BleedBox", b"ArtBox", b"Annots", b"Thumb", b"B", b"AA", b"Metadata", b"PieceInfo", b"LastModified", b"AF"];
+/// The only page keys the one-page file keeps. Anything else may point at other pages or content
+/// (`/DPart`, `/VP`, `/PresSteps`, `/AA`, `/B`, `/Annots`, thumbnails and so on).
+const PAGE_KEEP: &[&[u8]] = &[b"Type", b"Parent", b"MediaBox", b"CropBox", b"Resources", b"Contents", b"Rotate", b"UserUnit", b"Group"];
 
 /// Catalog keys that name destinations, names, actions or documents beyond the one page.
 const CATALOG_KEYS: &[&[u8]] = &[
@@ -94,14 +94,15 @@ pub(crate) fn hide_widgets(doc: &mut Document) -> Result<(), String> {
     doc.update_dict(page.obj, |d| d.set(b"Annots".to_vec(), Object::Array(kept))).map_err(|e| e.to_string())
 }
 
-/// Set the page's boxes to `area`, and drop what else it lists that is not content.
+/// Set the page's boxes to `area`, and drop every page entry that is not content.
 pub(crate) fn frame_page(doc: &mut Document, area: [f64; 4]) -> Result<(), String> {
     let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
     doc.update_dict(page.obj, |d| {
         d.set(b"MediaBox".to_vec(), crate::rect_object(area));
         d.set(b"CropBox".to_vec(), crate::rect_object(area));
-        for k in PAGE_KEYS {
-            d.remove(k);
+        let extra: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.as_slice().to_vec()).filter(|k| !PAGE_KEEP.contains(&k.as_slice())).collect();
+        for k in extra {
+            d.remove(k.as_slice());
         }
     })
     .map_err(|e| e.to_string())

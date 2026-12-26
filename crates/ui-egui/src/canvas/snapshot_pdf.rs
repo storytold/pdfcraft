@@ -40,6 +40,8 @@ impl PdfCraftApp {
         let request =
             PickRequest { directory: folder, ..PickRequest::save("snapshot-pdf").file_name(format!("{stem} area.pdf")).filter("PDF", &["pdf"]) };
         let flatten_error = report.flatten_error;
+        // Read before the picker opens: the tab may be closed by the time a file is chosen.
+        let zone = self.attachment_zone(id).map(<[u8]>::to_vec);
         if self.host.files().browser_saves() {
             // The browser saves through the service's own save, which has no path to check; the
             // host is told this is a new file, not a save of the open one.
@@ -47,7 +49,7 @@ impl PdfCraftApp {
             self.save_file(request, bytes.to_vec(), move |app, _, picked| app.area_pdf_delivered(&picked, flatten_error.as_deref()));
             return;
         }
-        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, &bytes, flatten_error.as_deref()));
+        self.pick_first(request, None, move |app, _, path| app.write_area_pdf(&path, &bytes, flatten_error.as_deref(), zone.as_deref()));
     }
 
     /// Say what the browser's save did with the area.
@@ -61,16 +63,14 @@ impl PdfCraftApp {
         match flatten_error {
             None if downloaded => self.notify_fmt("Downloaded {name}", &[("name", &name)]),
             None => self.notify_fmt("Saved the area to {path}", &[("path", &name)]),
-            Some(why) => self.notify_fmt(
-                "Saved the area to {path}, but its comments and form fields could not be drawn into it and were left out: {e}",
-                &[("path", &name), ("e", why)],
-            ),
+            Some(why) if downloaded => self.notify_fmt("Downloaded {name}, but {e}", &[("name", &name), ("e", why)]),
+            Some(why) => self.notify_fmt("Saved the area to {path}, but {e}", &[("path", &name), ("e", why)]),
         }
     }
 
     /// Write the cut to `path` and say what happened. No open document is the target: the area
     /// would replace the whole file, and leave that tab stale.
-    fn write_area_pdf(&mut self, path: &Path, bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>) {
+    fn write_area_pdf(&mut self, path: &Path, bytes: &Arc<Vec<u8>>, flatten_error: Option<&str>, zone: Option<&[u8]>) {
         let shown = path.display().to_string();
         // Read now, not when the picker opened: a Save As meanwhile may have moved a document here.
         let open: Vec<PathBuf> = self.views.iter().filter_map(|v| self.session.get(v.id)?.path.clone()).map(PathBuf::from).collect();
@@ -80,12 +80,16 @@ impl PdfCraftApp {
         if let Err(e) = self.host.files().write(path, bytes, WriteIntent::SaveAs) {
             return self.notify_fmt("Couldn't write {name}: {e}", &[("name", &shown), ("e", &e.to_string())]);
         }
+        // The area of an attachment's tab is as untrusted as the attachment (#7888).
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(zone) = zone {
+            Self::mark_written(path, zone);
+        }
+        #[cfg(target_arch = "wasm32")]
+        let _ = zone;
         match flatten_error {
             None => self.notify_fmt("Saved the area to {path}", &[("path", &shown)]),
-            Some(why) => self.notify_fmt(
-                "Saved the area to {path}, but its comments and form fields could not be drawn into it and were left out: {e}",
-                &[("path", &shown), ("e", why)],
-            ),
+            Some(why) => self.notify_fmt("Saved the area to {path}, but {e}", &[("path", &shown), ("e", why)]),
         }
     }
 }

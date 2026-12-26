@@ -437,6 +437,8 @@ fn shapes_and_shadings_across_the_edge_do_not_refuse_the_export() {
     for (what, content, resources) in [
         ("a shading over the page", "/S sh", shading),
         ("a shading in a clip", "q 30 30 300 300 re W n /S sh Q", shading),
+        ("a shading under a page-sized matrix", "q 600 0 0 600 0 0 cm /S sh Q", shading),
+        ("a shading under a large matrix and odd edges", "q 792 0 0 792 0.3 0.7 cm /S sh Q", shading),
         ("a pattern", "/Pattern cs /P scn 30 30 40 40 re f 30 90 300 40 re f", "/Pattern << /P 7 0 R >>"),
     ] {
         let r = extract_region(&open(page_with(content, resources, &[cell])), 0, AREA);
@@ -521,7 +523,8 @@ fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
         .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
         .build();
     let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
-    assert!(report.flatten_error.is_some(), "{report:?}");
+    let why = report.flatten_error.clone().expect("the comment is left out");
+    assert!(why.contains("comments") && !why.contains("form fields"), "only the comment is named: {why}");
     assert_eq!((report.flattened, report.annotations_dropped), (1, 1), "{report:?}");
 }
 
@@ -550,4 +553,85 @@ fn a_picture_that_stays_keeps_the_colour_space_it_names() {
     let spaces = res.as_dict().and_then(|d| d.get(b"ColorSpace")).map(|c| out.resolve(c));
     let spaces = spaces.as_deref().and_then(Object::as_dict).expect("the colour spaces stay");
     assert!(spaces.contains(b"CS1") && !spaces.contains(b"CS2"), "only the one a picture names stays");
+}
+
+#[test]
+fn page_entries_that_name_other_content_do_not_travel_along() {
+    for (what, extra, secret) in [
+        ("a document part naming another page", "/DPart << /Type /DPart /Start 15 0 R /End 15 0 R >>", "OTHERPAGETEXT"),
+        ("a viewport", "/VP [<< /Type /Viewport /BBox [0 0 10 10] /Name (VIEWPORTSECRET) >>]", "VIEWPORTSECRET"),
+        ("navigation steps", "/PresSteps << /Type /NavNode /NA << /S /URI /URI (http://example.test/PRESSECRET) >> /Next 15 0 R >>", "PRESSECRET"),
+        ("an unknown key", "/XPrivate << /Page 15 0 R /Note (PRIVATENOTE) >>", "PRIVATENOTE"),
+    ] {
+        let (out, _) = extract_region(&open(fixture(extra)), 0, AREA).unwrap();
+        let saved = saved_text(&out);
+        assert!(!contains(&saved, secret), "{what}: {secret} is in the saved file");
+        assert!(!contains(&saved, "OTHERPAGETEXT"), "{what}: the other page is in the saved file");
+        assert_eq!(pdfcraft_organize::page_count(&out).unwrap(), 1, "{what}");
+    }
+}
+
+#[test]
+fn the_layers_a_page_keeps_stay_in_the_panel_order() {
+    let (out, _) = extract_region(&open(fixture("")), 0, AREA).unwrap();
+    let root = out.get(out.root().unwrap());
+    let props = out.resolve(root.as_dict().unwrap().get(b"OCProperties").unwrap());
+    let config = out.resolve(props.as_dict().unwrap().get(b"D").unwrap());
+    let order = out.resolve(config.as_dict().unwrap().get(b"Order").expect("the order stays"));
+    assert_eq!(order.as_array().unwrap().len(), 1, "only the layer still drawn is listed");
+}
+
+#[test]
+fn a_refusal_names_the_proofs_reasons_and_not_the_strip_it_checked() {
+    let proof = pdfcraft_redact::Proof {
+        entries: Vec::new(),
+        surfaces: Vec::new(),
+        failures: vec![
+            "page 1 region [0.0, 0.0, 10.0, 10.0]: a shading still paints inside the region".into(),
+            "page 1 region [5.0, 5.0, 9.0, 9.0]: a shading still paints inside the region".into(),
+            "the output could not be read back".into(),
+        ],
+    };
+    let text = super::unchecked_reason(&proof);
+    assert_eq!(text, "a shading still paints inside the region; the output could not be read back");
+    let empty = pdfcraft_redact::Proof { entries: Vec::new(), surfaces: Vec::new(), failures: Vec::new() };
+    assert!(super::unchecked_reason(&empty).contains("0 place(s) not searched"));
+}
+
+#[test]
+fn a_picture_that_cannot_be_cleared_is_removed_whole_and_counted() {
+    let masked = "/Type /XObject /Subtype /Image /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /Mask [0 0]";
+    let (out, report) =
+        extract_region(&open(page_with("q 80 0 0 80 150 200 cm /Im Do Q", "/XObject << /Im 7 0 R >>", &[(masked, "INSIDE!!OUTSIDE!")])), 0, AREA)
+            .unwrap();
+    assert_eq!(report.images_removed_whole, 1, "{report:?}");
+    assert!(!contains(&saved_text(&out), "INSIDE!!OUTSIDE!"));
+}
+
+#[test]
+fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (0 g /Helv 12 Tf) >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>")
+        .stream("", "0 0 1 rg 30 100 40 40 re f")
+        .obj("<< /Type /Annot /Subtype /FreeText /Rect [30 200 150 230] /DA (0 g /Helv 12 Tf) /Contents (COMMENTWORD) /F 4 >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V <FEFF6B228FCE> /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
+        .build();
+    let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
+    let why = report.flatten_error.clone().expect("the field is left out");
+    assert!(why.contains("form fields") && !why.contains("comments"), "only the fields are named: {why}");
+    assert_eq!(report.flattened, 1, "{report:?}");
+    assert!(contains(&saved_text(&out), "COMMENTWORD"), "the comment that could be drawn is in the new page");
+}
+
+#[test]
+fn a_layer_drawn_only_through_a_form_that_the_cut_emptied_leaves_the_file() {
+    let form = ("/Type /XObject /Subtype /Form /BBox [0 0 100 40] /Resources << /Font << /F1 5 0 R >> >>", "BT /F1 12 Tf 0 10 Td (FORMTEXT) Tj ET");
+    let resources = "/Properties << /OC1 6 0 R >> /XObject << /X 7 0 R >>";
+    let layer = "/OC /OC1 BDC q 1 0 0 1 300 300 cm /X Do Q EMC";
+    let outside = cut(page_with(layer, resources, &[form]));
+    assert!(!contains(&outside, "FORMTEXT") && !contains(&outside, "USEDLAYERNAME"), "nothing of the form or its layer stays");
+    let inside = cut(page_with("/OC /OC1 BDC q 1 0 0 1 30 300 cm /X Do Q EMC", resources, &[form]));
+    assert!(contains(&inside, "FORMTEXT") && contains(&inside, "USEDLAYERNAME"), "a form that still paints keeps its layer");
 }

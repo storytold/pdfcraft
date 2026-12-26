@@ -1098,6 +1098,9 @@ impl Walk {
             return Some(op);
         }
         scope.report.images_removed += 1;
+        if !scope.covered(gs.ctm.bbox([0.0, 0.0, 1.0, 1.0])) {
+            scope.report.images_removed_whole += 1;
+        }
         piece.changed = true;
         None
     }
@@ -1448,6 +1451,7 @@ fn xobject(
                 }
                 Err(()) => {
                     scope.report.images_removed += 1;
+                    scope.report.images_removed_whole += 1;
                     out.replaced.push(name);
                     out.doomed.push(r);
                     Some(None)

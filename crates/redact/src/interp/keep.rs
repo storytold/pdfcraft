@@ -142,8 +142,9 @@ fn clip_to(keep: [f64; 4], ctm: &Matrix) -> Option<Vec<Op>> {
         .iter()
         .enumerate()
         .map(|(i, (x, y))| {
+            // Not rounded: a page matrix would scale the rounding past what the proof allows.
             let (u, v) = inverse.apply(*x, *y);
-            Op::new(if i == 0 { "m" } else { "l" }, vec![num(u), num(v)])
+            Op::new(if i == 0 { "m" } else { "l" }, vec![Object::Real(u), Object::Real(v)])
         })
         .collect();
     ops.extend(["h", "W", "n"].map(|o| Op::new(o, vec![])));

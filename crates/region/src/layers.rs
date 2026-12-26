@@ -37,13 +37,13 @@ pub(crate) fn drop_unused(doc: &mut Document) -> Result<usize, String> {
     next.remove(b"Configs");
     if let Some(d) = props.get(b"D").map(|d| doc.resolve(d)).and_then(|d| d.as_dict().cloned()) {
         let mut d = d;
-        for key in [b"ON".as_slice(), b"OFF", b"Locked"] {
+        for key in [b"ON".as_slice(), b"OFF", b"Locked", b"Order"] {
             if let Some(a) = d.get(key).map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()) {
                 d.set(key.to_vec(), Object::Array(a.into_iter().filter(|o| keep(o)).collect()));
             }
         }
-        // The order, the radio groups and the usage rules name layers the page does not use.
-        for key in [b"Order".as_slice(), b"RBGroups", b"AS"] {
+        // The radio groups and the usage rules name layers the page does not use.
+        for key in [b"RBGroups".as_slice(), b"AS"] {
             d.remove(key);
         }
         next.set(b"D".to_vec(), Object::Dict(d));

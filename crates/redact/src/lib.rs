@@ -256,6 +256,10 @@ pub struct Report {
     pub glyphs: usize,
     pub images_removed: usize,
     pub images_cleared: usize,
+    /// Of `images_removed`, the images only partly under a region (or, keeping an area, across
+    /// its edge) that could not have their pixels cleared and went whole, the part outside the
+    /// region too.
+    pub images_removed_whole: usize,
     /// JBIG2 images, anywhere in the document, stored again (as a cleared copy is) without the
     /// `/JBIG2Globals` they shared with something this removed, so those globals leave the file.
     pub images_restored: usize,
