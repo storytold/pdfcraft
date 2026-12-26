@@ -6902,6 +6902,40 @@ fn inserting_a_file_brings_its_bookmarks() {
     assert_eq!(kids, [("Annex intro", json!(2)), ("Annex table", json!(3))], "{list}");
 }
 
+/// `page_insert_file` follows Combine's whole-file rule for document-level attachments: inserting
+/// a subset of pages leaves them behind with no notice; inserting every page brings them along
+/// and reports them in `imported_attachments` and `warnings`.
+#[test]
+fn page_insert_file_carries_and_reports_attachments_only_for_whole_file() {
+    let dir = workdir("insert-attachments-scope");
+    std::fs::write(dir.join("notes.txt"), b"annex notes").unwrap();
+    let mut a = auto(&dir);
+    let annex = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "attachment_add", json!({ "doc": annex, "path": "notes.txt" }));
+    ok(&mut a, "doc_save", json!({ "doc": annex, "path": "annex.pdf" }));
+
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "attachment_add", json!({ "doc": doc, "path": "notes.txt" }));
+
+    // Partial insert (page 1 of 2-page annex.pdf): attachment stays behind, nothing reported.
+    let partial = ok(&mut a, "page_insert_file", json!({ "doc": doc, "path": "annex.pdf", "pages": [1], "at": 2 }));
+    assert!(partial.get("imported_attachments").is_none(), "{partial}");
+    assert!(partial.get("warnings").is_none(), "{partial}");
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let keys: Vec<&str> = info["attachments"].as_array().unwrap().iter().filter_map(|x| x["key"].as_str()).collect();
+    assert_eq!(keys, ["notes.txt"], "{info}");
+
+    // Whole-file insert (all pages of annex.pdf): attachment comes along (renamed on collision)
+    // and is reported in both `imported_attachments` and `warnings`.
+    let whole = ok(&mut a, "page_insert_file", json!({ "doc": doc, "path": "annex.pdf", "at": 2 }));
+    assert_eq!(whole["imported_attachments"], json!(["notes.txt (2)"]), "{whole}");
+    let warnings: Vec<&str> = whole["warnings"].as_array().unwrap().iter().filter_map(Value::as_str).collect();
+    assert!(warnings.iter().any(|w| w.contains("notes.txt (2)")), "{whole}");
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let keys: Vec<&str> = info["attachments"].as_array().unwrap().iter().filter_map(|x| x["key"].as_str()).collect();
+    assert_eq!(keys, ["notes.txt", "notes.txt (2)"], "{info}");
+}
+
 #[test]
 fn replacing_pages_through_tools() {
     let dir = workdir("replace");

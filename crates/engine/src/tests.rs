@@ -1244,6 +1244,7 @@ fn reset_layers_returns_to_the_files_visibility() {
         pages: None,
         at: 1,
         field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+        carry_attachments: true,
     };
     s.apply(id, edit).unwrap();
     let blue = s.get(id).unwrap().info.layers.iter().position(|l| l.name == "Blue").unwrap();
@@ -1411,6 +1412,7 @@ fn combine_extract_split_and_insert_from_file() {
             pages: Some(vec![1]),
             at: 1,
             field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+            carry_attachments: true,
         },
     )
     .unwrap();
@@ -1426,6 +1428,7 @@ fn combine_extract_split_and_insert_from_file() {
             pages: None,
             at: 0,
             field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+            carry_attachments: true,
         },
     );
     assert!(matches!(bad, Err(EditError::Source(_))));
@@ -1482,6 +1485,7 @@ fn insert_from_file_renames_colliding_fields_and_notes_it() {
             pages: None,
             at: 1,
             field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+            carry_attachments: true,
         },
     )
     .unwrap();
@@ -1857,6 +1861,7 @@ fn extraction_permissions_refuse_a_restricted_page_source() {
         pages: None,
         at: 1,
         field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+        carry_attachments: true,
     };
     assert!(matches!(destination.apply(dest, insert), Err(EditError::Source(_))));
     assert_eq!(destination.get(dest).unwrap().bytes, plain, "a refused insert leaves the destination untouched");
@@ -1902,6 +1907,7 @@ fn pages_under_the_same_protection_are_inserted_without_page_extraction() {
         pages: None,
         at,
         field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+        carry_attachments: true,
     };
     // Its own bytes, as Paste inserts them after a cut or copy.
     same.apply(same_id, insert("same.pdf", &bytes, 2)).unwrap();
@@ -5234,6 +5240,7 @@ fn create_and_reduce() {
             pages: None,
             at: 1,
             field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+            carry_attachments: true,
         },
     )
     .unwrap();
@@ -7933,6 +7940,7 @@ fn calculation_order_cache_refreshes_after_inserting_pages() {
             pages: None,
             at: 1,
             field_conflicts: pdfcraft_organize::FieldConflicts::Rename,
+            carry_attachments: true,
         },
         &mut cx,
     )

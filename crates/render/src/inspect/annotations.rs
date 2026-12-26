@@ -3,7 +3,7 @@ use super::model::{
     Annotation, AttachmentSource, DestView, Field, FieldKind, LayerOp, Link, LinkTarget, Popup, RemoteDestination, fill_group_text, link_replies,
     state_or_default,
 };
-use super::navigation::text_string;
+use super::navigation::{name_tree_key_text, text_string};
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId, OnceCell};
 
 /// Negative cache of failed script-stream decompressions during one structure inspection.
@@ -837,7 +837,7 @@ impl<'a> Inspector<'a> {
             Ok(n) => {
                 let Object::String(bytes, _) = self.resolve(n) else { return None };
                 // Converted as the EmbeddedFiles keys `DocInfo::attachments` lists are.
-                AttachmentSource::Document { key: spend(bytes, text_budget, text_string)? }
+                AttachmentSource::Document { key: spend(bytes, text_budget, name_tree_key_text)? }
             }
             Err(_) => {
                 let page = match self.resolve(t.get(b"P").ok()?) {

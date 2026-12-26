@@ -36,29 +36,8 @@ fn write_attachments(dst: &mut Document, entries: &mut [(Vec<u8>, Object)], uniq
     if entries.is_empty() {
         return Ok(());
     }
-    // Names are compared and numbered as text, and a renamed key keeps the encoding it came in:
-    // " (2)" is appended as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
-    // PDFDocEncoding one, so a name with an accent or Chinese letters never gets ASCII bytes
-    // appended to it and the rest of the key stays byte for byte as the file wrote it.
     if uniquify {
-        let reserved: std::collections::HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
-        let mut seen = std::collections::HashSet::new();
-        for (k, _) in entries.iter_mut() {
-            let base = key_text(k);
-            if seen.insert(base.clone()) {
-                continue;
-            }
-            let mut n = 2;
-            let suffix = loop {
-                let suffix = format!(" ({n})");
-                n += 1;
-                let text = format!("{base}{suffix}");
-                if !reserved.contains(&text) && seen.insert(text) {
-                    break suffix;
-                }
-            };
-            append_in_encoding(k, &suffix);
-        }
+        uniquify_keys(entries);
     }
     entries.sort_by(|a, b| a.0.cmp(&b.0));
     let mut names = Vec::new();
@@ -258,8 +237,35 @@ pub(super) fn add_outline(doc: &mut Document, marks: &[Mark]) -> Result<(), Orga
     Ok(())
 }
 
+/// Rename duplicate name-tree keys in place with " (2)", " (3)"… so every key is unique.
+///
+/// Names are compared and numbered as text, and a renamed key keeps the encoding it came in:
+/// " (2)" is appended as UTF-16 to a UTF-16 key (either byte order) and as bytes to a
+/// PDFDocEncoding one, so a name with an accent or Chinese letters never gets ASCII bytes
+/// appended to it and the rest of the key stays byte for byte as the file wrote it.
+pub(super) fn uniquify_keys(entries: &mut [(Vec<u8>, Object)]) {
+    let reserved: std::collections::HashSet<String> = entries.iter().map(|(k, _)| key_text(k)).collect();
+    let mut seen = std::collections::HashSet::new();
+    for (k, _) in entries.iter_mut() {
+        let base = key_text(k);
+        if seen.insert(base.clone()) {
+            continue;
+        }
+        let mut n = 2;
+        let suffix = loop {
+            let suffix = format!(" ({n})");
+            n += 1;
+            let text = format!("{base}{suffix}");
+            if !reserved.contains(&text) && seen.insert(text) {
+                break suffix;
+            }
+        };
+        append_in_encoding(k, &suffix);
+    }
+}
+
 /// A name-tree key as text: UTF-16 with either byte-order mark, else PDFDocEncoding.
-fn key_text(key: &[u8]) -> String {
+pub(crate) fn key_text(key: &[u8]) -> String {
     match key {
         [0xff, 0xfe, rest @ ..] => {
             let units: Vec<u16> = rest.as_chunks::<2>().0.iter().map(|c| u16::from_le_bytes(*c)).collect();

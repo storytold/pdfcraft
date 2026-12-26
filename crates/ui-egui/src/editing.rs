@@ -375,6 +375,15 @@ impl PdfCraftApp {
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     self.count_applied_redactions(i);
                 }
+                // The attachments an inserted file brought are said too when a warning comes first.
+                if let Some(names) = self.session.get(id).and_then(|d| {
+                    d.edit_notices.iter().skip(1).find_map(|n| match n {
+                        pdfcraft_engine::EditNotice::ImportedAttachments(names) => Some(names.clone()),
+                        _ => None,
+                    })
+                }) {
+                    self.notify(imported_attachments_message(&names));
+                }
                 let out = self.session.take_js_output(id);
                 self.handle_js(ctx, id, out);
                 Ok(())
@@ -415,6 +424,7 @@ impl PdfCraftApp {
                 pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
                     crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
                 }
+                pdfcraft_engine::EditNotice::ImportedAttachments(names) => imported_attachments_message(names),
             });
         }
     }
@@ -1014,8 +1024,9 @@ impl PdfCraftApp {
         let count = pages.len();
         // Pasting into the document the pages came from is a duplicate (or, after Cut, a move):
         // its fields keep their names. Pasting into another document renames colliding ones.
+        // Organize Paste copies pages rather than a whole file, so catalog attachments stay behind.
         let field_conflicts = if self.views[i].id == from { pdfcraft_engine::FieldConflicts::Merge } else { pdfcraft_engine::FieldConflicts::Rename };
-        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts }) {
+        if self.apply_edit(ctx, Edit::InsertPagesFrom { name, bytes, pages: Some(pages), at, field_conflicts, carry_attachments: false }) {
             self.views[i].select_pages(&(at..at + count).collect::<Vec<_>>());
         }
     }
@@ -2230,6 +2241,24 @@ fn step_typing(
     *selection = if stepped { None } else { now.selection };
     *aligns = now.aligns;
     stepped
+}
+
+/// The notice after Insert Pages from File brought document-level attachments along
+/// (`pdfcraft_engine::EditNotice::ImportedAttachments`).
+fn imported_attachments_message(names: &[String]) -> String {
+    match names {
+        [one] => crate::i18n::fmt(tl!("Inserted file brought 1 attachment: {name}"), &[("name", one.as_str())]),
+        many => {
+            let shown: Vec<&str> = many.iter().take(5).map(String::as_str).collect();
+            let more = many.len().saturating_sub(shown.len());
+            let list = if more > 0 {
+                crate::i18n::fmt(tl!("{list}, and {more} more"), &[("list", &shown.join(", ")), ("more", &more.to_string())])
+            } else {
+                shown.join(", ")
+            };
+            crate::i18n::fmt(tl!("Inserted file brought {n} attachments: {list}"), &[("n", &many.len().to_string()), ("list", &list)])
+        }
+    }
 }
 
 #[cfg(test)]

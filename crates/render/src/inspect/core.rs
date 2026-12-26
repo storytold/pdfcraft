@@ -2,7 +2,7 @@ use super::annotations::{
     FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
 };
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
-use super::navigation::text_string;
+use super::navigation::{name_tree_key_text, text_string};
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
     Structure, catch_unwind,
@@ -384,7 +384,7 @@ impl<'a> Inspector<'a> {
         };
         let initial = match collection.get(b"D").map(|o| self.resolve(o)) {
             Ok(Object::String(bytes, _)) => {
-                let name = text_string(bytes);
+                let name = name_tree_key_text(bytes);
                 attachments.iter().position(|a| matches!(&a.source, AttachmentSource::Document { key } if *key == name))
             }
             _ => None,
