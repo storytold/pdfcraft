@@ -151,13 +151,36 @@ fn date_pattern_of(doc: &Document, f: &FieldDatum) -> Option<String> {
     named(b"K", "AFDate_KeystrokeEx(").or_else(|| named(b"F", "AFDate_FormatEx("))
 }
 
-/// The time patterns of a time field PdfCraft laid out (#8411): its `AFTime_KeystrokeEx`, which
-/// it holds the time in, then its `AFTime_FormatEx`, which a time may also be typed in.
-fn time_patterns_of(doc: &Document, f: &FieldDatum) -> Option<Vec<String>> {
+/// A generated widget holds its edit pattern and also accepts the display pattern.
+/// A static widget without actions holds the visible text, so try its display pattern first.
+fn time_patterns_of(doc: &Document, f: &FieldDatum, tpl: Option<&Template>, som: &str) -> Option<Vec<String>> {
     let d = doc.get(f.obj);
     let d = d.as_dict()?;
-    // Only the fields PdfCraft generated: another form's time script says nothing of its data.
-    d.get(crate::DATE_KEY)?;
+    if d.get(crate::DATE_KEY).is_none() {
+        // Leave PDF actions in charge, including ones whose scripts we can't read.
+        if d.get(crate::pdf::SOM_KEY).is_some() || d.name(b"FT") != Some(b"Tx") {
+            return None;
+        }
+        if let Some(actions) = d.get(b"AA") {
+            let actions = doc.resolve(actions);
+            let aa = actions.as_dict()?;
+            if aa.get(b"K").is_some() || aa.get(b"F").is_some() {
+                return None;
+            }
+        }
+        let field = super::template_field(tpl?, som)?;
+        if !super::is_time_field(field) || field.data_picture.is_some() {
+            return None;
+        }
+        // Only canonical data and a clock that distinguishes morning from evening.
+        let clock = |picture: &str| {
+            let p = super::time_letters(picture)?;
+            (p.contains('M') && p.contains('h') == p.contains("tt")).then_some(p)
+        };
+        let shown = clock(field.display_picture.as_deref().or(field.picture.as_deref())?)?;
+        let edit = field.picture.as_deref().and_then(clock);
+        return Some(std::iter::once(shown).chain(edit).collect());
+    }
     let aa = doc.resolve(d.get(b"AA")?);
     let aa = aa.as_dict()?;
     let named = |key: &[u8], call: &str| -> Option<String> {
@@ -215,7 +238,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         let text = match &f.data {
             // A time goes into the data canonically (`HH:MM:SS`); text that isn't one, as typed. A
             // field still showing the time its data holds keeps that data as it is.
-            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.value_at(&path)) {
+            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f, tpl, &som) => match data().as_ref().and_then(|d| d.value_at(&path)) {
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
@@ -263,7 +286,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
-            FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
+            FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f, tpl, &som) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
                 Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
