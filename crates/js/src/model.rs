@@ -152,6 +152,11 @@ impl Event {
         }
     }
 
+    /// Interactive console input (`event.type` = "Console", `event.name` = "Exec").
+    pub fn console() -> Event {
+        Event { kind: "Console".into(), ..Self::doc("Exec") }
+    }
+
     /// A document event (`event.type` = "Doc"), e.g. Open or WillSave.
     pub fn doc(name: &str) -> Event {
         Event {
@@ -179,6 +184,9 @@ pub struct DocInfo {
     pub page: usize,
     /// Document information (`this.info.title` etc.): lower-case key, value.
     pub info: Vec<(String, String)>,
+    /// Names in the same order as the document script sources. A `None` entry exceeded the
+    /// name budget; an empty list is used by callers that supply only anonymous sources.
+    pub document_script_names: std::sync::Arc<[Option<String>]>,
     /// Effective page boxes in PDF user space, ordered media, crop, bleed, trim, art.
     pub page_boxes: Vec<[[f64; 4]; 5]>,
     /// Clockwise page rotations, normalized to 0, 90, 180 or 270 degrees.

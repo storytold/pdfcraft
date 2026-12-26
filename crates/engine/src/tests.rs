@@ -8074,6 +8074,29 @@ fn take_js_errors_leaves_the_alerts_for_take_js_output() {
 }
 
 #[test]
+fn console_events_and_named_document_initializers_have_their_own_names() {
+    let (mut s, id) = session_with(1);
+    let first = "var firstEvent=event; var firstName=event.targetName;";
+    s.apply(id, Edit::SetDocumentScript { name: "A-first".into(), script: Some(first.into()) }).unwrap();
+    s.apply(id, Edit::SetDocumentScript { name: "B-second".into(), script: Some("var secondName=event.targetName;".into()) }).unwrap();
+    let script = "[firstName,secondName,firstEvent.targetName,event.type,event.name,event.target===null,event.targetName].join('|');";
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.error, None, "{out:?}");
+    assert_eq!(out.result.as_deref(), Some("A-first|B-second|A-first|Console|Exec|true|"));
+    s.apply(id, Edit::SetDocumentScript { name: "A-first".into(), script: None }).unwrap();
+    s.apply(id, Edit::SetDocumentScript { name: "A-renamed".into(), script: Some(first.into()) }).unwrap();
+    let out = s.run_javascript(id, script, None).unwrap();
+    assert_eq!(out.result.as_deref(), Some("A-renamed|B-second|A-renamed|Console|Exec|true|"));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pending = s.start_javascript(id, script, None).unwrap();
+        let crate::js::InteractiveEvent::Complete(out) = next_event(&pending) else { panic!("the script should finish") };
+        let out = s.finish_javascript(pending, out).unwrap();
+        assert_eq!(out.result.as_deref(), Some("A-renamed|B-second|A-renamed|Console|Exec|true|"));
+    }
+}
+
+#[test]
 fn take_js_errors_reports_a_document_scripts_error_again_on_the_next_edit() {
     let helpers = "function times\\(a, b\\) { return a * b; } this.getField\\('go'\\).missingTestMethod\\(\\);";
     let mut s = Session::new().with_clock(|| 1_700_000_000);

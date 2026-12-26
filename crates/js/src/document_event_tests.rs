@@ -51,3 +51,22 @@ fn a_fresh_format_run_restores_the_document_before_switching_to_the_field() {
     assert_eq!(out.error, None);
     assert_eq!(out.value, "Blue:18");
 }
+
+#[test]
+fn a_fresh_run_keeps_document_script_names_aligned_after_refusals() {
+    let doc = DocInfo { document_script_names: Arc::from([Some("refused".into()), Some("β helpers".into()), None]), ..Default::default() };
+    let scripts = vec![" ".repeat(crate::run::MAX_SCRIPT_BYTES + 1), "var namedEvent=event;".into(), "var nextEvent=event;".into()];
+    let out = crate::run(
+        "[namedEvent.targetName,nextEvent.targetName,event.type,event.name,event.target===null].join('|');",
+        &Event::console(),
+        &doc,
+        &[],
+        &scripts,
+        Default::default(),
+    );
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("β helpers||Console|Exec|true"));
+    assert_eq!(out.doc_errors.len(), 2);
+    assert!(out.doc_errors[0].starts_with("document script 1:"));
+    assert!(out.doc_errors[1].starts_with("document script 3:"));
+}

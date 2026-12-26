@@ -115,11 +115,12 @@ impl ScriptSession {
 pub(crate) struct Realm {
     context: Option<crate::Context>,
     scripts: Vec<String>,
+    script_names: Arc<[Option<String>]>,
 }
 impl Realm {
     /// Create an empty isolated realm; the first job initializes its document scripts.
     fn new() -> Self {
-        Self { context: None, scripts: Vec::new() }
+        Self { context: None, scripts: Vec::new(), script_names: Default::default() }
     }
     /// Validate sources, initialize once when needed, and execute this job in the retained document realm.
     fn run(&mut self, job: Job) -> Outcome {
@@ -153,7 +154,7 @@ impl Realm {
         if job.doc_scripts.len() > 1024 || job.doc_scripts.iter().try_fold(0usize, |n, s| n.checked_add(s.len())).is_none_or(|n| n > 1 << 20) {
             return failed("document scripts exceed their budget".into());
         }
-        let initialize = self.context.is_none() || self.scripts != job.doc_scripts;
+        let initialize = self.context.is_none() || self.scripts != job.doc_scripts || self.script_names != job.doc.document_script_names;
         if initialize {
             self.context = match crate::Context::builder().host_hooks(std::rc::Rc::new(crate::run::NoCodeFromStrings)).build() {
                 Ok(mut c) => {
@@ -163,6 +164,7 @@ impl Realm {
                 Err(e) => return failed(e.to_string()),
             };
             self.scripts = job.doc_scripts.clone();
+            self.script_names = job.doc.document_script_names.clone();
         }
         let mut skipped = Vec::new();
         let scripts: Vec<_> = job
@@ -308,7 +310,10 @@ impl Realm {
     /// function it was given, in the realm that set it (#169).
     fn fire(&mut self, job: Job, id: u32) -> Outcome {
         let idle = |timers: Vec<crate::Timer>| Outcome { rc: true, realm_untouched: true, timers, ..Default::default() };
-        let Some(ctx) = self.context.as_mut().filter(|_| self.scripts == job.doc_scripts) else { return idle(Vec::new()) };
+        let Some(ctx) = self.context.as_mut().filter(|_| self.scripts == job.doc_scripts && self.script_names == job.doc.document_script_names)
+        else {
+            return idle(Vec::new());
+        };
         let Some(code) = crate::timers::due(ctx, id) else { return idle(crate::timers::report(ctx)) };
         let (script, call) = match code {
             crate::timers::Code::Source(source) => {

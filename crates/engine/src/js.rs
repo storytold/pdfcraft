@@ -573,11 +573,31 @@ impl JsRunner {
         let pages = pdfcraft_model::pages(cos);
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
+        // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
+        // Keep them in the file and in Document JavaScripts, but do not initialize an
+        // AcroForm context with them: a viewer-compatibility alert would be misleading.
+        // Packets alone are not enough: static XFA and an unlaid-out shell keep their scripts.
+        let xfa_active = xfa && pdfcraft_xfa::existing_layout(cos).is_some();
+        let scripts = if xfa_active { Vec::new() } else { pdfcraft_forms::document_scripts_named(cos) };
+        // Names are retained with the snapshot, within the same one-MiB allowance used for
+        // document script sources. Report a refused name when its initializer runs.
+        let mut name_bytes = 1usize << 20;
+        let (names, doc_scripts): (Vec<_>, Vec<_>) = scripts
+            .into_iter()
+            .map(|(name, source)| {
+                let name = name_bytes.checked_sub(name.len()).map(|left| {
+                    name_bytes = left;
+                    name
+                });
+                (name, source)
+            })
+            .unzip();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
+            document_script_names: names.into(),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),
             page_rotations: pages.iter().map(|page| page.rotation(cos)).collect(),
             xfa,
@@ -588,12 +608,6 @@ impl JsRunner {
             icon_versions: Default::default(),
             layers: Vec::new(),
         };
-        // Once XFA owns the form, the PDF container's scripts belong to its fallback view.
-        // Keep them in the file and in Document JavaScripts, but do not initialize an
-        // AcroForm context with them: a viewer-compatibility alert would be misleading.
-        // Packets alone are not enough: static XFA and an unlaid-out shell keep their scripts.
-        let xfa_active = xfa && pdfcraft_xfa::existing_layout(cos).is_some();
-        let doc_scripts = if xfa_active { Vec::new() } else { pdfcraft_forms::document_scripts(cos) };
         JsRunner {
             doc,
             doc_scripts,
@@ -1230,7 +1244,8 @@ impl Session {
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, &cos, f, &runner.doc)).collect::<Vec<_>>());
         let event = match target {
             Some(t) => pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field(event_name.unwrap_or("Mouse Up"), t, "") },
-            None => pdfcraft_js::Event::doc(event_name.unwrap_or("Console")),
+            None if opening => pdfcraft_js::Event::doc(event_name.unwrap_or("Open")),
+            None => event_name.map_or_else(pdfcraft_js::Event::console, pdfcraft_js::Event::doc),
         };
         let calculations = calculation_scripts(&cos, &fields);
         let runtime = doc.js_runtime.clone();
@@ -1956,10 +1971,11 @@ impl Session {
         let states = std::sync::Arc::new(fields.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect::<Vec<_>>());
         let job = pdfcraft_js::session::Job {
             script: script.into(),
-            event: target.map_or_else(
-                || pdfcraft_js::Event::doc("Console"),
-                |t| pdfcraft_js::Event { will_commit: false, target_id, ..pdfcraft_js::Event::field("Mouse Up", t, "") },
-            ),
+            event: target.map_or_else(pdfcraft_js::Event::console, |t| pdfcraft_js::Event {
+                will_commit: false,
+                target_id,
+                ..pdfcraft_js::Event::field("Mouse Up", t, "")
+            }),
             doc: runner.doc,
             fields: states.clone(),
             doc_scripts: runner.doc_scripts,
