@@ -19,8 +19,8 @@ pub enum PageOutcome {
     Removed { this_app: bool },
     /// The page has no invisible text.
     NoRecognizedText,
-    /// The page has invisible text that cannot all be taken off without changing what shows. The
-    /// page was left as it was.
+    /// The page has invisible text that cannot all be taken off without changing what shows, or
+    /// its content could not be read whole. The page was left as it was.
     Refused,
 }
 
@@ -71,7 +71,8 @@ impl RemoveReport {
 impl Session {
     /// What [`Self::remove_recognized_text`] would do to `pages` (0-based; empty: every page),
     /// changing nothing. A page out of range is an error. Works on a document that cannot be
-    /// changed too, so a person can be told what is there before being told it cannot go.
+    /// changed too, so a person can be told what is there before being told it cannot go; one
+    /// that cannot be read for editing at all has every page refused, not reported as clear.
     pub fn check_recognized_text(&self, id: DocId, pages: &[usize]) -> Result<RemoveReport, EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         let count = doc.info.pages.len();

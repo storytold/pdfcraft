@@ -44,7 +44,7 @@ impl InvisibleTextRemoved {
 /// What a page's invisible text allows ([`invisible_text`]).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum InvisibleText {
-    /// The page has none.
+    /// The page has none, and all of its content was read.
     None,
     /// All of it can be taken off ([`remove_invisible_text`]).
     Removable,
@@ -229,14 +229,15 @@ pub fn can_remove_invisible_text(doc: &Document, page: usize) -> bool {
 }
 
 /// Take the invisible text off page `page` (0-based), as the module describes. Nothing to take
-/// off is no error: the count says so. Invisible text that can't go without what shows (see
-/// [`can_remove_invisible_text`]) is an error, and the page is left as it is: a new layer added
-/// over a part of the old one would hold its words twice.
+/// off is no error: the count says so. Invisible text that can't go without what shows, and a
+/// page whose content could not be read whole (see [`can_remove_invisible_text`]), are errors,
+/// and the page is left as it is: a new layer added over a part of the old one would hold its
+/// words twice.
 pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<InvisibleTextRemoved, EditError> {
     let plan = plan(doc, page)?;
     if plan.kept > 0 {
         return Err(EditError::Invalid(
-            "some of the page's invisible text is drawn together with what shows, so the earlier recognition can't be taken off".into(),
+            "the page's invisible text can't all be taken off: some of it is drawn together with what shows, or the page's content could not be read whole".into(),
         ));
     }
     if plan.edits.is_empty() {

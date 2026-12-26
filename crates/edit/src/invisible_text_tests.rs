@@ -304,6 +304,7 @@ fn content_not_read_whole_with_no_shows_found_is_not_none() {
     let mut damaged = page("", &[]);
     damaged.set(at, crate::tests::damaged_flate(b"q Q\n", b"BT /F1 9 Tf 3 Tr 10 700 Td (lost) Tj ET"));
     assert_eq!(invisible_text(&damaged, 0), InvisibleText::Stays);
+    assert!(remove_invisible_text(&mut damaged, 0).is_err(), "nothing is taken off a page not read whole");
     let mut unread = page("", &[]);
     let mut dict = pdfcraft_cos::Dict::new();
     dict.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
