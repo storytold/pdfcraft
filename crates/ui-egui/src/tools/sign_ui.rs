@@ -631,7 +631,7 @@ impl PdfCraftApp {
 
     /// Sign as ▸ Choose image…: answered only into the signing dialog that asked.
     pub(crate) fn pick_sign_graphic_image(&mut self) {
-        let request = PickRequest::open(FilePurpose::SignGraphic.key()).filter(tl!("Image"), &["png", "jpg", "jpeg"]);
+        let request = PickRequest::open(FilePurpose::SignGraphic.key()).filter(tl!("Image"), &["png", "jpg", "jpeg", "svg"]);
         self.pick_first(request, None, |app: &mut Self, _: &egui::Context, path: PathBuf| {
             if app.sign_draft.is_none() {
                 return;

@@ -6523,6 +6523,23 @@ fn fill_sign_text_border_is_saved_and_validated() {
 }
 
 #[test]
+fn svg_initials_through_tools_are_transparent_after_save() {
+    let dir = workdir("svg-initials");
+    let svg = br#"<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 120 40"><path d="M40 10 H80 V30 H40 Z"/></svg>"#;
+    std::fs::write(dir.join("mark.svg"), svg).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_create", json!({"from": "blank", "width": 200, "height": 300}))["doc"].as_u64().unwrap();
+    ok(&mut a, "fill_sign_add", json!({"doc": doc, "page": 1, "type": "initials", "at": [20, 120], "path": "mark.svg"}));
+    ok(&mut a, "doc_save", json!({"doc": doc, "path": "signed.pdf"}));
+    let doc = ok(&mut a, "doc_open", json!({"path": "signed.pdf"}))["doc"].as_u64().unwrap();
+    let output = a.call("page_render", &json!({"doc": doc, "page": 1, "dpi": 72})).unwrap();
+    let Content::Png { data, .. } = &output[0] else { panic!() };
+    let (width, _, pixels) = decode_rgba(data);
+    assert_eq!(rgba_at(width, &pixels, 25, 120), [255, 255, 255, 255]);
+    assert_eq!(rgba_at(width, &pixels, 56, 120), [0, 0, 0, 255]);
+}
+
+#[test]
 fn image_signatures_through_tools_preserve_transparency_and_survive_save() {
     let dir = workdir("image-signatures");
     let rgba: Vec<u8> = (0..40)
