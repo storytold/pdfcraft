@@ -78,6 +78,18 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let do_not_scroll_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::Text { JsValue::from(f.do_not_scroll) } else { JsValue::undefined() });
+    let do_not_scroll_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if kind_of(c, name)? != FieldType::Text {
+                return Err(error("doNotScroll applies to text fields"));
+            }
+            let on = arg(args, 0).to_boolean();
+            write(c, name, |f| f.do_not_scroll = on)?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let display_get = getter!(ctx, n, |f, _c| JsValue::from(f.display));
     let display_set = {
         fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
@@ -382,6 +394,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("name"), Some(fname), None, rw)
         .accessor(js_string!("readonly"), Some(readonly_get), Some(readonly_set), rw)
         .accessor(js_string!("required"), Some(required_get), Some(required_set), rw)
+        .accessor(js_string!("doNotScroll"), Some(do_not_scroll_get), Some(do_not_scroll_set), rw)
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
