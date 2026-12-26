@@ -2931,7 +2931,7 @@ fn visible_appearance_text_helvetica_cannot_draw_is_refused() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let shown = pdfcraft_sign::Appearance { reason: true, location: true, ..pdfcraft_sign::Appearance::default() };
     let chinese = SignOptions { reason: Some("同意此文件".into()), appearance: shown.clone(), ..opts() };
-    let missing = SignOptions { reason: Some("\u{10ffff}".into()), ..chinese.clone() };
+    let missing = SignOptions { reason: Some("Approved\r\n\u{10ffff}".into()), ..chinese.clone() };
     let err = pdfcraft_sign::sign(&open(&fixture()), &id, &missing).unwrap_err().to_string();
     assert!(err.contains("U+10FFFF") && err.contains("the reason") && err.contains("sign without a visible appearance"), "{err}");
     let located = SignOptions { location: Some("\u{10ffff}".into()), appearance: shown, ..opts() };
@@ -2965,6 +2965,13 @@ fn visible_appearance_shows_the_cjk_signer_name_and_validates() {
         assert!(error.contains("signer's name") && error.contains("U+"), "{error}");
         return;
     }
+    let missing = SignOptions {
+        reason: Some("Approved\n\u{10ffff}".into()),
+        appearance: pdfcraft_sign::Appearance { reason: true, date: false, labels: false, ..Default::default() },
+        ..opts()
+    };
+    let err = pdfcraft_sign::sign(&open(&fixture()), &id, &missing).unwrap_err().to_string();
+    assert!(err.contains("U+10FFFF") && err.contains("the reason"), "{err}");
     let signed = signed.unwrap();
     let (content, _) = appearance_of(&signed, "Signature1");
     let ops = pdfcraft_content::parse(content.as_bytes()).ops;

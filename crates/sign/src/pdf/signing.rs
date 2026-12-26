@@ -519,23 +519,37 @@ fn appearance(doc: &mut Document, rect: [f64; 4], turn: i64, name: &str, cert: &
         let labels =
             || opts.appearance_labels.fields().into_iter().zip(drawn).filter(|&(_, on)| a.labels && on).map(|((field, text), _)| (field, text));
         needs_unicode = details().any(|(_, s)| first_undrawable(s).is_some());
-        if let Some((what, text)) =
-            details().find(|(_, s)| first_undrawable(s).is_some() && !pdfcraft_fonts::embedding::covers(pdfcraft_fonts::INTER_REGULAR, s))
-        {
-            cjk_face = pdfcraft_fonts::CRAFT_FONTS
-                .iter()
-                .filter(|f| f.index == 0 && f.scripts.iter().any(|s| matches!(*s, "Hans" | "Hant" | "Hani" | "Jpan" | "Hang" | "Kore")))
-                .find(|f| details().chain(labels()).all(|(_, s)| pdfcraft_fonts::embedding::covers(f.bytes, s)));
+        let inter = pdfcraft_fonts::INTER_REGULAR;
+        let covers = pdfcraft_fonts::embedding::covers;
+        if needs_unicode && !details().all(|(_, s)| covers(inter, s)) {
+            let candidates = || {
+                pdfcraft_fonts::CRAFT_FONTS
+                    .iter()
+                    .filter(|f| f.index == 0 && f.scripts.iter().any(|s| matches!(*s, "Hans" | "Hant" | "Hani" | "Jpan" | "Hang" | "Kore")))
+            };
+            cjk_face = candidates().find(|f| details().chain(labels()).all(|(_, s)| covers(f.bytes, s)));
             if cjk_face.is_none() {
-                let c = text
-                    .chars()
-                    .find(|c| !pdfcraft_fonts::embedding::covers(pdfcraft_fonts::INTER_REGULAR, c.encode_utf8(&mut [0; 4])))
-                    .unwrap_or('?');
-                return Err(SignError::Unsupported(format!(
-                    "no available signature font covers the displayed text including \"{}\" (U+{:04X}) in {what}; sign without a visible appearance, or leave {what} out of it",
-                    c.escape_debug(),
-                    u32::from(c)
-                )));
+                // A field requiring a different face may be drawable on its own.
+                // Name a character only if none of the eligible faces can draw it.
+                for (what, text) in details().chain(labels()) {
+                    if covers(inter, text) {
+                        continue;
+                    }
+                    for c in text.chars() {
+                        let mut buf = [0; 4];
+                        let glyph = c.encode_utf8(&mut buf);
+                        if !covers(inter, glyph) && !candidates().any(|f| covers(f.bytes, glyph)) {
+                            return Err(SignError::Unsupported(format!(
+                                "no available signature font covers \"{}\" (U+{:04X}) in {what}; sign without a visible appearance, or leave {what} out of it",
+                                c.escape_debug(),
+                                u32::from(c)
+                            )));
+                        }
+                    }
+                }
+                return Err(SignError::Unsupported(
+                    "no single signature font covers all the displayed text; show fewer details or sign without a visible appearance".into(),
+                ));
             }
         }
         if let Some((field, c)) = labels().find_map(|(field, text)| first_undrawable(text).map(|c| (field, c))) {
