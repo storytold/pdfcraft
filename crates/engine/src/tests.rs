@@ -18254,6 +18254,36 @@ fn script_objects_survive_incremental_save_but_not_a_full_rewrite() {
 }
 
 #[test]
+fn script_filesize_follows_the_saved_bytes_not_unsaved_edits() {
+    let mut session = Session::new().with_clock(|| 1_700_000_000);
+    let bytes = Arc::new(scripted_form());
+    let original_len = bytes.len();
+    let id = session.open("sized.pdf", None, bytes, None).unwrap();
+    let read_size = |session: &mut Session| {
+        let out = session.run_javascript(id, "this.filesize = -1; this.filesize;", None).unwrap();
+        assert!(out.error.is_none(), "{out:?}");
+        out.result.expect("the document reports its file size").parse::<usize>().unwrap()
+    };
+    assert_eq!(read_size(&mut session), original_len);
+    session.run_javascript(id, "getField('price').value = '17';", None).unwrap();
+    let saved = session.save_bytes(id).unwrap();
+    assert_ne!(saved.len(), original_len, "the edit changes the output file size");
+    assert_eq!(read_size(&mut session), original_len, "even preparing a save leaves the file size alone");
+    let saved_len = saved.len();
+    session.mark_saved(id, saved, None).unwrap();
+    assert_eq!(read_size(&mut session), saved_len);
+    session.undo(id).unwrap();
+    assert_eq!(read_size(&mut session), saved_len, "undo changes the working graph, not the saved file");
+
+    session
+        .apply(id, Edit::SetFieldScript { name: "total".into(), event: "calculate".into(), script: Some("event.value = this.filesize;".into()) })
+        .unwrap();
+    session.apply(id, Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text("27".into()) }).unwrap();
+    let total = session.get(id).unwrap().form.iter().find(|field| field.name == "total").unwrap();
+    assert_eq!(total.value, [saved_len.to_string()], "field-triggered calculations also see the saved file");
+}
+
+#[test]
 fn calculate_now_applies_format_script_to_updated_appearance() {
     let mut session = Session::new().with_clock(|| 1_700_000_000);
     let id = session.open("calculate-format.pdf", None, Arc::new(scripted_form()), None).unwrap();

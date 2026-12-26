@@ -553,6 +553,7 @@ impl JsRunner {
         let mut current = Self::new(cos, &self.doc.file_name, self.doc.runtime_highlight);
         current.doc.zoom = self.doc.zoom;
         current.doc.page = self.doc.page;
+        current.doc.file_size = self.doc.file_size;
         current.doc.layers = std::mem::take(&mut self.doc.layers);
         self.doc = current.doc;
         self.doc_scripts = current.doc_scripts;
@@ -575,6 +576,7 @@ impl JsRunner {
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
+            file_size: cos.bytes().len(),
             num_pages: pages.len(),
             page: 0,
             info: info(cos),
@@ -607,6 +609,13 @@ impl JsRunner {
             snapshot_fields: Default::default(),
             last_snapshot: None,
         }
+    }
+
+    /// A runner for an open document, whose working graph may include changes never saved to the file.
+    pub(crate) fn for_document(cos: &pdfcraft_cos::Document, doc: &crate::Document, highlight: bool) -> Self {
+        let mut runner = Self::new(cos, &doc.name, highlight);
+        runner.doc.file_size = doc.file_bytes().len();
+        runner
     }
 
     #[cfg(not(target_arch = "wasm32"))]
@@ -1222,7 +1231,7 @@ impl Session {
             let ((), out) = ran?;
             return Ok(xfa_click_outcome(out));
         }
-        let mut runner = JsRunner::new(&cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(&cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
@@ -1839,7 +1848,7 @@ impl Session {
                 .map_err(|e| EditError::Invalid(e.to_string()))?,
         };
         let cos = &cos;
-        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = page;
         // As a button's script: the document's layers, and the fields as page actions and timers
@@ -1949,7 +1958,7 @@ impl Session {
         if let Some(som) = xfa_click_som(doc, cos, target, target_id) {
             return self.start_xfa_click(id, som);
         }
-        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        let mut runner = JsRunner::for_document(cos, doc, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
         runner.doc.page = doc.js_page;
         runner.doc.layers = crate::live_scripts::js_layers(&doc.info);

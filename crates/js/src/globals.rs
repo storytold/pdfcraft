@@ -533,6 +533,11 @@ fn document_file_name_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsRe
     Ok(s(&host(ctx)?.borrow().doc.file_name))
 }
 
+/// Read the byte length recorded for this event's file snapshot.
+fn file_size_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(host(ctx)?.borrow().doc.file_size as f64))
+}
+
 /// Build the information object from the current snapshot, omitting metadata removed by edits.
 fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let info = host(ctx)?.borrow().doc.info.clone();
@@ -593,6 +598,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, getter) in [
         ("numPages", num_pages_get as fn(&JsValue, &[JsValue], &mut Context) -> JsResult<JsValue>),
         ("documentFileName", document_file_name_get),
+        ("filesize", file_size_get),
         ("info", document_info_get),
     ] {
         let getter = function(ctx, NativeFunction::from_fn_ptr(getter));
