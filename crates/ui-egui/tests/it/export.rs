@@ -18,6 +18,53 @@ trailer << /Root 1 0 R >>
 %%EOF";
 
 #[test]
+fn simulated_scan_previews_and_exports_without_replacing_the_document() {
+    let files = export_scan(false);
+    let scan = files.file(Path::new("/out/scan.pdf")).expect("a new file is written");
+    let doc = pdfcraft_render::PageRenderer::new(Arc::new(scan), Default::default());
+    assert_eq!(doc.page_count(), 2);
+}
+
+#[test]
+fn simulated_scan_preserves_a_destination_opened_during_rendering() {
+    let files = export_scan(true);
+    assert_eq!(files.file(Path::new("/out/scan.pdf")).as_deref(), Some(FIXTURE));
+}
+
+fn export_scan(open_destination: bool) -> Arc<ScriptedFiles> {
+    let mut files = ScriptedFiles::answering([Picked::Paths(vec!["/out/scan.pdf".into()])]);
+    if open_destination {
+        files = files.with_file("/out/scan.pdf", FIXTURE);
+    }
+    let files = Arc::new(files);
+    let jobs = Arc::new(ManualJobs::new());
+    let host = crate::support::host_with(jobs.clone(), files.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::support::test_app(host);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "doc.pdf", None, FIXTURE.to_vec()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().bytes.clone();
+    assert!(h.execute("export.scan"));
+    h.run_steps(3);
+    h.get_by_label("Scan preview of the current page");
+    h.get_by_role_and_label(egui::accesskit::Role::Slider, "Intensity");
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    if open_destination {
+        h.state_mut().open_bytes(&egui::Context::default(), "scan.pdf", Some("/out/scan.pdf".into()), FIXTURE.to_vec()).unwrap();
+    }
+    jobs.run_all();
+    h.run_steps(4);
+    assert_eq!(h.state().session.get(id).unwrap().bytes, before);
+    files
+}
+
+#[test]
 fn export_dialogs_write_images_and_text() {
     let files = Arc::new(ScriptedFiles::answering((0..4).map(|_| Picked::Paths(vec!["/out".into()]))));
     let jobs = Arc::new(ManualJobs::new());

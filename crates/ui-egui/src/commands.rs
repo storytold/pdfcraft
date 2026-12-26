@@ -898,6 +898,7 @@ impl PdfCraftApp {
                 self.apply_edit(ctx, Edit::RemoveMarks { kind });
             }
             "export.image" => crate::export_ui::open(self, ctx, crate::export_ui::ExportKind::Image),
+            "export.scan" => crate::export_ui::open_scan(self, ctx),
             "export.text" => crate::export_ui::open(self, ctx, crate::export_ui::ExportKind::Text),
             "ocr.recognize" => self.open_recognize_text(ctx),
             "ocr.enhance" => self.open_enhance_scan(ctx),

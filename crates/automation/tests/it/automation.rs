@@ -4866,6 +4866,31 @@ fn watermarks_move_from_the_page_centre_through_tools() {
 }
 
 #[test]
+fn simulated_scan_exports_a_new_image_only_copy() {
+    let dir = workdir("simulated-scan");
+    let mut a = auto(&dir);
+    let original = std::fs::read(dir.join("a.pdf")).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for (path, intensity) in [("a.pdf", 60), ("bad.pdf", 101), ("bad.pdf", -1), ("bad.jpg", 60)] {
+        assert!(a.call("doc_export_scan", &json!({"doc":doc,"path":path,"intensity":intensity})).is_err());
+    }
+    assert!(!dir.join("bad.pdf").exists());
+    let out = ok(&mut a, "doc_export_scan", json!({"doc":doc,"path":"copy.pdf","intensity":80}));
+    assert_eq!(out["pages"], 3);
+    assert_eq!(out["image_only"], true);
+    assert_eq!(std::fs::read(dir.join("a.pdf")).unwrap(), original);
+    let copy = ok(&mut a, "doc_open", json!({"path":"copy.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_text", json!({"doc":copy,"path":"copy.txt"}));
+    assert!(!std::fs::read_to_string(dir.join("copy.txt")).unwrap().contains("Page 1"));
+    let output = a.call("page_render", &json!({"doc":copy,"page":1,"dpi":72})).unwrap();
+    let Content::Png { data, .. } = &output[0] else { panic!() };
+    let (width, height, pixels) = decode_rgba(data);
+    assert!(width.abs_diff(200) <= 1 && height.abs_diff(300) <= 1);
+    assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] < 120), "the printed text is visible");
+    assert!(pixels.as_chunks::<4>().0.iter().any(|p| p[0] > 230 && p[0] < 255), "the paper has texture");
+}
+
+#[test]
 fn exporting_images_and_text_through_tools() {
     let dir = workdir("export");
     let mut a = auto(&dir);

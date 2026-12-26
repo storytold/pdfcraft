@@ -317,6 +317,112 @@ impl Exporter {
     }
 }
 
+/// The current page rendered once at preview size. Moving the slider only changes its pixels.
+pub struct ScanPreview {
+    width: u32,
+    height: u32,
+    rgba: Vec<u8>,
+}
+
+impl ScanPreview {
+    fn from_render(r: pdfcraft_render::RenderedPage) -> Result<Self, String> {
+        let page = r.request.page + 1;
+        if let Some(e) = r.error {
+            return Err(format!("page {page}: {e}"));
+        }
+        if r.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated) {
+            return Err(format!("page {page}: the renderer left out part of the content"));
+        }
+        check_raster(r.width, r.height, &r.rgba)?;
+        Ok(ScanPreview { width: r.width, height: r.height, rgba: r.rgba.to_vec() })
+    }
+
+    pub fn size(&self) -> [usize; 2] {
+        [self.width as usize, self.height as usize]
+    }
+
+    pub fn pixels(&self, intensity: u8) -> Vec<u8> {
+        scan_pixels(self.width, self.height, &self.rgba, intensity.min(100))
+    }
+}
+
+/// Simulate a monochrome scan with slight optical softening, paper grain and a darker edge.
+/// The fixed sequence makes repeated exports and previews consistent. Zero keeps the source colours.
+fn scan_pixels(width: u32, height: u32, rgba: &[u8], intensity: u8) -> Vec<u8> {
+    let mut output = rgba.to_vec();
+    if intensity == 0 {
+        return output;
+    }
+    let w = width as usize;
+    let h = height as usize;
+    let amount = f32::from(intensity) / 100.0;
+    let grey = |p: &[u8; 4]| 0.299 * f32::from(p[0]) + 0.587 * f32::from(p[1]) + 0.114 * f32::from(p[2]) + f32::from(255 - p[3]);
+    let source = rgba.as_chunks::<4>().0;
+    let mut grain = 1u32;
+    for (i, dst) in output.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+        let (x, y) = (i % w, i / w);
+        let left = i - usize::from(x > 0);
+        let right = i + usize::from(x + 1 < w);
+        let above = if y > 0 { i - w } else { i };
+        let below = if y + 1 < h { i + w } else { i };
+        let centre = grey(&source[i]);
+        let around = (grey(&source[left]) + grey(&source[right]) + grey(&source[above]) + grey(&source[below])) * 0.25;
+        let edge = x.min(w - 1 - x).min(y).min(h - 1 - y) as f32;
+        let shadow = (1.0 - edge / (0.04 * w.min(h) as f32)).max(0.0);
+        grain = grain.wrapping_mul(1_664_525).wrapping_add(1_013_904_223);
+        let noise = (grain >> 24) as f32 / 255.0 - 0.5;
+        let value = centre + amount * (0.28 * (around - centre) - 5.0 - 14.0 * shadow + 14.0 * noise);
+        let value = value.round().clamp(0.0, 255.0) as u8;
+        *dst = [value, value, value, 255];
+    }
+    output
+}
+
+impl Exporter {
+    /// Render a small preview for the dialog, or the full-size page for export.
+    fn scan_page(&mut self, page: usize, scale: f32) -> Result<ScanPreview, String> {
+        self.check(page)?;
+        let r = self.renderer.render(RenderRequest { page, scale, ..Default::default() });
+        ScanPreview::from_render(r)
+    }
+
+    pub fn scan_preview(&mut self, page: usize) -> Result<ScanPreview, String> {
+        let &(w, h) = self.sizes.get(page).ok_or_else(|| "No page to preview".to_string())?;
+        self.scan_page(page, (540.0 / w.max(h)).min(150.0 / 72.0))
+    }
+
+    /// An independent image-only PDF, without the source's text, annotations or signatures.
+    pub fn scanned_pdf(&mut self, intensity: u8, mut progress: impl FnMut(usize, usize)) -> Result<Vec<u8>, String> {
+        const DPI: f64 = 150.0;
+        const SCALE: f32 = DPI as f32 / 72.0;
+        if intensity > 100 {
+            return Err("Choose an intensity from 0 to 100.".into());
+        }
+        // Bound both the largest raster and the total amount of work before drawing anything.
+        let mut pixels = 0.0;
+        for &(w, h) in &self.sizes {
+            let area = (w * SCALE).ceil() * (h * SCALE).ceil();
+            pixels += area;
+            if !area.is_finite() || area > 16_000_000.0 || pixels > 120_000_000.0 || self.pages > 500 {
+                return Err("The scan is too large. Export at most 500 pages, 16 megapixels per page and 120 megapixels in all.".into());
+            }
+            if pdfcraft_render::effective_scale(w, h, SCALE) < SCALE {
+                return Err("The page is too wide or tall to scan at 150 dpi.".into());
+            }
+        }
+        let mut images = Vec::new();
+        for page in 0..self.pages {
+            let image = self.scan_page(page, SCALE)?;
+            let rgba = image.pixels(intensity);
+            let jpeg = encode_jpeg(image.width, image.height, &rgba, 90, DPI)?;
+            images.push((format!("page-{}.jpg", page + 1), jpeg));
+            progress(page + 1, self.pages);
+        }
+        let doc = pdfcraft_create::from_images_with_resolution(&images, pdfcraft_create::ImageResolution::Dpi(DPI)).map_err(|e| e.to_string())?;
+        pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
+    }
+}
+
 /// Premultiplied RGBA → an image file of `format`. A JPEG or TIFF says it is `dpi` dots per inch,
 /// so other programs show and print it at the page's size. A PNG says nothing: its `pHYs` counts
 /// pixels per metre, so 72 dpi would read back as 72.009 and a page made from it would shrink.
@@ -442,7 +548,40 @@ pub fn encode_tiff(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> R
 
 #[cfg(test)]
 mod image_name_tests {
-    use super::image_file_name;
+    use super::{ScanPreview, image_file_name};
+
+    #[test]
+    fn a_partial_render_cannot_be_used_for_a_scan() {
+        let render = pdfcraft_render::RenderedPage {
+            request: pdfcraft_render::RenderRequest { page: 1, ..Default::default() },
+            width: 1,
+            height: 1,
+            rgba: vec![u32::MAX].into(),
+            error: None,
+            text: None,
+            warnings: vec![pdfcraft_render::RenderWarning::ContentTruncated],
+            millis: 0,
+        };
+        let error = ScanPreview::from_render(render).err().expect("a scan must include the whole page");
+        assert!(error.contains("page 2"));
+    }
+
+    #[test]
+    fn scan_grain_and_softening_follow_the_intensity() {
+        let rgba = [255, 255, 255, 255].repeat(64 * 64);
+        let mut page = ScanPreview { width: 64, height: 64, rgba };
+        page.rgba[4 * (32 * 64 + 32)..][..3].copy_from_slice(&[0, 0, 0]);
+        let original = page.pixels(0);
+        assert_eq!(original, page.rgba);
+        let mild = page.pixels(25);
+        let strong = page.pixels(100);
+        let centre = 4 * (32 * 64 + 32);
+        assert!(original[centre] < mild[centre] && mild[centre] < strong[centre]);
+        assert!(strong[0] < mild[0]);
+        assert_ne!(strong, page.rgba);
+        assert_eq!(strong, page.pixels(100));
+        assert!(strong.as_chunks::<4>().0.iter().all(|p| p[0] == p[1] && p[1] == p[2] && p[3] == 255));
+    }
 
     fn image(page: usize) -> pdfcraft_create::ExtractedImage {
         pdfcraft_create::ExtractedImage {

@@ -966,6 +966,26 @@ impl Automation {
         Ok(out)
     }
 
+    pub(crate) fn doc_export_scan(&self, a: &Args) -> Result<Value> {
+        let doc = self.doc_to_copy(a)?;
+        let path = self.resolve(a.str("path")?, true)?;
+        if !path.extension().is_some_and(|ext| ext.eq_ignore_ascii_case("pdf")) {
+            return Err(ToolError::InvalidArgs("choose a new .pdf file".into()));
+        }
+        let intensity = a.opt_int("intensity")?.unwrap_or(60);
+        if !(0..=100).contains(&intensity) {
+            return Err(ToolError::InvalidArgs("intensity must be between 0 and 100".into()));
+        }
+        if path.symlink_metadata().is_ok() {
+            return Err(failed("The output already exists. Choose a new PDF file."));
+        }
+        let bytes = pdfcraft_engine::export::Exporter::new(doc).scanned_pdf(intensity as u8, |_, _| {}).map_err(failed)?;
+        let dir = path.parent().filter(|d| !d.as_os_str().is_empty()).unwrap_or(Path::new("."));
+        std::fs::create_dir_all(dir).map_err(failed)?;
+        crate::batch::write_new_first(dir, [path.clone()], &bytes)?.ok_or_else(|| failed("The output already exists. Choose a new PDF file."))?;
+        Ok(json!({"path": path.to_string_lossy(), "bytes": bytes.len(), "pages":doc.info.pages.len(), "intensity":intensity, "image_only":true}))
+    }
+
     /// The export tools (`doc_export_text`, `doc_export_all_images`, `doc_export_images`): write
     /// the document's text, its images, or page renders under the root.
     pub(crate) fn export(&mut self, tool: &str, a: &Args) -> Result<Value> {
