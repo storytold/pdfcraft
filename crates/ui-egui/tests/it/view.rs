@@ -467,6 +467,27 @@ const AT_ONCE: [&str; 1] = ["off"];
 const EASED: [&str; 2] = ["system", "on"];
 
 #[test]
+fn an_unfocused_document_scrolls_under_the_pointer() {
+    for unit in [MouseWheelUnit::Line, MouseWheelUnit::Point] {
+        let run = |focused| {
+            let mut h = harness_stepping(1.0 / 60.0, &[("layout", "continuous"), ("zoom", "100")]);
+            h.set_option("animation_effects", "off").unwrap();
+            h.input_mut().focused = focused;
+            h.hover_at(h.state().views[0].viewport_rect().center());
+            h.run_steps(2);
+            let before = rect(&h, 0).unwrap().min.y;
+            h.event(wheel(unit, if unit == MouseWheelUnit::Line { -1.0 } else { -32.0 }, TouchPhase::Move));
+            h.run_steps(4);
+            assert_eq!(h.input_mut().focused, focused);
+            before - rect(&h, 0).unwrap().min.y
+        };
+        let active = run(true);
+        let background = run(false);
+        assert!(active > 0.0 && (active - background).abs() < 1.0, "{unit:?}: active {active}, background {background}");
+    }
+}
+
+#[test]
 fn a_wheel_notch_scrolls_at_once_with_animation_effects_off() {
     // Eased, the page view spreads a notch over several frames. At once, the page moves the notch's
     // whole distance in one frame.
