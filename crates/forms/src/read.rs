@@ -416,7 +416,9 @@ pub struct Fields {
     pub items: Vec<Field>,
     /// How many fields were reachable only through page annotations.
     pub adopted_page_fields: usize,
-    /// The walk skipped a field nested deeper than it reads, so `items` may be incomplete.
+    /// The walk left part of the form unread: a field nested deeper than it reads, or a form
+    /// object (the `/AcroForm`, its `/Fields`, a field or a `/Kids` entry) that could not be
+    /// loaded. `items` may be incomplete.
     pub truncated: bool,
 }
 
@@ -526,7 +528,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         by_parent,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
-        truncated: false,
+        truncated: form_object_unloadable(doc),
     };
     for r in listed_roots {
         // A `/Fields` entry that is a nameless kid of a field `/Fields` doesn't list is read
@@ -623,8 +625,25 @@ struct Seen<'a> {
     by_parent: std::collections::HashMap<ObjRef, Vec<ObjRef>>,
     scripts: DecodeBudget,
     values: DecodeBudget,
-    /// A field was skipped for lying deeper than the walk reads.
+    /// Part of the form was left unread: too deep, or an object that would not load.
     truncated: bool,
+}
+
+/// Whether the object at `r` is in the file but would not load (it reads as null; ISO 32000-2
+/// §7.3.10 says the same of an undefined reference, which is not this).
+fn unloadable(doc: &Document, r: ObjRef) -> bool {
+    doc.try_get(r.num).is_err()
+}
+
+/// Whether the `/AcroForm` or its `/Fields` is an indirect object that would not load.
+fn form_object_unloadable(doc: &Document) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let Some(af) = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) else { return false };
+    if af.as_ref().is_some_and(|r| unloadable(doc, r)) {
+        return true;
+    }
+    let fields = doc.resolve(&af).as_dict().and_then(|a| a.get(b"Fields").cloned());
+    fields.and_then(|f| f.as_ref()).is_some_and(|r| unloadable(doc, r))
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its
@@ -671,7 +690,10 @@ fn walk(
         path.extend_from_slice(&seen.path);
     }
     let obj = doc.get(r);
-    let Some(d) = obj.as_dict() else { return };
+    let Some(d) = obj.as_dict() else {
+        seen.truncated |= unloadable(doc, r);
+        return;
+    };
     let mut inh = parent.clone();
     if let Some(t) = d.get(b"T").and_then(|o| text_of(&doc.resolve(o))) {
         inh.name = if inh.name.is_empty() { t } else { format!("{}.{t}", inh.name) };
@@ -701,6 +723,7 @@ fn walk(
     }
     let kids: Vec<ObjRef> =
         d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|k| k.as_ref()).collect();
+    seen.truncated |= kids.iter().any(|k| unloadable(doc, *k));
     // Kids with /T are fields; kids without are this field's widgets.
     let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) =
         kids.into_iter().partition(|k| doc.get(*k).as_dict().is_some_and(|kd| kd.contains(b"T")));
@@ -842,6 +865,7 @@ fn walk(
         obj: r,
         kind,
         value,
+        raw_value: inh.v.clone(),
         default,
         flags: ff,
         max_len: inh.max_len,

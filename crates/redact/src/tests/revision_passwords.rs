@@ -194,3 +194,104 @@ fn a_form_nested_deeper_than_the_reader_walks_counts_its_revision_as_unreadable(
     assert_eq!(found.unreadable_revisions, 1, "fields past the walk's depth were never read");
     assert!(found.stored.is_empty(), "the deep field is not reported as read");
 }
+
+/// One page, no widgets on it, and the form: `fields` is the `/Fields` value and `rest` the objects
+/// from 4 on.
+fn form_with(fields: &str, rest: &[&str]) -> Vec<u8> {
+    let mut objs: Vec<String> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields {fields} >> >>"),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>".into(),
+    ];
+    objs.extend(rest.iter().map(|o| (*o).to_owned()));
+    assemble(&objs)
+}
+
+const PIN: &str = "/T (pin) /FT /Tx /Ff 8192";
+/// An object the reader cannot parse.
+const BROKEN: &str = "<< /Odd ) >>";
+
+#[test]
+fn a_form_object_that_will_not_load_counts_its_revision_as_unreadable() {
+    // `/Fields` itself, a field in it, and a field's `/Kids` entry.
+    for (case, bytes) in
+        [form_with("4 0 R", &[BROKEN]), form_with("[4 0 R]", &[BROKEN]), form_with("[4 0 R]", &["<< /T (form) /Kids [5 0 R] >>", BROKEN])]
+            .into_iter()
+            .enumerate()
+    {
+        let found = scan(&bytes);
+        assert_eq!(found.unreadable_revisions, 1, "case {case}: {found:?}");
+        assert!(found.stored.is_empty());
+    }
+}
+
+#[test]
+fn a_reference_to_nothing_is_no_field_not_an_unreadable_one() {
+    let found = scan(&form_with("[9 0 R]", &[]));
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "{found:?}");
+}
+
+#[test]
+fn a_value_that_holds_no_text_is_not_a_stored_password() {
+    for v in ["<FEFF>", "()", "<>"] {
+        let bytes = form_with("[4 0 R]", &[&format!("<< {PIN} /V {v} >>")]);
+        let found = scan(&bytes);
+        assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "/V {v}: {found:?}");
+    }
+    let empty_stream = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 0 R >>"), "<< /Length 0 >>\nstream\n\nendstream"]);
+    let found = scan(&empty_stream);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "{found:?}");
+    let full_stream = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 0 R >>"), "<< /Length 7 >>\nstream\nhunter2\nendstream"]);
+    assert_eq!(scan(&full_stream).stored.len(), 1);
+}
+
+#[test]
+fn a_stored_value_that_will_not_decode_counts_its_revision_as_unreadable() {
+    let undecodable = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 0 R >>"), "<< /Length 7 /Filter /FlateDecode >>\nstream\nhunter2\nendstream"]);
+    let found = scan(&undecodable);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 0), "{found:?}");
+    let value_broken = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 0 R >>"), BROKEN]);
+    let found = scan(&value_broken);
+    assert_eq!(found.unreadable_revisions, 1, "{found:?}");
+}
+
+#[test]
+fn a_value_inherited_down_the_kids_is_found_though_the_kid_names_no_parent() {
+    // The kid is listed under `form` and has a `/T` of its own, but no `/Parent`: the form reader
+    // still reads it as form's kid, inheriting form's `/V` of `Off`.
+    let bytes =
+        form_with("[4 0 R]", &["<< /T (form) /FT /Tx /Ff 8192 /V (Off) /Kids [5 0 R] >>", "<< /T (pin) /Rect [10 10 100 30] /Subtype /Widget >>"]);
+    let found = scan(&bytes);
+    assert_eq!(found.unreadable_revisions, 0, "{found:?}");
+    assert_eq!(found.stored.len(), 1, "{found:?}");
+    // And a `/Parent` that names another dictionary with no `/V` changes nothing.
+    let other = form_with(
+        "[4 0 R]",
+        &["<< /T (form) /FT /Tx /Ff 8192 /V (Off) /Kids [5 0 R] >>", "<< /T (pin) /Parent 6 0 R /Subtype /Widget >>", "<< /T (elsewhere) >>"],
+    );
+    assert_eq!(scan(&other).stored.len(), 1);
+}
+
+#[test]
+fn an_array_or_name_value_is_read_not_waved_through() {
+    let field = |v: &str, extra: &[&str]| {
+        let mut rest: Vec<String> = vec![format!("<< {PIN} /V {v} >>")];
+        rest.extend(extra.iter().map(|e| (*e).to_owned()));
+        let refs: Vec<&str> = rest.iter().map(String::as_str).collect();
+        scan(&form_with("[4 0 R]", &refs))
+    };
+    let stream = "<< /Length 7 >>\nstream\nhunter2\nendstream";
+    let found = field("[5 0 R]", &[stream]);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 1), "text in an array: {found:?}");
+    let found = field("[5 0 R]", &[BROKEN]);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 0), "unloadable element: {found:?}");
+    let found = field("/Off", &[]);
+    assert_eq!(found.stored.len(), 1, "a name is a value: {found:?}");
+    let found = field("[]", &[]);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "{found:?}");
+    // A chain of references longer than the reader follows is not read.
+    let chain: Vec<String> = (5..16).map(|n| format!("{} 0 R", n + 1)).collect();
+    let refs: Vec<&str> = chain.iter().map(String::as_str).collect();
+    let found = field("5 0 R", &refs);
+    assert_eq!(found.unreadable_revisions, 1, "reference chain: {found:?}");
+}

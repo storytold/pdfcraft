@@ -13,7 +13,9 @@
 //!
 //! Adapted from pdfcer's `crates/pdfcer-password-history/src/lib.rs` at 1b863955 (same author, MIT).
 
-use pdfcraft_cos::{Document, ObjRef, Object};
+use std::sync::Arc;
+
+use pdfcraft_cos::{DecodeBudget, Document, Object, PdfString};
 use pdfcraft_forms::{FieldKind, flags};
 
 /// The most revisions one scan opens; the rest are counted as unreadable.
@@ -39,8 +41,10 @@ pub struct StoredPasswordValue {
 pub struct PasswordValueScan {
     /// How many revisions the file has (at least 1 when the caller listed any).
     pub revisions: usize,
-    /// Revisions not read in full: unopened (unreadable prefix, or past the scan's bounds) or opened with a form read cut short at its depth limit; their
-    /// fields are unknown or only partly known.
+    /// Revisions not read in full: unopened (unreadable prefix, or past the scan's bounds), or
+    /// opened with a form that could not be read in full (nested past the reader's depth, an
+    /// object that would not load) or a stored value that could not be decoded; their fields are
+    /// unknown or only partly known.
     pub unreadable_revisions: usize,
     /// Every stored value found, in revision order.
     pub stored: Vec<StoredPasswordValue>,
@@ -84,39 +88,98 @@ where
             continue;
         };
         let read = pdfcraft_forms::fields_with_adopted(&doc);
-        // A form read cut short has fields this scan never saw: what it found stands, and the
-        // revision is disclosed as not fully read.
-        if read.truncated {
-            scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
-        }
+        let mut values = DecodeBudget::new(MAX_VALUE_BYTES, 0);
+        // A form read cut short has fields this scan never saw, and a value it could not look at
+        // is not one it found absent: what it found stands, and the revision is disclosed as not
+        // fully read.
+        let mut unread = read.truncated;
         for field in read.items {
-            if field.kind == FieldKind::Text
-                && field.has(flags::PASSWORD)
-                && (field.value.iter().any(|v| !v.is_empty()) || stores_value(&doc, field.obj))
-            {
+            if field.kind != FieldKind::Text || !field.has(flags::PASSWORD) {
+                continue;
+            }
+            // The walk reports a text value of `Off` as no value; the stored `/V` is still there.
+            let stored = match stored_value(&doc, field.raw_value.as_ref(), &mut values) {
+                Stored::No => field.value.iter().any(|v| !v.is_empty()),
+                Stored::Yes => true,
+                Stored::Unreadable => {
+                    unread = true;
+                    false
+                }
+            };
+            if stored {
                 scan.stored.push(StoredPasswordValue { field: field.name, revision });
             }
+        }
+        if unread {
+            scan.unreadable_revisions = scan.unreadable_revisions.saturating_add(1);
         }
     }
     scan
 }
 
-/// Whether the field, or the ancestor it inherits `/V` from, stores a non-empty `/V`. The form
-/// reader drops a text value of `Off`, which a password field may legitimately hold.
-fn stores_value(doc: &Document, field: ObjRef) -> bool {
-    let mut at = Some(field);
-    for _ in 0..64 {
-        let Some(r) = at else { return false };
-        let obj = doc.get(r);
-        let Some(d) = obj.as_dict() else { return false };
-        if let Some(v) = d.get(b"V") {
-            return match &*doc.resolve(v) {
-                Object::String(s) => !s.bytes.is_empty(),
-                Object::Stream(_) => true,
-                _ => false,
-            };
-        }
-        at = d.reference(b"Parent");
+/// How much text of stored values one revision's scan decodes in all (the form reader's own limit
+/// is the same figure).
+const MAX_VALUE_BYTES: usize = 64 << 20;
+
+/// What a field's stored `/V` holds.
+enum Stored {
+    Yes,
+    No,
+    /// The value could not be loaded or decoded, so the scan cannot say.
+    Unreadable,
+}
+
+/// Whether the `/V` the form walk gave a field (its own, else its nearest ancestor's) holds text.
+/// A string that decodes to nothing (`<FEFF>`) and an empty stream hold none; a text of `Off`
+/// is a value, and so is any name. An array is read element by element.
+fn stored_value(doc: &Document, raw: Option<&Object>, budget: &mut DecodeBudget) -> Stored {
+    let Some(raw) = raw else { return Stored::No };
+    let first = one_value(doc, raw, budget);
+    let Object::Array(items) = &*follow(doc, raw).unwrap_or_else(|| Arc::new(Object::Null)) else {
+        return first;
+    };
+    let mut seen = Stored::No;
+    // Elements past the cap are not read: say so rather than call the field empty.
+    if items.len() > MAX_ELEMENTS {
+        seen = Stored::Unreadable;
     }
-    false
+    for item in items.iter().take(MAX_ELEMENTS) {
+        match one_value(doc, item, budget) {
+            Stored::Yes => return Stored::Yes,
+            Stored::Unreadable => seen = Stored::Unreadable,
+            Stored::No => {}
+        }
+    }
+    seen
+}
+
+/// How many elements of an array `/V` are read.
+const MAX_ELEMENTS: usize = 64;
+
+/// `obj` with its references followed a few steps; `None` when one would not load or the chain is
+/// longer than that.
+fn follow(doc: &Document, obj: &Object) -> Option<Arc<Object>> {
+    let mut obj = Arc::new(obj.clone());
+    for _ in 0..8 {
+        let Object::Ref(r) = &*obj else { return Some(obj) };
+        obj = doc.try_get(r.num).ok()?;
+    }
+    if matches!(&*obj, Object::Ref(_)) { None } else { Some(obj) }
+}
+
+fn one_value(doc: &Document, raw: &Object, budget: &mut DecodeBudget) -> Stored {
+    let Some(obj) = follow(doc, raw) else { return Stored::Unreadable };
+    match &*obj {
+        Object::String(s) => holds(!s.to_text().is_empty()),
+        Object::Name(n) => holds(!n.is_empty()),
+        Object::Stream(s) => match budget.decode_strict(doc, s) {
+            Ok(bytes) => holds(!PdfString::literal(bytes).to_text().is_empty()),
+            Err(_) => Stored::Unreadable,
+        },
+        _ => Stored::No,
+    }
+}
+
+fn holds(text: bool) -> Stored {
+    if text { Stored::Yes } else { Stored::No }
 }

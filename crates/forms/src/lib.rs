@@ -167,6 +167,11 @@ pub struct Field {
     /// Text: the text. Check box / radio: the selected state (none when off). Choice: the
     /// selected export values.
     pub value: Vec<String>,
+    /// The `/V` as the walk inherited it (the field's own, else its nearest ancestor's), as the
+    /// file wrote it: not resolved, not decoded, and kept when `value` drops it (a text value of
+    /// `Off`). It may be a reference: read it with `Document::try_get`, not `resolve`, which
+    /// reads an object that would not load as null.
+    pub raw_value: Option<Object>,
     pub default: Vec<String>,
     pub flags: u32,
     pub max_len: Option<usize>,
