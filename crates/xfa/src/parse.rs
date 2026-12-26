@@ -938,17 +938,36 @@ fn parse_occur(n: Option<XmlNode>) -> Occur {
     Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
 }
 
+/// XFA stock tokens can be shorter than the page setup catalog's labels.
+fn stock_dimensions(name: &str) -> Option<(f64, f64)> {
+    let mm = |short: f64, long: f64| (short * 72.0 / 25.4, long * 72.0 / 25.4);
+    let label = match name.to_ascii_lowercase().as_str() {
+        "a7" => return Some(mm(74.0, 105.0)),
+        "c5" | "envelopec5" => return Some(mm(162.0, 229.0)),
+        "b4jis" | "jisb4" => "B4 (JIS)",
+        "b5jis" | "jisb5" => "B5 (JIS)",
+        "dl" | "envelopedl" => "Envelope DL",
+        "envelope10" => "Envelope #10",
+        "letterhalf" => "Letter - Half",
+        "legalhalf" => "Legal - Half",
+        "usbusinesscard" => "US Business Card",
+        _ => name,
+    };
+    craft_pages::PAPER_SIZES.iter().find(|p| p.name.eq_ignore_ascii_case(label)).map(|p| (p.width, p.height))
+}
+
 /// A medium's explicit sides take priority. Zero is the specification's default for an
 /// unspecified side; the named stock supplies any missing dimensions (XFA 3.3 pp. 780–781).
 fn medium_dimensions(medium: Option<XmlNode>, warnings: &mut Vec<String>) -> (f64, f64) {
     let short = medium.and_then(|m| attr_measure(m, "short")).filter(|v| *v != 0.0);
     let long = medium.and_then(|m| attr_measure(m, "long")).filter(|v| *v != 0.0);
     let name = medium.and_then(|m| m.attribute("stock")).map(str::trim).filter(|s| !s.is_empty()).unwrap_or("letter");
-    let stock = craft_pages::PAPER_SIZES.iter().find(|p| p.name.eq_ignore_ascii_case(name));
-    if stock.is_none() && (short.is_none() || long.is_none()) && warnings.len() < 100 {
-        warnings.push("a page area's paper stock is not recognized; missing dimensions use Letter".into());
+    let stock = stock_dimensions(name);
+    let warning = "a page area's paper stock is not recognized; missing dimensions use Letter";
+    if stock.is_none() && (short.is_none() || long.is_none()) && warnings.len() < 100 && !warnings.iter().any(|w| w == warning) {
+        warnings.push(warning.into());
     }
-    let (stock_short, stock_long) = stock.map_or((612.0, 792.0), |p| (p.width, p.height));
+    let (stock_short, stock_long) = stock.unwrap_or((612.0, 792.0));
     let short = short.unwrap_or(stock_short).clamp(1.0, 14_400.0);
     let long = long.unwrap_or(stock_long).clamp(1.0, 14_400.0);
     if medium.and_then(|m| m.attribute("orientation")) == Some("landscape") { (long, short) } else { (short, long) }

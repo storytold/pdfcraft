@@ -396,7 +396,13 @@ fn named_page_stock_supplies_missing_media_dimensions() {
     let legal = form(r#"<medium stock="legal"/>"#);
     assert_eq!(letter.pages[0].width, legal.pages[0].width);
     assert!(legal.pages[0].height > letter.pages[0].height);
+    let dl = form(r#"<medium stock="EnvelopeDL"/>"#);
+    let dl_reference = form(r#"<medium short="110mm" long="220mm"/>"#);
+    assert!((dl.pages[0].width - dl_reference.pages[0].width).abs() < 0.1);
+    assert!((dl.pages[0].height - dl_reference.pages[0].height).abs() < 0.1);
     let unknown = form(r#"<medium stock="unknown-test-stock"/>"#);
+    let repeated = form(r#"<medium stock="other"/></pageArea><pageArea><medium stock="other"/>"#);
+    assert_eq!(repeated.warnings.iter().filter(|w| w.contains("paper stock")).count(), 1);
     assert_eq!((unknown.pages[0].width, unknown.pages[0].height), (letter.pages[0].width, letter.pages[0].height));
     assert!(unknown.warnings.iter().any(|w| w.contains("paper stock")), "{:?}", unknown.warnings);
     let explicit_unknown = form(r#"<medium stock="unknown-test-stock" short="400pt" long="700pt"/>"#);

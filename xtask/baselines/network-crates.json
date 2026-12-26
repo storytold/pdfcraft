@@ -75,12 +75,18 @@
     "crate": "pdfcraft-engine",
     "name": "socket2",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> hyper-util -> socket2"
+    "path": "pdfcraft-engine -> pdfcraft-print -> craft-print -> wasm-bindgen-futures -> tokio -> socket2"
   },
   {
     "crate": "pdfcraft-engine",
     "name": "tokio",
     "reachable": true,
-    "path": "pdfcraft-engine -> pdfcraft-print -> winprint -> reqwest -> tokio"
+    "path": "pdfcraft-engine -> pdfcraft-print -> craft-print -> wasm-bindgen-futures -> tokio"
+  },
+  {
+    "crate": "pdfcraft-engine",
+    "name": "ureq",
+    "reachable": true,
+    "path": "pdfcraft-engine -> pdfcraft-xfa -> craft-pages -> craft-text -> craft-font-manager -> craft-font-store -> ureq"
   }
 ]
