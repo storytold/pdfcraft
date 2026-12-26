@@ -5,7 +5,34 @@ use super::Value;
 /// The side of the Combine thumbnails `ui.state` reports the state of, in points.
 const STATE_THUMB_SIDE: f32 = 160.0;
 
+fn local_notice_id(title: &str) -> egui::Id {
+    egui::Id::unique("pdfcraft-local-notice").with(title)
+}
+
+#[cfg(test)]
+#[test]
+fn a_local_notice_is_visible_but_not_returned_in_ui_state() {
+    let mut h = egui_kittest::Harness::builder().build_eframe(|cc| {
+        crate::PdfCraftApp::install_runtime(&cc.egui_ctx);
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.notify_local(&cc.egui_ctx, "private recovery location".into());
+        app
+    });
+    h.run_steps(2);
+    assert!(crate::notices::posted(&h.ctx).iter().any(|card| card.toast.title.as_ref().is_some_and(|t| t.as_str() == "private recovery location")));
+    assert!(h.state().state(&h.ctx)["notice"].is_null());
+    h.state_mut().notify("ordinary notice");
+    h.run_steps(2);
+    assert_eq!(h.state().state(&h.ctx)["notice"], "ordinary notice");
+}
+
 impl crate::PdfCraftApp {
+    /// Keep a startup diagnostic visible until dismissed, without exporting its paths to the control channel.
+    pub fn notify_local(&mut self, ctx: &egui::Context, title: String) {
+        ctx.data_mut(|data| data.insert_temp(local_notice_id(&title), true));
+        self.posted_notices.push(craft::ui::notices::PostedNotice::new(title).sticky());
+    }
+
     /// The captured content and the target of synthetic input: active document and open
     /// dialog/prompt, never keyboard focus (the framework withdraws injected input itself when the
     /// focus moves).
@@ -50,18 +77,27 @@ impl crate::PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         let pending_opens: Vec<Value> = Vec::new();
         let cards = craft::ui::runtime::toast::cards(ctx, &craft::ui::runtime::env::WindowKey::main());
-        let notice = cards.last().map(|card| {
-            let toast = &card.toast;
-            toast
-                .title
-                .iter()
-                .chain(std::iter::once(&toast.message))
-                .chain(&toast.lines)
-                .map(|part| part.as_str())
-                .filter(|text| !text.is_empty())
-                .collect::<Vec<_>>()
-                .join("\n")
-        });
+        let notice = cards
+            .last()
+            .filter(|card| {
+                !card
+                    .toast
+                    .title
+                    .as_ref()
+                    .is_some_and(|title| ctx.data(|data| data.get_temp::<bool>(local_notice_id(title.as_str())).unwrap_or(false)))
+            })
+            .map(|card| {
+                let toast = &card.toast;
+                toast
+                    .title
+                    .iter()
+                    .chain(std::iter::once(&toast.message))
+                    .chain(&toast.lines)
+                    .map(|part| part.as_str())
+                    .filter(|text| !text.is_empty())
+                    .collect::<Vec<_>>()
+                    .join("\n")
+            });
         let progress =
             cards.iter().rev().find_map(|card| card.toast.progress.map(|f| json!({ "label": card.toast.message.as_str(), "fraction": f })));
         let dock = crate::side_panels::state(self);
