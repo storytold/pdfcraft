@@ -464,6 +464,26 @@ fn embedded_choice_keeps_the_line_endings_of_unknown_picks() {
 }
 
 #[test]
+fn time_displays_keep_milliseconds_in_drawn_and_embedded_text_and_scripts() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="at" id="at" access="nonInteractive" w="3in" h="0.3in"><ui><dateTimeEdit/><picture>time{HH:MM}</picture></ui>
+  <value><time/></value><format><picture>time{h:MM:SS,FFF A}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p>Start <span xfa:embed="#at"/></p></body></exData></value></draw>
+</subform></template>
+<xfa:datasets><xfa:data><form><at>14:30:01.007Z</at></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let form = layout_xml(xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["2:30:01,007 PM", "Start 2:30:01,007 PM"]);
+    let picture = "time{h:MM:SS,FFF A}";
+    assert_eq!(crate::formatted_value(picture, "143001.007+01:00").as_deref(), Some("2:30:01,007 PM"));
+    assert_eq!(crate::formatted_value(picture, "14:30:01").as_deref(), Some("2:30:01,000 PM"));
+    assert_eq!(crate::formatted_value(picture, "14:30:01.07"), None);
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
