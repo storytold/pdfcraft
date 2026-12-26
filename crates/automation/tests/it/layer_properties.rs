@@ -142,3 +142,42 @@ fn undo_puts_a_layer_back_as_it_was() {
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     assert_eq!(read(&mut a, doc, "Walls"), walls, "undo restores every property");
 }
+
+/// A file whose `/Order` lists `n` layers and nothing else.
+fn crowded(n: usize) -> Vec<u8> {
+    let list: String = (0..n).map(|i| format!("{} 0 R ", i + 4)).collect();
+    let mut objs: Vec<Vec<u8>> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [{list}] /D << /Order [{list}] >> >> >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 50] >>".to_vec(),
+    ];
+    objs.extend((0..n).map(|i| format!("<< /Type /OCG /Name (L{i}) >>").into_bytes()));
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n", i + 1).as_bytes());
+        out.extend_from_slice(o);
+        out.extend_from_slice(b"\nendobj\n");
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn a_layer_past_the_rows_the_panel_lists_is_refused_through_the_tool() {
+    let dir = workdir("rows");
+    std::fs::write(dir.join("crowded.pdf"), crowded(4095)).unwrap();
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "crowded.pdf");
+    ok(&mut a, "layer_add", json!({ "doc": doc, "name": "last" }));
+    let err = a.call("layer_add", &json!({ "doc": doc, "name": "one too many" })).unwrap_err();
+    assert!(err.to_string().contains("4096"), "the refusal names the limit: {err}");
+    let layers = ok(&mut a, "doc_info", json!({ "doc": doc }))["layers"].as_array().unwrap().len();
+    assert_eq!(layers, 4096, "the refused layer was not added");
+}
