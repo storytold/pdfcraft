@@ -60,3 +60,22 @@ fn a_rotated_field_draws_along_the_vertical_edge() {
     // Six 12 pt M's are about 60 pt, 120 px at scale 2; the field is 20 pt (40 px) wide.
     assert!(tall >= 100 && wide < 40, "the text does not run up the field: {wide}x{tall} px");
 }
+
+/// A field added to a page shown turned reads upright on it, and its text runs along the box as
+/// it was drawn, not across it.
+#[test]
+fn a_field_added_to_a_turned_page_reads_upright() {
+    for turn in [90, 180, 270] {
+        let mut doc = one_page();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+        // 80 pt wide and 20 pt high as displayed.
+        let rect = if turn == 180 { [10.0, 40.0, 90.0, 60.0] } else { [10.0, 40.0, 30.0, 120.0] };
+        add_field(&mut doc, 0, rect, &NewField::Text { multiline: false }, Some("wide")).unwrap();
+        set_value(&mut doc, "wide", &FieldValue::Text("MMMMMM".into())).unwrap();
+        let widget = &pdfcraft_forms::fields(&doc)[0].widgets[0];
+        assert_eq!(widget.rotation, turn, "the field is turned back by the page's rotation");
+        let (wide, tall) = ink_span(&doc);
+        assert!(wide > 2 * tall, "/Rotate {turn}: the text does not run across the page: {wide}x{tall} px");
+    }
+}

@@ -8320,6 +8320,21 @@ fn detected_fields_have_no_border_or_fill() {
     assert!(look.border.is_some() && look.fill.is_some(), "{look:?}");
 }
 
+/// A printed form stored sideways (its page has a `/Rotate`, its text runs along the unturned page):
+/// a detected field runs with its label, though a field drawn on that page reads as displayed.
+#[test]
+fn detected_fields_run_with_the_printed_form() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("paper.pdf", None, Arc::new(paper_form()), None).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert!(!s.auto_detect_fields(id, &[]).unwrap().is_empty());
+    assert!(s.get(id).unwrap().form.iter().all(|f| f.widgets[0].rotation == 0));
+    s.apply(id, Edit::AddField { page: 0, rect: [200.0, 10.0, 220.0, 110.0], kind: NewField::Text { multiline: false }, name: Some("drawn".into()) })
+        .unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!(d.form.iter().find(|f| f.name == "drawn").unwrap().widgets[0].rotation, 90);
+}
+
 fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
     let objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
