@@ -35,6 +35,8 @@ pub(super) struct PageSnap {
 
 /// What redaction is about to remove, recorded before it does.
 pub struct Snapshot {
+    /// Whether everything around one area is cut, rather than what marks cover.
+    keeps: bool,
     regions: Vec<RegionSnap>,
     pages: BTreeMap<usize, PageSnap>,
     needles: Vec<Needle>,
@@ -67,10 +69,10 @@ impl Snapshot {
         if chosen.is_empty() {
             return Err(RedactError::NothingToApply);
         }
-        Snapshot::capture_marks(doc, &chosen)
+        Snapshot::capture_marks(doc, &chosen, None)
     }
 
-    pub(crate) fn capture_marks(doc: &Document, chosen: &[&Mark]) -> Result<Snapshot, RedactError> {
+    pub(crate) fn capture_marks(doc: &Document, chosen: &[&Mark], keep: Option<[f64; 4]>) -> Result<Snapshot, RedactError> {
         let mut by_page: Vec<usize> = chosen.iter().map(|m| m.page).collect();
         by_page.sort_unstable();
         by_page.dedup();
@@ -93,7 +95,7 @@ impl Snapshot {
             let mut scratch = doc.clone();
             let mut sink = Report::default();
             let removed: Vec<Removed> = {
-                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images);
+                let mut scope = Scope::new(&rects, Mode::Apply, &mut sink, pdfcraft_cos::DecodeBudget::page(), &mut images).keeping(keep);
                 scope.removed = Some(Vec::new());
                 process(&mut scratch, &mut scope, &data, &resources, Matrix::IDENTITY);
                 scope.removed.take().unwrap_or_default()
@@ -112,7 +114,8 @@ impl Snapshot {
                 PageSnap {
                     sha: Some(sha256(&data)),
                     text_ops: before.as_ref().ok().map(|e| e.glyph_ops),
-                    undecodable_ops: before.as_ref().map_or(0, |e| e.undecodable_ops),
+                    // Keeping an area cuts blank text by its place too, so it leaves nothing unchecked.
+                    undecodable_ops: before.as_ref().map_or(0, |e| e.undecodable_ops.saturating_sub(if keep.is_some() { e.blank_ops } else { 0 })),
                 },
             );
             let mut k = 0;
@@ -182,7 +185,7 @@ impl Snapshot {
         for (n, allow) in needles.iter_mut().zip(name_allow) {
             n.name_allowance = allow.unwrap_or(0);
         }
-        Ok(Snapshot { regions, pages, needles, problems, src: (src_text, src_raw), names, overlay: HashSet::new() })
+        Ok(Snapshot { keeps: keep.is_some(), regions, pages, needles, problems, src: (src_text, src_raw), names, overlay: HashSet::new() })
     }
 
     /// Tell the proof which streams this run created to draw the redaction boxes and labels
@@ -339,7 +342,7 @@ impl Snapshot {
                     }
                 }
             }
-            for (k, f) in check_geometry(out, &page.dict, &rects, ctx) {
+            for (k, f) in check_geometry(out, &page.dict, &rects, ctx, self.keeps) {
                 if let Some(&i) = idx.get(k) {
                     findings.entry(i).or_default().push(f);
                 }

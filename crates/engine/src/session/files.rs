@@ -607,6 +607,27 @@ impl Session {
         self.write_new(&out)
     }
 
+    /// A new one-page PDF holding `view_rect` of page `page` (points from the top-left of the
+    /// displayed page, as a rectangle drawn on screen gives it), with everything outside it removed from
+    /// the file. The document itself is not changed. Needs the permission to extract pages.
+    pub fn region_pdf(&self, id: DocId, page: usize, view_rect: [f64; 4]) -> Result<(Arc<Vec<u8>>, pdfcraft_region::RegionReport), EditError> {
+        let src = self.cos(id)?;
+        if src.permissions().is_some_and(|p| !p.extract_pages()) {
+            return Err(EditError::NotPermitted("saving an area of a page"));
+        }
+        let info = self.get(id).and_then(|d| d.info.pages.get(page)).ok_or(pdfcraft_region::RegionError::NoSuchPage(page))?;
+        // A rectangle too large or not finite for f32 becomes infinite and is refused as an invalid area.
+        let [x0, y0, x1, y1] = view_rect.map(|v| v as f32);
+        let u = info.view_rect_to_user([x0, y0, x1, y1]);
+        // The layers as they are shown, as the print copy has them: one just turned off is not saved.
+        let mut shown = std::borrow::Cow::Borrowed(src);
+        if let Some(doc) = self.get(id).filter(|d| !d.config.layers.is_empty()) {
+            set_default_layer_state(shown.to_mut(), &doc.info.layers);
+        }
+        let (out, report) = pdfcraft_region::extract_region(&shown, page, u.map(f64::from))?;
+        Ok((self.write_new(&out)?, report))
+    }
+
     /// New PDF bytes containing copies of `pages` from `bytes` (e.g. pages copied to the page
     /// clipboard), authenticated with `password` if encrypted and enforcing document assembly
     /// permissions.

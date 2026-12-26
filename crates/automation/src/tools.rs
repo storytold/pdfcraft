@@ -1427,6 +1427,17 @@ pub fn tools() -> Vec<ToolDef> {
         t("doc_remove_marks", "Remove header & footer, Bates numbering, watermark, background or printer marks", "Remove every header and footer, watermark, background or printer marks PdfCraft (or a compatible tool) added. kind bates removes only the headers and footers marked as drawing Bates numbers (doc_header_footer with a Bates token, doc_bates_multi), leaving other headers and footers, but it takes the shrink the Bates numbers made room for, so a header kept from the same call can sit over full-size content, and a box holding both text and a Bates token goes whole; Bates numbers without that marker stay. Kind header_footer removes the ones PdfCraft (or a compatible tool) added as headers and footers before it marked them; Bates numbers drawn as ordinary page content (by other tools) stay under every kind. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "kind": { "type": "string", "enum": ["header_footer", "bates", "watermark", "background", "printer_marks"] } }), &["doc", "kind"])),
+        t("doc_export_area_pdf", "Save an area of a page as a PDF", "Write an area of one page as a new one-page PDF at `path`. rect is [x0, y0, x1, y1] in points from the top-left of the page as displayed (after rotation and UserUnit), as redact_mark's. The text, vector art and images inside keep their form; everything outside is removed from the file, not hidden by a crop box: glyphs and paths crossing the edge are removed whole, image pixels outside are destroyed, and the page's other content, other pages, bookmarks, links, form fields, comments (drawn ones are flattened into the page), layers that are off as the document is shown, metadata, attachments and names do not travel. Text drawn invisibly inside the area stays; outside it goes. The result is proven free of what was cut before it is written; if that cannot be shown, nothing is written and the reason is returned. Refused where the document does not allow extracting pages or copying. Includes unsaved edits; the open document is not changed. Returns what was cut.")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1 },
+                    "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4, "description": "[x0, y0, x1, y1] in points from the top-left of the displayed page." },
+                    "path": { "type": "string" },
+                }),
+                &["doc", "page", "rect", "path"],
+            )),
         t("doc_export_images", "Export pages as images", "Write pages as PNG, JPEG or TIFF files (`<name>_page_<n>.png|jpg|tif`) into a folder, at a resolution (default 150 dpi). JPEG and TIFF are flattened onto white paper. A page too large for the renderer at that resolution is drawn at the most it allows, listed in `lower_dpi` ({page, dpi}). Includes unsaved edits.")
             .cmd("export.image")
             .with(schema(
