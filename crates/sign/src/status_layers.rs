@@ -856,6 +856,7 @@ mod tests {
     fn sig(field: &str, status: Status) -> SignatureInfo {
         SignatureInfo {
             field: field.into(),
+            field_ref: None,
             signed: true,
             read_only: false,
             page: Some(0),
