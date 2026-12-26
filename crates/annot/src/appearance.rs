@@ -550,10 +550,12 @@ fn stamp_turn(d: &Dict) -> i64 {
     d.get(b"PCStampRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
 }
 
-/// The page `/Rotate` a text box's or Fill & Sign text's lines are turned back by
-/// (`/PCTextRotate`, written when it is added to a turned page).
-pub(crate) fn text_turn(d: &Dict) -> i64 {
-    d.get(b"PCTextRotate").and_then(Object::as_int).unwrap_or(0).rem_euclid(360) / 90 * 90
+/// How far a text box's or Fill & Sign text's lines are turned counterclockwise on its page:
+/// `/PCTextRotate`, the page `/Rotate` it was added on, else the `/Rotate` other apps and XFDF's
+/// `rotation` give it. 0, 90, 180 or 270; another angle is not drawn turned.
+pub fn text_turn(d: &Dict) -> i64 {
+    let turn = [&b"PCTextRotate"[..], b"Rotate"].iter().find_map(|k| d.get(k).and_then(Object::as_int)).unwrap_or(0).rem_euclid(360);
+    if turn % 90 == 0 { turn } else { 0 }
 }
 
 /// A FreeText's `/RD`: how far its text box lies inside `/Rect` from the left, bottom, right and
