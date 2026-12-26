@@ -69,10 +69,28 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
+/// At most this many values of a measurement's scale go into a copy (one has dozens).
+const MAX_SCALE_VALUES: usize = 8 * 1024;
+
+/// `o` with its references into this document followed, so it means the same in another one.
+/// `None` past the depth or number of values allowed, and for a stream.
+fn detached(doc: &Document, o: &Object, depth: usize, left: &mut usize) -> Option<Object> {
+    *left = left.checked_sub(1)?;
+    Some(match &*doc.resolve(o) {
+        Object::Array(a) if depth < 4 => Object::Array(a.iter().map(|o| detached(doc, o, depth + 1, left)).collect::<Option<_>>()?),
+        Object::Dict(d) if depth < 4 => {
+            Object::Dict(d.iter().map(|(k, o)| Some((k.clone(), detached(doc, o, depth + 1, left)?))).collect::<Option<_>>()?)
+        }
+        Object::Array(_) | Object::Dict(_) | Object::Stream(_) | Object::Ref(_) => return None,
+        plain => plain.clone(),
+    })
+}
+
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
 /// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
-fn own_keys(d: &Dict) -> Option<String> {
+/// into this document stay behind. A measurement's scale (`/Measure`) goes with them: XFDF has an
+/// element for it that this writer doesn't write, and without it the copy measures nothing.
+fn own_keys(doc: &Document, d: &Dict) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
     let writes_as_text = |v: &Object| {
@@ -83,6 +101,9 @@ fn own_keys(d: &Dict) -> Option<String> {
     for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
     }
+    if let Some(scale) = d.get(b"Measure").and_then(|m| detached(doc, m, 0, &mut { MAX_SCALE_VALUES })).filter(writes_as_text) {
+        keys.set(b"Measure".to_vec(), scale);
+    }
     if keys.is_empty() {
         return None;
     }
@@ -91,8 +112,8 @@ fn own_keys(d: &Dict) -> Option<String> {
     String::from_utf8(out).ok()
 }
 
-/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys only, with
-/// values that mean the same here. Anything malformed is skipped.
+/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys and a
+/// measurement's scale only, with values that mean the same here. Anything malformed is skipped.
 fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     let mut keys_text = None;
     for (k, v) in &node.attrs {
@@ -110,7 +131,7 @@ fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     }
     let Some(text) = keys_text.filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
     let Ok(Object::Dict(keys)) = pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object() else { return };
-    for (k, v) in keys.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0)) {
+    for (k, v) in keys.iter().filter(|(k, v)| (k.starts_with(b"PC") || *k == b"Measure") && portable(v, 0)) {
         if !d.contains(k) {
             d.set(k.clone(), v.clone());
         }
@@ -439,7 +460,7 @@ fn xfdf_annots(doc: &Document, out: &mut String, only: Option<&HashSet<(usize, u
             if let Some(irt) = d.get(b"IRT").and_then(Object::as_ref).and_then(|r| names.get(&r)) {
                 let _ = write!(attrs, " inreplyto=\"{}\"", esc(irt));
             }
-            if own && let Some(keys) = own_keys(&d) {
+            if own && let Some(keys) = own_keys(doc, &d) {
                 let _ = write!(attrs, " pdfcraft:keys=\"{}\"", esc(&keys));
             }
             let _ = write!(out, "<{tag}{attrs}>");
@@ -715,13 +736,14 @@ pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
 }
 
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
-/// line ends and callout leader (what a copy placed elsewhere needs).
+/// line ends, callout leader and the points a circle was measured from (what a copy placed
+/// elsewhere needs).
 fn translate(d: &mut Dict, dx: f64, dy: f64) {
     let shift = |o: &Object| -> Option<Object> {
         let v: Vec<f64> = o.as_array()?.iter().map(|x| x.as_f64()).collect::<Option<Vec<f64>>>()?;
         Some(arr(&v.iter().enumerate().map(|(i, x)| if i % 2 == 0 { x + dx } else { x + dy }).collect::<Vec<f64>>()))
     };
-    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL"] {
+    for key in [&b"Rect"[..], b"QuadPoints", b"Vertices", b"L", b"CL", b"PCMeasurePoints"] {
         if let Some(moved) = d.get(key).and_then(shift) {
             d.set(key.to_vec(), moved);
         }

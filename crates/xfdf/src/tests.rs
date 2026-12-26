@@ -1,6 +1,8 @@
 use std::sync::Arc;
 
-use pdfcraft_annot::{Markup, Meta, NewAnnotation, Shape, Style, TextReplacement, add_annotation, add_reply, add_text_replacement, summaries};
+use pdfcraft_annot::{
+    LineEnding, Markup, Meta, NewAnnotation, Shape, Style, TextReplacement, add_annotation, add_reply, add_text_replacement, summaries,
+};
 use pdfcraft_cos::{SaveOptions, write_full, write_incremental};
 use pdfcraft_forms::{NewField, add_field, fields, set_value};
 
@@ -3160,6 +3162,33 @@ fn copies_keep_their_intent_cloud_and_pdfcraft_keys() {
     assert_eq!(got[0].get(b"PCAngle").and_then(Object::as_f64), Some(45.0));
     assert_eq!(got[0].name(b"Subtype"), Some(b"Square".as_slice()), "not taken from the attribute");
     assert!(got[0].get(b"PCRef").is_none() && got[1].get(b"PCAngle").is_none(), "{got:?}");
+}
+
+/// A copy takes a measurement's scale with it, also one kept in an object of its own, and a copy
+/// without a scale that can be read takes none.
+#[test]
+fn a_copied_line_takes_its_scale_from_an_object_of_its_own() {
+    let mut src = blank();
+    let unit = Object::Dict([(b"U".to_vec(), Object::String(PdfString::text("m²"))), (b"C".to_vec(), Object::Real(0.5))].into_iter().collect());
+    let formats = src.add(Object::Array(vec![unit.clone()]));
+    let scale = src.add(Object::Dict([(b"X".to_vec(), Object::Ref(formats))].into_iter().collect()));
+    let endless = src.add(Object::Null);
+    src.set(endless, Object::Array(vec![Object::Ref(endless); 2]));
+    let copied = |src: &mut Document, scale: ObjRef| {
+        let line = Shape::Line { from: [10.0, 10.0], to: [60.0, 10.0], start: LineEnding::None, end: LineEnding::None };
+        let new = NewAnnotation { page: 0, shape: line, style: Style::default(), contents: String::new(), author: String::new() };
+        let index = add_annotation(src, &new, &Meta::default()).unwrap();
+        let page = pdfcraft_model::pages(src)[0].dict.clone();
+        let r = src.resolve(page.get(b"Annots").unwrap()).as_array().unwrap()[index].as_ref().unwrap();
+        src.update_dict(r, |d| d.set(b"Measure".to_vec(), Object::Ref(scale))).unwrap();
+        let mut dst = blank();
+        import_comments(&mut dst, &export_xfdf_comments(src, &[(0, index)], "src.pdf"), Some(0), Some("p"), None).unwrap();
+        annots_of(&dst).remove(0).get(b"Measure").cloned()
+    };
+    let Some(Object::Dict(got)) = copied(&mut src, scale) else { panic!("the copy has a scale") };
+    let unit_read = got.get(b"X").and_then(Object::as_array).and_then(|x| x.first()?.as_dict().cloned()).expect("its unit");
+    assert_eq!(unit_read.get(b"U").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("m²"));
+    assert_eq!(copied(&mut src, endless), None);
 }
 
 #[test]

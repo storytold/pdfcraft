@@ -8860,6 +8860,52 @@ fn measurement_edits_are_transactional_and_honour_annotation_permissions() {
     );
 }
 
+/// A pasted measurement measures as the one it was copied from: the same kind, scale, value and
+/// label, in the same document and placed elsewhere in another (#10797).
+#[test]
+fn a_pasted_measurement_is_still_a_measurement() {
+    use measure::Kind;
+    let mut session = Session::default();
+    let from = session.open("plan.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    let kinds = [
+        (Kind::Distance, vec![[10.0, 20.0], [40.0, 60.0]]),
+        (Kind::Area, vec![[10.0, 20.0], [40.0, 20.0], [40.0, 60.0]]),
+        (Kind::Angle, vec![[10.0, 20.0], [40.0, 60.0], [70.0, 20.0]]),
+        (Kind::Radius, vec![[10.0, 40.0], [30.0, 60.0], [50.0, 40.0]]),
+    ];
+    for (kind, points) in &kinds {
+        let scale = measure::Scale::new(0.1, "m", 2).unwrap();
+        let new = measure::NewMeasurement {
+            page: 0,
+            kind: *kind,
+            points: points.clone(),
+            scale,
+            style: Style::default(),
+            label: "Façade".into(),
+            author: "Tester".into(),
+        };
+        session.apply(from, Edit::AddMeasurement(new)).unwrap();
+    }
+    let read = |s: &Session, id: DocId| {
+        let listing = s.get(id).unwrap().measurements().unwrap();
+        assert!(listing.unsupported.is_empty(), "{:?}", listing.unsupported);
+        listing.measurements
+    };
+    let originals = read(&session, from);
+    let which: Vec<(usize, usize)> = originals.iter().map(|m| (m.page, m.index)).collect();
+    let xfdf = session.export_comments(from, &which).unwrap();
+    let to = session.open("other.pdf", None, Arc::new(fixture(1)), None).unwrap();
+    for (id, skip, offset) in [(from, originals.len(), None), (to, 0, Some([30.0, 5.0]))] {
+        session.apply(id, Edit::PasteComments { xfdf: xfdf.clone(), page: 0, offset }).unwrap();
+        let copies = read(&session, id).split_off(skip);
+        assert_eq!(copies.len(), originals.len());
+        for (copy, original) in copies.iter().zip(&originals) {
+            assert_eq!((copy.reading.kind, &copy.reading.label, &copy.label), (original.reading.kind, &original.reading.label, &original.label));
+            assert_eq!(copy.scale, original.scale);
+        }
+    }
+}
+
 /// The synthetic focus form ([`pdfcraft_xfa::fixtures::focus_template`]).
 fn focus_form() -> Arc<Vec<u8>> {
     Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::focus_template()))
