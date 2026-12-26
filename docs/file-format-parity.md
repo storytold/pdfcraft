@@ -1,5 +1,6 @@
 # File format parity
 
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (PDF/E-1 separated from PDF/X, PDF/UA and PDF/VT: read-only partial verification of 6.1, 6.2 and 6.7-External, without conversion) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 > **Last reviewed:** 2026-11-26 · **Last updated:** 2026-11-26 · **Change:** minor (rows brought up to date with the code and `parity/acrobat-features.toml`: PCX in Create PDF, the portfolio view, Markdown export, and OCR's editable output, second engine, scan clean-up and camera images) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 Every format Acrobat Pro reads or writes, and PdfCraft's support for it. Acrobat's list comes from
@@ -27,7 +28,8 @@ features total).
 | Linearized PDF (Fast Web View) | R W | R (as normal PDF); no W | none for W | `core.linearization` planned |
 | Damaged PDF | R (repair) | R (repair, logged) | high | `core.repair-broken-files`, nightly fuzzing |
 | PDF/A-1, 2, 3, 4 | R W, verify | R; verify/convert 2b and 3b (partial) | basic | `optimize.pdfa-*`; veraPDF not yet used as oracle |
-| PDF/X, PDF/UA, PDF/E, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |
+| PDF/X, PDF/UA, PDF/VT | R W, verify | R only | none | [pdf-spec-parity.md](pdf-spec-parity.md) |
+| PDF/E-1 | R W, verify | R; read-only partial verification of 6.1 (`%PDF-` at byte offset 0), 6.2 and 6.7-External (no `F`, `FFilter`, `FDecodeParams` or `FDecodeParms` in original-xref-listed streams, excluding objects absent from every original xref under 6.4); stream coverage `unavailable` for a reconstructed xref or unreadable object; no conversion | basic | `optimize.pdfe` partial |
 | PDF Portfolio (collection) | R W | R: opens the document its `/D` names, and lists its files in the Attachments panel, each PDF opening in a tab; each file can be saved with Save attachment; no details or tile view, folders, preview or saving edits back; no creating, and no extracting all files at once (planned) | basic | `organize.portfolio-view` partial; `organize.portfolio-extract`, `organize.portfolio-create` planned |
 | XFA forms (in PDF) | R W (fill) | R, lay out dynamic forms, fill, save datasets (partial) | basic | `form.xfa-*` partial; `crates/xfa` tests |
 

@@ -1609,6 +1609,9 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"], "description": "Default 2b." } }), &["doc"])),
+        t("pdfe_verify", "Verify PDF/E-1 structure", "Read only. Partial PDF/E-1 verification: a %PDF- header at byte offset 0 (ISO 24517-1 6.1), two non-empty trailer ID strings (6.2), and no F, FFilter, FDecodeParams or FDecodeParms in xref-listed stream dictionaries (6.7). Objects absent from every original xref are excluded (6.4). A reconstructed xref or an unreadable object makes stream coverage unavailable. Passing these checks is not overall PDF/E-1 conformance; other clauses, conversion and a global compliant verdict are not provided.")
+            .ro()
+            .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X. Fails, rather than reporting a clean result, on a document whose objects could not be read.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),

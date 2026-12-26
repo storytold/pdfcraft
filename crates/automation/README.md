@@ -45,6 +45,31 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 - With a root set, every read and write path must resolve inside it (symlinks and `..` included). Relative paths resolve inside the root, and `..` is resolved by name before the check. Every path outside the root gets the same refusal (`<path> is outside the allowed directory <root>`), whether or not it exists, so a confined agent can't probe the rest of the disk; on Windows another network share or device path (`\\host\share`, `\\?\UNC\…`, `\\.\…`) is refused without being contacted. "Not found" and other filesystem errors are reported only for paths inside the root. Tools that write several files into a folder name them after the document or input file, with separators, colons and control characters replaced by `_`, so a name can't lead them out of the folder. The root itself must be a folder.
 - `Automation::with_automation_roots` holds a read folder and a write folder (`pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, see [docs/mcp.md](../../docs/mcp.md)). Reads must lie inside the read root and writes inside the write root, links followed. A root left out grants none of its access. Refusals read `automation path rejected: outside the read root <root>: <path>`. As with a root set, on Windows a path on another network share or device path is refused with that refusal without being contacted (#4003). It applies on top of `with_root`.
 
+## PDF/E-1 verification
+
+```json
+{"doc":1}
+```
+
+`pdfe_verify` is read-only and returns `profile: "PDF/E-1"`, `coverage: "partial"`, three per-check results and clause-linked violations. It checks that `%PDF-` starts at byte offset 0, the two non-empty trailer ID strings, and the absence of `F`, `FFilter`, `FDecodeParams` and `FDecodeParms` on original-xref-listed streams. Objects absent from every original xref are excluded under 6.4. A reconstructed xref makes stream coverage `unavailable`, as does an unreadable object. No `compliant` verdict is returned.
+
+For the CLI, save these steps as `steps.json`:
+
+```json
+[
+  {"tool":"doc_create","args":{"from":"blank","width":100,"height":100}},
+  {"tool":"pdfe_verify","args":{"doc":1}}
+]
+```
+
+Run them with:
+
+```sh
+pdfcraft-cli run --script steps.json --report
+```
+
+For MCP, call `doc_open` or `doc_create` and then `pdfe_verify` in the same session.
+
 ## Reduce File Size
 
 `doc_reduce` accepts an optional `quality` of `screen` (the default) or `print`. Screen uses the

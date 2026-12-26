@@ -51,6 +51,23 @@ impl Automation {
         }))
     }
 
+    pub(crate) fn pdfe_verify(&self, a: &Args) -> Result<Value> {
+        let report = self.doc(a)?.pdfe_verify()?;
+        let checks: Vec<Value> =
+            report.checks.iter().map(|c| json!({ "id": c.id.id(), "clause": c.id.clause(), "status": c.status.as_str() })).collect();
+        let violations: Vec<Value> = report
+            .violations
+            .iter()
+            .map(|v| {
+                json!({
+                    "id": v.check.id(), "clause": v.check.clause(), "message": v.message,
+                    "object": v.object.map(|r| r.num), "object_generation": v.object.map(|r| r.generation),
+                })
+            })
+            .collect();
+        Ok(json!({ "profile": report.profile, "coverage": report.coverage, "checks": checks, "violations": violations }))
+    }
+
     pub(crate) fn print_readiness(&self, a: &Args) -> Result<Value> {
         // A document that could not be read was not checked: an error, never a clean report.
         let report = self.doc(a)?.print_readiness()?;

@@ -8236,15 +8236,15 @@ notes = "sRGB output intent added and listed; no choice of other conditions yet.
 
 [[feature]]
 id = "optimize.pdfe"
-title = "PDF/E"
+title = "PDF/E-1 structural verification"
 area = "K"
 tier = "P2"
 milestone = "M11"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["pdfe_verify"]
+evidence = ["crates/preflight/tests/it/pdfe.rs::header_offset_is_checked", "crates/preflight/tests/it/pdfe.rs::file_identifier_requires_two_non_empty_strings", "crates/preflight/tests/it/pdfe.rs::external_stream_keys_are_rejected_even_when_null", "crates/preflight/tests/it/pdfe.rs::external_stream_check_excludes_objects_absent_from_xref", "crates/preflight/tests/it/pdfe.rs::reconstructed_xref_makes_external_stream_coverage_unavailable", "crates/preflight/tests/it/pdfe.rs::unreadable_objects_make_stream_coverage_unavailable_without_hiding_findings", "crates/automation/tests/it/automation.rs::pdfe_verification_through_tools", "apps/pdfcraft-cli/tests/it/run_report.rs::pdfe_verification_is_available_through_the_cli"]
+notes = "Read-only PDF/E-1 checks for a %PDF- header at byte offset 0 (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence in original-xref-listed streams (6.7, excluding objects absent from every original xref under 6.4). A reconstructed xref makes stream coverage unavailable. Reports coverage partial and per-check statuses, never global conformance. Remaining clauses, lexical string and physical stream-length checks, GUI and conversion are not implemented."
 
 [[feature]]
 id = "optimize.pdfvt"

@@ -2,7 +2,7 @@
 
 > Integration update 2026-10-30: lossless JBIG2 generic and exact-copy symbol coding are included; no lossy substitution. Combined tests passed at bdf5620; the subsequent review fixes require fresh CI.
 
-> **Last reviewed:** 2026-10-10 · **Last updated:** 2026-11-05 · **Change:** minor (subset standards: the PDF/A rows name 2b and 3b only, and the PDF/X row says what is there — the identification is carried through Combine and can be removed; no verifier, no converter) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
+> **Last reviewed:** 2026-12-22 · **Last updated:** 2026-12-22 · **Change:** minor (PDF/E-1 partial: three read-only structural checks with per-check statuses; full PDF/E, conversion and PDF/VT remain open) · **Target:** Adobe Acrobat Pro (Acrobat DC, continuous track 26.002.21931, macOS)
 
 How much of ISO 32000-2 (PDF 2.0) and the PDF subset standards PdfCraft implements, set against
 what Acrobat Pro implements. This is PdfCraft's equivalent of a "geometry" or "codec" checklist:
@@ -123,7 +123,8 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 | PDF/A-4, 4e, 4f | verify, convert | none | |
 | PDF/X-1a, X-3, X-4 (ISO 15930) | verify, convert | **partial**: PDF/X declarations are carried through Combine and can be removed (`standards_remove_id`, which matches the `pdfxid:` prefix only); no verifier, no converter | |
 | PDF/UA-1, PDF/UA-2 (ISO 14289) | verify (Preflight), checker | Accessibility Checker (32 rules, Acrobat's own), no PDF/UA verification | |
-| PDF/E, PDF/VT | verify, convert | none | |
+| PDF/E-1 (ISO 24517-1) | verify, convert | **partial**: read-only checks of a %PDF- header at byte offset 0 (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence in original-xref-listed streams (6.7, excluding objects absent from every original xref under 6.4; a reconstructed xref makes stream coverage unavailable); partial coverage and per-check statuses including `unavailable`; no global conformance verdict or conversion | |
+| PDF/VT | verify, convert | none | |
 | Preflight (profiles, fixups, reports) | hundreds of profiles | none | |
 | Factur-X / ZUGFeRD (e-invoice in PDF/A-3) | Preflight checks | none | |
 | **All subset standards** | | | **65–115** (gap 9) |
@@ -132,6 +133,7 @@ are borrowed; PDF 2.0 additions and most subset standards are missing. **150–2
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | PDF/E-1 becomes partial: read-only header-offset (6.1), trailer-ID (6.2) and xref-listed external-stream-key (6.7, with the 6.4 exclusion) checks. Results report partial coverage and per-check statuses including `unavailable`, never global conformance. Remaining clauses, conversion, GUI and PDF/VT stay open. |
 | 2026-11-05 | minor | Subset standards: the PDF/A rows name 2b and 3b only, and the PDF/X row says what is there — the identification is carried through Combine and can be removed; no verifier, no converter. No feature status changed |
 | 2026-10-30 | minor | §7.4: JBIG2 decoding (`hayro-jbig2`) in `pdfcraft-filters`, which `Document::decoded_image` uses with the image's `/JBIG2Globals`: export reads JBIG2 behind other filters too, and redaction clears pixels in JBIG2 images instead of removing them whole (one whose page isn't its size still is) |
 | 2026-10-26 | minor | §7.4: redaction clears pixels in CCITT fax images through the CCITT decoder, instead of removing them whole (Group 4 and Group 3 off bytes; Group 3 on bytes is still removed whole, as the bootstrap renderer may draw it as other rows than the decoder reads) |

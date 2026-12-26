@@ -2090,6 +2090,18 @@ fn pdfa_verify_of_a_document_without_an_editor_is_not_an_empty_result() {
     assert!(err.contains("not checked for PDF/A-2b") && err.contains("syntax error at byte 9"), "{err}");
 }
 
+#[test]
+fn pdfe_verify_of_a_document_without_an_editor_is_not_a_clean_report() {
+    let (mut s, id) = session_with(1);
+    let report = s.get(id).unwrap().pdfe_verify().unwrap();
+    assert!(report.checks.iter().any(|c| c.id == pdfcraft_preflight::pdfe::CheckId::HeaderOffset));
+    let d = s.doc_mut(id).unwrap();
+    d.editor = None;
+    d.read_only_reason = Some("syntax error at byte 9".into());
+    let err = s.get(id).unwrap().pdfe_verify().unwrap_err().to_string();
+    assert!(err.contains("not checked for PDF/E-1") && err.contains("syntax error at byte 9"), "{err}");
+}
+
 /// Table 22, bit 3 (#2669): a document that forbids printing disables Print up front instead
 /// of refusing once the dialog is confirmed. Low-resolution printing (bit 3 on, bit 12 off) is
 /// still printing, and the owner password lifts the restriction.

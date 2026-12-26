@@ -31,6 +31,7 @@ pub mod icc;
 mod inks;
 mod intents;
 mod limits;
+pub mod pdfe;
 mod spot;
 mod trailer;
 mod transparency;

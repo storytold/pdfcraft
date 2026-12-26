@@ -11816,6 +11816,27 @@ fn pdfa_through_tools() {
     assert!(matches!(a.call("standards_remove_id", &json!({ "doc": doc, "standard": "pdfa" })), Err(ToolError::Failed(_))), "nothing left");
 }
 
+#[test]
+fn pdfe_verification_through_tools() {
+    let dir = workdir("pdfe");
+    let objects =
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>"];
+    std::fs::write(dir.join("pdfe.pdf"), pdf_of(&objects)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "pdfe.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let report = ok(&mut a, "pdfe_verify", json!({ "doc": doc }));
+    assert_eq!(report["profile"], "PDF/E-1");
+    assert_eq!(report["coverage"], "partial");
+    assert!(report.get("compliant").is_none(), "{report}");
+    assert!(report["checks"].as_array().unwrap().iter().any(|c| c["id"] == "PDFE1-6.2" && c["status"] == "failed"), "{report}");
+    assert!(report["violations"].as_array().unwrap().iter().any(|v| v["id"] == "PDFE1-6.2"), "{report}");
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc })), before);
+    let def = tools().into_iter().find(|t| t.name == "pdfe_verify").unwrap();
+    assert!(def.read_only && !def.destructive);
+    assert!(a.call("pdfe_verify", &json!({ "doc": doc, "level": "1" })).is_err());
+}
+
 /// Issue #6845: a file that already declared a PDF/A level keeps that identification when
 /// conversion leaves problems (including cross-level conversion), so the warning names what it
 /// kept rather than saying the file isn't identified.

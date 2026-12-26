@@ -1,5 +1,7 @@
 # Where PdfCraft falls short of Acrobat Pro
 
+> **Last reviewed:** 2026-12-22 | **Last updated:** 2026-12-22 | **Change:** minor (gap 9: PDF/E-1 has three read-only structural checks; remaining clauses, conversion, GUI and PDF/VT stay open; estimates unchanged)
+
 > **Last reviewed:** 2026-11-27 | **Last updated:** 2026-11-27 | **Change:** minor (gap 3: #1756 a heading over smaller body lines is its own paragraph; estimates unchanged)
 > **Last reviewed:** 2026-11-11 | **Last updated:** 2026-11-11 | **Change:** minor (gap 8: known residual risk for the LibreOffice sidecar, sandbox tracked in #6953; estimates unchanged)
 > **Last reviewed:** 2026-10-28 | **Last updated:** 2026-10-28 | **Change:** minor (M10, #4119 partial: Enhance scanned file cleans scanned pages in place: background removal, edge shadow removal, despeckle; estimates unchanged)
@@ -221,11 +223,18 @@ update the numbers.
 ### 9. No Preflight; PDF/A partial; PDF/X and PDF/UA absent
 
 - **Missing:** Preflight (profiles, single checks and fixups, results tree, reports, droplets);
-  PDF/A-1, PDF/A-4 and conformance levels a/u; PDF/X verify and convert; PDF/UA-1/2 verify; PDF/E,
-  PDF/VT; output-intent choice; transparency flattening.
-- **Evidence:** 12 Preflight features and 9 standards features planned; `optimize.pdfa-validate`,
+  PDF/A-1, PDF/A-4 and conformance levels a/u; PDF/X verify and convert; PDF/UA-1/2 verify;
+  PDF/E-1's remaining clauses, including lexical string and physical stream-length checks, and
+  PDF/E conversion; PDF/VT; output-intent choice; transparency flattening.
+- **Evidence:** Preflight features and the remaining standards features are planned; `optimize.pdfa-validate`,
   `optimize.pdfa-convert` partial (2b/3b structural rules; CMYK documents get no output intent).
-  Acrobat ships hundreds of built-in Preflight profiles.
+  `optimize.pdfe` is partial: read-only `pdfe_verify` checks that `%PDF-` starts at byte offset 0
+  (6.1), two non-empty trailer ID strings (6.2), and F/FFilter/FDecodeParams/FDecodeParms absence
+  in original-xref-listed streams (6.7, excluding objects absent from every original xref under
+  6.4). A reconstructed xref makes stream coverage `unavailable`, as do unreadable objects.
+  Coverage is partial, each check has a status, and no global conformance verdict is returned.
+  Full PDF/E verification, conversion and GUI remain missing. Acrobat ships hundreds of built-in
+  Preflight profiles.
 - **Impact:** blocks print shops, archives and accessibility compliance work.
 - **Estimate:** 65–115 h. **Doc:** [pdf-spec-parity.md](pdf-spec-parity.md).
 
@@ -437,6 +446,7 @@ update the numbers.
 
 | Date | Change | Summary |
 |---|---|---|
+| 2026-12-22 | minor | Gap 9: `optimize.pdfe` is partial with three read-only PDF/E-1 checks, per-check statuses and no global conformance verdict. Remaining clauses, conversion, GUI and PDF/VT stay open. Estimates unchanged. |
 | 2026-11-27 | minor | Gap 3: a row distinctly smaller than the one above, opening rows of its own size at their own leading, starts a new paragraph, so editing a heading no longer rewrites the body under it (#1756). A title block at one even step stays one region. Estimates unchanged. |
 | 2026-11-11 | minor | Gap 8: known residual risk for the LibreOffice sidecar (Impress has no link-update setting; the soffice process isn't network-sandboxed). Sandboxing tracked in #6953. Estimates unchanged. |
 | 2026-10-26 | minor | Gap 8: the LibreOffice profile never updates Writer or Calc linked content on load; Impress has no such setting and the process's network access isn't sandboxed. Estimates unchanged. |

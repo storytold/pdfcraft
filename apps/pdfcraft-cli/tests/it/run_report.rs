@@ -69,3 +69,16 @@ fn the_flag_needs_a_script() {
     assert_eq!(o.status.code(), Some(1));
     assert!(String::from_utf8_lossy(&o.stderr).contains("--report needs --script"));
 }
+
+#[test]
+fn pdfe_verification_is_available_through_the_cli() {
+    let steps = serde_json::json!([blank(), { "tool": "pdfe_verify", "args": { "doc": 1 } }]);
+    let output = run_script("pdfe-verify", &steps, &["--report"]);
+    assert!(output.status.success(), "{}", String::from_utf8_lossy(&output.stderr));
+    let report: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
+    let result = &report["steps"][1]["result"][0];
+    assert_eq!(result["profile"], "PDF/E-1");
+    assert_eq!(result["coverage"], "partial");
+    assert_eq!(result["checks"].as_array().unwrap().len(), 3);
+    assert!(result.get("compliant").is_none(), "{result}");
+}
