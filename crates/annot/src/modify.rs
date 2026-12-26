@@ -1458,10 +1458,40 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
                 d.set(b"LE".to_vec(), ending_pair(*start, *end));
             }
         }
+        if let Some(w) = width {
+            keep_measurement_caption_clear(d, w.max(0.0));
+        }
         ensure_ending_room(d);
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
+}
+
+/// A measurement line whose value sits inline (`/CP /Inline`) was laid out for its line width
+/// when it was made. After a width change that leaves no room for the value clear of the
+/// arrowheads, put the value on top of the geometry again, with room in `/Rect` for it (the
+/// rectangle grows to hold the line at the new width and the value above it, never shrinks). A
+/// measurement already on top stays there, and so does one whose value cannot be read.
+fn keep_measurement_caption_clear(d: &mut Dict, width: f64) {
+    if d.name(b"Subtype") != Some(b"Line") || d.name(b"CP") != Some(b"Inline") || !matches!(d.get(b"Cap"), Some(Object::Bool(true))) {
+        return;
+    }
+    let Some(value) = d.get(b"PCMeasureValue").and_then(Object::as_string).map(PdfString::to_text) else { return };
+    let Some(pts) = pair_points(d, b"L") else { return };
+    let [from, to] = [pts[0], pts[1]];
+    if appearance::inline_caption_fits(&value, (to[0] - from[0]).hypot(to[1] - from[1]), width) {
+        return;
+    }
+    d.set(b"CP".to_vec(), Object::name("Top"));
+    let vals: Vec<f64> = d.get(b"Rect").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+    // Room above the line as drawn at the new width, then the value's: the rectangle only ever grows, and a
+    // measurement saved with that room already (its value is reserved a place even when inline) keeps it.
+    let need = grow(bounds(pts.iter().copied()).unwrap_or_default(), width / 2.0 + appearance::arrow_size(width) + 1.0);
+    let want = appearance::top_caption_rect(need, &value);
+    if let Some(rect) = four(&vals).filter(|r| finite(r)).map(normalize) {
+        let union = [rect[0].min(want[0]), rect[1].min(want[1]), rect[2].max(want[2]), rect[3].max(want[3])];
+        d.set(b"Rect".to_vec(), num_array(&union));
+    }
 }
 
 /// A FreeText's `/DA`: the text colour, the border's own colour when it has one (the stroking

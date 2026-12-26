@@ -88,6 +88,7 @@ pub(crate) fn display_stamp(d: &Dict) -> Option<Stream> {
 
 /// Size of a line's caption, as of a measurement's label.
 pub(super) const CAPTION_SIZE: f64 = 10.0;
+pub(super) const CAPTION_GAP: f64 = 2.0;
 
 /// Characters of a line's caption drawn at most, as for a measurement's label.
 const MAX_CAPTION_CHARS: usize = 256;
@@ -103,10 +104,18 @@ fn line_length(v: Option<f64>) -> f64 {
 
 /// The caption a Line with `/Cap true` shows (ISO 32000-2 Table 178): its `/Contents`, else the
 /// plain text of its `/RC`, on one line and cut to [`MAX_CAPTION_CHARS`]. `None` without a
-/// caption, and for PdfCraft's own measurements, whose label (`/PCMeasureValue`) is the caption.
+/// caption. A measurement uses its numeric value, never the editable comment text. Older
+/// measurements put their value above the geometry and still use that placement.
 pub(super) fn line_caption(d: &Dict) -> Option<String> {
-    if !matches!(d.get(b"Cap"), Some(Object::Bool(true))) || d.contains(b"PCMeasureValue") {
+    if !matches!(d.get(b"Cap"), Some(Object::Bool(true))) {
         return None;
+    }
+    if let Some(value) = d.get(b"PCMeasureValue") {
+        if d.name(b"CP") != Some(b"Inline") {
+            return None;
+        }
+        let text = value.as_string()?.to_text();
+        return (!text.is_empty() && text.chars().count() <= MAX_CAPTION_CHARS).then_some(text);
     }
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let raw = text(b"Contents").filter(|t| !t.trim().is_empty()).or_else(|| text(b"RC").map(|rc| rich_plain(&rc)))?;
@@ -252,8 +261,13 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
         let origin = (mid.0 - tx * width / 2.0 + vx * base, mid.1 - ty * width / 2.0 + vy * base);
         out.caption = Some((text, [tx, ty, -ty, tx, origin.0, origin.1]));
         if !top && v.abs() < size / 2.0 {
-            let half = width / 2.0 + 2.0;
-            gap = Some(((centre - half).clamp(0.0, len), (centre + half).clamp(0.0, len)));
+            let half = width / 2.0 + CAPTION_GAP;
+            let (g0, g1) = ((centre - half).clamp(0.0, len), (centre + half).clamp(0.0, len));
+            // The shaft pieces are stroked with round caps, which reach half the line width past their ends. A
+            // piece gives up at most half its length for that, so a line barely longer than its caption is
+            // still drawn on both sides.
+            let cap = w.max(0.0) / 2.0;
+            gap = Some((g0 - cap.min(g0 / 2.0), g1 + cap.min((len - g1) / 2.0)));
         } else if !top {
             let reach = v - v.signum() * size * 0.4;
             out.tick = Some([mid, (mid.0 + vx * reach, mid.1 + vy * reach)]);

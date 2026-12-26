@@ -3695,7 +3695,21 @@ fn an_inline_caption_breaks_the_line_around_its_text() {
     let segs = segments(&content);
     assert_eq!(segs.len(), 2, "two pieces: {segs:?}");
     assert!(segs.iter().all(|s| s[2] <= 172.0 - width / 2.0 || s[0] >= 172.0 + width / 2.0), "no stroke under the text: {segs:?}");
-    assert!(has(&segs, [72.0, 380.0, 172.0 - width / 2.0 - 2.0, 380.0]), "the left piece starts at the line's start: {segs:?}");
+    // The gap is 2 pt plus the round cap's reach, half the 1 pt line.
+    assert!(has(&segs, [72.0, 380.0, 172.0 - width / 2.0 - 2.5, 380.0]), "the left piece starts at the line's start: {segs:?}");
+}
+
+#[test]
+fn a_wide_line_barely_longer_than_its_inline_caption_keeps_a_shaft() {
+    let text = "Inline 50 mm";
+    let width = crate::appearance::text_width(text, 10.0);
+    let mut d =
+        table_178_line([72.0, 380.0, 72.0 + width + 4.5, 380.0], &[("Cap", Object::Bool(true)), ("Contents", Object::String(PdfString::text(text)))]);
+    let mut bs = Dict::new();
+    bs.set(b"W".to_vec(), Object::Real(20.0));
+    d.set(b"BS".to_vec(), Object::Dict(bs));
+    let segs = segments(&line_drawing(&d));
+    assert_eq!(segs.len(), 2, "both pieces survive the round caps: {segs:?}");
 }
 
 #[test]

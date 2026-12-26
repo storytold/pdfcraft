@@ -540,6 +540,10 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
             Shape::PolyLine { vertices: angle::path(&new.points)?, start: pdfcraft_annot::LineEnding::None, end: pdfcraft_annot::LineEnding::None }
         }
     };
+    let inline = match &shape {
+        Shape::Line { from, to, .. } => pdfcraft_annot::appearance::inline_caption_fits(&info.label, distance(*from, *to), new.style.width),
+        _ => false,
+    };
     let index = pdfcraft_annot::add_annotation(
         doc,
         &NewAnnotation { page: new.page, shape, style: new.style.clone(), contents: info.label.clone(), author: new.author.clone() },
@@ -563,18 +567,17 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
         let start = if new.kind == Kind::Radius { "None" } else { "OpenArrow" };
         d.set(b"LE".to_vec(), Object::Array(vec![Object::name(start), Object::name("OpenArrow")]));
         d.set(b"Cap".to_vec(), Object::Bool(true));
-        d.set(b"CP".to_vec(), Object::name("Top"));
+        d.set(b"CP".to_vec(), Object::name(if inline { "Inline" } else { "Top" }));
     }
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
-    // Leave room for the readable numeric caption above the geometry.
+    // Room for the numeric caption above the geometry: an inline value does not need it here, but a
+    // version that draws every value there (and ignores /CP) would otherwise put it across the line.
     if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
         let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
         if let Some(v) = values.filter(|v| v.len() == 4) {
-            let width = (info.label.len() as f64 * 6.0).max(40.0);
-            let cx = (v[0] + v[2]) * 0.5;
-            d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
+            d.set(b"Rect".to_vec(), nums(pdfcraft_annot::appearance::top_caption_rect([v[0], v[1], v[2], v[3]], &info.label)));
         }
     }
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;

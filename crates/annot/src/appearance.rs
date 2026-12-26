@@ -61,6 +61,19 @@ pub fn arrow_size(w: f64) -> f64 {
     6.0 + 3.0 * w.max(0.0)
 }
 
+/// Is there room for an inline caption and the line on both sides of it, clear of the arrows?
+pub fn inline_caption_fits(text: &str, length: f64, width: f64) -> bool {
+    length > text_width(text, CAPTION_SIZE) + 2.0 * (symbols::CAPTION_GAP + arrow_size(width))
+}
+
+/// `rect` with room above it for a measurement's value drawn on top of the geometry, as the
+/// appearance builder places it for `/CP /Top`.
+pub fn top_caption_rect(rect: [f64; 4], text: &str) -> [f64; 4] {
+    let width = (text.len() as f64 * 6.0).max(40.0);
+    let cx = (rect[0] + rect[2]) * 0.5;
+    [rect[0].min(cx - width / 2.0), rect[1], rect[2].max(cx + width / 2.0), rect[3] + 16.0]
+}
+
 /// Nominal radius of a cloudy border's bumps for a line of width `w` (intensity 1). ISO 32000-2
 /// Table 169 leaves the size open; this is the size PdfCraft's polygon clouds already had, so
 /// squares, circles and text boxes match them.
@@ -662,6 +675,7 @@ struct AppearanceDrawing {
     resources: Dict,
     content: String,
     tail: Vec<u8>,
+    line_caption: bool,
 }
 
 impl AppearanceDrawing {
@@ -958,7 +972,9 @@ fn finish_appearance(context: &AppearanceContext<'_>, mut drawing: AppearanceDra
     // A restyle regenerates the path and its value together.
     let mut out = drawing.content.into_bytes();
     out.extend(drawing.tail);
-    if let Some(value) = context.dict.get(b"PCMeasureValue").and_then(Object::as_string) {
+    if !drawing.line_caption
+        && let Some(value) = context.dict.get(b"PCMeasureValue").and_then(Object::as_string)
+    {
         let value = value.to_text();
         if value.chars().count() <= 256 && matches!(context.subtype, b"Line" | b"PolyLine" | b"Polygon") {
             let size = 10.0;
@@ -1182,9 +1198,10 @@ fn draw_line(context: &AppearanceContext<'_>, drawing: &mut AppearanceDrawing) -
         }
     }
     if let Some((text, m)) = layout.caption {
-        // The caption is black, in the standard font the measurement label uses.
+        drawing.line_caption = true;
+        let ink = if d.contains(b"PCMeasureValue") { rg(col) } else { "0 g ".to_string() };
         tail.extend(
-            format!("q 0 g BT /Helv {} Tf {} {} {} {} {} {} Tm ", n(CAPTION_SIZE), n(m[0]), n(m[1]), n(m[2]), n(m[3]), n(m[4]), n(m[5])).bytes(),
+            format!("q {ink}BT /Helv {} Tf {} {} {} {} {} {} Tm ", n(CAPTION_SIZE), n(m[0]), n(m[1]), n(m[2]), n(m[3]), n(m[4]), n(m[5])).bytes(),
         );
         // WinAnsi bytes go into the stream as-is, not through UTF-8.
         tail.extend(literal(&win_ansi(&text)));
