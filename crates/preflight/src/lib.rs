@@ -922,8 +922,48 @@ const PERMISSIONS: &[&[u8]] = &[b"UR3", b"DocMDP"];
 /// object digest entries of ISO 32000-1 12.8.1, Table 253.
 const DIGEST_ENTRIES: &[&[u8]] = &[b"DigestLocation", b"DigestMethod", b"DigestValue"];
 
-/// How many `/Parent` links a field's inherited `/FT` is looked for through.
-const MAX_FIELD_DEPTH: usize = 32;
+/// What a field's parent chain gives for an inheritable attribute: the nearest non-null value and the
+/// field that holds it.
+type Inherited = Option<(Object, ObjRef)>;
+
+/// The inheritable attribute `key` of the field `d` (ISO 32000-2 12.7.4.1, Table 226): its own value,
+/// else the nearest parent's, a null value being no value (7.3.7). The second item is the parent that
+/// holds it, `None` when `d` does. A parent's answer is kept in `memo`, so that each parent is read
+/// once however many fields share the chain; a cycle of parents gives nothing.
+fn inherited_attribute(
+    doc: &Document,
+    key: &[u8],
+    d: &Dict,
+    memo: &mut std::collections::HashMap<ObjRef, Inherited>,
+) -> Option<(Object, Option<ObjRef>)> {
+    let own = |field: &Dict| field.get(key).filter(|v| !matches!(*doc.resolve(v), Object::Null)).cloned();
+    if let Some(v) = own(d) {
+        return Some((v, None));
+    }
+    let mut chain = Vec::new();
+    let mut seen = std::collections::HashSet::new();
+    let mut parent = d.get(b"Parent").cloned();
+    let found: Inherited = loop {
+        let Some(Object::Ref(r)) = parent else { break None };
+        if let Some(held) = memo.get(&r) {
+            break held.clone();
+        }
+        if !seen.insert(r) {
+            break None;
+        }
+        chain.push(r);
+        let field = doc.get(r);
+        let Some(field) = field.as_dict() else { break None };
+        if let Some(v) = own(field) {
+            break Some((v, r));
+        }
+        parent = field.get(b"Parent").cloned();
+    };
+    for r in chain {
+        memo.insert(r, found.clone());
+    }
+    found.map(|(v, owner)| (v, Some(owner)))
+}
 
 #[cfg(test)]
 thread_local! {
@@ -935,9 +975,10 @@ thread_local! {
 /// holds `DocMDP` no signature's reference dictionaries hold `DigestLocation`, `DigestMethod` or
 /// `DigestValue`. An entry whose value is null is no entry (ISO 32000-2 7.3.7). The signatures are
 /// the dictionaries of type `Sig` among the document's objects, those the permissions dictionary
-/// holds and the values of signature fields, held directly or by reference; a field's type may be
-/// inherited from its parents (12.7.4.1, Table 226). Each signature and each reference dictionary
-/// held by reference is read once, however many fields or signatures hold it. PDF/A-4 numbers its
+/// holds and the values of signature fields, held directly or by reference; a field's type and
+/// value may be inherited from its parents (12.7.4.1, Table 226), however far up, each parent read
+/// once. Each signature and each reference dictionary held by reference is read once, however many
+/// fields or signatures, or references to them, hold it. PDF/A-4 numbers its
 /// own permissions rule differently (ISO 19005-4 6.1.11), so this one is for PDF/A-2 and PDF/A-3.
 fn check_permissions(
     doc: &Document,
@@ -962,50 +1003,38 @@ fn check_permissions(
     if !perms.get(b"DocMDP").is_some_and(present) {
         return;
     }
-    // A field's type, its own or the nearest parent's.
-    let field_type = |d: &Dict| -> Option<Vec<u8>> {
-        let name = |ft: &Object| doc.resolve(ft).as_name().map(<[u8]>::to_vec);
-        if let Some(ft) = d.get(b"FT") {
-            return name(ft);
-        }
-        let mut seen = std::collections::HashSet::new();
-        let mut parent = d.get(b"Parent").cloned();
-        for _ in 0..MAX_FIELD_DEPTH {
-            let Some(Object::Ref(r)) = parent else { return None };
-            if !seen.insert(r) {
-                return None;
-            }
-            let field = doc.get(r);
-            let field = field.as_dict()?;
-            if let Some(ft) = field.get(b"FT") {
-                return name(ft);
-            }
-            parent = field.get(b"Parent").cloned();
-        }
-        None
-    };
-    // The signatures, each indirect one once.
+    // The signatures, each indirect one once: a reference is followed hop by hop, so the aliases of
+    // one signature (references to references) lead to it once.
     let mut seen = std::collections::HashSet::new();
     let mut signatures: Vec<std::sync::Arc<Object>> = Vec::new();
     let mut add = |v: &Object| {
-        if let Object::Ref(r) = v
-            && !seen.insert(*r)
-        {
-            return;
+        let mut held = std::sync::Arc::new(v.clone());
+        while let Object::Ref(r) = &*held {
+            if !seen.insert(*r) {
+                return;
+            }
+            held = doc.get(*r);
         }
-        signatures.push(doc.resolve(v));
+        signatures.push(held);
     };
     for (_, v) in perms.iter() {
         add(v);
     }
+    // A field's type and value are inheritable (12.7.4.1, Table 226): each is the nearest one among
+    // the field and its parents, read once for each field.
+    let mut types = std::collections::HashMap::new();
+    let mut values = std::collections::HashMap::new();
+    // The fields whose own inherited value was added, so that its children don't add it again.
+    let mut owners = std::collections::HashSet::new();
     for (r, o) in objs {
         let Some(d) = dict_of(o) else { continue };
         if d.name(b"Type") == Some(b"Sig") {
             add(&Object::Ref(*r));
-        } else if let Some(v) = d.get(b"V")
-            && field_type(d).as_deref() == Some(b"Sig")
+        } else if inherited_attribute(doc, b"FT", d, &mut types).is_some_and(|(ft, _)| matches!(doc.resolve(&ft).as_name(), Some(n) if n == b"Sig"))
+            && let Some((v, owner)) = inherited_attribute(doc, b"V", d, &mut values)
+            && !owner.is_some_and(|owner| !owners.insert(owner))
         {
-            add(v);
+            add(&v);
         }
     }
     let mut found: Vec<&[u8]> = Vec::new();

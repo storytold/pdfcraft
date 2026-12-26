@@ -2564,12 +2564,28 @@ fn a_signature_field_inheriting_its_type_is_read_clause_6_1_12() {
     assert!(permissions_said(&text).is_empty());
     let cycle = doc_with_parent_type("/Parent 6 0 R", untyped);
     assert!(permissions_said(&cycle).is_empty());
+    // A null `/FT` is no entry: the child inherits the parent's, while a `/Tx` of its own stays.
+    let said = ["With DocMDP permissions, a signature reference dictionary holds DigestMethod"];
+    assert_eq!(permissions_said(&doc_with_fields("/FT /Sig", "/FT null /V 7 0 R", untyped)), said);
+    assert!(permissions_said(&doc_with_fields("/FT /Sig", "/FT /Tx /V 7 0 R", untyped)).is_empty());
+    // `/V` is inherited too: the child says `/Sig`, the parent holds the value.
+    assert_eq!(permissions_said(&doc_with_fields("/V 7 0 R", "/FT /Sig", untyped)), said);
+    assert_eq!(permissions_said(&doc_with_fields("/V 7 0 R", "/FT /Sig /V null", untyped)), said);
+    assert!(permissions_said(&doc_with_fields("/V 7 0 R", "/FT /Tx", untyped)).is_empty());
+    assert!(permissions_said(&doc_with_fields("/FT /Sig", "", untyped)).is_empty());
 }
 
 /// [`a_signature_field_inheriting_its_type_is_read_clause_6_1_12`]'s document with the parent
 /// field's `/FT` entry replaced by `parent`.
 fn doc_with_parent_type(parent: &str, signature: &str) -> Document {
+    doc_with_fields(parent, "/V 7 0 R", signature)
+}
+
+/// The document of [`doc_with_parent_type`] with the entries `parent` and `child` on the two fields,
+/// and `signature` as object 7.
+fn doc_with_fields(parent: &str, child: &str, signature: &str) -> Document {
     let field = format!("<< {parent} /T (Signatures) /Kids [6 0 R] >>");
+    let child = format!("<< /Parent 4 0 R /T (One) {child} >>");
     build(
         &[
             "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /SigFlags 3 >> /Perms << /DocMDP 5 0 R >> >>",
@@ -2577,7 +2593,7 @@ fn doc_with_parent_type(parent: &str, signature: &str) -> Document {
             "<< /Type /Page /Parent 2 0 R >>",
             &field,
             "<< /Type /Sig /Filter /Adobe.PPKLite >>",
-            "<< /Parent 4 0 R /T (One) /V 7 0 R >>",
+            &child,
             signature,
         ],
         "",
@@ -2601,6 +2617,45 @@ fn a_signature_many_fields_hold_is_read_once_clause_6_1_12() {
     SIGNATURE_REFERENCES_READ.with(|n| n.set(0));
     assert!(permissions_said(&build(&objs, "")).is_empty());
     assert_eq!(SIGNATURE_REFERENCES_READ.with(std::cell::Cell::get), 3);
+}
+
+#[test]
+fn references_to_one_signature_read_it_once_clause_6_1_12() {
+    // Fifty objects that are only a reference to the signature (object 4), each the value of a field:
+    // its one direct reference dictionary is read once, not once for each alias.
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 4 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Sig /Reference [<< /TransformMethod /DocMDP /DigestMethod /SHA1 >>] >>".into(),
+    ];
+    objs.extend((0..50).map(|_| "4 0 R".to_string()));
+    objs.extend((0..50).map(|i| format!("<< /FT /Sig /T (S{i}) /V {} 0 R >>", 5 + i)));
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    SIGNATURE_REFERENCES_READ.with(|n| n.set(0));
+    assert_eq!(permissions_said(&build(&objs, "")), ["With DocMDP permissions, a signature reference dictionary holds DigestMethod"]);
+    assert_eq!(SIGNATURE_REFERENCES_READ.with(std::cell::Cell::get), 1);
+}
+
+#[test]
+fn a_field_type_far_up_the_parents_is_read_clause_6_1_12() {
+    // Object 4 says `/FT /Sig`; 60 fields, each the child of the one before, lead from it to the
+    // last, which holds the value (object 6). `/Sig` is more than 32 parents above it.
+    let untyped = "<< /Filter /Adobe.PPKLite /Reference [<< /TransformMethod /FieldMDP /DigestMethod /SHA256 >>] >>";
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Perms << /DocMDP 5 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /FT /Sig /T (Top) >>".into(),
+        "<< /Type /Sig /Filter /Adobe.PPKLite >>".into(),
+        untyped.into(),
+    ];
+    objs.extend((0..60).map(|i| {
+        let value = if i == 59 { "/V 6 0 R" } else { "" };
+        format!("<< /Parent {} 0 R /T (F{i}) {value} >>", if i == 0 { 4 } else { 6 + i })
+    }));
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    assert_eq!(permissions_said(&build(&objs, "")), ["With DocMDP permissions, a signature reference dictionary holds DigestMethod"]);
 }
 
 /// 6.1.13 and ISO 32000-1 Table C.1: graphics states are nested at most 28 deep with `q` and `Q`.
