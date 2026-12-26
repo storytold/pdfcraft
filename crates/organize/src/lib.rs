@@ -685,7 +685,7 @@ pub fn duplicate_pages(doc: &mut Document, indices: &[usize], at: Option<usize>)
     order.sort_unstable();
     order.dedup();
     let src = doc.clone();
-    import_pages(doc, &src, &order, at.unwrap_or(last + 1)).map(|_| ())
+    import::duplicate_within(doc, &src, &order, at.unwrap_or(last + 1))
 }
 
 /// Replace Pages: the content of `targets` (in order) is replaced by that of `src_pages` of
