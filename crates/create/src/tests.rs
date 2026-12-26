@@ -77,6 +77,43 @@ fn images_become_pages_at_their_resolution() {
     assert!(matches!(from_images(&[("x.gif".into(), b"GIF89a".to_vec())]), Err(CreateError::Image(..))));
 }
 
+/// A PNG whose two rows are ABC / DEF. The pixel density differs along the two axes, and
+/// each pixel has its own alpha, so a turn must carry both the physical size and the mask.
+#[test]
+fn png_orientation_follows_the_pixels_mask_and_page_size() {
+    let rgba = |n: u8| [n * 20, 70, 150, n * 30];
+    let data = (1..=6).flat_map(rgba).collect();
+    let profile = icc_profile(b"RGB ");
+    let mut img = craft_image_codecs::Image::from_u8(3, 2, craft_image_codecs::ChannelLayout::Rgba, data).unwrap().with_icc(Some(profile.clone()));
+    img.meta.dpi = Some((144.0, 72.0));
+    let base = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+
+    for (orientation, order) in [(1, [1, 2, 3, 4, 5, 6]), (2, [3, 2, 1, 6, 5, 4]), (6, [4, 1, 5, 2, 6, 3]), (8, [3, 6, 2, 5, 1, 4])] {
+        // PNG's eXIf chunk holds a TIFF header and one Orientation tag, without a JPEG APP1 prefix.
+        let mut exif = b"II\x2a\0\x08\0\0\0\x01\0\x12\x01\x03\0\x01\0\0\0".to_vec();
+        exif.extend_from_slice(&[orientation, 0, 0, 0, 0, 0, 0, 0]);
+        let (header, tail) = base.split_at(33); // PNG signature and IHDR
+        let mut png = header.to_vec();
+        push_png_chunk(&mut png, *b"eXIf", &exif);
+        png.extend_from_slice(tail);
+
+        let (w, h, pw, ph) = if orientation >= 5 { (2, 3, 2.0, 1.5) } else { (3, 2, 1.5, 2.0) };
+        let (_, (placed_w, placed_h)) = image_xobject(&mut Document::new_empty(), "scan.png", &png).unwrap();
+        assert!((placed_w - pw).abs() < 0.01 && (placed_h - ph).abs() < 0.01, "placed size, orientation {orientation}");
+        let doc = reopen(&from_images(&[("scan.png".into(), png)]).unwrap());
+        let stream = image_stream(&doc, 0);
+        assert_eq!((stream.dict.int(b"Width"), stream.dict.int(b"Height")), (Some(w), Some(h)));
+        let bounds = media(&pages(&doc)[0]);
+        assert!((bounds[2] - pw).abs() < 0.01 && (bounds[3] - ph).abs() < 0.01, "orientation {orientation}: {bounds:?}");
+        let colours: Vec<_> = order.iter().flat_map(|&n| rgba(n).into_iter().take(3)).collect();
+        assert_eq!(stream.decoded().unwrap(), colours, "orientation {orientation}");
+        let mask = doc.resolve(stream.dict.get(b"SMask").unwrap());
+        let Object::Stream(mask) = &*mask else { panic!("expected a soft mask") };
+        assert_eq!(mask.decoded().unwrap(), order.map(|n| rgba(n)[3]), "orientation {orientation}");
+        assert_eq!(icc_of(&doc, &stream.dict).unwrap().2, profile);
+    }
+}
+
 #[test]
 fn image_resolution_override_changes_size_without_resampling() {
     let images = [("photo.png".into(), png_bytes(true)), ("scan.jpg".into(), jpeg_bytes())];

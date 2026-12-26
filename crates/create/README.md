@@ -5,8 +5,9 @@ Layer L4. Create a PDF (Acrobat's Create a PDF tool), execution plan M10.2:
 - `blank(width, height, pages)`: an empty document;
 - `from_images(&[(name, bytes)])`: one page per image, sized from the image's resolution
   (PNG `pHYs`, JPEG JFIF density; 72 dpi when absent). JPEG data is embedded as is
-  (`/DCTDecode`, grey, RGB or Adobe-inverted CMYK); PNG is decoded and stored with Flate,
-  with transparency as a soft mask. A picture of only pure black and white (a 1-bit PNG or TIFF,
+  (`/DCTDecode`, grey, RGB or Adobe-inverted CMYK); PNG is decoded in its EXIF display
+  orientation, then stored with Flate, with transparency as a soft mask. A quarter turn also
+  swaps the horizontal and vertical resolutions, so the picture keeps its physical size. A picture of only pure black and white (a 1-bit PNG or TIFF,
   eight-bit grey, a two-colour palette, RGB without a profile) is stored at one bit per pixel, as
   CCITT Group 4 or Flate, whichever is smaller as stored (`pdfcraft_filters::encode_g4`). An ICC profile in the file (JPEG `APP2 ICC_PROFILE`, PNG
   `iCCP`) that matches the image's colour space is kept as an `/ICCBased` colour space with
