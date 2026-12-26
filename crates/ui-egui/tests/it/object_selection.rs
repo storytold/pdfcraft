@@ -672,3 +672,32 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+#[test]
+fn each_selected_object_gets_a_canvas_highlight_until_it_is_toggled_off() {
+    let _gpu = crate::gpu();
+    let mut h = harness();
+    let sample = |h: &mut Harness<'static, PdfCraftApp>| {
+        let picture = h.render().unwrap();
+        // A point inside each of the three separate objects, and one in the empty
+        // space between them. The group frame must not tint that empty space.
+        [(70.0, 64.0), (65.0, 145.0), (160.0, 145.0), (112.0, 112.0)].map(|(x, y)| {
+            let p = at(h, x, y);
+            picture.get_pixel(p.x.round() as u32, p.y.round() as u32).0
+        })
+    };
+    let before = sample(&mut h);
+    marquee(&mut h);
+    let selected = sample(&mut h);
+    for i in 0..3 {
+        assert_ne!(selected[i], before[i], "marquee member {i} has no visible highlight");
+    }
+    assert_eq!(selected[3], before[3], "empty space inside the group must remain clear");
+    let p = at(&h, 65.0, 145.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.hover_at(at(&h, 260.0, 185.0));
+    h.run_steps(3);
+    h.get_by_label("2 objects selected");
+    let remaining = sample(&mut h);
+    assert_eq!(remaining, [selected[0], before[1], selected[2], before[3]]);
+}
