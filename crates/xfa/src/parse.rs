@@ -778,6 +778,7 @@ fn parse_caption(n: Option<XmlNode>, warnings: &mut Vec<String>) -> Option<Capti
         // the caption's reserve).
         reserve: attr_measure(n, "reserve").filter(|r| *r > 0.0),
         presence: Presence::parse(n.attribute("presence")),
+        margin: parse_margin(child(n, "margin")),
         value: parse_value(child(n, "value"), warnings),
         font: parse_caption_font(child(n, "font")),
         para: parse_para(child(n, "para")),

@@ -852,6 +852,8 @@ pub struct Caption {
     /// Space set aside for the caption along its placement axis.
     pub reserve: Option<f64>,
     pub presence: Presence,
+    /// Insets within the caption's own strip, independent of the field and widget margins.
+    pub margin: Margin,
     pub value: Value,
     pub font: FontSpec,
     pub para: ParaSpec,

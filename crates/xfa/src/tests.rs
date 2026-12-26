@@ -4656,6 +4656,62 @@ fn a_zero_caption_reserve_sizes_the_caption_as_none_does() {
     assert!((x_of("withZero") - x_of("without")).abs() < 0.01, "as without a reserve: {} {}", x_of("withZero"), x_of("without"));
 }
 
+#[test]
+fn separate_caption_margins_inset_text_and_expand_only_automatic_reserves() {
+    let margin = r#"<margin leftInset="8pt" rightInset="3pt" topInset="4pt" bottomInset="2pt"/>"#;
+    let metrics = |placement: &str, reserve: &str, insets: &str, ui: &str, width: &str| {
+        let body = format!(
+            r#"<field name="box" {width}><ui><{ui}/></ui><caption placement="{placement}" {reserve}><para hAlign="left" vAlign="top"/><font typeface="Arial" size="9pt"/>{insets}<value><text>Label</text></value></caption></field>"#
+        );
+        let form = layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap();
+        let page = &form.pages[0];
+        let label = page
+            .items
+            .iter()
+            .find_map(|i| match i {
+                Item::Text(s) if s.text == "Label" => Some((s.x, s.baseline)),
+                _ => None,
+            })
+            .unwrap();
+        let widget = widgets(page).into_iter().find(|w| w.name == "box").unwrap().rect;
+        (label, widget)
+    };
+    let width = r#"w="3in""#;
+    let reserve = r#"reserve="1in""#;
+    let (plain, plain_widget) = metrics("left", reserve, "", "textEdit", width);
+    let (padded, padded_widget) = metrics("left", reserve, margin, "textEdit", width);
+    assert!((padded.0 - plain.0 - 8.0).abs() < 0.01, "left inset moves the caption inside its strip");
+    assert!((padded.1 - plain.1 - 4.0).abs() < 0.01, "top inset moves the caption inside its strip");
+    assert!((padded_widget.x - plain_widget.x).abs() < 0.01, "explicit reserve keeps its width");
+
+    let (_, plain_widget) = metrics("left", "", "", "textEdit", width);
+    let (_, padded_widget) = metrics("left", "", margin, "textEdit", width);
+    assert!(padded_widget.x > plain_widget.x && padded_widget.w < plain_widget.w, "auto side reserve includes horizontal insets");
+
+    let (_, plain_widget) = metrics("top", "", "", "textEdit", width);
+    let (_, padded_widget) = metrics("top", "", margin, "textEdit", width);
+    assert!((padded_widget.y - plain_widget.y - 6.0).abs() < 0.01, "auto top reserve includes vertical insets");
+    assert!((padded_widget.h - plain_widget.h).abs() < 0.01, "the field grows without shrinking the widget");
+
+    let (_, plain_check) = metrics("left", "", "", "checkButton", "");
+    let (_, padded_check) = metrics("left", "", margin, "checkButton", "");
+    assert!(padded_check.x > plain_check.x && (padded_check.w - plain_check.w).abs() < 0.01, "auto-width checkbox grows for caption insets");
+}
+
+#[test]
+fn a_caption_wraps_inside_its_margins_and_cannot_spill_out_of_an_empty_strip() {
+    let form = |margin: &str| {
+        layout_xml(&one_area_form(r#"layout="tb""#, &format!(r#"<field name="box" w="3in"><ui><textEdit/></ui><caption placement="left" reserve="1in"><font typeface="Arial" size="9pt"/>{margin}<value><text>Several words in the caption</text></value></caption></field>"#))).unwrap()
+    };
+    let plain = form("");
+    let narrow = form(r#"<margin leftInset="20pt" rightInset="20pt"/>"#);
+    let height = |f: &Form| widgets(&f.pages[0])[0].rect.h;
+    assert!(height(&narrow) > height(&plain), "caption wraps in the inset width");
+    let empty = form(r#"<margin leftInset="80pt"/>"#);
+    assert!(texts(&empty.pages[0]).is_empty(), "the caption must not paint into the neighboring field");
+    assert!(empty.warnings.iter().any(|w| w.contains("caption's margin")));
+}
+
 /// A date field is shown through its display picture and typed in its edit picture's pattern: its
 /// format action takes the display picture's letters (weekday and month names included), its
 /// keystroke action the edit picture's; without a display picture both take the edit pattern.
