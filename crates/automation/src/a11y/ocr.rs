@@ -292,13 +292,15 @@ impl Automation {
         let pages = if a.opt_ints("pages")?.is_some() { self.pages(a, "pages")? } else { Vec::new() };
         let check = a.opt_bool("check")?.unwrap_or(false);
         let id = self.doc(a)?.id;
-        let report = if check {
-            self.session.check_recognized_text(id, &pages)?
-        } else {
-            let (report, out) = self.session.with_own_js_output(id, |s| s.remove_recognized_text(id, &pages))?;
-            return Ok(with_warnings(Self::ocr_remove_json(&report, false)?, out.errors));
-        };
-        Self::ocr_remove_json(&report, true)
+        if check {
+            let report = self.session.check_recognized_text(id, &pages)?;
+            // A check answers on a document that cannot be changed, so say that nothing would go.
+            let blocked = self.session.check_remove_allowed(id).err();
+            let warning = blocked.map(|e| format!("the document cannot be changed, so nothing would be removed: {e}"));
+            return Ok(with_warnings(Self::ocr_remove_json(&report, true)?, warning.into_iter().collect()));
+        }
+        let (report, out) = self.session.with_own_js_output(id, |s| s.remove_recognized_text(id, &pages))?;
+        Ok(with_warnings(Self::ocr_remove_json(&report, false)?, out.errors))
     }
 
     fn ocr_remove_json(report: &pdfcraft_engine::ocr::remove::RemoveReport, check: bool) -> Result<Value> {
