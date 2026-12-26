@@ -7988,6 +7988,80 @@ fn annotations_written_in_place_go_when_covered_or_hanging_off_a_removed_one() {
 }
 
 #[test]
+fn a_reply_with_a_parent_link_is_counted_whatever_order_the_walk_takes() {
+    // 7 hangs off 6 (/Parent) and off 8 (/IRT), and 8 off 6 (/Parent), both on the other page.
+    // Only 6 goes on its page, so the walk starts from 6 alone and reaches 7 by its /Parent link
+    // (listed first) before 8 leads to it by /IRT: it must still be counted as a reply.
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [6 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [7 0 R 8 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents (PARENT-NOTE) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [250 250 270 270] /Parent 6 0 R /IRT 8 0 R /Contents (BOTH-LINKS) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Popup /Rect [200 150 290 190] /Parent 6 0 R >>".to_vec(),
+    ];
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[10.0, 10.0, 70.0, 50.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    let second = pdfcraft_model::pages(&doc).swap_remove(1);
+    assert!(annots_of(&doc, &second.dict).is_empty());
+    assert_eq!(report.annotations, 2, "the mark's own comment and the one reply: {report:?}");
+}
+
+#[test]
+fn a_reply_to_a_popup_named_by_an_inline_reply_is_counted() {
+    // On the other page: 7 answers 6, pop-up 8 answers 7, and an inline reply to 6 names 8 as its
+    // pop-up. The inline reply is walked before 7, so 8 is already going when 7's /IRT reaches it:
+    // it must still be counted as a reply, as the page-by-page scan counted it.
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [6 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [7 0 R 8 0 R \
+          << /Type /Annot /Subtype /Text /Rect [250 250 270 270] /IRT 6 0 R /Popup 8 0 R /Contents (INLINE-REPLY) >>] >>"
+            .to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents (PARENT-NOTE) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [250 250 270 270] /IRT 6 0 R /Contents (REPLY) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Popup /Rect [200 150 290 190] /IRT 7 0 R >>".to_vec(),
+    ];
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[10.0, 10.0, 70.0, 50.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    let second = pdfcraft_model::pages(&doc).swap_remove(1);
+    assert!(annots_of(&doc, &second.dict).is_empty());
+    assert_eq!(report.annotations, 4, "the comment, both replies and the pop-up that answers one: {report:?}");
+}
+
+/// Replies that answer each other in a ring, across two pages, end the walks and are each
+/// removed and counted once.
+#[test]
+fn a_ring_of_replies_is_removed_and_counted_once() {
+    // 6 (under the mark) answers 8, 7 answers 6 on the same page, and 8 on the other page answers 7.
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [6 0 R 7 0 R] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [8 0 R 9 0 R] >>".to_vec(),
+        stream("", b"BT ET"),
+        b"<< /Type /Annot /Subtype /Text /Rect [20 20 40 40] /IRT 8 0 R /Contents (RING-ONE) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [250 250 270 270] /IRT 6 0 R /Contents (RING-TWO) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [250 250 270 270] /IRT 7 0 R /Contents (RING-THREE) >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Text /Rect [100 100 120 120] /IRT 9 0 R /Contents (SELF-REPLY) >>".to_vec(),
+    ];
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[10.0, 10.0, 70.0, 50.0]], "");
+    let report = apply(&mut doc, None).unwrap();
+    let pages = pdfcraft_model::pages(&doc);
+    assert!(annots_of(&doc, &pages[0].dict).is_empty(), "a reply of the ring stayed on the marked page");
+    let second = annots_of(&doc, &pages[1].dict);
+    assert_eq!(second.len(), 1, "only the unrelated self-reply stays: {second:?}");
+    assert_eq!(report.annotations, 3, "the ring, each once: {report:?}");
+}
+
+#[test]
 fn a_rewritten_form_xobject_drops_the_source_text_of_added_content() {
     // A form drawing invisible text whose dictionary repeats it in /PCAdded.
     let form = stream(
@@ -8314,6 +8388,33 @@ fn an_inline_widget_of_the_field_on_another_page_goes_with_it() {
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!bytes.windows(14).any(|w| w == b"SIBLING-SECRET"), "the field value survived through the sibling widget");
+}
+
+/// A chain of replies listed deepest first, across two pages: each pass of the old fixed-point
+/// loops removed one reply and searched a growing list for every reply, cubic work in the chain.
+/// The replies are indexed by parent and walked once now, and the whole chain still goes.
+#[test]
+fn a_reverse_ordered_reply_chain_is_removed_in_linear_work() {
+    const N: usize = 6_000;
+    let first = 7;
+    let half = N / 2;
+    let refs = |range: std::ops::Range<usize>| range.rev().map(|k| format!("{} 0 R ", first + k)).collect::<String>();
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Annots [{}] >>", refs(0..half + 1)).into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 6 0 R /Annots [{}] >>", refs(half + 1..N + 1)).into_bytes(),
+        stream("", b""),
+        stream("", b""),
+        b"<< /Type /Annot /Subtype /Text /Rect [10 10 20 20] /Contents (SECRET_COMMENT) >>".to_vec(),
+    ];
+    objs.extend((1..=N).map(|k| format!("<< /Type /Annot /Subtype /Text /Rect [200 200 210 210] /IRT {} 0 R >>", first + k - 1).into_bytes()));
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[5.0, 5.0, 25.0, 25.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().annotations, N + 1);
+    for p in pdfcraft_model::pages(&doc) {
+        assert!(annots_of(&doc, &p.dict).is_empty(), "a reply stayed listed");
+    }
 }
 
 /// Private data takes an image's prepress data too: its OPI link to the original file and its
