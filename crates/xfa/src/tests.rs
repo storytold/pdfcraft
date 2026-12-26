@@ -1795,9 +1795,17 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
     assert_eq!(pattern_to_iso("hello", "mm/dd/yyyy"), None);
 }
 
-/// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
-/// pattern (the first of several alternatives); other kinds of picture, and values that aren't
-/// ISO dates, leave the raw value.
+#[test]
+fn formatted_values_follow_time_display_pictures() {
+    let shown = crate::formatted_value;
+    assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(shown("time{hh:MM:SS A}", "000501").as_deref(), Some("12:05:01 AM"));
+    assert_eq!(shown("time{HH:MM:SS}", "14:05:29"), None, "already in display form");
+    assert_eq!(shown("time{h:MM A}", "25:05:29"), None);
+    assert_eq!(shown("time{HH:MM Z}|time{HH:MM}", "14:05:29"), None, "only the first picture is for display");
+}
+
+/// Only a supported date display picture changes the ISO date scripts see.
 #[test]
 fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date{YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
@@ -1815,6 +1823,69 @@ fn formatted_values_follow_date_display_pictures() {
     // Parentheses hold the picture's locale and braces its pattern: one without braces has none.
     assert_eq!(crate::formatted_value("date(en_US){YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
+}
+
+/// A time shows through its picture only in a date-time field, so a text field hands scripts no
+/// time picture for `formattedValue`. A date picture stays on every field.
+#[test]
+fn only_date_time_fields_keep_a_display_picture_for_scripts() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="clock" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="note" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>14:05:29</text></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="day" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
+ <field name="plain" w="1in" h="0.3in"><value><text>2026-10-20</text></value><format><picture>date{YYYYMMDD}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), None, Some("date{YYYYMMDD}"), Some("date{YYYYMMDD}")]);
+}
+
+/// A time field without a usable display picture gives scripts the picture its page shows it in:
+/// the one it is typed in, else the canonical form.
+#[test]
+fn time_fields_without_a_display_picture_give_scripts_their_edit_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="edit" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value></field>
+ <field name="both" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM}</picture></format></field>
+ <field name="odd" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM Z}</picture></format></field>
+ <field name="bare" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), Some("time{HH:MM}"), Some("time{h:MM A}"), Some("time{HH:MM:SS}")]);
+    assert_eq!(crate::formatted_value(pictures[0].unwrap(), "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(crate::formatted_value(pictures[3].unwrap(), "140529").as_deref(), Some("14:05:29"));
+}
+
+/// A non-interactive time field is drawn as text, in the display picture its widget would show
+/// (and scripts read), from the data or else the template's default.
+#[test]
+fn non_interactive_times_are_drawn_in_their_display_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="start" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="end" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><time>09:30:00</time></value><format><picture>time{h:MM A}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form1><start>14:05:29</start></form1></xfa:data></xfa:datasets>"#,
+    );
+    let drawn = texts(&layout(&tpl, data.as_ref()).unwrap().pages[0]).concat();
+    assert!(drawn.contains("2:05 PM") && drawn.contains("9:30 AM"), "{drawn}");
+    assert!(!drawn.contains("14:05") && !drawn.contains("09:30"), "{drawn}");
 }
 
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit

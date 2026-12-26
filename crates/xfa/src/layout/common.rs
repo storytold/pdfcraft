@@ -303,12 +303,14 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
     picture.and_then(date_letters).unwrap_or_else(|| "yyyy-mm-dd".into())
 }
 
-/// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
-/// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
-/// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
-/// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
-/// date: the raw value stands then.
+/// A field's `formattedValue` for scripts: show a canonical date or time through its first
+/// display picture. Keep the raw value when the picture or value is unsupported or unchanged.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
+    if picture.trim_start().starts_with("time") {
+        let pattern = crate::data::time_letters(picture)?;
+        let shown = crate::data::canonical_to_pattern(raw, &pattern);
+        return (shown != raw).then_some(shown);
+    }
     let first = picture.split('|').next()?.trim();
     let rest = first.strip_prefix("date")?;
     if !rest.starts_with(['{', '(']) {
