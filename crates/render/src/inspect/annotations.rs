@@ -1,7 +1,7 @@
 use super::core::{limited_pdf_string, pretty_date, spend};
 use super::model::{
-    Annotation, AttachmentSource, DestView, Field, FieldKind, LayerOp, Link, LinkTarget, Popup, RemoteDestination, fill_group_text, link_replies,
-    state_or_default,
+    Annot3d, Annotation, AttachmentSource, DestView, Dimension3d, Field, FieldKind, Format3d, LayerOp, Link, LinkTarget, Popup, Projection3d,
+    RemoteDestination, View3d, fill_group_text, link_replies, state_or_default,
 };
 use super::navigation::text_string;
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId, OnceCell};
@@ -116,6 +116,23 @@ pub(super) const MAX_ANNOTATION_BYTES: usize = 64 << 20;
 /// fit is not listed.
 pub(super) const MAX_LINK_ATTACHMENT_TEXT_BYTES: usize = 16 << 20;
 
+/// 3D models `DocInfo::annots_3d` lists. Real files have one per page or fewer.
+pub(super) const MAX_ANNOTS_3D: usize = 1024;
+
+/// A 3D view chosen by name is looked for among this many of the stream's views...
+const MAX_VIEWS_SEARCHED: usize = 1024;
+/// ...and only for a name this long or shorter. Real view names are a few words.
+const MAX_VIEW_NAME_BYTES: usize = 1024;
+
+/// Whether a `/C2W` matrix has a camera: its y and z axes not zero and not parallel.
+fn has_camera_axes(c: &[f64; 12]) -> bool {
+    let (y, z) = ([c[3], c[4], c[5]], [c[6], c[7], c[8]]);
+    let length = |v: [f64; 3]| v.iter().map(|x| x * x).sum::<f64>().sqrt();
+    let cross = [y[1] * z[2] - y[2] * z[1], y[2] * z[0] - y[0] * z[2], y[0] * z[1] - y[1] * z[0]];
+    let (ly, lz) = (length(y), length(z));
+    ly > 0.0 && lz > 0.0 && length(cross) > ly * lz * 1e-9
+}
+
 /// `/NM` bytes, with a slot per entry, that the per-page annotation-name indexes for GoToE targets
 /// hash in all. One `/Annots` array or one long name many pages share would otherwise be hashed
 /// again for each page; past it a page is scanned for each name instead.
@@ -173,6 +190,164 @@ fn spend_remote(target: LinkTarget, budget: &mut usize) -> Option<LinkTarget> {
 }
 
 impl<'a> Inspector<'a> {
+    /// Lists annotation `d`, of `subtype`, in `info.annots_3d` when it is a shown 3D annotation,
+    /// up to [`MAX_ANNOTS_3D`]. Hidden (2) and NoView (32) annotations are not shown (§12.5.3).
+    fn list_model_3d(&self, info: &mut DocInfo, page: usize, index: usize, d: &Dictionary, subtype: &str) {
+        if subtype != "3D" {
+            return;
+        }
+        let flags = d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0);
+        if flags & (2 | 32) == 0 && info.annots_3d.len() < MAX_ANNOTS_3D {
+            info.annots_3d.push(self.model_3d(page, index, d));
+        }
+    }
+
+    /// An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166): a font
+    /// or other dictionary a page lists among its annotations isn't one, and neither is one whose
+    /// `/Type` isn't a name at all. A null or dangling `/Type` counts as absent (§7.3.9: a null
+    /// value is the same as leaving the entry out).
+    fn not_an_annotation(&self, d: &'a Dictionary) -> bool {
+        d.get(b"Type")
+            .map(|t| self.resolve(t))
+            .is_ok_and(|t| !matches!(t, Object::Null | Object::Reference(_)) && t.as_name().ok() != Some(b"Annot".as_slice()))
+    }
+
+    /// The 3D annotation at `/Annots` position `index` on `page`, read as those listed in
+    /// `DocInfo::annots_3d` are, whether or not that list shows it. `None` when the entry isn't a
+    /// 3D annotation by the list's `/Type` and `/Subtype` rules.
+    pub(super) fn annot_3d_at(&self, page: usize, index: usize) -> Option<Annot3d> {
+        let d = self.dict(self.annotations_on(page)?.get(index)?)?;
+        if self.not_an_annotation(d) || self.name(d, b"Subtype").as_deref() != Some("3D") {
+            return None;
+        }
+        Some(self.model_3d(page, index, d))
+    }
+
+    /// The format of a 3D annotation's model: its `/3DD` stream's `/Subtype`, following one 3D
+    /// reference dictionary (`/Type /3DRef`, a stream another annotation shares; §13.6.3) to the
+    /// stream its `/3D` names, as `pdfcraft_annot::model_3d` does. Only a dictionary is a
+    /// reference, and only a stream is a model, so both read the same stream or none.
+    fn model_3d(&self, page: usize, index: usize, annot: &Dictionary) -> Annot3d {
+        let rect = self.rect4(annot.get(b"Rect").unwrap_or(&Object::Null));
+        let target = annot.get(b"3DD").ok().map(|o| self.resolve(o)).and_then(|o| match o {
+            Object::Dictionary(d) if self.name(d, b"Type").as_deref() == Some("3DRef") => d.get(b"3D").ok().map(|t| self.resolve(t)),
+            o => Some(o),
+        });
+        let data = match target {
+            Some(Object::Stream(s)) => Some(&s.dict),
+            _ => None,
+        };
+        let format = match data.and_then(|d| self.name(d, b"Subtype")).as_deref() {
+            Some("PRC") => Format3d::Prc,
+            Some("U3D") => Format3d::U3d,
+            _ => Format3d::Unknown,
+        };
+        // A null entry is an absent one (§7.3.7), and so is a reference to a missing object (§7.3.10).
+        let chosen = match annot.get(b"3DV").ok().filter(|s| !matches!(self.resolve(s), Object::Null | Object::Reference(_))) {
+            Some(selector) => self.select_view(selector, data, true),
+            None => self.default_view(data),
+        };
+        Annot3d { page, index, rect, format, view: chosen.and_then(|v| self.view_3d(v)) }
+    }
+
+    /// The 3D stream's default view (§13.6.3): its `/DV`, else its first view.
+    fn default_view(&self, data: Option<&'a Dictionary>) -> Option<&'a Dictionary> {
+        let d = data?;
+        d.get(b"DV").ok().and_then(|dv| self.select_view(dv, data, false)).or_else(|| self.views(data).first().and_then(|v| self.dict(v)))
+    }
+
+    fn views(&self, data: Option<&'a Dictionary>) -> &'a [Object] {
+        data.and_then(|d| d.get(b"VA").ok()).and_then(|o| self.resolve(o).as_array().ok()).map_or(&[], Vec::as_slice)
+    }
+
+    /// A view given by `/3DV` or `/DV` (§13.6.2): a view dictionary, an index or name into the
+    /// stream's `/VA`, or `/F`, `/L` (first, last) and, for `/3DV`, `/D` (the default).
+    fn select_view(&self, selector: &'a Object, data: Option<&'a Dictionary>, may_default: bool) -> Option<&'a Dictionary> {
+        let views = self.views(data);
+        match self.resolve(selector) {
+            Object::Dictionary(_) | Object::Stream(_) => self.dict(selector),
+            Object::Integer(i) => usize::try_from(*i).ok().and_then(|i| views.get(i)).and_then(|v| self.dict(v)),
+            Object::Name(n) => match n.as_slice() {
+                b"F" => views.first().and_then(|v| self.dict(v)),
+                b"L" => views.last().and_then(|v| self.dict(v)),
+                b"D" if may_default => self.default_view(data),
+                _ => None,
+            },
+            // A name matches a view's internal name `/IN`; a view without one is matched by its
+            // external name `/XN`. Compared as text (PDFDocEncoding or UTF-16BE, §7.9.2.2), over
+            // a bounded number of views and only for short names, so no file makes this scan
+            // costly.
+            Object::String(s, _) if s.len() <= MAX_VIEW_NAME_BYTES => {
+                let wanted = text_string(s);
+                // Only a string `/IN` counts: a null one, or one of another type, is absent
+                // (§7.3.9), and the view is matched by `/XN`.
+                // `Some(matches)` when `key` holds a string, `None` when it is absent.
+                let matches = |d: &Dictionary, key: &[u8]| match d.get(key).map(|o| self.resolve(o)) {
+                    Ok(Object::String(n, _)) => Some(n.len() <= MAX_VIEW_NAME_BYTES && text_string(n) == wanted),
+                    _ => None,
+                };
+                let named = |d: &Dictionary| matches(d, b"IN").or_else(|| matches(d, b"XN")).unwrap_or(false);
+                views.iter().take(MAX_VIEWS_SEARCHED).filter_map(|v| self.dict(v)).find(|d| named(d))
+            }
+            _ => None,
+        }
+    }
+
+    /// A 3D view dictionary (§13.6.4) with a camera given by `/C2W`; `None` for views positioned
+    /// another way (a U3D path) or without a usable matrix.
+    fn view_3d(&self, view: &Dictionary) -> Option<View3d> {
+        let num = |o: &Object| match self.resolve(o) {
+            Object::Integer(i) => Some(*i as f64),
+            Object::Real(r) => Some(f64::from(*r)),
+            _ => None,
+        };
+        if self.name(view, b"MS").is_some_and(|ms| ms != "M") {
+            return None;
+        }
+        let c2w = self.resolve(view.get(b"C2W").ok()?).as_array().ok()?;
+        let mut camera_to_world = [0.0; 12];
+        for (out, o) in camera_to_world.iter_mut().zip(c2w) {
+            *out = num(o)?;
+        }
+        if c2w.len() != 12 || camera_to_world.iter().any(|v| !v.is_finite()) || !has_camera_axes(&camera_to_world) {
+            return None;
+        }
+        let center_of_orbit = view.get(b"CO").ok().and_then(num).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(0.0);
+        let dimension = |d: Option<&Object>, default: Dimension3d| match d.map(|o| self.resolve(o)) {
+            Some(Object::Name(n)) => match n.as_slice() {
+                b"W" => Dimension3d::Width,
+                b"H" => Dimension3d::Height,
+                b"Max" => Dimension3d::Max,
+                b"Min" => Dimension3d::Min,
+                _ => default,
+            },
+            _ => default,
+        };
+        let p = view.get(b"P").ok().and_then(|o| self.dict(o));
+        let projection = match p {
+            Some(p) if self.name(p, b"Subtype").as_deref() == Some("O") => Projection3d::Orthographic {
+                scale: p.get(b"OS").ok().and_then(num).filter(|v| v.is_finite() && *v > 0.0).unwrap_or(1.0),
+                // The spec's default, `/Absolute`, is not supported: it and a missing `/OB` are
+                // read as `/W` (see `Projection3d::Orthographic`).
+                scaled: dimension(p.get(b"OB").ok(), Dimension3d::Width),
+            },
+            Some(p) => Projection3d::Perspective {
+                fov: p.get(b"FOV").ok().and_then(num).filter(|v| *v > 0.0 && *v < 180.0).unwrap_or(90.0),
+                scaled: dimension(p.get(b"PS").ok(), Dimension3d::Width),
+            },
+            None => Projection3d::Perspective { fov: 90.0, scaled: Dimension3d::Width },
+        };
+        let background = view
+            .get(b"BG")
+            .ok()
+            .and_then(|o| self.dict(o))
+            .and_then(|bg| bg.get(b"C").ok())
+            .and_then(|c| self.resolve(c).as_array().ok())
+            .filter(|c| c.len() == 3)
+            .and_then(|c| Some([num(&c[0])? as f32, num(&c[1])? as f32, num(&c[2])? as f32]));
+        Some(View3d { camera_to_world, center_of_orbit, projection, background })
+    }
+
     /// Whether an annotation is a Fill & Sign mark. Keep in step with
     /// `pdfcraft_annot::is_fill_sign`, which the engine's comment list uses.
     fn is_fill_sign(&self, d: &Dictionary, subtype: &str) -> bool {
@@ -234,14 +409,7 @@ impl<'a> Inspector<'a> {
         let mut scripts = LinkScripts::default();
         for (page, index, a) in entries {
             let Some(d) = self.dict(a) else { continue };
-            // An annotation's `/Type`, when present, is `/Annot` (ISO 32000-2 §12.5.2, Table 166):
-            // a font or other dictionary a page lists among its annotations isn't one, and neither is
-            // one whose `/Type` isn't a name at all. A null or dangling `/Type` counts as absent
-            // (§7.3.9: a null value is the same as leaving the entry out).
-            if let Ok(t) = d.get(b"Type").map(|t| self.resolve(t))
-                && !matches!(t, Object::Null | Object::Reference(_))
-                && t.as_name().ok() != Some(b"Annot".as_slice())
-            {
+            if self.not_an_annotation(d) {
                 continue;
             }
             let Some(subtype) = self.name(d, b"Subtype") else { continue };
@@ -255,6 +423,8 @@ impl<'a> Inspector<'a> {
                 self.collect_link(info, (page, index), d, text_budget, &mut unfit_quads, &mut scripts);
                 continue;
             }
+            // A 3D annotation is listed as a model, then skipped as a non-comment below.
+            self.list_model_3d(info, page, index, d, &subtype);
             // Not comments: form widgets, pop-ups and non-markup annotations such as the
             // Screen annotation that drives a LaTeX `animate` player (keep in step with
             // `pdfcraft_annot::is_comment_subtype`).
@@ -278,7 +448,7 @@ impl<'a> Inspector<'a> {
                 comments_full = true;
                 continue;
             }
-            let rect = rect4(self.resolve(d.get(b"Rect").unwrap_or(&Object::Null)));
+            let rect = self.rect4(d.get(b"Rect").unwrap_or(&Object::Null));
             let c = match d.get(b"C").map(|o| self.resolve(o)) {
                 Ok(Object::Array(c)) => Some(c),
                 _ => None,
@@ -431,7 +601,7 @@ impl<'a> Inspector<'a> {
         unfit_quads: &mut HashSet<ObjectId>,
         scripts: &mut LinkScripts,
     ) -> Option<Link> {
-        let rect = rect4(self.resolve(d.get(b"Rect").ok()?));
+        let rect = self.rect4(d.get(b"Rect").ok()?);
         let (target, next) = if let Ok(dest) = d.get(b"Dest") {
             let (to, view) = self.dest(dest, 0)?;
             (LinkTarget::Page(to, view), Vec::new())
@@ -897,6 +1067,18 @@ impl<'a> Inspector<'a> {
         Some(names)
     }
 
+    /// A rectangle (`/Rect`, §7.9.5), normalized so `[0] <= [2]` and `[1] <= [3]`; the array and
+    /// each of its numbers may be indirect. Anything else, or a value that isn't a number, is 0.
+    fn rect4(&self, o: &'a Object) -> [f32; 4] {
+        match self.resolve(o) {
+            Object::Array(a) if a.len() == 4 => {
+                let v: Vec<f32> = a.iter().map(|x| self.resolve(x).as_float().unwrap_or(0.0)).collect();
+                [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]
+            }
+            _ => [0.0; 4],
+        }
+    }
+
     /// Page `page`'s `/Annots`.
     fn annotations_on(&self, page: usize) -> Option<&'a [Object]> {
         let page = self.doc.get_dictionary(*self.page_ids.get(page)?).ok()?;
@@ -1204,7 +1386,7 @@ impl<'a> Inspector<'a> {
         let has_actions = self.carries_action(d)
             || widget.is_some_and(|w| self.carries_action(w))
             || kids.iter().any(|k| self.dict(k).is_some_and(|w| self.carries_action(w)));
-        let rect = widget.and_then(|w| w.get(b"Rect").ok()).map(|r| rect4(self.resolve(r)));
+        let rect = widget.and_then(|w| w.get(b"Rect").ok()).map(|r| self.rect4(r));
         out.push(Field { name: full, kind, value, page, tooltip: self.field_text(d, b"TU"), has_actions, rect });
     }
 
@@ -1339,16 +1521,6 @@ fn draw_flags(o: &Object) -> u32 {
         _ => 0,
     };
     u32::try_from(f).unwrap_or(0)
-}
-
-fn rect4(o: &Object) -> [f32; 4] {
-    match o {
-        Object::Array(a) if a.len() == 4 => {
-            let v: Vec<f32> = a.iter().map(|x| x.as_float().unwrap_or(0.0)).collect();
-            [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]
-        }
-        _ => [0.0; 4],
-    }
 }
 
 /// `target` with a URI action's address resolved against the catalog's `/URI /Base`. The raw
