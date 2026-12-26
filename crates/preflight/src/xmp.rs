@@ -5,18 +5,22 @@ use pdfcraft_cos::Document;
 
 /// The largest XMP packet read; a larger one is treated as missing.
 pub(crate) const MAX_XMP_BYTES: usize = 8 * 1024 * 1024;
-/// Namespace URIs of the PDF/A and PDF/UA identification schemas.
+/// Namespace URIs of the PDF/A, PDF/UA and PDF/E identification schemas.
 pub(crate) const PDFA_ID: &str = "http://www.aiim.org/pdfa/ns/id/";
 pub(crate) const PDFUA_ID: &str = "http://www.aiim.org/pdfua/ns/id/";
+pub(crate) const PDFE_ID: &str = "http://www.aiim.org/pdfe/ns/id/";
 
-/// Read an identification property by its expanded XML name, not its arbitrary prefix. A packet
-/// that is not well-formed XML (an undeclared prefix, an illegal character) or is too deep or wide
-/// to parse safely is read by the conventional prefix (`pdfaid:`, `pdfuaid:`) instead, as before.
+/// Read an identification property by its expanded XML name, not its arbitrary prefix. For PDF/A
+/// and PDF/UA only, a packet that is not well-formed XML (an undeclared prefix, an illegal
+/// character) or is too deep or wide to parse safely is read by the conventional prefix (`pdfaid:`,
+/// `pdfuaid:`) instead, as before. PDF/E returns the value without trimming, rejects an
+/// undeclared prefix anywhere in the packet, conflicting declarations, invalid reserved namespace
+/// bindings, and child elements in every matching identification property.
 pub(crate) fn identifier(xmp: &str, namespace: &str, local: &str) -> Option<String> {
     if xmp.len() > MAX_XMP_BYTES {
         return None;
     }
-    match parsed_identifier(xmp, namespace, local) {
+    match parsed_identifier(xmp, namespace, local, namespace == PDFE_ID) {
         Ok(found) => found,
         Err(()) => {
             let prefix = match namespace {
@@ -81,14 +85,82 @@ pub(crate) fn parse(xmp: &str) -> Option<craft_xml::El> {
 }
 
 /// [`identifier`] through an XML parser; `Err` when the packet can't be parsed within the limits.
-fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<String>, ()> {
-    fn walk<'a>(el: &'a craft_xml::El, parent: &NsScope<'a>, namespace: &str, local: &str) -> Result<Option<String>, ()> {
+/// Strict mode keeps the selected value raw, rejects conflicting declarations and child elements
+/// in every matching PDF/E identification property, and validates qualified names, namespaces and
+/// reserved bindings through the whole tree.
+fn parsed_identifier(xmp: &str, namespace: &str, local: &str, strict: bool) -> Result<Option<String>, ()> {
+    fn valid_qname(name: &str) -> bool {
+        // XML 1.0 NameStartChar, minus ':'.
+        fn is_ncname_start(character: char) -> bool {
+            matches!(
+                character,
+                'A'..='Z'
+                    | '_'
+                    | 'a'..='z'
+                    | '\u{C0}'..='\u{D6}'
+                    | '\u{D8}'..='\u{F6}'
+                    | '\u{F8}'..='\u{2FF}'
+                    | '\u{370}'..='\u{37D}'
+                    | '\u{37F}'..='\u{1FFF}'
+                    | '\u{200C}'..='\u{200D}'
+                    | '\u{2070}'..='\u{218F}'
+                    | '\u{2C00}'..='\u{2FEF}'
+                    | '\u{3001}'..='\u{D7FF}'
+                    | '\u{F900}'..='\u{FDCF}'
+                    | '\u{FDF0}'..='\u{FFFD}'
+                    | '\u{10000}'..='\u{EFFFF}'
+            )
+        }
+
+        fn is_ncname(name: &str) -> bool {
+            let mut characters = name.chars();
+            let Some(first) = characters.next() else {
+                return false;
+            };
+            is_ncname_start(first)
+                && characters.all(|character| {
+                    is_ncname_start(character)
+                        || matches!(
+                            character,
+                            '-' | '.' | '0'..='9' | '\u{B7}' | '\u{300}'..='\u{36F}' | '\u{203F}'..='\u{2040}'
+                        )
+                })
+        }
+
+        match name.split_once(':') {
+            Some((prefix, local)) => is_ncname(prefix) && is_ncname(local),
+            None => is_ncname(name),
+        }
+    }
+
+    fn walk<'a>(
+        el: &'a craft_xml::El,
+        parent: &NsScope<'a>,
+        namespace: &str,
+        local: &str,
+        strict: bool,
+        found: &mut Option<String>,
+    ) -> Result<(), ()> {
+        if strict && !valid_qname(&el.name) {
+            return Err(());
+        }
         let scope = parent.child(el);
+        if strict {
+            for (name, uri) in el.ns_decls() {
+                let reserved_uri = matches!(uri, "http://www.w3.org/XML/1998/namespace" | "http://www.w3.org/2000/xmlns/");
+                if name == "xmlns" || (name == "xml" && uri != "http://www.w3.org/XML/1998/namespace") || (name != "xml" && reserved_uri) {
+                    return Err(());
+                }
+            }
+        }
         let el_prefix = el.prefix();
         if !el_prefix.is_empty() && el_prefix != "xml" && scope.el_ns(el).is_none() {
             return Err(());
         }
         for (k, _) in &el.attrs {
+            if strict && !valid_qname(k) {
+                return Err(());
+            }
             if let Some((prefix, _)) = k.split_once(':')
                 && !matches!(prefix, "xml" | "xmlns")
                 && scope.attr_ns(k).is_none()
@@ -96,21 +168,53 @@ fn parsed_identifier(xmp: &str, namespace: &str, local: &str) -> Result<Option<S
                 return Err(());
             }
         }
-        if let Some(value) = scope.attr(el, namespace, local) {
-            return Ok(Some(value.trim().to_owned()));
-        }
-        if scope.is(el, namespace, local) {
-            return Ok(Some(el.text().trim().to_owned()));
-        }
-        for child in el.elements() {
-            if let Some(found) = walk(child, &scope, namespace, local)? {
-                return Ok(Some(found));
+        if strict || found.is_none() {
+            let candidate = if let Some(value) = scope.attr(el, namespace, local) {
+                Some(if strict { value.to_owned() } else { value.trim().to_owned() })
+            } else if !strict && scope.is(el, namespace, local) {
+                let value = el.text();
+                Some(value.trim().to_owned())
+            } else {
+                None
+            };
+            if let Some(value) = candidate {
+                if let Some(previous) = found.as_ref() {
+                    if strict && previous != &value {
+                        return Err(());
+                    }
+                } else {
+                    *found = Some(value);
+                }
+                if !strict {
+                    return Ok(());
+                }
             }
         }
-        Ok(None)
+        if strict && scope.is(el, namespace, local) {
+            if el.elements().next().is_some() {
+                return Err(());
+            }
+            let value = el.text();
+            if let Some(previous) = found.as_ref() {
+                if previous.as_str() != value.as_ref() {
+                    return Err(());
+                }
+            } else {
+                *found = Some(value.into_owned());
+            }
+        }
+        for child in el.elements() {
+            walk(child, &scope, namespace, local, strict, found)?;
+            if !strict && found.is_some() {
+                return Ok(());
+            }
+        }
+        Ok(())
     }
     let root = parse(xmp).ok_or(())?;
-    walk(&root, &NsScope::root(), namespace, local)
+    let mut found = None;
+    walk(&root, &NsScope::root(), namespace, local, strict, &mut found)?;
+    Ok(found)
 }
 
 /// Reject deep XML and start tags with too many attributes before parsing.
@@ -338,7 +442,15 @@ mod limit_tests {
         let undeclared = r#"<rdf:Description pdfaid:part="3" pdfaid:conformance="u"/>"#;
         assert_eq!(identifier(undeclared, PDFA_ID, "part").as_deref(), Some("3"));
         assert_eq!(identifier(undeclared, PDFA_ID, "conformance").as_deref(), Some("u"));
+        let undeclared_pdfe = r#"<rdf:Description xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#" pdfe:ISO_PDFEVersion="PDF/E-1"/>"#;
+        assert_eq!(identifier(undeclared_pdfe, PDFE_ID, "ISO_PDFEVersion"), None);
         let over_bytes = format!("<root>{}</root>", " ".repeat(8 * 1024 * 1024));
         assert_eq!(identifier(&over_bytes, PDFA_ID, "part"), None);
+    }
+
+    #[test]
+    fn pdfe_rejects_an_undeclared_prefix_after_the_declaration() {
+        let xml = r#"<root xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/"><pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion><broken:item/></root>"#;
+        assert_eq!(identifier(xml, PDFE_ID, "ISO_PDFEVersion"), None);
     }
 }

@@ -11784,18 +11784,49 @@ fn action_run_never_replaces_an_entry_that_exists_check_misses() {
 }
 
 #[test]
+fn pdfe_declaration_through_tools() {
+    let dir = workdir("pdfe-declaration");
+    let xmp = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/">
+   <pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+    let metadata = format!("<< /Type /Metadata /Subtype /XML /Length {} >> stream\n{xmp}\nendstream", xmp.len());
+    std::fs::write(
+        dir.join("pdfe.pdf"),
+        pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /Metadata 4 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            &metadata,
+        ]),
+    )
+    .unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "pdfe.pdf" }))["doc"].as_u64().unwrap();
+    let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
+    assert_eq!(r["declared"]["pdfe"], 1, "{r}");
+    assert_eq!(r["declared"]["pdfa"], Value::Null, "{r}");
+    assert_eq!(r["compliant"], false, "{r}");
+}
+
+#[test]
 fn pdfa_through_tools() {
     let dir = workdir("pdfa");
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_create", json!({ "from": "text", "text": "Archive me" }))["doc"].as_u64().unwrap();
     let r = ok(&mut a, "pdfa_verify", json!({ "doc": doc }));
     assert_eq!(r["compliant"], false);
+    assert_eq!(r["declared"].get("pdfe"), Some(&Value::Null), "{r}");
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.6.2.1"), "{r}");
     // Its Helvetica isn't embedded, which conversion can't fix: the file isn't identified as
     // PDF/A, the result says why, and a save writes no identification (#6845).
     let r = ok(&mut a, "pdfa_convert", json!({ "doc": doc, "level": "3b" }));
     assert_eq!(r["compliant"], false, "{r}");
     assert!(r["declared"]["pdfa"].is_null(), "{r}");
+    assert_eq!(r["declared"].get("pdfe"), Some(&Value::Null), "{r}");
     assert!(r["issues"].as_array().unwrap().iter().any(|i| i["clause"] == "6.2.11.4" && i["fixable"] == false), "{r}");
     assert!(r["warnings"].as_array().unwrap().iter().any(|w| w.as_str().unwrap().starts_with("not identified as PDF/A-3b")), "{r}");
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "fonts.pdf" }));

@@ -54,6 +54,14 @@ fn xmp(part: &str, conformance: &str) -> String {
     )
 }
 
+const PDFE_XMP: &str = r#"<x:xmpmeta xmlns:x="adobe:ns:meta/">
+ <rdf:RDF xmlns:rdf="http://www.w3.org/1999/02/22-rdf-syntax-ns#">
+  <rdf:Description rdf:about="" xmlns:pdfe="http://www.aiim.org/pdfe/ns/id/">
+   <pdfe:ISO_PDFEVersion>PDF/E-1</pdfe:ISO_PDFEVersion>
+  </rdf:Description>
+ </rdf:RDF>
+</x:xmpmeta>"#;
+
 fn info_of(bytes: &[u8], name: &str) -> serde_json::Value {
     let dir = std::env::temp_dir().join(format!("pdfcraft-info-standards-{}-{name}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
@@ -77,10 +85,18 @@ fn info_names_the_declared_pdfa_level() {
 }
 
 #[test]
+fn info_names_the_declared_pdfe_level() {
+    let declared = info_of(&fixture(Some(PDFE_XMP)), "pdfe1");
+    assert_eq!(declared["pdfe"], serde_json::json!(1), "{declared}");
+    assert_eq!(declared["pdfa"], serde_json::Value::Null, "{declared}");
+}
+
+#[test]
 fn info_declares_nothing_for_a_plain_pdf() {
     let plain = info_of(&fixture(None), "plain");
     assert_eq!(plain["pdfa"], serde_json::Value::Null, "{plain}");
     assert_eq!(plain["pdfua"], serde_json::Value::Null);
+    assert_eq!(plain.get("pdfe"), Some(&serde_json::Value::Null), "{plain}");
     // The rest of the summary is unaffected.
     assert_eq!(plain["pages"], serde_json::json!(1));
     assert_eq!(plain["pdf_version"], serde_json::json!("1.7"));
