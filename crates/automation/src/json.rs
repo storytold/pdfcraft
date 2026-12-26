@@ -323,6 +323,9 @@ pub(crate) fn info(d: &Document, box_pages: &BTreeSet<usize>) -> Value {
         // What was rewritten from, or could not be written to, the XFA data.
         "xfa_warnings": d.xfa_warnings,
         "security": security,
+        // The DocMDP permissions (1 to 3) of a signed certification, which edits must keep to:
+        // 1 no changes, 2 form fill and signing, 3 comments as well (ISO 32000-2 §12.8.2.2.1).
+        "certification": d.certification(),
         "pages": pages(d, box_pages),
         "outline": outline(i, &i.outline),
         "outline_more": i.outline_more,

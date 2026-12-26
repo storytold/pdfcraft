@@ -11,6 +11,7 @@ mod batch_failures;
 mod batch_secrets;
 mod bates_remove;
 mod button_caption;
+mod certified_documents;
 mod doc_info_boxes;
 mod document_actions;
 mod find_text;
