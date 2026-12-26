@@ -346,3 +346,50 @@ fn the_commands_act_on_the_selected_layer_without_the_mouse_menu() {
     h.run_steps(3);
     assert_eq!(names(&h), ["Green"]);
 }
+
+fn with_permissions(permissions: u32) -> Harness<'static, PdfCraftApp> {
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(build(&objects(ORDER)))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    harness_with(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap(), panel)
+}
+
+#[test]
+fn a_document_that_allows_changes_but_not_comments_offers_neither_in_either_menu() {
+    // Changes allowed (bit 4), comments not (bit 6): the engine refuses a delete or merge.
+    let mut h = with_permissions(0b1100);
+    h.get_by_role_and_label(Role::TreeItem, "Red").click_secondary();
+    h.run_steps(2);
+    let menu = h.get_by_role(Role::Menu);
+    for entry in [KEEP, CONTENT, MERGE] {
+        assert!(menu.get_by_label(entry).accesskit_node().is_disabled(), "{entry} in the row menu");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    h.get_by_label(craft::ui::docking::DockWords::default().panel_menu.as_str()).click();
+    h.run_steps(2);
+    for entry in [KEEP, CONTENT, MERGE] {
+        assert!(h.get_by_label(entry).accesskit_node().is_disabled(), "{entry} in the panel menu");
+    }
+}
+
+#[test]
+fn the_panel_menu_disables_merge_with_one_layer() {
+    let mut objs = objects(ORDER);
+    objs[0] = objs[0]
+        .replace("/OCGs [5 0 R 6 0 R]", "/OCGs [5 0 R]")
+        .replace("/Order [5 0 R 6 0 R]", "/Order [5 0 R]")
+        .replace("/OFF [6 0 R] /RBGroups [[5 0 R 6 0 R]]", "");
+    let mut h = harness_of(&objs);
+    h.get_by_label(craft::ui::docking::DockWords::default().panel_menu.as_str()).click();
+    h.run_steps(2);
+    assert!(h.get_by_label(MERGE).accesskit_node().is_disabled());
+    assert!(!h.get_by_label(KEEP).accesskit_node().is_disabled());
+}

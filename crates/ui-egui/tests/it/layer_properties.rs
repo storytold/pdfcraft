@@ -341,3 +341,48 @@ fn ok_on_a_name_with_stray_spaces_leaves_it_as_it_was() {
     ok(&mut h);
     assert_eq!(undo_label(&h).as_deref(), None, "an untouched name is not rewritten");
 }
+
+#[test]
+fn new_layer_from_a_row_menu_opens_the_dialog() {
+    let mut h = harness();
+    h.get_by_role_and_label(Role::TreeItem, "Green").click_secondary();
+    h.run_steps(2);
+    h.get_by_role(Role::Menu).get_by_label("New Layer…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Name");
+    assert!(h.query_by_label("Add").is_some());
+}
+
+#[test]
+fn a_too_long_existing_name_does_not_block_the_other_settings() {
+    let mut objs = objects(ORDER);
+    let long = "é".repeat(257);
+    objs[4] = format!("<< /Type /OCG /Name ({long}) >>");
+    let mut h = harness_with(build(&objs), panel);
+    open_properties(&mut h, &long);
+    assert!(!h.get_by_label("OK").accesskit_node().is_disabled(), "the name is as the file has it");
+    h.get_by_label("Locked (readers can't show or hide it)").click();
+    ok(&mut h);
+    let id = (5, 0);
+    assert!(h.state().session.layer_properties(doc_id(&h), id).unwrap().locked);
+    assert_eq!(names(&h)[0], long, "the name is left as it was");
+    // A changed name keeps the limit.
+    open_properties(&mut h, &long);
+    type_name(&mut h, &"é".repeat(258));
+    assert!(h.get_by_label("OK").accesskit_node().is_disabled());
+}
+
+#[test]
+fn enter_after_an_eye_toggle_opens_the_properties_and_keeps_the_visibility() {
+    let mut h = harness();
+    assert_eq!(shown(&h), [true, false]);
+    h.get_by_role_and_label(Role::TreeItem, "Green").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), [false, true], "the click flipped it");
+    h.get_by_role_and_label(Role::TreeItem, "Green").focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::TextInput, "Name");
+    assert_eq!(shown(&h), [false, true], "Enter does not undo a deliberate change");
+}

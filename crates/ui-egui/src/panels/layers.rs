@@ -180,7 +180,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
             ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: order.visible(key), at: now }));
         }
     }
+    // Enter opens the properties as a double click does, but it follows no first click: a visibility just changed
+    // from the eye or the keyboard stays.
+    let from_keyboard = ui.input(|i| i.key_pressed(egui::Key::Enter));
     if let Some(layer) = opened
+        && !from_keyboard
         && let Some(was) = restore_after_open(ui.data(|d| d.get_temp::<Flip>(flip_id)), layer, now)
     {
         result.layer = Some((layer, was));
@@ -188,10 +192,10 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     }
     // The menu belongs to the row it was asked on, a layer (a label of `/Order` has none).
     if let Some(layer) = out.menu.as_ref().and_then(|request| order.layer(request.key)) {
-        let entries = context_entries(info, doc.allows_modification());
+        let entries = context_entries(doc);
         match Menu::context(tl!("Layer").to_string(), &out.response).pick(ui, &entries).picked {
             Some(MENU_PROPERTIES) => result.layer_properties = Some(layer),
-            Some(MENU_NEW) => result.command = Some("layers.new"),
+            Some(MENU_NEW) => result.layer_new = true,
             Some(MENU_DELETE_KEEP) => result.layer_delete = Some((layer, false)),
             Some(MENU_DELETE_CONTENT) => result.layer_delete = Some((layer, true)),
             Some(MENU_MERGE) => result.layer_merge = Some(layer),
@@ -201,20 +205,34 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     result
 }
 
+/// Why deleting or merging layers (`merge`) can't run on `doc` now, if it can't. The engine needs both the change and
+/// the comment permission for either.
+pub(crate) fn delete_merge_refusal(doc: &pdfcraft_engine::Document, merge: bool) -> Option<&'static str> {
+    if !doc.allows_modification() || !doc.allows_annotation() {
+        Some(tl!("This document does not allow changes."))
+    } else if merge && doc.info.layers.len() < 2 {
+        Some(tl!("Merging needs at least two layers."))
+    } else if !merge && doc.info.layers.is_empty() {
+        Some(tl!("This document has no layers."))
+    } else {
+        None
+    }
+}
+
 /// The row menu: the properties and New Layer, then the commands that change what the file holds, which wait for a
 /// document that allows changes and, to merge, for a second layer.
-fn context_entries(info: &DocInfo, editable: bool) -> Vec<Entry<u8>> {
-    let edit = |entry: Entry<u8>| if editable { entry } else { entry.enabled(false).disabled_reason(tl!("This document does not allow changes.")) };
-    let merge = edit(Entry::new(MENU_MERGE, tl!("Merge Layers…").to_string()));
-    let merge =
-        if editable && info.layers.len() < 2 { merge.enabled(false).disabled_reason(tl!("Merging needs at least two layers.")) } else { merge };
+fn context_entries(doc: &pdfcraft_engine::Document) -> Vec<Entry<u8>> {
+    let gated = |entry: Entry<u8>, merge: bool| match delete_merge_refusal(doc, merge) {
+        Some(reason) => entry.enabled(false).disabled_reason(reason),
+        None => entry,
+    };
     vec![
         Entry::new(MENU_PROPERTIES, tl!("Layer Properties…").to_string()),
         Entry::new(MENU_NEW, tl!("New Layer…").to_string()),
         Entry::separator(),
-        edit(Entry::new(MENU_DELETE_KEEP, tl!("Delete Layer, Keep Its Content").to_string())),
-        edit(Entry::new(MENU_DELETE_CONTENT, tl!("Delete Layer and Its Content…").to_string())),
-        merge,
+        gated(Entry::new(MENU_DELETE_KEEP, tl!("Delete Layer, Keep Its Content").to_string()), false),
+        gated(Entry::new(MENU_DELETE_CONTENT, tl!("Delete Layer and Its Content…").to_string()), false),
+        gated(Entry::new(MENU_MERGE, tl!("Merge Layers…").to_string()), true),
     ]
 }
 

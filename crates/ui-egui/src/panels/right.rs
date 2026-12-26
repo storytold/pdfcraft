@@ -24,6 +24,8 @@ pub(crate) struct PanelResult {
     pub layer_delete: Option<(usize, bool)>,
     /// The layer the Merge Layers dialog opens keeping.
     pub layer_merge: Option<usize>,
+    /// The New Layer dialog opens.
+    pub layer_new: bool,
     /// The layer of the row the panel last selected.
     pub layer_lead: Option<usize>,
     /// A command to run, by id.
@@ -171,6 +173,9 @@ pub fn panel_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, cx: &mut BodyCx<'_>,
     }
     if let Some((layer, remove_content)) = result.layer_delete {
         app.request_layer_delete(&ctx, layer, remove_content);
+    }
+    if result.layer_new {
+        app.open_new_layer(&ctx);
     }
     if let Some(layer) = result.layer_merge {
         app.open_merge_layers(&ctx, Some(layer));

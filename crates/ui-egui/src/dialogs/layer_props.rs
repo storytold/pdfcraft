@@ -84,7 +84,8 @@ fn dialog<'a>(fields: &'a mut DialogFields, title: &'static str, start: &LayerPr
         Param::new("export", tl!("Exports"), ParamKind::choice(states(), Some(state_id(start.export).into()))),
     ];
     let name = fields.text("name").unwrap_or(&start.name).trim().to_owned();
-    let problem = name_problem(&name);
+    // A name left as the file has it is not this dialog's to refuse: the other settings can still change.
+    let problem = if name == start.name.trim() { None } else { name_problem(&name) };
     let repeated = problem.is_none() && others.contains(&name);
     let mut dialog = ParamDialog::new("layer-properties", tl!(title), params)
         .values(Bind::bound(fields))
@@ -240,7 +241,9 @@ impl PdfCraftApp {
             return;
         }
         let (name, edit) = edit_from(result);
-        if let Some(problem) = name_problem(&name) {
+        if name != open.original.name.trim()
+            && let Some(problem) = name_problem(&name)
+        {
             self.notify(problem);
             return;
         }
