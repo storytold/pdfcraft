@@ -1,5 +1,5 @@
 //! Links (ISO 32000-2 §12.5.6.5): create, edit and remove link annotations with Acrobat's Link
-//! Properties (appearance and a go-to-page or open-a-web-page action).
+//! Properties (appearance, web addresses, page views and page turns).
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
 
@@ -14,8 +14,35 @@ pub enum LinkAction {
         zoom: LinkZoom,
     },
     Uri(String),
+    Named(NamedPageAction),
     /// Something PdfCraft doesn't edit yet (named destination, JavaScript…): kept as is.
     Other(String),
+}
+
+/// The four standard named actions for page navigation (ISO 32000-2, Table 215).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum NamedPageAction {
+    Next,
+    Previous,
+    First,
+    Last,
+}
+
+impl NamedPageAction {
+    /// The PDF name in the action's /N entry.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::Next => "NextPage",
+            Self::Previous => "PrevPage",
+            Self::First => "FirstPage",
+            Self::Last => "LastPage",
+        }
+    }
+
+    /// Keep extension actions outside the set Link Properties can write.
+    pub fn from_name(name: &[u8]) -> Option<Self> {
+        [Self::Next, Self::Previous, Self::First, Self::Last].into_iter().find(|action| action.name().as_bytes() == name)
+    }
 }
 
 /// How a go-to-page link shows its page: Acrobat's Go to a page view zoom, written as an
@@ -180,6 +207,12 @@ fn action_of(doc: &Document, d: &Dict, pages: &[ObjRef], uri_budget: &mut usize)
                 None => LinkAction::Other("web address too long".into()),
             }
         }
+        Some(b"Named") => a
+            .get(b"N")
+            .map(|n| doc.resolve(n))
+            .and_then(|n| n.as_name().and_then(NamedPageAction::from_name))
+            .map(LinkAction::Named)
+            .unwrap_or_else(|| LinkAction::Other("Named".into())),
         Some(b"GoTo") => a.get(b"D").and_then(page_view).unwrap_or_else(|| LinkAction::Other("named destination".into())),
         Some(s) => LinkAction::Other(String::from_utf8_lossy(s).into_owned()),
         None => LinkAction::Other("no action".into()),
@@ -326,6 +359,13 @@ fn write_action(doc: &Document, d: &mut Dict, a: &LinkAction) -> Result<(), Anno
             d.remove(b"A");
             d.set(b"Dest".to_vec(), Object::Array(dest));
         }
+        LinkAction::Named(turn) => {
+            d.remove(b"Dest");
+            let mut act = Dict::new();
+            act.set(b"S".to_vec(), Object::name("Named"));
+            act.set(b"N".to_vec(), Object::name(turn.name()));
+            d.set(b"A".to_vec(), Object::Dict(act));
+        }
         LinkAction::Uri(u) => {
             let u = u.trim();
             if u.is_empty() {
@@ -372,7 +412,7 @@ pub fn add(doc: &mut Document, page: usize, rect: [f64; 4], action: &LinkAction,
 fn new_link(doc: &mut Document, p: ObjRef, rect: [f64; 4], action: &LinkAction, style: &LinkStyle) -> Result<ObjRef, AnnotError> {
     let r = checked_rect(rect)?;
     if matches!(action, LinkAction::Other(_)) {
-        return Err(AnnotError::Invalid("choose a page or a web address".into()));
+        return Err(AnnotError::Invalid("choose a page, a page turn or a web address".into()));
     }
     let mut d = Dict::new();
     d.set(b"Type".to_vec(), Object::name("Annot"));

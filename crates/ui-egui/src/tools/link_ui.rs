@@ -1,5 +1,5 @@
 //! Edit a PDF ▸ Link: drag a rectangle to create a link, then choose its appearance and action
-//! (go to a page, open a web page) in Link Properties; with the Link tool, existing links show
+//! (go to a page, turn a page, open a web page) in Link Properties; with the Link tool, existing links show
 //! their outlines, a click selects one, a double-click edits it and Delete removes it.
 
 use craft::behavior::kurbo::{BezPath, Point};
@@ -20,7 +20,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::runtime::requests::ColorRequest;
 use craft::ui::text::{NumberField, TextField};
 use egui::{Pos2, Rect};
-use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom};
+use pdfcraft_engine::{Edit, LinkAction, LinkHighlight, LinkItem, LinkStyle, LinkZoom, NamedPageAction};
 use pdfcraft_render::{DocInfo, LinkTarget};
 
 use crate::PdfCraftApp;
@@ -48,6 +48,14 @@ pub struct LinkView {
     pub open_existing: Option<(usize, usize)>,
 }
 
+/// Which set of controls is active in Link Properties.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+enum ActionKind {
+    Web,
+    Page,
+    Turn,
+}
+
 /// Link Properties' working copy.
 #[derive(Clone, Debug, PartialEq)]
 pub struct LinkDraft {
@@ -57,7 +65,8 @@ pub struct LinkDraft {
     pub index: Option<usize>,
     /// Keep an existing action that Link Properties cannot edit.
     pub preserve_action: bool,
-    pub web: bool,
+    kind: ActionKind,
+    turn: NamedPageAction,
     pub url: String,
     /// 1-based target page.
     pub target: usize,
@@ -78,7 +87,8 @@ impl Default for LinkDraft {
             rect: [0.0; 4],
             index: None,
             preserve_action: false,
-            web: true,
+            kind: ActionKind::Web,
+            turn: NamedPageAction::Next,
             url: "https://".into(),
             target: 1,
             zoom: LinkZoom::FitPage,
@@ -324,7 +334,7 @@ impl LinkPropsDialog {
 
 /// Whether a draft can be accepted: a web link needs an address.
 fn draft_ok(d: &LinkDraft) -> bool {
-    d.preserve_action || !d.web || (d.url.trim().len() > 3 && d.url.trim() != "https://")
+    d.preserve_action || d.kind != ActionKind::Web || draft_ok_url(&d.url)
 }
 
 fn entries<T: Clone + PartialEq + std::fmt::Debug + Send + Sync + 'static>(rows: impl IntoIterator<Item = (T, String)>) -> Vec<Entry<T>> {
@@ -405,9 +415,10 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
                 .show(ui, |_, _| {});
             return;
         }
-        let web = d.web;
-        RadioGroup::new(tl!("Link Action").to_string(), Bind::bound(&mut d.web)).show(ui, |ui, _| {
-            Radio::new(true).label(tl!("Open a web page").to_string()).show(ui);
+        let kind = d.kind;
+        let web = kind == ActionKind::Web;
+        RadioGroup::new(tl!("Link Action").to_string(), Bind::bound(&mut d.kind)).show(ui, |ui, _| {
+            Radio::new(ActionKind::Web).label(tl!("Open a web page").to_string()).show(ui);
             let mut field = Field::new(tl!("Link URL").to_string());
             if web && !draft_ok_url(&d.url) {
                 field = field.help(Help::Text(tl!("Type the web address.").to_string().into()));
@@ -415,13 +426,13 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
             field.show(ui, |ui, _| {
                 TextField::new(tl!("Link URL").to_string(), Bind::bound(&mut d.url)).placeholder("https://example.org").enabled(web).show(ui);
             });
-            Radio::new(false).label(tl!("Go to a page view").to_string()).show(ui);
+            Radio::new(ActionKind::Page).label(tl!("Go to a page view").to_string()).show(ui);
             Field::new(tl!("Page").to_string()).show(ui, |ui, _| {
                 Row::new().show(ui, |ui, _| {
                     let page = NumberField::new(tl!("Page").to_string(), Bind::given(Some(d.target as f64)))
                         .range(1.0..=pages.max(1) as f64)
                         .step(1.0)
-                        .enabled(!web)
+                        .enabled(kind == ActionKind::Page)
                         .show(ui);
                     if let Some(n) = page.edit.events.landed().cloned().flatten() {
                         d.target = (n.round().max(1.0) as usize).min(pages.max(1));
@@ -438,11 +449,24 @@ fn action(ui: &mut egui::Ui, d: &mut LinkDraft, pages: usize) {
             let rows: Vec<(usize, String)> = zooms.iter().enumerate().map(|(i, z)| (i, zoom_label(*z))).collect();
             let list = entries::<usize>(rows);
             Field::new(tl!("Zoom").to_string()).show(ui, |ui, _| {
-                let picked = Select::new(tl!("Zoom").to_string(), Bind::given(current), &list).enabled(!web).show(ui).value().copied();
+                let picked =
+                    Select::new(tl!("Zoom").to_string(), Bind::given(current), &list).enabled(kind == ActionKind::Page).show(ui).value().copied();
                 if let Some(z) = picked.and_then(|i| zooms.get(i)) {
                     d.zoom = *z;
                 }
             });
+            Radio::new(ActionKind::Turn).label(tl!("Turn a page").to_string()).show(ui);
+            if kind == ActionKind::Turn {
+                let choices = vec![
+                    (NamedPageAction::Next, tl!("Next Page").to_string()),
+                    (NamedPageAction::Previous, tl!("Previous Page").to_string()),
+                    (NamedPageAction::First, tl!("First Page").to_string()),
+                    (NamedPageAction::Last, tl!("Last Page").to_string()),
+                ];
+                if let Some(turn) = pick(ui, tl!("Page action").to_string(), d.turn, choices) {
+                    d.turn = turn;
+                }
+            }
         });
     });
 }
@@ -493,7 +517,15 @@ impl PdfCraftApp {
                 rect: l.rect,
                 index,
                 preserve_action: matches!(l.action, LinkAction::Other(_)),
-                web: matches!(l.action, LinkAction::Uri(_)),
+                kind: match l.action {
+                    LinkAction::Uri(_) => ActionKind::Web,
+                    LinkAction::Named(_) => ActionKind::Turn,
+                    _ => ActionKind::Page,
+                },
+                turn: match l.action {
+                    LinkAction::Named(turn) => turn,
+                    _ => NamedPageAction::Next,
+                },
                 url: match &l.action {
                     LinkAction::Uri(u) => u.clone(),
                     _ => "https://".into(),
@@ -569,7 +601,11 @@ impl PdfCraftApp {
 
 /// The action a confirmed draft sets.
 fn action_for(d: &LinkDraft) -> LinkAction {
-    if d.web { LinkAction::Uri(d.url.trim().to_string()) } else { LinkAction::Page { page: d.target.saturating_sub(1), zoom: d.zoom } }
+    match d.kind {
+        ActionKind::Web => LinkAction::Uri(d.url.trim().to_string()),
+        ActionKind::Page => LinkAction::Page { page: d.target.saturating_sub(1), zoom: d.zoom },
+        ActionKind::Turn => LinkAction::Named(d.turn),
+    }
 }
 
 /// The edit for a confirmed draft.
@@ -588,8 +624,8 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinkDraft, edit_for, zoom_label};
-    use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
+    use super::{ActionKind, LinkDraft, edit_for, zoom_label};
+    use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom, NamedPageAction};
 
     fn draft(current: LinkAction) -> LinkDraft {
         LinkDraft {
@@ -597,7 +633,8 @@ mod tests {
             rect: [0.0; 4],
             index: Some(3),
             preserve_action: matches!(current, LinkAction::Other(_)),
-            web: false,
+            kind: ActionKind::Page,
+            turn: NamedPageAction::Next,
             url: String::new(),
             target: 1,
             zoom: LinkZoom::FitPage,

@@ -81,6 +81,31 @@ fn draw_web_link(h: &mut Harness<'static, PdfCraftApp>, a: Pos2, b: Pos2) {
 }
 
 #[test]
+fn link_properties_turns_a_page() {
+    let mut h = harness();
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
+    assert!(h.execute("edit.link"));
+    drag(&mut h, a, b);
+    h.get_by_label("Turn a page").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ComboBox, "Page action").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::ListBoxOption, "Last Page").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(links(&h)[0].action, LinkAction::Named(pdfcraft_engine::NamedPageAction::Last));
+    let c = at(&h, 100.0, 310.0);
+    double_click(&mut h, c);
+    assert_eq!(h.get_by_role_and_label(Role::ComboBox, "Page action").value().as_deref(), Some("Last Page"));
+    h.get_by_label("Go to a page view").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert!(matches!(links(&h)[0].action, LinkAction::Page { .. }));
+}
+
+#[test]
 fn drawing_editing_and_deleting_links() {
     let mut h = harness();
     let (a, b) = (at(&h, 40.0, 300.0), at(&h, 160.0, 320.0));
