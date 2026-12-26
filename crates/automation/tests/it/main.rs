@@ -35,4 +35,5 @@ mod suggest_outline;
 mod text_copy;
 mod text_rise;
 mod timesheet_compat;
+mod unembed_fonts;
 mod unreadable_objects;
