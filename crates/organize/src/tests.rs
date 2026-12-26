@@ -4891,6 +4891,39 @@ fn attachment_description_changes_only_the_file_spec_and_can_be_cleared() {
     );
 }
 
+/// An attachment whose name-tree key is written in UTF-16BE's little-endian sibling
+/// (a `FF FE` byte order mark, as some producers write it) is listed under its name
+/// and its description can be changed and cleared like any other attachment's.
+#[test]
+fn let_a_document_attachment_s_description_be_changed_or_cleare() {
+    let le_key = "<FFFE6E006F007400650073002E00740078007400>"; // "notes.txt" in UTF-16LE
+    let b: Vec<String> = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /Names << /EmbeddedFiles << /Names [{le_key} 5 0 R] >> >> >>"), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),                             // 2
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>".into(),                       // 3
+        body("X"),                                                                                              // 4
+        "<< /Type /Filespec /F (notes.txt) /UF (notes.txt) /Desc (Original) /EF << /F 6 0 R >> >>".into(),      // 5
+        "<< /Type /EmbeddedFile /Length 5 >>\nstream\nhello\nendstream".into(),                                 // 6
+    ];
+    let mut doc = open(build(&b, "/Root 1 0 R"));
+    let desc = |doc: &Document| -> Option<String> {
+        let names = doc.resolve(catalog(doc).get(b"Names")?).as_dict()?.get(b"EmbeddedFiles")?.clone();
+        let tree = doc.resolve(&names);
+        let pairs = doc.resolve(tree.as_dict()?.get(b"Names")?).as_array()?.clone();
+        let spec = doc.resolve(&pairs[1]);
+        spec.as_dict()?.get(b"Desc")?.as_string().map(|s| s.to_text())
+    };
+    assert_eq!(attachment_keys(&doc), ["notes.txt"], "the key is listed as its name");
+    assert_eq!(desc(&doc).as_deref(), Some("Original"));
+    set_attachment_description(&mut doc, "notes.txt", Some("Revised description")).unwrap();
+    assert_eq!(desc(&doc).as_deref(), Some("Revised description"));
+    set_attachment_description(&mut doc, "notes.txt", Some("")).unwrap();
+    assert_eq!(desc(&doc), None, "cleared");
+    let doc = save_and_reopen(&doc);
+    assert_eq!(attachment_keys(&doc), ["notes.txt"]);
+    assert_eq!(desc(&doc), None, "still cleared after a save");
+}
+
 #[test]
 fn rotate_repeated_indices_accumulate_from_the_current_page_value() {
     for level in 0..3 {
