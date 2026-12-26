@@ -810,10 +810,11 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
 }
 
 /// The sheet `settings` print on, as the printer's device context reports it, named by the
-/// driver's own papers; `None` when it can't be read (no print DLLs, the driver doesn't answer,
-/// other platforms). The sides are in the settings' orientation, so a landscape sheet is wider
-/// than tall. It asks the driver, so call it where a wait is acceptable.
-pub fn driver_settings_paper(settings: &DriverSettings) -> Option<Paper> {
+/// the printer's `papers` (the catalogue already read for it, so the driver is not asked for it
+/// again); `None` when it can't be read (no print DLLs, the driver doesn't answer, other
+/// platforms). The sides are in the settings' orientation, so a landscape sheet is wider than
+/// tall. It still opens a device context under the PrintTicket lock, so a wait is possible.
+pub fn driver_settings_paper(settings: &DriverSettings, papers: &[Paper]) -> Option<Paper> {
     if missing_print_dll().is_some() {
         return None;
     }
@@ -822,11 +823,11 @@ pub fn driver_settings_paper(settings: &DriverSettings) -> Option<Paper> {
         let _provider = print_ticket_provider();
         let printer = settings.printer();
         let page = craft_print::rgb::page(printer, Some(settings.dev_mode())).ok()?;
-        Some(resolve_paper_name(&printer_papers_internal(printer), page.paper))
+        Some(resolve_paper_name(papers, page.paper))
     }
     #[cfg(not(windows))]
     {
-        let _ = settings;
+        let _ = (settings, papers);
         None
     }
 }

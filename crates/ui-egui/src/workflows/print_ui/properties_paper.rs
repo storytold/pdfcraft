@@ -1,7 +1,8 @@
 //! The paper and orientation chosen in the driver's Properties window.
 //!
-//! Properties always opens on the queue's default paper in portrait, whatever the dialog holds,
-//! so what comes back is only a choice where it differs from that.
+//! Properties opens on the queue's default paper in the queue's default orientation, whatever the
+//! dialog holds, so what comes back is only a choice where it differs from that, and turning the
+//! sheet is only a choice when the returned sheet turned relative to the opened one.
 
 use super::{Orientation, spool};
 
@@ -18,10 +19,13 @@ pub(super) struct PropertiesPapers {
 /// What the user changed in Properties.
 #[derive(Debug, PartialEq)]
 pub(super) enum Chosen {
-    /// A different paper (and, if it is wider than tall, landscape).
-    Paper(spool::Paper),
+    /// A different paper; `turned` when its orientation differs from the opened sheet's, so the
+    /// dialog's orientation follows it.
+    Paper(spool::Paper, bool),
     /// Landscape on the paper the window opened on.
     Landscape,
+    /// Portrait on the paper the window opened on, which was landscape.
+    Portrait,
 }
 
 /// The change the user made to the paper in Properties, if the driver let both be read.
@@ -29,28 +33,35 @@ pub(super) fn chosen(p: &PropertiesPapers) -> Option<Chosen> {
     let (opened, returned) = (p.opened.as_ref()?, p.returned.as_ref()?);
     let sides = |(w, h): (f64, f64)| (w.min(h), w.max(h));
     let (o, r) = (sides(opened.1), sides(returned.1));
+    let wide = |(w, h): (f64, f64)| w > h + SAME_SHEET;
+    let (was_wide, is_wide) = (wide(opened.1), wide(returned.1));
     if (o.0 - r.0).abs() > SAME_SHEET || (o.1 - r.1).abs() > SAME_SHEET {
-        return Some(Chosen::Paper(returned.clone()));
+        return Some(Chosen::Paper(returned.clone(), was_wide != is_wide));
     }
-    (returned.1.0 > returned.1.1 + SAME_SHEET).then_some(Chosen::Landscape)
+    match (was_wide, is_wide) {
+        (false, true) => Some(Chosen::Landscape),
+        (true, false) => Some(Chosen::Portrait),
+        _ => None,
+    }
 }
 
 impl super::draft::PrintDraft {
     /// Take over what Properties changed. Label stock is the job's own, so a label keeps it.
-    /// The orientation only changes when Properties turned the sheet to landscape.
+    /// The orientation only changes when Properties turned the sheet.
     pub(super) fn adopt_properties_paper(&mut self, chosen: Option<Chosen>) {
         if self.handling == super::Handling::Label {
             return;
         }
         match chosen {
-            Some(Chosen::Paper((name, size))) => {
+            Some(Chosen::Paper((name, size), turned)) => {
                 let before = self.orientation;
                 self.apply_driver_paper(name, size);
-                if size.0 <= size.1 {
+                if !turned {
                     self.orientation = before;
                 }
             }
             Some(Chosen::Landscape) => self.orientation = Orientation::Landscape,
+            Some(Chosen::Portrait) => self.orientation = Orientation::Portrait,
             None => {}
         }
     }
@@ -72,10 +83,20 @@ mod tests {
     fn only_a_difference_from_the_opening_paper_is_a_choice() {
         assert_eq!(chosen(&papers(Some(A3), Some(A3))), None);
         assert_eq!(chosen(&papers(Some(A3), Some((A3.0 + 1.0, A3.1 - 1.0)))), None);
-        assert_eq!(chosen(&papers(Some(A3), Some(A4))), Some(Chosen::Paper(("P".into(), A4))));
+        assert_eq!(chosen(&papers(Some(A3), Some(A4))), Some(Chosen::Paper(("P".into(), A4), false)));
         assert_eq!(chosen(&papers(Some(A3), Some((A3.1, A3.0)))), Some(Chosen::Landscape));
         let custom = (300.0, 400.0);
-        assert_eq!(chosen(&papers(Some(A3), Some(custom))), Some(Chosen::Paper(("P".into(), custom))));
+        assert_eq!(chosen(&papers(Some(A3), Some(custom))), Some(Chosen::Paper(("P".into(), custom), false)));
+    }
+
+    #[test]
+    fn a_landscape_opening_sheet_is_not_a_turn() {
+        let wide = (A3.1, A3.0);
+        assert_eq!(chosen(&papers(Some(wide), Some(wide))), None);
+        assert_eq!(chosen(&papers(Some(wide), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), false)));
+        assert_eq!(chosen(&papers(Some(wide), Some(A3))), Some(Chosen::Portrait));
+        assert_eq!(chosen(&papers(Some(wide), Some(A4))), Some(Chosen::Paper(("P".into(), A4), true)));
+        assert_eq!(chosen(&papers(Some(A3), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), true)));
     }
 
     #[test]
