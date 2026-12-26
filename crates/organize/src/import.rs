@@ -14,7 +14,8 @@
 //!   the kids that lead to a widget on those pages: the rest of the form stays behind with its
 //!   values;
 //! - structure-tree links (`/StructParent(s)`) and article beads (`/B`) are removed, because the
-//!   source structure tree is not copied;
+//!   source structure tree is not copied with the pages. Combine carries it afterwards and gives
+//!   the copies new links (see `tags`);
 //! - named destinations are resolved against the source's name tree and become explicit ones;
 //! - layers (optional content groups) used by the pages are registered in the destination's
 //!   `/OCProperties`, keeping their default on/off state.
@@ -30,6 +31,7 @@ mod carry;
 mod combine;
 mod copy;
 mod fields;
+mod tags;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
@@ -641,6 +643,12 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
             config.set(key.to_vec(), Object::Array(value));
         }
     }
+    // PDF/UA-1 wants the default configuration to have a name (ISO 14289-1 7.10): the first one
+    // the destination or the source gives, else a plain one.
+    let named =
+        |d: &Dict, doc: &Document| d.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().filter(|s| !s.bytes.is_empty()).cloned());
+    let name = named(&config, dst).or_else(|| named(&src_config, src)).unwrap_or_else(|| pdfcraft_cos::PdfString::text("Layers"));
+    config.set(b"Name".to_vec(), Object::String(name));
     props.set(b"D".to_vec(), Object::Dict(config));
     match props_ref {
         Some(r) => dst.set(r, Object::Dict(props)),
