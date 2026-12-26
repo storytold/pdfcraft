@@ -4067,6 +4067,47 @@ fn the_form_packet_restores_a_caption_a_script_changed() {
 }
 
 #[test]
+fn the_form_packet_restores_field_and_group_tooltips_for_widgets_and_scripts() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"
+        <subform name="body" layout="tb">
+          <field name="note" h="20pt" w="2in"><ui><textEdit/></ui><assist><toolTip>Original</toolTip><speak>Spoken</speak></assist></field>
+          <exclGroup name="pick" h="20pt" w="2in"><field name="one" w="20pt" h="20pt"><ui><checkButton/></ui></field></exclGroup>
+          <field name="clear" h="20pt" w="2in"><assist><toolTip>Old</toolTip></assist></field>
+          <exclGroup name="own" h="20pt" w="2in"><field name="two" w="20pt" h="20pt"><ui><checkButton/></ui><assist><toolTip>Member</toolTip></assist></field></exclGroup>
+        </subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><subform name="body">
+          <field name="note"><assist><toolTip>Saved</toolTip></assist></field>
+          <exclGroup name="pick"><assist><toolTip>Pick one</toolTip></assist></exclGroup>
+          <field name="clear"><assist><toolTip/></assist></field>
+          <exclGroup name="own"><field name="two"><assist><toolTip>Saved member</toolTip></assist></field></exclGroup>
+        </subform></subform></form></xdp:xdp>"#,
+    );
+    let tips = |xdp: &str| layout_xml(xdp).unwrap().pages.iter().flat_map(widgets).map(|w| w.tooltip.clone()).collect::<Vec<_>>();
+    assert_eq!(tips(&xml), [Some("Saved".into()), Some("Pick one".into()), None, Some("Saved member".into())]);
+    assert_eq!(tips(&xml.replace("auto", "manual")), [Some("Original".into()), None, Some("Old".into()), Some("Member".into())]);
+    // Padding past the limit is oversized text, not an empty tooltip.
+    let padded = format!(">{}Saved<", " ".repeat(1 << 20));
+    assert_eq!(tips(&xml.replace(">Saved<", &padded))[0], Some("Original".into()));
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let text = |som: &str, tag: &str| {
+        let node = node_at(&tree.root, som).unwrap();
+        let assist = node.props.elements.iter().find(|p| p.tag == "assist").unwrap();
+        assist.children.iter().find(|p| p.tag == tag).unwrap().text.clone()
+    };
+    let note = "form[0].body[0].note[0]";
+    assert_eq!((text(note, "toolTip").as_deref(), text(note, "speak").as_deref()), (Some("Saved"), Some("Spoken")));
+    assert_eq!(text("form[0].body[0].pick[0]", "toolTip").as_deref(), Some("Pick one"));
+    assert_eq!(text("form[0].body[0].clear[0]", "toolTip"), None);
+    assert_eq!(text("form[0].body[0].own[0].two[0]", "toolTip").as_deref(), Some("Saved member"));
+}
+
+#[test]
 fn a_text_field_without_a_border_of_its_own_has_no_box() {
     let body = r#"<subform name="body" layout="tb" w="7.5in"><field name="plain" w="3in" h="0.4in"><ui><textEdit/></ui></field><field name="boxed" w="3in" h="0.4in"><ui><textEdit><border><edge/></border></textEdit></ui></field><field name="tick" w="3in" h="0.4in"><ui><checkButton/></ui></field></subform>"#;
     let form = layout_xml(&one_area_form(r#"layout="tb""#, body)).unwrap();
