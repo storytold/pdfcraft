@@ -66,6 +66,14 @@ pub fn inline_caption_fits(text: &str, length: f64, width: f64) -> bool {
     length > text_width(text, CAPTION_SIZE) + 2.0 * (symbols::CAPTION_GAP + arrow_size(width))
 }
 
+/// `rect` with room above it for a measurement's value drawn on top of the geometry, as the
+/// appearance builder places it for `/CP /Top`.
+pub fn top_caption_rect(rect: [f64; 4], text: &str) -> [f64; 4] {
+    let width = (text.len() as f64 * 6.0).max(40.0);
+    let cx = (rect[0] + rect[2]) * 0.5;
+    [rect[0].min(cx - width / 2.0), rect[1], rect[2].max(cx + width / 2.0), rect[3] + 16.0]
+}
+
 /// Nominal radius of a cloudy border's bumps for a line of width `w` (intensity 1). ISO 32000-2
 /// Table 169 leaves the size open; this is the size PdfCraft's polygon clouds already had, so
 /// squares, circles and text boxes match them.

@@ -1458,10 +1458,34 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
                 d.set(b"LE".to_vec(), ending_pair(*start, *end));
             }
         }
+        if let Some(w) = width {
+            keep_measurement_caption_clear(d, w.max(0.0));
+        }
         ensure_ending_room(d);
         touch(d, meta);
     })?;
     redraw_or_restore(doc, r, before)
+}
+
+/// A measurement line whose value sits inline (`/CP /Inline`) was laid out for its line width
+/// when it was made. After a width change that leaves no room for the value clear of the
+/// arrowheads, put the value on top of the geometry again, with room in `/Rect` for it. A
+/// measurement already on top stays there, and so does one whose value cannot be read.
+fn keep_measurement_caption_clear(d: &mut Dict, width: f64) {
+    if d.name(b"Subtype") != Some(b"Line") || d.name(b"CP") != Some(b"Inline") || !matches!(d.get(b"Cap"), Some(Object::Bool(true))) {
+        return;
+    }
+    let Some(value) = d.get(b"PCMeasureValue").and_then(Object::as_string).map(PdfString::to_text) else { return };
+    let Some(pts) = pair_points(d, b"L") else { return };
+    let [from, to] = [pts[0], pts[1]];
+    if appearance::inline_caption_fits(&value, (to[0] - from[0]).hypot(to[1] - from[1]), width) {
+        return;
+    }
+    d.set(b"CP".to_vec(), Object::name("Top"));
+    let vals: Vec<f64> = d.get(b"Rect").and_then(|o| o.as_array()).map(|a| a.iter().filter_map(|x| x.as_f64()).collect()).unwrap_or_default();
+    if let Some(rect) = four(&vals).filter(|r| finite(r)) {
+        d.set(b"Rect".to_vec(), num_array(&appearance::top_caption_rect(normalize(rect), &value)));
+    }
 }
 
 /// A FreeText's `/DA`: the text colour, the border's own colour when it has one (the stroking

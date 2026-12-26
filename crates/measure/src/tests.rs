@@ -96,6 +96,34 @@ fn dimension_text_breaks_the_line_at_its_midpoint_after_a_move() {
 }
 
 #[test]
+fn a_wider_stroke_moves_a_crowded_inline_value_to_the_top() {
+    let mut d = fixture("", "", &[]);
+    let meta = Meta { date: None, id: String::new() };
+    let m = new(Kind::Distance, vec![[100.0, 200.0], [220.0, 200.0]]);
+    add(&mut d, &m, &meta).unwrap();
+    let cp = |d: &Document| String::from_utf8(annot(d, 0, 0).unwrap().1.name(b"CP").unwrap().to_vec()).unwrap();
+    let rect = |d: &Document| {
+        annot(d, 0, 0).unwrap().1.get(b"Rect").and_then(Object::as_array).unwrap().iter().map(|o| o.as_f64().unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(cp(&d), "Inline");
+    let before = rect(&d);
+    // A wider line keeps its value inline while it still fits.
+    pdfcraft_annot::set_style(&mut d, 0, 0, pdfcraft_annot::StyleChange::new(None, None, Some(2.0), None), &meta).unwrap();
+    assert_eq!(cp(&d), "Inline");
+    pdfcraft_annot::set_style(&mut d, 0, 0, pdfcraft_annot::StyleChange::new(None, None, Some(20.0), None), &meta).unwrap();
+    assert_eq!(cp(&d), "Top");
+    let after = rect(&d);
+    assert!(after[3] >= before[3] + 16.0, "{before:?} {after:?}");
+    let (_, dict) = annot(&d, 0, 0).unwrap();
+    let ap = d.resolve(dict.get(b"AP").unwrap());
+    let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+    let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+    let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+    let label = list(&d).measurements[0].reading.label.clone();
+    assert_eq!(content.matches(&format!("({label}) Tj")).count(), 1, "{content}");
+}
+
+#[test]
 fn standard_annotations_captions_restyle_move_and_unknown_keys() {
     let mut d = fixture("", "", &[]);
     let meta = Meta { date: None, id: String::new() };

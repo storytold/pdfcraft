@@ -3695,7 +3695,8 @@ fn an_inline_caption_breaks_the_line_around_its_text() {
     let segs = segments(&content);
     assert_eq!(segs.len(), 2, "two pieces: {segs:?}");
     assert!(segs.iter().all(|s| s[2] <= 172.0 - width / 2.0 || s[0] >= 172.0 + width / 2.0), "no stroke under the text: {segs:?}");
-    assert!(has(&segs, [72.0, 380.0, 172.0 - width / 2.0 - 2.0, 380.0]), "the left piece starts at the line's start: {segs:?}");
+    // The gap is 2 pt plus the round cap's reach, half the 1 pt line.
+    assert!(has(&segs, [72.0, 380.0, 172.0 - width / 2.0 - 2.5, 380.0]), "the left piece starts at the line's start: {segs:?}");
 }
 
 #[test]

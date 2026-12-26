@@ -261,7 +261,8 @@ pub(super) fn line_layout(d: &Dict, [a, b]: [(f64, f64); 2], w: f64) -> LineLayo
         let origin = (mid.0 - tx * width / 2.0 + vx * base, mid.1 - ty * width / 2.0 + vy * base);
         out.caption = Some((text, [tx, ty, -ty, tx, origin.0, origin.1]));
         if !top && v.abs() < size / 2.0 {
-            let half = width / 2.0 + CAPTION_GAP;
+            // The shaft pieces are stroked with round caps, which reach half the line width past their ends.
+            let half = width / 2.0 + CAPTION_GAP + w.max(0.0) / 2.0;
             gap = Some(((centre - half).clamp(0.0, len), (centre + half).clamp(0.0, len)));
         } else if !top {
             let reach = v - v.signum() * size * 0.4;
