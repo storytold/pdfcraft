@@ -208,8 +208,8 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 /// Defines the globals for one script on node `current`: `xfa` (`form`, `host`, `layout`, `event`,
 /// `resolveNode` and more; `xfa.event`'s target is that node and its name the XFA event name), a
 /// separate global `event` named as [`field_event`] gives, whose target is a document offering
-/// `numPages` and `exportDataObject`, `app`, `console`, `util`, and the nodes in scope by name,
-/// with `_name` for each repeatable one's instance manager.
+/// `numPages` and `exportDataObject`, `app`, `console`, `util`, `Collab`, and the nodes in scope
+/// by name (except one called `Collab`), with `_name` for each repeatable one's instance manager.
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
@@ -375,7 +375,6 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "app",
         "console",
         "util",
-        "Collab",
         "this",
         "__xfa_this",
         "__xfa_src",
@@ -423,6 +422,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "DataView",
         "Intl",
     ];
+    // Bare names the host owns, whose `_name` instance manager is still free: a node called
+    // `Collab` is not bound as `Collab`, which stays the refusal object, but a repeatable one
+    // still gets `_Collab` under the same nearest-first rule as any other name.
+    const HOST_BARE: &[&str] = &["Collab"];
     let mut defined: HashSet<String> = RESERVED.iter().map(ToString::to_string).collect();
     for scope in scopes {
         let kids: Vec<(usize, String, bool)> = {
@@ -436,8 +439,10 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
             if !is_identifier(&name) || defined.contains(&name) {
                 continue;
             }
-            let obj = node_object(ctx, c)?;
-            ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            if !HOST_BARE.contains(&name.as_str()) {
+                let obj = node_object(ctx, c)?;
+                ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            }
             // The instance manager's name is resolved nearest first too: a nearer `_name`
             // keeps it, and a farther one doesn't replace it.
             let alias = format!("_{name}");
