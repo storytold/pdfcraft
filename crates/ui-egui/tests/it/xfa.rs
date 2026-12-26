@@ -234,6 +234,45 @@ fn an_xfa_buttons_question_is_asked_and_its_answer_used() {
     assert!(h.query_by_label("Clear the order?").is_none());
 }
 
+/// #6159: a button clicked in the app with Shift held tells its script (`xfa.event.shift`): this
+/// Add row adds three rows for a Shift-click and one for a plain click.
+#[test]
+fn a_shift_click_on_an_xfa_button_reaches_its_script() {
+    let tpl = pdfcraft_xfa::fixtures::scripted_template().replace(
+        "table._row.addInstance(1);</script>",
+        "if (xfa.event.shift) { for (var i = 0; i != 3; i++) table._row.addInstance(1); } else { table._row.addInstance(1); }</script>",
+    );
+    let mut h = open(pdfcraft_xfa::fixtures::shell(&tpl));
+    crate::support::settle(&mut h);
+    let rows = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().form.iter().filter(|f| f.name.starts_with("amount")).count()
+    };
+    assert_eq!(rows(&h), 1);
+    // Shift is held from before the press until after the release, as a user holds it.
+    let p = {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let f = doc.form.iter().find(|f| f.name == "addRow").expect("the Add row button");
+        pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, f, 0).expect("on screen").center()
+    };
+    let shift = egui::Modifiers::SHIFT;
+    h.event(egui::Event::ModifiersChanged(shift));
+    h.hover_at(p);
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: true, modifiers: shift });
+    h.run_steps(1);
+    h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed: false, modifiers: shift });
+    h.run_steps(1);
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    // The click runs on a worker: wait for its rows rather than a fixed number of frames.
+    until(&mut h, "the Shift-click adds three rows", |h| rows(h) != 1);
+    assert_eq!(rows(&h), 4, "script console: {:?}", h.state().js_console.log);
+    click_field(&mut h, "addRow");
+    until(&mut h, "the plain click adds a row", |h| rows(h) != 4);
+    assert_eq!(rows(&h), 5, "a plain click adds one row");
+}
+
 /// An XFA click reads no view state: zooming or moving to another page while it asks doesn't
 /// drop it, as it drops an AcroForm script that read them.
 #[test]
@@ -483,7 +522,9 @@ fn opening_another_document_keeps_the_highlight_the_one_in_front_reads() {
     let first = app.views[0].id;
     app.open_bytes(&egui::Context::default(), "next.pdf", None, pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::template(1))).unwrap();
     // Before the next frame, the first document's script reads its own setting.
-    app.session.apply(first, pdfcraft_engine::Edit::XfaEvent { som: "form[0].look[0]".into(), activity: "click".into() }).unwrap();
+    app.session
+        .apply(first, pdfcraft_engine::Edit::XfaEvent { som: "form[0].look[0]".into(), activity: "click".into(), keys: Default::default() })
+        .unwrap();
     let seen = app.session.get(first).unwrap().form.iter().find(|f| f.name == "seen").map(|f| f.value.clone()).unwrap_or_default();
     assert_eq!(seen, vec!["true".to_string()], "the first document's script reads its own Highlight fields");
 }

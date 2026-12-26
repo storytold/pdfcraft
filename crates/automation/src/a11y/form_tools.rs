@@ -72,6 +72,11 @@ pub(crate) fn js_output_json(out: &pdfcraft_engine::js::JsOutput) -> Value {
     })
 }
 
+/// The modifier keys a tool's click is made with (its `shift` and `modifier` arguments).
+fn click_keys(a: &Args) -> Result<pdfcraft_engine::js::Keys> {
+    Ok(pdfcraft_engine::js::Keys { shift: a.opt_bool("shift")?.unwrap_or(false), modifier: a.opt_bool("modifier")?.unwrap_or(false) })
+}
+
 impl Automation {
     /// `js_run`: run `script` in the document, or as button `field`'s script, and report its
     /// messages, console lines, requests, error, the failing document scripts' errors and result.
@@ -80,8 +85,9 @@ impl Automation {
         let answers = answers(a)?;
         let identity = field_id(a)?;
         let (script, field) = (a.str("script")?, a.opt_str("field")?);
+        let keys = click_keys(a)?;
         let (mut o, edit) =
-            self.session.with_own_js_output(id, |s| s.run_javascript_answers_target(id, script, field, identity, &answers)).map_err(failed)?;
+            self.session.with_own_js_output(id, |s| s.run_javascript_answers_target(id, script, field, identity, &answers, keys)).map_err(failed)?;
         o.alerts.extend(edit.alerts);
         o.console.extend(edit.console);
         o.requests.extend(edit.requests);
@@ -250,9 +256,10 @@ impl Automation {
             n => ToolError::InvalidArgs(format!("widget must be 1 to {n} for {name:?}")),
         })?;
         let (id, object) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj));
+        let keys = click_keys(a)?;
         // Only this event's output: what opening or an earlier tool left waiting stays.
         let (changed, out) =
-            self.session.with_own_js_output(id, |s| s.field_trigger_target(id, name, Some(object), widget, trigger)).map_err(failed)?;
+            self.session.with_own_js_output(id, |s| s.field_trigger_target(id, name, Some(object), widget, trigger, keys)).map_err(failed)?;
         let mut result = js_output_json(&out);
         result["changed"] = json!(changed);
         Ok(result)

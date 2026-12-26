@@ -199,6 +199,32 @@ fn pointer_and_focus_triggers_run_the_widget_scripts() {
     assert!(!s.field_trigger(id, "hot", 0, Trigger::MouseEnter).unwrap(), "JavaScript off");
 }
 
+/// #6159: a field's Mouse Up script reads the modifier keys its click was made with; a button whose
+/// script is this action and not its `/A` reads them too.
+#[test]
+fn a_mouse_up_script_reads_the_keys_held() {
+    use pdfcraft_forms::Trigger;
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /Rect [20 200 180 220] /P 3 0 R /F 4 /AA << /U << /S /JavaScript /JS (getField\\('log'\\).value = event.shift + ',' + event.modifier;) >> /Fo << /S /JavaScript /JS (getField\\('log'\\).value = 'focus ' + event.shift + ',' + event.modifier;) >> >> >>".into(),
+    ];
+    let mut s = Session::new();
+    let id = s.open("keys.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let shift = crate::js::Keys { shift: true, modifier: false };
+    s.field_trigger_target(id, "go", None, 0, Trigger::MouseUp, shift).unwrap();
+    assert_eq!(log(&s, id), "true,false");
+    s.field_trigger(id, "go", 0, Trigger::MouseUp).unwrap();
+    assert_eq!(log(&s, id), "false,false");
+    // Only a press or release carries keys: focus comes unasked, with none held.
+    let both = crate::js::Keys { shift: true, modifier: true };
+    s.field_trigger_target(id, "go", None, 0, Trigger::OnFocus, both).unwrap();
+    assert_eq!(log(&s, id), "focus false,false");
+}
+
 /// A click's Mouse Down may ask to print; losing the focus, which happens unasked, may not.
 #[test]
 fn only_a_click_trigger_may_print() {
@@ -324,8 +350,16 @@ fn set_action_installs_on_the_field_the_object_stands_for() {
     let mut s = Session::new();
     let id = s.open("dup.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
     let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(6, 0));
-    let out =
-        s.run_javascript_answers_target(id, "event.target.setAction('Format', \"event.value = 'x';\");", Some("dup"), Some(second), &[]).unwrap();
+    let out = s
+        .run_javascript_answers_target(
+            id,
+            "event.target.setAction('Format', \"event.value = 'x';\");",
+            Some("dup"),
+            Some(second),
+            &[],
+            Default::default(),
+        )
+        .unwrap();
     assert_eq!(out.error, None, "{out:?}");
     let cos = s.get(id).unwrap().editor.as_ref().unwrap().cos.clone();
     let formats: Vec<(u32, bool)> = pdfcraft_forms::fields(&cos).iter().map(|f| (f.obj.num, f.actions.scripts.format.is_some())).collect();
@@ -350,7 +384,7 @@ fn a_trigger_on_a_field_sharing_a_name_runs_that_fields_script() {
     let mut s = Session::new();
     let id = s.open("dup.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
     let second = crate::js::field_object_id(pdfcraft_cos::ObjRef::new(7, 0));
-    assert!(s.field_trigger_target(id, "dup", Some(second), 0, Trigger::MouseEnter).unwrap());
+    assert!(s.field_trigger_target(id, "dup", Some(second), 0, Trigger::MouseEnter, Default::default()).unwrap());
     assert_eq!(log(&s, id), "second;");
     assert!(s.field_trigger(id, "dup", 0, Trigger::MouseEnter).unwrap(), "by name alone, the first");
     assert_eq!(log(&s, id), "second;first;");

@@ -174,7 +174,8 @@ pub(crate) fn sign_tab_on_page(field: Rect, page: Rect, label_width: f32) -> Opt
     sign_tab_layout(field.intersect(page), label_width)
 }
 
-/// Run a push button's action (the ones that need no JavaScript engine).
+/// Run a push button's action (the ones that need no JavaScript engine). `keys` are the modifier
+/// keys the click was made with, which a script reads.
 pub(super) fn run_button(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -182,6 +183,7 @@ pub(super) fn run_button(
     name: &str,
     identity: u64,
     action: pdfcraft_engine::form_scripts::ButtonAction,
+    keys: pdfcraft_engine::js::Keys,
 ) {
     use pdfcraft_engine::form_scripts::ButtonAction as B;
     let pages = app.session.get(app.views[index].id).map_or(0, |d| d.info.pages.len());
@@ -261,7 +263,7 @@ pub(super) fn run_button(
         B::ImportIcon => app.choose_field_image_target(app.views[index].id, name, Some(identity)),
         B::Script(js) => {
             let id = app.views[index].id;
-            app.run_button_script_target(ctx, id, name, Some(identity), &js);
+            app.run_button_script_target(ctx, id, name, Some(identity), &js, keys);
         }
     }
 }
@@ -300,7 +302,7 @@ mod tests {
             });
             crate::forms_ui::commit_off_screen(&mut app.views[0].session, &form);
             assert!(app.views[0].session.forms.scroll_commit.is_some());
-            run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
+            run_button(&mut app, &ctx, 0, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false }, Default::default());
             assert_eq!(app.views[0].session.forms.scroll_commit.is_some(), kept, "resetting {fields}");
         }
     }
@@ -330,7 +332,7 @@ mod tests {
                 calendar_open: false,
             });
             app.views[other].session.forms.refused_off_screen = Some(("name".into(), None, 0, "Typed".into()));
-            run_button(&mut app, &ctx, button, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false });
+            run_button(&mut app, &ctx, button, "reset", 0, ButtonAction::Reset { fields: vec![fields.into()], exclude: false }, Default::default());
             let forms = &app.views[other].session.forms;
             assert_eq!(forms.focus.is_some(), kept, "resetting {fields}");
             assert_eq!(forms.refused_off_screen.is_some(), kept, "resetting {fields}");
