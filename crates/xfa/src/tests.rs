@@ -1789,6 +1789,38 @@ fn literal_display_clauses_distinguish_blank_zero_and_small_values() {
     assert_eq!(texts(&form.pages[0]), ["Missing", "Free"]);
 }
 
+/// A blank template value (spaces, an empty rich text) takes the `null` literal as an empty one
+/// does, and a growable field is measured by the literal it shows, so what follows starts below it.
+#[test]
+fn literal_display_clauses_cover_blank_rich_values_and_field_height() {
+    let head = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>"#;
+    let xml = format!(
+        r#"{head}
+ <field name="blank" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><text> </text></value><format><picture>null{{'Spaces'}}</picture></format></field>
+ <field name="rich" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p></p></body></exData></value><format><picture>null{{'Rich'}}</picture></format></field>
+ <field name="padded" access="nonInteractive" w="2in" h="0.3in"><ui><numericEdit/></ui><value><decimal> 0 </decimal></value><format><picture>zero{{'Zero'}}</picture></format></field>
+</subform></template>"#
+    );
+    let form = layout_xml(&xml).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["Spaces", "Rich", "Zero"]);
+
+    let lines = (1..=10).map(|i| format!("L{i}")).collect::<Vec<_>>().join("\n");
+    let after_y = |picture: &str| {
+        let xml = format!(
+            r#"{head}
+ <field name="grow" access="nonInteractive" w="2in"><ui><textEdit multiLine="1"/></ui><format><picture>{picture}</picture></format></field>
+ <draw name="after" w="2in" h="0.3in"><value><text>AFTER</text></value></draw>
+</subform></template>"#
+        );
+        let form = layout_xml(&xml).unwrap();
+        form.pages[0].items.iter().find_map(|i| if let Item::Text(s) = i { s.text.contains("AFTER").then_some(s.baseline) } else { None }).unwrap()
+    };
+    let plain = after_y("null{}");
+    let grown = after_y(&format!("null{{'{lines}'}}"));
+    assert!(grown > plain + 60.0, "the following draw starts below the literal's lines: {grown} vs {plain}");
+}
+
 /// What scripts read as `formattedValue`: a date display picture shows the ISO value in its
 /// pattern (the first of several alternatives); other kinds of picture, and values that aren't
 /// ISO dates, leave the raw value.

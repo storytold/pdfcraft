@@ -164,12 +164,7 @@ impl Layouter<'_> {
                 _ => None,
             };
             let value = data_value.as_ref().or(default_label.as_ref()).unwrap_or(&f.value);
-            let literal = match (&f.ui, f.display_picture.as_deref(), value) {
-                (Ui::NumericEdit | Ui::TextEdit, Some(p), Value::Empty) => crate::picture::display_literal(p, ""),
-                (Ui::NumericEdit | Ui::TextEdit, Some(p), Value::Text(raw)) => crate::picture::display_literal(p, raw),
-                _ => None,
-            }
-            .map(Value::Text);
+            let literal = f.display_literal(value).map(Value::Text);
             return self.draw_value_text(literal.as_ref().unwrap_or(value), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
         }
         // A text field that grew past what a content area holds can't be one widget: its text
