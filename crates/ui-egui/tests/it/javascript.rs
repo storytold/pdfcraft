@@ -655,6 +655,22 @@ fn native_popup_cancellation_returns_null_and_preserves_the_single_invocation() 
     wait_value(&mut h, "greeting", "null/2");
 }
 
+#[test]
+fn copying_a_script_menu_label_keeps_the_prompt_open_for_a_choice() {
+    let (mut h, copies) = crate::editing::clipboard_harness("form.pdf", form());
+    let id = h.state().active_ids().unwrap().1;
+    h.run_button_script(id, "hello", "getField('greeting').value=app.popUpMenuEx({cName:'Morning',cReturn:'08:00'});");
+    wait_for(&mut h, "Morning");
+    h.run_steps(4);
+    let copy = h.get_by_role_and_label(egui::accesskit::Role::Button, "Copy Morning");
+    copy.click();
+    h.run_steps(3);
+    assert_eq!(crate::editing::copied_text(&copies).as_deref(), Some("Morning"));
+    assert!(value(&h, "greeting").is_empty());
+    h.get_by_label("Morning").click();
+    wait_value(&mut h, "greeting", "08:00");
+}
+
 /// A nested menu exposes only enabled leaves as valid replies to the waiting script.
 #[test]
 fn native_popup_submenu_keeps_disabled_items_unselectable() {

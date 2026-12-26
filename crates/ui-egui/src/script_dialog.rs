@@ -6,8 +6,8 @@ use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
 use craft::ui::dialog::{DialogId, DialogResult, DialogStack, Prompt, PromptChoice, StackDialog, StandardPrompt, dialog_id};
-use craft::ui::display::{Elide, Text};
-use craft::ui::list::{List, ListRow, OpenSet};
+use craft::ui::display::{Divider, Elide, Text};
+use craft::ui::list::{List, ListRow, OpenSet, RowEvent, TrailingFace, TrailingPart};
 use craft::ui::runtime::frame;
 use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
@@ -21,6 +21,7 @@ use std::time::{Duration, Instant};
 
 /// The most bytes a text answer may hold; a longer one is not accepted.
 const MAX_ANSWER_BYTES: usize = 4096;
+const COPY_LABEL: TrailingPart = TrailingPart::new(0);
 
 /// What the open prompt is, so its answer is taken as the right type and a cancellation gives the right reply.
 #[derive(Clone, Copy, Debug)]
@@ -192,7 +193,7 @@ impl StackDialog for ScriptPromptDialog {
     }
 
     fn show(&mut self, ui: &mut egui::Ui, _: &DialogStack) -> Option<DialogResult<Option<String>>> {
-        let Self { document, body, .. } = self;
+        let Self { id, document, body } = self;
         let mut prompt = match &*body {
             Body::Text { question, .. } => Prompt::new(caption(), question.clone()),
             Body::Menu { .. } => Prompt::new(caption(), String::new()),
@@ -247,7 +248,14 @@ impl StackDialog for ScriptPromptDialog {
                                 Some(node) if node.name == "-" => ListRow::spacer(),
                                 Some(node) => {
                                     let row = ListRow::new(node.name.clone()).depth(node.depth).enabled(node.enabled);
-                                    if node.group { row.group(tree.open.is_open(key)) } else { row }
+                                    if node.group {
+                                        row.group(tree.open.is_open(key))
+                                    } else if node.enabled {
+                                        let name = crate::i18n::fmt(tl!("Copy {name}"), &[("name", &node.name)]);
+                                        row.trailing_part(COPY_LABEL, TrailingFace::Strong(tl!("Copy").into()), name)
+                                    } else {
+                                        row
+                                    }
                                 }
                                 None => ListRow::new(String::new()),
                             });
@@ -263,10 +271,17 @@ impl StackDialog for ScriptPromptDialog {
                                         }
                                     }
                                 }
+                                CollectionEvent::Item(key, RowEvent::Trailing { part, .. }) if *part == COPY_LABEL => {
+                                    if let Some(node) = nodes.get(*key) {
+                                        // A copy is a window action, never an answer to the document's script.
+                                        ui.data_mut(|data| data.insert_temp(id.with("copy-label"), node.name.clone()));
+                                    }
+                                }
                                 CollectionEvent::Open(change) => open.apply(&change.key, change.open, change.all, &groups),
                                 _ => {}
                             }
                         }
+                        Divider::horizontal().show(ui);
                     }
                 }
             })
@@ -396,6 +411,7 @@ impl PdfCraftApp {
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
+        let copy = pending.dialog.and_then(|id| ctx.data_mut(|data| data.remove_temp::<String>(id.with("copy-label"))));
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
@@ -428,6 +444,14 @@ impl PdfCraftApp {
             self.notify("The form script timed out; its result was discarded");
             self.release_link_chain(ctx, pending.chain.take());
             return;
+        }
+        if let Some(label) = copy
+            && self.may_copy(pending.run.id)
+        {
+            self.cancel_text_copies();
+            if self.put_text(&label) {
+                self.notify_tr("Copied the menu entry");
+            }
         }
         if let (Some(id), Some(asked)) = (pending.dialog, pending.asked)
             && let Some(result) = self.take_prompt_result(id, asked)
