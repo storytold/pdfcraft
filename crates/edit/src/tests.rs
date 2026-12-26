@@ -10928,6 +10928,23 @@ fn a_rewrites_reach_covers_its_move_width_and_lines() {
     assert_eq!(larger.bounds(), [10.0, 76.0, 30.0, 124.0], "a larger size grows the line up as well as down");
 }
 
+/// A changed-words rewrite of invisible OCR text draws only the words it changes, so it can't
+/// write spaces before the first word or after the last: such a draft takes the whole rewrite,
+/// and the draft the layout reports is the text that edit writes.
+#[test]
+fn edge_spaces_in_an_ocr_draft_take_the_whole_rewrite() {
+    let style = text::BlockStyle { changed_words_only: true, ..Default::default() };
+    for draft in ["  foo bar", "foo bar  "] {
+        let mut doc = text_page("BT /F1 20 Tf 3 Tr 42 44 Td (foo bar) Tj ET");
+        assert!(text::text_blocks(&doc, 0).unwrap()[0].invisible);
+        let layout = text::text_edit_layout(&doc, 0, 0, draft, &style).unwrap();
+        text::rewrite_block(&mut doc, 0, 0, Some(draft), &style).unwrap();
+        let after = text::text_blocks(&reopen(&doc), 0).unwrap();
+        assert!(!after[0].invisible, "{draft:?}: the whole paragraph is rewritten: {after:?}");
+        assert_eq!(layout.draft, draft, "{draft:?}");
+    }
+}
+
 /// Revealed OCR text may have to go on top of the page; a page whose marked content nests too deep
 /// for that is refused before either rewrite path changes anything.
 #[test]

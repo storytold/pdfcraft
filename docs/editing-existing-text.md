@@ -181,7 +181,8 @@ with `ranges`, and turned visual-order Indic text with `font_resource`; passing 
 rewrite in the displayed page's axes, which refuses it unless the text is upright on the
 displayed page. For a single-style
 paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `editor_text` unless
-`align` is given (then it selects the joined text), while `text_edit` selects the joined text
+`align` is given without `aligns` (then it selects the joined text; with `aligns`, which takes
+precedence, it selects `editor_text`), while `text_edit` selects the joined text
 unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
 a valid `font_resource` and no `width`, `align` or `aligns` instead takes the styled rewrite,
 which replaces the selected joined text with `editor_text` rather than rewrapping it, unless the
