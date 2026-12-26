@@ -160,6 +160,10 @@ impl Interp<'_> {
             "within" => {
                 let v = self.arg(args, 0)?;
                 let (lo, hi) = (self.arg(args, 1)?, self.arg(args, 2)?);
+                // Within propagates null only from the value being tested (XFA 3.3 p. 1119).
+                if self.is_null(&v) {
+                    return Ok(Val::Null);
+                }
                 let ok = self.binary(">=", v.clone(), lo).is_ok_and(|r| self.truthy(&r)) && self.binary("<=", v, hi).is_ok_and(|r| self.truthy(&r));
                 Val::Num(if ok { 1.0 } else { 0.0 })
             }
@@ -252,8 +256,17 @@ impl Interp<'_> {
                 Val::Str(s.replace(&old, &new))
             }
             "wordnum" => {
-                let v = self.arg_num(args, 0)?;
-                let kind = if args.len() > 1 { self.arg_num(args, 1)? } else { 0.0 };
+                let v = self.arg_num_or_null(args, 0)?;
+                let kind = if args.len() > 1 { self.arg_num_or_null(args, 1)? } else { Some(0.0) };
+                // WordNum always spells in English, but a supplied locale still participates
+                // in the null check. Evaluate it even when an earlier argument was null.
+                if args.len() > 2 {
+                    let locale = self.arg(args, 2)?;
+                    if self.is_null(&locale) {
+                        return Ok(Val::Null);
+                    }
+                }
+                let (Some(v), Some(kind)) = (v, kind) else { return Ok(Val::Null) };
                 let style = if kind == 1.0 {
                     WordStyle::Dollars
                 } else if kind == 2.0 {
