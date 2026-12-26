@@ -522,6 +522,31 @@ impl Default for Occur {
     }
 }
 
+impl Occur {
+    /// The most instances a count is read as.
+    pub const MOST: i64 = 1_000;
+
+    /// The limits that `min`, `max` and `initial` give as an `occur` element's attributes
+    /// (XFA 3.3 p. 786): `max` defaults to `min` (at least one) and `-1` (any negative) is no
+    /// maximum, `initial` defaults to `min`; each count is read within [`Self::MOST`], the
+    /// maximum is never below the minimum and the initial count lies between them.
+    pub fn of(min: Option<i64>, max: Option<i64>, initial: Option<i64>) -> Occur {
+        let min = min.unwrap_or(1).clamp(0, Self::MOST) as usize;
+        let max = match max {
+            Some(m) if m < 0 => None,
+            Some(m) => Some((m.clamp(0, Self::MOST) as usize).max(min)),
+            None => Some(min.max(1)),
+        };
+        let initial = initial.map_or(min, |i| i.clamp(0, Self::MOST) as usize).max(min);
+        Occur { min, max, initial: max.map_or(initial, |m| initial.min(m)) }
+    }
+
+    /// Whether the container may have more than one instance.
+    pub fn repeats(&self) -> bool {
+        self.max != Some(1)
+    }
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Subform {
     pub common: Common,

@@ -98,8 +98,8 @@ be measured exponentially often in their nesting. A measurement budget backs thi
 - **Scripts** (`script`): the live form as scripts see it (`form_tree`: the instance tree with
   values, presence and access, and the `ScriptEvent`s in document order, built within
   `MAX_FORM_NODES` objects and cut short, with `truncated` set, past that; `has_scripts` says
-  whether a template has any, and the engine skips all of this for forms without), the presence
-  and access overrides scripts make, rows added and removed in the data (`DataOp`s, applied to
+  whether a template has any, and the engine skips all of this for forms without), the presence,
+  access and occurrence-limit overrides scripts make, rows added and removed in the data (`DataOp`s, applied to
   the in-memory `DataNode` while an event runs and written by `write_data_ops` as one rewrite of
   the datasets packet per event), and `rerender`, which lays the form out again from template,
   data and overrides. The scripts themselves run in the `js` crate's XFA object model; the
@@ -119,7 +119,7 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | --- | --- | --- |
   | `/PCSom` | generated fields | the field's SOM path, so values go back to the data |
   | `/PCXfaLayout` | AcroForm | what laying out produced, so a saved form is not laid out again |
-  | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> >>`: presence and access scripts set, by SOM path (instance 0 of a repeating subform stands for all); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 entries are read or written |
+  | `/PCXfaOverrides` | AcroForm | `<< /Presence << /som (hidden) … >> /Access << /som (readOnly) … >> /Occur << /som << /Min 0 /Max -1 /Initial 2 >> … >> >>`: presence, access and `occur` attributes scripts set, by SOM path (instance 0 of a repeating subform stands for all; `occur` is keyed by the subform's first instance under the first instance of every repeating subform around it, and a file's entry that would make a subform start or stop repeating is not applied); applied to the template before every layout, so undo, save and reopen keep them. Adobe's viewers draw from the XFA packets and don't read it; at most 10 000 entries are read or written |
   | `/PCXfaDate` | generated date and time fields | `true`: text the field's date or time pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |
   | `/PCXfaClick` | generated push buttons | `true`: the template has a click script for this button. Such buttons carry no `/A`: XFA JavaScript is not Acrobat JavaScript, so it is never written as a `/S /JavaScript` action other viewers would run. PdfCraft finds the script by the field's `/PCSom` |
@@ -152,7 +152,14 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   (the parser keeps each object's property elements, shared by every instance and every
   script's snapshot) with the spec's defaults for what forms read, `getElement`,
   `isPropertySpecified`, `getAttribute`, and a node's `mandatory`, validation messages and
-  colour shorthands; writes to them are read back in the same script but change nothing yet.
+  colour shorthands; writes to them are read back in the same script but change nothing yet,
+  except `occur`. An instance manager's `occur` (`_row.occur`, `row.instanceManager.occur`)
+  is the managed subform's, and each instance's `occur` is a synonym for it (XFA 3.3 p. 354):
+  a script that sets its `min`, `max` or `initial` changes it for every instance, the manager
+  adds and removes instances within the new limits, and the change is kept in
+  `/PCXfaOverrides` and counts as the template's from the next layout. A value that is not a
+  count, a maximum that would make a subform start or stop repeating, and an unnamed
+  subform's `occur` are left out with a note.
   Not `xfa.template`, data descriptions, `xfa.connectionSet`, the choice-list methods
   (`addItem`, `clearItems`, `boundItem`; `selectedIndex` reads give a sink that accepts
   writes), a node's `value` as its value element, `traversal` and `overflow`, property reads
