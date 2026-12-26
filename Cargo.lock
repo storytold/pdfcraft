@@ -6591,6 +6591,7 @@ dependencies = [
 name = "pdfcraft-preview"
 version = "0.23.1"
 dependencies = [
+ "flate2",
  "pdfcraft-render",
  "windows",
  "windows-core",

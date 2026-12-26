@@ -10,8 +10,8 @@
 //! (a dismissed security prompt, a resize, the pane being uncovered).
 //!
 //! Explorer hosts preview handlers in a separate surrogate process; this still never panics across
-//! the COM boundary (`catch_unwind` on every entry). Failures return `E_FAIL` and the pane stays
-//! blank.
+//! the COM boundary (`catch_unwind` on every entry). Failures return `E_FAIL`; a page that can't be
+//! drawn, or takes too long, leaves a short notice in the pane.
 //!
 //! `unsafe` is confined to this module: exported functions dereference COM pointers, and the
 //! preview window is created and painted through Win32.
@@ -20,19 +20,20 @@ use std::cell::RefCell;
 use std::collections::HashMap;
 use std::ffi::c_void;
 use std::panic::{AssertUnwindSafe, catch_unwind};
-use std::sync::atomic::{AtomicU64, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicU64, Ordering};
 use std::sync::mpsc::{Receiver, Sender, channel};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
-use crate::{PreviewBitmap, render_page_fit};
+use crate::{MAX_RENDER_TIME, PreviewBitmap, render_page_until};
 use windows::Win32::Foundation::{
     CLASS_E_CLASSNOTAVAILABLE, CLASS_E_NOAGGREGATION, COLORREF, E_FAIL, E_INVALIDARG, E_NOTIMPL, E_OUTOFMEMORY, E_POINTER, ERROR_ALREADY_INITIALIZED,
     HWND, LPARAM, LRESULT, RECT, S_FALSE, S_OK, WPARAM,
 };
 use windows::Win32::Graphics::Gdi::{
-    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DIB_RGB_COLORS, DeleteObject, DrawFocusRect, EndPaint, FillRect, HDC,
-    InvalidateRect, PAINTSTRUCT, SRCCOPY, StretchDIBits,
+    BI_RGB, BITMAPINFO, BITMAPINFOHEADER, BeginPaint, CreateSolidBrush, DEFAULT_GUI_FONT, DIB_RGB_COLORS, DT_CENTER, DT_NOPREFIX, DT_WORDBREAK,
+    DeleteObject, DrawFocusRect, DrawTextW, EndPaint, FillRect, GetStockObject, HDC, InvalidateRect, PAINTSTRUCT, SRCCOPY, SelectObject, SetBkMode,
+    SetTextColor, StretchDIBits, TRANSPARENT,
 };
 use windows::Win32::System::Com::{COINIT_APARTMENTTHREADED, CoInitializeEx, IClassFactory, IClassFactory_Impl, IStream, STATFLAG_NONAME, STATSTG};
 use windows::Win32::System::LibraryLoader::GetModuleHandleW;
@@ -43,8 +44,9 @@ use windows::Win32::UI::Shell::PropertiesSystem::{IInitializeWithStream, IInitia
 use windows::Win32::UI::Shell::{IPreviewHandler, IPreviewHandler_Impl, IPreviewHandlerFrame};
 use windows::Win32::UI::WindowsAndMessaging::{
     CreateWindowExW, DefWindowProcW, DestroyWindow, DispatchMessageW, GetClientRect, GetMessageW, IDC_ARROW, KillTimer, LoadCursorW, MSG, MoveWindow,
-    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetParent, SetTimer, TranslateMessage, WM_APP, WM_ERASEBKGND, WM_KEYFIRST,
-    WM_KEYLAST, WM_KILLFOCUS, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY, WS_VISIBLE,
+    PM_NOREMOVE, PeekMessageW, PostThreadMessageW, RegisterClassW, SetParent, SetTimer, SetWindowTextW, TranslateMessage, WM_APP, WM_ERASEBKGND,
+    WM_KEYFIRST, WM_KEYLAST, WM_KILLFOCUS, WM_NCDESTROY, WM_PAINT, WM_SETFOCUS, WM_TIMER, WNDCLASSW, WS_CHILD, WS_CLIPSIBLINGS, WS_EX_NOPARENTNOTIFY,
+    WS_VISIBLE,
 };
 use windows_core::{AgileReference, BOOL, GUID, HRESULT, IUnknown, Interface, PCWSTR, Ref, implement, w};
 
@@ -56,6 +58,9 @@ pub const MAX_FILE_BYTES: u64 = 64 << 20;
 
 /// The window class of the handler's own preview window.
 const PANE_CLASS: PCWSTR = w!("PdfCraftPreviewPane");
+
+/// What the pane says, and is named for screen readers, when there is no page to show.
+const NO_PREVIEW: PCWSTR = w!("PdfCraft can't show a preview of this file.");
 
 /// The thread message that tells the preview thread to run its queued commands.
 const RUN_COMMANDS: u32 = WM_APP + 1;
@@ -74,6 +79,8 @@ struct Handler {
     /// The handler's own window, once the preview thread has created it.
     pane: Arc<Mutex<Option<isize>>>,
     shown: Mutex<bool>,
+    /// Stops the rendering of the preview being shown; a new flag for every DoPreview.
+    cancelled: Mutex<Arc<AtomicBool>>,
     /// The host's frame, offered the keystrokes the preview gets (Tab moves focus back out).
     frame: Mutex<Option<AgileReference<IPreviewHandlerFrame>>>,
 }
@@ -88,6 +95,7 @@ impl Default for Handler {
             rect: Mutex::default(),
             pane: Arc::default(),
             shown: Mutex::default(),
+            cancelled: Mutex::default(),
             frame: Mutex::default(),
         }
     }
@@ -95,6 +103,7 @@ impl Default for Handler {
 
 impl Drop for Handler {
     fn drop(&mut self) {
+        self.cancelled.get_mut().unwrap_or_else(|p| p.into_inner()).store(true, Ordering::Release);
         if *self.shown.get_mut().unwrap_or_else(|p| p.into_inner()) {
             let _ = send(Command::Close { id: self.id });
         }
@@ -110,6 +119,7 @@ enum Command {
         bytes: Arc<Vec<u8>>,
         pane: Arc<Mutex<Option<isize>>>,
         frame: Option<AgileReference<IPreviewHandlerFrame>>,
+        cancelled: Arc<AtomicBool>,
     },
     Resize {
         id: u64,
@@ -219,12 +229,14 @@ fn run_commands(inbox: &Receiver<Command>, panes: &mut HashMap<u64, HWND>) {
             continue;
         }
         match command {
-            Command::Show { id, host, rect, bytes, pane, frame } => {
+            Command::Show { id, host, rect, bytes, pane, frame, cancelled } => {
                 if let Some(old) = panes.remove(id) {
                     destroy_pane(old);
                 }
                 // On failure the pane stays blank; the host has already returned from DoPreview.
-                if let Ok(created) = create_pane(HWND(*host as *mut c_void), *rect, bytes.clone(), pane, frame.clone()) {
+                let state =
+                    PaneState { host: *host, bytes: bytes.clone(), page: None, failed: false, frame: frame.clone(), cancelled: cancelled.clone() };
+                if let Ok(created) = create_pane(state, *rect, pane) {
                     panes.insert(*id, created);
                 }
             }
@@ -261,7 +273,10 @@ struct PaneState {
     host: isize,
     bytes: Arc<Vec<u8>>,
     page: Option<Arc<PreviewBitmap>>,
+    /// The page could not be drawn: the pane shows [`NO_PREVIEW`] unless it has an earlier page.
+    failed: bool,
     frame: Option<AgileReference<IPreviewHandlerFrame>>,
+    cancelled: Arc<AtomicBool>,
 }
 
 thread_local! {
@@ -294,16 +309,11 @@ fn register_pane_class() -> windows_core::Result<()> {
     if ok { Ok(()) } else { Err(E_FAIL.into()) }
 }
 
-/// Creates a preview window in `host` (on the preview thread) and renders the page if it has a size.
+/// Creates a preview window in `state.host` (on the preview thread) and renders the page if it has a size.
 /// `slot` receives the window as soon as it exists, before the page is rendered, so QueryFocus
 /// reports it while rendering is under way.
-fn create_pane(
-    host: HWND,
-    mut rect: RECT,
-    bytes: Arc<Vec<u8>>,
-    slot: &Mutex<Option<isize>>,
-    frame: Option<AgileReference<IPreviewHandlerFrame>>,
-) -> windows_core::Result<HWND> {
+fn create_pane(state: PaneState, mut rect: RECT, slot: &Mutex<Option<isize>>) -> windows_core::Result<HWND> {
+    let host = HWND(state.host as *mut c_void);
     if rect_size(&rect).is_err() {
         // File Explorer hands over an empty rectangle and sizes its pane only after DoPreview;
         // take the host's size if it already has one.
@@ -334,10 +344,10 @@ fn create_pane(
             None,
         )?
     };
-    PANES.with(|p| p.borrow_mut().insert(pane_key(pane), PaneState { host: host.0 as isize, bytes: bytes.clone(), page: None, frame }));
+    PANES.with(|p| p.borrow_mut().insert(pane_key(pane), state));
     *slot.lock().unwrap_or_else(|p| p.into_inner()) = Some(pane_key(pane));
     match rect_size(&rect) {
-        Ok((w, h)) => show_page(pane, bytes, w, h),
+        Ok((w, h)) => show_page(pane, w, h),
         // SAFETY: `pane` is the window just created on this thread.
         Err(_) => unsafe {
             let _ = SetTimer(Some(pane), SIZE_TIMER, 200, None);
@@ -383,9 +393,7 @@ fn resize_pane(pane: HWND, rect: RECT) {
         let _ = MoveWindow(pane, rect.left, rect.top, w as i32, h as i32, true);
         let _ = KillTimer(Some(pane), SIZE_TIMER);
     }
-    if let Some(bytes) = PANES.with(|p| p.borrow().get(&pane_key(pane)).map(|s| s.bytes.clone())) {
-        show_page(pane, bytes, w, h);
-    }
+    show_page(pane, w, h);
 }
 
 fn destroy_pane(pane: HWND) {
@@ -438,24 +446,28 @@ fn follow_host_size(pane: HWND) {
 }
 
 /// Renders the first page into `w × h` for `pane` and has it repainted.
-fn show_page(pane: HWND, bytes: Arc<Vec<u8>>, w: u32, h: u32) {
-    // A document that can't be rendered leaves the pane white.
-    if let Ok(page) = render_page_fit(bytes, w, h) {
-        PANES.with(|p| {
-            if let Some(state) = p.borrow_mut().get_mut(&pane_key(pane)) {
+fn show_page(pane: HWND, w: u32, h: u32) {
+    let Some((bytes, cancelled)) = PANES.with(|p| p.borrow().get(&pane_key(pane)).map(|s| (s.bytes.clone(), s.cancelled.clone()))) else { return };
+    let page = render_page_until(bytes, w, h, &cancelled, MAX_RENDER_TIME).ok();
+    let blank = PANES.with(|p| {
+        p.borrow_mut().get_mut(&pane_key(pane)).is_some_and(|state| {
+            state.failed = page.is_none();
+            if let Some(page) = page {
                 state.page = Some(Arc::new(page));
             }
-        });
-        // SAFETY: `pane` is a window this thread created.
-        unsafe {
-            let _ = InvalidateRect(Some(pane), None, false);
-        }
+            state.page.is_none()
+        })
+    });
+    // SAFETY: `pane` is a window this thread created; the text is a static wide string.
+    unsafe {
+        let _ = SetWindowTextW(pane, if blank { NO_PREVIEW } else { w!("") });
+        let _ = InvalidateRect(Some(pane), None, false);
     }
 }
 
 /// Handles `WM_PAINT`: white background, the page letterboxed and centred.
 fn paint_pane(hwnd: HWND) {
-    let page = PANES.with(|p| p.borrow().get(&pane_key(hwnd)).and_then(|s| s.page.clone()));
+    let (page, failed) = PANES.with(|p| p.borrow().get(&pane_key(hwnd)).map(|s| (s.page.clone(), s.failed))).unwrap_or_default();
     let mut ps = PAINTSTRUCT::default();
     let mut client = RECT::default();
     // SAFETY: `hwnd` is the window this message is for; BeginPaint is paired with EndPaint.
@@ -463,11 +475,29 @@ fn paint_pane(hwnd: HWND) {
         let hdc = BeginPaint(hwnd, &mut ps);
         if !hdc.is_invalid() && GetClientRect(hwnd, &mut client).is_ok() {
             let _ = draw(hdc, &client, page.as_deref());
+            if failed && page.is_none() {
+                draw_notice(hdc, client);
+            }
             if GetFocus() == hwnd {
                 let _ = DrawFocusRect(hdc, &client);
             }
         }
         let _ = EndPaint(hwnd, &ps);
+    }
+}
+
+/// Writes [`NO_PREVIEW`] in black across the upper part of the white pane.
+fn draw_notice(hdc: HDC, mut area: RECT) {
+    area.top += (area.bottom - area.top) / 3;
+    // SAFETY: `hdc` is the paint DC BeginPaint returned; the stock font needs no release, and
+    // DrawTextW gets a buffer of its own because its signature allows it to write there.
+    unsafe {
+        let mut text = NO_PREVIEW.as_wide().to_vec();
+        let old = SelectObject(hdc, GetStockObject(DEFAULT_GUI_FONT));
+        SetBkMode(hdc, TRANSPARENT);
+        SetTextColor(hdc, COLORREF(0));
+        DrawTextW(hdc, &mut text, &mut area, DT_CENTER | DT_WORDBREAK | DT_NOPREFIX);
+        SelectObject(hdc, old);
     }
 }
 
@@ -528,6 +558,8 @@ impl IObjectWithSite_Impl for Handler_Impl {
 impl Handler_Impl {
     /// Asks the preview thread to close this preview's window, if it has one.
     fn close_preview(&self) {
+        // The preview thread may still be rendering this page: the next preview shouldn't wait.
+        self.cancelled.lock().unwrap_or_else(|p| p.into_inner()).store(true, Ordering::Release);
         let mut shown = self.shown.lock().unwrap_or_else(|p| p.into_inner());
         if *shown {
             let _ = send(Command::Close { id: self.id });
@@ -610,7 +642,9 @@ impl IPreviewHandler_Impl for Handler_Impl {
             let host = self.host.lock().unwrap_or_else(|p| p.into_inner()).ok_or(windows_core::Error::from(E_FAIL))?;
             let rect = *self.rect.lock().unwrap_or_else(|p| p.into_inner());
             let frame = self.frame.lock().unwrap_or_else(|p| p.into_inner()).clone();
-            send(Command::Show { id: self.id, host, rect, bytes, pane: self.pane.clone(), frame })?;
+            let cancelled = Arc::new(AtomicBool::new(false));
+            std::mem::replace(&mut *self.cancelled.lock().unwrap_or_else(|p| p.into_inner()), cancelled.clone()).store(true, Ordering::Release);
+            send(Command::Show { id: self.id, host, rect, bytes, pane: self.pane.clone(), frame, cancelled })?;
             *self.shown.lock().unwrap_or_else(|p| p.into_inner()) = true;
             Ok(())
         })
@@ -901,11 +935,15 @@ mod tests {
     }
 
     fn loaded_preview(content: &str) -> (IInitializeWithStream, IPreviewHandler) {
+        loaded_file(&pdf(200, 100, content))
+    }
+
+    fn loaded_file(file: &[u8]) -> (IInitializeWithStream, IPreviewHandler) {
         // SAFETY: COM calls on interfaces this test owns, on this thread's apartment.
         unsafe {
             let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED).ok();
             let init: IInitializeWithStream = Handler::default().into();
-            let stream = SHCreateMemStream(Some(&pdf(200, 100, content))).unwrap();
+            let stream = SHCreateMemStream(Some(file)).unwrap();
             init.Initialize(&stream, 0).unwrap();
             let preview: IPreviewHandler = init.cast().unwrap();
             (init, preview)
@@ -930,6 +968,41 @@ mod tests {
             assert_eq!(preview.QueryFocus().unwrap(), pane);
             preview.Unload().unwrap();
             assert!(wait_until(|| child_of(host).is_none()), "the preview's window is gone after Unload");
+            DestroyWindow(host).unwrap();
+        }
+    }
+
+    /// Unloading stops a page that is still rendering, so it neither keeps the process busy nor
+    /// holds up the next preview (the window goes only once the preview thread is free again).
+    #[test]
+    fn unloading_stops_a_page_that_is_still_rendering() {
+        let (_init, preview) = loaded_file(&crate::tests::content_bomb(100));
+        // SAFETY: COM calls on interfaces this test owns; the host window lives until the end.
+        unsafe {
+            let host = preview_host_window(320, 240).expect("a message-only host window for the preview pane");
+            preview.SetWindow(host, &RECT { left: 0, top: 0, right: 320, bottom: 240 }).unwrap();
+            preview.DoPreview().unwrap();
+            assert!(wait_until(|| child_of(host).is_some()), "the pane is there before its page");
+            let unloaded = Instant::now();
+            preview.Unload().unwrap();
+            assert!(wait_until(|| child_of(host).is_none()), "the pane is gone after Unload");
+            assert!(unloaded.elapsed() < MAX_RENDER_TIME / 2, "stopped by Unload, not by the time limit");
+            DestroyWindow(host).unwrap();
+        }
+    }
+
+    /// A PDF without a page to draw says so instead of leaving a white pane.
+    #[test]
+    fn a_file_without_a_preview_says_so() {
+        use windows::Win32::UI::WindowsAndMessaging::GetWindowTextLengthW;
+        let (_init, preview) = loaded_file(b"%PDF-1.7\nnothing in here");
+        // SAFETY: COM calls on interfaces this test owns; the host window lives until the end.
+        unsafe {
+            let host = preview_host_window(320, 240).expect("a message-only host window for the preview pane");
+            preview.SetWindow(host, &RECT { left: 0, top: 0, right: 320, bottom: 240 }).unwrap();
+            preview.DoPreview().unwrap();
+            assert!(wait_until(|| child_of(host).is_some_and(|pane| GetWindowTextLengthW(pane) > 0)), "the pane carries the notice");
+            preview.Unload().unwrap();
             DestroyWindow(host).unwrap();
         }
     }
