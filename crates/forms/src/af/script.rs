@@ -10,6 +10,8 @@ pub(super) enum Arg {
     Str(String),
     Bool(bool),
     List(Vec<Arg>),
+    /// `new Array(n)`: a list of `n` holes, which exists but holds nothing to read.
+    Holes(u32),
 }
 
 impl Arg {
@@ -18,7 +20,7 @@ impl Arg {
             Arg::Num(n) => Some(*n),
             Arg::Bool(b) => Some(f64::from(u8::from(*b))),
             Arg::Str(s) => s.trim().parse::<f64>().ok().filter(|n| n.is_finite()),
-            Arg::List(_) => None,
+            Arg::List(_) | Arg::Holes(_) => None,
         }
     }
 
@@ -30,14 +32,117 @@ impl Arg {
         }
     }
 
+    /// The text JavaScript's `String()` gives the literal: a list joins its items with commas.
+    /// `None` when it holds a number this can't print as JavaScript does (see [`js_number_text`]).
+    /// Nesting is bounded by the parser's [`MAX_NESTING`].
+    fn js_text(&self) -> Option<String> {
+        match self {
+            Arg::Str(s) => Some(s.clone()),
+            Arg::Num(n) => js_number_text(*n),
+            Arg::Bool(b) => Some(b.to_string()),
+            Arg::List(l) => Some(l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?.join(",")),
+            Arg::Holes(_) => None,
+        }
+    }
+
     fn truthy(&self) -> bool {
         match self {
             Arg::Bool(b) => *b,
             Arg::Num(n) => *n != 0.0,
             Arg::Str(s) => !s.is_empty(),
             Arg::List(l) => !l.is_empty(),
+            Arg::Holes(_) => true,
         }
     }
+}
+
+/// `n` as JavaScript prints it, or `None` when that can't be known here. Both JavaScript and
+/// Rust print the fewest digits that read back as `n`, and pick the candidate nearest to `n`;
+/// they differ only when `n` lies exactly halfway between two (JavaScript takes the even one,
+/// Rust the one above), so such a number is `None`, as is one too large or small to check.
+fn js_number_text(n: f64) -> Option<String> {
+    if n == 0.0 {
+        return Some("0".to_owned());
+    }
+    let scientific = format!("{:e}", n.abs());
+    let (mantissa, exp) = scientific.split_once('e')?;
+    let digits = mantissa.replace('.', "");
+    let shortest: u128 = digits.parse().ok()?;
+    // `n` is about `shortest · 10^exp`; the halfway points to its neighbours are a digit further.
+    let exp = exp.parse::<i32>().ok()?.checked_sub(i32::try_from(digits.len()).ok()?)?;
+    for halfway in [shortest.checked_mul(10)?.checked_sub(5)?, shortest.checked_mul(10)?.checked_add(5)?] {
+        if equals_decimal(n.abs(), halfway, exp)? {
+            return None;
+        }
+    }
+    // Exponent form outside [1e-6, 1e21), as JavaScript prints it.
+    if !(1e-6..1e21).contains(&n.abs()) {
+        let text = format!("{n:e}");
+        return Some(match text.split_once('e') {
+            Some((mantissa, exp)) if !exp.starts_with('-') => format!("{mantissa}e+{exp}"),
+            _ => text,
+        });
+    }
+    Some(super::format::js_number(n))
+}
+
+/// Whether positive, finite `x` is exactly `digits · 10^exp`, worked out in 128-bit integers;
+/// `None` when they would overflow.
+fn equals_decimal(x: f64, digits: u128, exp: i32) -> Option<bool> {
+    let bits = x.to_bits();
+    let biased = i32::try_from((bits >> 52) & 0x7ff).ok()?;
+    let fraction = bits & ((1 << 52) - 1);
+    // x = m · 2^two
+    let (m, two) = if biased == 0 { (fraction, -1074) } else { (fraction | 1 << 52, biased - 1075) };
+    if m == 0 {
+        return Some(digits == 0);
+    }
+    let zeros = m.trailing_zeros();
+    let (m, two) = (u128::from(m >> zeros), two + i32::try_from(zeros).ok()?);
+    // m · 2^two = digits · 5^exp · 2^exp, each negative power moved to the other side.
+    let five = 5u128.checked_pow(exp.unsigned_abs())?;
+    let (mut left, mut right) = if exp >= 0 { (m, digits.checked_mul(five)?) } else { (m.checked_mul(five)?, digits) };
+    let shift = two.checked_sub(exp)?;
+    let side = if shift >= 0 { &mut left } else { &mut right };
+    let by = shift.unsigned_abs();
+    if *side != 0 && by > side.leading_zeros() {
+        return None;
+    }
+    *side = side.checked_shl(by).unwrap_or(0);
+    Some(left == right)
+}
+
+/// A number literal's value as JavaScript's (non-strict) scripts read it, `None` when it is not
+/// one or not finite. A leading zero before digits that are all 0-7 makes a legacy octal
+/// literal (`010` is 8, `-010` is -8), which can't take a fraction or an exponent; with an 8 or
+/// 9 among the digits it is decimal (`08` is 8, `019.5` is 19.5).
+fn js_number_literal(text: &str) -> Option<f64> {
+    let (negative, body) = match text.strip_prefix('-') {
+        Some(rest) => (true, rest),
+        None => (false, text.strip_prefix('+').unwrap_or(text)),
+    };
+    let digits = body.bytes().take_while(u8::is_ascii_digit).count();
+    let int = &body.as_bytes()[..digits];
+    if digits > 1 && int[0] == b'0' && int.iter().all(|d| (b'0'..=b'7').contains(d)) {
+        if digits != body.len() {
+            return None;
+        }
+        // The whole integer first, then one rounding to the nearest double, as JavaScript does.
+        // Past 124 bits a digit only scales the value, and a nonzero one sets the lowest bit,
+        // far below where it rounds, so the rounding still sees that something lies there.
+        let (mut whole, mut scale) = (0u128, 0i32);
+        for d in int.iter().map(|d| u128::from(d - b'0')) {
+            if whole < 1 << 124 {
+                whole = whole * 8 + d;
+            } else {
+                scale = scale.saturating_add(3);
+                whole |= u128::from(d != 0);
+            }
+        }
+        let value = whole as f64 * 2f64.powi(scale);
+        return Some(if negative { -value } else { value }).filter(|n| n.is_finite());
+    }
+    text.parse::<f64>().ok().filter(|n| n.is_finite())
 }
 
 /// How deeply script arguments and field notation may nest; deeper input is rejected rather
@@ -224,7 +329,13 @@ impl Parser<'_> {
                     return None;
                 }
                 self.i += 1;
-                self.nested(b')').map(Arg::List)
+                // `new Array(7)` is a list of 7 holes, not `[7]`; a length that isn't a whole
+                // number from 0 to 2^32 - 1 throws a RangeError.
+                let items = self.nested(b')')?;
+                match items.as_slice() {
+                    [Arg::Num(n)] => (n.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(n)).then_some(Arg::Holes(*n as u32)),
+                    _ => Some(Arg::List(items)),
+                }
             }
             _ if self.ident(b"true") => Some(Arg::Bool(true)),
             _ if self.ident(b"false") => Some(Arg::Bool(false)),
@@ -233,7 +344,7 @@ impl Parser<'_> {
                 while self.i < self.s.len() && (self.s[self.i].is_ascii_digit() || matches!(self.s[self.i], b'.' | b'-' | b'+' | b'e' | b'E')) {
                     self.i += 1;
                 }
-                std::str::from_utf8(&self.s[start..self.i]).ok()?.parse::<f64>().ok().filter(|n| n.is_finite()).map(Arg::Num)
+                js_number_literal(std::str::from_utf8(&self.s[start..self.i]).ok()?).map(Arg::Num)
             }
         }
     }
@@ -351,10 +462,8 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
     {
         return Some(Calculate::Notation(notation_text(js.get(range)?).to_string()));
     }
+    // Like the other AF helpers, an argument past the ones it reads is ignored.
     let args = call(js, "AFSimple_Calculate")?;
-    if args.len() != 2 {
-        return None;
-    }
     let op = match args.first().and_then(|a| match a {
         Arg::Str(s) => Some(s.as_str()),
         _ => None,
@@ -367,13 +476,8 @@ pub fn parse_calculate(js: &str) -> Option<Calculate> {
         _ => return None,
     };
     let fields = match args.get(1)? {
-        Arg::List(l) => l
-            .iter()
-            .map(|a| match a {
-                Arg::Str(s) => Some(s.clone()),
-                _ => None,
-            })
-            .collect::<Option<Vec<_>>>()?,
+        // Each item names a field by its text, as `getField` reads a number or `true`.
+        Arg::List(l) => l.iter().map(Arg::js_text).collect::<Option<Vec<_>>>()?,
         Arg::Str(s) => s.split(',').map(|x| x.trim().to_string()).filter(|x| !x.is_empty()).collect(),
         _ => return None,
     };
@@ -592,7 +696,10 @@ mod tests {
             parse_calculate("AFSimple_Calculate(\"SUM\", new\t/* gap */ Array(\"a\", \"b\"));"),
             Some(Calculate::Simple { op: CalcOp::Sum, fields: vec!["a".to_owned(), "b".to_owned()] })
         );
-        assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", [\"a\", 123]);"), None);
+        assert_eq!(
+            parse_calculate("AFSimple_Calculate(\"SUM\", [\"a\", 123]);"),
+            Some(Calculate::Simple { op: CalcOp::Sum, fields: vec!["a".to_owned(), "123".to_owned()] })
+        );
         assert_eq!(parse_calculate("AFSimple_Calculate(\"SUM\", \"a, b\", extra);"), None);
     }
 }
