@@ -3634,6 +3634,9 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
         FieldState::new("rowExtra", FieldType::Text, vec!["100".into()]),
         // A multiple-selection list counts its first value, as the native Simple calculation does.
         FieldState::new("picks", FieldType::ListBox, vec!["4".into(), "6".into()]),
+        // Check boxes sharing a name are one field and count once.
+        FieldState::new("box", FieldType::CheckBox, vec!["7".into()]),
+        FieldState::new("box", FieldType::CheckBox, vec!["7".into()]),
     ];
     for (op, names, expected) in [
         ("SUM", "['row']", 10.0),
@@ -3645,6 +3648,7 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
         ("MAX", "['row']", 5.0),
         ("SUM", "['picks']", 4.0),
         ("MAX", "['picks']", 4.0),
+        ("SUM", "['box']", 7.0),
         ("SUM", "['missing']", 0.0),
         ("PRD", "['missing']", 0.0),
         ("AVG", "['missing']", 0.0),
@@ -3657,6 +3661,41 @@ fn af_simple_calculate_expands_groups_and_duplicate_names() {
         assert!((out.result.unwrap().parse::<f64>().unwrap() - expected).abs() < 1e-10, "{script}");
     }
 }
+/// A script reads a value it gave check boxes sharing a name from every one of them, and a default
+/// that isn't known of one leaves them all as they are on `resetForm`: they are one field.
+#[test]
+fn check_boxes_sharing_a_name_change_together() {
+    let boxed = |id: u64, state: &str| {
+        let mut f = FieldState::new("box", FieldType::CheckBox, vec!["20".into()]);
+        f.object_id = Some(id);
+        f.options = vec![(state.into(), state.into())];
+        f
+    };
+    let fields = [boxed(1, "10"), boxed(2, "20")];
+    for (script, sum) in [
+        ("getField('box').value = 'Off'", "0"),
+        ("getField('box').value = '10'", "10"),
+        ("getField('box').checkThisBox(0)", "10"),
+        ("getField('box').value = '10'; getField('box').checkThisBox(0, false)", "0"),
+    ] {
+        let script = format!("{script}; AFSimple_Calculate('SUM', ['box']);");
+        let out = run(&script, &Event::doc("Console"), &Default::default(), &fields, &[], Default::default());
+        assert_eq!((out.error, out.result.as_deref()), (None, Some(sum)), "{script}");
+    }
+    // A value with room for one box only is refused before any of them changes.
+    let long = "n".repeat(crate::xfa::MAX_PAYLOAD * 2 / 3);
+    let wide = [boxed(1, &long), boxed(2, "20")];
+    for script in ["b.checkThisBox(0)", "b.value = b.getItemAt(0)"] {
+        let script = format!("var b = getField('box'); var r = 'taken'; try {{ {script} }} catch (e) {{ r = b.value }} r");
+        let out = run(&script, &Event::doc("Console"), &Default::default(), &wide, &[], Default::default());
+        assert_eq!((out.error, out.result.as_deref(), out.changed.len()), (None, Some("20"), 0), "{script}");
+    }
+    let mut fields = fields;
+    fields[1].default_known = false;
+    let out = run("resetForm(); getField('box').value;", &Event::doc("Console"), &Default::default(), &fields, &[], Default::default());
+    assert_eq!((out.error, out.result.as_deref()), (None, Some("20")));
+}
+
 #[test]
 fn af_simple_calculate_bounds_selector_work_before_expansion() {
     let fields = vec![FieldState::new("n", FieldType::Text, vec!["1".into()]); 4096];

@@ -10,7 +10,7 @@ use std::collections::HashSet;
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
-use crate::{Field, FieldKind, FieldValue, FormError, fields, flags};
+use crate::{Field, FieldKind, FieldValue, FormError, fields, flags, joined_fields};
 
 /// The field events forms run scripts for.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -256,6 +256,33 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// Write the value `v` a script gave field `f` of `all`, without running its scripts. Check boxes
+/// sharing its name are one field, which takes the value. `/Ff` read-only stops a user, not a
+/// script, whichever box has the value. Returns whether it was written.
+fn write_script_value(doc: &mut Document, all: &[Field], f: &Field, v: &[String]) -> Result<bool, FormError> {
+    let boxes = if f.kind == FieldKind::CheckBox { joined_fields(all.iter().filter(|x| x.kind == f.kind && x.name == f.name)) } else { Vec::new() };
+    let joined = boxes.first();
+    let f = joined.map_or(f, |boxes| boxes);
+    if f.value == v && joined.is_none_or(|boxes| boxes.is_settled(doc)) {
+        return Ok(false);
+    }
+    let value = match f.kind {
+        FieldKind::Text => FieldValue::Text(v.first().cloned().unwrap_or_default()),
+        FieldKind::CheckBox => f.check_box_value(v.first().map(String::as_str)),
+        FieldKind::Radio => FieldValue::Radio(v.first().cloned()),
+        FieldKind::Combo | FieldKind::List => FieldValue::Choice(v.to_vec()),
+        FieldKind::PushButton | FieldKind::Signature => return Ok(false),
+    };
+    let mut tmp = f.clone();
+    tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
+    tmp.actions = Default::default();
+    crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
+    if let Some(boxes) = joined {
+        boxes.share_value(doc)?;
+    }
+    Ok(true)
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -287,6 +314,8 @@ pub(crate) fn apply_changes(
         }
     }
 
+    // The value given to check boxes, by name: a script can change each of those sharing one.
+    let mut ticked: std::collections::HashMap<&str, &[String]> = std::collections::HashMap::new();
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
         // New items go first, so a value among them is written against them.
@@ -304,24 +333,11 @@ pub(crate) fn apply_changes(
         }
         if let Some(v) = &c.value
             && !except_object.map_or(c.name == except, |obj| f.obj == obj)
-            && *v != f.value
+            && (f.kind != FieldKind::CheckBox || ticked.insert(&c.name, v) != Some(v))
+            && write_script_value(doc, &all, f, v)?
+            && c.formatted
         {
-            let value = match f.kind {
-                FieldKind::Text => Some(FieldValue::Text(v.first().cloned().unwrap_or_default())),
-                FieldKind::CheckBox => Some(f.check_box_value(v.first().map(String::as_str))),
-                FieldKind::Radio => Some(FieldValue::Radio(v.first().cloned())),
-                FieldKind::Combo | FieldKind::List => Some(FieldValue::Choice(v.clone())),
-                _ => None,
-            };
-            if let Some(value) = value {
-                let mut tmp = f.clone();
-                tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
-                tmp.actions = Default::default();
-                crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
-                if c.formatted {
-                    crate::redraw_calculated_value(doc, f, v, scripts)?;
-                }
-            }
+            crate::redraw_calculated_value(doc, f, v, scripts)?;
         }
         let mut ff = f.flags;
         for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {

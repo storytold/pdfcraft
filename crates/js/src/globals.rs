@@ -4,7 +4,7 @@ use super::document::{
 };
 use super::format::{printd, printf, printx, scand};
 use super::host::{arg, error, function, host, s, strings, text, text_line};
-use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, Panel, Request};
+use super::model::{DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, Event, FieldType, Panel, Request};
 use boa_engine::builtins::proxy::Proxy;
 
 use super::{
@@ -433,8 +433,16 @@ fn af_simple_calculate(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     }
     let mut values = names
         .iter()
-        .flat_map(|name| fields.iter().filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.'))))
-        .filter_map(|field| field.value.first())
+        .flat_map(|name| {
+            // Check boxes sharing a name are one field (ISO 32000-2 §12.7.4.2): its value counts once.
+            let mut boxes = std::collections::HashSet::new();
+            fields
+                .iter()
+                .filter(move |f| f.name == *name || f.name.strip_prefix(name).is_some_and(|rest| rest.starts_with('.')))
+                .filter_map(|f| Some((f, f.value.first()?)))
+                .filter(move |(f, _)| f.kind != FieldType::CheckBox || boxes.insert(f.name.as_str()))
+        })
+        .map(|(_, value)| value)
         .map(|v| make_number(v).unwrap_or(0.0))
         .peekable();
     let result = match op.as_str() {

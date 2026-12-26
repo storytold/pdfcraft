@@ -4191,6 +4191,47 @@ fn form_fill_ticks_one_kid_of_a_check_box_by_its_on_state() {
     assert_eq!(ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0]["checked"], Value::Null);
 }
 
+/// Check boxes that are separate fields sharing a name fill as one: by option or by number, and
+/// `form_fields` lists the options of them all once and the ticked one with each (#6262).
+#[test]
+fn form_fill_ticks_one_of_the_check_box_fields_sharing_a_name() {
+    let field = |x: u32, state: &str, extra: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [{x} 250 {} 266] /P 3 0 R /AP << /N << /{state} 5 0 R /Off 5 0 R >> >> {extra} >>",
+            x + 16
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 400 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+        field(10, "Owner", "/V /Owner /AS /Owner"),
+        field(40, "Lodger", "/AS /Off"),
+        field(70, "Tenant", "/AS /Off"),
+    ];
+    let dir = workdir("same-name-check-boxes");
+    std::fs::write(dir.join("form.pdf"), pdf_of(&objs.each_ref().map(String::as_str))).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let mut filled = |value: Value| {
+        if !value.is_null() {
+            ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "cap": value } }));
+        }
+        let all = ok(&mut a, "form_fields", json!({ "doc": doc }));
+        let all = all["fields"].as_array().unwrap();
+        assert_eq!(all[0]["options"], json!(["Owner", "Lodger", "Tenant"]));
+        assert!(all[1..].iter().all(|f| f["options"].is_null()), "the options once, however many boxes: {all:?}");
+        assert!(all.iter().all(|f| f["checked"] == all[0]["checked"] && f["value"] == json!(!f["checked"].is_null())), "{all:?}");
+        all[0]["checked"].clone()
+    };
+    assert_eq!(filled(Value::Null), "Owner", "as the file has it");
+    assert_eq!(filled(json!("Lodger")), "Lodger");
+    assert_eq!(filled(json!({ "widget": 3 })), "Tenant");
+    assert_eq!(filled(json!(false)), Value::Null);
+}
+
 /// The options `form_fields` reports fill back through `form_fill` to the kid they name, also
 /// where one kid's `/Opt` export is the other kid's on state: B exports `(A)`, and filling `A`
 /// still ticks the kid whose on state is A (ISO 32000-2 §12.7.5.2.3, Table 230).

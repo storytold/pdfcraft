@@ -332,6 +332,63 @@ fn set_action_installs_on_the_field_the_object_stands_for() {
     assert_eq!(formats, [(4, false), (6, true)]);
 }
 
+/// A form with the text field `log` and two check box fields named `cap`, with the on states 10 and
+/// 20 and what else each holds.
+fn boxes_sharing_a_name(s: &mut Session, first: &str, second: &str) -> DocId {
+    let box_of = |state: &str, extra: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [20 200 35 215] /P 3 0 R /AP << /N << /{state} 8 0 R /Off 8 0 R >> >> {extra} >>"
+        )
+    };
+    let objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>"
+            .to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        box_of("10", first),
+        box_of("20", second),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ];
+    s.open("boxes.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap()
+}
+
+/// Which of the check boxes named `cap` are on.
+fn caps_on(s: &Session, id: DocId) -> Vec<bool> {
+    s.get(id).unwrap().form.iter().filter(|f| f.name == "cap").map(|f| f.widget_on(0)).collect()
+}
+
+/// Scripts read check boxes sharing a name as one field: a calculation counts the box that is on,
+/// and `resetForm` ticks the default, whichever box has it (#6262).
+#[test]
+fn scripts_read_check_boxes_sharing_a_name_as_one_field() {
+    let mut s = Session::new();
+    let id = boxes_sharing_a_name(&mut s, "/V /10 /AS /Off", "/V /20 /DV /20 /AS /20");
+    s.run_javascript(id, "getField('log').value = AFSimple_Calculate('SUM', ['cap']);", None).unwrap();
+    assert_eq!(log(&s, id), "20");
+    s.run_javascript(id, "getField('cap').value = '10';", None).unwrap();
+    assert_eq!(caps_on(&s, id), [true, false]);
+    s.run_javascript(id, "this.resetForm();", None).unwrap();
+    assert_eq!(caps_on(&s, id), [false, true]);
+}
+
+/// Two ticked boxes of a name read as the first; a script that gives them that value again clears
+/// the other, and one that gives it to boxes already right changes nothing.
+#[test]
+fn a_script_repeating_the_value_of_two_ticked_boxes_leaves_one() {
+    for script in ["getField('cap').value = '10';", "getField('cap').checkThisBox(0);"] {
+        let mut s = Session::new();
+        let id = boxes_sharing_a_name(&mut s, "/V /10 /AS /10", "/V /20 /AS /20");
+        assert_eq!(caps_on(&s, id), [true, true]);
+        s.run_javascript(id, script, None).unwrap();
+        assert_eq!(caps_on(&s, id), [true, false], "{script}");
+        let undo = s.get(id).unwrap().undo_depth();
+        s.run_javascript(id, script, None).unwrap();
+        assert_eq!(s.get(id).unwrap().undo_depth(), undo, "{script} again");
+    }
+}
+
 /// Of two fields sharing a name, the one the pointer is on runs its own widget script.
 #[test]
 fn a_trigger_on_a_field_sharing_a_name_runs_that_fields_script() {

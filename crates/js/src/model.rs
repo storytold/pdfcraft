@@ -45,6 +45,10 @@ pub struct FieldState {
     /// Text: the text. Check box / radio: the selected export value (empty when off). Choice:
     /// the selected export values.
     pub value: Vec<String>,
+    /// A setter ran on check boxes sharing a name, even if they already read as its value: one of
+    /// them may show or store another (`value_mixed`).
+    pub value_written: bool,
+    pub value_mixed: bool,
     pub default: Vec<String>,
     /// False when a PDF default stream was not decoded; reset must preserve the live value.
     pub default_known: bool,
@@ -90,6 +94,8 @@ impl FieldState {
             instance_id: 0,
             kind,
             value,
+            value_written: false,
+            value_mixed: false,
             default: Vec::new(),
             default_known: true,
             readonly: false,

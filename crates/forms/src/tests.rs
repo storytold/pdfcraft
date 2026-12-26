@@ -8151,6 +8151,296 @@ fn check_box_kids_with_different_on_states_tick_one_at_a_time() {
     assert_eq!(on_widgets(&doc, "pair"), (vec![false, true], vec!["B".to_string()]), "a script's B");
 }
 
+/// A one-page form whose check boxes are separate fields named `cap`: each an on state and what
+/// else its dictionary holds.
+fn same_name_boxes(boxes: &[(&str, &str)]) -> Document {
+    let refs: String = (0..boxes.len()).map(|i| format!("{} 0 R ", i + 6)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{refs}] >>"),
+        format!("<< /Fields [{refs}] /DA (/Helv 0 Tf 0 g) >>"),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ];
+    objs.extend(boxes.iter().enumerate().map(|(i, (state, extra))| {
+        let x = 50 + 30 * i;
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [{x} 700 {} 715] /P 3 0 R /AP << /N << /{state} 5 0 R /Off 5 0 R >> >> {extra} >>",
+            x + 15
+        )
+    }));
+    document(&objs)
+}
+
+/// Which of the `cap` boxes are on, and the value each field holds.
+fn caps(doc: &Document) -> (Vec<bool>, Vec<String>) {
+    fields(doc).iter().map(|f| (f.widget_on(0), f.value.first().cloned().unwrap_or_default())).unzip()
+}
+
+/// Fields with one fully qualified name are one field (ISO 32000-2 §12.7.4.2): of separate check
+/// box fields named alike, naming one's on state ticks it and any box sharing the state, clears
+/// the others, and gives every one of them the value (#6262).
+#[test]
+fn check_box_fields_sharing_a_name_tick_one_at_a_time() {
+    let all = |state: &str| vec![state.to_string(); 4];
+    let mut doc =
+        same_name_boxes(&[("Owner", "/V /Owner /AS /Owner"), ("Lodger", "/DV /Lodger /AS /Off"), ("Tenant", ""), ("Lodger", "/Ff 1 /AS /Off")]);
+    let pick = |s: &str| FieldValue::Text(s.into());
+    set_value(&mut doc, "cap", &pick("Lodger")).unwrap();
+    let mut doc = reopen(&doc);
+    let lodger = (vec![false, true, false, true], all("Lodger"));
+    assert_eq!(caps(&doc), lodger, "Owner, on in the file, clears; the read-only copy of Lodger follows");
+    set_value(&mut doc, "cap", &FieldValue::Check(true)).unwrap();
+    assert_eq!(caps(&doc), lodger, "checked keeps the box that is on");
+    set_value(&mut doc, "cap", &FieldValue::Widget(2)).unwrap();
+    assert_eq!(caps(&doc), (vec![false, false, true, false], all("Tenant")), "the third box");
+    set_value(&mut doc, "cap", &FieldValue::Check(false)).unwrap();
+    assert_eq!(caps(&doc), (vec![false; 4], all("")));
+    assert!(matches!(set_value(&mut doc, "cap", &pick("Nobody")), Err(FormError::Invalid(_))));
+    // Two values in one batch: the later one holds.
+    let results = set_values(&mut doc, &[("cap".into(), pick("Lodger")), ("cap".into(), pick("Owner"))]).unwrap();
+    assert!(results.iter().all(Result::is_ok), "{results:?}");
+    assert_eq!(caps(&doc), (vec![true, false, false, false], all("Owner")));
+    assert_eq!(reset(&mut doc, None).unwrap(), 1, "one field goes back to its default");
+    assert_eq!(caps(&doc), lodger, "reset goes back to /DV /Lodger");
+    // A script that sets the value, through the first field or through another.
+    for (object, state, on) in [(None, "Tenant", 2), (Some(ObjRef::new(8, 0)), "Owner", 0)] {
+        let to = FieldChange { name: "cap".into(), object, value: Some(vec![state.into()]), ..FieldChange::default() };
+        apply_script_changes(&mut doc, &[to], &mut NoScripts).unwrap();
+        assert_eq!(caps(&doc), ((0..4).map(|i| i == on).collect(), all(state)), "a script's {state}");
+    }
+}
+
+/// A file can have another box than the first ticked, or two: all read as the first that is on, and
+/// a reset leaves the default's alone, also when that is the first's (#6262).
+#[test]
+fn check_box_fields_sharing_a_name_read_and_reset_as_the_box_that_is_on() {
+    let doc = same_name_boxes(&[("0", "/V /0 /AS /Off"), ("20", "/V /20 /AS /20")]);
+    assert_eq!(caps(&doc), (vec![false, true], vec!["20".into(); 2]));
+    let mut doc = same_name_boxes(&[("Owner", "/V /Owner /DV /Owner /AS /Owner"), ("Tenant", "/V /Tenant /AS /Tenant")]);
+    assert_eq!(reset(&mut doc, None).unwrap(), 1);
+    assert_eq!(caps(&doc), (vec![true, false], vec!["Owner".into(); 2]));
+    assert_eq!(reset(&mut doc, None).unwrap(), 0, "nothing left to reset");
+    // A box without appearances is on by its value.
+    let mut doc = same_name_boxes(&[("Owner", "/V /Owner /DV /Owner /AS /Owner"), ("Tenant", "/V /Yes")]);
+    doc.update_dict(ObjRef::new(7, 0), |d| drop(d.remove(b"AP"))).unwrap();
+    reset(&mut doc, None).unwrap();
+    assert_eq!(caps(&doc), (vec![true, false], vec!["Owner".into(); 2]), "without appearances");
+}
+
+/// Remove `keys` from the dictionary of box `i` of [`same_name_boxes`].
+fn without(doc: &mut Document, i: u32, keys: &[&[u8]]) {
+    doc.update_dict(ObjRef::new(6 + i, 0), |d| keys.iter().for_each(|k| drop(d.remove(k)))).unwrap();
+}
+
+/// A box without `/AS` is on by the `/V` it has itself, and reading it with the value of the box
+/// that is on doesn't tick it; the export value is that of the box that is on (#6262).
+#[test]
+fn check_boxes_sharing_a_name_keep_the_state_each_has_without_as() {
+    let doc = same_name_boxes(&[("Yes", "/V /Off /Opt [(Owner)]"), ("Yes", "/V /Yes /AS /Yes /Opt [(Tenant)]")]);
+    let all = fields(&doc);
+    assert_eq!(caps(&doc), (vec![false, true], vec!["Yes".into(); 2]));
+    assert_eq!(joined_fields(&all)[0].export_values(), ["Tenant"]);
+    // A box that no `/AS` or appearance shows on isn't on, whatever its `/V`.
+    let doc = same_name_boxes(&[("Owner", "/V /Tenant /AS /Off"), ("Tenant", "/V /Tenant /AS /Off")]);
+    assert_eq!(caps(&doc), (vec![false; 2], vec![String::new(); 2]));
+    // Without appearances: on by a value only it has, not by the value of another box, which every
+    // box of the name can hold.
+    for (value, on) in [("Tenant", [false, true]), ("Owner", [true, false])] {
+        let v = format!("/V /{value} /Opt [(second)]");
+        let mut doc = same_name_boxes(&[("Owner", if value == "Owner" { "/V /Owner /AS /Owner" } else { "/AS /Off" }), ("Tenant", &v)]);
+        without(&mut doc, 1, &[b"AP"]);
+        assert_eq!(caps(&doc).0, on, "{value}");
+        let exported = joined_fields(&fields(&doc))[0].export_values();
+        assert_eq!(exported, [if on[1] { "second" } else { "Owner" }], "{value}");
+    }
+}
+
+/// Reset writes the default to every check box of the name where one still holds another `/V`,
+/// though the boxes already look reset, and then has nothing left to do (#6262).
+#[test]
+fn reset_repairs_a_stale_value_of_a_check_box_sharing_a_name() {
+    let stored = |doc: &Document| [6, 7].map(|n| doc.get(ObjRef::new(n, 0)).as_dict().and_then(|d| d.name(b"V").map(<[u8]>::to_vec)));
+    let default = "/V /Owner /DV /Owner /AS /Owner";
+    let mut doc = same_name_boxes(&[("Owner", default), ("Tenant", "/V /Tenant /AS /Off")]);
+    assert_eq!(reset(&mut doc, None).unwrap(), 1);
+    assert_eq!(stored(&doc), [Some(b"Owner".to_vec()), Some(b"Owner".to_vec())]);
+    assert_eq!(reset(&mut doc, None).unwrap(), 0);
+    for tenant in ["/V /Off /AS /Off", "/AS /Off", ""] {
+        let mut doc = same_name_boxes(&[("Owner", default), ("Tenant", tenant)]);
+        assert_eq!(reset(&mut doc, None).unwrap(), 0, "{tenant:?} says nothing else");
+    }
+}
+
+/// Reset leaves check boxes sharing a name as they are when the default of one of them, whichever,
+/// is a stream the value budget didn't reach, also when the default of the other was read.
+#[test]
+fn reset_keeps_check_boxes_sharing_a_name_when_a_default_was_not_read() {
+    for (unread, known) in [(0, ""), (1, ""), (0, "/DV /Tenant"), (1, "/DV /Tenant")] {
+        let [owner, tenant] = [1, 0].map(|other| if unread == other { known } else { "" });
+        let mut doc = same_name_boxes(&[("Owner", &format!("/V /Owner /AS /Owner {owner}")), ("Tenant", &format!("/V /Tenant /AS /Off {tenant}"))]);
+        let long = doc.add(Object::Stream(pdfcraft_cos::Stream::from_raw(Dict::new(), vec![b'd'; 1 << 20])));
+        let mut listed: Vec<Object> = (0..70)
+            .map(|i| {
+                let mut d = Dict::new();
+                d.set(b"FT".to_vec(), Object::name("Tx"));
+                d.set(b"T".to_vec(), PdfString::text(&format!("f{i}")));
+                d.set(b"DV".to_vec(), Object::Ref(long));
+                Object::Ref(doc.add(Object::Dict(d)))
+            })
+            .collect();
+        listed.extend([6, 7].map(|n| Object::Ref(ObjRef::new(n, 0))));
+        doc.update_dict(ObjRef::new(4, 0), |d| d.set(b"Fields".to_vec(), Object::Array(listed))).unwrap();
+        doc.update_dict(ObjRef::new(6 + unread, 0), |d| d.set(b"DV".to_vec(), Object::Ref(long))).unwrap();
+        reset(&mut doc, Some(&["cap".into()])).unwrap();
+        let on: Vec<bool> = fields(&doc).iter().filter(|f| f.name == "cap").map(|f| f.widget_on(0)).collect();
+        assert_eq!(on, [true, false], "the default of box {unread} is unknown, the other's is {known:?}");
+    }
+}
+
+/// Check boxes sharing a name are one field however long the name of a state is: every one of them
+/// clears, and takes the value.
+#[test]
+fn a_check_box_with_a_long_state_name_is_one_field_with_the_others() {
+    let long = "n".repeat(1 << 12);
+    let boxes = || same_name_boxes(&[("A", "/V /A /AS /A"), (&long, &format!("/V /{long} /AS /{long}")), ("B", "")]);
+    for (value, on) in [
+        (FieldValue::Check(false), [false; 3]),
+        (FieldValue::Text("B".into()), [false, false, true]),
+        (FieldValue::Text(long.clone()), [false, true, false]),
+    ] {
+        let mut doc = boxes();
+        assert_eq!(joined_fields(&fields(&doc)).len(), 1);
+        set_value(&mut doc, "cap", &value).unwrap();
+        assert_eq!(caps(&doc).0, on);
+    }
+}
+
+/// A script that gives check boxes sharing a name the value they already read as clears a second
+/// box that is ticked in the file, or another `/V` one of them still holds.
+#[test]
+fn a_script_repeating_the_value_of_check_boxes_sharing_a_name_leaves_one_ticked() {
+    let stored = |doc: &Document| [6, 7].map(|n| doc.get(ObjRef::new(n, 0)).as_dict().and_then(|d| d.name(b"V").map(<[u8]>::to_vec)));
+    for tenant in ["/V /Tenant /AS /Tenant", "/V /Tenant /AS /Off"] {
+        let mut doc = same_name_boxes(&[("Owner", "/V /Owner /AS /Owner"), ("Tenant", tenant)]);
+        let to = FieldChange { name: "cap".into(), value: Some(vec!["Owner".into()]), ..FieldChange::default() };
+        apply_script_changes(&mut doc, &[to], &mut NoScripts).unwrap();
+        assert_eq!(caps(&doc).0, [true, false], "{tenant}");
+        assert_eq!(stored(&doc), [Some(b"Owner".to_vec()), Some(b"Owner".to_vec())], "{tenant}");
+    }
+}
+
+/// Read-only stops the user, not a script (ISO 32000-2 Table 227): a script can tick a read-only
+/// check box, whether it is the only field of its name or one of several.
+#[test]
+fn a_script_ticks_a_read_only_check_box_also_among_others_of_its_name() {
+    for others in [&[][..], &[("Owner", "/V /Owner /AS /Owner")]] {
+        let mut doc = same_name_boxes(&[others, &[("Tenant", "/Ff 1 /AS /Off")]].concat());
+        assert!(matches!(set_value(&mut doc, "cap", &FieldValue::Text("Tenant".into())), Err(FormError::ReadOnly(_))));
+        let to = FieldChange { name: "cap".into(), value: Some(vec!["Tenant".into()]), ..FieldChange::default() };
+        apply_script_changes(&mut doc, &[to], &mut NoScripts).unwrap();
+        let ticked: Vec<bool> = (0..=others.len()).map(|i| i == others.len()).collect();
+        assert_eq!(caps(&doc).0, ticked, "beside {} others", others.len());
+    }
+}
+
+/// `/Opt` export values name their own box among check box fields sharing a name, a
+/// space at the end included, and a radio field that shares the name too is left alone.
+#[test]
+fn check_box_fields_sharing_a_name_take_their_export_values() {
+    let mut doc = same_name_boxes(&[("0", "/Opt [(Owner)]"), ("1", "/Opt [(Lodger)]"), ("0", "/Ff 32768 /V /0 /AS /0")]);
+    set_value(&mut doc, "cap", &FieldValue::Text("Lodger".into())).unwrap();
+    assert_eq!(caps(&doc), (vec![false, true, true], vec!["1".into(), "1".into(), "0".into()]));
+    let mut doc = same_name_boxes(&[("A", "/Opt [(B )]"), ("B", "/Opt [(C)]")]);
+    for (name, on) in [("B ", [true, false]), (" B", [false, true])] {
+        set_value(&mut doc, "cap", &FieldValue::Text(name.into())).unwrap();
+        assert_eq!(caps(&doc).0, on, "{name:?}");
+    }
+}
+
+/// Make box `i` of [`same_name_boxes`] a field with a widget of its own, the widget read-only.
+fn read_only_widget(doc: &mut Document, i: u32) {
+    let widget = ObjRef::new(6 + i, 0);
+    let mut field = Dict::new();
+    field.set(b"FT".to_vec(), Object::name("Btn"));
+    field.set(b"T".to_vec(), PdfString::text("cap"));
+    field.set(b"Kids".to_vec(), Object::Array(vec![Object::Ref(widget)]));
+    let field = doc.add(Object::Dict(field));
+    without(doc, i, &[b"FT", b"T"]);
+    doc.update_dict(widget, |d| {
+        d.set(b"Parent".to_vec(), Object::Ref(field));
+        d.set(b"Ff".to_vec(), Object::Int(1));
+    })
+    .unwrap();
+    doc.update_dict(ObjRef::new(4, 0), |d| {
+        let mut list = d.get(b"Fields").and_then(Object::as_array).cloned().unwrap_or_default();
+        list.iter_mut().filter(|f| f.as_ref() == Some(widget)).for_each(|f| *f = Object::Ref(field));
+        d.set(b"Fields".to_vec(), Object::Array(list));
+    })
+    .unwrap();
+}
+
+/// A read-only check box follows the value of the name, but can't be picked where no box that can
+/// be filled in has its state. Every way of clearing clears it: false, another box, a reset.
+#[test]
+fn a_read_only_check_box_sharing_a_name_follows_but_is_not_picked() {
+    let boxes = |tenant: &str| same_name_boxes(&[("Owner", "/V /Owner /AS /Owner"), ("Lodger", ""), ("Tenant", tenant)]);
+    let pick = |s: &str| FieldValue::Text(s.into());
+    let mut doc = boxes("/Ff 1");
+    for value in [pick("Tenant"), FieldValue::Widget(2)] {
+        assert!(matches!(set_value(&mut doc, "cap", &value), Err(FormError::ReadOnly(_))), "{value:?}");
+    }
+    assert_eq!(caps(&doc).0, [true, false, false]);
+    // As fills of older versions leave it: the read-only copy ticked with the box beside it.
+    for (value, on) in
+        [(FieldValue::Check(false), [false; 3]), (pick("Lodger"), [false, true, false]), (FieldValue::Check(true), [true, false, false])]
+    {
+        let mut doc = boxes("/Ff 1 /V /Tenant /AS /Tenant");
+        set_value(&mut doc, "cap", &value).unwrap();
+        assert_eq!(caps(&doc).0, on, "{value:?}");
+    }
+    let mut doc = boxes("/Ff 1 /V /Tenant /AS /Tenant");
+    reset(&mut doc, None).unwrap();
+    assert_eq!(caps(&doc).0, [false; 3], "reset");
+    // A widget can be read-only on its own, in a field that isn't.
+    let mut doc = boxes("");
+    read_only_widget(&mut doc, 2);
+    for value in [pick("Tenant"), FieldValue::Widget(2)] {
+        assert!(matches!(set_value(&mut doc, "cap", &value), Err(FormError::ReadOnly(_))), "{value:?} of the widget");
+    }
+    set_value(&mut doc, "cap", &pick("Lodger")).unwrap();
+    assert_eq!(caps(&doc).0, [false, true, false]);
+    let mut doc = same_name_boxes(&[("Tenant", ""), ("Owner", ""), ("Tenant", "")]);
+    read_only_widget(&mut doc, 2);
+    set_value(&mut doc, "cap", &pick("Tenant")).unwrap();
+    assert_eq!(caps(&doc).0, [true, false, true], "a box that can be changed has the state too");
+    // A box without a widget holds the name of the locked one, which stays off.
+    let mut doc = same_name_boxes(&[("Tenant", "/V /Tenant"), ("Owner", ""), ("Tenant", "/Ff 1 /AS /Off")]);
+    without(&mut doc, 0, &[b"Subtype", b"Rect", b"AP"]);
+    assert!(matches!(set_value(&mut doc, "cap", &pick("Tenant")), Err(FormError::ReadOnly(_))), "named by a box without a widget");
+    let mut doc = same_name_boxes(&[("Owner", ""), ("Owner", "")]);
+    (0..2).for_each(|i| without(&mut doc, i, &[b"Subtype", b"Rect", b"AP"]));
+    set_value(&mut doc, "cap", &FieldValue::Check(true)).unwrap();
+    assert!(fields(&doc).iter().all(|f| f.widgets.is_empty() && f.value == ["Yes"]), "without any widget the value is all there is");
+    let mut doc = same_name_boxes(&[("Owner", "/Ff 1"), ("Lodger", "/Ff 1")]);
+    assert!(matches!(set_value(&mut doc, "cap", &FieldValue::Check(false)), Err(FormError::ReadOnly(_))), "all of them read-only");
+}
+
+/// A calculation counts the check boxes sharing a name once, as it counts one field's kids.
+#[test]
+fn a_calculation_counts_check_boxes_sharing_a_name_once() {
+    let mut doc = same_name_boxes(&[("10", ""), ("20", ""), ("30", "")]);
+    let sum = NewField::Text { multiline: false };
+    add_field(&mut doc, 0, [50.0, 600.0, 150.0, 620.0], &sum, Some("sum")).unwrap();
+    let calculate = af::Calculate::Simple { op: af::CalcOp::Sum, fields: vec!["cap".into()] };
+    set_props(&mut doc, "sum", &FieldProps { calculate: Some(calculate), ..Default::default() }).unwrap();
+    let total = |doc: &Document| fields(doc).iter().find(|f| f.name == "sum").and_then(|f| f.value.first()?.parse::<f64>().ok());
+    set_value(&mut doc, "cap", &FieldValue::Text("20".into())).unwrap();
+    assert_eq!(total(&doc), Some(20.0));
+    set_value(&mut doc, "cap", &FieldValue::Check(false)).unwrap();
+    assert_eq!(total(&doc), Some(0.0));
+}
+
 /// A one-page form with list box `dup` (single select unless `ff` says otherwise) whose first two
 /// options share the export value `1`, plus `extra` entries (`/V`, `/I`) on the field.
 fn duplicate_exports(ff: u32, extra: &str) -> Document {

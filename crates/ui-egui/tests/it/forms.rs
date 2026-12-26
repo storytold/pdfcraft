@@ -2693,6 +2693,64 @@ fn clicking_check_box_kids_with_different_on_states() {
     assert!(value(&h, "pair").is_empty(), "Space clears the ticked kid");
 }
 
+/// Of check boxes that are separate fields sharing a name, the one clicked ticks and the others
+/// clear, also the one the file has on; clicking it again, or Space, clears it (#6262). The last
+/// box has no appearances, so no on state to name.
+#[test]
+fn clicking_check_box_fields_sharing_a_name() {
+    let field = |x: u32, state: &str, extra: &str| {
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [{x} 350 {} 366] /P 3 0 R /F 4 /AP << /N << /{state} 5 0 R /Off 5 0 R >> >> {extra} >>",
+            x + 16
+        )
+    };
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R 7 0 R 8 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R 8 0 R 9 0 R] >>".into(),
+        "<< >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 16 16] /Length 0 >>\nstream\n\nendstream".into(),
+        field(20, "Owner", "/V /Owner /AS /Owner"),
+        field(60, "Lodger", "/AS /Off"),
+        field(100, "Tenant", "/AS /Off"),
+        "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [140 350 156 366] /P 3 0 R /F 4 >>".into(),
+    ];
+    let bytes = pdf_from_objects(&objs.each_ref().map(String::as_str));
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.open_bytes(&egui::Context::default(), "boxes.pdf", None, bytes).unwrap();
+        app
+    });
+    h.run_steps(4);
+    let click = |h: &mut Harness<'static, PdfCraftApp>, i: usize| {
+        let p = {
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            pdfcraft_ui_egui::forms_ui::field_screen_rect(&s.views[0], &doc.info, &doc.form[i], 0).expect("on screen").center()
+        };
+        click_with(h, p, egui::Modifiers::NONE);
+    };
+    let on = |h: &Harness<'static, PdfCraftApp>| -> Vec<bool> {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().form.iter().map(|f| f.widget_on(0)).collect()
+    };
+    assert_eq!(on(&h), [true, false, false, false], "as the file has it");
+    click(&mut h, 3);
+    assert_eq!(on(&h), [false, false, false, true], "the box without appearances ticks, and Owner clears");
+    click(&mut h, 3);
+    assert_eq!(on(&h), [false; 4], "a second click clears it");
+    click(&mut h, 1);
+    assert_eq!(on(&h), [false, true, false, false]);
+    click(&mut h, 2);
+    assert_eq!(on(&h), [false, false, true, false], "Tenant ticks and Lodger clears");
+    click(&mut h, 2);
+    assert_eq!(on(&h), [false; 4]);
+    h.key_press(egui::Key::Space);
+    h.run_steps(3);
+    assert_eq!(on(&h), [false, false, true, false], "Space ticks the focused box, not the first");
+}
+
 /// Click at `p` with `modifiers` held.
 fn click_with(h: &mut Harness<'static, PdfCraftApp>, p: egui::Pos2, modifiers: egui::Modifiers) {
     h.event(egui::Event::ModifiersChanged(modifiers));

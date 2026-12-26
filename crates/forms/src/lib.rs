@@ -21,6 +21,7 @@ pub mod af;
 pub mod appearance;
 mod author;
 mod calc_order;
+mod check_boxes;
 pub mod detect;
 mod scripting;
 pub mod table;
@@ -31,6 +32,7 @@ pub use author::{
     set_button_icon_target, set_props,
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
+pub use check_boxes::{JoinedField, check_box_settled, joined_fields};
 pub use scripting::{
     DocumentTrigger, FieldChange, FieldEvent, NoScripts, PageEvent, PageScript, ScriptResult, Scripts, apply_script_changes, document_action_scripts,
     document_scripts, document_scripts_named, page_scripts, set_document_script, set_field_script,
@@ -384,9 +386,9 @@ pub enum FieldValue {
     /// Radio group: the on-state to select (`None`: none selected). Of radio buttons sharing that
     /// state, the one already on stays on, else the first, unless the group has RadiosInUnison.
     Radio(Option<String>),
-    /// Check box or radio group: turn on widget `i` (an index into [`Field::widgets`]); it never
-    /// turns it off. A radio button sharing its on state with others is the only one turned on
-    /// unless the group has RadiosInUnison (ISO 32000-2 Table 229).
+    /// Check box or radio group: turn on widget `i` (an index into [`Field::widgets`], of check
+    /// boxes sharing a name those of the [`JoinedField`]); it never turns it off. A radio button
+    /// sharing its on state with others is the only one turned on unless the group has RadiosInUnison (ISO 32000-2 Table 229).
     Widget(usize),
     /// Combo box or list box: export values (several only for multi-select lists).
     Choice(Vec<String>),

@@ -315,6 +315,7 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
     let mut s = pdfcraft_js::FieldState::new(f.name.clone(), kind(f.kind), f.value.clone());
     s.object_id = Some(field_object_id(f.obj));
+    s.value_mixed = f.kind == FieldKind::CheckBox && !pdfcraft_forms::check_box_settled(doc, f);
     s.default = f.default.clone();
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
@@ -411,7 +412,7 @@ fn changes(
                     .object_id
                     .filter(|_| duplicates.contains(a.name.as_str()))
                     .map(|id| pdfcraft_cos::ObjRef::new((id >> 16) as u32, id as u16)),
-                value: (a.value != b.value).then(|| a.value.clone()),
+                value: (a.value != b.value || (a.value_written && b.value_mixed)).then(|| a.value.clone()),
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),

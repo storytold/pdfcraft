@@ -2,7 +2,7 @@ use std::sync::Arc;
 
 use pdfcraft_annot::{Markup, Meta, NewAnnotation, Shape, Style, TextReplacement, add_annotation, add_reply, add_text_replacement, summaries};
 use pdfcraft_cos::{SaveOptions, write_full, write_incremental};
-use pdfcraft_forms::{NewField, add_field, fields, set_value};
+use pdfcraft_forms::{FieldValue, NewField, add_field, fields, set_value};
 
 use super::common::walk_xfdf;
 use super::xfdf::{PDFCRAFT_NS, split_choices};
@@ -2799,6 +2799,11 @@ fn check_box_kids() -> Document {
         "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /AS /Off /Rect [80 700 94 714] /P 3 0 R /AP << /N << /B 8 0 R /Off 8 0 R >> >> >>",
         "<< /Length 0 >>\nstream\n\nendstream",
     ];
+    doc_of(&objs.map(str::to_string))
+}
+
+/// A document of the objects 1, 2, … given, the first its catalog.
+fn doc_of(objs: &[String]) -> Document {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -2827,6 +2832,139 @@ fn imported_values_tick_the_check_box_kid_they_name() {
     let pair = all.iter().find(|f| f.name == "pair").unwrap();
     assert_eq!(pair.value, ["B"], "{xfdf}");
     assert_eq!((pair.widget_on(0), pair.widget_on(1)), (false, true));
+}
+
+/// Of check boxes that are separate fields sharing a name, imported data ticks the one it names
+/// and clears the others, read-only ones too (#6262).
+#[test]
+fn imported_values_tick_the_check_box_field_they_name_among_those_sharing_a_name() {
+    let form = || {
+        let mut doc = check_box_kids();
+        // The two kids as fields of their own, the second read-only.
+        let form = ObjRef::new(4, 0);
+        doc.update_dict(form, |d| d.set(b"Fields".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(6, 0)), Object::Ref(ObjRef::new(7, 0))])))
+            .unwrap();
+        for (num, flags) in [(6, 0), (7, 1)] {
+            doc.update_dict(ObjRef::new(num, 0), |d| {
+                d.remove(b"Parent");
+                d.set(b"T".to_vec(), PdfString::text("pair"));
+                d.set(b"FT".to_vec(), Object::name("Btn"));
+                d.set(b"Ff".to_vec(), Object::Int(flags));
+            })
+            .unwrap();
+        }
+        doc
+    };
+    let on = |doc: &Document| fields(doc).iter().map(|f| f.widget_on(0)).collect::<Vec<_>>();
+    let mut src = form();
+    for (value, want) in [("A", [true, false]), ("B", [false, true]), ("A", [true, false]), ("Off", [false, false])] {
+        let xfdf = format!("<xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields><field name=\"pair\"><value>{value}</value></field></fields></xfdf>");
+        let report = import(&mut src, xfdf.as_bytes()).unwrap();
+        assert_eq!((on(&src), report.rejected), (want.to_vec(), vec![]), "{value}");
+        assert!(fields(&src)[1].read_only(), "the second is read-only again");
+        for exported in [export_xfdf(&src, false, true, "form.pdf").into_bytes(), export_fdf(&src, false, true, "form.pdf").unwrap()] {
+            let mut dst = form();
+            import(&mut dst, &exported).unwrap();
+            assert_eq!(on(&dst), want, "{value} exported and imported");
+        }
+    }
+}
+
+/// Check boxes that are separate fields sharing a name export the value of the box ticked, once,
+/// as its `/Opt` export value, so the blank form ticks that box again: with on states named by
+/// position, "2" is the second box, not the state `/2` of the third (ISO 32000-2 Table 230).
+#[test]
+fn check_boxes_sharing_a_name_export_the_value_of_the_box_ticked() {
+    let form = || {
+        let ap = |n: usize| format!("/AP << /N << /{n} 8 0 R /Off 8 0 R >> >>");
+        let boxed = |n: usize| {
+            let x = 20 + 30 * n;
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [{x} 100 {} 115] /P 3 0 R /AS /Off /Opt [({})] {} >>",
+                x + 15,
+                n + 1,
+                ap(n)
+            )
+        };
+        doc_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+            "<< /Fields [5 0 R 6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) >>".into(),
+            boxed(0),
+            boxed(1),
+            boxed(2),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+        ])
+    };
+    let on = |doc: &Document| fields(doc).iter().map(|f| f.widget_on(0)).collect::<Vec<_>>();
+    let mut src = form();
+    set_value(&mut src, "cap", &FieldValue::Widget(1)).unwrap();
+    let appearances_of_the_first = src.get(ObjRef::new(5, 0)).as_dict().and_then(|d| d.get(b"AP").cloned()).unwrap();
+    let exports = [
+        export_xfdf(&src, false, true, "form.pdf").into_bytes(),
+        export_fdf(&src, false, true, "form.pdf").unwrap(),
+        export_data(&src, Format::Csv).into_bytes(),
+        export_data(&src, Format::Xml).into_bytes(),
+    ];
+    for data in exports {
+        let mut dst = form();
+        import(&mut dst, &data).unwrap();
+        assert_eq!(on(&dst), [false, true, false], "{}", String::from_utf8_lossy(&data));
+    }
+    // Boxes sharing an on state, the second alone ticked in the file: its own export value.
+    for (num, on) in [(5, "Off"), (6, "0")] {
+        src.update_dict(ObjRef::new(num, 0), |d| {
+            d.set(b"AP".to_vec(), appearances_of_the_first.clone());
+            d.set(b"V".to_vec(), Object::name("0"));
+            d.set(b"AS".to_vec(), Object::name(on));
+        })
+        .unwrap();
+    }
+    assert_eq!(data_values(export_xfdf(&src, false, true, "form.pdf").as_bytes()).unwrap(), [("cap".into(), vec!["2".into()])]);
+}
+
+/// Imported data ticks a check box whose widget is read-only on its own among those sharing a name,
+/// as it does one whose field is, and leaves its `/Ff`, here a reference, as it was. The
+/// last box has no appearances: it exports its `/Opt` value. The first two share an on state, so
+/// they are one choice, ticked together whichever of them the data names (ISO 32000-2 §12.7.5.2.3, EXAMPLE 2).
+#[test]
+fn check_boxes_sharing_a_name_go_out_and_back_in_as_the_same_choice() {
+    let form = |ticked: &str, on: [&str; 2]| {
+        doc_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R 6 0 R 8 0 R] /DA (/Helv 0 Tf 0 g) >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R 7 0 R 8 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [20 100 35 115] /P 3 0 R /AS /Off /Opt [(1)] /AP << /N << /0 9 0 R /Off 9 0 R >> >> >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [50 100 65 115] /P 3 0 R /AS /{} /Opt [(2)] /AP << /N << /0 9 0 R /Off 9 0 R >> >> >>", on[0]),
+            "<< /FT /Btn /T (cap) /Kids [7 0 R] /Opt [(3)] >>".into(),
+            format!("<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Ff 10 0 R /Rect [80 100 95 115] /P 3 0 R /AS /{} /AP << /N << /B 9 0 R /Off 9 0 R >> >> >>", on[1]),
+            format!("<< /Type /Annot /Subtype /Widget /FT /Btn /T (cap) /Rect [110 100 125 115] /P 3 0 R /Opt [(4)] {ticked} >>"),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "1".into(),
+        ])
+    };
+    let blank = || form("", ["Off", "Off"]);
+    for (src, export, want) in [
+        (form("", ["0", "Off"]), "2", [true, true, false, false]),
+        (form("", ["Off", "B"]), "3", [false, false, true, false]),
+        (form("/V /Yes", ["Off", "Off"]), "4", [false, false, false, true]),
+    ] {
+        for data in [
+            export_xfdf(&src, false, true, "form.pdf").into_bytes(),
+            export_fdf(&src, false, true, "form.pdf").unwrap(),
+            export_data(&src, Format::Csv).into_bytes(),
+            export_data(&src, Format::Xml).into_bytes(),
+        ] {
+            let mut dst = blank();
+            let report = import(&mut dst, &data).unwrap();
+            let on: Vec<bool> = fields(&dst).iter().map(|f| f.widget_on(0)).collect();
+            assert_eq!((on, report.rejected), (want.to_vec(), vec![]), "{export}: {}", String::from_utf8_lossy(&data));
+            let locked = dst.get(ObjRef::new(7, 0)).as_dict().and_then(|d| d.get(b"Ff").cloned());
+            assert_eq!(locked, Some(Object::Ref(ObjRef::new(10, 0))), "read-only again");
+        }
+        assert_eq!(data_values(export_xfdf(&src, false, true, "form.pdf").as_bytes()).unwrap(), [("cap".into(), vec![export.into()])]);
+    }
 }
 
 /// Copy: the chosen comments travel with their replies and nothing else.
