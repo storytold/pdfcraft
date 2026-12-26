@@ -1995,6 +1995,10 @@ fn formatted_values_follow_date_display_pictures() {
     // Parentheses hold the picture's locale and braces its pattern: one without braces has none.
     assert_eq!(crate::formatted_value("date(en_US){YYYYMMDD}", "2026-10-20").as_deref(), Some("20261020"));
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
+    // A bare first alternative and the first clause rule shape the formatted value as the page.
+    assert_eq!(crate::formatted_value("DD/MM/YYYY", "2026-10-18").as_deref(), Some("18/10/2026"));
+    assert_eq!(crate::formatted_value("YYYYMMDD|date{YYMMDD}", "2026-10-18").as_deref(), Some("20261018"));
+    assert_eq!(crate::formatted_value("text{YYYYMMDD}|date{YYMMDD}", "2026-10-18"), None);
 }
 
 /// A time shows through its picture only in a date-time field, so a text field hands scripts no

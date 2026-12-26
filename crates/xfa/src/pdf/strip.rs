@@ -182,7 +182,7 @@ fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
     for key in [b"V".as_slice(), b"DV"] {
         let Some(text) = d.get(key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())) else { continue };
         let iso = [typed.as_str(), "yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| crate::data::pattern_to_iso(&text, p));
-        if let Some(iso) = iso.map(|iso| crate::data::iso_to_pattern(&iso, &shown)).filter(|v| *v != text) {
+        if let Some(iso) = iso.map(|iso| crate::data::iso_to_shown(&iso, &shown)).filter(|v| *v != text) {
             values.push((key, iso));
         }
     }

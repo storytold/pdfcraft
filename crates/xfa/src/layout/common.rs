@@ -1,8 +1,8 @@
 use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
-use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters};
+use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, iso_to_shown, time_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -187,7 +187,7 @@ impl EmbedSource<'_> {
     pub(super) fn shown(&self, data: Option<String>) -> String {
         match (data, &self.picture) {
             (value, Some(EmbedPicture::Time(pattern))) => canonical_to_pattern(value.as_deref().unwrap_or(&self.default), pattern),
-            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_pattern(&data_to_iso(&v, data_pattern.as_deref()), pattern),
+            (Some(v), Some(EmbedPicture::Date(pattern, data_pattern))) => iso_to_shown(&data_to_iso(&v, data_pattern.as_deref()), pattern),
             (Some(v), None) => v,
             // Template defaults are canonical dates (extended or basic ISO form), regardless
             // of how the field binds dates to its data node.
@@ -462,16 +462,12 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
         let shown = crate::data::canonical_to_pattern(raw, &pattern);
         return (shown != raw).then_some(shown);
     }
-    let first = crate::picture::alternatives(picture).next()?.trim();
-    let rest = first.strip_prefix("date")?;
-    if !rest.starts_with(['{', '(']) {
-        return None;
-    }
-    let pattern = date_letters(first)?;
+    let pattern = date_letters(picture)?;
     // A picture with parts this can't show yet (month or weekday names, `MMM` or `EEE`) would
     // leave them as letters: the raw value stands then.
     let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
-    if !crate::data::date_tokens(&pattern).iter().all(shows) {
+    let tokens = crate::data::date_tokens(&pattern);
+    if !tokens.iter().all(shows) || !tokens.iter().any(|t| t.starts_with(['y', 'm', 'd'])) {
         return None;
     }
     // Only the ISO date's own shape (`2026-10-20`): `2026-1-2` is not one, and stands.
@@ -480,7 +476,7 @@ pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     if !iso {
         return None;
     }
-    let shown = iso_to_pattern(raw, &pattern);
+    let shown = iso_to_shown(raw, &pattern);
     (shown != raw).then_some(shown)
 }
 

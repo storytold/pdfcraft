@@ -120,6 +120,23 @@ mod tests {
     }
 
     #[test]
+    fn loaded_dates_a_two_digit_year_cannot_hold_keep_their_iso_form() {
+        let tpl = tpl_with_pictures(&[("short", "YYMMDD|date{YYYYMMDD}"), ("braced", "date{YYMMDD}")]);
+        let data = crate::parse_datasets("<datasets><data><form><short>1901-10-18</short><braced>2026-10-18</braced></form></data></datasets>");
+        let form = crate::layout(&tpl, data.as_ref()).unwrap();
+        let value = |name| {
+            form.pages[0].items.iter().find_map(|item| match item {
+                crate::Item::Widget(w) if w.name == name => w.value.as_deref(),
+                _ => None,
+            })
+        };
+        assert_eq!(value("short"), Some("1901-10-18"));
+        assert_eq!(value("braced"), Some("261018"));
+        assert_eq!(crate::formatted_value("YYMMDD|date{YYYYMMDD}", "1901-10-18"), None);
+        assert_eq!(crate::formatted_value("YYMMDD|date{YYYYMMDD}", "2026-10-18").as_deref(), Some("261018"));
+    }
+
+    #[test]
     fn typed_date_reads_bare_first_alternative_instead_of_whole_picture_or_later_braces() {
         let tpl = tpl_with_pictures(&[("bare", "YYYYMMDD|YYMMDD"), ("mixed", "YYYYMMDD|date{YYMMDD}")]);
         assert_eq!(typed_date(&tpl, "form[0].bare[0]", "261018").as_deref(), Some("20261018"));

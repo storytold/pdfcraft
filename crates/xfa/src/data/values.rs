@@ -1,4 +1,4 @@
-use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_pattern, pattern_to_iso};
+use super::dates::{data_date_pattern, data_to_iso, iso_to_data, iso_to_shown, pattern_to_iso};
 use super::path::{data_path, parse_datasets, som_to_path};
 use super::times::{canonical_to_pattern, pattern_to_canonical, shows_data_time};
 use super::{DataPath, Dict, Document, ObjRef, Object, Template};
@@ -265,7 +265,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),
             FieldData::Text(_) => FieldData::Text(match date_pattern_of(doc, f) {
-                Some(pat) => iso_to_pattern(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
+                Some(pat) => iso_to_shown(&data_to_iso(text, data_date_pattern(tpl, &som).as_deref()), &pat),
                 None => text.to_string(),
             }),
             FieldData::Check(_) => {

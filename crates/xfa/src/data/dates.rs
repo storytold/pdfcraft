@@ -136,6 +136,25 @@ pub fn iso_to_pattern(iso: &str, pattern: &str) -> String {
     out
 }
 
+/// An ISO date as a field shows it in `pattern`: written in it when it reads back as the same
+/// date, else as it is. A two-digit year holds only 1930 to 2029, so `1901-10-18` in `yymmdd`
+/// would read back as 2001. A pattern without a year, a month and a day can't read back whole
+/// dates, and is written as `iso_to_pattern` writes it.
+pub(crate) fn iso_to_shown(iso: &str, pattern: &str) -> String {
+    let written = iso_to_pattern(iso, pattern);
+    let tokens = date_tokens(pattern);
+    let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
+    if !(has(&["yyyy", "yy"]) && has(&["mm", "m", "mmm", "mmmm"]) && has(&["dd", "d"])) {
+        return written;
+    }
+    // Only a canonical ISO date is checked: anything else is not one this can compare.
+    let Some(canonical) = pattern_to_iso(iso, "yyyy-mm-dd") else { return written };
+    match pattern_to_iso(&written, pattern) {
+        Some(back) if back == canonical => written,
+        _ => iso.trim().to_string(),
+    }
+}
+
 /// A date typed as `pattern` back to `yyyy-mm-dd`. `None` when it doesn't match.
 pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     let text = text.trim();
