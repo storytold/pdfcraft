@@ -254,6 +254,9 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
         // The next XFA run of a batch starts from the page count this one left.
         cx.pages = run.page_count;
         cx.xfa_relaid |= run.relaid;
+        if run.relaid && r.is_ok() {
+            cx.xfa_needs_relayout = false;
+        }
         // The next edit of a batch reads the highlight this one's scripts set.
         let on = run.highlight;
         cx.set_highlight(on);

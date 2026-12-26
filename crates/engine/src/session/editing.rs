@@ -188,11 +188,12 @@ fn sync_script_history(doc: &Document, previous: &pdfcraft_cos::Document, restor
     }
 }
 
-/// Whether `edit`, or an edit it batches, imports a data file.
-fn imports_data(edit: &Edit) -> bool {
+/// Whether `edit`, or an edit it batches, imports a data file or resets the form (either of
+/// which can lay an XFA form out again and replace its pages' annotations).
+fn checks_comments(edit: &Edit) -> bool {
     match edit {
-        Edit::ImportData { .. } => true,
-        Edit::Batch { edits, .. } => edits.iter().any(imports_data),
+        Edit::ImportData { .. } | Edit::ResetForm { .. } => true,
+        Edit::Batch { edits, .. } => edits.iter().any(checks_comments),
         _ => false,
     }
 }
@@ -291,7 +292,7 @@ impl Session {
         // an import of data can take a comment with it, in the edit itself or in the layout that
         // follows it. Without the permission to comment (or change the document), the comments
         // are taken now and checked once the last layout is done, before the edit is kept.
-        let comments_before = if imports_data(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
+        let comments_before = if checks_comments(&edit) { comments_without_permission(cx.permissions.as_ref(), &editor.cos) } else { None };
         let next = editor.cos.clone();
         if !js_off && uses_scripts(&edit) {
             let mut runner = js::JsRunner::new(&next, &name, highlight);
@@ -427,6 +428,9 @@ impl Session {
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
                 cx.xfa_relaid |= run.relaid;
+                if run.relaid && ran.is_ok() {
+                    cx.xfa_needs_relayout = false;
+                }
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
                 cx.pages = run.page_count;
@@ -454,11 +458,16 @@ impl Session {
                 .inspect_err(|_| discard_edit_callbacks(&cx))?;
             // Rebuilding from stale data would discard accepted widget values.
             if xfa_notes.is_empty() {
-                let reflow = guard(|| xfa::relayout_changed_text(&mut next, tpl, &doc.form))
-                    .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
-                    .map_err(EditError::Write)
-                    .inspect_err(|_| discard_edit_callbacks(&cx))?;
+                let reflow = if cx.xfa_needs_relayout {
+                    guard(|| xfa::relayout(&mut next, tpl).map(Some))
+                } else {
+                    guard(|| xfa::relayout_changed_text(&mut next, tpl, &doc.form))
+                }
+                .unwrap_or_else(|m| Err(format!("laying out the XFA text failed unexpectedly ({m})")))
+                .map_err(EditError::Write)
+                .inspect_err(|_| discard_edit_callbacks(&cx))?;
                 if let Some(warnings) = reflow {
+                    cx.xfa_needs_relayout = false;
                     xfa_notes.extend(warnings);
                     // Layout replaces pages and widgets, even if the page count is unchanged.
                     // Undo/redo must rebuild these too instead of refreshing only field values.
