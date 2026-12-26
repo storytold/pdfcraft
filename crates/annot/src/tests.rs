@@ -1377,6 +1377,21 @@ fn wrapping_and_widths() {
 }
 
 #[test]
+fn line_mark_strokes_grow_with_the_mark() {
+    let mut doc = fixture();
+    let mut width = |size| {
+        let mark = FillMark::Line;
+        let shape = Shape::Mark { rect: mark.rect_at_size([100.0, 100.0], 0, size), mark };
+        let style = Style::default_for(&shape);
+        let index =
+            add_annotation(&mut doc, &NewAnnotation { page: 1, shape, style, contents: String::new(), author: "Ada".into() }, &meta("x")).unwrap();
+        let ap = ap_content(&doc, &list(&doc, 1)[index]);
+        ap.split_whitespace().zip(ap.split_whitespace().skip(1)).find_map(|(v, op)| (op == "w").then(|| v.parse::<f64>().unwrap())).unwrap()
+    };
+    assert!(width(24.0) > width(12.0));
+}
+
+#[test]
 fn fill_and_sign_items_are_drawn() {
     let mut doc = fixture();
     let add = |doc: &mut Document, shape: Shape, contents: &str| {

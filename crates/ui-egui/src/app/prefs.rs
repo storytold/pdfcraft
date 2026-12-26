@@ -203,6 +203,7 @@ impl PdfCraftApp {
             flatten_fill_sign: Some(self.flatten_fill_sign_on_save),
             ask_to_lock_signatures: Some(self.ask_to_lock_signatures),
             fill_text_size: Some(self.fill_text_size),
+            fill_mark_size: Some(self.fill_mark_size),
             fill_text_color: Some(self.fill_text_color),
             show_page_edge_shadows: Some(self.show_page_edge_shadows),
             show_rulers: Some(self.show_rulers),
@@ -549,6 +550,11 @@ impl PdfCraftApp {
         }
         if let Some(size) = b.fill_text_size.and_then(fill_sign::valid_text_size) {
             self.fill_text_size = size;
+        }
+        if let Some(size) = b.fill_mark_size
+            && (pdfcraft_engine::FillMark::MIN_SIZE..=pdfcraft_engine::FillMark::MAX_SIZE).contains(&size)
+        {
+            self.fill_mark_size = size;
         }
         if let Some(color) = b.fill_text_color.and_then(fill_sign::valid_text_color) {
             self.fill_text_color = color;

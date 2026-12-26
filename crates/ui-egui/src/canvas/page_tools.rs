@@ -40,6 +40,7 @@ use crate::tools::stamps_ui::{CustomStamp, StampChoice, StampTool};
 pub(crate) struct FillPrefs<'a> {
     /// The size of new text, in points.
     pub(crate) text_size: f64,
+    pub(crate) mark_size: f64,
     /// The colour of new text.
     pub(crate) text_color: [f64; 3],
     /// The border drawn around new text.
@@ -385,6 +386,7 @@ pub(crate) fn page_tool<'a>(
             let input = FillInput {
                 tool: fill_tool,
                 text_size: cx.fill.text_size,
+                mark_size: cx.fill.mark_size,
                 text_color: cx.fill.text_color,
                 text_border: cx.fill.text_border,
                 signature: cx.fill.signature,

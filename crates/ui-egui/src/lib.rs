@@ -422,6 +422,8 @@ pub struct PdfCraftApp {
     pub(crate) lock_answered: Option<pdfcraft_engine::DocId>,
     /// Point size for new Fill & Sign text and dates, kept across launches.
     pub fill_text_size: f64,
+    /// Size in points for new Fill & Sign marks.
+    pub fill_mark_size: f64,
     pub fill_tool: fill_sign::FillTool,
     /// Colour for new Fill & Sign text and dates, kept across launches.
     pub fill_text_color: [f64; 3],

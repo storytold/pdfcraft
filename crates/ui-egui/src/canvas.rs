@@ -2169,6 +2169,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         date_text: &date_text,
         fill: page_tools::FillPrefs {
             text_size: app.fill_text_size,
+            mark_size: app.fill_mark_size,
             text_color: app.fill_text_color,
             text_border: crate::fill_sign::TextBorder {
                 width: app.fill_text_border,

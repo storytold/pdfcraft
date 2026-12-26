@@ -98,6 +98,10 @@ pub enum FillMark {
 }
 
 impl FillMark {
+    pub const DEFAULT_SIZE: f64 = 12.0;
+    pub const MIN_SIZE: f64 = 4.0;
+    pub const MAX_SIZE: f64 = 100.0;
+
     /// The `/Name` of the stamp PdfCraft draws for it.
     pub fn name(self) -> &'static str {
         match self {
@@ -120,7 +124,12 @@ impl FillMark {
     /// The user-space box of the mark placed at `at` on a page turned by `rotation`: centred
     /// there and sized in displayed axes, so a line runs across the page as displayed (#2392).
     pub fn rect_at(self, at: [f64; 2], rotation: i64) -> [f64; 4] {
-        let (w, h) = if self == FillMark::Line { (36.0, 4.0) } else { (12.0, 12.0) };
+        self.rect_at_size(at, rotation, Self::DEFAULT_SIZE)
+    }
+
+    /// Scale the entire mark from its centre. A line keeps its proportions at every size.
+    pub fn rect_at_size(self, at: [f64; 2], rotation: i64, size: f64) -> [f64; 4] {
+        let (w, h) = if self == FillMark::Line { (size * 3.0, size / 3.0) } else { (size, size) };
         let (w, h) = if matches!(rotation.rem_euclid(360), 90 | 270) { (h, w) } else { (w, h) };
         [at[0] - w / 2.0, at[1] - h / 2.0, at[0] + w / 2.0, at[1] + h / 2.0]
     }

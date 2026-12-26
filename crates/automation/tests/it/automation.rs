@@ -6419,6 +6419,53 @@ fn fill_and_sign_through_tools() {
 }
 
 #[test]
+fn fill_sign_marks_are_sized_in_points_on_a_scaled_turned_page() {
+    let dir = workdir("fill-sign-scaled-mark");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 108 72] /UserUnit 2 /Rotate 90 >>",
+    ]);
+    std::fs::write(dir.join("scaled.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"scaled.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "fill_sign_add", json!({"doc":doc,"page":1,"type":"line","at":[50,50],"mark_size":4}));
+    let list = ok(&mut a, "comment_list", json!({"doc":doc}));
+    let rect = &list["comments"][0]["rect"];
+    let width = rect[2].as_f64().unwrap() - rect[0].as_f64().unwrap();
+    assert!((width - 12.0).abs() < 0.01);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
+fn fill_sign_mark_size_scales_the_box_around_the_same_center() {
+    let dir = workdir("fill-sign-mark-size");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for kind in ["check", "cross", "dot", "line"] {
+        let args = json!({"doc":doc, "page":1, "type":kind, "at":[120,120]});
+        ok(&mut a, "fill_sign_add", args.clone());
+        let mut larger = args;
+        larger["mark_size"] = json!(24);
+        ok(&mut a, "fill_sign_add", larger);
+        let list = ok(&mut a, "comment_list", json!({"doc":doc}));
+        let mut comments = list["comments"].as_array().unwrap().clone();
+        comments.sort_by_key(|c| c["index"].as_u64().unwrap());
+        let rect = |i: usize| comments[i]["rect"].as_array().unwrap().iter().map(|n| n.as_f64().unwrap()).collect::<Vec<_>>();
+        let (small, large) = (rect(comments.len() - 2), rect(comments.len() - 1));
+        for i in 0..2 {
+            assert!(large[i] < small[i] && large[i + 2] > small[i + 2], "{kind}: {small:?} {large:?}");
+            assert!((large[i] + large[i + 2] - small[i] - small[i + 2]).abs() < 0.01);
+        }
+    }
+    for (kind, size) in [("dot", 0), ("cross", 101), ("text", 20)] {
+        let args = json!({"doc":doc,"page":1,"type":kind,"at":[120,120],"mark_size":size,"text":"Text"});
+        assert!(matches!(a.call("fill_sign_add", &args), Err(ToolError::InvalidArgs(_))));
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn fill_sign_text_font_size_is_saved_and_validated() {
     let dir = workdir("fill-sign-text-size");
     let mut a = auto(&dir);
