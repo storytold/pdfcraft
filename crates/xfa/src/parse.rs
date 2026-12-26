@@ -854,6 +854,10 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     };
     let multiline = ui_el.is_some_and(|e| e.attribute("multiLine").is_some_and(|m| m == "1" || m == "true"));
     let validate_el = child(n, "validate");
+    let calculation = child(n, "calculate");
+    let calculate = calculation.and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate"));
+    let calculation_locked = calculate.as_ref().is_some_and(|s| !s.text.is_empty())
+        && matches!(calculation.and_then(|c| c.attribute("override")), None | Some("error" | "ignore"));
     let validate_message = validate_el
         .and_then(|v| child(v, "message"))
         .and_then(|m| children(m, "text").find(|t| t.attribute("name") == Some("scriptTest")).or_else(|| child(m, "text")))
@@ -888,7 +892,8 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
             .is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "global") || b.attribute("ref").is_some_and(|r| !r.trim().is_empty())),
         data_unbound: child(n, "bind").is_some_and(|b| b.attribute("match").is_some_and(|m| m.trim() == "none")),
         scripts,
-        calculate: child(n, "calculate").and_then(|c| child(c, "script")).map(|s| parse_script(s, "calculate")),
+        calculate,
+        calculation_locked,
         validate: validate_el.and_then(|v| child(v, "script")).map(|s| parse_script(s, "validate")),
         validate_message,
         required: must_be_filled(validate_el),

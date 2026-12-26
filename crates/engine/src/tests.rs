@@ -10699,6 +10699,30 @@ fn a_page_master_script_of_a_page_gone_does_not_hide_the_form() {
     }
 }
 
+#[test]
+fn xfa_calculation_locks_refuse_direct_edits_but_allow_recalculation() {
+    for mode in ["", r#" override="error""#, r#" override="ignore""#] {
+        let template = pdfcraft_xfa::fixtures::scripted_template().replacen(r#" access="readOnly""#, "", 1).replacen(
+            "<calculate>",
+            &format!("<calculate{mode}>"),
+            1,
+        );
+        let mut s = Session::new();
+        let id = s.open("calculated.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let total = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().clone();
+        assert!(total(&s).read_only(), "{mode}");
+        let first = total(&s).value;
+        assert!(s.apply(id, Edit::SetFieldValue { name: "total".into(), value: FieldValue::Text("999".into()) }).is_err());
+        assert_eq!(total(&s).value, first);
+        s.apply(id, Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text("3".into()) }).unwrap();
+        assert_ne!(total(&s).value, first);
+        assert_eq!(total(&s).value, ["15"]);
+        let saved = s.save_bytes(id).unwrap();
+        let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+        assert!(s.get(reopened).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only());
+    }
+}
+
 /// An XFA form's scripts initialize, calculate, validate, show subforms and add and remove rows,
 /// with undo and save/reopen.
 #[test]
@@ -10787,7 +10811,7 @@ fn xfa_inactive_containers_skip_events_until_reactivated() {
             r#"<value><text>Note</text></value></caption></field>"#,
             r#"<value><text>Note</text></value></caption>
               <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
-              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <calculate override="warning"><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
               <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
               <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
               <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
