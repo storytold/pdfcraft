@@ -370,6 +370,12 @@ For distinct PDF fields sharing a name, form_fields exposes a document-local int
 
 ## Reviewing OCR headlessly
 
+For technical text, pass `disable_dictionaries: true` to `ocr_words`, `ocr_recognize` or
+`ocr_recognize_files` to turn off Tesseract's built-in dictionaries. This applies when
+Tesseract reads a page, including in automatic mode. Keep `language` set to the model
+that recognises your characters. The built-in ocrs engine already reads without those
+dictionaries. The option defaults to false and leaves the review dictionary alone.
+
 `ocr_words {doc, retain_review: true}` reads words without editing the document and returns
 `review`, plus pages and word boxes/confidences. Page and word positions are 1-based.
 `region` can restrict recognition to one named page, using displayed-page points. Without

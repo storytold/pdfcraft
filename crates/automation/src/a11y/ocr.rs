@@ -31,6 +31,7 @@ impl Automation {
             };
         }
         for (key, flag) in [
+            ("disable_dictionaries", &mut settings.disable_dictionaries),
             ("auto_rotate", &mut settings.auto_rotate),
             ("deskew", &mut settings.deskew),
             ("denoise", &mut settings.denoise),

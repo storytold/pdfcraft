@@ -114,6 +114,8 @@ pub struct OcrSettings {
     pub dpi: f32,
     /// Language code from [`LANGUAGES`] (the models read the Latin alphabet, whatever this says).
     pub language: String,
+    /// Ask Tesseract to skip its built-in dictionaries while keeping the selected character model.
+    pub disable_dictionaries: bool,
     /// Leave pages that already have text alone (Acrobat reports "page contains renderable
     /// text" and skips them). When `false`, such pages are read too (a picture on a page that
     /// also has text, #1028) and only the words that aren't already there are added.
@@ -203,6 +205,7 @@ impl Default for OcrSettings {
         OcrSettings {
             dpi: 300.0,
             language: "en".into(),
+            disable_dictionaries: false,
             skip_text_pages: true,
             native_text_only: false,
             skip_text_files: false,
@@ -900,7 +903,7 @@ impl OcrSteps {
             info,
             existing,
             strategy: settings.strategy,
-            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone() },
+            options: pdfcraft_ocr::RecognizeOptions { language: settings.language.clone(), disable_dictionaries: settings.disable_dictionaries },
             output_mode: settings.output_mode,
         })
     }

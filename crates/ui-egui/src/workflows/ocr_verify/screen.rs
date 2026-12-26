@@ -224,6 +224,13 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
     let mut language = |ui: &mut Ui| {
         Select::new(tl!("Language"), Bind::bound(&mut d.language), &languages).show(ui);
         Select::new(tl!("Engine"), Bind::bound(&mut d.engine), &engines).show(ui);
+        #[cfg(not(target_arch = "wasm32"))]
+        if d.engine != EngineChoice::Ocrs {
+            Checkbox::new(Bind::bound(&mut d.disable_dictionaries))
+                .label(tl!("Turn off Tesseract dictionaries"))
+                .tooltip(tl!("For technical text, keep the selected language model without matching words to a dictionary. The built-in engine already works this way."))
+                .show(ui);
+        }
     };
     let mut reading = |ui: &mut Ui| {
         Select::new(tl!("Strategy"), Bind::bound(&mut d.strategy), &strategies).show(ui);
@@ -319,7 +326,7 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
                 review_bar(ui, n);
             });
         } else {
-            Row::new().show(ui, |ui, _| language(ui));
+            Row::new().wrap(true).show(ui, |ui, _| language(ui));
             Row::new().show(ui, |ui, _| reading(ui));
             Row::new().show(ui, |ui, _| prep(ui));
             Row::new().show(ui, |ui, _| scope(ui));
