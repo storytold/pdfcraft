@@ -253,87 +253,30 @@ impl Automation {
         })
     }
 
-    /// Where each listed key names a paragraph of its page as it is now, per page: the position of
-    /// that paragraph, or `None` for a key that is already stale. Capture it before an undo or
-    /// redo, so `refresh_listings_after_restore` can tell a number the restored operation changed
-    /// from one that was already stale, and rebind it to the paragraph it named, not to whatever
-    /// is at its listing position. A listing that does not name the page (object and save epoch,
-    /// strictly: a stamp without a page object does not count) now at its position has no live
-    /// keys, even when that page, a twin moved there, happens to hold the same paragraphs.
-    pub(crate) fn live_listing_keys(&self, doc: DocId) -> std::collections::HashMap<usize, Vec<Option<usize>>> {
-        let Some(current) = self.session.get(doc) else { return std::collections::HashMap::new() };
+    /// Replay what undoable step `step` did to the listed numbers of `doc`, after undo
+    /// (`forward` false: each moved key goes back to the paragraph it named before the step) or
+    /// redo (`forward` true: it moves to the paragraph the step wrote again). A key moves only
+    /// when it still names what the step left it naming and the listing still names the same
+    /// physical page (page object and save epoch, one of its stamps). Keys no step moved stay as
+    /// they are, so a number that was stale stays refused, and a restore that changed a page by
+    /// other means (a page replaced in place, a line edit) never rebinds a number by position.
+    pub(crate) fn replay_listing_effects(&mut self, doc: DocId, step: Option<pdfcraft_engine::HistoryStep>, forward: bool) {
+        let Some(step) = step else { return };
+        let Some(effects) = self.listing_effects.get(&step).cloned() else { return };
+        let Some(current) = self.session.get(doc) else { return };
         let pages = current.page_objects();
         let save = current.save_generation();
-        self.listed
-            .iter()
-            .filter(|((d, _), _)| *d == doc)
-            .map(|((_, page), l)| {
-                let page_object = pages.as_ref().and_then(|p| p.get(*page).copied());
-                if !l.names(page_object, save, false) {
-                    return (*page, vec![None; l.keys.len()]);
-                }
-                let blocks = current.text_blocks(*page);
-                (*page, l.keys.iter().map(|key| key.find_unique(&blocks)).collect())
-            })
-            .collect()
-    }
-
-    /// Re-anchor the remembered listings after undo or redo restored another state of the
-    /// document. A key updated by an edit names a paragraph in the state after that edit, which
-    /// the restored PDF no longer has; refresh each listed page from the restored blocks by
-    /// position when the same physical page (page object and save epoch, one of the listing's
-    /// stamps) is at that position and the count matches, and drop the listing when regrouping
-    /// changed the count. Only the keys that were `live` before the restore are refreshed, each from
-    /// the restored block at the position its paragraph had before the restore (not at its own
-    /// listing position: after the page was reordered they differ), and only when no other live
-    /// key named that position: a number that was already stale, or whose paragraph can't be told
-    /// apart, stays refused. A listing whose page was replaced by a
-    /// restore keeps its old keys, so the next number lookup refuses it instead of rebinding it
-    /// to the restored page.
-    pub(crate) fn refresh_listings_after_restore(&mut self, doc: DocId, live: &std::collections::HashMap<usize, Vec<Option<usize>>>) {
-        let pages: Vec<usize> = self.listed.keys().filter_map(|(d, page)| (*d == doc).then_some(*page)).collect();
-        if pages.is_empty() {
-            return;
-        }
-        let Some(current) = self.session.get(doc) else {
-            self.listed.retain(|(d, _), _| *d != doc);
-            return;
-        };
-        let current_pages = current.page_objects();
-        for page in pages {
-            let blocks = current.text_blocks(page);
-            let current_page = current_pages.as_ref().and_then(|pages| pages.get(page).copied());
-            let current_save = current.save_generation();
-            let same_page = self.listed.get(&(doc, page)).is_some_and(|l| l.names(current_page, current_save, false));
-            if !same_page {
+        let ordered: Box<dyn Iterator<Item = &crate::ListingEffect>> =
+            if forward { Box::new(effects.iter()) } else { Box::new(effects.iter().rev()) };
+        for effect in ordered.filter(|e| e.doc == doc) {
+            let page_object = pages.as_ref().and_then(|p| p.get(effect.page).copied());
+            let Some(listing) = self.listed.get_mut(&(doc, effect.page)) else { continue };
+            if !listing.names(page_object, save, false) {
                 continue;
             }
-            if self.listed.get(&(doc, page)).is_some_and(|l| l.keys.len() == blocks.len()) {
-                // Refresh by position only when no saved key already names a restored block at
-                // another position: after an undo that reordered the page, restamping the keys
-                // by position would replace the listed paragraph's identity with its neighbour.
-                let order_kept = self.listed.get(&(doc, page)).is_some_and(|l| {
-                    l.keys.iter().enumerate().all(|(i, key)| {
-                        // A key that still matches its own position needs no uniqueness scan.
-                        key.matches(&blocks[i]) || key.find_unique(&blocks).is_none_or(|at| at == i)
-                    })
-                });
-                if order_kept && let Some(listing) = self.listed.get_mut(&(doc, page)) {
-                    let was_live = live.get(&page).map_or(&[][..], Vec::as_slice);
-                    let named = |at: usize| was_live.iter().filter(|p| **p == Some(at)).count();
-                    for (i, key) in listing.keys.iter_mut().enumerate() {
-                        let Some(at) = was_live.get(i).copied().flatten() else { continue };
-                        if at >= blocks.len() || named(at) != 1 {
-                            continue;
-                        }
-                        let fresh = BlockKey::of(&blocks[at]);
-                        if fresh.find_unique(&blocks) == Some(at) {
-                            *key = fresh;
-                        }
-                    }
-                }
-            } else {
-                self.listed.remove(&(doc, page));
+            let (from, to) = if forward { (&effect.before, &effect.after) } else { (&effect.after, &effect.before) };
+            if let Some(key) = listing.keys.get_mut(effect.slot).filter(|key| *key == from) {
+                *key = to.clone();
             }
         }
     }
@@ -366,11 +309,29 @@ impl Automation {
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
+        let step = self.session.get(doc).and_then(|d| d.undo_step());
         let Some(listing) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
         let keys = &mut listing.keys;
-        if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
-            *key = BlockKey::of(edited);
+        let slot = usize::try_from(k).ok().and_then(|k| k.checked_sub(1));
+        if let (Some(edited), Some(slot)) = (edited, slot)
+            && let Some(key) = keys.get_mut(slot)
+        {
+            let after = BlockKey::of(edited);
+            if *key != after {
+                let before = std::mem::replace(key, after.clone());
+                // Remember the move under the step this edit made, for undo and redo to replay.
+                if let Some(step) = step {
+                    self.listing_effects.entry(step).or_default().push(crate::ListingEffect { doc, page, slot, before, after });
+                }
+            }
         }
+        if let Some(current) = self.session.get(doc) {
+            // Steps that left the document's history (dropped past its limit, or replaced by a new
+            // edit after an undo) are never replayed again.
+            self.listing_effects.retain(|step, effects| effects.iter().all(|e| e.doc != doc) || current.holds_step(*step));
+        }
+        let Some(listing) = self.listed.get(&(doc, page)) else { return Vec::new() };
+        let keys = &listing.keys;
         if keys.len() == after.len() && keys.iter().zip(after).all(|(key, block)| key.matches(block)) {
             return Vec::new();
         }

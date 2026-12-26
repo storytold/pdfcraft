@@ -87,6 +87,17 @@ struct OcrReview {
 }
 
 /// One page's remembered `text_paragraphs` listing.
+/// One listed number an edit moved: slot `slot` of the listing of `(doc, page)` went from
+/// `before` to `after`.
+#[derive(Clone, Debug)]
+pub(crate) struct ListingEffect {
+    pub(crate) doc: DocId,
+    pub(crate) page: usize,
+    pub(crate) slot: usize,
+    pub(crate) before: BlockKey,
+    pub(crate) after: BlockKey,
+}
+
 pub(crate) struct Listing {
     /// The (page object, save epoch) identities the listing is valid under: the one it was taken
     /// with, plus the ones a full save re-stamped it onto, so an undo back past that save finds
@@ -133,6 +144,11 @@ pub struct Automation {
     /// Documents that lost a listing to the cap. A page of one with no listing is refused rather
     /// than read as "a number is a position", which the page may no longer match.
     evicted: HashSet<DocId>,
+    /// What each undoable step did to the listed paragraph numbers: the keys a `text_edit` by
+    /// number moved from the paragraph it replaced to the one it wrote, by the step it made. Undo
+    /// and redo replay exactly these, so a number follows its own paragraph back and forth and
+    /// no other step (a page replaced in place, a line edit) can rebind one.
+    listing_effects: HashMap<pdfcraft_engine::HistoryStep, Vec<ListingEffect>>,
     /// Review sessions held for `ocr_words` (a guard and the pages read), by document.
     ocr_reviews: HashMap<DocId, OcrReview>,
     next_ocr_review: u64,
@@ -160,6 +176,7 @@ impl Automation {
             texts: TextCache::default(),
             listed: HashMap::new(),
             evicted: HashSet::new(),
+            listing_effects: HashMap::new(),
             ocr_reviews: HashMap::new(),
             next_ocr_review: 0,
             objects_clipboard: None,
