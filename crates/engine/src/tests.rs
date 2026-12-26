@@ -18571,6 +18571,15 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
 const TEST_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#f00"/></svg>"##;
 
 #[test]
+fn the_svg_edit_wordings_are_in_the_list_the_catalogues_translate() {
+    let place = Edit::PlaceSvg { page: 0, rect: None, name: "d.svg".into(), bytes: Arc::new(Vec::new()) };
+    let insert = Edit::InsertSvgPage { at: 0, name: "d.svg".into(), bytes: Arc::new(Vec::new()) };
+    for edit in [place, insert] {
+        assert!(EDIT_LABELS.contains(&edit.label().as_str()), "{}", edit.label().as_str());
+    }
+}
+
+#[test]
 fn an_svg_drawing_is_one_undo_step_and_needs_the_right_permission() {
     let (mut s, id) = session_with(2);
     let pages = |s: &Session| s.get(id).unwrap().info.pages.len();

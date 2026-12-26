@@ -43,6 +43,11 @@ struct Geom {
     periods: Option<(i64, i64, bool)>,
 }
 
+/// Whether a linear gradient's end points coincide.
+fn is_point(kind: Kind) -> bool {
+    matches!(kind, Kind::Linear { x1, y1, x2, y2 } if x1 == x2 && y1 == y2)
+}
+
 /// `None` for a paint that is not a gradient.
 fn gradient_kind(paint: &Paint) -> Option<(&usvg::BaseGradient, Kind)> {
     match paint {
@@ -79,8 +84,9 @@ impl Emitter {
         // Every use rebuilds the stops, so every use pays for them, cached function or not.
         self.table.charge(base.stops().len().saturating_mul(STOP_COST))?;
         let geom = self.geometry(kind, base.transform(), base.spread_method(), bbox);
-        let colours: Vec<(f64, Vec<f64>)> = base
-            .stops()
+        // Coincident end points paint the whole shape with the last stop (SVG 1.1 §13.2.2).
+        let stops = if is_point(kind) { base.stops().split_at(base.stops().len().saturating_sub(1)).1 } else { base.stops() };
+        let colours: Vec<(f64, Vec<f64>)> = stops
             .iter()
             .map(|s| {
                 let c = s.color();
@@ -88,7 +94,7 @@ impl Emitter {
                 (f64::from(s.offset().get()), rgb.to_vec())
             })
             .collect();
-        let alphas: Vec<f32> = base.stops().iter().map(|s| s.opacity().get() * opacity).collect();
+        let alphas: Vec<f32> = stops.iter().map(|s| s.opacity().get() * opacity).collect();
         let pm = m.pre_concat(base.transform());
 
         let function = self.function(&colours, &geom)?;
@@ -137,6 +143,10 @@ impl Emitter {
     /// Coordinates and domain, unrolling `repeat`/`reflect` over the
     /// periods that cover `bbox` (user space).
     fn geometry(&mut self, kind: Kind, gt: Transform, spread: SpreadMethod, bbox: usvg::Rect) -> Geom {
+        if let (true, Kind::Linear { x1, y1, .. }) = (is_point(kind), kind) {
+            // Any axis will do: every stop is the same colour.
+            return Geom { shading_type: 2, coords: vec![x1, y1, x1 + 1.0, y1], domain: [0.0, 1.0], periods: None };
+        }
         let pad = match kind {
             Kind::Linear { x1, y1, x2, y2 } => Geom { shading_type: 2, coords: vec![x1, y1, x2, y2], domain: [0.0, 1.0], periods: None },
             Kind::Radial { cx, cy, r, fx, fy, fr } => {
@@ -274,7 +284,7 @@ fn period_range(kind: Kind, inv: Transform, bbox: usvg::Rect) -> Option<(i64, i6
     if !(lo.is_finite() && hi.is_finite()) || hi - lo > MAX_PERIODS as f64 || lo.abs() > MAX_PERIOD_INDEX || hi.abs() > MAX_PERIOD_INDEX {
         return None;
     }
-    #[allow(clippy::cast_possible_truncation)] // integral and within ±2^53, checked above
+    // Integral and within ±2^53, checked above.
     Some((lo as i64, hi as i64))
 }
 

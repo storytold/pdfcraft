@@ -10,6 +10,7 @@
 
 mod emit;
 mod expand;
+mod expand_refs;
 mod notes;
 mod objects;
 mod paint;
