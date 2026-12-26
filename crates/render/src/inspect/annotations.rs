@@ -371,7 +371,13 @@ impl<'a> Inspector<'a> {
                 rect,
                 color,
                 index,
-                state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
+                // An indirect /IRT makes this a state reply, even with an unlisted parent.
+                // Standalone notes with stale state metadata remain ordinary comments.
+                state: if d.get(b"IRT").is_ok_and(|o| o.as_reference().is_ok()) {
+                    state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref())
+                } else {
+                    None
+                },
                 quads,
                 locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
                 intent: self.name(d, b"IT"),

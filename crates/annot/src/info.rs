@@ -114,6 +114,18 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
     (!s.trim().is_empty()).then(|| s.to_owned())
 }
 
+/// A state belongs to a reply with an indirect `/IRT` (ISO 32000-2 §12.5.6.3), not to a
+/// standalone note. Keep unlisted-parent state replies hidden, and supply the model's default
+/// when a reply gives only `/StateModel` (Table 175).
+pub(crate) fn reply_state(doc: &Document, d: &Dict) -> Option<String> {
+    d.reference(b"IRT")?;
+    text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
+        Some("Marked") => Some("Unmarked".into()),
+        Some("Review") => Some("None".into()),
+        _ => None,
+    })
+}
+
 /// Whether an annotation subtype is a comment. Links, form widgets, pop-ups and the non-markup
 /// multimedia and print-production annotations (ISO 32000-2 §12.5.6: Screen, Movie, RichMedia,
 /// 3D, PrinterMark, TrapNet, Watermark) are not.
@@ -236,13 +248,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 grouped,
                 rect,
                 color,
-                // A reply that gives only `/StateModel` has the model's default state (ISO 32000-2
-                // Table 175), as `last_state_reply` and the inspector read it.
-                state: text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
-                    Some("Marked") => Some("Unmarked".into()),
-                    Some("Review") => Some("None".into()),
-                    _ => None,
-                }),
+                state: reply_state(doc, d),
                 quads,
                 locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
                 intent: d.get(b"IT").and_then(|o| doc.resolve(o).as_name().map(|n| String::from_utf8_lossy(n).into_owned())),
