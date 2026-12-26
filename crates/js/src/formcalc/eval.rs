@@ -394,12 +394,15 @@ impl Interp<'_> {
     // ── assignment
 
     fn assign(&mut self, target: &Expr, v: Val) -> R<()> {
-        // An explicit property is a scalar, so only a direct property write can succeed.
+        // Indexing or descending through a scalar would silently lose the write.
+        // The relationship properties in node_member return objects instead.
         let mut selector = target;
         while let Expr::Index(base, _) | Expr::Descend(base, _) | Expr::Member(base, _) = selector {
             selector = base;
-            if matches!(selector, Expr::Property(..)) {
-                return Err("cannot assign through an explicit property".into());
+            if let Expr::Property(_, name) = selector
+                && !matches!(name.as_str(), "parent" | "all" | "nodes" | "instanceManager")
+            {
+                return Err(format!("cannot assign through scalar property #{name}"));
             }
         }
         let v = self.deref(v);

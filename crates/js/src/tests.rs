@@ -1493,6 +1493,22 @@ mod formcalc {
     }
 
     #[test]
+    fn explicit_formcalc_relationships_still_reach_writable_objects() {
+        let run = |script| go(script, "form1[0].page1[0].go[0]", "click");
+        let parent = run(r#"qty.#parent.presence = "hidden""#);
+        assert_eq!(parent.error, None, "{parent:?}");
+        assert_eq!(parent.effects, [XfaEffect::SetPresence { som: "form1[0].page1[0]".into(), presence: "hidden".into() }]);
+        for script in ["qty.#all[0] = 9", "page1.#nodes[0].rawValue = 9", "qty.#parent..qty = 9"] {
+            let out = run(script);
+            assert_eq!(out.error, None, "{script}: {out:?}");
+            assert_eq!(out.effects, [XfaEffect::SetValue { som: "form1[0].page1[0].qty[0]".into(), value: "9".into() }]);
+        }
+        let manager = run("table.row[0].#instanceManager.count = 3");
+        assert_eq!(manager.error, None, "{manager:?}");
+        assert_eq!(manager.effects, [XfaEffect::AddInstance { som: "form1[0].page1[0].table[0].row[2]".into() }]);
+    }
+
+    #[test]
     fn explicit_formcalc_properties_do_not_fall_back_to_named_children() {
         let mut root = form();
         let page = &mut root.children[0];
