@@ -291,6 +291,35 @@ fn unsaved_changes_are_kept_until_reload_is_chosen() {
 }
 
 #[test]
+fn opening_a_file_again_shows_its_new_version_at_once() {
+    // A mail program saves a newer attachment of the same name to the same path, then opens it.
+    // With the watcher out of the way (preference off), only the second open can show it.
+    let file = TempPdf::new("reopen", &fixture(2));
+    let mut h = harness(&file.path);
+    h.state_mut().reload_changed_files = false;
+    h.run_steps(1);
+    file.rebuild(&fixture(4));
+    h.state_mut().open_path(&file.path);
+    h.run_steps(2);
+    assert_eq!((h.state().views.len(), pages(&h)), (1, 4), "the new version, in the same tab");
+    assert!(!dirty(&h));
+}
+
+#[test]
+fn opening_a_file_again_keeps_unsaved_changes_and_offers_reload() {
+    let file = TempPdf::new("reopen-dirty", &fixture(2));
+    let mut h = harness(&file.path);
+    h.state_mut().reload_changed_files = false;
+    rotate_first_page(&mut h);
+    h.run_steps(1);
+    file.rebuild(&fixture(4));
+    h.state_mut().open_path(&file.path);
+    h.run_steps(2);
+    assert_eq!((pages(&h), dirty(&h)), (2, true), "not replaced behind the user's back");
+    h.get_by_label_contains("This file changed on disk");
+}
+
+#[test]
 fn a_deleted_file_leaves_the_document_open() {
     let file = TempPdf::new("deleted", &fixture(2));
     let mut h = harness(&file.path);
@@ -477,4 +506,51 @@ fn a_file_rebuilt_under_the_full_screen_prompt_reloads_once_it_is_answered() {
     h.get_by_label("Not now").click();
     h.run_steps(3);
     assert_eq!(pages(&h), 4, "applied once the prompt is gone");
+}
+
+/// The same document with other words on its pages and byte for byte the same length: a form
+/// signed after it was first opened, sent again under the same name.
+fn same_length_other_contents(bytes: &[u8]) -> Vec<u8> {
+    let text = String::from_utf8(bytes.to_vec()).unwrap().replace("(Page ", "(Sign ");
+    assert_eq!(text.len(), bytes.len());
+    text.into_bytes()
+}
+
+fn shown_bytes(h: &Harness<'static, PdfCraftApp>) -> Vec<u8> {
+    let app = h.state();
+    app.session.get(app.views[0].id).unwrap().saved_bytes().to_vec()
+}
+
+#[test]
+fn an_attachment_saved_again_with_the_same_length_and_time_shows_when_opened() {
+    // A mail program deletes its temporary copy when the message closes, then writes the newer
+    // attachment to the same path, with the same length and the attachment's own modification
+    // time, and opens it. Nothing about the file but its contents tells the versions apart.
+    let first = fixture(2);
+    let second = same_length_other_contents(&first);
+    let file = TempPdf::new("attachment-reopen", &first);
+    let mut h = harness(&file.path);
+    h.state_mut().reload_changed_files = false;
+    h.run_steps(1);
+    let modified = std::fs::metadata(&file.path).unwrap().modified().unwrap();
+    std::fs::remove_file(&file.path).unwrap();
+    std::fs::write(&file.path, &second).unwrap();
+    std::fs::File::options().write(true).open(&file.path).unwrap().set_modified(modified).unwrap();
+    h.state_mut().open_path(&file.path);
+    h.run_steps(2);
+    assert_eq!(h.state().views.len(), 1, "the same tab");
+    assert!(shown_bytes(&h) == second, "the new contents, not the version read before");
+    assert!(!dirty(&h));
+}
+
+#[test]
+fn opening_an_unchanged_file_again_keeps_the_document() {
+    let file = TempPdf::new("reopen-same", &fixture(2));
+    let mut h = harness(&file.path);
+    rotate_first_page(&mut h);
+    h.run_steps(1);
+    h.state_mut().open_path(&file.path);
+    h.run_steps(2);
+    assert!(dirty(&h), "nothing on disk changed, so the edit stays");
+    assert!(h.query_by_label_contains("This file changed on disk").is_none());
 }
