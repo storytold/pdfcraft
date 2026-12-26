@@ -9,6 +9,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod emit;
+mod expand;
 mod notes;
 mod objects;
 mod paint;
@@ -65,11 +66,11 @@ impl ImportedSvg {
     }
 }
 
-/// How deep [`renumber`] follows nested arrays and dictionaries; the importer's own output is
-/// far shallower, so reaching it cannot happen for a value built here.
 /// Most objects one import may create.
 pub const MAX_OBJECTS: usize = 200_000;
 
+/// How deep [`renumber`] follows nested arrays and dictionaries; the importer's own output is
+/// far shallower, so reaching it cannot happen for a value built here.
 const MAX_NESTING: usize = 64;
 
 fn local(r: ObjRef, map: &[ObjRef]) -> ObjRef {
@@ -145,7 +146,8 @@ pub fn import(bytes: &[u8]) -> Result<ImportedSvg, SvgImportError> {
 }
 
 /// Stack of the worker thread an import runs on: room for [`parse::DEEP`] levels at about
-/// 15 kB each, twice over.
+/// 15 kB each (2 MB) with a wide margin. Images are never resolved, so craft-svg's per-embedded-
+/// document multiplier is 1.
 #[cfg(not(target_arch = "wasm32"))]
 const WORKER_STACK: usize = 16 << 20;
 

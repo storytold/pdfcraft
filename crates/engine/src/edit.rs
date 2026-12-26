@@ -650,7 +650,7 @@ pub enum Edit {
         name: String,
         bytes: Arc<Vec<u8>>,
     },
-    /// Edit a PDF ▸ Add content ▸ SVG drawing: placed as vector content in `rect` (display
+    /// An SVG drawing placed as vector content in `rect` (display
     /// space) on top of the page, or at its natural size centred on the page (shrunk to fit).
     PlaceSvg {
         page: usize,

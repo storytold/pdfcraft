@@ -8,6 +8,7 @@ use std::sync::atomic::{AtomicUsize, Ordering};
 use craft_svg::tree::{self, Limits, usvg};
 
 use super::SvgImportError;
+use super::expand;
 use super::notes::{SvgFeature, SvgImportNotes};
 
 /// Nesting with references followed, when the stack is the importer's own 16 MiB worker: craft-svg
@@ -27,6 +28,7 @@ fn limits(tree_depth: usize) -> Limits {
 pub(super) fn parse(bytes: &[u8], tree_depth: usize) -> Result<(usvg::Tree, SvgImportNotes), SvgImportError> {
     let limits = limits(tree_depth);
     let text = tree::text(bytes, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
+    expand::check(&text)?;
     let checked = tree::preflight(&text, &limits).map_err(|e| SvgImportError::Svg(e.to_string()))?;
     let mut notes = SvgImportNotes::default();
     for (name, count) in checked.unsupported_elements() {

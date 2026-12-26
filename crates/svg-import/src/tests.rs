@@ -1,5 +1,4 @@
-// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
-// Source: tests written for this crate; every fixture is hand-written.
+// Written for pdfcraft; every fixture is hand-written.
 #![allow(clippy::unwrap_used, clippy::expect_used, clippy::panic)]
 use super::*;
 
@@ -454,7 +453,7 @@ fn many_shapes_with_one_gradient_share_one_stop_function() {
 }
 
 #[test]
-fn a_gradient_drawn_many_times_is_charged_by_what_it_weighs() {
+fn a_large_object_is_charged_by_what_it_weighs() {
     // Nothing is rejected here, but the object table has to see more than 64 bytes per object.
     let mut table = objects::ObjectTable::default();
     let big = Object::Array(vec![Object::Real(0.5); 1_000_000]);
@@ -520,4 +519,45 @@ fn a_drawing_just_under_the_depth_limit_imports_on_a_small_stack() {
     // The caller's stack is small; the importer brings its own.
     let done = std::thread::Builder::new().stack_size(256 << 10).spawn(move || import(&doc).map(|i| i.object_count())).unwrap().join().unwrap();
     assert!(done.is_ok(), "{done:?}");
+}
+
+#[test]
+fn a_gradient_with_many_stops_drawn_many_times_is_refused_by_the_budget() {
+    let stops: String = (0..1000).map(|i| format!(r##"<stop offset="{}" stop-color="#{:06x}"/>"##, f64::from(i) / 1000.0, i * 4000)).collect();
+    let rects = r##"<rect width="10" height="10" fill="url(#g)"/>"##.repeat(3000);
+    let body = format!(r#"<defs><linearGradient id="g">{stops}</linearGradient></defs>{rects}"#);
+    let err = import(&svg(&body)).unwrap_err();
+    assert!(matches!(err, SvgImportError::TooComplex { .. }), "{err:?}");
+}
+
+#[test]
+fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        let uses = format!(r##"<use href="#g{}"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g12"/>"##);
+    let started = std::time::Instant::now();
+    let err = import(&svg(&body)).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_modest_use_fan_out_still_imports() {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=3 {
+        let uses = format!(r##"<use href="#g{}"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g3"/>"##);
+    assert!(import(&svg(&body)).is_ok());
+}
+
+#[test]
+fn without_a_worker_the_shallow_depth_limit_refuses_deep_nesting() {
+    let deep = format!("{}<rect width=\"1\" height=\"1\"/>{}", r#"<g opacity="0.9">"#.repeat(40), "</g>".repeat(40));
+    assert!(run(&svg(&deep), parse::SHALLOW).is_err());
+    assert!(run(&svg(&deep), parse::DEEP).is_ok());
 }

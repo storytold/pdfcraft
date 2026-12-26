@@ -237,7 +237,7 @@ impl Session {
         self.apply_reporting(id, edit).map(|_| ())
     }
 
-    /// Insert ▸ Drawing (SVG): draw the SVG `bytes` (`name` is its file name) on `page` (0-based)
+    /// Draw the SVG `bytes` (`name` is its file name) on `page` (0-based)
     /// in `rect` `[x0, y0, x1, y1]` (points of the page as displayed, origin bottom-left; `None`
     /// centres it), as one undoable [`Edit::PlaceSvg`]. Says where it went and what of the SVG
     /// was left out or only approximated.
@@ -245,7 +245,7 @@ impl Session {
         self.placed_svg(id, Edit::PlaceSvg { page, rect, name, bytes })
     }
 
-    /// File ▸ Create ▸ Page from SVG: a new page of the drawing's size at `at` (0-based, past the
+    /// Add a new page of the drawing's size at `at` (0-based, past the
     /// end appends), as one undoable [`Edit::InsertSvgPage`]. The box is the whole new page.
     pub fn insert_svg_page(&mut self, id: DocId, at: usize, name: String, bytes: Arc<Vec<u8>>) -> Result<SvgPlaced, EditError> {
         self.placed_svg(id, Edit::InsertSvgPage { at, name, bytes })

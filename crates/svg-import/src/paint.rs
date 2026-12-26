@@ -26,6 +26,9 @@ const MAX_PATTERN_DEPTH: usize = 4;
 /// over. Equal keys give equal functions, so one is written however many shapes use it.
 pub(super) type FunctionKey = (Vec<u64>, Option<(i64, i64, bool)>);
 
+/// Budget bytes charged per gradient stop each time a gradient is used.
+const STOP_COST: usize = 32;
+
 #[derive(Clone, Copy)]
 enum Kind {
     Linear { x1: f64, y1: f64, x2: f64, y2: f64 },
@@ -73,6 +76,8 @@ impl Emitter {
         canvas: &Canvas,
     ) -> Result<(ObjRef, f32, Option<Object>), SvgImportError> {
         let (base, kind) = gradient_kind(paint).ok_or_else(|| SvgImportError::Svg("a non-gradient paint reached the gradient emitter".into()))?;
+        // Every use rebuilds the stops, so every use pays for them, cached function or not.
+        self.table.charge(base.stops().len().saturating_mul(STOP_COST))?;
         let geom = self.geometry(kind, base.transform(), base.spread_method(), bbox);
         let colours: Vec<(f64, Vec<f64>)> = base
             .stops()
