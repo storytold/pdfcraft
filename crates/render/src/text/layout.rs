@@ -14,15 +14,24 @@ pub(super) struct Flow {
     pub(super) ids: Vec<usize>,
     pub(super) line_of: Vec<u32>,
     pub(super) space_before: Vec<bool>,
+    /// Exclusive end of each block in this flow's own writing frame.
+    pub(super) block_ends: Vec<usize>,
 }
 
 /// Lay out the page's glyphs `ids`, giving each the box at the same position in `rects`.
 pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
-    let (order, line_of, space_before) = arrange(&framed);
+    let Arrangement { order, line_of, space_before, block_ends } = arrange(&framed, usize::MAX);
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
-    Flow { top, quarter, ids, line_of, space_before }
+    Flow { top, quarter, ids, line_of, space_before, block_ends }
+}
+
+/// Rank the main text and the boxes of sideways labels. The boxes at and after `main_count`
+/// are atomic placement items: they stay apart from text lines and cannot continue a column.
+pub(super) fn arrange_placement(glyphs: &[Drawn], ids: &[usize], rects: Vec<[f32; 4]>, main_count: usize) -> Vec<usize> {
+    let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
+    arrange(&framed, main_count).order.into_iter().filter_map(|k| ids.get(k).copied()).collect()
 }
 
 /// Boxes for a run of glyphs set along a curve: each glyph's box along its own direction, placed
@@ -202,7 +211,7 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 ///    several lines does so only after a one-line block narrower than [`SAME_LINE_GAP`] heights (a
 ///    label): beside a wider one, or the last line of a column, it is the next column.
 pub fn layout(glyphs: Vec<TextGlyph>) -> PageText {
-    let (order, line_of, space_before) = arrange(&glyphs);
+    let Arrangement { order, line_of, space_before, .. } = arrange(&glyphs, usize::MAX);
     let mut slots: Vec<Option<TextGlyph>> = glyphs.into_iter().map(Some).collect();
     // Each glyph is emitted exactly once.
     let glyphs = order.iter().filter_map(|i| slots.get_mut(*i).and_then(Option::take)).collect();
@@ -327,10 +336,22 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
     keep
 }
 
+#[derive(Default)]
+struct Arrangement {
+    order: Vec<usize>,
+    line_of: Vec<u32>,
+    space_before: Vec<bool>,
+    block_ends: Vec<usize>,
+}
+
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
-    let keep = glyphs_without_redraws(glyphs);
-    let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
+/// Keep the block boundaries so a turned flow can place its labels as units.
+fn arrange(glyphs: &[TextGlyph], isolated_from: usize) -> Arrangement {
+    // Placement items are synthetic boxes, so only text glyphs take part in redraw detection.
+    let keep = glyphs_without_redraws(&glyphs[..isolated_from.min(glyphs.len())]);
+    let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep.get(*i).copied().unwrap_or(true)).collect();
+    let isolated = |i: usize| kept[i] >= isolated_from;
+    let isolated_seg = |s: &Seg| isolated(s.first.start);
     let glyphs: Vec<&TextGlyph> = kept.iter().map(|i| &glyphs[*i]).collect();
     let n = glyphs.len();
     if n == 0 {
@@ -348,25 +369,26 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     for i in 0..n {
         let g = glyphs[i].rect;
         let hi = height(i);
-        let cont = segs.last().is_some_and(|s| {
-            let Some(last) = s.first.end.checked_sub(1) else { return false };
-            // A glyph after a combining mark continues from the mark's letter, and a mark on that letter's cluster
-            // stays on its line even when drawn raised or lowered by up to an em (`MARK_RISE`).
-            let p = anchor.get(last).copied().unwrap_or(last);
-            if rides_on_cluster(&glyphs, last, p, glyphs[i]) && (cy(i) - cy(p)).abs() < height(p) * MARK_RISE {
-                return true;
-            }
-            let ph = height(p).min(hi);
-            let sh = s.h.min(hi);
-            let gap = g[0] - glyphs[p].rect[2];
-            // A sub- or superscript is a smaller glyph on a shifted baseline: its em box centre sits off the line by
-            // more than half its own height, but by less than half the height of the full-size glyph beside it.
-            let centre_limit = if gap.abs() < ph { height(p).max(hi) * 0.5 } else { ph * 0.5 };
-            let same_line = ((cy(i) - cy(p)).abs() < centre_limit && gap < ph * 3.0)
-                || ((cy(i) - s.cy()).abs() < sh * 0.3 && (s.h / hi - 1.0).abs() < 0.35 && gap < sh * 3.0);
-            let on_seg = gap < s.h * 1.2 && (is_script_on(&s.bbox, s.h, &g, hi) || is_script_on(&g, hi, &s.bbox, s.h));
-            (same_line || on_seg) && g[0] > glyphs[p].rect[0] - sh * 2.0
-        });
+        let cont = !isolated(i)
+            && segs.last().is_some_and(|s| {
+                let Some(last) = s.first.end.checked_sub(1) else { return false };
+                // A glyph after a combining mark continues from the mark's letter, and a mark on that letter's cluster
+                // stays on its line even when drawn raised or lowered by up to an em (`MARK_RISE`).
+                let p = anchor.get(last).copied().unwrap_or(last);
+                if rides_on_cluster(&glyphs, last, p, glyphs[i]) && (cy(i) - cy(p)).abs() < height(p) * MARK_RISE {
+                    return true;
+                }
+                let ph = height(p).min(hi);
+                let sh = s.h.min(hi);
+                let gap = g[0] - glyphs[p].rect[2];
+                // A sub- or superscript is a smaller glyph on a shifted baseline: its em box centre sits off the line by
+                // more than half its own height, but by less than half the height of the full-size glyph beside it.
+                let centre_limit = if gap.abs() < ph { height(p).max(hi) * 0.5 } else { ph * 0.5 };
+                let same_line = ((cy(i) - cy(p)).abs() < centre_limit && gap < ph * 3.0)
+                    || ((cy(i) - s.cy()).abs() < sh * 0.3 && (s.h / hi - 1.0).abs() < 0.35 && gap < sh * 3.0);
+                let on_seg = gap < s.h * 1.2 && (is_script_on(&s.bbox, s.h, &g, hi) || is_script_on(&g, hi, &s.bbox, s.h));
+                (same_line || on_seg) && g[0] > glyphs[p].rect[0] - sh * 2.0
+            });
         let reset = cont && segs.last().is_some_and(|s| restarts_run(&glyphs, s.first.start, i, furthest_progress));
         if cont
             && !reset
@@ -439,6 +461,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                     continue;
                 }
                 let (sa, sb) = (&segs[a], &segs[b]);
+                if isolated_seg(sa) || isolated_seg(sb) {
+                    continue;
+                }
                 let h = sa.h.min(sb.h);
                 let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
                 let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
@@ -461,6 +486,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                             return false;
                         }
                         let sa = &segs[a];
+                        if isolated_seg(sa) || isolated_seg(sb) {
+                            return false;
+                        }
                         let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
                         sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
                             && gap < sa.h * 1.2
@@ -488,9 +516,16 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
     for si in by_top {
         let s = &segs[si];
+        if isolated_seg(s) {
+            blocks.push((vec![si], s.bbox));
+            continue;
+        }
         let target = blocks.iter().position(|(members, bb)| {
             let Some(&m) = members.last() else { return false };
             let last = &segs[m];
+            if isolated_seg(last) {
+                return false;
+            }
             let vgap = s.bbox[1] - last.bbox[3];
             let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
             let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
@@ -524,6 +559,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // The box of a block's first line. Every block is created with one segment, so the block's own box is a fallback
     // that is never used.
     let first_line = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(blocks[b].1, |s| s.bbox);
+    let placement = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).is_some_and(isolated_seg);
     while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
         // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
         // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
@@ -534,6 +570,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
         //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
         //   only touches it, or a small superscript or footnote marker, is not a row).
         let next_in_column = block_order.last().and_then(|&prev| {
+            if placement(prev) {
+                return None;
+            }
             let pb = blocks[prev].1;
             // The gap is measured in the height of the block's last line, which borders it.
             let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
@@ -542,6 +581,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 .iter()
                 .copied()
                 .filter(|&c| {
+                    if placement(c) {
+                        return false;
+                    }
                     let cb = blocks[c].1;
                     let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
                     let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
@@ -591,7 +633,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let mut spaces: Vec<bool> = Vec::new();
     // The segment emitted last, whether it had right-to-left text, and whether its block is that one line.
     let mut last: Option<(usize, bool, bool)> = None;
+    let mut block_ends = Vec::with_capacity(block_order.len());
     for b in block_order {
+        let block_start = order.len();
         for (k, &si) in blocks[b].0.iter().enumerate() {
             place_glyphs(&glyphs, &height, &segs[si], &mut sc);
             let h = segs[si].h;
@@ -686,8 +730,11 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
             line = put_on_line(&mut line_of, &mut space_before, start..order.len(), line, &segs[si], joined);
             last = Some((si, has_rtl, blocks[b].0.len() == 1));
         }
+        if block_start < order.len() {
+            block_ends.push(order.len());
+        }
     }
-    (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+    Arrangement { order: order.into_iter().map(|i| kept[i]).collect(), line_of, space_before, block_ends }
 }
 
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line

@@ -2772,6 +2772,41 @@ fn turned_text_keeps_its_place_in_the_reading_order() {
 }
 
 #[test]
+fn sideways_table_header_lines_read_together_in_column_order() {
+    // Two tables with the same sideways headers. Column A is two lines, B one, and C two.
+    // Their different lengths and offsets should not change which label a line belongs to.
+    for degrees in [90.0, -90.0] {
+        let mut ops = "BT /F1 12 Tf 50 390 Td (Report of the measurements of every test subject) Tj ET\n".to_string();
+        for (row, bottom) in [240.0, 75.0].into_iter().enumerate() {
+            let y = if degrees > 0.0 { bottom } else { bottom + 88.0 };
+            let line_x = if degrees > 0.0 { 14.0 } else { -14.0 };
+            let first_x = if degrees > 0.0 { 105.0 } else { 119.0 };
+            let last_x = if degrees > 0.0 { 245.0 } else { 259.0 };
+            for (x, offset, label) in [
+                (last_x + line_x, 7.0, "short"),
+                (first_x, 0.0, "Length of sample"),
+                (175.0, 11.0, "Mass"),
+                (last_x, 0.0, "Temperature"),
+                (first_x + line_x, 4.0, "in metres"),
+            ] {
+                ops += &turned(degrees, 1, 10.0, x, y + offset, &format!("({label}) Tj"));
+            }
+            ops += &format!("BT /F1 10 Tf 50 {} Td (ID) Tj 1 0 0 1 300 {} Tm (Notes) Tj ET\n", bottom + 45.0, bottom + 45.0);
+            ops +=
+                &format!("BT /F1 12 Tf 50 {} Td (Measurements for table {} and its complete five columns of data) Tj ET\n", bottom - 16.0, row + 1);
+        }
+        ops += "BT /F1 12 Tf 50 25 Td (End of the repeated measurement data on this page) Tj ET\n";
+        let text = page_text(&ops);
+        let labels = "ID\nLength of sample\nin metres\nMass\nTemperature\nshort\nNotes";
+        let first = text.find(labels).unwrap_or_else(|| panic!("{degrees}: {text}"));
+        let second = text.rfind(labels).unwrap();
+        let first_body = text.find("Measurements for table 1").unwrap();
+        let second_body = text.find("Measurements for table 2").unwrap();
+        assert!(first < first_body && first_body < second && second < second_body, "{degrees}: {text}");
+    }
+}
+
+#[test]
 fn turned_glyphs_keep_their_shape_and_direction() {
     // 30° counter-clockwise on the page is 30° up from the x axis in view space (y down).
     let pdf = text_page(&(turned(30.0, 1, 20.0, 100.0, 100.0, "(Ab) Tj") + "BT /F1 20 Tf 1 0 0.5 1 100 300 Tm (Ab) Tj ET"));

@@ -1,4 +1,4 @@
-use super::layout::{Flow, along_baseline, arrange_flow, compatible, continues, from_upright, to_upright, union, unrolled};
+use super::layout::{Flow, along_baseline, arrange_flow, arrange_placement, compatible, continues, from_upright, to_upright, union, unrolled};
 use super::{
     Affine, BezPath, BlendMode, ClipPath, Context, Device, Glyph, GlyphDrawMode, HashMap, Image, InterpreterCache, InterpreterSettings,
     InterpreterWarning, PageText, Paint, PathDrawMode, Pdf, Rect, Shape, SoftMask, TextFilter, TextGlyph, TransformExt, interpret_page,
@@ -874,7 +874,7 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
             if Some(fi) == main {
                 let at = placed(&flow.ids[k..end]);
                 while let Some(l) = inline.next_if(|l| l.at < at) {
-                    emit(&mut text, &l.ids, &vec![0; l.ids.len()], &l.space_before, l.quarter);
+                    emit(&mut text, &l.ids, &l.line_of, &l.space_before, l.quarter);
                 }
             }
             emit(&mut text, &flow.ids[k..end], &vec![0; end - k], &flow.space_before[k..end], flow.quarter);
@@ -882,7 +882,7 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
         }
         if Some(fi) == main {
             for l in inline.by_ref() {
-                emit(&mut text, &l.ids, &vec![0; l.ids.len()], &l.space_before, l.quarter);
+                emit(&mut text, &l.ids, &l.line_of, &l.space_before, l.quarter);
             }
         }
     }
@@ -893,11 +893,45 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
     Ok(text)
 }
 
-/// A line turned a quarter from the page's main text, read in place among it.
+/// Sideways labels in the same row can have very different lengths. Give their placement
+/// boxes a shared vertical span, so even a short upright or sideways label reads in the
+/// same row. Only join boxes sharing a common vertical band; a long label crossing two
+/// separated rows must not bridge them.
+fn align_label_rows(boxes: &mut [[f32; 4]]) {
+    let mut order: Vec<_> = (0..boxes.len()).collect();
+    order.sort_by(|&a, &b| boxes[a][1].total_cmp(&boxes[b][1]));
+    let mut start = 0;
+    while start < order.len() {
+        let first = boxes[order[start]];
+        let (top, mut bottom) = (first[1], first[3]);
+        let (mut band_top, mut band_bottom) = (top, bottom);
+        let mut end = start + 1;
+        for &i in &order[end..] {
+            let b = boxes[i];
+            let overlap = band_bottom.min(b[3]) - band_top.max(b[1]);
+            let shorter = (band_bottom - band_top).min(b[3] - b[1]);
+            if overlap <= shorter * 0.5 {
+                break;
+            }
+            band_top = band_top.max(b[1]);
+            band_bottom = band_bottom.min(b[3]);
+            bottom = bottom.max(b[3]);
+            end += 1;
+        }
+        for &i in &order[start..end] {
+            boxes[i][1] = top;
+            boxes[i][3] = bottom;
+        }
+        start = end;
+    }
+}
+
+/// A block of lines turned a quarter from the page's main text, read in place among it.
 struct InPlace {
-    /// Where laying it out with the main text puts its first glyph.
+    /// Where laying its box out with the main text puts it.
     at: usize,
     ids: Vec<usize>,
+    line_of: Vec<u32>,
     space_before: Vec<bool>,
     /// The quarter turn of the flow it came from.
     quarter: Option<u8>,
@@ -905,11 +939,11 @@ struct InPlace {
 
 /// Takes out of `flows` the lines that are turned a quarter from the page's main text (the unturned flow, when it
 /// holds more glyphs than any other) and sit inside that text's area: a label set upwards beside a row, a turned
-/// table heading. Each is placed where laying it out among the main text, by its box on the page, puts its first
-/// glyph, rather than after all the main text. Lines outside the area (a stamp in the margin) and every other flow
-/// keep their place, as does a page whose main text is vertical.
+/// table heading. Lines of the same block in their writing frame stay together. The block's box is placed among
+/// the main text as a unit, so the lines of different sideways labels cannot interleave. Lines outside the area
+/// (a stamp in the margin) and every other flow keep their place, as does a page whose main text is vertical.
 ///
-/// Returns the main flow's index, the lines in place order, and each glyph's place in that layout.
+/// Returns the main flow's index, the blocks in place order, and the main glyphs' places in that layout.
 fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>, std::iter::Peekable<std::vec::IntoIter<InPlace>>, Vec<usize>) {
     let nothing = || (None, Vec::new().into_iter().peekable(), Vec::new());
     let Some((main, size)) = flows.iter().enumerate().find(|(_, f)| f.quarter == Some(0)).map(|(i, f)| (i, f.ids.len())) else { return nothing() };
@@ -925,22 +959,42 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
         b
     };
     let Some(area) = flows.get(main).map(|f| bounds(&f.ids)) else { return nothing() };
-    let mut lines = Vec::new();
+    let mut labels: Vec<InPlace> = Vec::new();
     for (fi, flow) in flows.iter_mut().enumerate() {
         // Upside-down text (a half turn) is not turned a quarter, and keeps its own flow.
         if fi == main || !matches!(flow.quarter, Some(1 | 3)) {
             continue;
         }
         let (mut ids, mut line_of, mut space_before) = (Vec::new(), Vec::new(), Vec::new());
+        let mut block_ends = flow.block_ends.iter().copied().peekable();
+        let mut continuing = false;
         let mut k = 0;
         while let Some(&line) = flow.line_of.get(k) {
+            while block_ends.next_if(|&end| end <= k).is_some() {
+                continuing = false;
+            }
             let end = flow.line_of.get(k..).and_then(|rest| rest.iter().position(|l| *l != line)).map_or(flow.line_of.len(), |n| k + n);
             let (Some(line_ids), Some(line_spaces)) = (flow.ids.get(k..end), flow.space_before.get(k..end)) else { break };
             let b = bounds(line_ids);
             let (cx, cy) = ((b[0] + b[2]) / 2.0, (b[1] + b[3]) / 2.0);
             if (area[0]..=area[2]).contains(&cx) && (area[1]..=area[3]).contains(&cy) {
-                lines.push(InPlace { at: usize::MAX, ids: line_ids.to_vec(), space_before: line_spaces.to_vec(), quarter: flow.quarter });
+                if continuing && let Some(label) = labels.last_mut() {
+                    let next = label.line_of.last().copied().unwrap_or(0).saturating_add(1);
+                    label.ids.extend_from_slice(line_ids);
+                    label.line_of.extend(std::iter::repeat_n(next, line_ids.len()));
+                    label.space_before.extend_from_slice(line_spaces);
+                } else {
+                    labels.push(InPlace {
+                        at: usize::MAX,
+                        ids: line_ids.to_vec(),
+                        line_of: vec![0; line_ids.len()],
+                        space_before: line_spaces.to_vec(),
+                        quarter: flow.quarter,
+                    });
+                }
+                continuing = true;
             } else {
+                continuing = false;
                 ids.extend_from_slice(line_ids);
                 line_of.extend(std::iter::repeat_n(line, line_ids.len()));
                 space_before.extend_from_slice(line_spaces);
@@ -948,22 +1002,29 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
             k = end;
         }
         (flow.ids, flow.line_of, flow.space_before) = (ids, line_of, space_before);
+        flow.block_ends.clear();
     }
-    if lines.is_empty() {
+    if labels.is_empty() {
         return nothing();
     }
-    let ids: Vec<usize> =
-        flows.get(main).map_or(&[][..], |f| &f.ids[..]).iter().copied().chain(lines.iter().flat_map(|l| l.ids.iter().copied())).collect();
-    let rects = ids.iter().map(|&i| rect(i)).collect();
+    let mut ids = flows[main].ids.clone();
+    let main_count = ids.len();
+    let mut rects: Vec<_> = ids.iter().map(|&i| rect(i)).collect();
+    // One representative glyph and the whole label's view-space box take part in the main
+    // layout. Its real glyphs, lines and word gaps are emitted from the original turned flow.
+    let mut label_boxes: Vec<_> = labels.iter().map(|label| bounds(&label.ids)).collect();
+    align_label_rows(&mut label_boxes);
+    ids.extend(labels.iter().map(|label| label.ids[0]));
+    rects.extend(label_boxes);
     let mut place = vec![usize::MAX; glyphs.len()];
-    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0)).ids.into_iter().enumerate() {
+    for (r, i) in arrange_placement(glyphs, &ids, rects, main_count).into_iter().enumerate() {
         if let Some(p) = place.get_mut(i) {
             *p = r;
         }
     }
-    for l in &mut lines {
-        l.at = l.ids.iter().filter_map(|&i| place.get(i).copied()).min().unwrap_or(usize::MAX);
+    for label in &mut labels {
+        label.at = place[label.ids[0]];
     }
-    lines.sort_by_key(|l| l.at);
-    (Some(main), lines.into_iter().peekable(), place)
+    labels.sort_by_key(|l| l.at);
+    (Some(main), labels.into_iter().peekable(), place)
 }
