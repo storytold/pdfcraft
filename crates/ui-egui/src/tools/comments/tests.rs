@@ -120,16 +120,20 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     // Deleting A takes its pop-up and the reply to it: the comment and B move up two places.
     let after = vec![listed(0, 0, "comment", None), listed(0, 1, "B", Some((0, 0))), listed(1, 0, "other page", None)];
     let gone = (0, 0);
-    assert_eq!(after_delete(&before, &after, gone, (0, 2)), Some((0, 0)), "the comment");
-    assert_eq!(after_delete(&before, &after, gone, (0, 3)), Some((0, 1)), "the other reply");
-    assert_eq!(after_delete(&before, &after, gone, (0, 4)), None, "the reply to A went with it");
-    assert_eq!(after_delete(&before, &after, gone, gone), None, "the deleted one");
-    assert_eq!(after_delete(&before, &after, gone, (1, 0)), Some((1, 0)), "another page keeps its places");
+    assert_eq!(after_delete(&before, &after, &[gone], (0, 2)), Some((0, 0)), "the comment");
+    assert_eq!(after_delete(&before, &after, &[gone], (0, 3)), Some((0, 1)), "the other reply");
+    assert_eq!(after_delete(&before, &after, &[gone], (0, 4)), None, "the reply to A went with it");
+    assert_eq!(after_delete(&before, &after, &[gone], gone), None, "the deleted one");
+    assert_eq!(after_delete(&before, &after, &[gone], (1, 0)), Some((1, 0)), "another page keeps its places");
+    // Two deleted at once, one of them on the other page.
+    let left = vec![listed(0, 0, "comment", None)];
+    let both = [(0, 0), (0, 3), (1, 0)];
+    assert_eq!([(0, 2), (0, 3), (0, 4), (1, 0)].map(|k| after_delete(&before, &left, &both, k)), [Some((0, 0)), None, None, None]);
     // The page lost more than A and its replies: nothing is guessed.
-    assert_eq!(after_delete(&before, &after[..1], gone, (0, 2)), None);
+    assert_eq!(after_delete(&before, &after[..1], &[gone], (0, 2)), None);
     // Another annotation in the comment's place.
     let changed = vec![listed(0, 0, "something else", None), listed(0, 1, "B", Some((0, 0)))];
-    assert_eq!(after_delete(&before, &changed, gone, (0, 2)), None);
+    assert_eq!(after_delete(&before, &changed, &[gone], (0, 2)), None);
 
     let info = DocInfo { annotations: before.clone(), ..Default::default() };
     let moved = DocInfo { annotations: after.clone(), ..Default::default() };
@@ -137,14 +141,14 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     let mut view = CommentView::from_info(&info);
     view.select_only((0, 2));
     view.panel.editing = Some((thread((0, 3)), 0, "typed".into()));
-    view.annotation_deleted(&before, &moved, gone);
+    view.annotation_deleted(&before, &moved, &[gone]);
     view.document_changed(&moved);
     assert_eq!(view.selection(), vec![(0, 0)], "the selection follows");
     let (editing, _, text) = view.panel.editing.clone().expect("the editor stays open");
     assert_eq!((bridge::key_of(AnnotationId(editing.0)), text.as_str()), ((0, 1), "typed"), "the editor follows");
     let mut view = CommentView::from_info(&info);
     view.panel.editing = Some((thread((0, 4)), 0, "typed".into()));
-    view.annotation_deleted(&before, &moved, gone);
+    view.annotation_deleted(&before, &moved, &[gone]);
     assert_eq!(view.panel.editing, None, "the editor closes with the reply it was open on");
 }
 
@@ -483,6 +487,7 @@ fn stale_comment_state_is_cleared_and_delete_never_hits_non_comment_slots() {
     let map = page_map(&placed, &shifted, 0);
     let prefs = CommentPrefs::default();
     for bad_index in [0, 2] {
+        view.session.comments.select_only((0, bad_index));
         let edit = bridge::edit(AnnotationEdit::Delete(vec![bridge::id_of(0, bad_index)]), &map, &mut view.session.comments, &shifted, &prefs);
         assert_eq!(edit, None, "index {bad_index} must not emit DeleteAnnotation");
     }

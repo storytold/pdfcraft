@@ -1,4 +1,4 @@
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use craft::review::AnnotationEdit;
 use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
@@ -365,11 +365,11 @@ impl CommentView {
         }
     }
 
-    /// The annotation at `gone` was just deleted; `before` and `info` hold the document's
+    /// The annotations at `gone` were just deleted; `before` and `info` hold the document's
     /// annotations until then and now. The selection and the inline editor stay on what they
     /// were on, where it now is (deleting a reply keeps its comment selected), and close when it
     /// went too.
-    pub(crate) fn annotation_deleted(&mut self, before: &[Annotation], info: &DocInfo, gone: (usize, usize)) {
+    pub(crate) fn annotation_deleted(&mut self, before: &[Annotation], info: &DocInfo, gone: &[(usize, usize)]) {
         let after = &info.annotations;
         let moved = |k: (usize, usize)| after_delete(before, after, gone, k);
         let selected: Vec<_> = std::mem::take(&mut self.tool.selected)
@@ -436,20 +436,22 @@ impl CommentView {
     }
 }
 
-/// Where the annotation at `keep` is once the one at `gone` was deleted, or `None` when it went
-/// with it. Deleting takes the annotation's replies (at any depth) and pop-ups out of its page's
+/// Where the annotation at `keep` is once those at `gone` were deleted, or `None` when it went
+/// with them. Deleting takes an annotation's replies (at any depth) and pop-ups out of its page's
 /// `/Annots` (`pdfcraft_annot::delete_annotation`), and everything after them moves up, so `keep`
 /// is found by its place among the page's annotations that stay. When the page lost other
 /// annotations than those, or the one in that place reads differently, it is not guessed at.
-pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: (usize, usize), keep: (usize, usize)) -> Option<(usize, usize)> {
-    if keep == gone {
-        return None;
-    }
-    if keep.0 != gone.0 {
+pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: &[(usize, usize)], keep: (usize, usize)) -> Option<(usize, usize)> {
+    let page = keep.0;
+    let tops: HashSet<usize> = gone.iter().filter(|g| g.0 == page).map(|g| g.1).collect();
+    if tops.is_empty() {
         return Some(keep);
     }
-    let (old, new) = (on_page(before, gone.0), on_page(after, gone.0));
-    let goes = in_thread(&old, gone);
+    if tops.contains(&keep.1) {
+        return None;
+    }
+    let (old, new) = (on_page(before, page), on_page(after, page));
+    let goes = in_threads(&old, page, &tops);
     let stays: Vec<&Annotation> = old.iter().copied().filter(|a| !goes(a.index)).collect();
     if stays.len() != new.len() {
         return None;
@@ -460,16 +462,16 @@ pub(super) fn after_delete(before: &[Annotation], after: &[Annotation], gone: (u
     same.then_some((now.page, now.index))
 }
 
-/// Whether the annotation at an index on `top`'s page is `top` or a reply to it at any depth:
-/// what deleting `top` takes along. `page` is that page's listed annotations. Only replies on the
-/// page go with it (`pdfcraft_annot::delete_annotation` follows `/IRT` through the page's
-/// `/Annots`).
-fn in_thread(page: &[&Annotation], top: (usize, usize)) -> impl Fn(usize) -> bool {
-    let parents: HashMap<usize, usize> = page.iter().filter_map(|a| a.parent.filter(|p| p.0 == top.0).map(|p| (a.index, p.1))).collect();
+/// Whether the annotation at an index on page `page` is one of `tops` or a reply to it at any
+/// depth: what deleting `tops` takes along. `listed` is that page's listed annotations. Only
+/// replies on the page go along (`pdfcraft_annot::delete_annotation` follows `/IRT` through the
+/// page's `/Annots`).
+fn in_threads(listed: &[&Annotation], page: usize, tops: &HashSet<usize>) -> impl Fn(usize) -> bool {
+    let parents: HashMap<usize, usize> = listed.iter().filter_map(|a| a.parent.filter(|p| p.0 == page).map(|p| (a.index, p.1))).collect();
     move |mut i: usize| {
         // `link_replies` settles every chain within 64 steps.
         for _ in 0..=64 {
-            if i == top.1 {
+            if tops.contains(&i) {
                 return true;
             }
             let Some(&up) = parents.get(&i) else { return false };

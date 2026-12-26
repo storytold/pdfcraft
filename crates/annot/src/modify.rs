@@ -4,13 +4,14 @@ use super::create::{
 };
 use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
-use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
+use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, page_refs, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
-    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
-    Shape, Style, StyleChange, TextReplacement,
+    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, InkErasure, LineEnding, Markup, Meta, NewAnnotation,
+    ReviewState, Rgb, Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
+use std::collections::{BTreeMap, BTreeSet};
 use std::sync::Arc;
 
 use pdfcraft_fonts::Std14;
@@ -134,32 +135,67 @@ pub(crate) fn touch(d: &mut Dict, meta: &Meta) {
 /// loses its `/IRT` ([`release_members`]). Replace Text's strikeout and caret are one comment and
 /// go together from either ([`own_deletion`]).
 pub fn delete_annotation(doc: &mut Document, page: usize, index: usize) -> Result<(), AnnotError> {
-    let index = deleted_index(doc, page, index)?;
-    lift_annotation(doc, page, index)?;
-    // Not in lift_annotation: a drag preview lifts on a throwaway copy and must not log a repair.
-    let p = page_ref(doc, page)?;
-    change_annots(doc, p, annots(doc, p))
+    delete_annotations(doc, &[(page, index)])
+}
+
+/// An `/Annots` list, the pages picked on that list it, and the entries picked.
+struct PickedList {
+    pages: BTreeSet<ObjRef>,
+    entries: Vec<Object>,
+    picked: HashSet<usize>,
+}
+
+/// [`delete_annotation`] for several comments, given by page and `/Annots` index. What goes is
+/// settled for all of them before anything does, so a reply or pop-up taken along moves no index
+/// still to be read. Refused, changing nothing, when one of them can't be deleted.
+pub fn delete_annotations(doc: &mut Document, targets: &[(usize, usize)]) -> Result<(), AnnotError> {
+    let pages = page_refs(doc)?;
+    // By the object `set_annots` writes the list to: pages can share one `/Annots` array.
+    let mut lists: BTreeMap<ObjRef, PickedList> = BTreeMap::new();
+    for &(page, index) in targets {
+        let p = *pages.get(page).ok_or(AnnotError::NoSuchPage(page))?;
+        let shared = doc.get(p).as_dict().and_then(|d| d.reference(b"Annots")).filter(|r| doc.get(*r).as_array().is_some());
+        let list = lists.entry(shared.unwrap_or(p)).or_insert_with(|| PickedList {
+            pages: BTreeSet::new(),
+            entries: annots(doc, p),
+            picked: HashSet::new(),
+        });
+        list.pages.insert(p);
+        list.picked.insert(deleted_index(doc, &list.entries, page, index)?);
+    }
+    let settled = lists
+        .into_values()
+        .map(|list| doomed_unlocked(doc, &list.entries, &list.picked).map(|going| (list, going)))
+        .collect::<Result<Vec<_>, _>>()?;
+    for (list, going) in settled {
+        let kept = without(doc, &list.entries, &list.picked, &going)?;
+        // Not in lift_annotation: a drag preview lifts on a throwaway copy and must not log a repair.
+        for page in list.pages {
+            change_annots(doc, page, kept.clone())?;
+        }
+    }
+    Ok(())
 }
 
 /// Whether [`delete_annotation`] deletes the annotation at `(page, index)`, or why not, without
 /// changing anything: what a Delete command asks before it is offered. It is refused while the
 /// annotation is locked, or a reply that would go with it is.
 pub fn deletable(doc: &Document, page: usize, index: usize) -> Result<(), AnnotError> {
-    deleted_index(doc, page, index).map(|_| ())
+    let list = annots(doc, page_ref(doc, page)?);
+    let index = deleted_index(doc, &list, page, index)?;
+    doomed_unlocked(doc, &list, &HashSet::from([index])).map(|_| ())
 }
 
-/// [`deletable`], returning the index [`delete_annotation`] deletes from: the caret for Replace
-/// Text's strikeout, else `index`.
-fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, AnnotError> {
-    let list = annots(doc, page_ref(doc, page)?);
-    let mut target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    let mut index = index;
+/// The index in `list` (the `/Annots` of `page`) that deleting the comment at `index` starts
+/// from: the caret for Replace Text's strikeout, else `index`. Refused while it is locked.
+fn deleted_index(doc: &Document, list: &[Object], page: usize, index: usize) -> Result<usize, AnnotError> {
+    let target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
     let target_obj = target.as_ref().map_or_else(|| doc.resolve(target), |r| doc.get(super::info::final_ref(doc, r)));
     if !target_obj.as_dict().is_some_and(super::lookup::is_comment_dict) {
         return Err(AnnotError::NoSuchAnnotation { page, index });
     }
-    if let Some(r) = target.as_ref() {
-        unlocked(doc, r)?;
+    if target_obj.as_dict().is_some_and(|d| annotation_flags(doc, d) & FLAG_LOCKED != 0) {
+        return Err(AnnotError::Invalid("the comment is locked".into()));
     }
     // Replace Text is one comment: its strikeout goes with its caret, the group's primary, and
     // the caret with it, as Acrobat deletes the pair from either.
@@ -168,25 +204,48 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
         .as_dict()
         .filter(|d| is_group_subordinate(d) && !own_deletion(doc, d))
         .and_then(|d| d.reference(b"IRT"))
-        .and_then(|irt| list.iter().enumerate().find(|(_, e)| e.as_ref() == Some(irt)));
-    if let Some((i, e)) = caret {
-        (target, index) = (e, i);
+        .and_then(|irt| list.iter().position(|e| e.as_ref() == Some(irt)).map(|i| (i, irt)));
+    let Some((caret, r)) = caret else { return Ok(index) };
+    if holds_back(doc, &annot_dict(doc, r)) {
+        return Err(AnnotError::Invalid(GROUP_LOCKED.into()));
     }
-    let doomed = with_replies_and_popups(doc, &list, seed(doc, target));
-    // A locked reply can't be deleted on its own, so it doesn't go with the comment or reply it
-    // answers either (ISO 32000-2 §12.5.3, Table 167: Locked); nor does the other half of Replace
-    // Text. Pop-ups follow their comment.
-    for (i, e) in list.iter().enumerate().filter(|(i, e)| (*i != index || caret.is_some()) && goes_with(doc, e, &doomed)) {
+    Ok(caret)
+}
+
+const GROUP_LOCKED: &str = "a comment in its group is locked";
+
+/// Whether the annotation `d` refuses to go with the comment picked. A locked reply can't be
+/// deleted on its own, so it doesn't go with the comment or reply it answers either (ISO 32000-2
+/// §12.5.3, Table 167: Locked); nor does the other half of Replace Text. Pop-ups follow their
+/// comment.
+fn holds_back(doc: &Document, d: &Dict) -> bool {
+    d.name(b"Subtype") != Some(b"Popup".as_slice()) && annotation_flags(doc, d) & FLAG_LOCKED != 0
+}
+
+/// What goes with the comments `picked` in `list` ([`with_replies_and_popups`]), unless one of
+/// those [holds it back](holds_back).
+fn doomed_unlocked(doc: &Document, list: &[Object], picked: &HashSet<usize>) -> Result<HashSet<ObjRef>, AnnotError> {
+    let doomed = with_replies_and_popups(doc, list, seeds(doc, list, picked));
+    for (_, e) in list.iter().enumerate().filter(|(i, e)| !picked.contains(i) && goes_with(doc, e, &doomed)) {
         let obj = doc.resolve(e);
-        if let Some(d) = obj.as_dict().filter(|d| d.name(b"Subtype") != Some(b"Popup".as_slice()))
-            && annotation_flags(doc, d) & FLAG_LOCKED != 0
-        {
-            let grouped = is_group_subordinate(d) || caret.is_some_and(|(c, _)| c == i);
-            let what = if grouped { "a comment in its group is locked" } else { "a reply to it is locked" };
+        if let Some(d) = obj.as_dict().filter(|d| holds_back(doc, d)) {
+            let what = if is_group_subordinate(d) { GROUP_LOCKED } else { "a reply to it is locked" };
             return Err(AnnotError::Invalid(what.into()));
         }
     }
-    Ok(index)
+    Ok(doomed)
+}
+
+/// What deleting the entries of `list` at `picked` starts from ([`seed`]).
+fn seeds(doc: &Document, list: &[Object], picked: &HashSet<usize>) -> Vec<ObjRef> {
+    picked.iter().filter_map(|i| list.get(*i)).flat_map(|e| seed(doc, e)).collect()
+}
+
+/// `list` without the entries at `picked` and what goes with them (`going`), the group members
+/// that stay released ([`release_members`]).
+fn without(doc: &mut Document, list: &[Object], picked: &HashSet<usize>, going: &HashSet<ObjRef>) -> Result<Vec<Object>, pdfcraft_cos::CosError> {
+    let kept = list.iter().enumerate().filter(|(i, e)| !picked.contains(i) && !goes_with(doc, e, going)).map(|(_, e)| e.clone()).collect();
+    release_members(doc, kept, going)
 }
 
 /// Take the annotation at `(page, index)` out of its page with its pop-up and replies, as
@@ -195,10 +254,12 @@ fn deleted_index(doc: &Document, page: usize, index: usize) -> Result<usize, Ann
 pub fn lift_annotation(doc: &mut Document, page: usize, index: usize) -> Result<(), AnnotError> {
     let p = page_ref(doc, page)?;
     let list = annots(doc, p);
-    let target = list.get(index).ok_or(AnnotError::NoSuchAnnotation { page, index })?;
-    let doomed = with_replies_and_popups(doc, &list, seed(doc, target));
-    let kept: Vec<Object> = list.iter().enumerate().filter(|(i, e)| *i != index && !goes_with(doc, e, &doomed)).map(|(_, e)| e.clone()).collect();
-    let kept = release_members(doc, kept, &doomed)?;
+    if index >= list.len() {
+        return Err(AnnotError::NoSuchAnnotation { page, index });
+    }
+    let picked = HashSet::from([index]);
+    let doomed = with_replies_and_popups(doc, &list, seeds(doc, &list, &picked));
+    let kept = without(doc, &list, &picked, &doomed)?;
     Ok(set_annots(doc, p, kept)?)
 }
 
@@ -1716,6 +1777,35 @@ pub fn add_text_replacement(doc: &mut Document, replacement: TextReplacement<'_>
 /// of `path`, splitting strokes where they are cut. A drawing with nothing left is deleted.
 /// Returns whether anything was erased.
 pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]], radius: f64, meta: &Meta) -> Result<bool, AnnotError> {
+    let left = rub_out(doc, page, index, path, radius, meta)?;
+    if left == Left::Nothing {
+        delete_annotation(doc, page, index)?;
+    }
+    Ok(left != Left::All)
+}
+
+/// [`erase_ink`] for one pass over several drawings. Those with nothing left are deleted together
+/// at the end ([`delete_annotations`]), so none of the indexes given moves before it is read.
+pub fn erase_inks(doc: &mut Document, drawings: &[InkErasure], meta: &Meta) -> Result<(), AnnotError> {
+    let mut emptied = Vec::new();
+    for e in drawings {
+        if rub_out(doc, e.page, e.index, &e.path, e.radius, meta)? == Left::Nothing {
+            emptied.push((e.page, e.index));
+        }
+    }
+    delete_annotations(doc, &emptied)
+}
+
+/// How much of a drawing the eraser left.
+#[derive(PartialEq)]
+enum Left {
+    All,
+    Part,
+    Nothing,
+}
+
+/// [`erase_ink`], leaving a drawing it empties as it is for the caller to delete.
+fn rub_out(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]], radius: f64, meta: &Meta) -> Result<Left, AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
@@ -1781,11 +1871,10 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         }
     }
     if !erased {
-        return Ok(false);
+        return Ok(Left::All);
     }
     if kept.is_empty() {
-        delete_annotation(doc, page, index)?;
-        return Ok(true);
+        return Ok(Left::Nothing);
     }
     // The retained runs are stored as the new `/InkList`: past the cap, writing them would leave a
     // drawing that later `resize_ink` and `erase_ink` refuse to read.
@@ -1801,5 +1890,5 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         touch(d, meta);
     })?;
     set_appearance(doc, r)?;
-    Ok(true)
+    Ok(Left::Part)
 }

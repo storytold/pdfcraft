@@ -4,10 +4,10 @@ use std::sync::Arc;
 
 use crate::{
     AddedContent, AddedText, Background, BorderShape, BoxSpec, EditError, FieldProps, FieldValue, FillMark, Hairlines, HeaderFooter, Hidden,
-    ImageEdit, InitialView, Label, LineEnding, LinkAction, LinkStyle, MarkFile, MarkKind, Markup, NewAnnotation, NewField, NoteIcon, ObjectTarget,
-    PageBox, PrinterMarks, Protection, ReviewState, Rgb, ScaleRequest, Shape, Standard, Style, TabOrder, TransitionSpec, Watermark, a11y, copy_image,
-    decode_data_file, embed_image, field_table, fit_picture, image_content_type, is_xfa_data_file, js, mark_source, measure, model_poster, strip_xfa,
-    unrestricted, xfa, xfa_after_data_change,
+    ImageEdit, InitialView, InkErasure, Label, LineEnding, LinkAction, LinkStyle, MarkFile, MarkKind, Markup, NewAnnotation, NewField, NoteIcon,
+    ObjectTarget, PageBox, PrinterMarks, Protection, ReviewState, Rgb, ScaleRequest, Shape, Standard, Style, TabOrder, TransitionSpec, Watermark,
+    a11y, copy_image, decode_data_file, embed_image, field_table, fit_picture, image_content_type, is_xfa_data_file, js, mark_source, measure,
+    model_poster, strip_xfa, unrestricted, xfa, xfa_after_data_change,
 };
 
 mod labels;
@@ -208,6 +208,11 @@ pub enum Edit {
         page: usize,
         index: usize,
     },
+    /// [`Edit::DeleteAnnotation`] for several comments, each a page and its index there before any
+    /// of them goes, in any order.
+    DeleteAnnotations {
+        targets: Vec<(usize, usize)>,
+    },
     SetAnnotationContents {
         page: usize,
         index: usize,
@@ -226,12 +231,9 @@ pub enum Edit {
         state: ReviewState,
         author: String,
     },
-    /// The Eraser: rub out the parts of drawing `(page, index)` near `path` (user space).
+    /// One pass of the Eraser over `drawings`, each at its index before any of them is emptied.
     EraseInk {
-        page: usize,
-        index: usize,
-        path: Vec<[f64; 2]>,
-        radius: f64,
+        drawings: Vec<InkErasure>,
     },
     /// Replace Text: strike out `quads` and add a grouped caret holding `text`.
     ReplaceText {

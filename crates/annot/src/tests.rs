@@ -2407,6 +2407,38 @@ fn the_eraser_cuts_strokes_and_removes_empty_drawings() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+/// One pass over several drawings: the reply that goes with an emptied one, listed before the
+/// others, moves none of them under the eraser's indexes.
+#[test]
+fn the_eraser_empties_several_drawings_and_leaves_the_rest() {
+    let line = |y: f64| vec![[100.0, y], [300.0, y]];
+    let mut doc = fixture();
+    let ys = [700.0, 600.0, 500.0, 400.0];
+    for (k, y) in ys.iter().enumerate() {
+        add_annotation(&mut doc, &new(0, Shape::Ink { strokes: vec![line(*y)] }), &meta(&format!("ink{k}"))).unwrap();
+    }
+    let index = |doc: &Document, name: &str| list(doc, 0).iter().position(|d| text(d, b"NM") == name).unwrap();
+    let last = index(&doc, "ink3");
+    add_reply(&mut doc, 0, last, "a reply", "Ada", &meta("reply")).unwrap();
+    // The reply comes first in /Annots.
+    let p = page_refs(&doc).unwrap()[0];
+    let mut entries = annots(&doc, p);
+    entries.rotate_right(1);
+    set_annots(&mut doc, p, entries).unwrap();
+    let rub = |doc: &Document, name: &str, path: Vec<[f64; 2]>| InkErasure { page: 0, index: index(doc, name), path, radius: 5.0 };
+    let drawings = [
+        rub(&doc, "ink3", line(ys[3])),
+        rub(&doc, "ink0", line(ys[0])),
+        rub(&doc, "ink1", vec![[200.0, 590.0], [200.0, 610.0]]),
+        rub(&doc, "ink2", vec![[200.0, 10.0]]),
+    ];
+    erase_inks(&mut doc, &drawings, &meta("e")).unwrap();
+    let left = list(&reopen(&doc), 0);
+    let strokes = |name: &str| left.iter().find(|d| text(d, b"NM") == name).map(|d| d.get(b"InkList").unwrap().as_array().unwrap().len());
+    assert_eq!(["ink0", "ink1", "ink2", "ink3"].map(strokes), [None, Some(2), Some(1), None], "two emptied, one cut, one missed");
+    assert_eq!(left.len(), 3, "the reply went with its drawing, the fixture's square stays");
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {
@@ -6221,6 +6253,43 @@ fn summaries_list_only_usable_quads() {
     set_annots(&mut doc, page, entries).unwrap();
     let summary = summaries(&doc).into_iter().find(|a| a.page == 0 && a.index == 0).unwrap();
     assert_eq!(summary.quads, vec![QUAD.map(|v| v as f32)]);
+}
+
+/// Two pages listing one `/Annots` array both lose Apple's copy of their markup when comments
+/// picked on each of them are deleted.
+#[test]
+fn deleting_comments_on_pages_that_share_a_list_drops_both_apple_copies() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R /AAPL:PPK (a) /AAPL:PPKHash (a) >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots 5 0 R /AAPL:PPK (b) /AAPL:PPKHash (b) >>",
+        b"[6 0 R 7 0 R 8 0 R]",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 400 420 420] /Contents (one) >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 300 420 320] /Contents (keep) >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 200 420 220] /Contents (two) >>",
+    ]);
+    delete_annotations(&mut doc, &[(0, 0), (1, 2)]).unwrap();
+    for (n, page) in page_refs(&doc).unwrap().into_iter().enumerate() {
+        assert_eq!(list(&doc, n).iter().map(|d| text(d, b"Contents")).collect::<Vec<_>>(), ["keep"]);
+        assert!([&b"AAPL:PPK"[..], b"AAPL:PPKHash"].iter().all(|k| !doc.get(page).as_dict().unwrap().contains(k)), "page {n}");
+    }
+}
+
+/// A locked comment written inside `/Annots` is refused like a referenced one, alone or with the
+/// comment it answers, and nothing is deleted.
+#[test]
+fn a_locked_inline_comment_is_not_deleted() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R << /Type /Annot /Subtype /Text /Rect [0 0 20 20] /F 128 /IRT 4 0 R /Contents (reply) >>] >>",
+        b"<< /Type /Annot /Subtype /Text /Rect [400 400 420 420] /Contents (note) >>",
+    ]);
+    for targets in [&[(0, 1)][..], &[(0, 0), (0, 1)]] {
+        assert_eq!(delete_annotations(&mut doc, targets), Err(AnnotError::Invalid("the comment is locked".into())));
+        assert_eq!(annots(&doc, page_refs(&doc).unwrap()[0]).len(), 2);
+    }
 }
 
 /// A page as iOS Markup saves a signature: its private copy on the page and on the stamp, which

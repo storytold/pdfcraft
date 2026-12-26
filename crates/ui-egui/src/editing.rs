@@ -173,7 +173,7 @@ fn select_after_edit(
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::MoveAnnotation { .. })) => {}
         // Set Page Boxes over pages with different /UserUnit is a batch too; like one SetPageBox it keeps the selection.
         Edit::Batch { edits, .. } if edits.iter().all(|e| matches!(e, Edit::SetPageBox { .. })) => {}
-        Edit::Batch { .. } => view.session.comments.clear_selection(),
+        Edit::Batch { .. } | Edit::DeleteAnnotations { .. } | Edit::EraseInk { .. } => view.session.comments.clear_selection(),
         // The copies the paste added (and nothing that was there before): select them all.
         Edit::PasteComments { page, .. } => {
             let new: Vec<(usize, usize)> = info
@@ -277,8 +277,10 @@ impl PdfCraftApp {
         // and the one open in the panel's editor, went.
         let annots_before = match (&edit, self.session.get(id)) {
             // A paste selects what it adds: the page's comments before it are the ones it didn't.
-            (Edit::DeleteAnnotation { page, .. } | Edit::PasteComments { page, .. }, Some(d)) => {
-                d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect()
+            (Edit::PasteComments { page, .. }, Some(d)) => d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect(),
+            (_, Some(d)) => {
+                let pages: std::collections::BTreeSet<usize> = deleted_comments(&edit).into_iter().map(|(page, _)| page).collect();
+                d.info.annotations.iter().filter(|a| pages.contains(&a.page)).cloned().collect()
             }
             _ => Vec::new(),
         };
@@ -325,10 +327,11 @@ impl PdfCraftApp {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
                 } else if let Some(pages) = annotated_pages(&edit) {
-                    // Markup on a selection across pages adds one comment on each of them: those
-                    // pages' rasters, then the comments once, however many pages.
+                    // Markup on a selection across pages adds one comment on each of them, and
+                    // several comments can go at once: those pages' rasters, then the comments
+                    // once, however many pages.
                     pages.into_iter().for_each(|page| view.page_changed(page));
-                    view.session.comments.document_changed(info);
+                    comments_changed(view, &edit, &annots_before, info);
                 } else if let Some((changed_pages, unbaked)) = form_edit {
                     view.session.forms.unbaked.extend(unbaked);
                     for page in changed_pages {
@@ -348,7 +351,7 @@ impl PdfCraftApp {
                     view.session.comments.comment_added();
                 }
                 // A deletion moves the pop-ups' state with its comments (`annotation_deleted`).
-                if !matches!(edit, Edit::DeleteAnnotation { .. }) {
+                if deleted_comments(&edit).is_empty() {
                     view.session.comments.popups_after_edit(&popups_before, &info.annotations);
                 }
                 // Keep the pages the user acted on selected, where they now are.
@@ -1996,10 +1999,8 @@ fn signatures_changed_after_edit(
     one_page: Option<usize>,
 ) {
     let waiting = (form_unbaked.is_some() || one_page.is_some()).then(|| std::mem::take(&mut view.session.forms.unbaked));
-    if let Edit::DeleteAnnotation { page, index } = edit {
-        // Remap surviving comments before generic slot pruning loses their state.
-        view.session.comments.annotation_deleted(annots_before, info, (*page, *index));
-    }
+    // Remap surviving comments before generic slot pruning loses their state.
+    comments_changed(view, edit, annots_before, info);
     view.document_changed(ctx, info);
     if let Some(waiting) = waiting {
         view.session.forms.unbaked = waiting;
@@ -2022,11 +2023,26 @@ fn one_page_changed(
     if !matches!(edit, Edit::SetAnnotationPopup { .. }) {
         view.page_changed(page);
     }
-    if let Edit::DeleteAnnotation { page, index } = edit {
-        // Remap surviving comments before generic slot pruning loses their state.
-        view.session.comments.annotation_deleted(annots_before, info, (*page, *index));
-    } else {
+    comments_changed(view, edit, annots_before, info);
+}
+
+/// Bring what the view holds about comments (selection, open editor, pop-ups) up to date after
+/// `edit`: after a deletion it follows the comments that stay to their new places.
+fn comments_changed(view: &mut crate::DocView, edit: &Edit, annots_before: &[pdfcraft_render::Annotation], info: &pdfcraft_render::DocInfo) {
+    let gone = deleted_comments(edit);
+    if gone.is_empty() {
         view.session.comments.document_changed(info);
+    } else {
+        view.session.comments.annotation_deleted(annots_before, info, &gone);
+    }
+}
+
+/// The comments `edit` deletes by name, each a page and its index there; empty for other edits.
+fn deleted_comments(edit: &Edit) -> Vec<(usize, usize)> {
+    match edit {
+        Edit::DeleteAnnotation { page, index } => vec![(*page, *index)],
+        Edit::DeleteAnnotations { targets } => targets.clone(),
+        _ => Vec::new(),
     }
 }
 
@@ -2066,9 +2082,16 @@ fn comment_page(edit: &Edit) -> Option<usize> {
     }
 }
 
-/// The pages of a batch that only adds annotations (markup on a text selection across pages),
-/// each of which changes only its own page; `None` for anything else.
+/// The pages of an edit that deletes several comments, or of a batch that only adds annotations
+/// (markup on a text selection across pages), each of which changes only its own page; `None` for
+/// anything else.
 fn annotated_pages(edit: &Edit) -> Option<Vec<usize>> {
+    if let Edit::DeleteAnnotations { targets } = edit {
+        let mut pages: Vec<usize> = targets.iter().map(|t| t.0).collect();
+        pages.sort_unstable();
+        pages.dedup();
+        return Some(pages);
+    }
     let Edit::Batch { edits, .. } = edit else { return None };
     let pages: Vec<usize> = edits
         .iter()

@@ -14,8 +14,8 @@
 use crate::support;
 
 use pdfcraft_annot::{
-    AnnotError, AttachIcon, Meta, NewAnnotation, NoteIcon, Shape, Style, add_annotation, delete_annotation, has_visible_fill_sign, links, page_refs,
-    picture_rotation, props, set_annots, signature_image, summaries,
+    AnnotError, AttachIcon, Meta, NewAnnotation, NoteIcon, Shape, Style, add_annotation, delete_annotation, delete_annotations,
+    has_visible_fill_sign, links, page_refs, picture_rotation, props, set_annots, signature_image, summaries,
 };
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use proptest::prelude::*;
@@ -805,6 +805,155 @@ proptest! {
             }
         }
     }
+}
+
+/// One annotation of [`random_threads`]: what it is, which earlier one it hangs off, whether
+/// it is written inline, its page, its place in `/Annots`, and whether it is deleted.
+type Drawn = (u8, prop::sample::Index, bool, usize, u32, bool);
+
+/// A placed annotation: its page, its `/NM`, what it goes with, and whether it was picked itself.
+struct Placed {
+    page: usize,
+    name: String,
+    with: Option<usize>,
+    picked: bool,
+}
+
+/// Three pages of comments, replies (to replies too), group members and pop-ups in random order,
+/// some written inline; with `shared`, pages 0 and 1 list the same `/Annots` array. Returns what
+/// was placed and, per array, the order in it.
+fn random_threads(drawn: &[Drawn], shared: bool) -> (Document, Vec<Placed>, Vec<Vec<usize>>) {
+    let mut doc = blank(3);
+    let pages: Vec<ObjRef> = page_object_numbers(&doc).into_iter().map(|n| ObjRef::new(n, 0)).collect();
+    let (mut placed, mut dicts, mut refs): (Vec<Placed>, Vec<Dict>, Vec<Option<ObjRef>>) = Default::default();
+    for (i, (kind, on, inline, page, _, picked)) in drawn.iter().enumerate() {
+        let page = if shared && *page == 1 { 0 } else { *page };
+        let popup = |d: &Dict| d.name(b"Subtype") == Some(b"Popup".as_slice());
+        // A pop-up is one comment's; an inline comment can only name it, not be named by it.
+        let can_hold = |j: &usize| {
+            let (d, inline_on): (&Dict, bool) = (&dicts[*j], refs[*j].is_none());
+            placed[*j].page == page && !popup(d) && if *kind == 2 { !d.contains(b"Popup") && !(inline_on && *inline) } else { !inline_on }
+        };
+        let holders: Vec<usize> = (0..i).filter(can_hold).collect();
+        let on = (*kind != 0 && !holders.is_empty()).then(|| *on.get(&holders));
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        d.set(b"Subtype".to_vec(), Object::name(if on.is_some() && *kind == 2 { "Popup" } else { "Text" }));
+        d.set(b"NM".to_vec(), pdfcraft_cos::PdfString::text(&format!("n{i}")));
+        let r = (!inline).then(|| doc.add(Object::Null));
+        if let Some(j) = on {
+            match (*kind, refs[j]) {
+                (2, holder) => {
+                    if let Some(holder) = holder {
+                        d.set(b"Parent".to_vec(), Object::Ref(holder));
+                    }
+                    if let Some(r) = r {
+                        dicts[j].set(b"Popup".to_vec(), Object::Ref(r));
+                    }
+                }
+                (_, Some(holder)) => {
+                    d.set(b"IRT".to_vec(), Object::Ref(holder));
+                    if *kind == 3 {
+                        d.set(b"RT".to_vec(), Object::name("Group"));
+                    }
+                }
+                _ => unreachable!("only a reference is replied to"),
+            }
+        }
+        let is_popup = popup(&d);
+        // A group member stays when its primary goes.
+        placed.push(Placed { page, name: format!("n{i}"), with: on.filter(|_| *kind != 3), picked: *picked && !is_popup });
+        dicts.push(d);
+        refs.push(r);
+    }
+    let mut orders = vec![Vec::new(); 3];
+    for (page, order) in orders.iter_mut().enumerate() {
+        *order = (0..drawn.len()).filter(|i| placed[*i].page == page).collect();
+        order.sort_by_key(|i| drawn[*i].4);
+        let entries = order.iter().map(|i| refs[*i].map_or_else(|| Object::Dict(dicts[*i].clone()), Object::Ref)).collect();
+        let list = doc.add(Object::Array(entries));
+        for (p, r) in pages.iter().enumerate() {
+            if p == page && !(shared && p == 1) || shared && page == 0 && p == 1 {
+                doc.update_dict(*r, |d| d.set(b"Annots".to_vec(), Object::Ref(list))).unwrap();
+            }
+        }
+    }
+    for (r, d) in refs.iter().zip(dicts) {
+        if let Some(r) = r {
+            doc.set(*r, Object::Dict(d));
+        }
+    }
+    (doc, placed, orders)
+}
+
+proptest! {
+    #![proptest_config(ProptestConfig::with_cases(512))]
+
+    /// Deleting several comments at once leaves exactly the ones not picked that hang off none
+    /// picked, in their order, wherever the replies and pop-ups that go along stand in `/Annots`
+    /// and in whatever order the comments are named.
+    #[test]
+    fn deleting_several_comments_leaves_exactly_the_others(
+        drawn in prop::collection::vec((0u8..4, any::<prop::sample::Index>(), any::<bool>(), 0usize..3, any::<u32>(), any::<bool>()), 1..16),
+        shared in any::<bool>(),
+        turn in any::<prop::sample::Index>(),
+    ) {
+        let (mut doc, placed, orders) = random_threads(&drawn, shared);
+        let goes = |mut i: usize| loop {
+            if placed[i].picked {
+                break true;
+            }
+            let Some(on) = placed[i].with else { break false };
+            i = on;
+        };
+        let mut targets = Vec::new();
+        for (page, order) in orders.iter().enumerate() {
+            // Pages 0 and 1 name the same entries when they share the array.
+            let named = |k: usize| if shared && page == 0 { k % 2 } else { page };
+            targets.extend(order.iter().enumerate().filter(|(_, i)| placed[**i].picked).map(|(k, _)| (named(k), k)));
+        }
+        if !targets.is_empty() {
+            let by = turn.index(targets.len());
+            targets.rotate_left(by);
+            targets.push(targets[0]);
+        }
+        delete_annotations(&mut doc, &targets).expect("nothing is locked");
+        for (page, order) in orders.iter().enumerate().filter(|(page, _)| !(shared && *page == 1)) {
+            let want: Vec<&str> = order.iter().filter(|i| !goes(**i)).map(|i| placed[*i].name.as_str()).collect();
+            let left = annot_entries(&doc, page);
+            let dicts: Vec<Dict> = left.iter().filter_map(|e| dict_of(&doc, e)).collect();
+            let got: Vec<String> = dicts.iter().filter_map(|d| support::fixture::str_of(&doc, d, b"NM")).collect();
+            prop_assert_eq!(got, want, "page {}, targets {:?}", page, targets);
+            for r in dicts.iter().filter_map(|d| d.reference(b"IRT")) {
+                prop_assert!(left.contains(&Object::Ref(r)), "nothing left replies to what went");
+            }
+        }
+    }
+}
+
+/// Two pages that reach one `/Annots` array through a further reference each lose their own
+/// deleted comment, as when the comments are deleted one by one.
+#[test]
+fn deleting_comments_on_pages_that_share_a_chained_annots_reference() {
+    let mut doc = blank(2);
+    let notes = ["a", "b"].map(|name| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        d.set(b"Subtype".to_vec(), Object::name("Text"));
+        d.set(b"NM".to_vec(), pdfcraft_cos::PdfString::text(name));
+        Object::Ref(doc.add(Object::Dict(d)))
+    });
+    let list = doc.add(Object::Array(notes.to_vec()));
+    let chained = doc.add(Object::Ref(list));
+    for n in page_object_numbers(&doc) {
+        doc.update_dict(ObjRef::new(n, 0), |d| d.set(b"Annots".to_vec(), Object::Ref(chained))).unwrap();
+    }
+    delete_annotations(&mut doc, &[(0, 0), (1, 1)]).unwrap();
+    let left = [0, 1].map(|page| {
+        let dicts = annot_entries(&doc, page).iter().filter_map(|e| dict_of(&doc, e)).collect::<Vec<Dict>>();
+        dicts.iter().filter_map(|d| support::fixture::str_of(&doc, d, b"NM")).collect::<Vec<String>>()
+    });
+    assert_eq!(left, [["b"], ["a"]]);
 }
 
 /// Read side, measured: a negative border width arriving from another tool is reported unchanged

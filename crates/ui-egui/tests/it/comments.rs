@@ -3463,6 +3463,38 @@ fn erasing_part_of_a_drawing() {
     assert!(comments(&h).is_empty(), "{:?}", comments(&h));
 }
 
+/// Rubbing out two drawings in one stroke removes those two, although the reply that goes with one
+/// is listed before the drawing beside them.
+#[test]
+fn erasing_two_drawings_leaves_the_one_beside_them() {
+    let ink = |n: usize, name: &str, y: i32| {
+        format!(
+            "{n} 0 obj << /Type /Annot /Subtype /Ink /Rect [40 {} 260 {}] /InkList [[50 {y} 250 {y}]] /BS << /W 2 >> /C [1 0 0] /T (Ann) /NM ({name}) >> endobj\n",
+            y - 2,
+            y + 2
+        )
+    };
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [4 0 R 5 0 R 6 0 R 7 0 R] >> endobj\n\
+         4 0 obj << /Type /Annot /Subtype /Text /Rect [0 0 0 0] /F 30 /T (Ann) /Contents (reply) /NM (reply) /IRT 7 0 R >> endobj\n{}{}{}\
+         trailer << /Root 1 0 R >>\n%%EOF",
+        ink(5, "first", 100),
+        ink(6, "beside", 40),
+        ink(7, "second", 104)
+    );
+    let mut h = harness_with_bytes(pdf.into_bytes(), |app| app.set_option(&egui::Context::default(), "quick", "eraser").unwrap());
+    let names = |h: &Harness<'static, PdfCraftApp>| comments(h).into_iter().filter_map(|a| a.name).collect::<Vec<_>>();
+    let before = names(&h);
+    assert_eq!(before.len(), 4, "{before:?}");
+    drag_pt(&mut h, (40.0, 102.0), (260.0, 102.0));
+    assert_eq!(names(&h), ["beside"]);
+    let id = h.state().views[0].id;
+    assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Erase"));
+    undo(&mut h);
+    assert_eq!(names(&h), before, "one Undo brings everything back");
+}
+
 #[test]
 fn the_eraser_rubs_as_wide_as_its_thickness_setting() {
     // #3747: the eraser's size changed nothing; it always rubbed 6 pixels either side.
@@ -4803,6 +4835,16 @@ fn a_pop_ups_unsaved_work_follows_its_comment_or_is_dropped() {
     h.run_steps(3);
     assert!(!shows(&h, "First more") && shows(&h, "First"), "the unsaved text is dropped");
 
+    // Two comments deleted at once, one of them its own reply: the drafts follow it too.
+    type_into_the_note(&mut h, "First", " still");
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, Edit::DeleteAnnotations { targets: vec![second, earlier] }));
+    h.run_steps(2);
+    assert_eq!(tag(&h), Some(key(&h, "First")), "the drafts follow it");
+    assert!(shows(&h, "First still"), "with the text typed");
+    undo(&mut h);
+    h.run_steps(3);
+
     // A page inserted before it: the comment's (page, index) now names nothing of it.
     type_into_the_note(&mut h, "First", " again");
     assert!(shows(&h, "First again"));
@@ -5046,6 +5088,58 @@ fn ctrl_click_selects_several_comments_and_delete_removes_them_all() {
     assert_eq!(h.state().views[0].session.comments.selection().len(), 2, "{:?}", h.state().views[0].session.comments.selection());
     click_pt_with(&mut h, (200.0, 40.0), egui::Modifiers::SHIFT);
     assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 1)]);
+}
+
+/// Deleting the selected comments deletes those and what goes with them, wherever in `/Annots` a
+/// reply or pop-up that goes along stands, and one Undo brings everything back.
+#[test]
+fn deleting_the_selected_comments_leaves_every_other() {
+    let file = |pages: [&str; 2]| {
+        let mut out = String::from(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj\n",
+        );
+        for (k, annots) in pages.iter().enumerate() {
+            out += &format!("{} 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [{annots}] >> endobj\n", 3 + k);
+        }
+        let note = |n: usize, contents: &str, more: &str| {
+            format!(
+                "{n} 0 obj << /Type /Annot /Subtype /Text /Rect [20 {y} 40 {}] /T (Ann) /Contents ({contents}) /NM ({contents}) {more} >> endobj\n",
+                20 * n + 10,
+                y = 20 * n - 10
+            )
+        };
+        out += &note(5, "one", "");
+        out += &note(6, "two", "/Popup 9 0 R");
+        out += &note(7, "keep", "");
+        out += &note(8, "reply", "/IRT 6 0 R");
+        out += "9 0 obj << /Type /Annot /Subtype /Popup /Rect [200 20 280 60] /Parent 6 0 R >> endobj\n";
+        (out + "trailer << /Root 1 0 R >>\n%%EOF").into_bytes()
+    };
+    let inline = "<< /Type /Annot /Subtype /Text /Rect [60 20 80 40] /T (Ann) /Contents (inline) /NM (inline) >>";
+    let texts = |h: &Harness<'static, PdfCraftApp>| comments(h).into_iter().map(|a| (a.page, a.contents.unwrap_or_default())).collect::<Vec<_>>();
+    for pages in [
+        ["8 0 R 5 0 R 7 0 R 6 0 R".to_owned(), String::new()],
+        ["9 0 R 5 0 R 7 0 R 6 0 R 8 0 R".to_owned(), String::new()],
+        ["9 0 R 8 0 R 5 0 R 6 0 R 7 0 R".to_owned(), String::new()],
+        [format!("8 0 R 9 0 R {inline} 7 0 R 6 0 R"), "5 0 R".to_owned()],
+        ["5 0 R".to_owned(), format!("9 0 R 8 0 R 7 0 R {inline} 6 0 R")],
+    ] {
+        let mut h = harness_with_bytes(file([&pages[0], &pages[1]]), |app| app.set_option(&egui::Context::default(), "quick", "select").unwrap());
+        let before = texts(&h);
+        let picked: Vec<(usize, usize)> =
+            comments(&h).iter().filter(|a| matches!(a.contents.as_deref(), Some("one" | "two" | "inline"))).map(|a| (a.page, a.index)).collect();
+        assert!(picked.len() >= 2 && before.iter().any(|(_, t)| t == "reply"), "{pages:?}: {before:?}");
+        h.state_mut().views[0].session.comments.select_keys(&picked);
+        h.run_steps(2);
+        h.key_press(egui::Key::Delete);
+        h.run_steps(3);
+        assert_eq!(texts(&h).iter().map(|(_, t)| t.as_str()).collect::<Vec<_>>(), ["keep"], "{pages:?}");
+        assert!(h.state().views[0].session.comments.selection().is_empty());
+        let id = h.state().views[0].id;
+        assert_eq!(h.state().session.get(id).unwrap().can_undo(), Some("Delete comments"));
+        undo(&mut h);
+        assert_eq!(texts(&h), before, "{pages:?}: one Undo brings everything back");
+    }
 }
 
 /// Dragging one of several selected comments moves them all, whichever of them is grabbed: the

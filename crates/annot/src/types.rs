@@ -761,6 +761,16 @@ impl Style {
     }
 }
 
+/// One drawing under a pass of the Eraser: the parts within `radius` points of `path` (user space)
+/// go.
+#[derive(Clone, Debug, PartialEq)]
+pub struct InkErasure {
+    pub page: usize,
+    pub index: usize,
+    pub path: Vec<[f64; 2]>,
+    pub radius: f64,
+}
+
 /// A comment to add.
 #[derive(Clone, Debug, PartialEq)]
 pub struct NewAnnotation {
