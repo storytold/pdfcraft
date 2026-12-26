@@ -1,6 +1,6 @@
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
-use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, write_atomic};
+use super::paths::{child, no_unused_name, output_names, read_input, read_input_bytes, read_input_within, write_atomic};
 use super::{Arc, Automation, CombineSource, Edit, Path, PathBuf, Value, json};
 
 impl Automation {
@@ -255,7 +255,7 @@ impl Automation {
     pub(crate) fn insert_emf(&mut self, a: &Args) -> Result<Value> {
         let at = self.position(a, "at")?;
         let path = self.resolve(a.str("path")?, false)?;
-        let bytes = read_input(&path)?;
+        let bytes = read_input_within(&path, pdfcraft_engine::EMF_MAX_INPUT_BYTES as u64)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         self.apply(a, Edit::InsertEmfPage { at, name, bytes: Arc::new(bytes) })
     }

@@ -209,7 +209,7 @@ impl Automation {
         let page = self.page(a)?;
         let ph = self.doc(a)?.info.pages[page].height as f64;
         let path = self.resolve(a.str("path")?, false)?;
-        let bytes = crate::read_input(&path)?;
+        let bytes = crate::read_input_within(&path, pdfcraft_engine::EMF_MAX_INPUT_BYTES as u64)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
         let rect = rect_arg(a, "rect")?.map(|r| to_display(r, ph));
         self.apply(a, Edit::PlaceEmf { page, rect, name, bytes: std::sync::Arc::new(bytes) })

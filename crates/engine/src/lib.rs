@@ -16,6 +16,7 @@ pub mod actions;
 pub mod autotag;
 mod bates_files;
 pub use bates_files::{BATES_AFFIX_CHARS, BATES_MAX_BYTES, BATES_MAX_DIGITS, BATES_MAX_FILES, BatesError, BatesFormat, BatesSpan};
+pub use pdfcraft_emf_import::MAX_INPUT_BYTES as EMF_MAX_INPUT_BYTES;
 mod bookmarks;
 pub mod build_info;
 pub mod camera;
