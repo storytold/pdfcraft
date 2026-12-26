@@ -34,37 +34,38 @@ pub(super) fn apply(root: XmlNode, form: &mut Subform) {
     }
     let ambient = child(root, "config").and_then(|c| child(c, "common")).and_then(|c| child(c, "locale")).map(text_of);
     let ambient = ambient.as_deref().map(str::trim).filter(|s| !s.is_empty() && s.len() <= 64).unwrap_or("en_US");
-    apply_subform(form, ambient, &patterns);
+    apply_subform(form, ambient, ambient, &patterns);
 }
 
-fn locale<'a>(common: &'a Common, inherited: &'a str) -> &'a str {
+fn locale<'a>(common: &'a Common, inherited: &'a str, ambient: &'a str) -> &'a str {
     common
         .props
         .attrs
         .iter()
         .find(|(k, _)| k == "locale")
         .map(|(_, v)| v.trim())
-        .filter(|s| !s.is_empty() && s.len() <= 64 && *s != "ambient")
+        .filter(|s| !s.is_empty() && s.len() <= 64)
+        .map(|s| if s == "ambient" { ambient } else { s })
         .unwrap_or(inherited)
 }
 
-fn apply_subform(form: &mut Subform, inherited: &str, patterns: &Patterns<'_>) {
-    let name = locale(&form.common, inherited);
-    apply_nodes(&mut form.children, name, patterns);
+fn apply_subform(form: &mut Subform, inherited: &str, ambient: &str, patterns: &Patterns<'_>) {
+    let name = locale(&form.common, inherited, ambient);
+    apply_nodes(&mut form.children, name, ambient, patterns);
     if let Some(set) = &mut form.page_set {
         for area in &mut set.areas {
-            apply_nodes(&mut area.items, name, patterns);
+            apply_nodes(&mut area.items, name, ambient, patterns);
         }
     }
 }
 
-fn apply_nodes(nodes: &mut [Node], inherited: &str, patterns: &Patterns<'_>) {
+fn apply_nodes(nodes: &mut [Node], inherited: &str, ambient: &str, patterns: &Patterns<'_>) {
     for node in nodes {
         match node {
-            Node::Subform(s) => apply_subform(s, inherited, patterns),
-            Node::Area(a) => apply_nodes(&mut a.children, inherited, patterns),
+            Node::Subform(s) => apply_subform(s, inherited, ambient, patterns),
+            Node::Area(a) => apply_nodes(&mut a.children, inherited, ambient, patterns),
             Node::Field(f) if f.ui == Ui::DateTimeEdit => {
-                let name = locale(&f.common, inherited);
+                let name = locale(&f.common, inherited, ambient);
                 let language = name.split_once(['_', '-']).map_or(name, |(lang, _)| lang);
                 for picture in [&mut f.picture, &mut f.display_picture].into_iter().flatten() {
                     let Some(style) = picture.strip_prefix("time.").and_then(|p| p.strip_suffix("{}")) else { continue };

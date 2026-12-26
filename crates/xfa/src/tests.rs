@@ -1811,6 +1811,11 @@ fn locale_time_patterns_reach_widgets_by_inheritance_and_language() {
     assert_eq!(fields[0].value.as_deref(), Some("14.05"));
     assert_eq!(fields[0].display_date.as_deref(), Some("H.MM.ss"));
     assert_eq!(fields[1].value.as_deref(), Some("09:02"));
+    let ambient = xml
+        .replace("locale=\"fr_CA\"", "locale=\"ambient\"")
+        .replace("<template xmlns=", "<config><common><locale>fr_CA</locale></common></config><template xmlns=");
+    let form = layout_xml(&ambient).unwrap();
+    assert_eq!(widgets(&form.pages[0])[1].value, fields[1].value);
     let nested = xml.replace("<localeSet ", "<data><localeSet ").replace("</localeSet>", "</localeSet></data>");
     let other = layout_xml(&nested).unwrap();
     assert_eq!(widgets(&other.pages[0])[0].value.as_deref(), Some("14:05:08"));
