@@ -97,6 +97,10 @@ pub struct MeasureView {
     pending_read: Option<(usize, u64)>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
+    /// Signed perpendicular leader-line offset (`/LL`) while placing a distance dimension line (step 3).
+    pub leader_length: f64,
+    /// Editable offset draft for the selected saved distance measurement: `((page, index), edit_generation, saved_offset, draft)`.
+    offset_draft: Option<((usize, usize), u64, f64, f64)>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
     /// tool is rebuilt every pass, and a pass without a hover of its own (a second pass of the frame, or a pointer at rest)
     /// still shows the point the pointer rests on.
@@ -132,6 +136,8 @@ impl Default for MeasureView {
             reads: None,
             pending_read: None,
             listing: None,
+            leader_length: 0.0,
+            offset_draft: None,
             hover: None,
             hover_at: None,
         }
@@ -237,6 +243,11 @@ impl MeasureView {
         self.page = None;
         self.reading = None;
         self.scale = None;
+        self.leader_length = 0.0;
+    }
+    /// True during step 3 of distance placement: both endpoints are fixed and the pointer places the offset.
+    fn placing_offset(&self) -> bool {
+        self.tool == Some(Tool::Distance) && self.points.len() == 2
     }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
@@ -406,6 +417,7 @@ impl<'a> MeasureTool<'a> {
             }
         }
         if cx.mods.shift
+            && !self.view.placing_offset()
             && self.view.page == Some(page)
             && let Some(last) = self.view.points.last()
         {
@@ -424,6 +436,7 @@ impl<'a> MeasureTool<'a> {
     fn vertices(&self, with_hover: bool) -> Vec<Point> {
         let mut points = self.view.points.clone();
         if with_hover
+            && !self.view.placing_offset()
             && let Some((page, p, _)) = self.view.hover
             && self.view.page == Some(page)
             && points.last().is_none_or(|last| measure::distance(*last, p) > 1e-6)
@@ -437,6 +450,13 @@ impl<'a> MeasureTool<'a> {
     fn refresh_reading(&mut self, with_hover: bool) {
         if self.view.page.is_none() || self.view.points.is_empty() {
             return;
+        }
+        if self.view.placing_offset()
+            && let [a, b] = self.view.points.as_slice()
+            && let Some((page, p, _)) = self.view.hover
+            && self.view.page == Some(page)
+        {
+            self.view.leader_length = measure::leader_offset(*a, *b, p);
         }
         let points = self.vertices(with_hover);
         if let Some(scale) = &self.view.scale {
@@ -471,6 +491,14 @@ impl CanvasTool for MeasureTool<'_> {
             self.view.cancel();
             self.view.page = Some(page);
         }
+        // Step 3 of distance measurement: endpoints are already fixed; this click sets the offset and commits.
+        if self.view.placing_offset() {
+            if let [a, b] = self.view.points.as_slice() {
+                self.view.leader_length = measure::leader_offset(*a, *b, point);
+            }
+            self.finish(page);
+            return ToolAction::Done;
+        }
         if self.view.points.is_empty() {
             match self.doc.measurement_scale_or(page, point, self.units.per_point(), self.units.label()) {
                 Ok(scale) => {
@@ -496,7 +524,7 @@ impl CanvasTool for MeasureTool<'_> {
         if !closes && !repeats && self.view.points.len() < measure::MAX_POINTS {
             self.view.points.push(point);
         }
-        let finishes = closes || matches!(self.tool, Tool::Distance | Tool::Calibrate) && self.view.points.len() == 2;
+        let finishes = closes || self.tool == Tool::Calibrate && self.view.points.len() == 2;
         if finishes || pointer.clicks == 2 && matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() {
             self.finish(page);
         }
@@ -527,7 +555,7 @@ impl CanvasTool for MeasureTool<'_> {
     fn key(&mut self, key: &ToolKey, _cx: &mut ToolContext<'_>) -> bool {
         match key {
             ToolKey::Submit => match self.view.page {
-                Some(page) if matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty() => {
+                Some(page) if (matches!(self.tool, Tool::Perimeter | Tool::Area) && !self.view.points.is_empty()) || self.view.placing_offset() => {
                     self.finish(page);
                     true
                 }
@@ -535,6 +563,9 @@ impl CanvasTool for MeasureTool<'_> {
             },
             ToolKey::Delete { forward: false, .. } => {
                 let popped = self.view.points.pop().is_some();
+                if popped {
+                    self.view.leader_length = 0.0;
+                }
                 // The hover outlives the pointer's leaving the canvas (`MeasureView::hover`): measured to only while the
                 // pointer is there, as `paint` draws it. Every move over the canvas hovers, before the keys of its pass,
                 // so a pointer anywhere but at the last hover is off the canvas or on something over it.
@@ -561,16 +592,40 @@ impl CanvasTool for MeasureTool<'_> {
         if let Some(page) = self.view.page
             && !self.view.points.is_empty()
         {
-            let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
-            draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
-            if self.tool == Tool::Area
-                && let (Some(a), Some(b)) = (positions.first(), positions.last())
-            {
-                draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
-            }
             let side = draw.width(StrokeWidth::Heavy);
-            for &p in &positions {
-                draw.fill(&glyph::dot(p, side), accent);
+            if self.view.placing_offset()
+                && let [a, b] = self.view.points.as_slice()
+            {
+                if let (Some(sa), Some(sb)) = (screen(page, *a), screen(page, *b)) {
+                    draw.fill(&glyph::dot(sa, side), accent);
+                    draw.fill(&glyph::dot(sb, side), accent);
+                }
+                if let Some(([la, lb], [ext_a, ext_b])) = offset_geometry(*a, *b, self.view.leader_length) {
+                    if self.view.leader_length != 0.0 {
+                        if let (Some(e0), Some(e1)) = (screen(page, ext_a[0]), screen(page, ext_a[1])) {
+                            draw.stroke(&PaintShape::Path(vec![e0, e1]), StrokeWidth::Thin, accent);
+                        }
+                        if let (Some(e0), Some(e1)) = (screen(page, ext_b[0]), screen(page, ext_b[1])) {
+                            draw.stroke(&PaintShape::Path(vec![e0, e1]), StrokeWidth::Thin, accent);
+                        }
+                    }
+                    if let (Some(sla), Some(slb)) = (screen(page, la), screen(page, lb)) {
+                        draw.stroke(&PaintShape::Path(vec![sla, slb]), StrokeWidth::Medium, accent);
+                        draw.fill(&glyph::dot(sla, side), accent);
+                        draw.fill(&glyph::dot(slb, side), accent);
+                    }
+                }
+            } else {
+                let positions: Vec<egui::Pos2> = self.vertices(cx.pointer.is_some()).iter().filter_map(|&p| screen(page, p)).collect();
+                draw.stroke(&PaintShape::Path(positions.clone()), StrokeWidth::Medium, accent);
+                if self.tool == Tool::Area
+                    && let (Some(a), Some(b)) = (positions.first(), positions.last())
+                {
+                    draw.stroke(&PaintShape::Path(vec![*b, *a]), StrokeWidth::Medium, accent);
+                }
+                for &p in &positions {
+                    draw.fill(&glyph::dot(p, side), accent);
+                }
             }
         }
         // The hover outlives the pass that set it, but a pointer that has left the canvas shows none.
@@ -608,6 +663,22 @@ impl CanvasTool for MeasureTool<'_> {
     }
 }
 
+/// Offset dimension line and extension lines in PDF user space, matching `line_layout` in `annot`.
+fn offset_geometry(a: Point, b: Point, leader_length: f64) -> Option<([Point; 2], [[Point; 2]; 2])> {
+    let (dx, dy) = (b[0] - a[0], b[1] - a[1]);
+    let len = dx.hypot(dy);
+    if !len.is_finite() || len < 1e-6 {
+        return None;
+    }
+    if leader_length == 0.0 || !leader_length.is_finite() {
+        return Some(([a, b], [[a, a], [b, b]]));
+    }
+    let (nx, ny) = (-dy / len, dx / len);
+    let ext = leader_length + leader_length.signum() * measure::DEFAULT_LEADER_EXTENSION;
+    let at = |p: Point, k: f64| [p[0] + nx * k, p[1] + ny * k];
+    Some(([at(a, leader_length), at(b, leader_length)], [[a, at(a, ext)], [b, at(b, ext)]]))
+}
+
 fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
     if tool == Tool::Calibrate {
         if let [a, b] = state.points.as_slice() {
@@ -634,6 +705,11 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
             label: state.label.clone(),
             author: author.into(),
+            leader_length: if tool == Tool::Distance {
+                state.leader_length.clamp(-measure::MAX_LEADER_LENGTH, measure::MAX_LEADER_LENGTH)
+            } else {
+                0.0
+            },
         }));
         state.cancel();
     }
@@ -676,6 +752,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let units = app.units;
     let page = app.views[index].current();
     let info = doc.info.pages.get(page).cloned();
+    let selected_key = {
+        let sel = app.views[index].session.comments.selection();
+        (sel.len() == 1).then(|| sel[0])
+    };
     let state = &mut app.views[index].session.measure;
     if state.listing.as_ref().is_none_or(|(g, _)| *g != doc.edit_generation()) {
         state.listing = Some((doc.edit_generation(), doc.measurements()));
@@ -696,7 +776,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         }
         sync_ratio_text(state, units);
     }
-    Notice::new(Tone::Neutral, tl!("Click vertices. Enter or double-click finishes a perimeter or area. Click the first point to close an area."))
+    Notice::new(
+        Tone::Neutral,
+        tl!("Click start and end, then move and click to place a distance line. Enter or double-click finishes a perimeter or area. Click the first point to close an area."),
+    )
         .lines([tl!("Shift constrains to 45 degrees. Backspace removes a vertex. Escape cancels.")])
         .show(ui);
     if let Some(reading) = &state.reading {
@@ -793,6 +876,7 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if let Some(error) = &state.error {
         Notice::new(Tone::Bad, error.clone()).show(ui);
     }
+    let mut selected_offset = None;
     let mut select = None;
     match state.listing.as_ref().map(|(_, l)| l) {
         None => {}
@@ -836,14 +920,23 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 if out.events.iter().any(|e| !matches!(e, CollectionEvent::Column(_)))
                     && let Some(m) = selection.lead.and_then(|at| listing.measurements.get(at))
                 {
-                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone()));
+                    select = Some((m.page, m.index, m.reading.clone(), m.scale.clone(), m.leader_length));
                 }
             }
+            selected_offset = selected_key.and_then(|(sp, si)| {
+                listing
+                    .measurements
+                    .iter()
+                    .find(|m| m.page == sp && m.index == si && m.reading.kind == Kind::Distance)
+                    .map(|m| ((sp, si), m.leader_length))
+            });
         }
         Some(Err(e)) => {
             Notice::new(Tone::Bad, e.clone()).show(ui);
         }
     }
+    let generation = doc.edit_generation();
+    let apply_offset = selected_offset.and_then(|(key, saved)| offset_editor(ui, state, key, generation, saved, doc.allows_annotation()));
     let export = Button::new(tl!("Export measurements as CSV")).show(ui).clicked();
     let range_failed = chosen.is_some_and(|n| !accept_ratio(state, n, units));
     if range_failed {
@@ -878,11 +971,15 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             Err(e) => state.error = Some(e.to_string()),
         }
     }
-    if let Some((page, annotation, reading, scale)) = select {
+    if let Some((page, annotation, leader_length)) = apply_offset {
+        app.views[index].session.pending_edit = Some(Edit::SetMeasurementOffset { page, index: annotation, leader_length });
+    }
+    if let Some((page, annotation, reading, scale, leader_length)) = select {
         app.views[index].go_to_page(page);
         app.views[index].session.comments.select_only((page, annotation));
         app.views[index].session.measure.reading = Some(reading);
         app.views[index].session.measure.scale = Some(scale);
+        app.views[index].session.measure.offset_draft = Some(((page, annotation), generation, leader_length, leader_length));
         app.quick_tool = QuickTool::Select;
     }
     if let Some(tool) = tool {
@@ -893,6 +990,30 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         export_csv(app);
     }
 }
+/// Controls to adjust the perpendicular offset (`/LL`) of the selected distance measurement.
+fn offset_editor(
+    ui: &mut egui::Ui,
+    state: &mut MeasureView,
+    (sp, si): (usize, usize),
+    generation: u64,
+    saved_offset: f64,
+    enabled: bool,
+) -> Option<(usize, usize, f64)> {
+    let value = match state.offset_draft {
+        Some((k, g, saved, draft)) if k == (sp, si) && g == generation && (saved - saved_offset).abs() < 1e-9 => draft,
+        _ => saved_offset,
+    };
+    let mut edited = Some(value);
+    Field::new(tl!("Dimension line offset")).id_salt("measure-offset").show(ui, |ui, _| {
+        NumberField::new(tl!("Dimension line offset"), Bind::bound(&mut edited))
+            .range(-measure::MAX_LEADER_LENGTH..=measure::MAX_LEADER_LENGTH)
+            .show(ui);
+    });
+    let next = edited.unwrap_or(value);
+    state.offset_draft = Some(((sp, si), generation, saved_offset, next));
+    Button::new(tl!("Apply offset")).enabled(enabled).show(ui).clicked().then_some((sp, si, next))
+}
+
 /// The saved measurements as the list's item source, keyed by position.
 struct MeasurementRows(usize);
 

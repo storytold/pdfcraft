@@ -29,6 +29,7 @@ fn shape(d: &mut Document, kind: Kind, points: Vec<[f64; 2]>) -> At {
         style: Style::default(),
         label: String::new(),
         author: "A".into(),
+        leader_length: 0.0,
     };
     At { page: 0, index: add(d, &m, &meta()).unwrap() }
 }

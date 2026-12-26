@@ -75,6 +75,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::BorderShapeAnnotation { .. }
         | Edit::SetAnnotationInfo { .. }
         | Edit::SetMeasurementScale { .. }
+        | Edit::SetMeasurementOffset { .. }
         | Edit::MeasurementGroup(_) => {
             if p.annotate() {
                 Ok(())
@@ -770,6 +771,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             measure::add(doc, m, &cx.meta())?;
         }
         Edit::SetMeasurementScale { page, bbox, name, scale } => measure::set_scale(doc, *page, *bbox, name, scale)?,
+        Edit::SetMeasurementOffset { page, index, leader_length } => measure::set_leader_length(doc, *page, *index, *leader_length)?,
         Edit::MeasurementGroup(g) => {
             measure::groups::apply(doc, g, &cx.meta())?;
         }

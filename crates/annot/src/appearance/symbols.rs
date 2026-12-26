@@ -94,7 +94,7 @@ const MAX_CAPTION_CHARS: usize = 256;
 
 /// Leader lengths and caption offsets (Table 178) are held within this many points (200 inches,
 /// the largest page side ISO 32000-2 Annex C allows), so an absurd value can't overflow.
-const MAX_LINE_EXTENT: f64 = 14_400.0;
+pub const MAX_LINE_EXTENT: f64 = 14_400.0;
 
 /// A Table 178 length or offset: finite and within [`MAX_LINE_EXTENT`], 0 when absent or not one.
 fn line_length(v: Option<f64>) -> f64 {
@@ -102,11 +102,22 @@ fn line_length(v: Option<f64>) -> f64 {
 }
 
 /// The caption a Line with `/Cap true` shows (ISO 32000-2 Table 178): its `/Contents`, else the
-/// plain text of its `/RC`, on one line and cut to [`MAX_CAPTION_CHARS`]. `None` without a
-/// caption, and for PdfCraft's own measurements, whose label (`/PCMeasureValue`) is the caption.
+/// plain text of its `/RC`, on one line and cut to [`MAX_CAPTION_CHARS`]. For PdfCraft's own
+/// measurements (`/PCMeasureValue`), returns the value only when leader lines (`/LL != 0`) move
+/// the line off `/L`, so the caption moves with the dimension line instead of staying at the top
+/// of `/Rect`.
 pub(super) fn line_caption(d: &Dict) -> Option<String> {
-    if !matches!(d.get(b"Cap"), Some(Object::Bool(true))) || d.contains(b"PCMeasureValue") {
+    if !matches!(d.get(b"Cap"), Some(Object::Bool(true))) {
         return None;
+    }
+    if let Some(value) = d.get(b"PCMeasureValue") {
+        if line_length(d.get(b"LL").and_then(Object::as_f64)) == 0.0 {
+            return None;
+        }
+        let raw = value.as_string().map(PdfString::to_text)?;
+        let caption: String =
+            raw.split_whitespace().collect::<Vec<_>>().join(" ").chars().filter(|c| !c.is_control()).take(MAX_CAPTION_CHARS).collect();
+        return (!caption.is_empty()).then_some(caption);
     }
     let text = |key: &[u8]| d.get(key).and_then(Object::as_string).map(PdfString::to_text);
     let raw = text(b"Contents").filter(|t| !t.trim().is_empty()).or_else(|| text(b"RC").map(|rc| rich_plain(&rc)))?;
