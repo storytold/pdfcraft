@@ -555,7 +555,10 @@ Every other Linux build needs glibc 2.35 or newer (Ubuntu 22.04+, Debian 12+, Fe
 Running the AppImage alone does not register it with your desktop. To offer it in
 **Open With** for your account, keep the executable AppImage at a stable path, for
 example `/home/alex/My Apps/PdfCraft.AppImage`. Give it execute permission in the
-file manager. When updating, put the new executable at the same path.
+file manager. For this launcher, use only letters, numbers, spaces, dots, hyphens
+and underscores in the folder and file names. Move or rename the AppImage if
+needed. Even inside quotes, a percent sign can start a desktop field code such
+as `%f`. When updating, put the new executable at the same path.
 
 Save the following as `pdfcraft-appimage.desktop` in `$XDG_DATA_HOME/applications`
 (default `~/.local/share/applications`). Create the directory if needed. Use a new
