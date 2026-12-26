@@ -29,6 +29,7 @@
 //!   The window manager may constrain it; `ui.state.window` reports the observed result.
 //! - `ui.quit {}`: normal native exit, or `quitting: false, needs_confirmation: true` and the
 //!   existing save prompt when any document has unsaved edits or typing. No discard parameter.
+//!   During a macOS sheet for closing a document, Quit returns an error. Answer the sheet and retry.
 //! - `ui.command {id}`: run a registry command (as the menu would). `ui.commands` lists them.
 //! - `ui.set {key, value}`: view options (`--page`, `--zoom`, …), plus persistent preferences.
 //!   `select` accepts physical page numbers and ranges such as `1,12,16-18`; blank clears the

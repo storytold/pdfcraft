@@ -94,6 +94,10 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             if cfg!(target_arch = "wasm32") {
                 return Err("ui.quit needs a native window".into());
             }
+            #[cfg(target_os = "macos")]
+            if app.native_close_pending() && app.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Close) {
+                return Err("ui.quit: a document is closing. Answer its save sheet and retry Quit.".into());
+            }
             let quitting = app.request_quit(ctx);
             Ok(json!({ "quitting": quitting, "needs_confirmation": !quitting }))
         }
