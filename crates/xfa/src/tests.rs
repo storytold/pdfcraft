@@ -9470,3 +9470,43 @@ fn live_form_shares_the_value_allowance_between_fields_and_draws() {
     assert_eq!(limited.root.children[0].value, "value");
     assert!(limited.root.children[1].value.is_empty());
 }
+
+#[test]
+fn repeated_script_pictures_and_formatted_values_share_the_live_form_limit() {
+    let raw = "14:05:29";
+    let picture = "time{h:MM A}";
+    let xml = format!(
+        r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><subform name="row"><occur initial="2" max="-1"/>
+<field name="at"><ui><dateTimeEdit/></ui><value><time>{raw}</time></value>
+<format><picture>{picture}</picture></format>
+<event activity="initialize"><script contentType="application/x-javascript">this.rawValue</script></event>
+</field></subform></subform></template>"#
+    );
+    let (tpl, _) = crate::parse::parse(&xml).unwrap();
+    let build = |limit| crate::script::form_tree_with_byte_limit(&tpl, None, &Overrides::default(), &Default::default(), limit);
+    let events = build(usize::MAX).events;
+    assert_eq!(events.len(), 2);
+    let event_bytes: usize = events.iter().map(|e| e.som.len() + e.activity.len() + e.script.len()).sum();
+    let both = event_bytes + 2 * (raw.len() + picture.len() + "2:05 PM".len());
+    let fit = build(both);
+    assert!(!fit.truncated);
+    assert_eq!(fit.root.children[1].children[0].display_picture.as_deref(), Some(picture));
+
+    // The second picture would fit on its own, but the formatted value would not.
+    let limited = build(both - 1);
+    assert!(limited.truncated);
+    assert_eq!(limited.root.children[0].children[0].display_picture.as_deref(), Some(picture));
+    let second = &limited.root.children[1].children[0];
+    assert_eq!(second.value, raw);
+    assert!(second.display_picture.is_none());
+
+    // The first row's formatting must not displace the second row's raw time or event.
+    let tight = build(event_bytes + 2 * raw.len());
+    assert_eq!(tight.events, events);
+    assert!(tight.truncated);
+    for row in &tight.root.children {
+        assert_eq!(row.children[0].value, raw);
+        assert!(row.children[0].display_picture.is_none());
+    }
+}

@@ -2,7 +2,7 @@
 //! events a template declares, the presence overrides scripts make (kept in the PDF so they
 //! survive undo and reopening), and laying the form out again after scripts changed it.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, VecDeque};
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
@@ -19,8 +19,8 @@ const MAX_EVENTS: usize = 20_000;
 /// Most `/Fields` and `/Kids` entries [`fields_by_som`] looks at in all: fields already read, and
 /// entries that are not references, included.
 const MAX_FIELD_STEPS: usize = 1 << 20;
-/// Most bytes of values and event text retained: each instance of a repeated subform holds its
-/// own copy. The allowance is as large as the XFA packets can hold.
+/// Most bytes of raw and formatted values, pictures and event text retained. Each instance
+/// of a repeated subform holds its own copy. The allowance is as large as the XFA packets can hold.
 pub(crate) const MAX_LIVE_FORM_BYTES: usize = 64 << 20;
 /// Most objects of the live form built (the scripting engine's snapshot holds as many):
 /// nested repeating subforms multiply, so the walk stops here and says so.
@@ -80,8 +80,8 @@ pub struct LiveForm {
     pub root: FormNode,
     /// Every scripted event, in document order.
     pub events: Vec<ScriptEvent>,
-    /// A limit on nodes, events, or retained value and event bytes was reached.
-    /// Over-budget values are omitted and over-budget events are not recorded.
+    /// A limit on nodes, events, or retained value, picture and event bytes was reached.
+    /// Excess values and events are omitted. Pictures that do not fit fall back to raw values.
     pub truncated: bool,
 }
 
@@ -188,14 +188,17 @@ struct Walker<'a> {
     /// An unnamed inactive template container cannot be reactivated through a SOM override:
     /// it shares its parent's path. Its scripts must not be recorded against that parent.
     suppress_events: bool,
-    /// Remaining allowance for owned node values and event text.
+    /// Remaining allowance for values, pictures and event text.
     bytes_left: usize,
+    /// Template fields in tree order. Defer optional formatting until all raw values and
+    /// scripts have had their share of the allowance.
+    pending_fields: VecDeque<&'a Field>,
     /// Objects built so far.
     nodes: usize,
     truncated: bool,
 }
 
-impl Walker<'_> {
+impl<'a> Walker<'a> {
     /// Count one more object; false once the budget is spent.
     fn take(&mut self) -> bool {
         if self.nodes >= MAX_FORM_NODES {
@@ -270,7 +273,8 @@ impl Walker<'_> {
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
-    fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
+    fn field(&mut self, f: &'a Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
+        self.pending_fields.push_back(f);
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
@@ -297,16 +301,38 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
-            // Only a date-time field shows a time through its picture: on any other, the value
-            // stands. A time field shows it as its page does: the display picture, else the one it
-            // is typed in, else the canonical form.
-            display_picture: if crate::data::is_time_field(f) {
-                Some(crate::data::time_display_picture(f))
-            } else {
-                f.display_picture.clone().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none())
-            },
+            display_picture: None,
             props: Arc::clone(&f.common.props),
         }
+    }
+
+    /// Reserve the live node's picture and the formatted string the engine's snapshot will
+    /// hold. Stop at the first pair that does not fit, so repeating the field cannot keep
+    /// formatting a large picture just to discard it.
+    fn reserve_pictures(&mut self, node: &mut FormNode) -> bool {
+        if node.kind == Some(NodeKind::Field)
+            && let Some(f) = self.pending_fields.pop_front()
+        {
+            // Only a date-time field shows a time through its picture. Use the same fallback
+            // as its page when the display picture is missing or unsupported.
+            let picture = if crate::data::is_time_field(f) {
+                Some(crate::data::time_display_picture(f))
+            } else {
+                f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+            };
+            if let Some(p) = picture {
+                if !self.charge_bytes(p.len()) {
+                    return false;
+                }
+                if let Some(shown) = crate::formatted_value(&p, &node.value)
+                    && !self.charge_bytes(shown.len())
+                {
+                    return false;
+                }
+                node.display_picture = Some(p);
+            }
+        }
+        node.children.iter_mut().all(|child| self.reserve_pictures(child))
     }
 
     /// A value the data holds as scripts read it: a date the field's data picture writes in
@@ -329,7 +355,7 @@ impl Walker<'_> {
     /// The live nodes of `nodes`, the children of `parent_som`, with their scripts recorded: one per
     /// instance of a repeating subform (what the data holds, else its initial count). Nothing past
     /// [`MAX_DEPTH`] is built, and building stops once the object budget is spent.
-    fn children(&mut self, nodes: &[Node], parent_som: &str, depth: usize) -> Vec<FormNode> {
+    fn children(&mut self, nodes: &'a [Node], parent_som: &str, depth: usize) -> Vec<FormNode> {
         let mut out = Vec::new();
         if depth > MAX_DEPTH {
             return out;
@@ -471,7 +497,8 @@ pub(crate) fn form_tree_with_byte_limit(
     uses: &HashMap<String, usize>,
     bytes_left: usize,
 ) -> LiveForm {
-    let mut w = Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, nodes: 0, truncated: false };
+    let mut w =
+        Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, pending_fields: VecDeque::new(), nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
     let mut nodes = w.children(std::slice::from_ref(&root), "", 0);
     let mut root_node = nodes.pop().unwrap_or_default();
@@ -505,6 +532,12 @@ pub(crate) fn form_tree_with_byte_limit(
                     ..Default::default()
                 });
             }
+        }
+    }
+    // Visit fields in creation order, including any earlier instances of a repeating root.
+    for node in nodes.iter_mut().chain(std::iter::once(&mut root_node)) {
+        if !w.reserve_pictures(node) {
+            break;
         }
     }
     LiveForm { root: root_node, events: w.events, truncated: w.truncated }
