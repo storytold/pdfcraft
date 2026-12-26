@@ -929,8 +929,6 @@ pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: u
 pub(crate) struct HeldChain {
     view_key: u64,
     targets: Vec<LinkTarget>,
-    /// An edit that was already waiting when the click came: it goes first in the chain's step.
-    edits: Vec<Edit>,
 }
 
 /// Runs a chain held by a script that has ended: its actions, then the edits they queued, applied
@@ -938,7 +936,7 @@ pub(crate) struct HeldChain {
 /// opened.
 pub(crate) fn run_held_chain(app: &mut PdfCraftApp, ctx: &egui::Context, chain: HeldChain) {
     let Some(index) = app.tab_with_key(chain.view_key) else { return };
-    let open = run_chain(app, ctx, index, chain.targets, chain.edits);
+    let open = run_chain(app, ctx, index, chain.targets, Vec::new());
     let _ = app.apply_queued_edit(ctx, index);
     if let Some(open) = open {
         open_link(app, ctx, open);
@@ -948,9 +946,10 @@ pub(crate) fn run_held_chain(app: &mut PdfCraftApp, ctx: &egui::Context, chain: 
 /// Runs `targets` in order. The document edits among them (a hide, a form reset) are applied
 /// together as one undoable step. `script`, the page and index of the link whose JavaScript is
 /// the first of `targets`, is started first: the actions chained after it are held until it has
-/// ended ([`HeldChain`]), so a page turn or a reset comes after the script, not before it. When no
-/// script starts (none given, another one running, or the platform runs it at once), they run
-/// now.
+/// ended ([`HeldChain`]), so a page turn or a reset comes after the script, not before it. An
+/// edit already waiting lands before the script starts. When no script starts (none given, or the
+/// platform runs it at once), the actions run now; a click refused because another script is
+/// running runs none of them.
 fn follow_actions(
     app: &mut PdfCraftApp,
     ctx: &egui::Context,
@@ -969,32 +968,44 @@ fn follow_actions(
     }
     let view = app.views.get_mut(index)?;
     let (doc_id, view_key) = (view.id, view.view_key());
-    // Another edit already waiting is applied first, in the same step. It is taken before the
-    // script starts: applied while the script runs, it would change the document under it, and
-    // the script's result would be dropped as stale.
-    let edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
     let targets: Vec<LinkTarget> = targets.into_iter().collect();
-    if let Some((page, link)) = script {
-        // Whether this click started a script: one already running is another click's.
-        #[cfg(not(target_arch = "wasm32"))]
-        {
-            let busy = app.script_pending.is_some();
-            app.run_link_script(ctx, doc_id, page, link);
-            if !busy && app.script_pending.is_some() {
-                app.hold_link_chain(HeldChain { view_key, targets, edits });
-                // The view as the click left it is the one the script is checked against.
-                app.script_follows_view(doc_id);
-                return None;
-            }
-        }
-        // The web build runs the script at once, so the chain follows it.
-        #[cfg(target_arch = "wasm32")]
-        {
-            let _ = view_key;
-            app.run_link_script(ctx, doc_id, page, link);
+    let Some((page, link)) = script else {
+        // Another edit already waiting is applied first, in the same step.
+        let edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
+        return run_chain(app, ctx, index, targets, edits);
+    };
+    // A script already running is another click's: this click is refused (with its notice) and
+    // so are the actions chained after it, which would otherwise run without their predecessor
+    // and change the page or the document under the running script. An edit already waiting
+    // stays queued, to land with the pass's other edits.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.script_pending.is_some() {
+        app.run_link_script(ctx, doc_id, page, link);
+        return None;
+    }
+    // An edit already waiting (a pop-up's text committed by this click) lands before the script
+    // starts, as the script's own click would have it: held out of the document, it could be lost
+    // while the script runs, and applied while the script runs it would change the document under
+    // it. One the document refuses is the click's to report, and the link is not followed.
+    if app.views.get(index)?.session.pending_edit.is_some() {
+        let (applied, _, scroll_refused) = app.apply_queued_edit(ctx, index);
+        if !applied || scroll_refused {
+            return None;
         }
     }
-    run_chain(app, ctx, index, targets, edits)
+    app.run_link_script(ctx, doc_id, page, link);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.script_pending.is_some() {
+        app.hold_link_chain(HeldChain { view_key, targets });
+        // The view as the click left it is the one the script is checked against.
+        app.script_follows_view(doc_id);
+        return None;
+    }
+    // The web build runs the script at once, and one that did not start leaves the chain to
+    // run: the chain follows the script either way.
+    #[cfg(target_arch = "wasm32")]
+    let _ = view_key;
+    run_chain(app, ctx, index, targets, Vec::new())
 }
 
 /// Runs `targets` in order and queues the edits they made, after `edits`, as one step.

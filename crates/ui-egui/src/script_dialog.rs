@@ -773,8 +773,9 @@ mod link_script_tests {
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
     }
 
-    /// Actions chained after a link's script may turn the page; that is the click's own doing, so
-    /// the script's result is kept, not discarded as the reader having moved on.
+    /// The view as the link's click left it (here, another page) is the one its script is checked
+    /// against: the click's own doing, so the script's result is kept, not discarded as the reader
+    /// having moved on. The actions the link chains wait until the script has ended.
     #[test]
     fn a_link_script_is_kept_when_its_chain_moves_the_page() {
         let ctx = &egui::Context::default();
