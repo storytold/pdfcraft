@@ -87,19 +87,12 @@ pub(crate) fn run(
     let units = units(doc, pages);
     let mut done: BTreeMap<ObjRef, (Outcome, Option<Edges>)> = BTreeMap::new();
     let mut vetoed: BTreeSet<ObjRef> = BTreeSet::new();
-    let mut skipped_lists: BTreeSet<ObjRef> = BTreeSet::new();
     for unit in units {
         if !progress(Stage::CleanUp) {
             return Err(OptimizeError::Cancelled);
         }
-        let unit = match pieces(doc, unit, &mut skipped_lists) {
-            Ok(unit) => unit,
-            Err(unexamined) => {
-                // The page was not read, so a stream it shares with a page that is read must stay as it is.
-                vetoed.extend(unexamined);
-                continue;
-            }
-        };
+        // A page that is not read leaves a stream it shares with a page that is read as it is.
+        let Ok(unit) = pieces(doc, unit, &mut vetoed) else { continue };
         for r in &unit {
             if done.contains_key(r) {
                 continue;
@@ -193,27 +186,26 @@ fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Unit> {
     units
 }
 
-/// The streams of one unit, in reading order. A page with more than [`MAX_PIECES`] pieces is left
-/// as it is.
+/// The streams of one unit, in reading order. A unit with more than [`MAX_PIECES`] pieces, or with a
+/// piece that is a reference or an array, is not read.
 ///
-/// `Err` holds the streams of a page that was not read, which no other page may rewrite. An array
-/// of references over the cap is collected without repeats and, when it is shared by many pages,
-/// only once: `skipped_lists` remembers it.
-fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> Result<Vec<ObjRef>, BTreeSet<ObjRef>> {
+/// `Err` means the unit was not read: everything it reaches is added to `vetoed`, which no other
+/// page may rewrite. `vetoed` also records what was walked, so a structure shared by many pages is
+/// walked once.
+fn pieces(doc: &Document, unit: Unit, vetoed: &mut BTreeSet<ObjRef>) -> Result<Vec<ObjRef>, ()> {
     let page = match unit {
         Unit::Single(r) => return Ok(vec![r]),
         Unit::Page(p) => p,
     };
-    let refs = |items: &[Object]| {
+    let mut refs = |items: &[Object]| {
         let listed = items.iter().filter_map(Object::as_ref);
         // A piece that is itself a reference or an array is not read: what it leads to is kept.
         let nested = items.len() > MAX_PIECES || listed.clone().any(|r| matches!(&*doc.get(r), Object::Ref(_) | Object::Array(_)));
         if nested {
-            let mut named = BTreeSet::new();
             for r in listed {
-                follow(doc, r, &mut named);
+                follow(doc, r, vetoed);
             }
-            Err(named)
+            Err(())
         } else {
             Ok(listed.collect())
         }
@@ -222,13 +214,14 @@ fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> R
     match page.as_dict().and_then(|d| d.get(b"Contents")) {
         Some(Object::Ref(r)) => match &*doc.get(*r) {
             Object::Stream(_) => Ok(vec![*r]),
-            // The first page to name an over-cap list takes it into the veto; later ones add nothing.
-            Object::Array(items) if items.len() > MAX_PIECES && !skipped_lists.insert(*r) => Err(BTreeSet::new()),
+            Object::Array(items) if items.len() > MAX_PIECES => {
+                follow(doc, *r, vetoed);
+                Err(())
+            }
             Object::Array(items) => refs(items),
             Object::Ref(_) => {
-                let mut named = BTreeSet::new();
-                follow(doc, *r, &mut named);
-                Err(named)
+                follow(doc, *r, vetoed);
+                Err(())
             }
             _ => Ok(Vec::new()),
         },
