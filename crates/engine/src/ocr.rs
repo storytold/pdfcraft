@@ -1492,7 +1492,7 @@ impl FileJob {
                 .collect();
             return Ok(Opened::Skipped(FileResult { bytes, pages, file_skipped: Some("the file already contains text".into()) }));
         }
-        let replace_invisible_text = settings.replace_invisible_text;
+        let replace_invisible_text = job.replaces_invisible_text();
         Ok(Opened::Read(Box::new(FileJob { session, id, bytes, replace_invisible_text, job: Some(job) })))
     }
 
@@ -2113,6 +2113,7 @@ mod tests {
         let (r, fake) = fake_recognizers();
         let mut job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
         job.settings.replace_invisible_text = true;
+        assert!(job.has_text(), "the probe too goes by the mode the job was made with");
         let guard = job.guard.clone();
         let found = job.run(&r, |_, _| true);
         assert_eq!(fake.calls(), 0, "made without replacing: the earlier layer still counts as the page's text");
