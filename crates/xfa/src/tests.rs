@@ -1466,6 +1466,29 @@ fn rich_draw_form(w: &str, body: &str) -> String {
     )
 }
 
+#[test]
+fn rich_subscripts_and_superscripts_use_smaller_advances_and_opposite_shifts() {
+    let spans = |body: &str| {
+        let form = layout_xml(&rich_draw_form("4in", body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Text(s) => Some(s.clone()),
+                _ => None,
+            })
+            .collect::<Vec<_>>()
+    };
+    let plain = spans("H<b>2</b>O");
+    let runs = spans("H<sub><b>2</b></sub>O<sup>+</sup>!");
+    assert_eq!(runs.iter().map(|s| s.text.as_str()).collect::<Vec<_>>(), ["H", "2", "O", "+", "!"]);
+    assert!(runs[1].face.bold && runs[1].face.size < runs[0].face.size);
+    assert!(runs[1].baseline > runs[0].baseline && runs[2].x < plain[2].x);
+    assert!(runs[3].baseline < runs[2].baseline && runs[3].face.size < runs[2].face.size);
+    assert_eq!(runs[4].baseline, runs[0].baseline);
+    assert_eq!(runs[4].face, runs[0].face);
+}
+
 /// The link annotations on the pages of `doc`: each one's URI and rectangle.
 fn text_links(doc: &Document) -> Vec<(String, [f64; 4])> {
     let catalog = doc.get(doc.root().unwrap());
@@ -5161,6 +5184,7 @@ fn a_caption_without_a_font_or_a_reserve_takes_room_in_its_fields_font() {
         (rect, cap)
     };
     let helvetica = |size: f64| text::Face {
+        rise: 0.0,
         family: crate::text::Family::Helvetica,
         bold: false,
         italic: false,
@@ -6287,6 +6311,7 @@ fn rendering_keeps_the_forms_own_font_objects() {
 fn faces_measure_text_at_their_standard_14_widths() {
     use pdfcraft_fonts::Std14;
     let face = |family: text::Family, bold: bool, italic: bool| text::Face {
+        rise: 0.0,
         family,
         bold,
         italic,

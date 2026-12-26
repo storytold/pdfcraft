@@ -91,6 +91,8 @@ pub struct Face {
     /// Horizontal scale of the glyphs (`fontHorizontalScale`), as a fraction: widths are
     /// measured at it and the text is written with `Tz`.
     pub h_scale: f64,
+    /// Points above the line baseline, positive upward.
+    pub rise: f64,
 }
 
 impl Face {
@@ -98,6 +100,7 @@ impl Face {
     /// with its size and horizontal scale clamped to a drawable range.
     pub fn of(font: &Font) -> Face {
         Face {
+            rise: 0.0,
             family: Family::of(&font.typeface),
             bold: font.bold,
             italic: font.italic,
@@ -111,11 +114,13 @@ impl Face {
     /// This face with what a rich-text run sets in place of its own: weight, posture,
     /// underline, size and horizontal scale. The family and color stay.
     pub fn with_run(&self, run: &Run) -> Face {
+        let size = run.size.unwrap_or(self.size).clamp(1.0, 300.0);
         Face {
             family: self.family,
             bold: run.bold.unwrap_or(self.bold),
             italic: run.italic.unwrap_or(self.italic),
-            size: run.size.unwrap_or(self.size).clamp(1.0, 300.0),
+            size: run.script_position.map_or(size, |p| (size * p.scale).max(1.0)),
+            rise: run.script_position.map_or(0.0, |p| size * p.rise),
             color: self.color,
             underline: run.underline.unwrap_or(self.underline),
             h_scale: run.h_scale.unwrap_or(self.h_scale).clamp(0.01, 10.0),
@@ -371,7 +376,7 @@ pub fn layout(rich: &RichText, rect: Rect, para: &Para, base: &Face, embed: &dyn
                         x += s.face.width(&s.text);
                         spans.push(s);
                     }
-                    run = Some(Span { x, baseline, text: w.text, face: w.face, link: w.link });
+                    run = Some(Span { x, baseline: baseline - w.face.rise, text: w.text, face: w.face, link: w.link });
                 }
             }
         }
