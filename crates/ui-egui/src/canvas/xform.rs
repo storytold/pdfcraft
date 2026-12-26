@@ -99,6 +99,13 @@ pub struct PageXform {
     pub ph: f32,
 }
 
+/// The box an upright drawing fills when it is turned back by `turn` into the user-space `rect`: from the origin,
+/// with the sides swapped for a quarter turn.
+pub(crate) fn upright_box(rect: [f64; 4], turn: i64) -> [f64; 4] {
+    let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
+    if turn % 180 == 0 { [0.0, 0.0, w, h] } else { [0.0, 0.0, h, w] }
+}
+
 impl PageXform {
     /// The transform of `placed`, a page the page view placed: its screen rectangle, the view's `rotation` (degrees
     /// clockwise) and the page's view-space `size` (width, height in points, before the view's rotation). The page
@@ -118,16 +125,21 @@ impl PageXform {
     /// Where the top left, top right, bottom right and bottom left of an upright picture land on screen when it is
     /// drawn in the user-space `rect` turned back by `turn`, as [`paint_user_image`](Self::paint_user_image) draws it.
     pub(crate) fn user_image_corners(&self, p: &pdfcraft_render::PageInfo, rect: [f64; 4], turn: i64) -> [Pos2; 4] {
-        let (w, h) = (rect[2] - rect[0], rect[3] - rect[1]);
-        let (shown_w, shown_h) = if turn % 180 == 0 { (w, h) } else { (h, w) };
+        let [_, _, shown_w, shown_h] = upright_box(rect, turn);
+        // The texture's (u, v), from its top-left, in the picture's upright frame.
+        [(0.0_f64, 0.0_f64), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)]
+            .map(|(u, v)| self.upright_to_screen(p, rect, turn, [u * shown_w, (1.0 - v) * shown_h]))
+    }
+
+    /// Where the point `at` of an upright drawing (from its bottom-left, y up, in points) lands on screen when the
+    /// drawing fills the user-space `rect` turned back by `turn`, as an appearance with `/Matrix`
+    /// `view_matrix_for(turn, rect)` shows it.
+    pub(crate) fn upright_to_screen(&self, p: &pdfcraft_render::PageInfo, rect: [f64; 4], turn: i64, at: [f64; 2]) -> Pos2 {
         let [a, b, c, d, e, f] = pdfcraft_model::view_matrix_for(turn, rect);
-        [(0.0_f64, 0.0_f64), (1.0, 0.0), (1.0, 1.0), (0.0, 1.0)].map(|(u, v)| {
-            // The texture's (u, v), from its top-left, in the picture's upright frame, then in user space.
-            let (dx, dy) = (u * shown_w, (1.0 - v) * shown_h);
-            let (x, y) = (a * dx + c * dy + e, b * dx + d * dy + f);
-            let q = p.user_to_view(x as f32, y as f32);
-            self.norm_to_screen(q[0] / self.pw, q[1] / self.ph)
-        })
+        let (x, y) = (a * at[0] + c * at[1] + e, b * at[0] + d * at[1] + f);
+        // In f64 until view space: absolute user coordinates far from the origin round in f32.
+        let q = p.user_to_view_f64(x, y).map(|v| v as f32);
+        self.norm_to_screen(q[0] / self.pw, q[1] / self.ph)
     }
     pub fn norm_to_screen(&self, u: f32, v: f32) -> Pos2 {
         let (a, b) = match self.rot {

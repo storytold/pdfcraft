@@ -71,6 +71,7 @@ use pictures::{DocPages, PageRevisions, RenderReports};
 pub(crate) use selection::{TextSpan, ToolMarks, selection_bottom};
 pub(crate) use xform::PageGeometry;
 pub use xform::PageXform;
+pub(crate) use xform::upright_box;
 
 /// Logical pixels per PDF point at 100% (96 dpi, like browsers).
 pub const PT: f32 = 96.0 / 72.0;
