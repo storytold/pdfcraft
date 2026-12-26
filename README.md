@@ -354,7 +354,9 @@ pdfcraft-cli ui --control 4242 --control-token-file ~/.pdfcraft-token quit
 For `key`, pass `modifiers` as a JSON object with a boolean for each held key. Use
 `modifiers='{"command":true}'` for the platform shortcut key (Ctrl on Linux and Windows,
 Command on macOS). For a physical Ctrl press, use `modifiers='{"ctrl":true}'`. For example,
-`key key=F modifiers='{"ctrl":true}'` opens Find on Linux and Windows.
+in a POSIX shell, `key key=F modifiers='{"ctrl":true}'` opens Find on Linux.
+In Windows Command Prompt (`cmd.exe`), use `key key=F "modifiers={\"ctrl\":true}"`
+to pass the same JSON object.
 
 `ui.panel` opens, closes or sizes a side panel: `{"panel":"tools"|"side","open":true|false,"width":320}`.
 `tools` is the Tools panel and `side` the panel the rail opens (reopening it shows the one open last).
