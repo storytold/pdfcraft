@@ -217,6 +217,7 @@ impl PdfCraftApp {
             custom_reading_colors: self.custom_reading_colors,
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
+            field_date_format: Some(self.session.field_date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
             author: Some(self.comment_prefs.author.clone()),
             hide_empty_highlight_hover: Some(self.comment_prefs.hide_empty_highlight_hover),
@@ -590,6 +591,9 @@ impl PdfCraftApp {
         // Settings are untrusted: an unusable pattern keeps the default.
         if let Some(f) = v.date_format.as_deref() {
             let _ = self.session.set_date_format(f);
+        }
+        if let Some(f) = v.field_date_format.as_deref() {
+            let _ = self.session.set_field_date_format(f);
         }
         if let Some(l) = v.date_language.as_deref() {
             let _ = self.session.set_date_language(Some(l));

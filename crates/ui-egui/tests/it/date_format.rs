@@ -44,6 +44,31 @@ fn retype(h: &mut Harness<'static, PdfCraftApp>, text: &str) {
 }
 
 #[test]
+fn date_field_default_is_remembered_separately_from_fill_and_sign() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_preferences();
+        app
+    });
+    h.run_steps(4);
+    preferences_page(&mut h, "General & Interface");
+    let before = h.state().session.date_format().to_owned();
+    h.get_by_role_and_label(Role::ComboBox, "New date fields").click();
+    h.run_steps(3);
+    h.get_by_label("dd/mm/yyyy").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().session.field_date_format(), "dd/mm/yyyy");
+    assert_eq!(h.state().session.date_format(), before);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.session.field_date_format(), h.state().session.field_date_format());
+}
+
+#[test]
 fn fill_and_sign_dates_follow_the_date_format_preference_and_it_is_remembered() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);

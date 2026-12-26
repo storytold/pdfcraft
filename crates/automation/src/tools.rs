@@ -609,6 +609,8 @@ pub fn tools() -> Vec<ToolDef> {
         t("form_reset", "Clear form", "Reset fields to their default values: all of them, or only those listed. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "fields": { "type": "array", "items": { "type": "string" } } }), &["doc"])),
+        t("form_date_format", "Date format for new form fields", "Read or set the session's default for new date fields. Returns the current format and available formats. Existing fields keep their own format.")
+            .with(schema(json!({ "format": { "type": "string", "enum": pdfcraft_engine::dates::FIELD_DATE_FORMATS } }), &[])),
         t(
             "form_add_field",
             "Prepare form: add a field",
