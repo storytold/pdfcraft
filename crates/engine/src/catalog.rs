@@ -270,6 +270,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 item("Enhance scanned file", "sparkles", "ocr.enhance", Ready),
                 item("Enhance camera image", "camera", "ocr.enhance_camera", Ready),
                 item("Correct recognized text", "text-select", "ocr.correct", Ready),
+                item("Remove recognized text", "text-select", "ocr.remove_text", Ready),
             ],
         }],
     },

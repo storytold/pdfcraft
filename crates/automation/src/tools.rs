@@ -1690,6 +1690,7 @@ pub fn tools() -> Vec<ToolDef> {
                 &["doc"],
             )),
         t("ocr_remove_text", "Remove recognized text", "Scan & OCR ▸ Remove recognized text: take the invisible text of an earlier recognition (from this app or another program) off the chosen pages, and leave the scan and everything that shows as it is. Only text that shows nothing goes. A page with no invisible text is reported as having none. A page whose invisible text cannot all go (drawn together with text that shows, marked with a replacement text, or in content that cannot be rewritten whole) is left exactly as it is and is listed under refused with the reason; the other pages are still done, and the call fails when every page it was given is refused. With check true nothing is changed: each page says what would happen. Needs permission to change the document. One undoable step.")
+            .cmd("ocr.remove_text")
             .destructive()
             .with(schema(
                 json!({

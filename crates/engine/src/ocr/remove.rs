@@ -99,6 +99,17 @@ impl Session {
     /// A document that cannot be edited, or whose security forbids changes, is refused before
     /// anything is looked at, and a page out of range is an error.
     pub fn remove_recognized_text(&mut self, id: DocId, pages: &[usize]) -> Result<RemoveReport, EditError> {
+        let (report, edit) = self.plan_remove_recognized_text(id, pages)?;
+        if let Some(edit) = edit {
+            self.apply(id, edit)?;
+        }
+        Ok(report)
+    }
+
+    /// What [`Self::remove_recognized_text`] would do and the one edit that does it (`None` when
+    /// no page has anything to remove), with the same refusals and nothing changed. For a caller
+    /// that applies edits through its own path, such as the app, which keeps its views in step.
+    pub fn plan_remove_recognized_text(&self, id: DocId, pages: &[usize]) -> Result<(RemoveReport, Option<Edit>), EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         if !doc.editable() {
             return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
@@ -113,10 +124,8 @@ impl Session {
             .filter(|p| matches!(p.outcome, PageOutcome::Removed { .. }))
             .map(|p| Edit::RemoveInvisibleText { page: p.page })
             .collect();
-        if !edits.is_empty() {
-            self.apply(id, Edit::Batch { label: "Remove recognized text".into(), edits })?;
-        }
-        Ok(report)
+        let edit = (!edits.is_empty()).then(|| Edit::Batch { label: "Remove recognized text".into(), edits });
+        Ok((report, edit))
     }
 }
 
