@@ -222,13 +222,20 @@ fn keep_rail_model(app: &mut PdfCraftApp, (slots, last_used): (Tracked<Vec<ToolS
     app.hotbar.rail_last_used = last_used;
 }
 
+/// The drawer title uses title case in the shared catalog. Prefer the gear's own wording,
+/// then the drawer's translation, keeping sentence case when neither has a translation.
+fn edit_toolbar_label() -> &'static str {
+    let lang = crate::i18n::current();
+    if !crate::i18n::has(lang, "Edit toolbar") && crate::i18n::has(lang, "Edit Toolbar") { tl!("Edit Toolbar") } else { tl!("Edit toolbar") }
+}
+
 /// Measures the toolbar and active tool controls so the dock gives the rail its full height.
 pub(crate) fn measure_rail(app: &mut PdfCraftApp, ui: &egui::Ui, width: f32) -> f32 {
     app.hotbar.normalize();
     let model = take_rail_model(app);
     let current = current_tool(app);
     let mut rail = ToolRail::new(tl!("Toolbar").to_string(), &model.0, &current, &model.1)
-        .edit_toolbar(tl!("Edit toolbar").to_string())
+        .edit_toolbar(edit_toolbar_label().to_string())
         .edit_icon(IconId::new("settings"));
     if app.hotbar.drawer_open {
         rail = rail.editing();
@@ -271,7 +278,7 @@ fn show_rail_over(app: &mut PdfCraftApp, ui: &mut egui::Ui, toolbar: &Tracked<Ve
     let current = current_tool(app);
     let editing = app.hotbar.drawer_open;
     let mut rail = ToolRail::new(tl!("Toolbar").to_string(), toolbar, &current, last_used)
-        .edit_toolbar(tl!("Edit toolbar").to_string())
+        .edit_toolbar(edit_toolbar_label().to_string())
         .edit_icon(IconId::new("settings"));
     if editing {
         rail = rail.editing();
@@ -612,6 +619,20 @@ fn comment_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp, tool: comments::Co
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn edit_toolbar_uses_the_drawer_translation_only_when_the_gear_has_none() {
+        use crate::i18n::{Lang, current, fixture_lang, set_current};
+
+        let previous = current();
+        set_current(fixture_lang("x-drawer", "\tEdit Toolbar\tDrawer title\n"));
+        assert_eq!(edit_toolbar_label(), "Drawer title");
+        set_current(fixture_lang("x-gear", "\tEdit Toolbar\tDrawer title\n\tEdit toolbar\tGear label\n"));
+        assert_eq!(edit_toolbar_label(), "Gear label");
+        set_current(Lang::EN);
+        assert_eq!(edit_toolbar_label(), "Edit toolbar");
+        set_current(previous);
+    }
 
     /// An old `hotbar` object keeps its tools and the side it was docked to, drops what the dock workspace owns now
     /// (position, size, full-side, placement), and a side the dock has no name for docks nowhere.
