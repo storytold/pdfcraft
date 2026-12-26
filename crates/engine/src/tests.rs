@@ -1188,8 +1188,10 @@ fn scripts_read_layer_locks_by_reference_independently_of_visibility() {
     let id = session.open("layers.pdf", None, Arc::new(pdf), None).unwrap();
     let read = "this.getOCGs().map(function(l) { return l.locked; }).join(',')";
     assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("false,true"));
-    let out = session.run_javascript(id, "this.getOCGs()[1].locked = false", None).unwrap();
-    assert!(out.error.as_deref().is_some_and(|s| s.contains("locked")));
+    let out = session.run_javascript(id, "var l = this.getOCGs(); l[1].locked = false; l[0].locked = true; l[0].state = false;", None).unwrap();
+    assert!(out.error.is_none());
+    assert_eq!(out.console.iter().filter(|s| s.contains("locked")).count(), 1);
+    assert_eq!(session.run_javascript(id, "this.getOCGs()[0].state", None).unwrap().result.as_deref(), Some("false"));
     assert_eq!(session.run_javascript(id, read, None).unwrap().result.as_deref(), Some("false,true"));
 }
 

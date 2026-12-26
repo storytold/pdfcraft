@@ -59,8 +59,13 @@ fn ocg(ctx: &mut Context, index: usize) -> JsValue {
     fn locked(_: &JsValue, _: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
         Ok(JsValue::from(layer(c, *i)?.locked))
     }
-    fn set_locked(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
-        Err(error("PdfCraft does not support setting OCG.locked"))
+    fn set_locked(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+        const NOTICE: &str = "PdfCraft does not support setting OCG.locked. Layer locks were not changed.";
+        let mut host = host(ctx)?.borrow_mut();
+        if !host.console.iter().any(|message| message == NOTICE) {
+            host.notice(NOTICE);
+        }
+        Ok(JsValue::undefined())
     }
     fn set_state(_: &JsValue, args: &[JsValue], i: &u32, c: &mut Context) -> JsResult<JsValue> {
         let on = arg(args, 0).to_boolean();
