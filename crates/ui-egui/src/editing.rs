@@ -1077,17 +1077,24 @@ impl PdfCraftApp {
         let left = moved.then(|| std::mem::replace(&mut view.session.forms.focused, now.clone())).flatten();
         let id = view.id;
         let edited = view.session.forms.focus.clone();
-        let pre = moved && edited.as_ref().is_some_and(|f| f.list_open) && self.session.get(id).is_some_and(|doc| doc.info.xfa.is_some());
-        if pre {
-            view.session.forms.opening_list = now.clone();
+        let pre = edited.as_ref().filter(|f| moved && f.list_open).and_then(|f| crate::forms_ui::OpeningList::capture(self.session.get(id)?, f));
+        if pre.is_some() {
+            view.session.forms.opening_list = pre.clone();
         }
+        let post = post.and_then(|list| list.resolve(self.session.get(id)?));
         let events = [
             post.map(|f| (f, FieldFocus::PostOpen)),
             left.map(|f| (f, FieldFocus::Exit)),
             now.clone().filter(|_| moved).map(|f| (f, FieldFocus::Enter)),
-            now.filter(|_| pre).map(|f| (f, FieldFocus::PreOpen)),
+            now.filter(|_| pre.is_some()).map(|f| (f, FieldFocus::PreOpen)),
         ];
-        for ((name, obj, widget), focus) in events.into_iter().flatten() {
+        for (target, focus) in events.into_iter().flatten() {
+            let (name, obj, widget) = if matches!(focus, FieldFocus::PreOpen) {
+                let Some(target) = pre.as_ref().and_then(|list| list.resolve(self.session.get(id)?)) else { continue };
+                target
+            } else {
+                target
+            };
             // The edited field's value before this script, to tell its untouched draft from typing:
             // the exit of the field left may have changed it already, and the draft with it.
             let before: Option<(String, Vec<String>)> = edited.as_ref().and_then(|e| {
@@ -1100,6 +1107,14 @@ impl PdfCraftApp {
                         && let Some(view) = self.views.get_mut(i)
                     {
                         view.document_changed(ctx, &info);
+                        if let Some(list) = &pre
+                            && let Some((name, object, widget)) = self.session.get(id).and_then(|doc| list.resolve(doc))
+                            && let Some(draft) = view.session.forms.focus.as_mut()
+                            && draft.name == name
+                        {
+                            draft.obj = object;
+                            view.session.forms.focused = Some((name, object, widget));
+                        }
                         if let Some(before) = &before
                             && let Some(draft) = view.session.forms.focus.as_mut()
                             && let Some(f) = self.session.get(id).and_then(|d| crate::forms_ui::focused_field(draft, &d.form))

@@ -97,7 +97,7 @@ pub struct FormView {
     /// (`PdfCraftApp::run_focus_scripts`).
     pub(crate) focused: Option<(String, Option<ObjRef>, usize)>,
     /// The combo whose preOpen ran. Release its postOpen after the popup's first draw attempt.
-    pub(crate) opening_list: Option<(String, Option<ObjRef>, usize)>,
+    pub(crate) opening_list: Option<OpeningList>,
     pub(crate) list_attempted: bool,
     /// The list box row clicked last, without Shift: (its field name, the row). A Shift-click picks
     /// the rows from it to the one clicked; the field's value can't say which row came last when
@@ -279,6 +279,29 @@ impl Focus {
 /// The field `focus` is on: the twin with its field object, or else the first field with its name.
 pub(crate) fn focused_field<'a>(focus: &Focus, form: &'a [FormField]) -> Option<&'a FormField> {
     focus.obj.and_then(|o| form.iter().find(|f| f.obj == o && f.name == focus.name)).or_else(|| form.iter().find(|f| f.name == focus.name))
+}
+
+/// A combo's generated object can change during enter or preOpen. Its SOM identifies the
+/// instance across relayout, including when a preceding instance is removed.
+#[derive(Clone, Debug)]
+pub(crate) struct OpeningList {
+    som: String,
+    epoch: u64,
+    widget: usize,
+}
+
+impl OpeningList {
+    pub(crate) fn capture(doc: &pdfcraft_engine::Document, focus: &Focus) -> Option<Self> {
+        let object = focus.obj?;
+        let som = doc.xfa_field_objects().into_iter().find_map(|(som, (_, field))| (field == object).then_some(som))?;
+        Some(Self { som, epoch: doc.xfa_removal_epoch(), widget: focus.widget })
+    }
+
+    pub(crate) fn resolve(&self, doc: &pdfcraft_engine::Document) -> Option<(String, Option<ObjRef>, usize)> {
+        let som = doc.xfa_som_after_removals(self.epoch, &self.som)?;
+        let (name, object) = doc.xfa_field_objects().remove(&som)?;
+        Some((name, Some(object), self.widget))
+    }
 }
 
 /// The page part of the field the focus is on, for the page parts' focus.
