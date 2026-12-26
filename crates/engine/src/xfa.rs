@@ -413,8 +413,16 @@ fn find_container<'a>(n: &'a FormNode, som: &str, depth: usize) -> Option<&'a Fo
 }
 
 /// Whether the node and every container above it are eligible for event processing.
-fn has_active_node(n: &FormNode, som: &str, depth: usize) -> bool {
-    depth <= 64 && n.presence != "inactive" && (n.som == som || n.children.iter().any(|c| has_active_node(c, som, depth + 1)))
+fn accepts_event(n: &FormNode, som: &str, activity: &str, depth: usize) -> bool {
+    if depth > 64 || n.presence == "inactive" {
+        return false;
+    }
+    // XFA 3.3, field access. Protected fields still participate in calculations.
+    // Read-only fields, unlike protected ones, can receive focus.
+    if n.access == "protected" && matches!(activity, "enter" | "exit" | "click" | "mouseEnter" | "mouseExit" | "mouseDown" | "mouseUp") {
+        return false;
+    }
+    n.som == som || n.children.iter().any(|c| accepts_event(c, som, activity, depth + 1))
 }
 
 fn count_instances(root: &FormNode, parent_som: &str, name: &str) -> usize {
@@ -1157,7 +1165,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         // A preceding script can remove the object or make it or an ancestor inactive.
         // Check the current tree when firing each event, including queued calculations.
-        if !has_active_node(&self.live().root, &ev.som, 0) {
+        if !accepts_event(&self.live().root, &ev.som, &ev.activity, 0) {
             return Ok(None);
         }
         self.runs += 1;
@@ -1685,11 +1693,22 @@ pub(crate) fn typed_date(
 }
 
 /// A button's click script (or any event, by SOM path and activity), then calculations.
-pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<(), String> {
+/// Returns false when access blocked the dispatch and nothing changed, so it leaves no undo
+/// entry: a blocked click skips the calculations too, while another blocked pointer event still
+/// gets them, and returns true when they changed something. An inactive target is not blocked by
+/// access: its handler is skipped, and the calculations and the undo entry follow as usual.
+pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &str, activity: &str, run: &mut XfaRun) -> Result<bool, String> {
     let mut r = Runner::new(doc, tpl, run, EVENT_BUDGET_MS);
     let events = r.events_of(som, activity);
     if events.is_empty() {
         return Err(format!("{som} has no {activity} script"));
+    }
+    // No access rule covers an empty activity, so that one asks about presence alone.
+    let root = &r.live().root;
+    let blocked = !accepts_event(root, som, activity, 0) && accepts_event(root, som, "", 0);
+    // A blocked click must not trigger a calculation pass either.
+    if blocked && activity == "click" {
+        return Ok(false);
     }
     for ev in events {
         r.run(&ev, "")?;
@@ -1697,7 +1716,8 @@ pub(crate) fn on_event(doc: &mut pdfcraft_cos::Document, tpl: &Template, som: &s
     // The calculations that follow get a budget of their own.
     r.clock = Clock::start(OPEN_BUDGET_MS.saturating_mul(u64::from(r.run.time_scale)));
     r.calculates()?;
-    r.finish().map(|_| ())
+    let changes = r.finish()?;
+    Ok(!(blocked && changes.is_empty()))
 }
 
 /// A field gaining (`enter`) or losing (`exit`) focus: its scripts for that activity, then, when
@@ -1740,7 +1760,7 @@ pub(crate) fn has_event(doc: &pdfcraft_cos::Document, tpl: &Template, som: &str,
     // Page-master copies have a SOM path of their own on each page (`master[1]…`).
     let uses = pdfcraft_xfa::page_area_uses(doc, tpl);
     let live = pdfcraft_xfa::form_tree_paged(tpl, pdfcraft_xfa::data_of(doc).as_ref(), &pdfcraft_xfa::overrides(doc), &uses);
-    has_active_node(&live.root, som, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
+    accepts_event(&live.root, som, activity, 0) && live.events.iter().any(|e| e.som == som && e.activity == activity)
 }
 
 /// The SOM path of a generated field whose template has a click script.

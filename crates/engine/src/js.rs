@@ -1985,7 +1985,8 @@ impl Session {
     /// can ask its message boxes' questions: each comes through the pending script's receiver
     /// as a prompt, and the script waits for the answer with its clock stopped. Once the worker
     /// is done, [`Session::finish_javascript`] keeps the click as one undo step, as
-    /// [`Session::apply`] would, unless the document changed meanwhile.
+    /// [`Session::apply`] would, unless the document changed or the form's scripts were turned
+    /// off meanwhile.
     fn start_xfa_click(&mut self, id: DocId, som: String) -> Result<PendingScript, EditError> {
         let (prompts, receiver) = std::sync::mpsc::channel();
         self.xfa_answers = Some(crate::xfa::XfaAnswers { prompts: Some(prompts.clone()), ..Default::default() });
@@ -2077,10 +2078,16 @@ impl Session {
     }
 
     /// Apply a current worker result, or discard it and reset the realm when the document changed.
+    /// An XFA click is also discarded once the form's scripts have been turned off.
     pub fn finish_javascript(&mut self, p: PendingScript, mut out: Outcome) -> Result<Outcome, EditError> {
         if let Some(click) = &p.xfa {
             if !self.script_pending_current(&p) {
                 return Err(EditError::Invalid("document changed while the script was running".into()));
+            }
+            // Another event's script may have run away while this click waited, turning the
+            // scripts off without changing the document.
+            if self.get(p.id).is_some_and(|d| d.xfa_scripts_off) {
+                return Err(EditError::Invalid("the form's scripts were turned off while this one ran; what it did was not kept".into()));
             }
             let ran = click.lock().unwrap_or_else(std::sync::PoisonError::into_inner).take();
             let Some((begun, checked)) = ran else { return Ok(Outcome { rc: true, ..Default::default() }) };

@@ -18568,3 +18568,71 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn xfa_protected_fields_skip_focus_and_click_but_still_calculate() {
+    use crate::js::FieldFocus::{Enter, Exit};
+    let template = pdfcraft_xfa::fixtures::focus_template()
+        .replace(r#"name="probe""#, r#"name="probe" access="protected""#)
+        .replace(r#"name="quiet""#, r#"name="quiet" access="readOnly""#)
+        .replace(
+            "</subform>",
+            r#"
+        <field name="locked" access="protected" w="2in" h="0.3in"><ui><button/></ui>
+          <event activity="click"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field>
+        <field name="computed" access="protected" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <calculate><script contentType="application/x-javascript">6 * 7</script></calculate>
+        </field></subform>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("access.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(field_text(&s, id, "computed"), "42");
+    s.take_js_output(id);
+    assert!(!s.field_focus(id, "probe", 0, Enter).unwrap());
+    assert!(!s.field_focus(id, "probe", 0, Exit).unwrap());
+    s.run_javascript(id, "", Some("locked")).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "blocked clicks leave no edit");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+    assert_eq!(field_text(&s, id, "exits"), "0");
+    s.field_focus(id, "quiet", 0, Exit).unwrap();
+    assert!(!s.take_js_output(id).alerts.is_empty(), "readOnly still runs its exit");
+}
+
+#[test]
+fn xfa_blocked_pointer_events_report_unchanged_unless_calculations_change_the_form() {
+    let template = pdfcraft_xfa::fixtures::focus_template().replace(
+        "</subform>",
+        r#"
+        <field name="pressed" access="protected" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <event activity="mouseDown"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field></subform>"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("pointer.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    s.apply(id, Edit::XfaEvent { som: "form[0].pressed[0]".into(), activity: "mouseDown".into() }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert!(!doc.dirty && doc.can_undo().is_none(), "a blocked mouse event with no calculation change leaves no edit");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+}
+
+#[test]
+fn xfa_a_click_on_an_inactive_target_skips_its_script_but_still_calculates() {
+    let template = pdfcraft_xfa::fixtures::focus_template().replace(
+        "</subform>",
+        r#"
+        <field name="off" presence="inactive" w="2in" h="0.3in"><ui><button/></ui>
+          <event activity="click"><script contentType="application/x-javascript">enters.rawValue = 7;</script></event>
+        </field>
+        <field name="passes" w="2in" h="0.3in"><ui><textEdit/></ui>
+          <calculate><script contentType="application/x-javascript">Number(this.rawValue) + 1</script></calculate>
+        </field></subform>"#,
+    );
+    let mut s = Session::new();
+    let id = s.open("inactive.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let before = field_text(&s, id, "passes");
+    s.apply(id, Edit::XfaEvent { som: "form[0].off[0]".into(), activity: "click".into() }).unwrap();
+    assert_ne!(field_text(&s, id, "passes"), before, "the calculations still run");
+    assert_eq!(field_text(&s, id, "enters"), "0");
+}
