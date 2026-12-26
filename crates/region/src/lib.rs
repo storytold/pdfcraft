@@ -28,7 +28,7 @@
 //! line does not move. A filled or stroked path that crosses the edge is cut there: the part
 //! inside stays, with no coordinate from outside: a lone `m`, the points of a path that only
 //! clips or paints nothing, and a segment with no current point are dropped with the rest. Where a
-//! cut lands it may lie up to [`TOLERANCE`] past the edge, outside the saved page box.
+//! cut lands it may lie up to `TOLERANCE` past the edge, outside the saved page box.
 //!
 //! What is not kept exactly: a stroke is cut at its centreline, so a wide line whose centre is
 //! outside the area is dropped though its ink would reach in, and a round cap or a join at a cut
