@@ -35,6 +35,7 @@ mod metadata;
 mod overlay;
 mod pattern_guard;
 pub mod patterns;
+mod reachable;
 pub mod sanitize;
 mod tags;
 
@@ -128,6 +129,11 @@ pub enum RedactError {
     /// them: 0 when only something else keeps them.
     #[error("{}", shared_jbig2_text(*.0))]
     SharedJbig2Globals(usize),
+    /// An annotation or form field that redaction removed is still referred to by object `by` (by
+    /// the trailer when `None`), through a reference redaction doesn't clean, so a full save would
+    /// keep it and what it holds (#7885).
+    #[error("{}", still_referred_text(*removed, *by))]
+    StillReferred { removed: u32, by: Option<u32> },
     /// Finding what shares JBIG2 symbol data with what is being removed would read more of the file
     /// than one run allows (`globals::RUN_BUDGET`): its images and parameters refer to the same
     /// objects in more ways than are checked, or hold more than is decoded. Removing hidden
@@ -155,6 +161,14 @@ pub enum RedactError {
     Form(#[from] pdfcraft_forms::FormError),
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// [`RedactError::StillReferred`]'s text, which says what keeps the removed object.
+fn still_referred_text(removed: u32, by: Option<u32>) -> String {
+    let holder = by.map_or_else(|| "the document trailer".to_string(), |by| format!("object {by}"));
+    format!(
+        "object {removed}, which the redaction removes, is still referred to by {holder}, so a saved file would keep it and the text it holds; nothing was changed"
+    )
 }
 
 /// What a `DecodeBudget` said when it refused: a filter's message as it stands, another error as
@@ -568,8 +582,26 @@ fn localize_resources(doc: &mut Document, selected: &[usize]) -> Result<(), pdfc
 /// On any error `doc` is left as it was: the redaction runs on a copy (cheap: unchanged objects
 /// are shared) that replaces `doc` only on success.
 pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
+    apply_with(doc, pages, |_| Ok(()))
+}
+
+/// [`apply`], running `cleanup` once the marked annotations and form fields are off the pages and
+/// out of the form, before the check that nothing else a full save would write still refers to
+/// them ([`RedactError::StillReferred`]). A caller drops there the references its own records hold
+/// to annotations no page lists any more, which redaction doesn't know about (the engine's
+/// measurement groups); what still refers to a removed object after it refuses the redaction.
+///
+/// # Errors
+///
+/// As [`apply`]; an error from `cleanup` refuses the redaction too. On any error `doc` is left as
+/// it was.
+pub fn apply_with(
+    doc: &mut Document,
+    pages: Option<&[usize]>,
+    mut cleanup: impl FnMut(&mut Document) -> Result<(), RedactError>,
+) -> Result<Report, RedactError> {
     let mut work = doc.clone();
-    let report = apply_to(&mut work, pages)?;
+    let report = apply_to(&mut work, pages, &mut cleanup)?;
     *doc = work;
     Ok(report)
 }
@@ -607,13 +639,21 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
 }
 
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
-fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
+fn apply_to(doc: &mut Document, pages: Option<&[usize]>, cleanup: &mut Cleanup<'_>) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
-    apply_within(doc, pages, images)
+    apply_within(doc, pages, images, cleanup)
 }
 
+/// The caller's cleanup [`apply_with`] runs before the references check.
+type Cleanup<'a> = dyn FnMut(&mut Document) -> Result<(), RedactError> + 'a;
+
 /// [`apply_to`], its images decoded within `images`.
-fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
+fn apply_within(
+    doc: &mut Document,
+    pages: Option<&[usize]>,
+    images: pdfcraft_cos::ImageBudget,
+    cleanup: &mut Cleanup<'_>,
+) -> Result<Report, RedactError> {
     let (all_marks, unreadable) = marks_checked(doc);
     // A mark with no readable area is not applied, and applying the others would look complete:
     // refuse before anything changes. Only the pages being applied count.
@@ -696,6 +736,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         mut removed_appearances,
         mut appearance_scan_limit,
         pruned_patterns,
+        widget_owner,
         ..
     } = applying;
 
@@ -782,9 +823,33 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     }
 
     // 3. Form fields with a widget under a mark (all their widgets go).
+    // The fields deleted and their ancestors: an ancestor left without kids goes with its field,
+    // and can hold the value the field inherited.
+    let mut deleted_fields: HashSet<ObjRef> = HashSet::new();
+    let mut deleted_own: HashSet<ObjRef> = HashSet::new();
+    // What lists these fields and the ancestors that may go with them, read before the form
+    // deletes them: a field whose `/Kids` list one whose `/Parent` doesn't name it (it names none,
+    // or a stale one) can be left without kids (#7885).
+    let chains: HashSet<ObjRef> = doomed_fields.iter().flat_map(|f| field_and_ancestors(doc, *f)).collect();
+    let owners = reachable::listing_owners(doc, &chains)?;
+    // The widgets of the deleted fields: one no page lists leaves no page, so only this says it
+    // went with its field, which a structure element tagging it would otherwise keep (#7885).
+    let mut deleted_widgets: HashSet<ObjRef> = HashSet::new();
     for field in &doomed_fields {
-        if pdfcraft_forms::fields(doc).iter().any(|f| f.obj == *field) {
+        if let Some(f) = pdfcraft_forms::fields(doc).into_iter().find(|f| f.obj == *field) {
+            deleted_widgets.extend(f.widgets.iter().map(|w| w.obj));
+            deleted_fields.extend(field_and_ancestors(doc, *field));
+            deleted_own.insert(*field);
             pdfcraft_forms::delete_field_object(doc, *field)?;
+            report.fields += 1;
+        } else if widget_owner.iter().any(|(_, f)| f == field) {
+            // A field the form found only through the `/Parent` of its page widgets (not in
+            // `/Fields`, no `/Kids`) left the form when those widgets left the page, but an action
+            // naming it would still keep it and its value: it goes as a deleted field does, by what
+            // the form read before the widgets went (#7885).
+            deleted_widgets.extend(widget_owner.iter().filter(|(_, f)| f == field).map(|(w, _)| *w));
+            deleted_fields.extend(field_and_ancestors(doc, *field));
+            deleted_own.insert(*field);
             report.fields += 1;
         }
     }
@@ -813,11 +878,20 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
-    // 3a. A tagged PDF's structure tree still points at the removed comments and widgets
+    // 3a. A tagged PDF's structure tree still points at the removed comments, widgets and fields
     // (`/OBJR`, #2874): drop those references, or a full rewrite keeps them reachable, the
-    // comment text and the field value included. Widgets of a removed field on other pages count.
+    // comment text and the field value included. Widgets of a removed field on other pages count,
+    // and so does a field separate from its widgets (#7885).
     let gone: HashSet<ObjRef> = listed_before.difference(&listed_annotations(doc)).copied().collect();
-    report.tags += tags::drop_object_refs(doc, &gone)?;
+    // An ancestor the form keeps (it has other kids) is not removed; a deleted field always is, and
+    // so is an ancestor left with no kids, however the form still reaches it.
+    let in_form: HashSet<ObjRef> = if deleted_fields.is_empty() { HashSet::new() } else { kept_by_form(doc) };
+    let removed: HashSet<ObjRef> = gone
+        .into_iter()
+        .chain(deleted_widgets)
+        .chain(deleted_fields.into_iter().filter(|f| deleted_own.contains(f) || !in_form.contains(f) || left_without_kids(doc, *f)))
+        .collect();
+    report.tags += tags::drop_object_refs(doc, &removed)?;
 
     // 3b. An XFA form mirrors its field values in the /XFA datasets packet, and a relayout
     // rebuilds fields and pages from that packet, so deleting the AcroForm field alone leaves the
@@ -829,6 +903,17 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let r = pdfcraft_xfa::strip(doc).map_err(|e| pdfcraft_edit::EditError::Invalid(e.to_string()))?;
         report.xfa_removed = !r.packets.is_empty();
     }
+
+    // 3c. Form actions name the annotations and fields they reset, submit or hide by reference,
+    // and a field's `/Kids` can list a removed widget that names no `/Parent` (#7885): those
+    // references go, and any other reference that would keep a removed annotation or field in a
+    // full save refuses the redaction. Images and forms aren't checked here: one another page
+    // still draws stays on purpose. The caller's own records of removed annotations go first.
+    cleanup(doc)?;
+    let emptied = reachable::emptied_owners(doc, &owners, &removed);
+    let dropped = reachable::drop_references(doc, &removed, emptied)?;
+    report.tags += dropped.tags;
+    report.fields += dropped.fields;
 
     // 4. The boxes.
     for (pi, content) in overlays {
@@ -842,6 +927,13 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // An image or form the rewrite dropped or replaced that nothing draws any more stays only
+    // through the structure tree: a figure's `/OBJR` would keep the original's samples or text
+    // (#7885), so those references go, under every generation that reaches it in a full save.
+    // Read once the pruned patterns are unlinked: a cell no page uses any more draws nothing. One
+    // another page still draws stays in the file whatever its tags say, and so do its tags and
+    // their descriptions.
+    report.tags += drop_undrawn_tags(doc, &doomed_xobjects)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -900,6 +992,88 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // rewritten file is a different file from its source, so it gets a new identifier.
     doc.require_full_save_with_new_id();
     Ok(report)
+}
+
+/// The structure tree's object references to the images and forms in `doomed` that nothing draws
+/// any more, under every generation that reaches one in a full save: a figure's `/OBJR` would keep
+/// the original's samples or text (#7885). How many went. One another page still draws stays in
+/// the file whatever its tags say, and so do its tags. The tag cleanup starts from the structure
+/// tree root: one a structure element only something else reaches (a bookmark's `/SE`) still keeps
+/// refuses the redaction rather than stay.
+fn drop_undrawn_tags(doc: &mut Document, doomed: &[ObjRef]) -> Result<usize, RedactError> {
+    if doomed.is_empty() {
+        return Ok(0);
+    }
+    let nums: HashSet<u32> = doomed.iter().map(|r| r.num).collect();
+    let drawn = reachable::kept_past_tags(doc, &nums);
+    let undrawn: HashSet<ObjRef> = doomed
+        .iter()
+        .filter(|r| !drawn.contains(&r.num))
+        .flat_map(|r| std::iter::once(*r).chain(doc.accepted_generations(r.num).into_iter().map(|g| ObjRef::new(r.num, g))))
+        .collect();
+    let tags = tags::drop_object_refs(doc, &undrawn)?;
+    reachable::refuse_kept(doc, &undrawn)?;
+    Ok(tags)
+}
+
+/// The fields the form keeps: those its `/Fields` reach down through `/Kids`, each one it still
+/// lists (some only through the pages), and the ancestors above that one whose `/Kids` list the
+/// one below. A `/Parent` alone keeps nothing: a field the form still lists can name a deleted
+/// field as its parent, which would otherwise keep that field and its value out of the cleanup
+/// and in the saved file (#7885). A kid that names no `/Parent` still keeps the field whose
+/// `/Kids` list it. Each parent's `/Kids` is read once, however many of its kids the form lists.
+fn kept_by_form(doc: &Document) -> HashSet<ObjRef> {
+    let mut kept = HashSet::new();
+    let refs = |o: Option<&Object>| -> Vec<ObjRef> {
+        o.map(|o| doc.resolve(o)).and_then(|o| o.as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
+    };
+    let form = doc.root().and_then(|r| doc.get(r).as_dict().and_then(|c| c.get(b"AcroForm").map(|a| doc.resolve(a))));
+    let mut todo: Vec<(ObjRef, usize)> =
+        refs(form.as_deref().and_then(Object::as_dict).and_then(|f| f.get(b"Fields"))).into_iter().map(|r| (r, 0)).collect();
+    while let Some((field, depth)) = todo.pop() {
+        if depth > 64 || !kept.insert(field) {
+            continue;
+        }
+        todo.extend(refs(doc.get(field).as_dict().and_then(|d| d.get(b"Kids"))).into_iter().map(|r| (r, depth + 1)));
+    }
+    // The object numbers each parent's `/Kids` lists.
+    let mut kids_of: HashMap<ObjRef, HashSet<u32>> = HashMap::new();
+    for f in pdfcraft_forms::fields(doc) {
+        let mut child = f.obj;
+        kept.insert(child);
+        for _ in 0..64 {
+            let Some(parent) = doc.get(child).as_dict().and_then(|d| d.reference(b"Parent")) else { break };
+            let kids = kids_of.entry(parent).or_insert_with(|| {
+                let listed = doc.get(parent).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
+                listed.and_then(|k| k.as_array().map(|a| a.iter().filter_map(Object::as_ref).map(|r| r.num).collect())).unwrap_or_default()
+            });
+            if !kids.contains(&child.num) {
+                break;
+            }
+            kept.insert(parent);
+            child = parent;
+        }
+    }
+    kept
+}
+
+/// Whether field `field` lists `/Kids` and none is left: the form deletes such an ancestor with the
+/// field below it, but one that names no `/Parent` stays in its own parent's `/Kids`, where the walk
+/// down from `/Fields` in [`kept_by_form`] still finds it and its value (#7885).
+fn left_without_kids(doc: &Document, field: ObjRef) -> bool {
+    let kids = doc.get(field).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k)));
+    kids.is_some_and(|k| k.as_array().is_some_and(Vec::is_empty))
+}
+
+/// Field `field` and the fields above it through `/Parent`, as deep as the form deletes them.
+fn field_and_ancestors(doc: &Document, field: ObjRef) -> Vec<ObjRef> {
+    let mut chain = vec![field];
+    let mut parent = doc.get(field).as_dict().and_then(|d| d.reference(b"Parent"));
+    while let Some(p) = parent.filter(|p| chain.len() <= 64 && !chain.contains(p)) {
+        chain.push(p);
+        parent = doc.get(p).as_dict().and_then(|d| d.reference(b"Parent"));
+    }
+    chain
 }
 
 /// What applying the marks collects across pages.

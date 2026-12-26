@@ -1241,7 +1241,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                     .filter(|m| pages.as_ref().is_none_or(|p| p.contains(&m.page)))
                     .filter_map(|m| model.get(m.page).map(|p| (p.obj, m))),
             );
-            let report = pdfcraft_redact::apply(doc, pages.as_deref())?;
+            // A measurement-group entry refers to its annotation: one the redaction removes goes
+            // before the redaction checks that nothing still keeps what it removed.
+            let report = pdfcraft_redact::apply_with(doc, pages.as_deref(), |doc| {
+                crate::measure::groups::prune(doc, || cx.meta()).map(drop).map_err(|e| {
+                    pdfcraft_redact::RedactError::Refused(format!("the measurement groups of a removed annotation couldn't be cleared: {e}"))
+                })
+            })?;
             cx.redaction_overlays.extend(report.overlays);
             cx.redaction_elsewhere = Some(report.still_holding);
             cx.redaction_identification = report.identification;
