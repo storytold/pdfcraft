@@ -927,6 +927,22 @@ impl Session {
         self.field_focus_target(id, name, None, widget, focus)
     }
 
+    /// Exits already run by the previous edit in the same UI input pass.
+    pub fn xfa_focus_exits(&self, id: DocId) -> Option<(u64, std::collections::HashSet<String>)> {
+        let doc = self.get(id)?;
+        (!doc.xfa_exited.is_empty()).then(|| (doc.xfa_removal_epoch(), doc.xfa_exited.clone()))
+    }
+
+    /// Keep those exits until the UI delivers the corresponding focus transition.
+    pub fn preserve_xfa_focus_exits(&mut self, id: DocId, previous: (u64, std::collections::HashSet<String>)) {
+        if let Ok(doc) = self.doc_mut(id)
+            && doc.xfa.is_some()
+            && doc.xfa_removal_epoch() == previous.0
+        {
+            doc.xfa_exited.extend(previous.1);
+        }
+    }
+
     /// [`Session::field_focus`] for the field object `target` ([`field_object_id`]) when given:
     /// of fields sharing `name`, the one that gained or lost focus runs its own script.
     pub fn field_focus_target(&mut self, id: DocId, name: &str, target: Option<u64>, widget: usize, focus: FieldFocus) -> Result<bool, EditError> {
@@ -1188,7 +1204,7 @@ impl Session {
         opening: bool,
     ) -> Result<Outcome, EditError> {
         if self.js_off {
-            return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
+            return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
@@ -1231,7 +1247,59 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
-        let result = self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields));
+        // Console input is the user's, not the document's: only filling a field in is allowed
+        // without modify permission; any other change to a field (its flags, look, geometry,
+        // items or actions) is a change to the form (Table 22, bit 4).
+        let properties = |c: &FieldChange| {
+            // Spelled out so a property added to `FieldChange` must be placed here.
+            let FieldChange {
+                name: _,
+                object: _,
+                value: _,
+                formatted: _,
+                read_only,
+                required,
+                display,
+                rect,
+                stroke_color,
+                text_size,
+                line_width,
+                border_style,
+                user_name,
+                icon,
+                text_color,
+                fill_color,
+                caption,
+                options,
+                actions,
+            } = c;
+            read_only.is_some()
+                || required.is_some()
+                || display.is_some()
+                || rect.is_some()
+                || stroke_color.is_some()
+                || text_size.is_some()
+                || line_width.is_some()
+                || border_style.is_some()
+                || user_name.is_some()
+                || icon.is_some()
+                || text_color.is_some()
+                || fill_color.is_some()
+                || caption.is_some()
+                || options.is_some()
+                || !actions.is_empty()
+        };
+        let console = target.is_none() && event_name.is_none() && !opening;
+        // Without fill-forms permission too, the edit's own check names that refusal.
+        let fill_only = {
+            let doc = self.get(id).ok_or(EditError::NoDocument)?;
+            doc.allows_form_filling() && !doc.allows_modification()
+        };
+        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
+            Err(EditError::NotPermitted("changes to the document"))
+        } else {
+            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
+        };
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
@@ -1756,7 +1824,7 @@ impl Session {
         index: usize,
     ) -> Result<(pdfcraft_js::session::Job, std::sync::Arc<Vec<pdfcraft_js::FieldState>>), EditError> {
         if self.js_off {
-            return Err(EditError::Invalid("JavaScript is turned off (Preferences ▸ JavaScript)".into()));
+            return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
         }
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let link = doc.info.links.iter().find(|l| l.page == page && l.index == index).ok_or_else(|| EditError::Invalid("link not found".into()))?;
@@ -2094,6 +2162,18 @@ mod snapshot_review_tests {
         assert_eq!(result.result.as_deref(), Some("undefined"));
         session.set_javascript(false);
         assert!(session.run_document_script_event(first, DocumentScriptEvent::WillPrint, "counter++;").is_err());
+    }
+
+    /// The console shows this text as monospace: it must use the arrow the UI note uses.
+    #[test]
+    fn the_javascript_off_message_uses_the_console_arrow() {
+        let mut session = Session::new();
+        let bytes = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open("off.pdf", None, bytes, None).unwrap();
+        session.set_javascript(false);
+        let err = session.run_javascript(id, "1 + 1;", None).unwrap_err();
+        let EditError::Invalid(msg) = err else { panic!("expected Invalid, got {err:?}") };
+        assert_eq!(msg, "JavaScript is turned off (Preferences → JavaScript)");
     }
 
     /// Real page/info edits and completed Save As refresh metadata without losing script state.
