@@ -11,6 +11,7 @@ use craft::theme::{ModeChoice, MotionChoice};
 use craft::ui::contract::ColumnLayout;
 use serde::{Deserialize, Serialize, de::DeserializeOwned};
 use serde_json::{Map, Value};
+use std::collections::BTreeMap;
 use std::path::PathBuf;
 
 /// Window chrome, reopening, theme and the grids' zoom.
@@ -127,6 +128,7 @@ pub struct View {
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
     /// The last custom reading colours, kept while a preset is chosen so Custom brings them back.
     pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
+    pub reading_presets: Option<ReadingPresets>,
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
@@ -139,6 +141,62 @@ pub struct View {
 impl View {
     /// The table's name in `config.toml`.
     pub const KEY: &'static str = "view";
+}
+
+/// Keep the selected name separately because two presets can have identical colours.
+#[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
+#[serde(default)]
+pub struct ReadingPresets {
+    pub(crate) palettes: BTreeMap<String, pdfcraft_render::ReadingParams>,
+    pub(crate) selected: Option<String>,
+}
+
+impl ReadingPresets {
+    const LIMIT: usize = 32;
+    pub(crate) const NAME_LIMIT: usize = 48;
+
+    fn valid_name(name: &str) -> bool {
+        !name.is_empty()
+            && name.trim() == name
+            && name.chars().count() <= Self::NAME_LIMIT
+            && !name.chars().any(char::is_control)
+            && !matches!(name, "off" | "custom" | "black-on-white" | "white-on-black" | "yellow-on-black" | "green-on-black")
+            && !matches!(name, "Off" | "Custom" | "Black on white" | "White on black" | "Yellow on black" | "Green on black")
+    }
+
+    pub(crate) fn can_save(&self, name: &str) -> bool {
+        Self::valid_name(name) && self.palettes.len() < Self::LIMIT && !self.palettes.contains_key(name)
+    }
+
+    pub(crate) fn save(&mut self, name: &str, colors: pdfcraft_render::ReadingColors) -> Result<(), String> {
+        let params = colors.params.ok_or("Choose reading colours before saving a preset")?;
+        let name = name.trim();
+        if !self.can_save(name) {
+            return Err("Choose a unique preset name of up to 48 characters. At most 32 presets can be saved.".into());
+        }
+        self.palettes.insert(name.to_owned(), params);
+        self.selected = Some(name.to_owned());
+        Ok(())
+    }
+
+    pub(crate) fn remove(&mut self, name: &str) -> bool {
+        if self.selected.as_deref() == Some(name) {
+            self.selected = None;
+        }
+        self.palettes.remove(name).is_some()
+    }
+
+    pub(crate) fn restored(&self, colors: pdfcraft_render::ReadingColors) -> Self {
+        let palettes = self
+            .palettes
+            .iter()
+            .filter(|(name, _)| Self::valid_name(name))
+            .take(Self::LIMIT)
+            .map(|(name, params)| (name.clone(), *params))
+            .collect::<BTreeMap<_, _>>();
+        let selected = self.selected.as_ref().filter(|name| palettes.get(*name).is_some_and(|p| Some(*p) == colors.params)).cloned();
+        Self { palettes, selected }
+    }
 }
 
 /// The per-tool comment styles and font sizes.
@@ -719,6 +777,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
         View {
             reading_colors: r.typed("reading_colors"),
             custom_reading_colors: r.typed("custom_reading_colors"),
+            reading_presets: r.typed("reading_presets"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
             date_language: r.string("date_language"),

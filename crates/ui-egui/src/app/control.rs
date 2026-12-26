@@ -73,6 +73,29 @@ impl PdfCraftApp {
         let view = self.active.and_then(|i| self.views.get_mut(i));
         match (key, view) {
             ("hotbar-tools", _) => self.hotbar.set_tools(value)?,
+            ("reading-preset-save", _) => {
+                self.reading_presets.save(value, self.reading_colors)?;
+                self.sync_open_reading_presets();
+            }
+            ("reading-preset-select", _) => {
+                let params = *self.reading_presets.palettes.get(value).ok_or("Unknown reading preset")?;
+                self.set_reading_colors(pdfcraft_render::ReadingColors { params: Some(params) });
+                self.reading_presets.selected = Some(value.to_owned());
+                self.sync_open_reading_presets();
+            }
+            ("reading-preset-remove", _) => {
+                if !self.reading_presets.remove(value) {
+                    return Err("Unknown reading preset".into());
+                }
+                self.sync_open_reading_presets();
+            }
+            ("reading-preset-reset", _) => {
+                if value != "confirm" {
+                    return Err("Set reading-preset-reset to confirm to remove all saved reading presets".into());
+                }
+                self.reading_presets = Default::default();
+                self.sync_open_reading_presets();
+            }
             ("language", _) => {
                 let language = i18n::normalize_pref(value).ok_or_else(|| {
                     let codes: Vec<&str> = std::iter::once(i18n::AUTO).chain(i18n::Lang::all().map(i18n::Lang::code)).collect();

@@ -153,6 +153,89 @@ fn preferences(app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
     h
 }
 
+#[test]
+fn reading_preset_controls_reject_duplicates_and_unconfirmed_reset() {
+    let mut app = crate::control::new_app();
+    let ctx = egui::Context::default();
+    app.set_reading_colors(ReadingColors::YELLOW_ON_BLACK);
+    for label in ["Custom", "Off", "Black on white", "White on black", "Yellow on black", "Green on black"] {
+        assert!(app.set_option(&ctx, "reading-preset-save", label).is_err());
+    }
+    app.set_option(&ctx, "reading-preset-save", "Night").unwrap();
+    app.set_reading_colors(ReadingColors::GREEN_ON_BLACK);
+    assert!(app.set_option(&ctx, "reading-preset-save", " Night ").is_err());
+    app.set_option(&ctx, "reading-preset-save", "Day").unwrap();
+    assert!(app.set_option(&ctx, "reading-preset-reset", "yes").is_err());
+    app.set_option(&ctx, "reading-preset-select", "Night").unwrap();
+    assert_eq!(app.reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    app.set_option(&ctx, "reading-preset-remove", "Night").unwrap();
+    assert!(app.set_option(&ctx, "reading-preset-select", "Night").is_err());
+    app.set_option(&ctx, "reading-preset-select", "Day").unwrap();
+    assert_eq!(app.reading_colors, ReadingColors::GREEN_ON_BLACK);
+    app.set_option(&ctx, "reading-preset-reset", "confirm").unwrap();
+    assert!(app.set_option(&ctx, "reading-preset-select", "Day").is_err());
+}
+
+#[test]
+fn open_preferences_preserves_reading_presets_saved_by_commands() {
+    let mut app = crate::control::new_app();
+    app.set_reading_colors(ReadingColors::YELLOW_ON_BLACK);
+    let mut h = preferences(app);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "reading-preset-save", "Night").unwrap();
+    h.run_steps(3);
+    h.state_mut().set_option(&ctx, "reading-preset-select", "Night").unwrap();
+    h.state_mut().set_option(&ctx, "reading-preset-remove", "Night").unwrap();
+    h.run_steps(3);
+    assert!(h.state_mut().set_option(&ctx, "reading-preset-select", "Night").is_err());
+}
+
+#[test]
+fn named_reading_presets_survive_restart_and_reset_needs_confirmation() {
+    let mut h = preferences(crate::control::new_app());
+    pick_reading_colours(&mut h, "White on black");
+    let name = "Desk at dusk";
+    use egui::accesskit::Role;
+    h.get_by_role_and_label(Role::TextInput, "Preset name").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_role_and_label(Role::TextInput, "Preset name").click();
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::TextInput, "Preset name").type_text(name);
+    h.run_steps(3);
+    assert_eq!(h.get_by_role_and_label(Role::TextInput, "Preset name").value().as_deref(), Some(name));
+    h.get_by_label("Save preset").scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label("Save preset").click();
+    h.run_steps(3);
+    assert!(serde_json::to_string(&h.state().settings_snapshot()).unwrap().contains(name));
+    pick_reading_colours(&mut h, "Off");
+    let mut restored = crate::control::new_app();
+    let json = serde_json::to_string(&h.state().settings_snapshot()).unwrap();
+    restored.apply_settings(&serde_json::from_str(&json).unwrap());
+    let mut h = preferences(restored);
+    pick_reading_colours(&mut h, name);
+    assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK);
+    h.get_by_label("Reset presets").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Reset presets").click();
+    h.run_steps(3);
+    h.get_by_label("Keep presets").click();
+    h.run_steps(3);
+    pick_reading_colours(&mut h, "Off");
+    pick_reading_colours(&mut h, name);
+    h.get_by_label("Reset presets").scroll_to_me();
+    h.run_steps(3);
+    h.get_by_label("Reset presets").click();
+    h.run_steps(3);
+    h.get_by_label("Remove all saved presets").click();
+    h.run_steps(3);
+    pick_reading_colours(&mut h, "Green on black");
+    assert_eq!(h.state().reading_colors, ReadingColors::GREEN_ON_BLACK);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Reading colours").click();
+    h.run_steps(3);
+    assert!(h.query_by_label(name).is_none());
+}
+
 /// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
 /// and after a restart.
 #[test]
