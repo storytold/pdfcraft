@@ -1099,6 +1099,21 @@ mod xfa_model {
     }
 
     #[test]
+    fn a_field_named_collab_does_not_replace_the_collab_refusal() {
+        let mut root = form();
+        root.children[0].children.push(field("Collab", "form1[0].page1[0].Collab[0]", "kept", false));
+        let ev = XfaEvent { activity: "initialize".into(), target: "form1[0].page1[0]".into(), ..Default::default() };
+        let script = r#"
+            var name = "none";
+            try { Collab.removeStateModel("x"); } catch (e) { name = e.name; }
+            name + "|" + xfa.resolveNode("form1[0].page1[0].Collab[0]").rawValue
+        "#;
+        let out = run_xfa(script, &ev, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert_eq!(out.result.as_deref(), Some("NotSupportedError|kept"));
+    }
+
+    #[test]
     fn direct_formcalc_descendants_stop_at_the_first_sibling_set() {
         let mut root = form();
         let table = root.children[0].children.iter_mut().find(|f| f.name == "table").unwrap();

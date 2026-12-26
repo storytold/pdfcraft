@@ -375,6 +375,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         "app",
         "console",
         "util",
+        "Collab",
         "this",
         "__xfa_this",
         "__xfa_src",
