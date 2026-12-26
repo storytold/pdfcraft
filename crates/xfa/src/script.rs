@@ -348,7 +348,11 @@ impl<'a> Walker<'a> {
     /// another form (`20261018`) is the ISO date (`2026-10-18`) another viewer gives scripts as
     /// `rawValue`. Other values, and dates that don't match the picture, are as they are.
     fn as_scripts_read(f: &Field, v: &str) -> String {
-        crate::data::data_to_iso(v, crate::data::data_date_letters(f).as_deref())
+        let pattern = crate::data::data_date_letters(f);
+        if pattern.is_none() && (f.ui != crate::model::Ui::DateTimeEdit || crate::data::is_time_field(f)) {
+            return v.to_string();
+        }
+        crate::data::data_to_iso(v, pattern.as_deref())
     }
 
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
