@@ -78,7 +78,13 @@ pub enum FieldAction {
     Submit(String),
     /// An action of another type, kept as it is.
     Other(String),
+    /// A JavaScript whose script wasn't read (past the reading's allowance, or a stream that
+    /// won't decode), kept as it is: it is no empty script.
+    ScriptNotRead,
 }
+
+/// How the Actions tab lists [`FieldAction::ScriptNotRead`] (English, the translation key).
+pub const SCRIPT_NOT_READ: &str = "Run a JavaScript that wasn't read (kept as it is)";
 
 impl FieldAction {
     /// How the Actions tab lists it.
@@ -93,6 +99,7 @@ impl FieldAction {
             FieldAction::ShowHide { fields, hide } => format!("{} a field: {}", if *hide { "Hide" } else { "Show" }, fields.join(", ")),
             FieldAction::Submit(u) => format!("Submit a form: {u}"),
             FieldAction::Other(s) => s.clone(),
+            FieldAction::ScriptNotRead => SCRIPT_NOT_READ.into(),
         }
     }
 }
@@ -101,7 +108,11 @@ fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mu
     let a = doc.resolve(o);
     let d = a.as_dict()?;
     Some(match d.name(b"S")? {
-        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts).unwrap_or_default()),
+        // A script it didn't read is no empty one.
+        b"JavaScript" => match crate::read::script_read(doc, o, scripts) {
+            Ok(js) => FieldAction::JavaScript(js.unwrap_or_default()),
+            Err(_) => FieldAction::ScriptNotRead,
+        },
         b"URI" => FieldAction::Uri(d.get(b"URI").and_then(|u| doc.resolve(u).as_string().map(|s| s.to_text())).unwrap_or_default()),
         b"ResetForm" => FieldAction::Reset(d.get(b"Fields").map(|f| crate::read::action_fields(doc, f)).unwrap_or_default()),
         b"Named" => FieldAction::Named(d.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),
@@ -262,7 +273,7 @@ fn write(doc: &mut Document, a: &FieldAction, pages: &[pdfcraft_cos::ObjRef]) ->
             // HTML form format, as Acrobat's default for web servers (ExportFormat, bit 3).
             d.set(b"Flags".to_vec(), Object::Int(4));
         }
-        FieldAction::Other(_) => return Ok(None),
+        FieldAction::Other(_) | FieldAction::ScriptNotRead => return Ok(None),
     }
     Ok(Some(Object::Ref(doc.add(Object::Dict(d)))))
 }
@@ -313,8 +324,9 @@ fn replace_trigger(
 }
 
 /// Replace field `name`'s actions (on every widget) with `actions`; triggers not listed lose
-/// theirs. `Other` actions, and actions that read the same as before, are left as they are (with
-/// their chain and the keys this module doesn't read); a replaced action keeps its chain.
+/// theirs. `Other` and `ScriptNotRead` actions, and actions that read the same as before, are left
+/// as they are (with their chain and the keys this module doesn't read); a replaced action keeps
+/// its chain.
 pub fn set_field_actions(doc: &mut Document, name: &str, actions: &[(Trigger, FieldAction)]) -> Result<(), FormError> {
     let all = fields(doc);
     let f = all.iter().find(|f| f.name == name).ok_or_else(|| FormError::NoSuchField(name.into()))?.clone();
@@ -326,7 +338,7 @@ pub fn set_field_actions(doc: &mut Document, name: &str, actions: &[(Trigger, Fi
         let mut a_entry = wd.get(b"A").cloned();
         for t in Trigger::ALL {
             let new = actions.iter().find(|(x, _)| *x == t).map(|(_, a)| a);
-            if matches!(new, Some(FieldAction::Other(_))) {
+            if matches!(new, Some(FieldAction::Other(_) | FieldAction::ScriptNotRead)) {
                 continue;
             }
             let old = match t.key() {

@@ -5496,6 +5496,154 @@ fn clear_form_keeps_a_field_whose_default_was_not_read() {
     assert!(last.as_dict().and_then(|d| d.get(b"V")).is_none_or(|v| !matches!(v, Object::Ref(_))), "the last field's unread value is cleared");
 }
 
+/// A form of `n` text fields, after the objects `shared` (from object 2), each written by `field`
+/// from its index and its widget's own normal appearance: the first and the last field are
+/// widgets, the others hold no widget. Returns the document and the field objects.
+fn fields_after_shared(n: usize, shared: &[String], field: impl Fn(usize, Option<usize>) -> String) -> (Document, Vec<ObjRef>) {
+    let first = shared.len() + 2;
+    let refs: Vec<ObjRef> = (0..n).map(|i| ObjRef::new((first + i) as u32, 0)).collect();
+    let listed: String = refs.iter().map(|r| format!("{} 0 R ", r.num)).collect();
+    let pages = first + n + 2;
+    let mut objs = vec![format!("<< /Type /Catalog /Pages {pages} 0 R /AcroForm << /Fields [{listed}] >> >>")];
+    objs.extend(shared.iter().cloned());
+    let look = |i: usize| (i == 0 || i == n - 1).then(|| first + n + usize::from(i != 0));
+    objs.extend((0..n).map(|i| field(i, look(i))));
+    let appearance = "<< /Type /XObject /Subtype /Form /BBox [0 0 200 20] /Length 5 >>\nstream\nBT ET\nendstream".to_string();
+    objs.extend([appearance.clone(), appearance]);
+    objs.push(format!("<< /Type /Pages /Kids [{} 0 R] /Count 1 >>", pages + 1));
+    objs.push(format!("<< /Type /Page /Parent {pages} 0 R /MediaBox [0 0 600 800] >>"));
+    (document(&objs), refs)
+}
+
+/// The widget entries of a field drawn from its own normal appearance, object `ap`.
+fn widget_with(ap: Option<usize>) -> String {
+    ap.map(|ap| format!("/Type /Annot /Subtype /Widget /Rect [50 700 250 720] /AP << /N {ap} 0 R >>")).unwrap_or_default()
+}
+
+/// The entries of a field that is a widget with no appearance of its own.
+const BARE_WIDGET: &str = "/Type /Annot /Subtype /Widget /Rect [50 600 250 620]";
+
+/// The normal appearance a widget names.
+fn normal_appearance(doc: &Document, widget: ObjRef) -> Option<ObjRef> {
+    doc.get(widget).as_dict().and_then(|d| d.get(b"AP")?.as_dict()?.get(b"N")?.as_ref())
+}
+
+/// A field property edit leaves the look of a field whose value the reading of the form didn't
+/// reach (#8000): 69 fields name one 1 MiB text stream as their value, so the last one's reads as
+/// none, and drawing it from that would blank the value it shows. The value itself is kept, and
+/// the edit still writes what it was asked to.
+#[test]
+fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
+    let n = 70;
+    let shared = [raw_stream(&"v".repeat(1 << 20))];
+    // The first field's value is short, so drawing it is quick; the last but one is a widget
+    // with no appearance of its own.
+    let value = |i: usize| if i == 0 { "(typed)" } else { "2 0 R" };
+    let widget = |i: usize, ap| if i == n - 2 { BARE_WIDGET.to_string() } else { widget_with(ap) };
+    let (mut doc, refs) = fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V {} {} >>", value(i), widget(i, ap)));
+    let (first, last) = (refs[0], refs[n - 1]);
+    assert!(fields(&doc).iter().any(|f| f.obj == last && f.value.is_empty()), "the last value is past the allowance");
+    let shown = normal_appearance(&doc, last);
+    let tooltip = FieldProps { tooltip: Some("Hint".into()), ..FieldProps::default() };
+    set_props(&mut doc, &format!("f{}", n - 1), &tooltip).unwrap();
+    let saved = reopen(&doc);
+    let d = saved.get(last).as_dict().cloned().unwrap_or_default();
+    assert_eq!(d.get(b"TU").and_then(Object::as_string).map(PdfString::to_text).as_deref(), Some("Hint"), "the tooltip is written");
+    assert_eq!(d.get(b"V").and_then(Object::as_ref), Some(ObjRef::new(2, 0)), "the value is kept");
+    assert_eq!(normal_appearance(&saved, last), shown, "the widget still shows the value the file holds");
+    // A widget with no appearance isn't given a blank one: other viewers draw it from `/V`.
+    let bare = refs[n - 2];
+    assert!(fields(&doc).iter().any(|f| f.obj == bare && f.unread.value), "its value is past the allowance too");
+    set_props(&mut doc, &format!("f{}", n - 2), &tooltip).unwrap();
+    assert!(reopen(&doc).get(bare).as_dict().is_some_and(|d| d.get(b"AP").is_none()), "no blank appearance is saved");
+    // A field whose value was read is drawn again by the same edit, and clearing a value clears it.
+    let read = normal_appearance(&doc, first);
+    set_props(&mut doc, "f0", &tooltip).unwrap();
+    assert_ne!(normal_appearance(&doc, first), read, "a field whose value was read is drawn again");
+    set_value(&mut doc, "f0", &FieldValue::Text(String::new())).unwrap();
+    assert!(reopen(&doc).get(first).as_dict().is_some_and(|d| d.get(b"V").is_none()), "a value read and cleared is gone");
+}
+
+/// A field property edit leaves the look of a field whose Format script the reading of the form
+/// didn't reach (#8000): drawn without it, the value would show unformatted.
+#[test]
+fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
+    let n = 70;
+    let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
+    let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    // The last field but one is a widget with no appearance of its own, and the one before names
+    // states but has no `/AS` to pick one, so nothing it names is drawn. Fields start at object 4,
+    // and the last one's appearance is object 4 + n + 1.
+    let widget = |i: usize, ap| match i {
+        _ if i == n - 2 => BARE_WIDGET.to_string(),
+        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 5),
+        _ => widget_with(ap),
+    };
+    let (mut doc, refs) =
+        fields_after_shared(n, &shared, |i, ap| format!("<< /FT /Tx /T (f{i}) /V (1234.5) /AA << /F 2 0 R >> {} >>", widget(i, ap)));
+    let (first, last) = (refs[0], refs[n - 1]);
+    let all = fields(&doc);
+    assert!(all.iter().any(|f| f.obj == last && f.actions.format == af::Format::None), "the last Format script is past the allowance");
+    let shown = normal_appearance(&doc, last);
+    let tooltip = FieldProps { tooltip: Some("Hint".into()), ..FieldProps::default() };
+    set_props(&mut doc, &format!("f{}", n - 1), &tooltip).unwrap();
+    assert_eq!(normal_appearance(&reopen(&doc), last), shown, "the widget still shows the value as its script formatted it");
+    let read = normal_appearance(&doc, first);
+    set_props(&mut doc, "f0", &tooltip).unwrap();
+    assert_ne!(normal_appearance(&doc, first), read, "a field whose Format script was read is drawn again");
+    // A widget with no appearance is still drawn, from the value read, rather than left blank.
+    assert!(all.iter().any(|f| f.obj == refs[n - 2] && f.unread.format), "its Format script is past the allowance too");
+    set_props(&mut doc, &format!("f{}", n - 2), &tooltip).unwrap();
+    assert!(normal_appearance(&reopen(&doc), refs[n - 2]).is_some(), "a widget with no appearance gets one");
+    set_props(&mut doc, &format!("f{}", n - 3), &tooltip).unwrap();
+    assert!(normal_appearance(&reopen(&doc), refs[n - 3]).is_some(), "a widget whose states draw nothing gets an appearance");
+}
+
+/// Writing back a field's actions with one of them changed leaves an action whose script the
+/// reading didn't reach as it is, on every widget (#8000). The button's first widget runs one
+/// 33 MiB script on Mouse Up and again on Blur, which is past the script allowance there; its
+/// second widget blurs with a short script of its own, which an empty script read in place of the
+/// first widget's would replace.
+#[test]
+fn writing_back_actions_keeps_a_script_that_was_not_read() {
+    let objs = [
+        "<< /Type /Catalog /Pages 7 0 R /AcroForm << /Fields [2 0 R] >> >>".to_string(),
+        "<< /FT /Btn /Ff 65536 /T (btn) /Kids [3 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 2 0 R /Rect [0 0 50 20] /A 5 0 R /AA << /Bl 5 0 R >> >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 2 0 R /Rect [60 0 110 20] /A 5 0 R /AA << /Bl << /S /JavaScript /JS (blurred) >> >> >>".into(),
+        "<< /S /JavaScript /JS 6 0 R >>".into(),
+        raw_stream(&" ".repeat(33 << 20)),
+        "<< /Type /Pages /Kids [8 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 7 0 R /MediaBox [0 0 600 800] >>".into(),
+    ];
+    let mut doc = document(&objs);
+    let (w1, w2) = (ObjRef::new(3, 0), ObjRef::new(4, 0));
+    let blur = |doc: &Document, w: ObjRef| doc.get(w).as_dict().and_then(|d| d.get(b"AA")?.as_dict()?.get(b"Bl").cloned());
+    let (blur1, blur2) = (blur(&doc, w1), blur(&doc, w2));
+    let mut acts = field_actions(&doc, "btn").unwrap();
+    let not_read = acts.iter().find(|(t, _)| *t == Trigger::OnBlur).map(|(_, a)| a.clone());
+    for (t, a) in &mut acts {
+        if *t == Trigger::MouseUp {
+            *a = FieldAction::Uri("https://example.com/".into());
+        }
+    }
+    set_field_actions(&mut doc, "btn", &acts).unwrap();
+    let saved = reopen(&doc);
+    assert_eq!((blur(&saved, w1), blur(&saved, w2)), (blur1.clone(), blur2.clone()), "each widget keeps its Blur action");
+    let uri = |doc: &Document, w: ObjRef| -> Option<String> {
+        let a = doc.get(w).as_dict()?.get(b"A")?.clone();
+        let a = doc.resolve(&a);
+        a.as_dict()?.get(b"URI")?.as_string().map(PdfString::to_text)
+    };
+    assert!([w1, w2].iter().all(|w| uri(&saved, *w).as_deref() == Some("https://example.com/")), "the Mouse Up action read is replaced");
+    // The Mouse Up action, read, is cleared when the list leaves it out; Blur is still kept.
+    acts.retain(|(t, _)| *t != Trigger::MouseUp);
+    set_field_actions(&mut doc, "btn", &acts).unwrap();
+    assert!([w1, w2].iter().all(|w| doc.get(*w).as_dict().is_some_and(|d| d.get(b"A").is_none())), "the Mouse Up action is cleared");
+    assert_eq!((blur(&doc, w1), blur(&doc, w2)), (blur1, blur2), "each widget still keeps its Blur action");
+    assert!(not_read.is_some_and(|a| a != FieldAction::JavaScript(String::new())), "a script not read doesn't read as an empty one");
+}
+
 /// Renaming a field that 300 calculations read through one shared Calculate action, whose script
 /// is a 256 KiB stream, decodes and rewrites that action once, in place: every calculation reads
 /// the new name, and nothing is decoded or written 300 times.

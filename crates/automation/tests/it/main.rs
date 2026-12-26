@@ -14,6 +14,7 @@ mod button_caption;
 mod doc_info_boxes;
 mod document_actions;
 mod find_text;
+mod form_actions_not_read;
 mod form_bulk;
 mod hostile_args;
 mod image_opacity;

@@ -165,9 +165,30 @@ pub(crate) fn script(doc: &Document, action: &Object, budget: &mut DecodeBudget)
     }
 }
 
+/// An entry one reading of the form didn't read: a stream past the reading's budget, or one that
+/// won't decode. It reads as none, but the file holds it.
+#[derive(Debug, PartialEq, Eq)]
+pub(crate) struct NotRead;
+
+/// [`script`], telling a script it didn't read apart from none: `Err` when the action's `/JS` is a
+/// stream it didn't decode, `Ok(None)` when the action holds no script.
+pub(crate) fn script_read(doc: &Document, action: &Object, budget: &mut DecodeBudget) -> Result<Option<String>, NotRead> {
+    match script(doc, action, budget) {
+        None if js_is_stream(doc, action) => Err(NotRead),
+        read => Ok(read),
+    }
+}
+
+/// Whether the action's `/JS` is a stream: [`script`] reads that as `None` only when it didn't
+/// decode it.
+fn js_is_stream(doc: &Document, action: &Object) -> bool {
+    let a = doc.resolve(action);
+    a.as_dict().and_then(|d| d.get(b"JS")).is_some_and(|js| matches!(&*doc.resolve(js), Object::Stream(_)))
+}
+
 /// A field's format/keystroke, validate and calculate scripts (field dictionary, or its only
-/// widget's when the field has none).
-fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> af::Actions {
+/// widget's when the field has none), and whether its Format or Keystroke script was not read.
+fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut DecodeBudget) -> (af::Actions, bool) {
     let aa = d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned()).or_else(|| {
         (widgets.len() == 1)
             .then(|| doc.get(widgets[0]))
@@ -179,8 +200,16 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
         xfa_date: matches!(d.get(b"PCXfaDate").map(|o| doc.resolve(o)).as_deref(), Some(Object::Bool(true))),
         ..af::Actions::default()
     };
-    let Some(aa) = aa else { return out };
-    let mut js = |k: &[u8]| aa.get(k).and_then(|a| script(doc, a, scripts));
+    let Some(aa) = aa else { return (out, false) };
+    let mut format_unread = false;
+    let mut js = |k: &[u8]| match aa.get(k).map(|a| script_read(doc, a, scripts)) {
+        Some(Ok(js)) => js,
+        Some(Err(NotRead)) => {
+            format_unread |= matches!(k, b"F" | b"K");
+            None
+        }
+        None => None,
+    };
     if let Some(f) = js(b"F") {
         match af::parse_format(&f) {
             Some(fm) => out.format = fm,
@@ -237,7 +266,7 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
             None => {}
         }
     }
-    out
+    (out, format_unread)
 }
 
 /// Text streams of field values (`/V`, `/DV`) one reading of the form may decode in all, however
@@ -245,14 +274,14 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
 pub(crate) const MAX_VALUE_BYTES: usize = 64 << 20;
 
 /// A field's value or default value (`/V`, `/DV`). A text stream is decoded against `budget`, and
-/// reads as no value once it is spent, as one that won't decode does.
-fn values_of(doc: &Document, o: Option<&Object>, budget: &mut DecodeBudget) -> Vec<String> {
-    let Some(o) = o else { return Vec::new() };
-    match &*doc.resolve(o) {
+/// is not read once it is spent, as one that won't decode isn't.
+fn values_of(doc: &Document, o: Option<&Object>, budget: &mut DecodeBudget) -> Result<Vec<String>, NotRead> {
+    let Some(o) = o else { return Ok(Vec::new()) };
+    Ok(match &*doc.resolve(o) {
         Object::Array(a) => a.iter().filter_map(|x| text_of(&doc.resolve(x))).collect(),
-        Object::Stream(s) => budget.decode(s).ok().map(|b| PdfString::literal(b).to_text()).into_iter().collect(),
+        Object::Stream(s) => vec![budget.decode(s).map(|b| PdfString::literal(b).to_text()).map_err(|_| NotRead)?],
         other => text_of(other).filter(|s| s != "Off" && !s.is_empty()).into_iter().collect(),
-    }
+    })
 }
 
 /// A choice field's `/I` (ISO 32000-2 Table 234) as option positions, when it is usable: an array
@@ -748,7 +777,7 @@ fn walk(
         kids.into_iter().chain(seen.by_parent.get(&r).into_iter().flatten().copied()).collect()
     };
     let widget_refs: Vec<ObjRef> = widget_refs.into_iter().filter(|w| seen.widgets.insert(*w)).collect();
-    let actions = actions_of(doc, d, &widget_refs, &mut seen.scripts);
+    let (actions, format_unread) = actions_of(doc, d, &widget_refs, &mut seen.scripts);
     let button = (inh.ft.as_deref() == Some(b"Btn") && inh.ff.unwrap_or(0) & flags::PUSH_BUTTON != 0)
         .then(|| button_action(doc, d, &widget_refs, &mut seen.scripts))
         .flatten();
@@ -810,11 +839,13 @@ fn walk(
             other => text_of(other).map(|t| (t.clone(), t)),
         })
         .collect::<Vec<(String, String)>>();
-    let mut value = values_of(doc, inh.v.as_ref(), &mut seen.values);
+    let value = values_of(doc, inh.v.as_ref(), &mut seen.values);
+    let unread = super::Unread { value: value.is_err(), format: format_unread };
+    let mut value = value.unwrap_or_default();
     // A list box without MultiSelect selects one option: "if clear, at most one item shall be
     // selected" (ISO 32000-2 Table 233). Given an array /V or /DV anyway, it holds the first
     // value only, and shows and resets to it; the file keeps its entries until the field is filled.
-    let mut default = values_of(doc, inh.dv.as_ref(), &mut seen.values);
+    let mut default = values_of(doc, inh.dv.as_ref(), &mut seen.values).unwrap_or_default();
     let single = kind == FieldKind::List && ff & flags::MULTI_SELECT == 0;
     let single_value_is_array = single && inh.v.as_ref().is_some_and(|v| doc.resolve(v).as_array().is_some());
     if single {
@@ -845,6 +876,7 @@ fn walk(
         widgets,
         actions,
         button,
+        unread,
     });
 }
 

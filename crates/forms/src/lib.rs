@@ -157,6 +157,17 @@ pub struct Widget {
     pub round: bool,
 }
 
+/// What a reading of the form ([`fields`]) didn't reach of a field: an entry past the reading's
+/// allowances, or a stream that won't decode. The field then reads as if it had none, though the
+/// file holds one, and a writer that wasn't asked to change it leaves it as it is.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct Unread {
+    /// The value (`/V`, its own or inherited): `Field::value` is empty.
+    pub value: bool,
+    /// The Format or Keystroke script (`/AA /F`, `/AA /K`), which say how the value shows.
+    pub format: bool,
+}
+
 /// A terminal form field.
 #[derive(Clone, Debug, PartialEq)]
 pub struct Field {
@@ -190,6 +201,8 @@ pub struct Field {
     pub actions: af::Actions,
     /// Push buttons: what a click does.
     pub button: Option<af::ButtonAction>,
+    /// What the reading didn't reach of the field.
+    pub unread: Unread,
 }
 
 impl Field {

@@ -2438,6 +2438,7 @@ mod widget_budget_review_tests {
             tooltip: None,
             selected: vec![],
             single_value_is_array: false,
+            unread: Default::default(),
             widgets: vec![widget; 140_000],
             actions: Default::default(),
             button: None,
