@@ -95,12 +95,12 @@ pub(crate) fn passes() -> (usize, usize) {
     (CONTENT_PASSES.with(std::cell::Cell::get), OWNER_WALKS.with(std::cell::Cell::get))
 }
 
-fn catalog(doc: &Document) -> Option<(ObjRef, Dict)> {
+pub(crate) fn catalog(doc: &Document) -> Option<(ObjRef, Dict)> {
     let r = doc.root()?;
     Some((r, doc.get(r).as_dict()?.clone()))
 }
 
-fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
+pub(crate) fn sub(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
     d.get(key).and_then(|o| doc.resolve(o).as_dict().cloned())
 }
 
@@ -673,18 +673,26 @@ fn is_comment(subtype: &[u8]) -> bool {
     !matches!(subtype, b"FileAttachment" | b"Redact") && pdfcraft_annot::is_comment_subtype(&String::from_utf8_lossy(subtype))
 }
 
-/// The layers that are off in the default configuration: listed off (or not listed on, under
-/// `/BaseState /OFF`), or turned off on screen by one of its usage rules (`/AS`, ISO 32000-2,
-/// 8.11.4.4): a rule for the View event in the View category hides a layer whose
-/// `/Usage /View /ViewState` is OFF. Rules that turn a layer on, or apply only when printing or
-/// exporting, leave it as the lists say.
-fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
-    let Some((_, cat)) = catalog(doc) else { return Vec::new() };
-    let Some(oc) = sub(doc, &cat, b"OCProperties") else { return Vec::new() };
-    let Some(d) = sub(doc, &oc, b"D") else { return Vec::new() };
-    let refs = |o: Option<&Object>| -> Vec<ObjRef> {
-        o.and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
-    };
+/// The groups an array (followed through a reference) lists by reference.
+pub(crate) fn layer_refs(doc: &Document, o: Option<&Object>) -> Vec<ObjRef> {
+    o.and_then(|g| doc.resolve(g).as_array().map(|a| a.iter().filter_map(Object::as_ref).collect())).unwrap_or_default()
+}
+
+/// The default configuration's lists, read: every group `/OCGs` lists, those the lists leave
+/// off, and the configuration (`/D`) itself.
+pub(crate) struct ListedStates {
+    pub all: Vec<ObjRef>,
+    pub hidden: Vec<ObjRef>,
+    pub d: Dict,
+}
+
+/// The groups listed off (or not listed on, under `/BaseState /OFF`) in the default
+/// configuration. `None` without one.
+pub(crate) fn listed_states(doc: &Document) -> Option<ListedStates> {
+    let (_, cat) = catalog(doc)?;
+    let oc = sub(doc, &cat, b"OCProperties")?;
+    let d = sub(doc, &oc, b"D")?;
+    let refs = |o: Option<&Object>| layer_refs(doc, o);
     let all = refs(oc.get(b"OCGs"));
     // sets: the lists are the document's, and a filter over every group would scan them each time
     let (on, off): (std::collections::HashSet<ObjRef>, std::collections::HashSet<ObjRef>) =
@@ -692,40 +700,108 @@ fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
     // The default state is /BaseState, then /ON turns groups on and /OFF turns them off, so a
     // group both lists name ends up off (§8.11.4.3, Table 101) — the viewer reads it the same way.
     let base_off = d.get(b"BaseState").map(|b| crate::resolve_chain(doc, b)).is_some_and(|b| b.as_name() == Some(b"OFF".as_slice()));
-    let mut hidden: Vec<ObjRef> = all.iter().copied().filter(|g| off.contains(g) || (base_off && !on.contains(g))).collect();
-    // Each rule, layer list and layer is read once, however often the rules name them: many rules
-    // can share one long list.
+    let hidden = all.iter().copied().filter(|g| off.contains(g) || (base_off && !on.contains(g))).collect();
+    Some(ListedStates { all, hidden, d })
+}
+
+/// The layers that are off in the default configuration: listed off (or not listed on, under
+/// `/BaseState /OFF`), or turned off on screen by one of its usage rules (`/AS`, ISO 32000-2,
+/// 8.11.4.4): a rule for the View event in the View category hides a layer whose
+/// `/Usage /View /ViewState` is OFF. Rules that turn a layer on, or apply only when printing or
+/// exporting, leave it as the lists say.
+fn hidden_layers(doc: &Document) -> Vec<ObjRef> {
+    let Some(ListedStates { all, mut hidden, d }) = listed_states(doc) else { return Vec::new() };
+    let listed_off: std::collections::HashSet<ObjRef> = hidden.iter().copied().collect();
+    hidden.extend(usage_states(doc, &d, &all, Usage::View, |g| !listed_off.contains(&g)).into_iter().filter(|(_, on)| !on).map(|(g, _)| g));
+    hidden
+}
+
+/// The event a usage rule (`/AS`) applies at (ISO 32000-2 §8.11.4.4).
+#[derive(Clone, Copy)]
+pub(crate) enum Usage {
+    View,
+    Print,
+}
+
+/// A usage category's name and the key of its usage dictionary that holds the state.
+type Category = (&'static [u8], &'static [u8]);
+
+impl Usage {
+    /// The event's name, and the categories a rule for it reads, each with the key of the usage
+    /// dictionary that holds the state: a View rule reads the View category, a Print rule the
+    /// Print, View and Export categories (Table 101).
+    fn keys(self) -> (&'static [u8], &'static [Category]) {
+        match self {
+            Usage::View => (b"View", &[(b"View", b"ViewState")]),
+            Usage::Print => (b"Print", &[(b"Print", b"PrintState"), (b"View", b"ViewState"), (b"Export", b"ExportState")]),
+        }
+    }
+}
+
+/// The state (ON = `true`) of each group in `all` that `wanted` accepts and a usage rule of `d`
+/// (`/AS`) for `usage`'s event names in a category it reads: the state in the group's usage
+/// dictionary for that category (`/Usage /View /ViewState`, ...). A group several rules or
+/// categories recommend is on only if every one of them says ON. Each group once, in the order
+/// first met; groups without a state of ON or OFF are left out. A `/Category` that is a single
+/// name counts as an array of one.
+pub(crate) fn usage_states(doc: &Document, d: &Dict, all: &[ObjRef], usage: Usage, wanted: impl Fn(ObjRef) -> bool) -> Vec<(ObjRef, bool)> {
+    let (event, readable) = usage.keys();
+    // Each rule, layer list and layer is read once for each category, however often the rules
+    // name them: many rules can share one long list.
     let known: std::collections::HashSet<ObjRef> = all.iter().copied().collect();
-    let mut looked: std::collections::HashSet<ObjRef> = hidden.iter().copied().collect();
+    let mut looked = std::collections::HashSet::new();
     let mut read = std::collections::HashSet::new();
+    let mut at: std::collections::HashMap<ObjRef, usize> = std::collections::HashMap::new();
+    let mut out: Vec<(ObjRef, bool)> = Vec::new();
     let rules = d.get(b"AS").and_then(|a| doc.resolve(a).as_array().cloned()).unwrap_or_default();
     for rule in &rules {
         if let Some(r) = rule.as_ref()
-            && !read.insert(r)
+            && !read.insert((r, 0usize))
         {
             continue;
         }
         let Some(rule) = doc.resolve(rule).as_dict().cloned() else { continue };
-        let categories = rule.get(b"Category").and_then(|c| doc.resolve(c).as_array().cloned()).unwrap_or_default();
-        if rule.name(b"Event") != Some(b"View") || !categories.iter().any(|c| c.as_name() == Some(b"View")) {
+        if rule.name(b"Event") != Some(event) {
             continue;
         }
-        if let Some(r) = rule.get(b"OCGs").and_then(Object::as_ref)
-            && !read.insert(r)
-        {
+        let named: Vec<Vec<u8>> = match rule.get(b"Category").map(|c| doc.resolve(c)).as_deref() {
+            Some(Object::Array(items)) => items.iter().filter_map(|c| doc.resolve(c).as_name().map(<[u8]>::to_vec)).collect(),
+            Some(Object::Name(n)) => vec![n.clone()],
+            _ => Vec::new(),
+        };
+        let wants = |i: usize| readable.get(i).is_some_and(|(n, _)| named.iter().any(|c| c.as_slice() == *n));
+        let categories: Vec<usize> = (0..readable.len()).filter(|&i| wants(i)).collect();
+        let list = rule.get(b"OCGs").and_then(Object::as_ref);
+        let categories: Vec<usize> = categories.into_iter().filter(|&i| list.is_none_or(|l| read.insert((l, i.saturating_add(1))))).collect();
+        if categories.is_empty() {
             continue;
         }
-        for g in refs(rule.get(b"OCGs")) {
-            if !known.contains(&g) || !looked.insert(g) {
+        for g in layer_refs(doc, rule.get(b"OCGs")) {
+            if !known.contains(&g) || !wanted(g) {
                 continue;
             }
             let usage = doc.get(g).as_dict().and_then(|layer| sub(doc, layer, b"Usage"));
-            if usage.and_then(|u| sub(doc, &u, b"View")).is_some_and(|v| v.name(b"ViewState") == Some(b"OFF")) {
-                hidden.push(g);
+            for &i in &categories {
+                let Some((category, state)) = readable.get(i) else { continue };
+                if !looked.insert((g, i)) {
+                    continue;
+                }
+                let on = match usage.as_ref().and_then(|u| sub(doc, u, category)).as_ref().and_then(|v| v.name(state)) {
+                    Some(b"ON") => true,
+                    Some(b"OFF") => false,
+                    _ => continue,
+                };
+                match at.get(&g).and_then(|&n| out.get_mut(n)) {
+                    Some(seen) => seen.1 &= on,
+                    None => {
+                        at.insert(g, out.len());
+                        out.push((g, on));
+                    }
+                }
             }
         }
     }
-    hidden
+    out
 }
 
 /// The objects a layer cleanup has reached by reference, and whether the lists naming each keep it.
@@ -823,9 +899,32 @@ fn config_without(doc: &mut Document, mut d: Dict, keep: &impl Fn(&Object) -> bo
     Ok(d)
 }
 
-/// Glyphs of hidden text, or content of hidden layers, on every page (`write` = remove them).
+/// The layers a content pass removes, whether it keeps a form it can't read, and whether a hidden
+/// block keeps what outlives it (see `Scope::keep_unreadable_forms`, `Scope::keep_hidden_state`).
+pub(crate) struct LayerPass {
+    pub off: Vec<ObjRef>,
+    pub keep_unreadable_forms: bool,
+    pub keep_hidden_state: bool,
+}
+
+/// Glyphs of hidden text, or content of hidden layers ([`hidden_layers`]), on every page
+/// (`write` = remove them).
 fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
-    let off = if layers { hidden_layers(doc) } else { Vec::new() };
+    let layers = layers.then(|| LayerPass { off: hidden_layers(doc), keep_unreadable_forms: false, keep_hidden_state: false });
+    content_pass_with(doc, text, layers, write)
+}
+
+/// [`content_pass`] with the layers to remove given.
+pub(crate) fn content_pass_with(
+    doc: &mut Document,
+    text: bool,
+    layers: Option<LayerPass>,
+    write: bool,
+) -> Result<(usize, std::collections::HashSet<ObjRef>), RedactError> {
+    let (layers, off, keep_unreadable_forms, keep_hidden_state) = match layers {
+        Some(LayerPass { off, keep_unreadable_forms, keep_hidden_state }) => (true, off, keep_unreadable_forms, keep_hidden_state),
+        None => (false, Vec::new(), false, false),
+    };
     if !text && !layers {
         return Ok((0, std::collections::HashSet::new()));
     }
@@ -863,6 +962,8 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
         }
         scope.hidden_layers = off.iter().copied().collect();
         scope.layers_enabled = layers;
+        scope.keep_unreadable_forms = keep_unreadable_forms;
+        scope.keep_hidden_state = keep_hidden_state;
         let out = process(doc, &mut scope, &data, &resources, Matrix::IDENTITY);
         if let Some(error) = out.error {
             return Err(error.on_page(pi + 1));
