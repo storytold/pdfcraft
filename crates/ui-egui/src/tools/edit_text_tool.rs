@@ -129,6 +129,12 @@ impl CanvasTool for EditTextTool<'_> {
                 {
                     return true;
                 }
+                // A paragraph left open without the keys (a panel button took the click) closes as its
+                // own Esc would: its box is selected, and the tool stays.
+                if let Some(ed) = self.session.line_editor.take() {
+                    self.session.objects.select_paragraph_next(ed.page, ed.block);
+                    return true;
+                }
                 let had_objects = self.session.objects.count() > 0;
                 self.session.objects.clear();
                 let deselected = crate::content_ui::deselect(self.session);

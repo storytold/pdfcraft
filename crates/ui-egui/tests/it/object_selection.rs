@@ -821,3 +821,19 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+/// Replace Pages keeps the page object and rewrites its content, so a paragraph editor left open
+/// on it, unchanged, is closed: a restack would otherwise move whatever paragraph now has its
+/// number on the new content.
+#[test]
+fn replacing_a_page_closes_an_unchanged_paragraph_editor_on_it() {
+    let mut h = harness();
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph is open for typing");
+    let ctx_h = h.ctx.clone();
+    let replace = Edit::ReplacePages { pages: vec![0], name: "other.pdf".into(), bytes: std::sync::Arc::new(fixture(true)), src_pages: vec![0] };
+    assert!(h.state_mut().apply_edit(&ctx_h, replace));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the editor named a paragraph of the old content");
+}

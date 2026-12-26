@@ -145,6 +145,9 @@ fn select_after_edit(
             }
             view.clear_page_selection(None);
         }
+        Edit::ReplacePages { .. } => {
+            clear_page_list_references(view);
+        }
         // A stroke drawn with the pen stays unselected, so the selection box and
         // author popup don't sit over the next stroke (#429).
         Edit::AddAnnotation(a)
