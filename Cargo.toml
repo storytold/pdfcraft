@@ -50,6 +50,7 @@ craft-rtf = { git = "https://github.com/storytold/craft-libs", version = "0.1.0"
 # Shared Base64 encoder; use the existing RTF revision to reuse its codepage dependency.
 craft-mime = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 craft-csv = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
+craft-svg = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26", default-features = false }
 craft-xml = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 craft-image-codecs = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
 craft-tiff = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "7c33613bb36839aa0d4a471174e29d14babd4b26" }
@@ -91,6 +92,7 @@ pdfcraft-preflight = { path = "crates/preflight", version = "0.23.1" }
 pdfcraft-export = { path = "crates/export", version = "0.23.1" }
 pdfcraft-edit = { path = "crates/edit", version = "0.23.1" }
 pdfcraft-create = { path = "crates/create", version = "0.23.1" }
+pdfcraft-svg-import = { path = "crates/svg-import", version = "0.23.1" }
 pdfcraft-forms = { path = "crates/forms", version = "0.23.1" }
 pdfcraft-xfa = { path = "crates/xfa", version = "0.23.1" }
 pdfcraft-render = { path = "crates/render", version = "0.23.1" }
@@ -120,6 +122,7 @@ hayro-jbig2 = "0.3"
 
 # foundation
 thiserror = "2"
+svgtypes = "0.16"
 zeroize = "1"
 # Linear-time matching (no backtracking) for caller-supplied redaction patterns. `perf-dfa` gives
 # the lazy-DFA cache that `RegexBuilder::dfa_size_limit` bounds (the limit is inert without it).

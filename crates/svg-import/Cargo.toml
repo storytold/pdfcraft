@@ -1,0 +1,19 @@
+[package]
+name = "pdfcraft-svg-import"
+description = "Import an SVG drawing as vector PDF content: paths, strokes, gradients, patterns, clips, masks, opacity and blend modes"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+
+[lints]
+workspace = true
+
+[dependencies]
+pdfcraft-cos = { workspace = true }
+pdfcraft-edit = { workspace = true }
+pdfcraft-model = { workspace = true }
+# The bounded SVG parser every Craft app shares; usvg comes from its re-export.
+craft-svg = { workspace = true, features = ["tree-core"] }
+thiserror = { workspace = true }
+# The IRI parse usvg resolves `use` targets with (the version usvg's own dependency resolves to).
+svgtypes = { workspace = true }

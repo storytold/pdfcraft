@@ -591,6 +591,8 @@ pub struct PdfCraftApp {
     pub(crate) posted_notices: Vec<craft::ui::notices::PostedNotice>,
     /// The text of the last refused edit's notice, for a dialog that shows the refusal in place.
     pub(crate) last_edit_refusal: Option<String>,
+    /// What the last SVG edit reported, until the workflow says it.
+    pub(crate) last_svg: Option<pdfcraft_engine::SvgPlaced>,
     /// The notice center that posts them and shows the cards.
     pub(crate) notices: craft::ui::notices::NoticeCenter,
     /// The changes to progress cards made since the last pass, which `notices::show` applies in order.

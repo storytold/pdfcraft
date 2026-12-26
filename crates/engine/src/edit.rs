@@ -41,6 +41,12 @@ pub enum Edit {
         width: f64,
         height: f64,
     },
+    /// A new page at `at` holding an SVG drawing, the page the size of the drawing.
+    InsertSvgPage {
+        at: usize,
+        name: String,
+        bytes: Arc<Vec<u8>>,
+    },
     /// Copies of `pages` inserted at `at` (an index in the page order as it is now), or after
     /// the last of them when `at` is `None`.
     DuplicatePages {
@@ -639,6 +645,14 @@ pub enum Edit {
     /// Edit a PDF ▸ Add content ▸ Image: an image file placed at `rect` (display space), or at
     /// its natural size centred on the page (shrunk to fit).
     AddImage {
+        page: usize,
+        rect: Option<[f64; 4]>,
+        name: String,
+        bytes: Arc<Vec<u8>>,
+    },
+    /// An SVG drawing placed as vector content in `rect` (display
+    /// space) on top of the page, or at its natural size centred on the page (shrunk to fit).
+    PlaceSvg {
         page: usize,
         rect: Option<[f64; 4]>,
         name: String,

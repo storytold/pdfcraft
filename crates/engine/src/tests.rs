@@ -18568,3 +18568,49 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+const TEST_SVG: &[u8] = br##"<svg xmlns="http://www.w3.org/2000/svg" width="40" height="20"><rect width="40" height="20" fill="#f00"/></svg>"##;
+
+#[test]
+fn an_svg_drawing_is_one_undo_step_and_needs_the_right_permission() {
+    let (mut s, id) = session_with(2);
+    let pages = |s: &Session| s.get(id).unwrap().info.pages.len();
+    let place = Edit::PlaceSvg { page: 0, rect: None, name: "d.svg".into(), bytes: Arc::new(TEST_SVG.to_vec()) };
+    s.apply(id, place.clone()).unwrap();
+    assert_eq!(pages(&s), 2);
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().can_undo().is_none(), "placing it was a single step");
+    // A position past the end is clamped to the end.
+    s.apply(id, Edit::InsertSvgPage { at: 99, name: "d.svg".into(), bytes: Arc::new(TEST_SVG.to_vec()) }).unwrap();
+    assert_eq!(pages(&s), 3);
+    s.undo(id).unwrap();
+    assert_eq!(pages(&s), 2);
+    // A drawing that cannot be read leaves the document as it was.
+    let bad = Edit::PlaceSvg { page: 0, rect: None, name: "x.svg".into(), bytes: Arc::new(b"not svg".to_vec()) };
+    assert!(s.apply(id, bad).is_err());
+    assert!(s.get(id).unwrap().can_undo().is_none());
+
+    let insert = Edit::InsertSvgPage { at: 0, name: "d.svg".into(), bytes: Arc::new(TEST_SVG.to_vec()) };
+    let none = pdfcraft_cos::Permissions { bits: 0, owner: false, revision: 3 };
+    assert!(matches!(check_permission(&place, &none), Err(EditError::NotPermitted(_))));
+    assert!(matches!(check_permission(&insert, &none), Err(EditError::NotPermitted(_))));
+    let modify = pdfcraft_cos::Permissions { bits: 8, owner: false, revision: 3 };
+    assert_eq!(check_permission(&place, &modify), Ok(()));
+    assert!(check_permission(&insert, &modify).is_err(), "inserting a page is page assembly");
+    let assemble = pdfcraft_cos::Permissions { bits: 1024, owner: false, revision: 3 };
+    assert_eq!(check_permission(&insert, &assemble), Ok(()));
+}
+
+#[test]
+fn placing_an_svg_says_where_it_went_and_what_was_not_carried() {
+    let (mut s, id) = session_with(1);
+    let drawn =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="1" y="9">hi</text><rect width="200" height="100"/></svg>"#;
+    let placed = s.place_svg(id, 0, Some([10.0, 20.0, 110.0, 70.0]), "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(placed.rect, [10.0, 20.0, 110.0, 70.0]);
+    assert_eq!(placed.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    let page = s.insert_svg_page(id, 1, "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(page.rect, [0.0, 0.0, 150.0, 75.0]);
+    assert_eq!(page.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    assert!(s.place_svg(id, 9, None, "d.svg".into(), Arc::new(drawn.to_vec())).is_err());
+}

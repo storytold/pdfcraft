@@ -201,6 +201,169 @@ fn insert_from_file_uses_the_pick_on_the_next_frame() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#ff0000"/></svg>"##;
+
+fn doc_bytes(app: &PdfCraftApp) -> Vec<u8> {
+    let (_, id) = app.active_ids().unwrap();
+    app.session.get(id).unwrap().bytes.to_vec()
+}
+
+fn undo_label(app: &PdfCraftApp) -> Option<String> {
+    let (_, id) = app.active_ids().unwrap();
+    app.session.get(id).unwrap().can_undo().map(|l| l.to_string())
+}
+
+/// Run `command`, answer its picker with a file called `name` that `write` fills, and give back
+/// the rig, with the scratch folder the file was in.
+fn pick_svg_with(command: &str, name: &str, write: impl FnOnce(&std::path::Path)) -> (Rig, std::path::PathBuf) {
+    let dir = scratch("svg");
+    let file = dir.join(name);
+    write(&file);
+    let mut h = harness(&[3]);
+    assert!(h.execute(command));
+    h.steps(2);
+    h.answer(Picked::Paths(vec![file]));
+    (h, dir)
+}
+
+fn pick_svg(command: &str, name: &str, bytes: &[u8]) -> (Rig, std::path::PathBuf) {
+    pick_svg_with(command, name, |f| std::fs::write(f, bytes).unwrap())
+}
+
+#[test]
+fn add_svg_draws_on_the_current_page_in_one_undo_step() {
+    let (mut h, dir) = pick_svg("edit.svg", "mark.svg", SVG.as_bytes());
+    assert_eq!(pages(h.state(), 0), 3, "a drawing on a page adds no page");
+    assert_eq!(undo_label(h.state()).as_deref(), Some("Add SVG drawing"));
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    assert_ne!(undo_label(h.state()).as_deref(), Some("Add SVG drawing"), "one undo takes the whole drawing back");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn insert_svg_adds_a_page_the_size_of_the_drawing_after_the_current_page() {
+    let (mut h, dir) = pick_svg("page.insert_svg", "mark.svg", SVG.as_bytes());
+    assert_eq!(pages(h.state(), 0), 4);
+    let (_, id) = h.state().active_ids().unwrap();
+    let info = &h.state().session.get(id).unwrap().info;
+    assert!(info.pages[1].width < info.pages[0].width && info.pages[1].height < info.pages[0].height, "page 2 is the drawing's own size");
+    assert_eq!(undo_label(h.state()).as_deref(), Some("Insert SVG page"));
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    assert_eq!(pages(h.state(), 0), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undoing_and_redoing_a_drawing_restores_the_document_exactly() {
+    let mut h = harness(&[3]);
+    let before = doc_bytes(h.state());
+    let dir = scratch("svg-undo");
+    let file = dir.join("mark.svg");
+    std::fs::write(&file, SVG).unwrap();
+    for command in ["edit.svg", "page.insert_svg"] {
+        assert!(h.execute(command));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![file.clone()]));
+        let after = doc_bytes(h.state());
+        assert_ne!(after, before, "{command}: the drawing is in the document");
+        let ctx = h.ctx.clone();
+        h.state_mut().undo(&ctx);
+        assert_eq!(doc_bytes(h.state()), before, "{command}: undo gives back the document byte for byte");
+        h.state_mut().redo(&ctx);
+        assert_eq!(doc_bytes(h.state()), after, "{command}: redo draws it again");
+        h.state_mut().undo(&ctx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_with_unsupported_parts_still_goes_in_and_says_what_was_left_out() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#00f"/><text x="5" y="20">hi</text><text x="5" y="40">there</text></svg>"##;
+    let (h, dir) = pick_svg("edit.svg", "words.svg", svg.as_bytes());
+    assert_eq!(undo_label(h.state()).as_deref(), Some("Add SVG drawing"), "the rest of the drawing is added");
+    let said = support::shown_notice(&h).expect("the user is told");
+    assert!(said.contains("words.svg") && said.contains("page 1"), "{said}: says what went where");
+    assert!(said.contains("Not drawn") && said.contains("text (2)"), "{said}: names the skipped text and how many");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_that_is_carried_whole_says_nothing_was_left_out() {
+    let (h, dir) = pick_svg("edit.svg", "mark.svg", SVG.as_bytes());
+    let said = support::shown_notice(&h).expect("the user is told it was added");
+    assert!(!said.contains("Not drawn") && !said.contains("approximately"), "{said}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_gzipped_svg_is_accepted_like_a_plain_one() {
+    use std::io::Write;
+    let mut gz = flate2::write::GzEncoder::new(Vec::new(), flate2::Compression::default());
+    gz.write_all(SVG.as_bytes()).unwrap();
+    let (h, dir) = pick_svg("page.insert_svg", "mark.svgz", &gz.finish().unwrap());
+    assert_eq!(pages(h.state(), 0), 4);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn an_empty_broken_or_huge_svg_changes_nothing_and_says_why() {
+    for name in ["empty.svg", "broken.svg", "huge.svg"] {
+        let (h, dir) = pick_svg_with("edit.svg", name, |f| match name {
+            "broken.svg" => std::fs::write(f, b"not a drawing").unwrap(),
+            // A sparse file past the limit: refused unread.
+            "huge.svg" => std::fs::File::create(f).unwrap().set_len(65 << 20).unwrap(),
+            _ => std::fs::write(f, b"").unwrap(),
+        });
+        assert_eq!(undo_label(h.state()), None, "{name}: the document is unchanged");
+        assert_eq!(pages(h.state(), 0), 3, "{name}: no page was added");
+        assert!(support::shown_notice(&h).is_some(), "{name}: the user is told why");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+}
+
+#[test]
+fn cancelling_the_svg_picker_changes_nothing() {
+    let mut h = harness(&[3]);
+    assert!(h.execute("edit.svg"));
+    h.steps(2);
+    h.answer(Picked::Cancelled);
+    assert_eq!(undo_label(h.state()), None);
+}
+
+#[test]
+fn a_document_that_forbids_changes_refuses_a_drawing() {
+    let dir = scratch("svg-locked");
+    let file = dir.join("mark.svg");
+    std::fs::write(&file, SVG).unwrap();
+    let mut h = harness(&[]);
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(fixture(3))).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b0100,
+        encrypt_metadata: true,
+        seed: [5; 32],
+    })
+    .unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "locked.pdf", None, pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()).unwrap();
+    h.steps(2);
+    for command in ["edit.svg", "page.insert_svg"] {
+        if h.execute(command) {
+            h.steps(2);
+            h.answer(Picked::Paths(vec![file.clone()]));
+            let said = support::shown_notice(&h).unwrap_or_default();
+            assert!(!said.starts_with("Added"), "{command}: a refused drawing is not reported as added: {said}");
+        }
+        assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
+        assert_eq!(undo_label(h.state()), None, "{command}: nothing was drawn");
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 #[test]
 fn a_pick_for_a_document_that_is_no_longer_active_is_dropped() {
     let dir = scratch("switch");
