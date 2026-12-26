@@ -112,3 +112,49 @@ fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
         assert_eq!(saved[1].rect, neighbour.rect);
     }
 }
+
+/// Typed words that push a row over its width start a new row at the paragraph's ordinary row
+/// step. Rows of 10 pt text at baselines 700, 688 and 672: a 12 pt row step and a 4 pt gap before
+/// the last row. The new row goes 12 pt below the first, and the rows after it keep their own
+/// steps. Before, it took the step above the paragraph's last row: 16, 12, 16.
+#[test]
+fn a_wrapped_row_takes_the_ordinary_row_step() {
+    let mut doc =
+        page("BT /F1 10 Tf 72 700 Td (The quick brown fox jumps over) Tj 0 -12 Td (the lazy dog and runs.) Tj 0 -16 Td (The end of it.) Tj ET");
+    let draft = "The very quick brown fox jumps over\nthe lazy dog and runs.\nThe end of it.";
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &text::BlockStyle::default()).unwrap();
+    let s = steps(&doc);
+    assert!(close(&s, &[12.0, 12.0, 16.0]), "{s:?}");
+}
+
+/// The rows above the edited one keep their place, and the new row still takes the ordinary step,
+/// not the 4 pt wider one right above the edited row.
+#[test]
+fn a_wrapped_last_row_below_kept_rows_takes_the_ordinary_row_step() {
+    let mut doc = page(
+        "BT /F1 10 Tf 72 700 Td (The quick brown fox jumps over) Tj 0 -12 Td (the lazy dog and runs.) Tj 0 -16 Td (The end of it is here now.) Tj ET",
+    );
+    let draft = "The quick brown fox jumps over\nthe lazy dog and runs.\nThe very end of it is here right now.";
+    text::rewrite_block(&mut doc, 0, 0, Some(draft), &text::BlockStyle::default()).unwrap();
+    let s = steps(&doc);
+    assert!(close(&s, &[12.0, 16.0, 12.0]), "{s:?}");
+}
+
+/// A larger word in the wrapped row changes neither the new row's step nor the rows' below.
+#[test]
+fn a_wrapped_row_with_a_larger_word_takes_the_ordinary_row_step() {
+    let mut doc = page(
+        "BT /F1 10 Tf 72 700 Td (The quick ) Tj /F1 12 Tf (brown) Tj /F1 10 Tf ( fox jumps over) Tj 0 -14 Td (the lazy dog and runs.) Tj 0 -18 Td (The end of it.) Tj ET",
+    );
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 1);
+    let draft = blocks[0].editor_text.replacen("The quick", "The very quick", 1);
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert!(lines.iter().any(|l| l.text.contains("brown") && l.rect[3] - l.rect[1] > 11.0), "the word keeps its size");
+    // The larger word's box reaches lower than its row's other text.
+    let mut bottoms: Vec<f64> = lines.iter().filter(|l| !l.text.contains("brown")).map(|l| l.rect[1]).collect();
+    bottoms.dedup_by(|a, b| (*a - *b).abs() < 0.5);
+    let s: Vec<f64> = bottoms.windows(2).map(|w| w[0] - w[1]).collect();
+    assert!(close(&s, &[14.0, 14.0, 18.0]), "{s:?}");
+}

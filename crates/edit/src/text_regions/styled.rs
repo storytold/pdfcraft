@@ -2471,16 +2471,7 @@ pub(crate) fn rewrite_styled_block(
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
     let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
-    let source_leading = block
-        .rows
-        .windows(2)
-        .filter_map(|rows| {
-            let a = rows[0].first().and_then(|i| lines.get(*i))?;
-            let b = rows[1].first().and_then(|i| lines.get(*i))?;
-            Some(((a.origin.baseline - a.rise()) - (b.origin.baseline - b.rise())).abs())
-        })
-        .rfind(|v| *v > 0.0)
-        .unwrap_or(first.size * 1.5);
+    let source_leading = source_row_step(block, lines, first.size * 1.5);
     let mut spacing = RowSpacing::new(block, lines, first, style, &row_ranges, draft, explicit)?;
     // Revealed OCR text that something is painted over goes on top of the page, where it starts
     // from the initial state.
