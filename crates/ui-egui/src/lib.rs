@@ -622,8 +622,8 @@ pub struct PdfCraftApp {
     pub(crate) close_guard: Option<craft::quit::CloseGuard<DocId>>,
     /// The open `UnsavedChangesDialog` belonging to `close_guard`, kept across a frame panic.
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
-    /// `request_quit` asked for the window's close, which asks no question about several open PDFs.
-    pub(crate) quit_confirmed: bool,
+    /// The frame in which `request_quit` asked for the window's close, which asks no question about several open PDFs.
+    pub(crate) quit_confirmed_at: Option<u64>,
     /// Original values and document revision for the editable Properties tabs.
     pub(crate) props_session: Option<properties_session::Draft>,
     /// Summarize Comments: sort order.

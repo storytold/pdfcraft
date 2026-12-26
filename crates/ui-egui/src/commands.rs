@@ -532,7 +532,7 @@ impl PdfCraftApp {
                 Some(i) => self.request_close_tab(ctx, i),
                 // macOS ⌘W closes the window when no document is open (#869), through the quit guard.
                 None if crate::commands::mac_shortcuts(ctx) && !cfg!(target_arch = "wasm32") => {
-                    self.request_quit(ctx);
+                    self.user_quit(ctx);
                 }
                 None => {}
             },

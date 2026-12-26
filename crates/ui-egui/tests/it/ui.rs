@@ -2121,6 +2121,21 @@ fn files_and_quit_from_the_operating_system() {
     assert!(closing);
 }
 
+/// A quit from the Dock or a logout that has to ask about unsaved changes brings the window with the question forward.
+#[test]
+fn a_quit_from_the_operating_system_shows_its_question() {
+    let (mut h, sender) = intake_harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "plan.pdf", None, FIXTURE.to_vec()).unwrap();
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    h.run_steps(3);
+    sender.quit();
+    h.step();
+    let commands: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
+    assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    assert!(!commands.contains(&egui::ViewportCommand::Close), "{commands:?}");
+}
+
 /// #585: File Explorer's "Combine files in PdfCraft" starts one launch per selected file, and the
 /// running PdfCraft collects them (an `open_for(.., "combine")` each) into its Combine files tab.
 #[test]

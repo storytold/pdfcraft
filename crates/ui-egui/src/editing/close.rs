@@ -7,6 +7,10 @@ use pdfcraft_engine::DocId;
 use super::PdfCraftApp;
 use super::SaveTarget;
 
+/// The frames after `request_quit` within which a close of the window is the one it asked for. A later one asks again:
+/// a window that blocks the root, such as Preferences, can have refused the first.
+const QUIT_FRAMES: u64 = 2;
+
 /// Closes the root window once the app allows it; the close reaches [`PdfCraftApp::close_requested`].
 fn close_root_window(ctx: &egui::Context) {
     let _ = WindowHost::of(ctx).act(egui::ViewportId::ROOT, WindowAction::Close);
@@ -187,7 +191,7 @@ impl PdfCraftApp {
         }
         let dirty = self.dirty_documents();
         if dirty.is_empty() {
-            self.quit_confirmed = true;
+            self.quit_confirmed_at = Some(ctx.cumulative_frame_nr());
             close_root_window(ctx);
             return true;
         }
@@ -203,7 +207,7 @@ impl PdfCraftApp {
     /// has unsaved changes (text typed into a field counts), with the question asked; otherwise
     /// the window closes and nothing is left to recover.
     pub(crate) fn close_requested(&mut self, ctx: &egui::Context) -> CloseDecision {
-        let confirmed = std::mem::take(&mut self.quit_confirmed);
+        let confirmed = self.quit_confirmed_at.take().is_some_and(|at| ctx.cumulative_frame_nr() <= at + QUIT_FRAMES);
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.close_guard = None;

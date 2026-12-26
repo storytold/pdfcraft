@@ -450,7 +450,7 @@ impl PdfCraftApp {
             os_events: None,
             close_guard: None,
             close_guard_dialog: None,
-            quit_confirmed: false,
+            quit_confirmed_at: None,
             props_session: None,
             summary_sort: Default::default(),
             summarize_dialog: None,

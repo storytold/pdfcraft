@@ -858,6 +858,32 @@ fn closing_several_pdfs_asks_only_when_the_preference_is_on() {
     }
 }
 
+/// An answer counts for the close it was given for: when that one never reaches the app, a later close asks again.
+#[test]
+fn a_close_that_never_came_does_not_answer_for_a_later_one() {
+    let mut h = several_open(3, true);
+    assert!(!close_window(&mut h));
+    h.get_by_label("Close all").click();
+    assert!(asks_to_close(&mut h));
+    h.run_steps(4);
+    assert!(!close_window(&mut h) && asks_about_several(&h));
+}
+
+/// Cmd+W on Home closes the window on macOS, with the PDFs still open in their tabs.
+#[test]
+fn closing_the_window_from_home_on_macos_asks_about_several_pdfs() {
+    for (count, asks) in [(1, false), (3, true)] {
+        let mut h = several_open(count, true);
+        h.ctx.set_os(egui::os::OperatingSystem::Mac);
+        h.state_mut().active = None;
+        h.run_steps(2);
+        let modifiers = Modifiers { mac_cmd: true, command: true, ..Default::default() };
+        h.event(egui::Event::Key { key: Key::W, physical_key: None, pressed: true, repeat: false, modifiers });
+        assert_eq!(asks_to_close(&mut h), !asks, "{count} open");
+        assert_eq!(asks_about_several(&h), asks, "{count} open");
+    }
+}
+
 #[test]
 fn dont_show_again_turns_the_question_about_several_pdfs_off() {
     for (answer, still_asks) in [("Cancel", true), ("Close all", false)] {
