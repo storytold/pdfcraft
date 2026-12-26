@@ -76,7 +76,7 @@ pub fn import_pages_with(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, Some(conflicts))
+    import_pages_registering(dst, src, src_pages, at, Some(conflicts), false)
 }
 
 /// Copy pages `src_pages` of `src` into `dst` at `at` only for what they show, as Replace Pages
@@ -85,20 +85,27 @@ pub fn import_pages_with(
 /// to (one with a widget on no page, or reached only through some other page key) would stay
 /// behind in the form after the copies go (#7920). Returns the new page references in order.
 pub(crate) fn import_pages_for_content(dst: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
-    import_pages_registering(dst, src, src_pages, at, None).map(|o| o.pages)
+    import_pages_registering(dst, src, src_pages, at, None, false).map(|o| o.pages)
+}
+
+/// Duplicate Pages: [`import_pages`] where `src` is a copy of `doc` as it was, so the pages that
+/// were not copied are still there and a copied link to one of them keeps going to it.
+pub(crate) fn duplicate_within(doc: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<(), OrganizeError> {
+    import_pages_registering(doc, src, src_pages, at, Some(FieldConflicts::Merge), true).map(|_| ())
 }
 
 /// [`import_pages_with`], registering the copied fields with their names resolved per `fields`,
-/// or not registering them at all when it is `None`.
+/// or not registering them at all when it is `None`. `within`: see [`import_pages_copied`].
 fn import_pages_registering(
     dst: &mut Document,
     src: &Document,
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    within: bool,
 ) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_copied(dst, src, src_pages, at, fields) {
+    let imported = match import_pages_copied(dst, src, src_pages, at, fields, within) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -237,16 +244,19 @@ fn import_pages_mapped(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<Imported, OrganizeError> {
-    import_pages_copied(dst, src, src_pages, at, Some(conflicts))
+    import_pages_copied(dst, src, src_pages, at, Some(conflicts), false)
 }
 
 /// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
+/// With `within`, `src` is a copy of `dst` (Duplicate Pages): destinations to pages that were not
+/// copied keep them, where an import from another file drops them.
 fn import_pages_copied(
     dst: &mut Document,
     src: &Document,
     src_pages: &[usize],
     at: usize,
     fields: Option<FieldConflicts>,
+    within: bool,
 ) -> Result<Imported, OrganizeError> {
     let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
@@ -274,6 +284,9 @@ fn import_pages_copied(
         for alias in crate::separation::aliases(src, *page) {
             copier.pages.entry(alias).or_insert(*new);
         }
+    }
+    if within {
+        copier.staying = source.iter().flat_map(|(page, _)| crate::separation::aliases(src, *page)).collect();
     }
     if src_pages.iter().collect::<HashSet<_>>().len() < source.len() {
         copier.kept = Some(Rc::new(fields_on(src, copier.pages.keys().copied())));
