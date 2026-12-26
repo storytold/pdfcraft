@@ -11,6 +11,7 @@ use std::collections::{BTreeSet, HashMap};
 use std::sync::Arc;
 
 use craft::behavior::{EditEvent, IconId, ReorderKeys, Selection, keyed};
+use craft::keymap::mnemonic::literal;
 use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, ReorderMove, ReorderRule, ShowCollection as _, SpaceAction};
 use craft::ui::menu::Menu;
 use craft::ui::primitives::textures::{TextureState, ThumbRequest};
@@ -107,6 +108,13 @@ fn landing(rows: &[CombineKey], mv: &ReorderMove<CombineKey>, ids: &[u64], items
     let start = |at: usize| items.iter().take(at).fold(0usize, |sum, n| sum.saturating_add(*n));
     match mv.key {
         CombineKey::File(_) => {
+            // Before the first page is still a file boundary. Later pages split the target.
+            if let Some(CombineKey::Page(id, nth)) = target
+                && *nth > 0
+                && let Some(at) = entry(*id)
+            {
+                return Landing::Pages { gap: start(at).saturating_add(*nth) };
+            }
             let gap = match target {
                 Some(CombineKey::File(id) | CombineKey::Page(id, _)) => entry(*id),
                 None => None,
@@ -258,12 +266,13 @@ pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<us
     let mut selection_changed = false;
     for event in shown.response.events {
         match event {
-            CollectionEvent::Selection(_) => selection_changed = true,
+            CollectionEvent::Selection { .. } => selection_changed = true,
             CollectionEvent::Reorder(EditEvent::Commit { after: mv, .. } | EditEvent::Set { after: mv, .. }) => {
                 let revision = app.combine_tab.revision;
                 let ids: Vec<u64> = app.combine_draft.iter().map(|f| f.id).collect();
                 actions.extend(match (mv.key, landing(&rows.rows, &mv, &ids, &view.items())) {
                     (CombineKey::File(file), Landing::Files { gap }) => Some(RowAction::DropAt { file, revision, gap }),
+                    (CombineKey::File(file), Landing::Pages { gap }) => Some(RowAction::MoveFilesToPage { file, revision, gap }),
                     (CombineKey::Page(id, nth), Landing::Pages { gap }) => Some(RowAction::MovePages { page: (id, nth), revision, gap }),
                     _ => None,
                 });
@@ -280,13 +289,13 @@ pub(crate) fn grid(app: &mut PdfCraftApp, ui: &mut egui::Ui, checks: &[Result<us
     // A right-click offers the tile's own actions, and Unlock… on a locked file, for the tile it was opened on.
     if let Some(key) = shown.response.menu.as_ref().map(|request| request.key) {
         let mut entries: Vec<Entry<TileRow>> =
-            view.acts(&key).into_iter().map(|act| Entry::new(TileRow::Act(act), view.act_label(act, &key)).icon(act.icon())).collect();
+            view.acts(&key).into_iter().map(|act| Entry::new(TileRow::Act(act), literal(&view.act_label(act, &key))).icon(act.icon())).collect();
         let locked = match key {
             CombineKey::File(id) => view.file(id).is_some_and(|(_, f)| f.lock.is_some()),
             CombineKey::Page(..) => false,
         };
         if locked {
-            entries.push(Entry::new(TileRow::Unlock, tl!("Unlock…")).icon(IconId::new("lock-open")));
+            entries.push(Entry::new(TileRow::Unlock, tl!("Unlock…")).icon(IconId::new("lock_open")));
         }
         match Menu::context(tl!("File"), &shown.response.response).pick(ui, &entries).picked {
             Some(TileRow::Act(act)) => actions.push(act_action(act, key)),

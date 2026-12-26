@@ -68,7 +68,7 @@ fn extract_with(src: &Document, pages: &[usize], index: Option<Arc<PageIndex>>) 
     }
     let ua = tags.finish(&mut out)?;
     // After the title: the XMP packet repeats it.
-    crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects, ua.as_deref())?;
+    crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects, ua.as_ref())?;
     // The pages share their source's resource dictionary, so the part would otherwise carry every
     // XObject the source lists — images and all (#204). Keep only what these pages draw.
     crate::prune::prune_unused_xobjects(&mut out)?;
@@ -217,6 +217,9 @@ impl Combiner {
 
     /// Add `src`'s `pages` (0-based, in that order; `None` for all of them) after the pages added so far,
     /// under a bookmark titled `title`. `src` need not outlive the call.
+    ///
+    /// After an error the builder may hold part of `src` (its pages can be copied before the
+    /// error is found), so a builder whose `add` failed must be discarded, not added to or finished.
     pub fn add(&mut self, title: &str, src: &Document, pages: Option<&[usize]>) -> Result<(), OrganizeError> {
         let n = crate::page_count(src)?;
         let pages: Vec<usize> = match pages {
@@ -238,6 +241,11 @@ impl Combiner {
         self.renamed_fields.extend(imported.renamed_fields);
         let whole = pages.iter().collect::<HashSet<_>>().len() == n;
         self.tags.add(&mut self.out, src, &imported.page_map, &imported.objects, whole)?;
+        if !pages.iter().copied().eq(0..n) {
+            // The tags keep the source's order and tag a page listed twice only once: pages
+            // reordered or repeated no longer follow them.
+            self.tags.drop_claim();
+        }
         if let Some(first) = imported.pages.first() {
             let outline = source_outline(src, imported.page_map);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
@@ -269,8 +277,8 @@ impl Combiner {
         let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, tags, .. } = self;
         let ua = tags.finish(&mut out)?;
         match standard.filter(|_| agreed) {
-            Some(first) => crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects, ua.as_deref())?,
-            None => identify_ua(&mut out, ua.as_deref())?,
+            Some(first) => crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects, ua.as_ref())?,
+            None => identify_ua(&mut out, ua.as_ref())?,
         }
         // Sources often share fonts, images and profiles (or are the same file): store them once.
         let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
@@ -282,9 +290,9 @@ impl Combiner {
     }
 }
 
-/// Without a print standard the sources agree on, the PDF/UA part `ua` the combined tags still
-/// meet (see `tags`), declared in XMP metadata of its own.
-fn identify_ua(out: &mut Document, ua: Option<&str>) -> Result<(), OrganizeError> {
+/// Without a print standard the sources agree on, the PDF/UA identification `ua` the combined tags
+/// still meet (see `tags`), declared in XMP metadata of its own.
+fn identify_ua(out: &mut Document, ua: Option<&crate::pdfx::UaId>) -> Result<(), OrganizeError> {
     match ua {
         Some(_) => crate::pdfx::carry(out, None, &crate::pdfx::PrintStandard::default(), HashMap::new(), ua),
         None => Ok(()),
@@ -350,8 +358,14 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         let imported = import_pages_mapped(&mut out, file.src, &file.pages, at, conflicts)?;
         copies.push(imported.pages.clone());
         renamed_fields.extend(imported.renamed_fields);
-        let whole = file.pages.iter().collect::<HashSet<_>>().len() == crate::page_count(file.src)?;
+        let n = crate::page_count(file.src)?;
+        let whole = file.pages.iter().collect::<HashSet<_>>().len() == n;
         tags.add(&mut out, file.src, &imported.page_map, &imported.objects, whole)?;
+        if !file.pages.iter().copied().eq(0..n) {
+            // The tags keep the file's order and tag a page listed twice only once: its runs'
+            // pages, reordered or repeated, no longer follow them.
+            tags.drop_claim();
+        }
         if let Some(first) = imported.pages.first() {
             marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
         }
@@ -370,6 +384,15 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut order: Vec<(ObjRef, Dict)> = Vec::new();
     let mut labels = Vec::new();
     let mut has_labels = false;
+    // A file's tags stay together, in its own order, and the files' tags go in the order the files
+    // were copied. When another file's pages come between two of its runs, or the files' pages
+    // come in another order, the tags no longer follow the pages, so the result can't claim a
+    // logical reading order (PDF/UA). A run with no pages shows nothing, so it doesn't count.
+    let mut runs_of: Vec<usize> = slices.iter().filter(|(_, _, len)| *len > 0).map(|(file, _, _)| *file).collect();
+    runs_of.dedup();
+    if !runs_of.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
+        tags.drop_claim();
+    }
     for (file, start, len) in slices {
         let end = start.saturating_add(len);
         let at = order.len();
@@ -384,8 +407,8 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     rebuild(&mut out, &order)?;
     let ua = tags.finish(&mut out)?;
     match standard.filter(|_| agreed) {
-        Some((declared, src, objects)) => crate::pdfx::carry(&mut out, Some(src), &declared, objects, ua.as_deref())?,
-        None => identify_ua(&mut out, ua.as_deref())?,
+        Some((declared, src, objects)) => crate::pdfx::carry(&mut out, Some(src), &declared, objects, ua.as_ref())?,
+        None => identify_ua(&mut out, ua.as_ref())?,
     }
     let all: Vec<ObjRef> = out.object_numbers().into_iter().map(|n| ObjRef::new(n, out.generation(n))).collect();
     crate::dedupe::dedupe_resources(&mut out, &all, false);

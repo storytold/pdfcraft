@@ -27,24 +27,24 @@ mod navigation;
 mod resources;
 
 #[cfg(test)]
-use annotations::{MAX_ANNOTATION_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES, MAX_REMOTE_FILE_SPEC_BYTES, retained};
+use annotations::{MAX_ANNOTATION_BYTES, MAX_LINK_ACTIONS, MAX_LINK_ATTACHMENT_TEXT_BYTES, MAX_REMOTE_FILE_SPEC_BYTES, retained};
 use core::Inspector;
-pub use core::{check_pages, inspect, pretty_date};
+pub use core::{check_pages, inspect, page_count, pretty_date};
 #[cfg(test)]
 use core::{inspect_structure, spend};
 pub use model::{
     Annotation, Attachment, AttachmentSource, DestView, Field, FieldKind, FontInfo, Layer, LayerItem, LayerOp, LayerRow, Link, LinkTarget,
     MAX_GROUP_DEPTH, OutlineItem, PageInfo, PageTransition, Popup, Portfolio, PortfolioView, RemoteDestination, ReviewStates, TransitionStyle, Xfa,
-    fill_group_text, group_primaries, link_replies, thread_tops,
+    fill_group_text, group_primaries, link_replies, thread_tops, upright_rect,
 };
 pub use navigation::named_destination;
 #[cfg(test)]
 use navigation::{OUTLINE_DEPTH, OUTLINE_WINDOW};
 #[cfg(test)]
 use resources::LABEL_DECODES;
-pub use resources::attachment_data;
 #[cfg(test)]
 use resources::{MAX_LAYER_LABEL_CHARS, MAX_LAYER_ORDER_ROWS, xfa_config_dynamic_render, xfa_packet_text};
+pub use resources::{attachment_data, looks_like_pdf};
 
 #[derive(Clone, Debug, Default)]
 pub struct DocInfo {

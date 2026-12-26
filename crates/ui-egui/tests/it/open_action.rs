@@ -324,7 +324,9 @@ fn open_parameters_wait_with_their_file_behind_a_password_prompt_and_a_full_queu
             app
         }
     });
-    h.run_steps(4);
+    // The protected file is read off the UI thread, so the prompt is not a fixed number of frames away.
+    crate::support::wait_until(&mut h, "the password prompt", |app| app.password_prompt.is_some());
+    h.run_steps(2);
     // The dialog, named by its heading.
     h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Password required");
     // The password goes into the dialog's field and OK is pressed.

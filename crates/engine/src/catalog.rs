@@ -145,7 +145,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                     menu_item("Header and footer", "heading", &["edit.header_footer", "edit.header_footer.update", "edit.header_footer.remove"]),
                     menu_item("Watermark", "stamp", &["edit.watermark", "edit.watermark.update", "edit.watermark.remove"]),
                     item("Link", "link", "edit.link", Ready),
-                    item("Bates numbering", "hash", "edit.bates", Ready),
+                    menu_item("Bates numbering", "hash", &["edit.bates", "edit.bates_files"]),
                     menu_item("Background", "palette", &["edit.background", "edit.background.update", "edit.background.remove"]),
                     item("Attach file", "paperclip", "edit.attach", Ready),
                 ],
@@ -205,6 +205,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                 items: &[
                     item("Set page boxes", "square-dashed-mouse-pointer", "page.boxes", Ready),
                     item("Crop pages", "crop", "page.crop", Ready),
+                    item("Scale pages", "maximize", "page.scale", Ready),
                     item("Duplicate pages", "copy-plus", "page.duplicate", Ready),
                     item("Reverse pages", "swap_vertical", "page.reverse", Ready),
                     item("Page labels", "tag", "page.number", Ready),
@@ -230,6 +231,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                     item("Strikethrough", "text_strikethrough", "comment.strikeout", Ready),
                     item("Squiggly underline", "spline", "comment.squiggly", Ready),
                     item("Text box", "type", "comment.freetext", Ready),
+                    item("Attach file", "paperclip", "comment.attach", Ready),
                 ],
             },
             ToolSection {
@@ -326,7 +328,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
             items: &[
                 item("Reduce file size", "file-down", "optimize.reduce", Ready),
                 item("Advanced optimization", "settings-2", "optimize.advanced", Ready),
-                item("Audit space usage", "gauge", "optimize.audit", Planned("M11")),
+                item("Audit space usage", "gauge", "optimize.audit", Ready),
             ],
         }],
     },

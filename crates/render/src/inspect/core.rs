@@ -1,10 +1,13 @@
-use super::annotations::{FieldWalk, MAX_LINK_ATTACHMENT_TEXT_BYTES};
+use super::annotations::{
+    FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
+};
 use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
     Structure, catch_unwind,
 };
+use std::cell::Cell;
 
 /// lopdf decodes object and cross-reference streams while it loads, with no limit unless one is
 /// set: a few hundred bytes of nested FlateDecode then inflate to gigabytes. Real object and
@@ -20,13 +23,21 @@ pub(super) fn load_options(password: Option<&str>) -> LoadOptions {
 /// but must still catch an edit that produced something the viewer cannot display, so the
 /// caller can roll it back. Never panics: parser crashes are caught and reported.
 pub fn check_pages(bytes: Arc<Vec<u8>>, password: Option<&str>, expected: usize) -> Result<(), OpenError> {
-    let pdf = crate::backend::open(bytes, password)?;
-    let pages = catch_unwind(AssertUnwindSafe(|| pdf.pages().len()))
-        .map_err(|p| OpenError::Invalid(format!("the page tree could not be read: {}", crate::raster::panic_message(&p))))?;
+    let pages = page_count(bytes, password)?;
     if pages != expected {
         return Err(OpenError::Invalid(format!("the edit changed the page count from {expected} to {pages}")));
     }
     Ok(())
+}
+
+/// How many pages the renderer finds in `bytes`, without the full [`inspect`]; for a caller that
+/// words its own refusal when the count is not the one it expects, apart from a file that doesn't
+/// open ([`check_pages`] reports both as [`OpenError::Invalid`]). Never panics: parser crashes are
+/// caught and reported.
+pub fn page_count(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<usize, OpenError> {
+    let pdf = crate::backend::open(bytes, password)?;
+    catch_unwind(AssertUnwindSafe(|| pdf.pages().len()))
+        .map_err(|p| OpenError::Invalid(format!("the page tree could not be read: {}", crate::raster::panic_message(&p))))
 }
 
 /// Inspect a document. Fails only if the renderer itself cannot open the file (or needs a
@@ -120,6 +131,11 @@ pub(super) fn inspect_structure(info: &mut DocInfo, fill: impl FnOnce(&mut DocIn
     }
 }
 
+/// The names are copies (borrowing them would make `Inspector` invariant in its lifetime), each
+/// short, and all of them within [`MAX_ANNOTATION_NAME_INDEX_BYTES`]. `None` when the page's names
+/// did not fit what was left of it: that page is scanned for each name instead.
+pub(super) type AnnotationNames = Option<HashMap<Vec<u8>, usize>>;
+
 pub(super) struct Inspector<'a> {
     pub(super) doc: &'a dyn Structure,
     pub(super) page_ids: Vec<ObjectId>,
@@ -131,6 +147,11 @@ pub(super) struct Inspector<'a> {
     /// has no `/P`. Searching every page's `/Annots` for each such field was O(fields ×
     /// annotations): a second on a form of 8,000 fields.
     pub(super) annotation_pages: OnceCell<HashMap<ObjectId, usize>>,
+    /// Per page, the position in `/Annots` of the first annotation with each `/NM`, built when a
+    /// GoToE target names one. Scanning `/Annots` for each link was O(links × annotations).
+    pub(super) annotation_names: OnceCell<Vec<OnceCell<AnnotationNames>>>,
+    /// What is left of [`MAX_ANNOTATION_NAME_INDEX_BYTES`] for `annotation_names`.
+    pub(super) annotation_name_budget: Cell<usize>,
     /// What is left of [`MAX_FIELD_TEXT_BYTES`]: names, values and tooltips of form fields and
     /// layer names, which many entries can share one string of.
     pub(super) field_text: std::cell::Cell<usize>,
@@ -140,6 +161,14 @@ pub(super) struct Inspector<'a> {
     /// The first page widget naming each field as its `/Parent`, built when a field has no widget
     /// among its `/Kids`.
     pub(super) parent_widgets: OnceCell<HashMap<ObjectId, ObjectId>>,
+    /// What is left of [`MAX_DOCUMENT_CHAIN_ACTIONS`]: the `/Next` actions all links of the
+    /// document may read together, which many links can share one long chain of.
+    pub(super) chain_budget: Cell<usize>,
+    /// What is left of [`MAX_FIELD_REFERENCE_STEPS`]: the dictionaries all hide and reset-form
+    /// actions of the document may visit together to name the fields they reference.
+    pub(super) field_walk_budget: Cell<usize>,
+    /// Set when either of the two work budgets above ran out, so a link lost actions to it.
+    pub(super) link_work_limit_hit: Cell<bool>,
 }
 
 /// Bytes of field and layer text one inspection reads and keeps together.
@@ -155,9 +184,14 @@ impl<'a> Inspector<'a> {
             page_index,
             named: HashMap::new(),
             annotation_pages: OnceCell::new(),
+            annotation_names: OnceCell::new(),
+            annotation_name_budget: Cell::new(MAX_ANNOTATION_NAME_INDEX_BYTES),
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
             parent_widgets: OnceCell::new(),
+            chain_budget: Cell::new(MAX_DOCUMENT_CHAIN_ACTIONS),
+            field_walk_budget: Cell::new(MAX_FIELD_REFERENCE_STEPS),
+            link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
         if let Some(tree) =

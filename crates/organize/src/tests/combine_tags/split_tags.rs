@@ -269,19 +269,21 @@ fn split_keeps_the_same_tags_as_extract_of_each_part() {
                 assert_parent_tree_consistent(&fast);
             }
         }
-        // Page 2 alone keeps the link, whatever page its reference names.
-        let second = full_roundtrip(&extractor.extract(&[1]).unwrap());
-        assert!(types(&second).contains(&"Link".to_string()));
     }
+    // Page 2 alone keeps the link whose reference names page 2. A reference naming page 1 goes
+    // with page 1, which this part doesn't take, so Split leaves it out as Extract Pages does.
+    let second = |src: &Document| types(&full_roundtrip(&Extractor::new(src).extract(&[1]).unwrap()));
+    assert!(second(&doc_three(false)).contains(&"Link".to_string()));
+    assert!(!second(&doc_three_link_named_on(false, 3)).contains(&"Link".to_string()));
 }
 
 /// Review on #7333: an object reference to something other than an annotation (an image here)
-/// keeps its element in a part wherever its object comes along, whatever page the reference
-/// names. The image is in resources page 1 shares with page 2, which draws it, so Extract Pages
-/// of page 1 copies it and keeps the figure. The page index can't tell where such an object is
-/// copied, so it reads the figure as anywhere, and Split keeps what Extract Pages keeps.
+/// can't be placed by the page index: the image is in resources page 1 shares with page 2, which
+/// draws it, so Extract Pages of page 1 copies it too. The index reads the figure as anywhere,
+/// and Split keeps what Extract Pages keeps: the figure, whose reference names page 2, goes with
+/// page 2.
 #[test]
-fn split_keeps_an_object_reference_wherever_its_object_comes_along() {
+fn split_keeps_an_object_reference_as_extract_pages_does() {
     let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /StructParent 1 /Length 1 >>\nstream\nA\nendstream";
     let b: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 12 0 R /MarkInfo << /Marked true >> >>".into(), // 1
@@ -307,7 +309,7 @@ fn split_keeps_an_object_reference_wherever_its_object_comes_along() {
         let fast = full_roundtrip(&extractor.extract(&pages).unwrap());
         let slow = full_roundtrip(&extract_pages(&src, &pages).unwrap());
         assert_eq!(kept(&fast), kept(&slow), "pages {pages:?}");
-        assert!(types(&slow).contains(&"Figure".to_string()), "pages {pages:?}: the image came along");
+        assert_eq!(types(&slow).contains(&"Figure".to_string()), pages.contains(&1), "pages {pages:?}");
     }
 }
 

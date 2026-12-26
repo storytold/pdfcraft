@@ -65,6 +65,7 @@ pub(crate) const PANELS: &[(RightPanel, &str, &str)] = &[
     (RightPanel::Tags, "tags", "Tags"),
     (RightPanel::Search, "search", "Search"),
     (RightPanel::Compare, "compare", "Compare"),
+    (RightPanel::Properties, "properties", "Properties"),
 ];
 
 /// The English titles of the menus and submenus, for the bar's mnemonics in languages whose
@@ -85,6 +86,7 @@ const TITLES: &[&str] = &[
     "Rotate view",
     "Page navigation",
     "Page display",
+    "Show/Hide",
     "Side panels",
     "Display theme",
     "Tools",
@@ -94,23 +96,23 @@ const TITLES: &[&str] = &[
 /// Separator.
 const SEP: &str = "---";
 
+/// The File menu in Acrobat's sections: open and create (Create follows Pin folder); save; reduce,
+/// optimize and export, then Protect; revert and close; properties (with Word count, which Acrobat
+/// lacks); print.
 const FILE: &[&str] = &[
-    "create.blank",
     "file.open",
     "file.open_recent",
     "file.pin_folder",
     SEP,
-    "page.combine",
-    SEP,
     "file.save",
     "file.save_as",
-    "file.revert",
-    SEP,
-    "file.close",
-    "file.close_all",
     SEP,
     "optimize.reduce",
     "optimize.advanced",
+    SEP,
+    "file.revert",
+    "file.close",
+    "file.close_all",
     SEP,
     "file.properties",
     "file.word_count",
@@ -118,9 +120,16 @@ const FILE: &[&str] = &[
     "print.dialog",
     QUIT,
 ];
-const CREATE: &[&str] = &["create.file", "create.multiple", "create.multiple_separate", "create.images", "create.clipboard"];
-const EXPORT: &[&str] = &["export.docx", "export.pptx", "export.rtf", "export.html", "export.text", SEP, "export.image", "export.all_images"];
+/// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.
+const CREATE: &[&str] =
+    &["create.file", "create.images", "create.clipboard", SEP, "page.combine", "create.multiple", "create.multiple_separate", SEP, "create.blank"];
+/// File ▸ Export in Acrobat's order: Word, PowerPoint, image and HTML; the other formats; the
+/// document's images.
+const EXPORT: &[&str] = &["export.docx", "export.pptx", "export.image", "export.html", SEP, "export.rtf", "export.text", SEP, "export.all_images"];
 const PROTECT: &[&str] = &["protect.password", "protect.remove", "protect.unlock", SEP, "protect.properties"];
+/// The Edit menu in Acrobat's sections: undo; Cut, Copy, Paste, Delete and Select all (then
+/// Pages); column select and snapshot, where Acrobat has Take a Snapshot; changing content; search;
+/// preferences.
 const EDIT: &[&str] = &[
     "edit.undo",
     "edit.redo",
@@ -129,21 +138,20 @@ const EDIT: &[&str] = &[
     "edit.copy",
     PASTE,
     DELETE,
+    SELECT_ALL,
     SEP,
     "comment.copy",
     "comment.paste",
-    SEP,
-    SELECT_ALL,
-    SEP,
-    "edit.find",
-    "edit.replace",
-    "edit.advanced_search",
     SEP,
     "edit.column_select",
     "edit.snapshot",
     SEP,
     "edit.attach",
     "form.clear",
+    SEP,
+    "edit.find",
+    "edit.replace",
+    "edit.advanced_search",
     SEP,
     "app.preferences",
 ];
@@ -161,9 +169,10 @@ const DISPLAY: &[&str] = &[
     "view.fit_one_page",
 ];
 const THEMES: &[&str] = &["view.theme.system", "view.theme.light", "view.theme.dark"];
+const SHOW_HIDE: &[&str] = &["view.rulers"];
 const PANES: &[&str] = &["view.side_panel", "view.tools_pane", "view.split"];
 const PANE_COMMANDS: &[&str] = &["comment.list", "form.fields", "ui.dock.reset"];
-const MODES: &[&str] = &["view.full_screen", "view.read_mode", crate::viewer_prefs::TOGGLE];
+const MODES: &[&str] = &["view.full_screen", "view.full_screen_with_menu_bar", "view.read_mode", crate::viewer_prefs::TOGGLE];
 const PAGES: &[&str] = &[
     "page.organize",
     SEP,
@@ -172,6 +181,7 @@ const PAGES: &[&str] = &[
     "page.replace",
     "page.extract",
     "page.split",
+    "page.duplicate_before",
     "page.duplicate",
     "page.delete",
     SEP,
@@ -182,6 +192,7 @@ const PAGES: &[&str] = &[
     SEP,
     "page.crop",
     "page.boxes",
+    "page.scale",
     "page.number",
     "page.properties",
     SEP,
@@ -259,6 +270,12 @@ pub(crate) fn chord(s: Shortcut) -> Option<Chord> {
     Some(Chord::new(Mods { cmd: s.command, ctrl: s.mac_ctrl, alt: false, shift: s.shift }, key))
 }
 
+/// The shortcut a menu-only item shows and binds. Quit has ⌘Q on macOS and Ctrl+Q on Linux; Exit on Windows
+/// (`windows`) has no shortcut (#9227).
+pub(crate) fn extra_shortcut(id: &str, shortcut: Option<Shortcut>, windows: bool) -> Option<Shortcut> {
+    if id == QUIT && windows { None } else { shortcut }
+}
+
 fn extra(id: &str) -> Option<&'static (&'static str, &'static str, Option<Shortcut>)> {
     EXTRA.iter().find(|(e, ..)| *e == id)
 }
@@ -297,8 +314,14 @@ pub(crate) fn layout_options() -> LayoutOptions<'static> {
     LayoutOptions::new(APP_NAME).label(&translate)
 }
 
-/// Whether a dialog, a prompt or the command palette holds the window: the one gate over commands
-/// and the menus.
+/// The platform the window's shell runs on, for menus drawn in the window.
+pub(crate) fn shell_target(ctx: &egui::Context) -> Target {
+    Target::of_shell(&craft::ui::runtime::windows::WindowHost::of(ctx).shell())
+}
+
+/// Whether a dialog, a prompt or the command palette holds the window: the gate over the menu bar's
+/// keys and the native menu. The command gate (`commands::catalog::command_input`) leaves the
+/// palette out, so the palette lists and runs the commands as the window under it has them.
 pub(crate) fn gated(app: &PdfCraftApp) -> bool {
     app.modal_open() || app.palette_open
 }
@@ -313,9 +336,10 @@ pub(crate) fn text_editing(ctx: &egui::Context) -> bool {
 impl PdfCraftApp {
     /// The app's menus for this frame, before the platform layout: every item's label, shortcut,
     /// enabled and checked state follow the item's command (`commands::catalog::command_input`). A
-    /// modal dialog doesn't grey anything here; that is the command gate's job ([`gated`]).
+    /// modal dialog doesn't grey anything here; the command gate there does.
     pub fn menu_bar(&self, ctx: &egui::Context) -> MenuBar {
         let mac = crate::commands::mac_shortcuts(ctx);
+        let windows = crate::commands::windows_shortcuts(ctx);
         let mut used: Vec<&str> = Vec::new();
         let list = |ids: &[&'static str], used: &mut Vec<&'static str>| -> Vec<Node> {
             ids.iter()
@@ -324,18 +348,18 @@ impl PdfCraftApp {
                         return Node::Separator;
                     }
                     used.push(id);
-                    self.menu_item(id, None, mac)
+                    self.menu_item(id, None, mac, windows)
                 })
                 .collect()
         };
         let mut file = {
             let mut nodes = Vec::new();
             for node in list(FILE, &mut used) {
-                // Open Recent is the live recent list; Create, Export and Protect follow Combine,
-                // Optimize and Close.
+                // Open Recent is the live recent list; Create follows Pin folder, and Export and
+                // Protect follow Optimize.
                 let recent = matches!(&node, Node::Item(it) if it.command.id == "file.open_recent");
                 if recent {
-                    nodes.push(self.recent_menu(mac));
+                    nodes.push(self.recent_menu(mac, windows));
                     continue;
                 }
                 let after = match &node {
@@ -344,7 +368,7 @@ impl PdfCraftApp {
                 };
                 nodes.push(node);
                 match after.as_str() {
-                    "page.combine" => nodes.push(Node::submenu(tl!("Create"), list(CREATE, &mut used))),
+                    "file.pin_folder" => nodes.push(Node::submenu(tl!("Create"), list(CREATE, &mut used))),
                     "optimize.advanced" => {
                         nodes.push(Node::submenu(tl!("Export"), list(EXPORT, &mut used)));
                         nodes.push(Node::Separator);
@@ -369,7 +393,7 @@ impl PdfCraftApp {
             FILL.iter()
                 .map(|&(id, label)| {
                     used.push(id);
-                    self.menu_item(id, Some(tl!(label)), mac)
+                    self.menu_item(id, Some(tl!(label)), mac, windows)
                 })
                 .collect(),
         )];
@@ -381,24 +405,20 @@ impl PdfCraftApp {
             Node::submenu(tl!("Rotate view"), list(&[ROTATE_CW, ROTATE_CCW], &mut used)),
             Node::submenu(tl!("Page navigation"), list(NAVIGATION, &mut used)),
             Node::submenu(tl!("Page display"), list(DISPLAY, &mut used)),
+            Node::submenu(tl!("Show/Hide"), list(SHOW_HIDE, &mut used)),
             Node::Separator,
         ];
         view.extend(list(PANES, &mut used));
         view.push(Node::submenu(
             tl!("Side panels"),
-            PANELS
-                .iter()
-                .map(|(_, name, label)| {
-                    Item::new(CommandRef::with_params(PANEL, serde_json::json!({ "panel": name })), tl!(label)).radio(false).into()
-                })
-                .collect(),
+            PANELS.iter().map(|(_, name, label)| Item::new(panel_command(name), tl!(label)).radio(false).into()).collect(),
         ));
         view.extend(list(PANE_COMMANDS, &mut used));
         view.push(Node::Separator);
         view.extend(list(MODES, &mut used));
         view.push(Node::submenu(tl!("Display theme"), list(THEMES, &mut used)));
         view.push(Node::Separator);
-        view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac)));
+        view.push(Node::submenu(tl!("Tools"), self.tools_menu(&used, mac, windows)));
         view.extend(list(&["view.palette"], &mut used));
         for nodes in [&mut file, &mut edit, &mut view, &mut sign, &mut help] {
             craft::menu::tidy(nodes);
@@ -424,14 +444,14 @@ impl PdfCraftApp {
 
     /// One item: a registry command with its live label (Undo names the edit) and shortcut, or a
     /// menu-only one. Radio items get their kind here, their state from the command.
-    fn menu_item(&self, id: &'static str, label: Option<&str>, mac: bool) -> Node {
+    fn menu_item(&self, id: &'static str, label: Option<&str>, mac: bool, windows: bool) -> Node {
         let (english, shortcut) = match commands::command(id) {
             Some(spec) => {
                 let current = commands::current_label(spec, &self.session, self.active_ids().map(|(_, doc)| doc));
                 (crate::i18n::menu_label(id, &current), spec.shortcut_for(mac).or((id == "edit.copy").then_some(crate::commands::COPY)))
             }
             None => match extra(id) {
-                Some((_, label, shortcut)) => (tl!(label).to_owned(), *shortcut),
+                Some((_, label, shortcut)) => (tl!(label).to_owned(), extra_shortcut(id, *shortcut, windows)),
                 None => (id.to_owned(), None),
             },
         };
@@ -446,7 +466,7 @@ impl PdfCraftApp {
     }
 
     /// File ▸ Open Recent: the recent files, newest first, then Clear Recent Files.
-    fn recent_menu(&self, mac: bool) -> Node {
+    fn recent_menu(&self, mac: bool, windows: bool) -> Node {
         let mut items: Vec<Node> = self
             .recent
             .iter()
@@ -454,10 +474,10 @@ impl PdfCraftApp {
             .map(|(index, r)| Item::new(CommandRef::with_params("file.open_recent", serde_json::json!({ "index": index })), r.name.clone()).into())
             .collect();
         if items.is_empty() {
-            items.push(self.menu_item(NO_RECENT, None, mac));
+            items.push(self.menu_item(NO_RECENT, None, mac, windows));
         } else {
             items.push(Node::Separator);
-            items.push(self.menu_item("file.clear_recent", Some(tl!("Clear Recent Files")), mac));
+            items.push(self.menu_item("file.clear_recent", Some(tl!("Clear Recent Files")), mac, windows));
         }
         let label = commands::command("file.open_recent").map_or("Open Recent", |c| c.label);
         Node::submenu(crate::i18n::menu_label("file.open_recent", label), items).enabled(!self.recent.is_empty())
@@ -465,7 +485,7 @@ impl PdfCraftApp {
 
     /// View ▸ Tools: the All tools groups, each a submenu of its ready tools that no other menu
     /// lists, sections apart.
-    fn tools_menu(&self, used: &[&str], mac: bool) -> Vec<Node> {
+    fn tools_menu(&self, used: &[&str], mac: bool, windows: bool) -> Vec<Node> {
         TOOL_GROUPS
             .iter()
             .filter(|g| g.availability == Availability::Ready)
@@ -482,7 +502,7 @@ impl PdfCraftApp {
                             }
                             seen.push(id);
                             let label = if tool.actions.is_empty() { Some(tl!(tool.label)) } else { None };
-                            nodes.push(self.menu_item(id, label, mac));
+                            nodes.push(self.menu_item(id, label, mac, windows));
                         }
                     }
                 }
@@ -519,12 +539,13 @@ impl PdfCraftApp {
     /// couldn't be installed), where the top bar starts. A chosen command fires through the board.
     pub(crate) fn menu_bar_ui(&mut self, ui: &mut egui::Ui) {
         let ctx = ui.ctx().clone();
-        let bar = craft::menu::layout(&self.menu_bar(&ctx), Target::current(), &layout_options()).bar;
+        let target = shell_target(&ctx);
+        let bar = craft::menu::layout(&self.menu_bar(&ctx), target, &layout_options()).bar;
         let modal = gated(self);
         if *self.window_menu_bar != bar {
             *self.window_menu_bar = bar;
         }
-        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(Target::current()).keyboard(!modal).icons(false).compact(true).show(ui);
+        craft::menu::MenuBarUi::new(&self.window_menu_bar).target(target).keyboard(!modal).icons(false).compact(true).show(ui);
     }
 
     /// Install the native menu bar (macOS), once, from the eframe app creator. `false` when
@@ -547,6 +568,9 @@ pub(crate) fn frame(app: &mut PdfCraftApp, ctx: &egui::Context) {
     }
     let gate = Gate::default().modal(gated(app)).text_editing(text_editing(ctx));
     let clicks = app.native_menu.as_mut().map(|native| {
+        // The menu events since the last frame, before the gate as craft-menu asks: clicks wait
+        // for `take_clicks`, key equivalents become the key presses they were.
+        native.poll(ctx);
         native.set_gate(gate);
         native.take_clicks(ctx)
     });
@@ -569,9 +593,19 @@ pub(crate) fn param_index(command: &CommandRef) -> Option<usize> {
     command.params.get("index").and_then(serde_json::Value::as_u64).and_then(|i| usize::try_from(i).ok())
 }
 
-/// The side panel a [`PANEL`] command names.
+/// The command board keys states by id. Each panel needs its own id so its mark, hint and checked state stay independent.
+pub(crate) fn panel_command(name: &str) -> CommandRef {
+    CommandRef::new(format!("{PANEL}.{name}"))
+}
+
+/// Recognizes the panel commands and saved bindings using the older parameterized form.
+pub(crate) fn is_panel_command(id: &str) -> bool {
+    id == PANEL || id.starts_with("view.panel.")
+}
+
+/// The side panel a command names.
 pub(crate) fn panel(command: &CommandRef) -> Option<RightPanel> {
-    let name = command.params.get("panel").and_then(serde_json::Value::as_str)?;
+    let name = if command.id == PANEL { command.params.get("panel")?.as_str()? } else { command.id.strip_prefix("view.panel.")? };
     PANELS.iter().find(|(_, n, _)| *n == name).map(|(p, ..)| *p)
 }
 
@@ -622,10 +656,89 @@ mod tests {
         for it in items {
             let id = it.command.id.as_str();
             assert!(
-                commands::command(id).is_some() || extra(id).is_some() || [PANEL, DOCUMENT].contains(&id) || Builtin::of(&it.command).is_some(),
+                commands::command(id).is_some()
+                    || extra(id).is_some()
+                    || panel(&it.command).is_some()
+                    || id == DOCUMENT
+                    || Builtin::of(&it.command).is_some(),
                 "{id} runs something"
             );
         }
+    }
+
+    /// A menu's items as command ids in sections (split at separators); a submenu is `>Label`.
+    fn sections(nodes: &[Node]) -> Vec<Vec<String>> {
+        let mut out = vec![Vec::new()];
+        for node in nodes {
+            let id = match node {
+                Node::Separator => {
+                    out.push(Vec::new());
+                    continue;
+                }
+                Node::Item(it) => it.command.id.clone(),
+                Node::Submenu { label, .. } => format!(">{label}"),
+                Node::Standard { label, .. } => label.clone(),
+                _ => continue,
+            };
+            if let Some(section) = out.last_mut() {
+                section.push(id);
+            }
+        }
+        out
+    }
+
+    fn submenu<'n>(nodes: &'n [Node], name: &str) -> &'n [Node] {
+        nodes
+            .iter()
+            .find_map(|n| match n {
+                Node::Submenu { label, children, .. } if label == name => Some(children.as_slice()),
+                _ => None,
+            })
+            .unwrap_or_else(|| panic!("{name} is a submenu"))
+    }
+
+    #[test]
+    fn file_and_edit_follow_acrobats_sections() {
+        let (app, ctx) = app(&["a.pdf"]);
+        let bar = app.menu_bar(&ctx);
+        let file = &bar.menu(MenuRole::File).unwrap().children;
+        let recent = format!(">{}", commands::command("file.open_recent").unwrap().label);
+        assert_eq!(
+            sections(file),
+            [
+                vec!["file.open", recent.as_str(), "file.pin_folder", ">Create"],
+                vec!["file.save", "file.save_as"],
+                vec!["optimize.reduce", "optimize.advanced", ">Export"],
+                vec![">Protect"],
+                vec!["file.revert", "file.close", "file.close_all"],
+                vec!["file.properties", "file.word_count"],
+                vec!["print.dialog", QUIT],
+            ]
+        );
+        assert_eq!(
+            sections(submenu(file, "Create")),
+            [
+                vec!["create.file", "create.images", "create.clipboard"],
+                vec!["page.combine", "create.multiple", "create.multiple_separate"],
+                vec!["create.blank"],
+            ]
+        );
+        assert_eq!(
+            sections(submenu(file, "Export")),
+            [vec!["export.docx", "export.pptx", "export.image", "export.html"], vec!["export.rtf", "export.text"], vec!["export.all_images"]]
+        );
+        assert_eq!(
+            sections(&bar.menu(MenuRole::Edit).unwrap().children),
+            [
+                vec!["edit.undo", "edit.redo"],
+                vec![CUT, "edit.copy", PASTE, DELETE, SELECT_ALL, ">Pages"],
+                vec!["comment.copy", "comment.paste"],
+                vec!["edit.column_select", "edit.snapshot"],
+                vec!["edit.attach", "form.clear"],
+                vec!["edit.find", "edit.replace", "edit.advanced_search"],
+                vec!["app.preferences"],
+            ]
+        );
     }
 
     #[test]
@@ -654,5 +767,22 @@ mod tests {
         let bar = linux(&app, &ctx);
         assert!(bar.find(&CommandRef::new(NO_RECENT)).is_some(), "an empty list shows a placeholder");
         assert!(bar.find(&CommandRef::new("file.clear_recent")).is_none());
+    }
+    /// #9227: File > Exit on Windows shows no shortcut and binds none; Linux and macOS keep the registry's Quit shortcut.
+    #[test]
+    fn exit_has_no_shortcut_on_windows_only() {
+        let (app, ctx) = app(&["a.pdf"]);
+        let quit = CommandRef::new(QUIT);
+        ctx.set_os(egui::os::OperatingSystem::Windows);
+        let windows = craft::menu::layout(&app.menu_bar(&ctx), Target::Windows, &layout_options()).bar;
+        assert_eq!(item(&windows, &quit).shortcut, None, "Exit shows no shortcut on Windows");
+        ctx.set_os(egui::os::OperatingSystem::Nix);
+        let linux = craft::menu::layout(&app.menu_bar(&ctx), Target::Linux, &layout_options()).bar;
+        let expected = extra(QUIT).and_then(|(_, _, s)| s.and_then(chord));
+        assert!(expected.is_some(), "the registry gives Quit a shortcut");
+        assert_eq!(item(&linux, &quit).shortcut, expected, "Quit keeps the registry's shortcut on Linux");
+        ctx.set_os(egui::os::OperatingSystem::Mac);
+        let mac = craft::menu::mac_layout(&app.menu_bar(&ctx), &layout_options()).bar;
+        assert_eq!(item(&mac, &quit).shortcut, expected, "Quit keeps the registry's shortcut on macOS");
     }
 }

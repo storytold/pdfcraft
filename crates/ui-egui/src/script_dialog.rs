@@ -1,6 +1,7 @@
 //! Script prompts suspend the document worker, never the egui event loop. Each prompt is a hosted dialog
 //! (`app.dialogs`) whose answer `poll_script_dialog` takes by id and sends back to the waiting worker.
 use crate::PdfCraftApp;
+use crate::workflows::js_ui::document_name;
 use craft::behavior::{DisplayOrder, ItemSource, Selection};
 use craft::theme::variant::Tone;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props as _, SelectMode, Show as _, ShowCollection as _};
@@ -12,7 +13,7 @@ use craft::ui::sections::{DialogRole, FooterButton};
 use craft::ui::text::TextField;
 use pdfcraft_engine::{
     DocId,
-    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, PendingScript, Prompt as ScriptPrompt},
+    js::{InteractiveEvent, JsOutput, MenuItem, Message, MessageButtons, Outcome, PendingScript, Prompt as ScriptPrompt},
 };
 use std::borrow::Cow;
 use std::sync::mpsc::{Sender, TryRecvError};
@@ -39,14 +40,8 @@ pub(crate) struct Pending {
     started: Instant,
     zoom: f64,
     page: usize,
-}
-
-/// The document's name as a prompt shows it: document data, so control and direction characters go and it is capped.
-fn document_name(name: &str) -> String {
-    name.chars()
-        .filter(|c| !c.is_control() && !matches!(c, '\u{061c}' | '\u{200e}'..='\u{200f}' | '\u{2028}'..='\u{202e}' | '\u{2066}'..='\u{2069}'))
-        .take(160)
-        .collect()
+    /// The actions a link chains after this script, held until it has ended.
+    chain: Option<crate::canvas::HeldChain>,
 }
 
 /// The line naming the document a prompt comes from.
@@ -319,6 +314,29 @@ impl PdfCraftApp {
     pub(crate) fn start_link_script(&mut self, id: DocId, page: usize, index: usize) {
         self.start_script_with(id, |s| s.start_link_javascript(id, page, index));
     }
+    /// The page and zoom of document `id`'s view as the running script's own click left them: a
+    /// link's click is not the reader moving away while the script runs, which would discard what
+    /// it did.
+    pub(crate) fn script_follows_view(&mut self, id: DocId) {
+        let Some(pending) = self.script_pending.as_mut().filter(|p| p.run.id == id) else { return };
+        if let Some(view) = self.views.iter().find(|v| v.id == id) {
+            pending.zoom = view.zoom();
+            pending.page = view.current();
+        }
+    }
+    /// Holds the actions a link chains after the script just started: they run when it has
+    /// completed, failed or been cancelled (`poll_script_dialog`).
+    pub(crate) fn hold_link_chain(&mut self, chain: crate::canvas::HeldChain) {
+        if let Some(pending) = self.script_pending.as_mut() {
+            pending.chain = Some(chain);
+        }
+    }
+    /// Runs the chain a link's script held, now that the script has ended.
+    fn release_link_chain(&mut self, ctx: &egui::Context, chain: Option<crate::canvas::HeldChain>) {
+        if let Some(chain) = chain {
+            crate::canvas::run_held_chain(self, ctx, chain);
+        }
+    }
     fn start_script_with(
         &mut self,
         id: DocId,
@@ -333,7 +351,7 @@ impl PdfCraftApp {
         self.session.set_javascript_view(id, zoom * 100.0, highlight, page);
         match start(&mut self.session) {
             Ok(run) => {
-                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page });
+                self.script_pending = Some(Pending { run, reply: None, dialog: None, asked: None, started: Instant::now(), zoom, page, chain: None });
             }
             Err(e) => self.notify(e.to_string()),
         }
@@ -378,6 +396,8 @@ impl PdfCraftApp {
     /// Receive worker prompts/results and invalidate stale or timed-out interactions before applying their edits.
     pub(crate) fn poll_script_dialog(&mut self, ctx: &egui::Context) {
         let Some(mut pending) = self.script_pending.take() else { return };
+        // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
+        let xfa = pending.run.is_xfa();
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
@@ -385,18 +405,28 @@ impl PdfCraftApp {
                     && self.active_ids().is_some_and(|(_, active)| active == c.old || active == c.new)
             }))
             && self.session.script_pending_current(&pending.run)
-            && self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page);
+            && (xfa || self.views.iter().find(|v| v.id == pending.run.id).is_some_and(|v| v.zoom() == pending.zoom && v.current() == pending.page));
         if !current {
             self.close_script_prompt(ctx, &pending);
             self.session.discard_javascript(&pending.run);
+            // The user clicked an XFA button and saw nothing happen: say why.
+            if xfa {
+                self.notify("The document changed while the form's script ran; what it did was not kept");
+            }
+            self.release_link_chain(ctx, pending.chain.take());
             return;
         }
-        if (pending.dialog.is_none() && pending.started.elapsed() > Duration::from_secs(10))
+        // An XFA click is bounded by its own limits (the engine's start, the click's and the
+        // calculations' budgets, laying the form out again), which can add up past 10 s: this
+        // is only a backstop.
+        let limit = Duration::from_secs(if xfa { 60 } else { 10 });
+        if (pending.dialog.is_none() && pending.started.elapsed() > limit)
             || (pending.dialog.is_some() && pending.started.elapsed() > Duration::from_secs(300))
         {
             self.close_script_prompt(ctx, &pending);
             self.session.timeout_javascript(pending.run);
             self.notify("The form script timed out; its result was discarded");
+            self.release_link_chain(ctx, pending.chain.take());
             return;
         }
         if let (Some(id), Some(asked)) = (pending.dialog, pending.asked)
@@ -429,25 +459,21 @@ impl PdfCraftApp {
                             {
                                 self.views[i].document_changed(ctx, &info);
                             }
-                            self.handle_js(
-                                ctx,
-                                id,
-                                JsOutput {
-                                    alerts: Vec::new(),
-                                    console: out.console,
-                                    requests: out.requests,
-                                    errors: out.error.into_iter().chain(out.doc_errors).collect(),
-                                    doc_errors: Vec::new(),
-                                },
-                            );
+                            let mut out = click_output(out);
+                            // What the click's changes set off (calculations, validations) is part of the same
+                            // click, after it: one failure notice for both.
+                            self.append_set_off_output(id, &mut out);
+                            self.handle_js(ctx, id, out);
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
+                    self.release_link_chain(ctx, pending.chain.take());
                     return;
                 }
                 Err(TryRecvError::Disconnected) => {
                     self.session.discard_javascript(&pending.run);
                     self.notify("The form script stopped unexpectedly");
+                    self.release_link_chain(ctx, pending.chain.take());
                     return;
                 }
                 Err(TryRecvError::Empty) => {}
@@ -456,6 +482,39 @@ impl PdfCraftApp {
         // Input events wake egui immediately; idle prompts only need a coarse timeout check.
         frame::request_repaint_after(ctx, if pending.dialog.is_some() { 1.0 } else { 0.016 });
         self.script_pending = Some(pending);
+    }
+}
+
+/// The output of a finished click script. Document-script errors stay in `errors` (the console shows them) and are
+/// also named in `doc_errors`, so the failure notice leaves them to the document-script notice.
+fn click_output(out: Outcome) -> JsOutput {
+    JsOutput {
+        alerts: Vec::new(),
+        console: out.console,
+        requests: out.requests,
+        errors: out.error.into_iter().chain(out.doc_errors.iter().cloned()).collect(),
+        doc_errors: out.doc_errors,
+    }
+}
+
+#[cfg(test)]
+mod click_output_tests {
+    use super::*;
+
+    /// A click whose document script throws gets the document-script notice, not the click's failure notice, and the
+    /// console still shows the error.
+    #[test]
+    fn a_clicks_document_script_error_gets_the_document_script_notice() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.active_ids().unwrap().1;
+        let detail = "document script 1: TypeError: boom";
+        app.handle_js(&ctx, id, click_output(Outcome { doc_errors: vec![detail.into()], ..Default::default() }));
+        assert!(app.script_failure.is_none(), "a document script's error gets no failure notice");
+        assert!(app.script_messages.iter().any(|m| m.text.contains(detail)), "{:?}", app.script_messages);
+        assert!(app.js_console.log.iter().any(|l| l.contains(detail)), "{:?}", app.js_console.log);
     }
 }
 
@@ -506,6 +565,8 @@ mod review13_ui_tests {
     use std::path::PathBuf;
     use std::sync::Arc;
 
+    const CREATED_AT: i64 = 1_700_000_000;
+
     /// Create a native app over `files` with a visible synthetic blank document and no renderer.
     fn app_over(ctx: &egui::Context, files: Arc<ScriptedFiles>) -> (PdfCraftApp, DocId) {
         let host = Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files).build();
@@ -513,6 +574,7 @@ mod review13_ui_tests {
         let clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
         let services = crate::AppServices::new(Wake::none(), clipboard, None, None, intake, FileWatch::new(Wake::none()).inline());
         let mut app = PdfCraftApp::with_host(Arc::new(host), services);
+        app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT);
         app.set_option(&egui::Context::default(), "language", "en").unwrap();
         let bytes = app.session.create_blank(200.0, 300.0, 2).unwrap();
         app.open_bytes(ctx, "synthetic.pdf", None, bytes.to_vec()).unwrap();
@@ -554,13 +616,13 @@ mod review13_ui_tests {
             }
         }
     }
-    /// Comparison completion preserves globals and sends Save As/Print to its source document.
+    /// Script completion keeps globals in the source realm. Its Save As and Print requests target the source document.
     #[test]
     fn non_active_comparison_document_completes_native_script() {
         let ctx = &egui::Context::default();
         for request in ["", "app.execMenuItem('SaveAs');", "print();"] {
             let saved = PathBuf::from("/scripted/source.pdf");
-            let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![saved.clone()])]));
+            let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: saved.clone(), file_type: None }]));
             let (mut app, old) = app_over(ctx, files.clone());
             app.views.iter_mut().find(|v| v.id == old).unwrap().view.current = 1;
             let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
@@ -572,24 +634,38 @@ mod review13_ui_tests {
             app.run_compare(&egui::Context::default());
             assert!(app.compare.as_ref().unwrap().side_by_side);
             app.printer_source = Some(std::sync::Arc::new(Vec::new));
+            let source_before = app.session.get(old).unwrap().saved_bytes();
+            // Make Save As write a different /ModDate even when the test finishes within one second.
+            app.session = std::mem::take(&mut app.session).with_clock(|| CREATED_AT + 1);
             app.start_ui_script(old, &format!("var comparisonKept=42;{request}"), None, None);
             let ctx = egui::Context::default();
-            let deadline = Instant::now() + Duration::from_secs(12);
-            while app.script_pending.is_some() && Instant::now() < deadline {
-                app.poll_script_dialog(&ctx);
-                std::thread::sleep(Duration::from_millis(5));
-            }
+            // Wait for the real worker, then deliver its event to a single UI pass. The test
+            // covers completion routing; worker scheduling must not trigger the UI's timeout.
+            let pending = app.script_pending.as_mut().expect("script started");
+            let event = pending.run.receiver.recv_timeout(Duration::from_secs(60)).expect("script worker completed");
+            assert!(matches!(event, InteractiveEvent::Complete(_)), "this script has no prompts");
+            let (send, receive) = std::sync::mpsc::channel();
+            send.send(event).expect("completion queued");
+            pending.run.receiver = receive;
+            pending.started = Instant::now();
+            app.poll_script_dialog(&ctx);
             assert!(app.script_pending.is_none());
-            // The Save As the script asked for takes the queued answer on this pass.
+            assert_eq!(
+                app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(),
+                Some("42"),
+                "script completion for {request:?} keeps the source's global"
+            );
+            // The Save As answer triggers a full rewrite, which may reset the document's script realm.
             app.save_flow_pass(&ctx);
-            assert_eq!(app.session.run_javascript(old, "comparisonKept", None).unwrap().result.as_deref(), Some("42"));
             assert_eq!(app.session.save_bytes(new).unwrap(), new_before);
             assert!(app.session.get(new).unwrap().path.is_none());
             if request.contains("SaveAs") {
                 assert_eq!(app.active_ids().unwrap().1, new, "Save As need not change the comparison tab");
                 assert_eq!(app.session.get(old).unwrap().path.as_deref(), saved.to_str());
+                let written = files.file(&saved).unwrap();
+                assert!(!written.starts_with(source_before.as_slice()), "Save As replaces the original byte prefix");
                 let mut reopened = pdfcraft_engine::Session::new();
-                let id = reopened.open("saved.pdf", None, std::sync::Arc::new(files.file(&saved).unwrap()), None).unwrap();
+                let id = reopened.open("saved.pdf", None, std::sync::Arc::new(written), None).unwrap();
                 assert_eq!(reopened.get(id).unwrap().info.pages.len(), 2, "the saved file is the two-page source, not the one-page active file");
             } else if request == "print();" {
                 assert_eq!(app.active_ids().unwrap().1, old, "Print must retain its source as the active document");
@@ -695,5 +771,29 @@ mod link_script_tests {
         let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
         assert_eq!(log, ["aLink"]);
         assert!(app.pending_remote_link.as_ref().is_some_and(|p| p.path.ends_with("other.pdf")), "openDoc waits for consent");
+    }
+
+    /// The view as the link's click left it (here, another page) is the one its script is checked
+    /// against: the click's own doing, so the script's result is kept, not discarded as the reader
+    /// having moved on. The actions the link chains wait until the script has ended.
+    #[test]
+    fn a_link_script_is_kept_when_its_chain_moves_the_page() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("getField\\('log'\\).value = 'ran';")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.run_link_script(ctx, id, 0, 0);
+        assert!(app.script_pending.is_some(), "the script started");
+        app.views.iter_mut().find(|v| v.id == id).unwrap().view.current = 1;
+        app.script_follows_view(id);
+        let ctx = egui::Context::default();
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(&ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.script_pending.is_none());
+        let log = app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone();
+        assert_eq!(log, ["ran"]);
     }
 }
