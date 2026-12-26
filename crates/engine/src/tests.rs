@@ -16431,6 +16431,50 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert!(s.get(id).unwrap().info.outline.is_empty());
 }
 
+/// [`scripted_form`], whose button `go` has `own` as its click script, in a document that may be
+/// filled in but not changed.
+fn fill_only_button_session(own: &str) -> (Session, DocId) {
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.run_javascript(id, &format!("getField('go').setAction('MouseUp', \"{own}\");"), None).unwrap();
+    let mut doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1000,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let id = s.open("order.pdf", None, Arc::new(pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()), None).unwrap();
+    assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
+    (s, id)
+}
+
+/// The console's limit (above) holds for the caller's script however it runs: as a button's, or
+/// later from a timer it set. The button's own click script is the document's. A run on a worker
+/// is checked with the other native completions.
+#[test]
+fn fill_only_documents_refuse_a_callers_property_changes_on_every_route() {
+    let own = "getField('total').readonly = true;";
+    let (mut s, id) = fill_only_button_session(own);
+    let field = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().clone();
+    let change = "getField('price').doNotSpellCheck = true;";
+    let refused = Err(EditError::NotPermitted("changes to the document"));
+    for target in [None, Some("go")] {
+        assert_eq!(s.run_javascript(id, change, target).map(|_| ()), refused, "{target:?}");
+    }
+    let before = field(&s, "price").flags;
+    s.run_javascript(id, &format!("app.setTimeOut(\"{change}\", 10);"), None).unwrap();
+    let run = s.run_timers(id, 1000.0);
+    assert!(run.ran == 1 && !run.output.errors.is_empty(), "{run:?}");
+    assert_eq!(field(&s, "price").flags, before);
+
+    s.run_javascript(id, own, Some("go")).unwrap();
+    assert!(field(&s, "total").read_only(), "the document's own action is not limited");
+}
+
 /// Exporting comments or form data (an XFA form's datasets whole, as XML or XDP) copies them out
 /// of the document: one whose security settings withhold copying (Table 22, bit 5) refuses it,
 /// as the text exports do, and the owner password lifts it.
@@ -17392,11 +17436,28 @@ fn native_reset_completion_preserves_values_and_atomic_undo() {
     }
 }
 
-/// Over-budget native results are rejected before resetting or committing any PDF edits.
+/// Over-budget native results are rejected before resetting or committing any PDF edits, as are a
+/// caller's property changes to a fill-only document.
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
 fn native_reset_flood_is_rejected_without_changing_the_document() {
     use crate::js::InteractiveEvent;
+    let own = "getField('total').readonly = true;";
+    let (mut s, id) = fill_only_button_session(own);
+    let finish = |s: &mut Session, script: &str, target: Option<&str>| {
+        let pending = s.start_javascript(id, script, target).unwrap();
+        let InteractiveEvent::Complete(out) = pending.receiver.recv_timeout(std::time::Duration::from_secs(20)).unwrap() else {
+            panic!("completion")
+        };
+        s.finish_javascript(pending, out).map(|_| ())
+    };
+    let change = "getField('price').doNotSpellCheck = true;";
+    for target in [None, Some("go")] {
+        assert_eq!(finish(&mut s, change, target), Err(EditError::NotPermitted("changes to the document")), "{target:?}");
+    }
+    finish(&mut s, own, Some("go")).unwrap();
+    assert!(s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "the document's own action is not limited");
+
     for (repetitions, caught) in [(65, false), (10_000, false), (10_000, true)] {
         let mut s = Session::new().with_clock(|| 1_700_000_000);
         let id = s.open("reset-flood.pdf", None, Arc::new(scripted_form()), None).unwrap();

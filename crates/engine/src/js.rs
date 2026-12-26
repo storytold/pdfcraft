@@ -316,6 +316,71 @@ fn do_not_spell_check(f: &Field) -> Option<bool> {
         .then(|| f.has(pdfcraft_forms::flags::DO_NOT_SPELL_CHECK))
 }
 
+/// Who a script job's code is from, which decides what it may change without modify permission.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Origin {
+    /// The document's own action.
+    Document,
+    /// The document's scripts alone, as it opens.
+    Opening,
+    /// The caller: console input, or a script that isn't the document's own for what it runs as.
+    Caller,
+}
+
+/// Whose `script` is when it runs as field `target`'s click: the document's only when it is the
+/// click script the document gives that field. With no target it is console input.
+fn click_origin(doc: &crate::Document, script: &str, target: Option<&str>, target_id: Option<u64>) -> Origin {
+    let field = target.and_then(|t| doc.form.iter().find(|f| f.name == t && target_id.is_none_or(|id| field_object_id(f.obj) == id)));
+    let own = field.is_some_and(|f| {
+        matches!(&f.button, Some(pdfcraft_forms::af::ButtonAction::Script(s)) if s == script)
+            || f.widgets.iter().any(|w| w.mouse_up_script.as_deref() == Some(script))
+    });
+    if own { Origin::Document } else { Origin::Caller }
+}
+
+/// Whether `c` changes the form itself, not only what is filled in.
+fn changes_form(c: &FieldChange) -> bool {
+    // Spelled out so a property added to `FieldChange` must be placed here.
+    let FieldChange {
+        name: _,
+        object: _,
+        value: _,
+        formatted: _,
+        read_only,
+        required,
+        do_not_spell_check,
+        display,
+        rect,
+        stroke_color,
+        text_size,
+        line_width,
+        border_style,
+        user_name,
+        icon,
+        text_color,
+        fill_color,
+        caption,
+        options,
+        actions,
+    } = c;
+    read_only.is_some()
+        || required.is_some()
+        || do_not_spell_check.is_some()
+        || display.is_some()
+        || rect.is_some()
+        || stroke_color.is_some()
+        || text_size.is_some()
+        || line_width.is_some()
+        || border_style.is_some()
+        || user_name.is_some()
+        || icon.is_some()
+        || text_color.is_some()
+        || fill_color.is_some()
+        || caption.is_some()
+        || options.is_some()
+        || !actions.is_empty()
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -1051,7 +1116,7 @@ impl Session {
         // Each action of a /Next chain runs on its own, as Acrobat runs them: one that fails
         // doesn't stop the next.
         for script in scripts {
-            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), false) {
+            let o = match self.run_javascript_job(id, &script, (Some(name), target_id), &[], Some(event), Origin::Document) {
                 Ok(o) => o,
                 Err(e) => {
                     out.errors.push(e.to_string());
@@ -1108,7 +1173,9 @@ impl Session {
 
     /// Run `script` in document `id`, for a button (`target`: the field, event "Mouse Up") or
     /// the console (no target). Field changes and `resetForm` are applied as one undoable step;
-    /// everything else the script asked for is returned.
+    /// everything else the script asked for is returned. Without modify permission, console
+    /// input and a `script` that isn't the document's own click script for `target` may change
+    /// only field values, as may the timers they set.
     pub fn run_javascript(&mut self, id: DocId, script: &str, target: Option<&str>) -> Result<Outcome, EditError> {
         self.run_javascript_answers(id, script, target, &[])
     }
@@ -1136,11 +1203,12 @@ impl Session {
         target_id: Option<u64>,
         answers: &[Option<String>],
     ) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (target, target_id), answers, None, false)
+        let origin = self.get(id).map_or(Origin::Caller, |doc| click_origin(doc, script, target, target_id));
+        self.run_javascript_job(id, script, (target, target_id), answers, None, origin)
     }
 
     pub(crate) fn run_opening_javascript(&mut self, id: DocId) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, "", (None, None), &[], None, true)
+        self.run_javascript_job(id, "", (None, None), &[], None, Origin::Opening)
     }
 
     /// Opening document `id`: its document-level scripts run once, then the catalog
@@ -1190,8 +1258,9 @@ impl Session {
 
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {
         let mut out = JsOutput::default();
+        let origin = if event == DocumentScriptEvent::CatalogOpen { Origin::Opening } else { Origin::Document };
         for script in scripts {
-            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), event == DocumentScriptEvent::CatalogOpen) {
+            match self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), origin) {
                 Ok(o) => out.absorb(&o),
                 Err(e) => out.errors.push(format!("{} script: {e}", event.name())),
             }
@@ -1202,7 +1271,12 @@ impl Session {
 
     /// Run an explicitly dispatched PDF document action in the document's retained runtime.
     pub fn run_document_script_event(&mut self, id: DocId, event: DocumentScriptEvent, script: &str) -> Result<Outcome, EditError> {
-        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), false)
+        let own = self
+            .get(id)
+            .and_then(|d| d.editor.as_ref())
+            .is_some_and(|e| pdfcraft_forms::document_action_scripts(&e.cos, event.trigger()).iter().any(|s| s == script));
+        let origin = if own { Origin::Document } else { Origin::Caller };
+        self.run_javascript_job(id, script, (None, None), &[], Some(event.name()), origin)
     }
 
     /// Route generated XFA clicks to the XFA engine, or run a synchronous AcroForm job and apply its outcome.
@@ -1213,7 +1287,7 @@ impl Session {
         (target, target_id): (Option<&str>, Option<u64>),
         answers: &[Option<String>],
         event_name: Option<&'static str>,
-        opening: bool,
+        origin: Origin,
     ) -> Result<Outcome, EditError> {
         if self.js_off {
             return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
@@ -1259,61 +1333,8 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
-        // Console input is the user's, not the document's: only filling a field in is allowed
-        // without modify permission; any other change to a field (its flags, look, geometry,
-        // items or actions) is a change to the form (Table 22, bit 4).
-        let properties = |c: &FieldChange| {
-            // Spelled out so a property added to `FieldChange` must be placed here.
-            let FieldChange {
-                name: _,
-                object: _,
-                value: _,
-                formatted: _,
-                read_only,
-                required,
-                do_not_spell_check,
-                display,
-                rect,
-                stroke_color,
-                text_size,
-                line_width,
-                border_style,
-                user_name,
-                icon,
-                text_color,
-                fill_color,
-                caption,
-                options,
-                actions,
-            } = c;
-            read_only.is_some()
-                || required.is_some()
-                || do_not_spell_check.is_some()
-                || display.is_some()
-                || rect.is_some()
-                || stroke_color.is_some()
-                || text_size.is_some()
-                || line_width.is_some()
-                || border_style.is_some()
-                || user_name.is_some()
-                || icon.is_some()
-                || text_color.is_some()
-                || fill_color.is_some()
-                || caption.is_some()
-                || options.is_some()
-                || !actions.is_empty()
-        };
-        let console = target.is_none() && event_name.is_none() && !opening;
-        // Without fill-forms permission too, the edit's own check names that refusal.
-        let fill_only = {
-            let doc = self.get(id).ok_or(EditError::NoDocument)?;
-            doc.allows_form_filling() && !doc.allows_modification()
-        };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
-            Err(EditError::NotPermitted("changes to the document"))
-        } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
-        };
+        let result =
+            self.apply_script_outcome(id, &states, o, origin == Origin::Opening, may_change_pages(target, &fields), origin == Origin::Caller);
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
@@ -1328,11 +1349,22 @@ impl Session {
         mut o: Outcome,
         opening: bool,
         may_change_pages: bool,
+        caller: bool,
     ) -> Result<Outcome, EditError> {
         if o.execution_refused {
             o.changed.clear();
             o.requests.clear();
             return Ok(o);
+        }
+        // What the caller wrote is theirs, not the document's: only filling a field in is allowed
+        // without modify permission; any other change to a field (its flags, look, geometry,
+        // items or actions) is a change to the form (Table 22, bit 4). Without fill-forms
+        // permission too, the edit's own check names that refusal.
+        if caller
+            && self.get(id).is_some_and(|d| d.allows_form_filling() && !d.allows_modification())
+            && changes(states, &o.changed, &o.formatted).iter().any(changes_form)
+        {
+            return Err(EditError::NotPermitted("changes to the document"));
         }
         if o.calculation_limit_exceeded {
             return Err(EditError::Invalid(o.error.unwrap_or_else(|| "script calculation work limit exceeded".into())));
@@ -1426,7 +1458,7 @@ impl Session {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
         }
         // The timers the script left, the layers it turned, and how fields show (#169).
-        self.after_script(id, &o, &written);
+        self.after_script(id, &o, &written, caller);
         Ok(o)
     }
 
@@ -1886,7 +1918,7 @@ impl Session {
         self.keep_read_only_link_requests(id, &states, &mut o);
         let discard = o.execution_refused && !o.realm_untouched;
         // A link's script has the document as its target, as a document script does.
-        let result = self.apply_script_outcome(id, &states, o, false, may_change_pages(None, &[]));
+        let result = self.apply_script_outcome(id, &states, o, false, may_change_pages(None, &[]), false);
         if discard || result.is_err() {
             self.invalidate_javascript(id);
         }
@@ -1923,6 +1955,8 @@ pub struct PendingScript {
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
     /// Whether the script may add or show pages from templates ([`may_change_pages`]).
     may_change_pages: bool,
+    /// The caller's script, not the document's own ([`click_origin`]).
+    caller: bool,
     pub receiver: std::sync::mpsc::Receiver<pdfcraft_js::interaction::InteractiveEvent>,
     /// An XFA button click: its edit, filled in by its worker before it completes.
     xfa: Option<XfaClick>,
@@ -1983,6 +2017,7 @@ impl Session {
         let receiver =
             doc.js_runtime.lock().map_err(|_| EditError::Invalid("script runtime unavailable".into()))?.start(job).map_err(EditError::Invalid)?;
         let may_change_pages = may_change_pages(target, &fields);
+        let caller = click_origin(doc, script, target, target_id) == Origin::Caller;
         Ok(PendingScript {
             id,
             link: false,
@@ -1990,6 +2025,7 @@ impl Session {
             runtime: doc.js_runtime.clone(),
             states,
             may_change_pages,
+            caller,
             receiver,
             xfa: None,
         })
@@ -2018,6 +2054,7 @@ impl Session {
             // Its edit is kept as an undo step of its own (`finish_javascript`), never applied as a
             // script outcome, so it adds no pages from templates.
             may_change_pages: false,
+            caller: false,
             receiver,
             xfa: Some(click.clone()),
         };
@@ -2059,6 +2096,7 @@ impl Session {
             runtime: doc.js_runtime.clone(),
             states,
             may_change_pages,
+            caller: false,
             receiver,
             xfa: None,
         })
@@ -2085,6 +2123,10 @@ impl Session {
             && let Ok(mut runtime) = p.runtime.lock()
         {
             runtime.retire_timed_out_worker();
+            // The next worker numbers its timers from the start: none of these may stand for one.
+            if let Some(doc) = self.docs.iter_mut().find(|d| d.id == p.id) {
+                doc.live.forget_timers();
+            }
         } else {
             self.discard_javascript(&p);
         }
@@ -2119,7 +2161,7 @@ impl Session {
             self.keep_read_only_link_requests(p.id, &p.states, &mut out);
         }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
+        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages, p.caller);
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }
