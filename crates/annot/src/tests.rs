@@ -1,6 +1,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef, Object, SaveOptions, write_incremental};
+use pdfcraft_geom::Rotation;
 
 use super::modify::text_box_of;
 use super::*;
@@ -1045,8 +1046,9 @@ fn a_circle_touching_its_text_box_keeps_following_its_text() {
 }
 
 /// A page's displayed turn is its own `/Rotate` or the nearest ancestor's, however deep the page
-/// tree: a null (or other non-integer) own `/Rotate` is no turn of its own, one that isn't a
-/// multiple of 90 counts as 0, and a loop in `/Parent` ends the search.
+/// tree: a null (or other non-number) own `/Rotate` is no turn of its own and one that isn't a
+/// multiple of 90 counts as 0. Ancestors are those whose `/Kids` lead to the page, as for the
+/// renderer: a missing or looping `/Parent` changes nothing.
 #[test]
 fn a_pages_turn_is_read_from_its_own_or_an_ancestors_rotate_at_any_depth() {
     let depth = 200;
@@ -1063,7 +1065,9 @@ fn a_pages_turn_is_read_from_its_own_or_an_ancestors_rotate_at_any_depth() {
     }
     let last = 2 + depth;
     for own in ["", "/Rotate null", "/Rotate 180", "/Rotate 45", "/Rotate /Left"] {
-        objs.push(format!("<< /Type /Page /Parent {last} 0 R {own} >>"));
+        // The first page has no `/Parent`, as in a damaged file.
+        let parent = if own.is_empty() { String::new() } else { format!("/Parent {last} 0 R") };
+        objs.push(format!("<< /Type /Page {parent} {own} >>"));
     }
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
@@ -1078,17 +1082,16 @@ fn a_pages_turn_is_read_from_its_own_or_an_ancestors_rotate_at_any_depth() {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     let doc = Document::open(Arc::new(out)).expect("opens");
-    let mut turns = lookup::PageRotations::new(&doc);
-    let got: Vec<i64> = page_refs(&doc).unwrap().iter().map(|p| turns.of(*p)).collect();
+    let got: Vec<Rotation> = lookup::turned_page_refs(&doc).unwrap().into_iter().map(|(_, turn)| turn).collect();
     // Inherited from the root 200 levels up; null and a name are no turn of their own; 45 is none.
-    assert_eq!(got, [90, 90, 180, 0, 90]);
+    assert_eq!(got, [Rotation::R90, Rotation::R90, Rotation::R180, Rotation::R0, Rotation::R90]);
 
-    // A loop of parents ends the search, with no turn.
+    // A loop of parents gives no turn.
     let mut looped = fixture();
     let page = page_refs(&looped).unwrap()[0];
     let node = ObjRef::new(2, 0);
     looped.update_dict(node, |d| d.set(b"Parent".to_vec(), Object::Ref(page))).unwrap();
-    assert_eq!(lookup::PageRotations::new(&looped).of(page), 0);
+    assert_eq!(lookup::turned_page_refs(&looped).unwrap()[0], (page, Rotation::R0));
 }
 
 /// Review on #10991: a page's own fractional `/Rotate` is truncated, as the renderer reads it, not
@@ -1099,7 +1102,7 @@ fn a_pages_fractional_rotate_is_truncated_not_inherited() {
     let page = page_refs(&doc).unwrap()[0];
     doc.update_dict(ObjRef::new(2, 0), |d| d.set(b"Rotate".to_vec(), Object::Int(90))).unwrap();
     doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Real(180.5))).unwrap();
-    assert_eq!(lookup::PageRotations::new(&doc).of(page), 180);
+    assert_eq!(lookup::turned_page_refs(&doc).unwrap()[0], (page, Rotation::R180));
 }
 
 /// On a page turned a quarter, typed text is laid out as the page is shown (`/PCTextRotate`), and a

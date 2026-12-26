@@ -1,6 +1,7 @@
 use super::info::{is_comment_subtype, text_value};
 use super::types::{FLAG_HIDDEN, FLAG_NO_ROTATE, FLAG_NO_VIEW, Shape};
 use super::{AnnotError, Dict, Document, ObjRef, Object, appearance};
+use pdfcraft_geom::Rotation;
 
 // ── pages and /Annots ───────────────────────────────────────────────────────────────────────
 
@@ -11,6 +12,17 @@ pub fn page_refs(doc: &Document) -> Result<Vec<ObjRef>, AnnotError> {
     Ok(PageWalk::new(doc, pages).collect())
 }
 
+/// [`page_refs`] with the rotation each page is displayed with, as the renderer reads it: the
+/// page's own `/Rotate` if that is a number (a real is truncated, a null or other value counts as
+/// missing), else that of the nearest node whose `/Kids` lead to it (ISO 32000-2 §7.7.3.4;
+/// `/Parent`, which a damaged file may lack, isn't read).
+pub(crate) fn turned_page_refs(doc: &Document) -> Result<Vec<(ObjRef, Rotation)>, AnnotError> {
+    let root = doc.root().ok_or(AnnotError::NoPageTree)?;
+    let pages = doc.get(root).as_dict().and_then(|d| d.reference(b"Pages")).ok_or(AnnotError::NoPageTree)?;
+    let mut walk = PageWalk::new(doc, pages);
+    Ok(std::iter::from_fn(|| walk.next_turned()).collect())
+}
+
 /// Depth-first walk over the leaf pages under `top`. It keeps one cursor per open `/Kids` array,
 /// never one entry per child, so a child listed many times or shared between nodes is skipped by
 /// the seen check without being queued first (`pdfcraft_model::pages` walks the same way).
@@ -19,7 +31,8 @@ pub fn page_refs(doc: &Document) -> Result<Vec<ObjRef>, AnnotError> {
 pub(crate) struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
-    pub(crate) pending: Vec<(std::sync::Arc<Object>, usize)>,
+    /// Each open `/Kids` array, the next entry to read and the `/Rotate` its pages inherit.
+    pub(crate) pending: Vec<(std::sync::Arc<Object>, usize, Option<i32>)>,
     /// `/Kids` entries read so far.
     pub(crate) examined: usize,
 }
@@ -27,15 +40,13 @@ pub(crate) struct PageWalk<'a> {
 impl<'a> PageWalk<'a> {
     pub(crate) fn new(doc: &'a Document, top: ObjRef) -> Self {
         let top = std::sync::Arc::new(Object::Array(vec![Object::Ref(top)]));
-        Self { doc, seen: Default::default(), pending: vec![(top, 0)], examined: 0 }
+        Self { doc, seen: Default::default(), pending: vec![(top, 0, None)], examined: 0 }
     }
-}
 
-impl Iterator for PageWalk<'_> {
-    type Item = ObjRef;
-
-    fn next(&mut self) -> Option<ObjRef> {
-        while let Some((kids, next)) = self.pending.last_mut() {
+    /// The next leaf page and the rotation it is displayed with ([`turned_page_refs`]).
+    fn next_turned(&mut self) -> Option<(ObjRef, Rotation)> {
+        while let Some((kids, next, inherited)) = self.pending.last_mut() {
+            let inherited = *inherited;
             let Some(kid) = kids.as_array().and_then(|a| a.get(*next)) else {
                 self.pending.pop();
                 continue;
@@ -53,70 +64,35 @@ impl Iterator for PageWalk<'_> {
             }
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
+            let turn = d
+                .get(b"Rotate")
+                .and_then(|o| match &*self.doc.resolve(o) {
+                    Object::Int(i) => i32::try_from(*i).ok(),
+                    Object::Real(r) => i32::try_from(*r as i64).ok(),
+                    _ => None,
+                })
+                .or(inherited);
             match d.get(b"Kids") {
                 // A `/Kids` array object shared by several nodes is read under the first: under
                 // the others it would only list nodes already seen.
                 Some(Object::Ref(array)) if d.name(b"Type") != Some(b"Page") => {
                     if self.seen.insert(*array) {
-                        self.pending.push((self.doc.get(*array), 0));
+                        self.pending.push((self.doc.get(*array), 0, turn));
                     }
                 }
-                Some(kids) if d.name(b"Type") != Some(b"Page") => self.pending.push((self.doc.resolve(kids), 0)),
-                _ => return Some(node),
+                Some(kids) if d.name(b"Type") != Some(b"Page") => self.pending.push((self.doc.resolve(kids), 0, turn)),
+                _ => return Some((node, Rotation::from_degrees(turn.map_or(0, i64::from)))),
             }
         }
         None
     }
 }
 
-/// The clockwise rotation (0, 90, 180 or 270) pages are displayed with, as the renderer reads it:
-/// a page's own `/Rotate` if that is a number (a real is truncated, a null or other value counts as
-/// missing), else the nearest ancestor's (ISO 32000-2 §7.7.3.4); one that isn't a multiple of 90 counts as 0. The
-/// `/Parent` chain is followed to any depth and stops at a loop; each node is read once across
-/// all the pages asked about, so the work stays linear in the page tree.
-pub(crate) struct PageRotations<'a> {
-    doc: &'a Document,
-    /// The `/Rotate` each node already visited has, own or inherited.
-    known: std::collections::HashMap<ObjRef, Option<i64>>,
-}
+impl Iterator for PageWalk<'_> {
+    type Item = ObjRef;
 
-impl<'a> PageRotations<'a> {
-    pub(crate) fn new(doc: &'a Document) -> Self {
-        Self { doc, known: Default::default() }
-    }
-
-    pub(crate) fn of(&mut self, page: ObjRef) -> i64 {
-        let mut chain = Vec::new();
-        let mut seen = std::collections::HashSet::new();
-        let mut found = None;
-        let mut at = Some(page);
-        while let Some(node) = at {
-            if let Some(known) = self.known.get(&node) {
-                found = *known;
-                break;
-            }
-            if !seen.insert(node) {
-                break;
-            }
-            let obj = self.doc.get(node);
-            let Some(d) = obj.as_dict() else { break };
-            chain.push(node);
-            let own = d.get(b"Rotate").and_then(|o| match &*self.doc.resolve(o) {
-                Object::Int(i) => Some(*i),
-                Object::Real(r) => Some(*r as i64),
-                _ => None,
-            });
-            if let Some(turn) = own {
-                found = Some(turn);
-                break;
-            }
-            at = d.reference(b"Parent");
-        }
-        for node in chain {
-            self.known.insert(node, found);
-        }
-        let turn = found.unwrap_or(0).rem_euclid(360);
-        if turn % 90 == 0 { turn } else { 0 }
+    fn next(&mut self) -> Option<ObjRef> {
+        self.next_turned().map(|(page, _)| page)
     }
 }
 

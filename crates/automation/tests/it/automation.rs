@@ -17330,25 +17330,27 @@ fn comments_copy_and_paste_between_documents_through_tools() {
 }
 
 /// #10802: comments are listed and summarized from the top of the page as displayed, whatever its
-/// `/Rotate` (page 4 inherits its own), both after an edit (the engine's list) and as opened (the
-/// inspector's). The rectangle starts between two notes, less than an icon above the lower one: a
-/// note is NoRotate, so it is placed by the corner it is drawn from, not by its turned `/Rect`.
+/// `/Rotate` (pages 4 and 5 inherit theirs, page 5 with no `/Parent`, as in a damaged file), both
+/// after an edit (the engine's list) and as opened (the inspector's). The rectangle starts between
+/// two notes, less than an icon above the lower one: a note is NoRotate, so it is placed by the
+/// corner it is drawn from, not by its turned `/Rect`.
 #[test]
 fn comments_on_a_turned_page_are_listed_from_its_top_as_displayed() {
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>",
-        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 /MediaBox [0 0 300 300] /Rotate 270 >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 300 300] /Rotate 270 >>",
         "<< /Type /Page /Parent 2 0 R /Rotate 0 >>",
         "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
         "<< /Type /Page /Parent 2 0 R /Rotate 180 >>",
         "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page >>",
     ];
     let dir = workdir("turned-comment-order");
     std::fs::write(dir.join("turned.pdf"), pdf_of(&objs)).unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "turned.pdf" }))["doc"].as_u64().unwrap();
     let mut want = Vec::new();
-    for page in 1..=4 {
+    for page in 1..=5 {
         // Added out of order, so the order in /Annots is not the answer.
         for (name, at) in [("third", [20, 120]), ("fourth", [240, 220]), ("first", [60, 20])] {
             ok(&mut a, "comment_add", json!({ "doc": doc, "page": page, "type": "note", "at": at, "contents": format!("{name} on {page}") }));
