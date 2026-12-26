@@ -286,9 +286,16 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
 
     let menu_id = list_id.with("target");
     let mut target: Option<Vec<usize>> = ui.data(|d| d.get_temp::<Option<Vec<usize>>>(menu_id)).flatten();
+    // The click count of the press behind an `Activate`: 0 for a key, 1 for a click.
+    let clicks = out.activation_clicks;
     for event in out.events {
         match event {
             CollectionEvent::Activate(path) => {
+                // The second and later clicks of a double- or triple-click don't run the action
+                // again (NextPage would move two pages).
+                if clicks >= 2 {
+                    continue;
+                }
                 if let Some(item) = item_at(outline, &path) {
                     result.nav = match (item.page, &item.action) {
                         (Some(p), _) => Some(Nav::Dest(p, item.view)),
