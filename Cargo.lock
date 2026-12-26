@@ -6616,6 +6616,7 @@ dependencies = [
  "pdfcraft-forms",
  "pdfcraft-geom",
  "pdfcraft-js",
+ "pdfcraft-layers",
  "pdfcraft-measure",
  "pdfcraft-model",
  "pdfcraft-ocr",
@@ -6698,6 +6699,17 @@ dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "js-sys",
+]
+
+[[package]]
+name = "pdfcraft-layers"
+version = "0.23.1"
+dependencies = [
+ "pdfcraft-content",
+ "pdfcraft-cos",
+ "pdfcraft-model",
+ "pdfcraft-testkit",
+ "thiserror 2.0.21",
 ]
 
 [[package]]

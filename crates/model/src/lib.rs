@@ -132,6 +132,17 @@ pub fn pages(doc: &Document) -> Vec<Page> {
     PageTree::new(doc).collect()
 }
 
+/// [`pages`], or `None` when the walk was cut off (too many nodes, or inherited values too big to
+/// copy) and so did not reach every page. For callers that act on the whole document.
+pub fn pages_complete(doc: &Document) -> Option<Vec<Page>> {
+    complete(PageTree::new(doc))
+}
+
+fn complete(mut tree: PageTree<'_>) -> Option<Vec<Page>> {
+    let found: Vec<Page> = tree.by_ref().collect();
+    (!tree.cut).then_some(found)
+}
+
 /// Leaf page `index` (0-based), walking the page tree only as far as it.
 pub fn page_at(doc: &Document, index: usize) -> Option<Page> {
     PageTree::new(doc).nth(index)
@@ -186,6 +197,8 @@ struct PageTree<'a> {
     // Weight left for copying inherited values into leaves. A large direct value on an
     // ancestor of many leaves would otherwise be copied once per leaf.
     budget: usize,
+    // Set when the walk stopped for a limit rather than by running out of pages.
+    cut: bool,
 }
 
 impl<'a> PageTree<'a> {
@@ -199,7 +212,7 @@ impl<'a> PageTree<'a> {
             .into_iter()
             .map(|r| Children { owner: std::sync::Arc::new(Object::Array(vec![Object::Ref(r)])), next: 0, inherited: Default::default() })
             .collect();
-        Self { doc, seen: Default::default(), pending, budget }
+        Self { doc, seen: Default::default(), pending, budget, cut: false }
     }
 }
 
@@ -218,6 +231,7 @@ impl Iterator for PageTree<'_> {
             let Some(node) = node else { continue };
             if self.seen.len() >= 1_000_000 {
                 self.pending.clear();
+                self.cut = true;
                 return None;
             }
             if !self.seen.insert(node) {
@@ -249,6 +263,7 @@ impl Iterator for PageTree<'_> {
                         // Past the budget the walk is cut off, like a tree too large to follow.
                         let Some(left) = self.budget.checked_sub(*weight) else {
                             self.pending.clear();
+                            self.cut = true;
                             return None;
                         };
                         self.budget = left;
@@ -280,6 +295,21 @@ mod tests {
             format!("<< /Type /Page /Parent 2 0 R /CropBox [10 20 210 320] {page} >>"),
         ];
         doc_from(&objs)
+    }
+
+    #[test]
+    fn a_walk_cut_off_by_the_copy_budget_is_not_complete() {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << /Font << /F1 << >> >> >> >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+            "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        ];
+        let d = doc_from(&objs);
+        assert_eq!(pages_complete(&d).map(|p| p.len()), Some(2));
+        let tight = PageTree::with_budget(&d, 1);
+        assert_eq!(complete(tight), None);
+        assert_eq!(PageTree::with_budget(&d, 1).count(), 0);
     }
 
     /// A document whose objects 1, 2, … are `objs`, object 1 its catalog.

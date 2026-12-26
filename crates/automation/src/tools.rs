@@ -1167,6 +1167,51 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, its state when the document opens (visible: the layer's saved initial state; changing it also shows or hides the layer in the current session's view, while an unchanged one leaves the view as it is, so use layer_set for the view alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "name": { "type": "string", "description": "A new name; not empty." },
+                    "visible": { "type": "boolean", "description": "Sets the layer's state when the document opens (saved with the file). Changing it also applies it to the current session's view; layer_set changes the view alone." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "layer"],
+            )),
+        t("layer_add", "New layer", "Add an empty layer (optional content group) to the document, listed after the others, with the given properties; it shows when the file opens unless visible is false. Content is not moved onto it.")
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "name": { "type": "string", "description": "Its name; not empty." },
+                    "visible": { "type": "boolean", "description": "Shown when the file opens; default true." },
+                    "locked": { "type": "boolean" },
+                    "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
+                    "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
+                }),
+                &["doc", "name"],
+            )),
+        t("layer_delete", "Delete layer", "Delete layers (optional content groups): they leave the document's layer lists, the layer panel and every configuration. content is keep (default: what the layer drew stays on the page, on no layer) or remove (the layer's drawing, its annotations and the objects on it go too; refused for a form field on the layer, or when removing text would move text that stays). Refused, with the file unchanged, in either mode when a visibility rule names the layer with others or is written inside a page's own dictionaries, when the pages name the layer under two generations of one object, or when the page tree is too big to read every page, or when a rule or list is too big or too deeply nested to read; with remove also when an annotation has an appearance on the layer and another that is not, when a content stream can't be rewritten (stored outside the file, undecodable, a marked section not closed in its own stream, an unclear inline image, removed text that adds to the clipping path, a form drawn anywhere under a clipping text mode, a stream drawn after different content on different pages, or graphics states saved too deeply across a page's streams). The deleted layer's own object, and any rule or object only it used, stay in the file, unreferenced. layer picks layers as layer_set does. The file's edit can be undone.")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "content": { "type": "string", "enum": ["keep", "remove"], "default": "keep" }
+                }),
+                &["doc", "layer"],
+            )),
+        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a layer is not one of the document's layers or no layer other than `into` is given, when a rule is written inside a page's own dictionaries, when the pages name a layer under two generations of one object, when the page tree is too big to read every page, when a form or stream is drawn with the layers bound to different names in different places, or when a rule, list or the pages are too big or too deeply nested to read. A rule that names a merged layer with others or through an expression is not refused: it is pointed at `into` like the rest. The merged content follows `into`'s own visibility, lock, print and export states; a rule that named a merged layer now names `into` in its place and still decides whether its content shows (a `Not` of the merged layer becomes a `Not` of `into`). layer picks the layers to merge as layer_set does; into names a single layer. The merged layers' own objects stay in the file, unreferenced. Can be undone.")
+            .destructive()
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "layer": { "type": ["string", "integer"], "description": "The layers to merge: a name (every layer with it), or a 1-based position in doc_info's layers." },
+                    "into": { "type": ["string", "integer"], "description": "The layer that stays: its name, or its 1-based position." }
+                }),
+                &["doc", "layer", "into"],
+            )),
         t("comments_hide", "Hide all comments", "Hide or show every comment on the page (fields and links still draw). A view setting: the file doesn't change.")
             .cmd("comment.hide_all")
             .with(schema(json!({ "doc": doc(), "hidden": { "type": "boolean", "description": "Default true." } }), &["doc"])),
