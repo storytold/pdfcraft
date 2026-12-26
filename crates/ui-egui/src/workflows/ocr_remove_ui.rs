@@ -8,7 +8,7 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog};
 use craft::ui::runtime::env::Label;
-use pdfcraft_engine::EditError;
+use pdfcraft_engine::{DocId, EditError};
 use pdfcraft_engine::ocr::remove::{PageOutcome, REFUSED_WHY};
 
 use crate::PdfCraftApp;
@@ -106,28 +106,70 @@ fn remove_dialog<'a>(fields: &'a mut DialogFields, outcomes: &[PageOutcome], cur
     d
 }
 
+/// The document and page a Remove recognized text dialog was opened on, and the state of that
+/// document when it was counted. Confirming acts on this document, whichever tab is active by then.
+#[derive(Clone, Copy, Debug)]
+pub(crate) struct RemoveTarget {
+    doc: DocId,
+    current: usize,
+    generation: u64,
+}
+
 impl PdfCraftApp {
     /// Opens the dialog on the active document, or says why it cannot be used on it.
     pub(crate) fn open_remove_recognized_text(&mut self, ctx: &egui::Context) {
-        let Some((vi, id)) = self.active_ids() else { return };
-        let outcomes = match self.session.plan_remove_recognized_text(id, &[]) {
-            Ok((report, _)) => report.pages.iter().map(|p| p.outcome).collect::<Vec<_>>(),
-            Err(e) => return self.notify(refusal_text(&e)),
-        };
+        let Some((vi, doc)) = self.active_ids() else { return };
         let current = self.views[vi].current();
         let mut fields = DialogFields::new();
         fields.set("range", PageRangeOptions::field_value(&PageRange::default()));
-        let dialog = HostedParamDialog::new(ctx, KEY, fields, move |f| remove_dialog(f, &outcomes, current));
-        crate::dialogs::host::open(self, dialog);
+        self.open_remove_dialog(ctx, doc, current, fields);
     }
 
-    /// Removes the text when the dialog was answered with Remove.
+    /// Counts `doc` and opens the dialog over it with `fields`, remembering what it was opened on.
+    fn open_remove_dialog(&mut self, ctx: &egui::Context, doc: DocId, current: usize, fields: DialogFields) {
+        let outcomes = match self.session.plan_remove_recognized_text(doc, &[]) {
+            Ok((report, _)) => report.pages.iter().map(|p| p.outcome).collect::<Vec<_>>(),
+            Err(e) => return self.notify(refusal_text(&e)),
+        };
+        let Some(generation) = self.session.get(doc).map(|d| d.content_generation()) else { return };
+        let dialog = HostedParamDialog::new(ctx, KEY, fields, move |f| remove_dialog(f, &outcomes, current));
+        crate::dialogs::host::open(self, dialog);
+        self.remove_text_target = Some(RemoveTarget { doc, current, generation });
+    }
+
+    /// While the dialog is open, keeps its count true to the document it was opened on: changed
+    /// meanwhile (a recognition landing, an undo), it is counted again with the same choices; closed,
+    /// it is closed too.
+    fn refresh_remove_dialog(&mut self, ctx: &egui::Context) {
+        let Some(target) = self.remove_text_target else { return };
+        let id = dialog_id(KEY);
+        let Some(fields) = self.dialogs.get_by_id::<HostedParamDialog>(id).map(|d| d.fields().clone()) else {
+            self.remove_text_target = None;
+            return;
+        };
+        let now = self.session.get(target.doc).map(|d| d.content_generation());
+        if now == Some(target.generation) {
+            return;
+        }
+        self.dialogs.close_by_id(id);
+        self.remove_text_target = None;
+        if now.is_some() {
+            self.open_remove_dialog(ctx, target.doc, target.current, fields);
+        }
+    }
+
+    /// Removes the text when the dialog was answered with Remove, from the document it was opened on.
     pub(crate) fn remove_recognized_text_pass(&mut self, ctx: &egui::Context) {
-        let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(dialog_id(KEY)) else { return };
+        let Some(answer) = self.dialogs.take_by_id::<HostedParamDialog>(dialog_id(KEY)) else {
+            return self.refresh_remove_dialog(ctx);
+        };
+        let target = self.remove_text_target.take();
         let Some(result) = answer.ok() else { return };
-        let Some((vi, id)) = self.active_ids() else { return };
-        let count = self.session.get(id).map_or(0, |d| d.info.pages.len());
-        let pages = PageRangeOptions::value(&result.fields, "range").unwrap_or_default().pages(count, self.views[vi].current(), &[]);
+        let Some(RemoveTarget { doc: id, current, .. }) = target else { return };
+        let Some(count) = self.session.get(id).map(|d| d.info.pages.len()) else {
+            return self.notify_tr("The document was closed, so nothing was removed");
+        };
+        let pages = PageRangeOptions::value(&result.fields, "range").unwrap_or_default().pages(count, current, &[]);
         if pages.is_empty() {
             return self.notify_tr("No pages were chosen, so nothing was removed");
         }

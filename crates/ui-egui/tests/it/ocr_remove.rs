@@ -181,3 +181,42 @@ fn a_document_that_forbids_changes_is_refused_with_a_message_and_no_dialog() {
         crate::support::shown_notices(&h)
     );
 }
+
+#[test]
+fn confirming_removes_from_the_document_the_dialog_was_opened_on_even_after_a_tab_switch() {
+    let mut h = harness(scans_pdf(&FOUR), |app| {
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "other.pdf", None, scans_pdf(&[Kind::Marked])).unwrap();
+        app.active = Some(0);
+    });
+    let (first, second) = (h.state().views[0].id, h.state().views[1].id);
+    assert!(h.execute("ocr.remove_text"));
+    h.run_steps(2);
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(2);
+    assert_eq!(h.state().active, Some(1), "the other tab is active under the open dialog");
+    assert!(press_remove(&mut h));
+    let session = &h.state().session;
+    assert_eq!(session.check_recognized_text(first, &[]).unwrap().removed(), 0, "the document the dialog counted was cleared");
+    assert_eq!(session.check_recognized_text(second, &[]).unwrap().removed(), 1, "the document now showing was not touched");
+    assert_eq!(session.get(second).unwrap().can_undo(), None);
+}
+
+#[test]
+fn the_count_follows_the_document_when_its_text_changes_under_the_open_dialog() {
+    let mut h = harness(scans_pdf(&[Kind::Marked, Kind::Marked]), |_| {});
+    let id = h.state().views[0].id;
+    let ctx = h.ctx.clone();
+    let (_, edit) = h.state().session.plan_remove_recognized_text(id, &[0, 1]).unwrap();
+    assert!(h.state_mut().apply_edit(&ctx, edit.unwrap()));
+    h.run_steps(2);
+    assert!(h.execute("ocr.remove_text"));
+    h.run_steps(2);
+    h.get_by_label_contains("None of these pages has recognized text that can be removed.");
+    // The text comes back (as a recognition finishing under the dialog would bring it).
+    h.undo();
+    h.run_steps(4);
+    h.get_by_label_contains("2 pages have recognized text you can remove.");
+    assert!(press_remove(&mut h), "Remove is on once there is text to remove");
+    assert_eq!(report(&h).removed(), 0);
+}
