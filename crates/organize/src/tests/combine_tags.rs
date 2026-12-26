@@ -762,6 +762,17 @@ fn combine_leaves_the_document_language_unset_after_a_tagged_source_with_none() 
     let out = combine(&[("a", &tagged("A", "en-US")), ("b", &tagged("B", "fr-FR")), ("c", &tagged("C", "en-US"))]).unwrap();
     assert_eq!(text(&catalog(&out), b"Lang"), "en-US");
     assert_eq!(langs(&out), ["", "fr-FR", ""]);
+    // B has none, after A's French: B's text would be read as French, so there is no document
+    // language and A's elements name theirs, as does C's, which matched A's.
+    let out = combine(&[("a", &tagged("A", "fr-FR")), ("b", &tagged("B", "")), ("c", &tagged("C", "fr-FR"))]).unwrap();
+    assert!(!catalog(&out).contains(b"Lang"), "no document language");
+    assert_eq!(langs(&out), ["fr-FR", "", "fr-FR"]);
+    // A source that brings no element has no say: here A's page has no tags.
+    let mut objs = tagged_objects("A", "", "H1", None);
+    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K [11 0 R] >>".into();
+    let a = build_tagged(&objs);
+    let out = combine_selected(&[("b", &tagged("B", "fr-FR"), None), ("a", &a, Some(&[1]))]).unwrap();
+    assert_eq!(text(&catalog(&out), b"Lang"), "fr-FR", "the pages of a source with none that carry no tags");
 }
 
 /// [`tagged_objects`] claiming PDF/UA-1, its root's role map `map` (entries, or none) and `extra`
@@ -1057,4 +1068,38 @@ fn combine_of_some_pages_leaves_out_the_files_an_element_names() {
     assert!(!held.contains(b"AF"));
     let attrs = part.resolve(held.get(b"A").unwrap()).as_dict().cloned().unwrap();
     assert_eq!(part.resolve(attrs.get(b"File").unwrap()).as_ref(), &Object::Null);
+}
+
+/// [`tagged_objects`] whose XMP packet is `description`'s (an `rdf:Description` element).
+fn with_xmp_description(description: &str) -> Document {
+    let mut objs = tagged_objects("A", "en-US", "H1", Some(""));
+    let xmp = format!(
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">{description}</rdf:RDF></x:xmpmeta>"
+    );
+    objs[15] = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+    build_tagged(&objs)
+}
+
+#[test]
+fn combine_reads_the_pdfua_declaration_by_its_namespace() {
+    let ns = "http://www.aiim.org/pdfua/ns/id/";
+    // Another prefix bound to the PDF/UA namespace, as an attribute or as an element.
+    let attribute = with_xmp_description(&format!("<rdf:Description rdf:about=\"\" xmlns:ua=\"{ns}\" ua:part=\"1\"/>"));
+    let element = with_xmp_description(&format!("<rdf:Description rdf:about=\"\" xmlns:u=\"{ns}\"><u:part>1</u:part></rdf:Description>"));
+    for source in [&attribute, &element] {
+        let xmp = ua_claim(&combine(&[("a", source)]).unwrap()).expect("the declaration is read by its namespace");
+        assert!(xmp.contains("<pdfuaid:part>1</pdfuaid:part>"), "{xmp}");
+    }
+    // The prefix `pdfuaid` bound to another namespace, or to none, declares nothing of PDF/UA.
+    let other = with_xmp_description("<rdf:Description rdf:about=\"\" xmlns:pdfuaid=\"http://example.com/other/\" pdfuaid:part=\"1\"/>");
+    let unbound = with_xmp_description("<rdf:Description rdf:about=\"\" pdfuaid:part=\"1\"/>");
+    // Text in a comment is not a property.
+    let comment = with_xmp_description(&format!("<!-- <rdf:Description xmlns:pdfuaid=\"{ns}\" pdfuaid:part=\"1\"/> -->"));
+    for source in [&other, &unbound, &comment] {
+        assert_eq!(ua_claim(&combine(&[("a", source)]).unwrap()), None);
+    }
+    // A revision under its own prefix counts with the part.
+    let two = with_xmp_description(&format!("<rdf:Description rdf:about=\"\" xmlns:ua=\"{ns}\" ua:part=\"2\" ua:rev=\"2024\"/>"));
+    let xmp = ua_claim(&combine(&[("a", &two)]).unwrap()).expect("a PDF/UA-2 claim");
+    assert!(xmp.contains("<pdfuaid:rev>2024</pdfuaid:rev>"), "{xmp}");
 }

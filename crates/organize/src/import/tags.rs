@@ -28,10 +28,10 @@
 //! - an element whose ID an earlier element already has is given a
 //!   new one (`ID-2`, …), and the table headers (`/Headers`) of its source that named the old ID,
 //!   in its elements' attributes and its class map's, name the new one, so IDs stay unique across the combined tree;
-//! - the document `/Lang` is the first tagged source's, unless a tagged source without one comes
-//!   before the first that has one (the document would be read in that language): the document
-//!   then has none. A later source in another language, or any with a language then, puts its own
-//!   on its top-level elements that don't name one;
+//! - the document `/Lang` is the first tagged source's, unless a tagged source that brings
+//!   elements has none, before or after it (the document would be read in that language): the
+//!   document then has none, and every source with a language puts its own on its top-level
+//!   elements that don't name one. Otherwise a later source in another language does so;
 //! - `/MarkInfo` says `/Marked true` when a source's does, and `/Suspects true` and
 //!   `/UserProperties true` when any source said so. No tree is written when no source brought an
 //!   element.
@@ -97,12 +97,15 @@ pub(super) struct Tags {
     /// The roles (`/S`) the elements of the sources so far have that their own source's role map
     /// doesn't map. Another source's role map mapping one would change what those elements are.
     unmapped: HashSet<Vec<u8>>,
-    /// The document language: the first tagged source's `/Lang`, unless an earlier tagged source
-    /// had none (see `lang_missing`).
+    /// The document language: the first tagged source's `/Lang`, unless a tagged source has none
+    /// (see `lang_missing`).
     lang: Option<Vec<u8>>,
-    /// Whether a tagged source without a `/Lang` came before any that has one: the document gets
-    /// no language then, since it would be read into that source, and each source's language goes
-    /// on its own elements.
+    /// The top-level elements of the sources in the document's language, and that language: they
+    /// get it on their own when the document ends up with none (see `lang_missing`).
+    in_document_lang: Vec<(ObjRef, Vec<u8>)>,
+    /// Whether a tagged source that brought elements has no `/Lang`, before or after the one that
+    /// gives the document's: the document gets no language then, since it would be read into that
+    /// source, and each source's language goes on its own elements.
     lang_missing: bool,
     /// How many sources were added.
     sources: usize,
@@ -223,12 +226,9 @@ impl Tags {
                 None
             }
             (doc, Some(l)) if doc.as_ref() != Some(l) => Some(l.clone()),
-            (None, None) => {
-                self.lang_missing = true;
-                None
-            }
             _ => None,
         };
+        let kids_before = self.kids.len();
         // The namespaces first, so the elements' `/NS` share their copies.
         for ns in list(src, root.get(b"Namespaces")) {
             let copy = walk.value(out, &ns, 0)?;
@@ -242,6 +242,9 @@ impl Tags {
                     // renamed element names something else.
                     self.ua = None;
                 }
+                if let (None, Some(l)) = (&own_lang, &lang) {
+                    self.in_document_lang.push((copy, l.clone()));
+                }
                 out.update_dict(copy, |d| {
                     if d.name(b"S") == Some(b"Document") {
                         d.set(b"S".to_vec(), Object::name("Part"));
@@ -254,6 +257,9 @@ impl Tags {
                 })?;
                 self.kids.push(Object::Ref(copy));
             }
+        }
+        if lang.is_none() && self.kids.len() > kids_before {
+            self.lang_missing = true;
         }
         // The IDs before the class map, whose attributes may name them (`/Headers`).
         let tree_ids = walk.ids_from(root.get(b"IDTree"));
@@ -358,6 +364,18 @@ impl Tags {
             return Ok(None);
         }
         let catalog = out.root().ok_or(OrganizeError::NoPageTree)?;
+        // A source without a language would be read in the document's, so there is none: the
+        // sources in it name it on their own elements.
+        let lang = if self.lang_missing { None } else { self.lang };
+        if self.lang_missing {
+            for (kid, l) in self.in_document_lang {
+                out.update_dict(kid, |d| {
+                    if !d.contains(b"Lang") {
+                        d.set(b"Lang".to_vec(), Object::String(PdfString { bytes: l, hex: false }));
+                    }
+                })?;
+            }
+        }
         let root = out.add(Object::Null);
         let mut element = Dict::new();
         element.set(b"Type".to_vec(), Object::name("StructElem"));
@@ -416,7 +434,6 @@ impl Tags {
         }
         out.set(root, Object::Dict(tree));
         let ua = self.ua.filter(|_| self.title.is_some());
-        let lang = self.lang;
         let (marked, suspects, user_properties) = (self.marked, self.suspects, self.user_properties);
         out.update_dict(catalog, |c| {
             c.set(b"StructTreeRoot".to_vec(), Object::Ref(root));

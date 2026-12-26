@@ -194,12 +194,14 @@ pub(crate) struct UaId {
 }
 
 impl UaId {
-    /// What `doc`'s XMP metadata (named by its `catalog`) declares, if it declares a part. A part 2
+    /// What `doc`'s XMP metadata (named by its `catalog`) declares in the PDF/UA namespace, under
+    /// whatever prefix, if it declares a part. A part 2
     /// claim without its revision is incomplete, so it counts as none.
     pub(crate) fn of(doc: &Document, catalog: &Dict) -> Option<UaId> {
         let xmp = metadata(doc, catalog)?;
-        let part = xmp_value(&xmp, "pdfuaid:part")?;
-        let rev = xmp_value(&xmp, "pdfuaid:rev");
+        let xmp = without_comments(&xmp);
+        let part = ua_value(&xmp, "part")?;
+        let rev = ua_value(&xmp, "rev");
         if part == "2" && !rev.as_deref().is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
             return None;
         }
@@ -213,6 +215,57 @@ fn metadata(doc: &Document, catalog: &Dict) -> Option<String> {
         Object::Stream(s) => s.decoded_within(MAX_DECODED).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
         _ => None,
     }
+}
+
+/// The PDF/UA identification's XML namespace.
+const UA_NAMESPACE: &str = "http://www.aiim.org/pdfua/ns/id/";
+
+/// `xmp` without its XML comments, whose text is no property.
+fn without_comments(xmp: &str) -> String {
+    let mut out = String::with_capacity(xmp.len());
+    let mut rest = xmp;
+    while let Some(start) = rest.find("<!--") {
+        out.push_str(rest.get(..start).unwrap_or_default());
+        // An unclosed comment runs to the end.
+        rest = rest.get(start + 4..).and_then(|r| r.find("-->").and_then(|end| r.get(end + 3..))).unwrap_or_default();
+    }
+    out.push_str(rest);
+    out
+}
+
+/// The prefixes `xmp` binds to the namespace `uri` (`xmlns:prefix="uri"`). A prefix it also binds
+/// to another namespace, which this does not follow by element, is left out: it names no property
+/// for certain.
+fn prefixes_of(xmp: &str, uri: &str) -> Vec<String> {
+    let mut bound: Vec<(String, String)> = Vec::new();
+    for (i, _) in xmp.match_indices("xmlns:") {
+        if !xmp.get(..i).and_then(|b| b.chars().next_back()).is_some_and(char::is_whitespace) {
+            continue;
+        }
+        let Some(rest) = xmp.get(i + "xmlns:".len()..) else { continue };
+        let Some(eq) = rest.find('=') else { continue };
+        let prefix = rest.get(..eq).map(str::trim_end).unwrap_or_default();
+        if prefix.is_empty() || !prefix.chars().all(|c| c.is_alphanumeric() || matches!(c, '_' | '-' | '.')) {
+            continue;
+        }
+        let Some(value) = rest.get(eq + 1..).map(str::trim_start) else { continue };
+        let Some(quote) = value.chars().next().filter(|q| matches!(q, '"' | '\'')) else { continue };
+        let Some(value) = value.get(quote.len_utf8()..).and_then(|v| v.find(quote).and_then(|end| v.get(..end))) else { continue };
+        bound.push((prefix.to_string(), unescape(value)));
+    }
+    let mut found: Vec<String> = Vec::new();
+    for (prefix, value) in &bound {
+        if value == uri && !found.contains(prefix) && bound.iter().all(|(p, v)| p != prefix || v == uri) {
+            found.push(prefix.clone());
+        }
+    }
+    found
+}
+
+/// The PDF/UA identification property `local` (`part` or `rev`) of `xmp`, whatever prefix the
+/// packet binds to the PDF/UA namespace.
+fn ua_value(xmp: &str, local: &str) -> Option<String> {
+    prefixes_of(xmp, UA_NAMESPACE).iter().find_map(|prefix| xmp_value(xmp, &format!("{prefix}:{local}")))
 }
 
 /// A simple XMP property, written as an attribute (`pdfxid:GTS_PDFXVersion="PDF/X-4"`) or as an
