@@ -303,7 +303,7 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::check(&e.cos, options))
     }
 
-    /// Accessibility ▸ Verify PDF/UA: the document against a part of PDF/UA, condition by condition
+    /// Verify PDF/UA: the document against a part of PDF/UA, condition by condition
     /// of the Matterhorn Protocol (`None` if the document can't be read for editing).
     pub fn pdfua_verify(&self, part: a11y::pdfua::Part) -> Option<a11y::pdfua::UaReport> {
         self.editor.as_ref().map(|e| a11y::pdfua::verify(&e.cos, part))
