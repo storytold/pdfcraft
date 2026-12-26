@@ -126,7 +126,7 @@ impl CanvasTool for AreaMarkTool<'_> {
             }
             return action;
         }
-        self.drag.press(placed, pointer.pos);
+        self.drag.press(placed, pointer.pos, self.rotation);
         *self.gesture = AreaMarkGesture::Box;
         ToolAction::Claimed
     }

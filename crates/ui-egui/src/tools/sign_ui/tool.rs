@@ -30,6 +30,7 @@ impl<'a> SignAreaTool<'a> {
     /// A tool over the placed pages that draws the area for a certification when `certify`, for a
     /// signature otherwise, with its rectangle in `drag`.
     pub(crate) fn new(certify: bool, drag: &'a mut PageBoxDrag, placed: &'a [PlacedPage], rotation: u16, info: &'a DocInfo) -> Self {
+        drag.follow_hidden(placed, rotation);
         Self { drag, certify, placed, rotation, info, drawn: None }
     }
 
@@ -54,7 +55,7 @@ impl<'a> SignAreaTool<'a> {
 impl CanvasTool for SignAreaTool<'_> {
     fn press(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) -> ToolAction {
         match self.placed_at(pointer.pos) {
-            Some(placed) if self.drag.press(placed, pointer.pos) => ToolAction::Claimed,
+            Some(placed) if self.drag.press(placed, pointer.pos, self.rotation) => ToolAction::Claimed,
             _ => ToolAction::Ignored,
         }
     }

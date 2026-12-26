@@ -60,6 +60,9 @@ impl<'a> CropTool<'a> {
         page_size_of: impl Fn(usize) -> (f32, f32),
     ) -> Self {
         let sizes = placed.iter().map(|p| (p.page, page_size_of(p.page))).collect();
+        // The rectangle's start stays on the page point it began at while the page scrolls or
+        // zooms under a held drag, instead of on the screen point.
+        drag.follow(placed, rotation);
         Self { allowed, placed: placed.to_vec(), sizes, rotation, drag, done: None, open_boxes: None }
     }
 
@@ -89,7 +92,7 @@ impl CanvasTool for CropTool<'_> {
             self.open_boxes = Some(placed.page);
             return ToolAction::Done;
         }
-        if self.drag.press(placed, pointer.pos) { ToolAction::Claimed } else { ToolAction::Ignored }
+        if self.drag.press(placed, pointer.pos, self.rotation) { ToolAction::Claimed } else { ToolAction::Ignored }
     }
 
     fn drag(&mut self, pointer: &ToolPointer, _cx: &mut ToolContext<'_>) {

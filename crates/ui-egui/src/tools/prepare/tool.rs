@@ -289,7 +289,8 @@ impl CanvasTool for PrepareTool<'_> {
         let Some(placed) = self.placed.iter().find(|p| p.rect.contains(pointer.pos)).cloned() else { return ToolAction::Ignored };
         if self.tool.is_some() {
             let mut drag = PageBoxDrag::default();
-            drag.press(&placed, pointer.pos);
+            let rotation = transform_of(self.xforms, placed.page).map_or(0, |xf| xf.rot);
+            drag.press(&placed, pointer.pos, rotation);
             self.prepare.gesture = Gesture::Draw { drag, origin: pointer.pos };
             return ToolAction::Claimed;
         }
