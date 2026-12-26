@@ -907,6 +907,8 @@ impl Automation {
             "js_advance" => self.js_advance(&a)?,
             "js_document_scripts" => self.js_document_scripts(&a)?,
             "js_set_document_script" => self.js_set_document_script(&a)?,
+            "js_document_actions" => self.js_document_actions(&a)?,
+            "js_set_document_action" => self.js_set_document_action(&a)?,
             "js_enabled" => self.js_enabled(&a)?,
             "form_set_script" => self.form_set_script(&a)?,
             "form_merge_data" => self.form_merge_data(&a)?,

@@ -39,6 +39,60 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn document_action_scripts_can_be_authored_independently_and_undone() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 1);
+    let args = json!({"doc":doc.0});
+    let empty = json(&mut a, "js_document_actions", args.clone());
+    for event in ["will_close", "will_save", "did_save", "will_print", "did_print"] {
+        assert!(empty[event]["script"].is_null(), "{event}");
+        assert_eq!(empty[event]["chained_actions"], 0);
+    }
+    let source = "console.println('before save');";
+    let set = json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save","script":source}));
+    assert_eq!(set["will_save"]["script"], source);
+    assert_eq!(set["will_save"]["runs_in_pdfcraft"], true);
+    let out = a.session.run_document_actions(doc, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+    assert!(out.console.contains(&"before save".to_string()), "{out:?}");
+    json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save","script":source}));
+    json(&mut a, "edit_undo", args.clone());
+    assert!(json(&mut a, "js_document_actions", args.clone())["will_save"]["script"].is_null(), "a repeated assignment adds no undo step");
+    json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save"}));
+    json(&mut a, "edit_redo", args.clone());
+    assert_eq!(json(&mut a, "js_document_actions", args.clone())["will_save"]["script"], source, "removing an absent script preserves redo");
+    for (event, source) in [("will_print", "printSource"), ("did_save", "saveSource"), ("will_close", "closeSource"), ("did_print", "afterPrint")] {
+        let set = json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":event,"script":source}));
+        assert_eq!(set[event]["script"], source);
+        assert_eq!(set[event]["runs_in_pdfcraft"], event == "will_print");
+        assert_eq!(set["will_save"]["script"], "console.println('before save');");
+    }
+    let removed = json(&mut a, "js_set_document_action", json!({"doc":doc.0,"event":"will_save"}));
+    assert!(removed["will_save"]["script"].is_null());
+    assert_eq!(removed["did_save"]["script"], "saveSource");
+    json(&mut a, "edit_undo", args.clone());
+    assert_eq!(json(&mut a, "js_document_actions", args.clone())["will_save"]["script"], source);
+    assert!(a.call("js_set_document_action", &json!({"doc":doc.0,"event":"open","script":"1"})).is_err());
+}
+
+#[test]
+fn a_malformed_document_action_does_not_hide_or_block_the_other_triggers() {
+    let mut pdf = pdfcraft_cos::Document::open(Arc::new(numbered_pages(1))).unwrap();
+    let root = pdf.root().unwrap();
+    let mut aa = pdfcraft_cos::Dict::new();
+    aa.set(b"WS".to_vec(), pdfcraft_cos::Object::name("bad"));
+    pdf.update_dict(root, |d| d.set(b"AA".to_vec(), pdfcraft_cos::Object::Dict(aa))).unwrap();
+    let bytes = pdfcraft_cos::write_full(&pdf, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    let mut a = Automation::new();
+    let id = a.session.open("malformed-action.pdf", None, Arc::new(bytes), None).unwrap();
+    let set = json(&mut a, "js_set_document_action", json!({"doc":id.0,"event":"will_print","script":"console.println('ok');"}));
+    assert!(set["will_save"]["error"].is_string());
+    assert_eq!(set["will_print"]["script"], "console.println('ok');");
+    let listed = json(&mut a, "js_document_actions", json!({"doc":id.0}));
+    assert_eq!(listed["will_print"], set["will_print"]);
+    assert!(listed["will_save"]["error"].is_string());
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

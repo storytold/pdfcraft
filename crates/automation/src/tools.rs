@@ -1596,6 +1596,10 @@ pub fn tools() -> Vec<ToolDef> {
         t("js_set_document_script", "Edit a document JavaScript", "Add or replace the document-level JavaScript `name` with `script`, or delete it (script omitted). Undoable.")
             .cmd("tools.document_js")
             .with(schema(json!({ "doc": doc(), "name": { "type": "string", "minLength": 1 }, "script": { "type": "string" } }), &["doc", "name"])),
+        t("js_document_actions", "List document action scripts", "Inspect the primary actions of the catalog additional-action events will_close, will_save, did_save, will_print and did_print. Each includes its type, readable JavaScript, and the number of chained actions (null if unreadable or past the limit). A malformed trigger reports its error alongside the others. PdfCraft currently executes will_save and will_print; the others can be authored for supporting PDF readers.")
+            .ro().with(schema(json!({"doc":doc()}), &["doc"])),
+        t("js_set_document_action", "Edit a document action script", "Set or replace the primary JavaScript for a catalog additional-action event, preserving following actions. Omit script to remove the primary JavaScript and keep its continuation. A new script runs before an existing non-JavaScript primary action. Returns all catalog additional actions with current runtime support. Undoable.")
+            .with(schema(json!({"doc":doc(),"event":{"type":"string","enum":["will_close","will_save","did_save","will_print","did_print"]},"script":{"type":"string"}}), &["doc","event"])),
         t("form_set_script", "Set a field's JavaScript", "Field Properties ▸ Run custom script: set field's JavaScript for event keystroke, format, validate or calculate (the field's actions; calculated fields join the calculation order) or mouse_up (a button's action). Omit script to remove it. The scripts use Acrobat's object model (event.value, event.rc, getField, util.printf, …) and run when the field changes. Undoable.")
             .cmd("form.prepare")
             .with(schema(

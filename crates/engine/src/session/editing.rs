@@ -283,6 +283,11 @@ impl Session {
         let Some(edit) = prepare_ocr_text_edit(editor, &doc.info, edit) else {
             return Ok(None);
         };
+        if let Edit::SetCatalogActionScript { event, script } = &edit
+            && !pdfcraft_forms::catalog_action_script(&editor.cos, *event)?.needs_edit(script.as_deref())
+        {
+            return Ok(None);
+        }
         // Nothing to bake: leave undo history and the dirty flag alone.
         if matches!(&edit, Edit::FlattenFillSign) && !pdfcraft_annot::has_visible_fill_sign(&editor.cos) {
             return Ok(None);
