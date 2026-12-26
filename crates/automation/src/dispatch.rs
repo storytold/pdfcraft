@@ -319,7 +319,7 @@ impl Automation {
             "page_replace" => {
                 let pages = self.pages(&a, "pages")?;
                 let path = self.resolve(a.str("path")?, false)?;
-                let bytes = Arc::new(read_input(&path)?);
+                let bytes = Arc::new(read_input(self, &path)?);
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let src_pages = match a.opt_ints("from_pages")? {
                     Some(p) => one_based(&p)?,
@@ -527,7 +527,7 @@ impl Automation {
                         ),
                         "replace" => {
                             let path = self.resolve(a.str("path")?, false)?;
-                            let bytes = read_input(&path)?;
+                            let bytes = read_input(self, &path)?;
                             ImageEdit::Replace {
                                 name: path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
                                 bytes: Arc::new(bytes),
@@ -603,7 +603,7 @@ impl Automation {
             "text_font_import" => {
                 let page = self.page(&a)?;
                 let path = self.resolve(a.str("path")?, false)?;
-                let file = std::fs::File::open(&path).map_err(failed)?;
+                let file = self.open_input(&path, crate::file_access::Access::Read).map_err(failed)?;
                 use std::io::Read;
                 let mut bytes = Vec::new();
                 file.take((16 << 20) + 1).read_to_end(&mut bytes).map_err(failed)?;
@@ -808,7 +808,7 @@ impl Automation {
             "doc_rename_ink" => self.rename_ink(&a)?,
             "attachment_add" => {
                 let path = self.resolve(a.str("path")?, false)?;
-                let bytes = read_input(&path)?;
+                let bytes = read_input(self, &path)?;
                 let name = match a.opt_str("name")? {
                     Some(n) => n.to_string(),
                     None => path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default(),
