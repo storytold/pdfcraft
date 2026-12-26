@@ -51,7 +51,8 @@ pub struct FormNode {
     pub occur_max: Option<usize>,
     pub index: usize,
     pub children: Vec<FormNode>,
-    /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`.
+    /// Date-time fields: the display picture (see [`Field::display_picture`]), for
+    /// `formattedValue`. Other fields show their plain value, so they have none.
     pub display_picture: Option<String>,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
@@ -294,7 +295,8 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
-            display_picture: f.display_picture.clone(),
+            // Only a date-time field shows its value through the display picture.
+            display_picture: f.display_picture.clone().filter(|_| f.ui == crate::model::Ui::DateTimeEdit),
             props: Arc::clone(&f.common.props),
         }
     }

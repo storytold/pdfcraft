@@ -1800,6 +1800,24 @@ fn formatted_values_follow_date_display_pictures() {
     assert_eq!(crate::formatted_value("date(YYYYMMDD)", "2026-10-20"), None);
 }
 
+/// Only a date-time field shows its value through the display picture, so only it hands scripts a
+/// picture for `formattedValue`: a text field with the same picture shows, and gives, its value.
+#[test]
+fn only_date_time_fields_keep_a_display_picture_for_scripts() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="clock" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value><format><picture>time{h:MM A}</picture></format></field>
+ <field name="note" w="1in" h="0.3in"><ui><textEdit/></ui><value><text>14:05:29</text></value><format><picture>time{h:MM A}</picture></format></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), None]);
+}
+
 /// A field's `<format><picture>` is its display picture, kept apart from its `<ui>` edit
 /// picture; a field without one has none.
 #[test]
