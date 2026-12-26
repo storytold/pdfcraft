@@ -1065,7 +1065,11 @@ impl PdfCraftApp {
         // editable document (a NEW file) the choice promises.
         if editable && !automatic {
             self.ocr_verify.load(doc, guard, found);
-            self.ocr_verify.open = true;
+            let place = self.active.and_then(|index| self.place_of(index)).unwrap_or(match self.panes.focused {
+                crate::panes::Place::Detached(id) => crate::panes::Place::Detached(id),
+                crate::panes::Place::Main | crate::panes::Place::Second => crate::panes::Place::Main,
+            });
+            self.ocr_verify.open_in(place, self.mode);
             self.notify_tr("Review the recognition, then Accept to write the editable document");
             return;
         }

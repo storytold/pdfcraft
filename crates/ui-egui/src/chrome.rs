@@ -28,16 +28,21 @@ pub(crate) const HOME_ICON: &str = "home";
 ///
 /// The shell carries out every screen-mode change; the mode it ends the pass with goes back to the
 /// app, which does the presentation work in one place.
-pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     // Production's dialogs end with their buttons: no close x in the title row.
     craft::ui::dialog::set_close_button(ui.ctx(), false);
     let hidden = app.hidden_interface();
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
-    let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
+    let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app, place).is_none();
     // The view controls in a bar above the document (#5240): the bar is its own row, so it never covers the page.
     let controls_bar = window_ui && app.rail_controls_top && app.active_ids().is_some() && !app.full_screen_document();
-    let out = AppShell::new(WindowKey::main())
+    let window_key = match place {
+        Place::Main => WindowKey::main(),
+        Place::Second => WindowKey::new("split"),
+        Place::Detached(id) => WindowKey::new(format!("detached-{id}")),
+    };
+    let out = AppShell::new(window_key)
         .toast_alignment(egui::Align2::CENTER_BOTTOM)
         .screen_mode(Bind::given(app.screen_mode))
         // A presentation shows the page and nothing else, so no reveal brings the bars back.
@@ -45,7 +50,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         // macOS with a right-to-left system language puts the traffic lights at the right: the title bar mirrors
         // with them, Home beside the lights and the tabs reading from the right (production 4448ee940).
         .title_follows_lights(true)
-        .title_bar(|_| None, |ui, _, app: &mut PdfCraftApp| title_bar(app, ui))
+        .title_bar(|_| None, |ui, _, app: &mut PdfCraftApp| title_bar(app, ui, place))
         .top(Slot::new("modes").visible(modes_visible), |_| None, |ui, _, app: &mut PdfCraftApp| mode_bar::show(app, ui))
         .top(
             Slot::new("view-rail-top").visible(controls_bar),
@@ -67,7 +72,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             |_| None,
             |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
-        .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
+        .body(move |ui, _, app: &mut PdfCraftApp| window_body(app, ui, place))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
@@ -75,14 +80,14 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
 /// documents; the Combine files tab takes its own through its veil.
-fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let mut dropped = None;
     let pages = app.dock.layout().panel_state(&side_panels::PanelId::Pages) == craft::behavior::dock::PanelState::Front
         && !app.modal_open()
         && !app.palette_open
         && !app.full_screen_document()
         && !app.hidden_interface().window_ui
-        && !(app.mode == crate::Mode::AllTools && app.all_tools_full);
+        && !(app.mode == crate::Mode::AllTools && app.all_tools_full && app.all_tools_place == Some(place));
     let positional = app.active_ids().is_some_and(|(index, id)| {
         app.session.get(id).is_some_and(|doc| {
             doc.allows_assembly() && app.views.get(index).is_some_and(|view| view.organize || (pages && doc.read_only_reason.is_none()))
@@ -95,7 +100,7 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         if let Some(files) = files {
             dropped = Some(files.files.clone());
         }
-        side_panels::dock(app, ui);
+        side_panels::dock(app, ui, place);
     });
     if let Some(files) = dropped
         && !app.combine_showing()
@@ -115,7 +120,7 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// The title bar: Home, the document tabs and Open, then the community, shortcuts, theme and
 /// Preferences buttons. The window's caption buttons are the bar's own.
-fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let ctx = ui.ctx().clone();
     let (theme_icon, theme_label) = match app.theme_preference {
         ModeChoice::System => ("monitor", tl!("Use system setting")),
@@ -150,11 +155,11 @@ fn title_bar(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         })
         .show(ui, |ui, _| {
             let home = app.active.is_none() && !app.combine_showing();
-            if IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
+            if place == Place::Main && IconButton::new(IconId::new(HOME_ICON)).label(tl!("Home")).selected(home).show(ui).clicked() {
                 app.active = None;
                 app.combine_tab.focused = false;
             }
-            doc_tabs::strip(app, ui, Place::Main);
+            doc_tabs::strip(app, ui, place);
         })
         .output;
     // The current pin can report the move cursor under controls. Reuse the platform hit regions,

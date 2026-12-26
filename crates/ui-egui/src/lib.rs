@@ -465,6 +465,8 @@ pub struct PdfCraftApp {
     pub all_tools_expanded: bool,
     /// The All tools view fills the workspace (its sidebar's expand button).
     pub all_tools_full: bool,
+    /// The window where the expanded All tools view is open.
+    pub(crate) all_tools_place: Option<crate::panes::Place>,
     pub all_tools_query: String,
     /// The tab that showed when the expanded All tools view opened ([`Self::shown_tab`]). Another
     /// tab coming to the front (Home, a document, Combine files) puts the view away.
@@ -620,6 +622,8 @@ pub struct PdfCraftApp {
     pub os_events: Option<Box<dyn Fn()>>,
     /// The "save changes?" questions of a closing tab or a quit, asked one document at a time.
     pub(crate) close_guard: Option<craft::quit::CloseGuard<DocId>>,
+    /// Views a detached-window close guard must close, including duplicate views of one document.
+    pub(crate) close_guard_view_keys: Option<Vec<u64>>,
     /// The open `UnsavedChangesDialog` belonging to `close_guard`, kept across a frame panic.
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
     /// Original values and document revision for the editable Properties tabs.

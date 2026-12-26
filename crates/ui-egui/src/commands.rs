@@ -115,7 +115,10 @@ impl PdfCraftApp {
         }
         // The OCR Verify screen keeps the window's toolbars and owns F8 and Shift+F8 (the next
         // and previous word to review), so they don't show or hide the interface there.
-        if id == crate::viewer_prefs::TOGGLE && self.ocr_verify.open {
+        if id == crate::viewer_prefs::TOGGLE
+            && self.ocr_verify.open
+            && self.ocr_verify.shown_in_place.is_some_and(|place| self.ocr_verify_owner_matches(place))
+        {
             return;
         }
         if let Some(panel) = crate::menus::panel(&fired.command) {
@@ -902,7 +905,13 @@ impl PdfCraftApp {
             "ocr.recognize" => self.open_recognize_text(ctx),
             "ocr.enhance" => self.open_enhance_scan(ctx),
             "ocr.recognize_batch" => self.ocr_files_dialog(),
-            "ocr.correct" => self.ocr_verify.open = true,
+            "ocr.correct" => {
+                let place = match self.panes.focused {
+                    crate::panes::Place::Detached(id) => crate::panes::Place::Detached(id),
+                    crate::panes::Place::Main | crate::panes::Place::Second => crate::panes::Place::Main,
+                };
+                self.ocr_verify.open_in(place, self.mode);
+            }
             "edit.edit_text" => {
                 self.quick_tool = crate::QuickTool::EditText;
                 self.left = crate::LeftPanel::Tool("edit");

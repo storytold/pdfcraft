@@ -38,6 +38,8 @@ pub(crate) enum Action {
         tab: u64,
         down: bool,
     },
+    /// Move this tab into a new top-level document window.
+    Detach(u64),
 }
 
 /// Reveal a local file without opening it or changing document/Recent state. The file manager call
@@ -129,6 +131,10 @@ impl crate::PdfCraftApp {
                 if let Some(i) = self.tab_with_key(tab) {
                     self.split_tab(ctx, i, down);
                 }
+            }
+            Action::Detach(tab) => {
+                let position = ctx.input(|input| input.viewport().outer_rect.map(|rect| rect.center()));
+                self.detach_tabs(&[tab], tab, position);
             }
             Action::Reopen => {
                 #[cfg(not(target_arch = "wasm32"))]

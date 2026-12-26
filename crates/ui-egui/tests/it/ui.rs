@@ -2702,6 +2702,27 @@ fn dragging_a_tab_moves_it_and_keeps_the_same_document_active() {
 }
 
 #[test]
+fn dragging_a_tab_out_opens_a_window_with_the_same_document_view() {
+    use pdfcraft_ui_egui::panes::Place;
+
+    let mut h = three_tab_harness();
+    let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
+    let outside = h.ctx.viewport_rect().right_center() + egui::vec2(120.0, 0.0);
+    drag_named_tab(&mut h, "first.pdf", outside, true);
+    h.run_steps(2);
+
+    let detached_index = h.state().views.iter().position(|view| view.id == ids[0]).unwrap();
+    let Place::Detached(window) = h.state().views[detached_index].place() else { panic!("dragged tab stays in the main window") };
+    let detached = Place::Detached(window);
+    assert_eq!(h.state().tabs_in(detached).len(), 1);
+    assert_eq!(h.state().tabs_in(Place::Main).len(), 2);
+    assert_eq!(h.state().pane_front(detached), Some(detached_index));
+    let viewport = egui::ViewportId::from_hash_of(("pdfcraft-detached-document", window));
+    assert!(h.output().viewport_output.contains_key(&viewport), "the detached window is rendered");
+    assert_eq!(h.state().session.get(ids[0]).unwrap().bytes.as_slice(), FIXTURE);
+}
+
+#[test]
 fn a_tab_dropped_where_it_was_stays_and_a_click_still_selects_it() {
     let mut h = three_tab_harness();
     let ids: Vec<_> = h.state().views.iter().map(|view| view.id).collect();
