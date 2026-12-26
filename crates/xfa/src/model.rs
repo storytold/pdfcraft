@@ -642,6 +642,8 @@ pub struct Field {
     /// The field doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for one
     /// line, `vScrollPolicy="off"` for several): it takes no more text than it shows.
     pub no_scroll: bool,
+    /// Date fields with `picker="none"` take typed input without a host calendar.
+    pub no_date_picker: bool,
     /// The field must be filled in (`<validate nullTest="error">`).
     pub required: bool,
     pub caption: Option<Caption>,

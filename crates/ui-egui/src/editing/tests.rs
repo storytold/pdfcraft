@@ -627,6 +627,7 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
         selection: Default::default(),
         list_open: false,
         calendar_open: false,
+        calendar_generation: None,
     });
     view.session.pending_edit =
         Some(pdfcraft_engine::Edit::SetFieldValue { name: "qty".into(), value: pdfcraft_engine::FieldValue::Text("4500".into()) });

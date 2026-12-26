@@ -332,6 +332,7 @@ impl Layouter<'_> {
             items,
             no_scroll: f.no_scroll,
             display_date,
+            no_date_picker: f.no_date_picker,
             // `push` sets where it shows.
             views: Views::ALL,
             required: f.required,

@@ -907,6 +907,59 @@ fn date_fields_offer_a_calendar() {
     assert_eq!(value(&h, "due"), vec![format!("{nm:02}/15/{ny}")], "picked in the field's format");
 }
 
+#[test]
+fn xfa_date_picker_none_keeps_keyboard_editing_without_a_popup() {
+    let template = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><pageSet><pageArea name="page">
+<contentArea x="36pt" y="36pt" w="360pt" h="400pt"/><medium short="432pt" long="500pt"/>
+</pageArea></pageSet>
+<field name="typed" w="150pt" h="30pt"><ui><dateTimeEdit picker="none"/><picture>date{MM/DD/YYYY}</picture></ui></field>
+<field name="host" w="150pt" h="30pt"><ui><dateTimeEdit picker="host"/><picture>date{MM/DD/YYYY}</picture></ui></field>
+<field name="default" w="150pt" h="30pt"><ui><dateTimeEdit/><picture>date{MM/DD/YYYY}</picture></ui></field>
+</subform></template>"#;
+    let mut h = harness_with_bytes("date-picker.pdf", pdfcraft_xfa::fixtures::shell(template));
+    let (year, month, _) = h.state().session.today();
+    let month = ["January", "February", "March", "April", "May", "June", "July", "August", "September", "October", "November", "December"]
+        [(month - 1) as usize];
+    let calendar = format!("{month} {year}");
+
+    click_field(&mut h, "typed", 0);
+    assert!(h.query_by_label(&calendar).is_none(), "picker=none must not open the calendar");
+    assert!(h.query_by(|node| node.is_focused() && node.label().as_deref() == Some("typed")).is_some(), "typed field keeps focus");
+    h.event(egui::Event::Text("03/14/2025".into()));
+    h.run_steps(2);
+    assert!(h.query_by_label("March 2025").is_none());
+    h.key_press(egui::Key::Tab);
+    h.run_steps(4);
+    assert_eq!(value(&h, "typed"), ["03/14/2025"]);
+    assert!(h.query_by(|node| node.is_focused() && node.label().as_deref() == Some("host")).is_some(), "Tab moves to the next date field");
+    // Open each of the other date fields through its widget, as with ordinary PDF dates.
+    click_field(&mut h, "typed", 0);
+    click_field(&mut h, "host", 0);
+    h.get_by_label(&calendar);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    click_field(&mut h, "default", 0);
+    h.get_by_label(&calendar);
+
+    // A previous PdfCraft version can have saved the layout without the new picker key.
+    let doc = h.state().session.get(h.state().views[0].id).unwrap();
+    let obj = doc.form.iter().find(|f| f.name == "typed").unwrap().obj;
+    let mut cached = pdfcraft_cos::Document::open(doc.bytes.clone()).unwrap();
+    assert!(pdfcraft_xfa::existing_layout(&cached).is_some());
+    cached
+        .update_dict(obj, |d| {
+            d.remove(pdfcraft_xfa::DATE_PICKER_KEY);
+        })
+        .unwrap();
+    let bytes = pdfcraft_cos::write_full(&cached, &pdfcraft_cos::SaveOptions::default()).unwrap();
+    drop(h);
+    let mut reopened = harness_with_bytes("cached-date-picker.pdf", bytes);
+    click_field(&mut reopened, "typed", 0);
+    assert!(reopened.query_by_label("March 2025").is_none(), "old generated widgets still obey the template");
+    assert_eq!(value(&reopened, "typed"), ["03/14/2025"]);
+}
+
 /// The calendar used to keep the month it opened on, so a date typed while it was open showed
 /// only after leaving the field and coming back.
 #[test]

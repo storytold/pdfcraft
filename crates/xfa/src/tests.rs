@@ -4668,8 +4668,8 @@ fn date_fields_are_shown_through_their_display_picture() {
  <pageSet><pageArea name="page"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
  <field name="plain" w="2in" h="0.3in"><ui><dateTimeEdit/></ui><value><date/></value><format><picture>date{YYYYMMDD}</picture></format></field>
  <field name="long" w="3in" h="0.3in"><ui><dateTimeEdit/></ui><value><date/></value><format><picture>date{EEEE, MMMM D, YYYY}</picture></format></field>
- <field name="both" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{YYYYMMDD}|date{DDMMMYY}</picture></ui><value><date/></value><format><picture>date{YYYYMMMDD}</picture></format></field>
- <field name="none" w="2in" h="0.3in"><ui><dateTimeEdit/><picture>date{DD/MM/YYYY}</picture></ui><value><date/></value></field>
+ <field name="both" w="2in" h="0.3in"><ui><dateTimeEdit picker="host"/><picture>date{YYYYMMDD}|date{DDMMMYY}</picture></ui><value><date/></value><format><picture>date{YYYYMMMDD}</picture></format></field>
+ <field name="none" w="2in" h="0.3in"><ui><dateTimeEdit picker="none"/><picture>date{DD/MM/YYYY}</picture></ui><value><date/></value></field>
 </subform>
 </template>
 </xdp:xdp>
@@ -4690,6 +4690,10 @@ fn date_fields_are_shown_through_their_display_picture() {
         let a = doc.resolve(aa.get(k).unwrap()).as_dict().unwrap().clone();
         doc.resolve(a.get(b"JS").unwrap()).as_string().unwrap().to_text()
     };
+    for (name, enabled) in [("plain", true), ("both", true), ("none", false)] {
+        let field = &fields.iter().find(|(n, _)| n == name).unwrap().1;
+        assert_eq!(field.get(DATE_PICKER_KEY), Some(&Object::Bool(enabled)), "{name}");
+    }
     assert_eq!(action("plain", b"F"), r#"AFDate_FormatEx("yyyymmdd");"#);
     assert_eq!(action("plain", b"K"), r#"AFDate_KeystrokeEx("yyyy-mm-dd");"#, "typed in the default edit pattern");
     assert_eq!(action("long", b"F"), r#"AFDate_FormatEx("dddd, mmmm d, yyyy");"#);
@@ -4774,6 +4778,7 @@ fn taking_the_xfa_out_types_dates_as_they_show() {
     assert_eq!(action("dayFirst", b"F"), r#"AFDate_FormatEx("mm/dd/yyyy");"#);
     assert_eq!(value("dayFirst"), "10/18/2016");
     assert!(!field("dayFirst").contains(DATE_KEY), "the private mark goes as before");
+    assert!(!field("dayFirst").contains(DATE_PICKER_KEY), "the calendar mark goes too");
     // Typed and shown alike: the layout already holds its value in that pattern.
     assert_eq!((action("same", b"K"), value("same")), (r#"AFDate_KeystrokeEx("dd/mm/yyyy");"#.to_string(), "18/10/2016".to_string()));
 }

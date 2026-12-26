@@ -890,6 +890,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),
+        no_date_picker: ui_el.is_some_and(|e| e.tag_name().name() == "dateTimeEdit" && e.attribute("picker") == Some("none")),
         caption: parse_caption(child(n, "caption"), warnings),
         value: parse_value(value_el, warnings),
         items,

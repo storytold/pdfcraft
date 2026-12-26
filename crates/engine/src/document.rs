@@ -809,6 +809,33 @@ impl Document {
         Some(form_appearance::text_box(cos, f, w))
     }
 
+    /// Whether a date field should offer the calendar. XFA fields can explicitly opt out.
+    pub fn field_date_picker_enabled(&self, field: &pdfcraft_forms::Field) -> bool {
+        if self.info.xfa.is_none() {
+            return true;
+        }
+        let Some(editor) = &self.editor else { return true };
+        let cos = &editor.cos;
+        let object = cos.get(field.obj);
+        let Some(dict) = object.as_dict() else { return true };
+        if let Some(value) = dict.get(pdfcraft_xfa::DATE_PICKER_KEY).map(|v| cos.resolve(v))
+            && let pdfcraft_cos::Object::Bool(enabled) = value.as_ref()
+        {
+            return *enabled;
+        }
+        // Older saved layouts and mapped static fields do not have the private marker.
+        let som = dict
+            .get(pdfcraft_xfa::SOM_KEY)
+            .map(|v| cos.resolve(v))
+            .and_then(|v| v.as_string().map(|s| s.to_text()))
+            .unwrap_or_else(|| field.name.clone());
+        let disabled = |tpl: &pdfcraft_xfa::model::Template| pdfcraft_xfa::field_no_date_picker(tpl, &som);
+        !match self.xfa_template.as_deref() {
+            Some(tpl) => disabled(tpl),
+            None => pdfcraft_xfa::template_of(cos).ok().is_some_and(|tpl| disabled(&tpl)),
+        }
+    }
+
     /// Filling in form fields is allowed (Table 22, bits 6 and 9).
     pub fn allows_form_filling(&self) -> bool {
         self.editable() && self.permissions().is_none_or(|p| p.fill_forms())

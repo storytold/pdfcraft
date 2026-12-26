@@ -439,7 +439,13 @@ pub(crate) fn show(
     let picked = if combo { super::choice_list(ui, f, rect, zoom, &mut focus.list_open) } else { None };
     let list_closed = combo && !types && was_open && !focus.list_open;
     let date = match &f.actions.format {
-        pdfcraft_engine::form_scripts::Format::Date(fmt) if types => super::calendar(ui, rect, &focus.text, fmt, today, &mut focus.calendar_open),
+        pdfcraft_engine::form_scripts::Format::Date(fmt) if types => {
+            if focus.calendar_open && doc.info.xfa.is_some() && focus.calendar_generation != Some(doc.edit_generation()) {
+                focus.calendar_open = doc.field_date_picker_enabled(f);
+                focus.calendar_generation = Some(doc.edit_generation());
+            }
+            super::calendar(ui, rect, &focus.text, fmt, today, &mut focus.calendar_open)
+        }
         _ => None,
     };
     if let Some(i) = picked {

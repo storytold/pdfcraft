@@ -845,6 +845,11 @@ pub fn template_of(doc: &Document) -> Result<Template, XfaError> {
     Ok(tpl)
 }
 
+/// Whether the date field at this SOM path explicitly suppresses the host calendar.
+pub fn field_no_date_picker(tpl: &Template, som: &str) -> bool {
+    crate::data::template_field(tpl, som).is_some_and(|f| f.no_date_picker)
+}
+
 /// Whether the template field at `som` is multiline text without a fixed height.
 /// A change to its value can require a new layout, including new continuation pages.
 pub fn field_grows_with_text(tpl: &Template, som: &str) -> bool {

@@ -104,12 +104,13 @@ pub use data::{
 pub use layout::{Action, BorderShape, Form, Item, MAX_PAGES, Page, Widget, WidgetKind, formatted_value, layout};
 pub use packets::{Encoding, Packets, decode as decode_packet, encode as encode_packet, read_packets};
 pub use parse::{measure, numbers_pages, parse};
-pub use pdf::{AREA_KEY, CLICK_KEY, DATE_KEY, LAYOUT_KEY, NODE_KEY, SOM_KEY, Stripped, XfaShape, existing_layout, strip, xfa_shape};
+pub use pdf::{AREA_KEY, CLICK_KEY, DATE_KEY, DATE_PICKER_KEY, LAYOUT_KEY, NODE_KEY, SOM_KEY, Stripped, XfaShape, existing_layout, strip, xfa_shape};
 pub use picture::typed_date;
 pub use script::{
     FormNode, LiveForm, MAX_FORM_NODES, NodeKind, OVERRIDES_KEY, Overrides, ScriptEvent, apply_overrides, data_of, embedded_fields,
-    field_grows_with_text, field_is_embedded, field_objects_by_som, fields_by_som, form_tree, form_tree_paged, has_focus_scripts, has_scripts,
-    overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default, set_overrides, template_of,
+    field_grows_with_text, field_is_embedded, field_no_date_picker, field_objects_by_som, fields_by_som, form_tree, form_tree_paged,
+    has_focus_scripts, has_scripts, overrides, page_area_uses, path_is_drawn, path_is_embedded, refresh_value, rerender, reset_default,
+    set_overrides, template_of,
 };
 
 #[derive(Debug, thiserror::Error)]
