@@ -226,3 +226,265 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     let mut work = stray.clone();
     paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
 }
+
+/// Text in a Type 3 font without resources of its own (as pdfTeX, Ghostscript and matplotlib
+/// write them), pasted onto a page whose names differ (#8476): its glyphs name no resource, so
+/// renaming the page's font under another name changes nothing they draw, and the paste draws
+/// the same. A glyph that names a renamed resource would find the page's, so that is refused.
+#[test]
+fn type3_text_pastes_under_renamed_resources_unless_its_glyphs_name_them() {
+    for (glyph, pastes) in [("1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f", true), ("1000 0 0 0 1000 1000 d1 /GS0 gs 0 0 1000 1000 re f", false)] {
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> /ExtGState << /GS0 << /ca 0.5 >> >> >> >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> /ExtGState << /GS0 << /ca 1 >> >> >> >>".into(),
+            stream("BT /F1 20 Tf 20 200 Td (aaa) Tj ET"),
+            stream(""),
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 9 0 R >> \
+             /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+                .into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+            stream(glyph),
+        ]);
+        let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+        let copied = copy_objects(&doc, 0, &all).unwrap();
+        let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+        assert_eq!(pasted.is_ok(), pastes, "{glyph}: {pasted:?}");
+        if pastes {
+            let area = [copied.rect[0] - 2.0, copied.rect[1] - 2.0, copied.rect[2] + 2.0, copied.rect[3] + 2.0];
+            let before = pixels(&render(&doc, 0), area, [0.0, 0.0]);
+            assert!(before.chunks(4).any(|p| p != [255, 255, 255, 255]), "the glyphs are drawn");
+            assert_eq!(before, pixels(&render(&doc, 1), area, [0.0, 0.0]), "the paste draws the same pixels");
+        }
+    }
+}
+
+/// A Type 3 font whose `/Resources` is `null` has none of its own: the renderer draws its glyphs
+/// with the page's, so a glyph that names a renamed resource is refused, as with no entry at all.
+#[test]
+fn type3_text_with_null_resources_inherits_the_pages() {
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> /ExtGState << /GS0 << /ca 0.5 >> >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> /ExtGState << /GS0 << /ca 1 >> >> >> >>".into(),
+        stream("BT /F1 20 Tf 20 200 Td (aaa) Tj ET"),
+        stream(""),
+        "<< /Type /Font /Subtype /Type3 /Resources null /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 9 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+            .into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        stream("1000 0 0 0 1000 1000 d1 /GS0 gs 0 0 1000 1000 re f"),
+    ]);
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+    let copied = copy_objects(&doc, 0, &all).unwrap();
+    let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+    assert!(matches!(&pasted, Err(EditError::Invalid(why)) if why.contains("uses its resources")), "{pasted:?}");
+}
+
+/// Artwork without resources of its own, copied without any text that names its font: the copy
+/// still brings the font the artwork looks up in the page's resources. Pasted onto a page that
+/// shares that font as /F1, only the artwork's own entry is renamed, which its content doesn't
+/// name, so it draws the same; where the page's /F1 is another font, the paste is refused rather
+/// than drawn with it.
+#[test]
+fn a_copy_brings_the_resources_inheriting_artwork_names() {
+    for (fonts, pastes) in [("/Font << /F1 7 0 R >>", true), ("/Font << /F1 8 0 R >>", false)] {
+        let art = "BT /F1 20 Tf 0 5 Td (Art) Tj ET";
+        let mut doc = pdf(&[
+            "<< /Type /Catalog /Pages 2 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> /XObject << /Art 9 0 R >> >> >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << {fonts} >> >>"),
+            stream("q 1 0 0 1 20 100 cm /Art Do Q"),
+            stream(""),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+            format!("<< /Type /XObject /Subtype /Form /BBox [0 0 100 30] /Length {} >>\nstream\n{art}\nendstream", art.len()),
+        ]);
+        let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+        let copied = copy_objects(&doc, 0, &all).unwrap();
+        let font = copied.resources.get(b"Font").and_then(Object::as_dict).and_then(|f| f.get(b"F1")).cloned();
+        assert_eq!(font, Some(Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))), "{:?}", copied.resources);
+        let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+        assert_eq!(pasted.is_ok(), pastes, "{fonts}: {pasted:?}");
+        if pastes {
+            let area = [15.0, 95.0, 125.0, 135.0];
+            let before = pixels(&render(&doc, 0), area, [0.0, 0.0]);
+            assert!(before.chunks(4).any(|p| p != [255, 255, 255, 255]), "the artwork is drawn");
+            assert_eq!(before, pixels(&render(&doc, 1), area, [0.0, 0.0]), "the paste draws the same pixels");
+        }
+    }
+}
+
+/// A graphics state's soft mask whose group form has no resources of its own looks names up in
+/// the page's, as a nested form does: the copy brings the font the mask draws with, and a page
+/// whose /F1 is another font refuses the paste instead of masking with that font.
+#[test]
+fn a_copy_brings_the_resources_a_soft_mask_group_names() {
+    let mask = "BT /F1 40 Tf 0 0 Td (M) Tj ET";
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R /F2 7 0 R >> /ExtGState << /GS0 9 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> >> >>".into(),
+        stream("q /GS0 gs BT /F2 30 Tf 20 20 Td (Masked) Tj ET Q"),
+        stream(""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        "<< /Type /ExtGState /SMask << /Type /Mask /S /Luminosity /G 10 0 R >> >>".into(),
+        format!(
+            "<< /Type /XObject /Subtype /Form /BBox [0 0 300 300] /Group << /S /Transparency /CS /DeviceGray >> /Length {} >>\nstream\n{mask}\nendstream",
+            mask.len()
+        ),
+    ]);
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+    let copied = copy_objects(&doc, 0, &all).unwrap();
+    let font = copied.resources.get(b"Font").and_then(Object::as_dict).and_then(|f| f.get(b"F1")).cloned();
+    assert_eq!(font, Some(Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))), "{:?}", copied.resources);
+    let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+    assert!(matches!(&pasted, Err(EditError::Invalid(why)) if why.contains("uses its resources")), "{pasted:?}");
+}
+
+/// A graphics state's `/Font` selects a font as `Tf` does: a Type 3 font there without resources
+/// of its own draws its glyphs with the page's, so the copy brings the font a glyph names, and a
+/// page whose /F1 is another font refuses the paste instead of drawing the glyph with it.
+#[test]
+fn a_copy_brings_the_resources_a_graphics_state_font_names() {
+    let glyph = "1000 0 0 0 1000 1000 d1 BT /F1 800 Tf 0 0 Td (g) Tj ET";
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R /F2 7 0 R >> /ExtGState << /GS0 << /Font [9 0 R 20] >> >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> >> >>".into(),
+        stream("q /GS0 gs BT /F2 20 Tf 20 200 Td (aaa) Tj ET Q"),
+        stream(""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 10 0 R >> \
+         /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+            .into(),
+        stream(glyph),
+    ]);
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+    let copied = copy_objects(&doc, 0, &all).unwrap();
+    let font = copied.resources.get(b"Font").and_then(Object::as_dict).and_then(|f| f.get(b"F1")).cloned();
+    assert_eq!(font, Some(Object::Ref(pdfcraft_cos::ObjRef::new(7, 0))), "{:?}", copied.resources);
+    let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+    assert!(matches!(&pasted, Err(EditError::Invalid(why)) if why.contains("uses its resources")), "{pasted:?}");
+}
+
+/// When the items that inherit the page's resources draw more than can be read, the names they
+/// use aren't all known, so the copy takes every resource of the page rather than some.
+#[test]
+fn a_copy_takes_every_resource_when_inherited_names_cant_all_be_read() {
+    let glyphs = 1100;
+    // The first glyph is `a`, which the text shows.
+    let procs: String = (0..glyphs).map(|g| format!("/{} {} 0 R ", if g == 0 { "a".to_string() } else { format!("g{g}") }, 10 + g)).collect();
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /T3 5 0 R /Other 6 0 R >> >> >>".into(),
+        stream("BT /T3 20 Tf 20 200 Td (a) Tj ET"),
+        format!(
+            "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << {procs}>> \
+             /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] >>"
+        ),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        "<< >>".into(),
+        "<< >>".into(),
+        "<< >>".into(),
+    ];
+    objs.extend((0..glyphs).map(|_| stream("1000 0 0 0 1000 1000 d1 0 0 1000 1000 re f")));
+    let doc = pdf(&objs);
+    let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
+    let copied = copy_objects(&doc, 0, &all).unwrap();
+    let fonts = copied.resources.get(b"Font").and_then(Object::as_dict).cloned().unwrap_or_default();
+    assert!(fonts.get(b"Other").is_some(), "{fonts:?}");
+}
+
+/// A colour space written as an array names a resource in the space it inherits: `[/Indexed /MyCS …]`,
+/// `[/Pattern /MyCS]`, and an inline image's `/CS` array. Copied and pasted onto a page that already
+/// uses that name, the array points at the renamed resource. A device name in the same kind of array
+/// stays, even when the page also has a resource of that name (#8476).
+#[test]
+fn a_colour_space_array_pastes_under_the_renamed_resource() {
+    let source = "[/Indexed /MyCS 1 <0000FF>] cs [/Pattern /MyCS] CS [/Indexed /DeviceRGB 0 <FF>] cs \
+                  /DeviceRGB cs BT /F1 24 Tf 20 100 Td (Copied) Tj ET";
+    let mut doc = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 5 0 R /Resources << /Font << /F1 7 0 R >> /ColorSpace << /MyCS 9 0 R /DeviceRGB 11 0 R >> >> >>"
+            .into(),
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R /Resources << /Font << /F1 8 0 R >> /ColorSpace << /MyCS 10 0 R /DeviceRGB 12 0 R >> >> >>"
+            .into(),
+        stream(source),
+        stream(""),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),
+        "[/Lab << /WhitePoint [0.9642 1 0.8249] >>]".into(),
+        "[/DeviceGray]".into(),
+        "[/CalGray << /WhitePoint [0.9505 1 1.089] >>]".into(),
+        "[/CalRGB << /WhitePoint [0.9505 1 1.089] >>]".into(),
+    ]);
+    let text = target(&doc, 0, |o| o.text.as_deref() == Some("Copied"));
+    let mut copied = copy_objects(&doc, 0, &[text]).unwrap();
+    let mine = copied.resources.get(b"ColorSpace").and_then(Object::as_dict).cloned().unwrap_or_default();
+    assert_eq!(mine.get(b"MyCS"), Some(&Object::Ref(pdfcraft_cos::ObjRef::new(9, 0))), "the copy brings the space the array names: {mine:?}");
+    // The inline image is part of the copied content, with the same inherited name in its /CS array.
+    copied.content.extend_from_slice(b"\nBI /W 1 /H 1 /CS [/Indexed /MyCS 1 <0000FF>] /BPC 8 ID \x00 EI\n");
+    paste_objects(&mut doc, 1, &copied, [0.0, 0.0]).unwrap();
+
+    let page = pdfcraft_model::pages(&doc).into_iter().nth(1).unwrap();
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap());
+    let refs = match &*contents {
+        Object::Array(a) => a.clone(),
+        other => vec![other.clone()],
+    };
+    let mut ops = Vec::new();
+    for r in &refs {
+        if let Object::Stream(s) = &*doc.resolve(r) {
+            ops.extend(pdfcraft_content::parse(&s.decoded().unwrap()).ops);
+        }
+    }
+    let spaces = doc.resolve(page.dict.get(b"Resources").unwrap()).as_dict().unwrap().get(b"ColorSpace").cloned().unwrap();
+    let spaces = doc.resolve(&spaces).as_dict().cloned().unwrap();
+    let resolves_to_source = |name: &[u8]| {
+        spaces.get(name).map(|v| doc.resolve(v).as_ref().clone()) == Some(doc.resolve(&Object::Ref(pdfcraft_cos::ObjRef::new(9, 0))).as_ref().clone())
+    };
+    let mut indexed = Vec::new();
+    let mut pattern = Vec::new();
+    let mut inline = Vec::new();
+    for op in &ops {
+        if matches!(op.op.as_slice(), b"cs" | b"CS")
+            && let Some(Object::Array(a)) = op.operands.last()
+        {
+            let family = a.first().and_then(Object::as_name);
+            let base = a.get(1).and_then(Object::as_name).map(<[u8]>::to_vec);
+            match family {
+                Some(b"Indexed") => indexed.push(base),
+                Some(b"Pattern") => pattern.push(base),
+                other => panic!("family name rewritten: {other:?}"),
+            }
+        }
+        if let Some((d, _)) = &op.inline
+            && let Some(Object::Array(a)) = d.get(b"CS").or_else(|| d.get(b"ColorSpace"))
+        {
+            assert_eq!(a.first().and_then(Object::as_name), Some(b"Indexed".as_ref()), "the inline image's family name stays");
+            inline.push(a.get(1).and_then(Object::as_name).map(<[u8]>::to_vec));
+        }
+    }
+    assert_eq!(indexed.len(), 2, "both Indexed arrays were pasted: {indexed:?}");
+    let mycs = indexed.iter().find_map(|b| b.as_deref().filter(|n| *n != b"DeviceRGB")).unwrap();
+    assert_ne!(mycs, b"MyCS", "the inherited name was renamed");
+    assert!(resolves_to_source(mycs), "the array points at the copied colour space, not the page's");
+    assert!(indexed.iter().any(|b| b.as_deref() == Some(b"DeviceRGB")), "a device name in the array is not a resource: {indexed:?}");
+    assert_eq!(pattern, vec![Some(mycs.to_vec())], "the Pattern array's base is the same renamed resource");
+    assert_eq!(inline, vec![Some(mycs.to_vec())], "the inline image's /CS array uses the renamed resource");
+    assert_eq!(
+        spaces.get(b"MyCS").map(|v| doc.resolve(v).as_ref().clone()),
+        Some(doc.resolve(&Object::Ref(pdfcraft_cos::ObjRef::new(10, 0))).as_ref().clone()),
+        "the page's own MyCS is left as it was"
+    );
+}
