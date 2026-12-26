@@ -32,7 +32,9 @@ for s in signatures(&doc, &bytes, &trust) {                                // li
   responses and TSTInfo tokens (size-capped, imprint- and signature-checked). `sign_with_timestamp`
   attaches the TSA's token as an unsigned attribute over the signature value; the transport is
   the caller's (`TimestampAuthority` — this crate never opens a socket). Validation verifies
-  embedded tokens; when the TSA chains to the trust store it reports the trusted time in
+  embedded tokens; when the TSA is trusted for timestamps (`TrustStore::tsas`) or chains to a
+  root the user trusts (`TrustStore::certs`), and its certificate is issued for time stamping and
+  was valid when it stamped, it reports the trusted time in
   `SignatureInfo::timestamp_time`, which then anchors certificate-validity and revocation
   checks. An untrusted TSA's time is reported as an unverified timestamp and never used as the
   validation time (the signer's claimed time is). `timestamp::respond` is the TSA-side signer behind the
@@ -114,11 +116,15 @@ needs a prompt to open is listed and asks at signing (issue #179).
 - **Weak algorithms still validate, and say so.** SHA-1 and RIPEMD-160 signatures are common in
   documents signed years ago, so they validate (new signatures never use SHA-1), but the signature's
   details say that the algorithm is weak and shouldn't be relied on.
-- **Trust is the user's decision.** Only the user's own list (`TrustStore::certs`) is trusted by
-  default. A trust list the user loads from a file (`sign_trust eu_trusted_list`, the EU Trusted
-  Lists' qualified CAs, say) is kept apart from it (`TrustStore::lists`), off until loaded, and
-  named in the details when it vouches. Nothing of the kind is embedded. A list vouches for
-  signers, never for a time-stamp authority: trusted time comes from the user's own certificates.
+- **Trust is the user's decision.** Only the user's own lists are trusted by default, each for one
+  thing: roots (`TrustStore::certs`), which vouch for what they may issue; signers
+  (`TrustStore::signers`), each trusting only the signatures made with exactly that certificate;
+  and timestamp authorities (`TrustStore::tsas`), each trusting only the timestamps it signs. A trust
+  list the user loads from a file (`sign_trust eu_trusted_list`, the EU Trusted Lists' qualified
+  CAs, say) is kept apart from them (`TrustStore::lists`), off until loaded, and named in
+  the details when it vouches. Nothing of the kind is embedded. A list vouches for signers, never
+  for a time-stamp authority: trusted time comes from the user's own roots and timestamp
+  authorities.
 - **Not Adobe's list.** Adobe's AATL is not used: Adobe-authored data outside the closed list in
   AGENTS.md §1.1 needs the owner's explicit approval, and the EU Trusted Lists (and, planned, the
   operating system's store) cover the same ground. A signer that chains only to an AATL root stays

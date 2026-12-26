@@ -2929,6 +2929,77 @@ fn a_document_timestamp_held_by_a_signature_field_is_checked_as_a_timestamp() {
     assert!(s.details.iter().any(|d| d.message.contains("since the timestamp was applied")), "{:?}", s.details);
 }
 
+/// #6758: a certificate trusted as a signer only is not a timestamp authority, even one issued
+/// for time stamping: neither a document timestamp nor a signature's embedded token from it is
+/// trusted time. Trusted as a root, the same authority is.
+#[test]
+fn a_trusted_signer_is_not_a_trusted_timestamp_authority() {
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
+    let as_signer = TrustStore { signers: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    let stamped = fixture_timestamped_in_a_field(&tsa);
+    let s = signatures(&open(&stamped), &stamped, &as_signer).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let signed = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &opts(), &tsa).unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], signers: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!((s.status, s.timestamp_time), (Status::Valid, None), "{:?}", s.details);
+    // As a root, the same authority's time is trusted.
+    let trust = TrustStore { certs: vec![id.certificate.clone(), tsa.id.certificate.clone()], ..TrustStore::default() };
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!(s.timestamp_time, Some(tsa.time), "{:?}", s.details);
+}
+
+/// #6786: a certificate trusted as a timestamp authority only gives trusted time, for a document
+/// timestamp and for a signature's embedded token, and nothing else: a signature made with it
+/// stays Unknown, though the same certificate trusted as a signer makes it Valid.
+#[test]
+fn a_certificate_trusted_for_timestamps_only_gives_trusted_time_and_nothing_else() {
+    let tsa = TestTsa { id: tsa_id(), time: Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 } };
+    let as_tsa = TrustStore { tsas: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    let stamped = fixture_timestamped_in_a_field(&tsa);
+    let s = signatures(&open(&stamped), &stamped, &as_tsa).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(tsa.time)), "{:?}", s.details);
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let signed = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &opts(), &tsa).unwrap();
+    let trust = TrustStore { signers: vec![id.certificate.clone()], tsas: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+    let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+    assert_eq!((s.status, s.timestamp_time), (Status::Valid, Some(tsa.time)), "{:?}", s.details);
+    // A certificate issued for time stamping and for signing documents, trusted for timestamps
+    // only, is not a trusted signer.
+    let both = tsa_id_with(&["1.3.6.1.5.5.7.3.8", "1.3.6.1.5.5.7.3.36"]);
+    let signed_by_tsa = pdfcraft_sign::sign(&open(&fixture()), &both, &opts()).unwrap();
+    let check = |trust: &TrustStore| signatures(&open(&signed_by_tsa), &signed_by_tsa, trust).into_iter().find(|s| s.signed).unwrap();
+    let s = check(&TrustStore { tsas: vec![both.certificate.clone()], ..TrustStore::default() });
+    assert_eq!(s.status, Status::Unknown, "trusted for timestamps only: {:?}", s.details);
+    let s = check(&TrustStore { signers: vec![both.certificate.clone()], ..TrustStore::default() });
+    assert_eq!(s.status, Status::Valid, "the same certificate trusted as a signer: {:?}", s.details);
+}
+
+/// #6788 review: a timestamp-only entry makes trusted time only from a certificate issued for time
+/// stamping and valid when it stamped. Trusted for timestamps, one without that usage, or one that
+/// stamped outside its validity, leaves a document timestamp short of Valid and a signature's
+/// embedded token untrusted.
+#[test]
+fn a_timestamp_only_entry_needs_the_time_stamping_usage_and_validity() {
+    let at = Time { year: 2026, month: 10, day: 6, hour: 12, minute: 0, second: 0 };
+    let before = Time { year: 2020, month: 1, day: 1, hour: 0, minute: 0, second: 0 };
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    for (tsa, why) in [
+        (TestTsa { id: tsa_id_with(&["1.3.6.1.5.5.7.3.36"]), time: at }, "not issued for time stamping"),
+        (TestTsa { id: tsa_id(), time: before }, "stamped before its validity"),
+    ] {
+        let as_tsa = TrustStore { tsas: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+        let stamped = fixture_timestamped_in_a_field(&tsa);
+        let s = signatures(&open(&stamped), &stamped, &as_tsa).into_iter().find(|s| s.signed).unwrap();
+        assert_ne!(s.status, Status::Valid, "{why}: {:?}", s.details);
+        let signed = pdfcraft_sign::sign_with_timestamp(&open(&fixture()), &id, &opts(), &tsa).unwrap();
+        let trust = TrustStore { signers: vec![id.certificate.clone()], tsas: vec![tsa.id.certificate.clone()], ..TrustStore::default() };
+        let s = signatures(&open(&signed), &signed, &trust).into_iter().find(|s| s.signed).unwrap();
+        assert_eq!(s.timestamp_time, None, "{why}: {:?}", s.details);
+    }
+}
+
 /// A trusted timestamp authority whose certificate was not yet valid when it stamped proves
 /// nothing: the field timestamp stays Unknown, never Valid.
 #[test]

@@ -137,7 +137,8 @@ impl PdfCraftApp {
 
     /// The user's persistent state as the typed settings the store writes. Local only.
     pub fn settings_snapshot(&self) -> PdfCraftSettings {
-        let trusted: Vec<String> = self.session.trusted_certificates().iter().map(pdfcraft_engine::sign::x509::to_pem).collect();
+        let pems =
+            |certs: &[pdfcraft_engine::sign::Certificate]| Some(certs.iter().map(pdfcraft_engine::sign::x509::to_pem).collect::<Vec<String>>());
         let d = &self.print_draft;
         let size = d.paper_size();
         let layout = settings::Layout {
@@ -255,7 +256,12 @@ impl PdfCraftApp {
             digital_ids: Some(
                 self.digital_ids.iter().filter(|e| !e.path.starts_with("keychain:") && !e.path.starts_with("windows:")).cloned().collect(),
             ),
-            trusted: Some(trusted),
+            // Trust by what it is for (#6758, #6786). The unscoped list of earlier releases is
+            // migrated when read and written as `None`, so saving removes it.
+            trusted: None,
+            trusted_roots: pems(self.session.trusted_certificates()),
+            trusted_signers: pems(self.session.trusted_signers()),
+            trusted_tsas: pems(self.session.trusted_tsas()),
             custom_stamps: json_text(&stamps_ui::encode(&self.custom_stamps)),
             actions: json_text(&actions_ui::encode(&self.custom_actions)),
             javascript: Some(self.session.javascript()),
@@ -686,9 +692,54 @@ impl PdfCraftApp {
         if let Some(on) = s.javascript {
             self.session.set_javascript(on);
         }
-        if let Some(pems) = &s.trusted {
-            let certs = pems.iter().filter_map(|p| pdfcraft_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect();
-            self.apply_trusted_certificates(certs);
+        self.apply_trust_settings(s);
+    }
+
+    /// The user's trusted certificates, by what each is trusted for (#6758, #6786). Loaded trust
+    /// lists are not settings and stay as they are.
+    ///
+    /// Releases before scoped trust kept one list, `trusted`, whose every entry was a root. Its
+    /// entries are migrated, wherever they come from (0.23's `config.toml` or the older `app.ron`
+    /// import), into the narrow scopes each can be used for, never as a root: one issued for time
+    /// stamping becomes a trusted timestamp authority, so the timestamps it made stay trusted time;
+    /// one that can sign documents becomes a trusted signer, so a signature made with it stays
+    /// valid; one that can do both becomes both. One that can do neither (an issuing authority)
+    /// becomes a signer entry, which keeps it listed but makes nothing valid. What an entry no
+    /// longer does is vouch: a signature or timestamp made with a certificate it issued is no
+    /// longer trusted until the user trusts it as a root. When the scoped lists are there too
+    /// (written by this release, then the file went back to a 0.23 build that added `trusted`),
+    /// both are kept: the scoped lists as they are, and the old entries migrated into them. Nothing
+    /// is lost, and no old entry becomes a root.
+    fn apply_trust_settings(&mut self, s: &settings::Signature) {
+        let read = |pems: &Option<Vec<String>>| -> Option<Vec<pdfcraft_engine::sign::Certificate>> {
+            pems.as_ref()
+                .map(|pems| pems.iter().filter_map(|p| pdfcraft_engine::sign::x509::load_certificates(p.as_bytes()).ok()).flatten().collect())
+        };
+        let (roots, signers, tsas, legacy) = (read(&s.trusted_roots), read(&s.trusted_signers), read(&s.trusted_tsas), read(&s.trusted));
+        if roots.is_none() && signers.is_none() && tsas.is_none() && legacy.is_none() {
+            return;
         }
+        // A scope the settings leave out keeps what the app trusts, as any absent setting does; one
+        // they give, even empty, replaces it (#6774 review).
+        self.update_trust(|trust| {
+            if let Some(roots) = roots {
+                trust.certs = roots;
+            }
+            if let Some(signers) = signers {
+                trust.signers = signers;
+            }
+            if let Some(tsas) = tsas {
+                trust.tsas = tsas;
+            }
+            for c in legacy.unwrap_or_default() {
+                let stamps = c.may_timestamp();
+                let signs = c.signing_problem().is_none() || !stamps;
+                for (list, wanted) in [(&mut trust.tsas, stamps), (&mut trust.signers, signs)] {
+                    if wanted && !list.iter().any(|x| x.raw == c.raw) {
+                        list.push(c.clone());
+                    }
+                }
+            }
+        });
     }
 }
