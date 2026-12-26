@@ -11919,6 +11919,35 @@ fn an_unknown_resource_is_named_as_such_when_a_range_asks_for_a_face() {
     }
 }
 
+#[test]
+fn paragraph_italic_refuses_upright_fallback_glyphs_before_writing() {
+    let style = BlockStyle { family: Some((Family::Helvetica, false, true)), ..Default::default() };
+    for ranges in [vec![], vec![RangeStyle { color: Some([0.0, 0.0, 1.0]), ..weight_range(None, None, None) }]] {
+        let mut doc = styled_text_page("Helvetica");
+        let before = page_content_bytes(&doc, 0);
+        let style = BlockStyle { ranges, ..style.clone() };
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some("қriginal"), &style) else {
+            panic!("an upright fallback glyph must not stand in for paragraph italic");
+        };
+        assert!(message.contains("italic") && message.contains("U+049B"), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+    }
+    // A variation selector or an ideographic space sends the whole paragraph to the upright font.
+    for draft in ["Original\u{FE0F}", "Original\u{3000}"] {
+        let mut doc = styled_text_page("Helvetica");
+        let before = page_content_bytes(&doc, 0);
+        let Err(EditError::Invalid(message)) = text::rewrite_block(&mut doc, 0, 0, Some(draft), &style) else {
+            panic!("an upright fallback must not draw the whole italic paragraph: {draft:?}");
+        };
+        let code = if draft.ends_with('\u{FE0F}') { "U+FE0F" } else { "U+3000" };
+        assert!(message.contains("italic") && message.contains(code), "{message}");
+        assert_eq!(page_content_bytes(&doc, 0), before);
+    }
+    let mut doc = styled_text_page("Helvetica");
+    text::rewrite_block(&mut doc, 0, 0, Some("Original"), &style).unwrap();
+    assert!(text::text_lines(&reopen(&doc), 0).unwrap()[0].italic);
+}
+
 /// #7275 review: the generated fallback glyphs are upright, so a range without a font that asks for
 /// italic on a character only they have is refused; the bundled Latin face does have a bold.
 #[test]

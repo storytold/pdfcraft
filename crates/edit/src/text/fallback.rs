@@ -36,6 +36,28 @@ pub(crate) fn needs_type3(text: &str) -> bool {
     text.chars().any(|c| !is_win_ansi_char(c))
 }
 
+/// Generated glyphs are upright. A slanted text matrix already supplies the requested slant.
+/// `text` is what the generated font will draw: the first visible character outside WinAnsi is
+/// named; failing that, any character outside WinAnsi (a variation selector, an ideographic
+/// space) in text that has a visible character moves all of it to the upright generated font, so
+/// that character is named instead. Text with no visible character has no slant to lose.
+pub(super) fn check_paragraph_italic(text: &str, source: &TextLine) -> Result<(), EditError> {
+    let is_visible = |c: char| !c.is_whitespace() && !is_variation_selector(c);
+    let forcing = text
+        .chars()
+        .find(|&c| !is_win_ansi_char(c) && is_visible(c))
+        .or_else(|| text.chars().any(is_visible).then(|| text.chars().find(|&c| !is_win_ansi_char(c))).flatten());
+    if !super::leans_right(source.origin.tm, source.origin.ctm)
+        && let Some(ch) = forcing
+    {
+        return Err(EditError::Invalid(format!(
+            "The paragraph's italic can't be drawn on {ch} (U+{:04X}): the fallback glyph is upright. Choose an italic font that supports this character or turn off italic.",
+            u32::from(ch)
+        )));
+    }
+    Ok(())
+}
+
 /// The `/Name` of the Type 3 fonts generated for Japanese text.
 const JAPANESE_FONT_NAME: &str = "PCJapanese";
 
