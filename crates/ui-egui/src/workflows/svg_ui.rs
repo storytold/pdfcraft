@@ -6,9 +6,9 @@ use pdfcraft_engine::{Edit, SvgFeature, SvgImportNotes};
 
 use crate::{PdfCraftApp, i18n};
 
-/// The most a picked drawing may weigh before it is refused unread. The importer's own limit on
-/// the unpacked text is lower; this only keeps a mistaken pick (a video, a disc image) from being
-/// read into memory.
+/// The most a picked drawing may weigh before it is refused. It only keeps a mistaken pick (a
+/// video, a disc image) from being read into memory.
+#[cfg(not(target_arch = "wasm32"))]
 const MAX_SVG_FILE_BYTES: u64 = 64 << 20;
 
 /// What a pick is for.
@@ -43,8 +43,8 @@ impl PdfCraftApp {
             Use::AsPage => "svg.insert",
         };
         let request = PickRequest::open(key).title(title).filter(tl!("SVG drawings"), &["svg", "svgz"]);
-        // The page the drawing goes on, or after, is the one chosen now: a pick that arrives
-        // after the document changed is refused.
+        // A pick that arrives after the document changed is refused; the page is read when it
+        // arrives.
         let target = self.pick_target(self.active_ids().map(|(_, id)| id));
         self.pick_file(request, target, move |app, ctx, picked| {
             let file = match picked {
@@ -129,7 +129,7 @@ fn feature_words(feature: SvgFeature) -> String {
         SvgFeature::OtherElement => tl!("animation, scripts and media").to_string(),
         SvgFeature::LuminanceMask => tl!("brightness masks").to_string(),
         SvgFeature::GradientSpread => tl!("repeating gradients").to_string(),
-        SvgFeature::MiterClipJoin => tl!("mitre-clip line corners").to_string(),
+        SvgFeature::MiterClipJoin => tl!("miter-clip line corners").to_string(),
         SvgFeature::NestedPattern => tl!("patterns nested deeper than four levels").to_string(),
         other => other.name().to_string(),
     }
@@ -142,7 +142,15 @@ fn read_svg(path: &std::path::Path) -> Result<(String, Vec<u8>), String> {
     if std::fs::metadata(path).is_ok_and(|m| m.len() > MAX_SVG_FILE_BYTES) {
         return Err(crate::i18n::fmt(tl!("{name} is too large to be a drawing (over 64 MB)."), &[("name", &name)]));
     }
-    match std::fs::read(path) {
+    // Read one byte past the cap so a file that grew since the check is still refused.
+    let read = std::fs::File::open(path).and_then(|f| {
+        let mut bytes = Vec::new();
+        std::io::Read::read_to_end(&mut std::io::Read::take(f, MAX_SVG_FILE_BYTES + 1), &mut bytes).map(|_| bytes)
+    });
+    match read {
+        Ok(bytes) if bytes.len() as u64 > MAX_SVG_FILE_BYTES => {
+            Err(crate::i18n::fmt(tl!("{name} is too large to be a drawing (over 64 MB)."), &[("name", &name)]))
+        }
         Ok(bytes) => Ok((name, bytes)),
         Err(e) => Err(crate::i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &name), ("e", &e.to_string())])),
     }

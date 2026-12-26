@@ -355,6 +355,8 @@ fn a_document_that_forbids_changes_refuses_a_drawing() {
         if h.execute(command) {
             h.steps(2);
             h.answer(Picked::Paths(vec![file.clone()]));
+            let said = support::shown_notice(&h).unwrap_or_default();
+            assert!(!said.starts_with("Added"), "{command}: a refused drawing is not reported as added: {said}");
         }
         assert_eq!(pages(h.state(), 0), 3, "{command}: no page was added");
         assert_eq!(undo_label(h.state()), None, "{command}: nothing was drawn");
