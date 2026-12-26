@@ -642,6 +642,9 @@ fn fit_details(
             return Ok((size, all));
         }
         size *= 0.9;
+        if stacked {
+            size = size.max(3.0);
+        }
     }
 }
 
@@ -851,6 +854,14 @@ mod tests {
 
     use super::*;
     use crate::pdf::{Status, TrustStore, list};
+
+    #[test]
+    fn stacked_details_must_fit_at_the_minimum_font_size() {
+        let lines = ["a\na\na\na".to_owned()];
+        let fit = |height| fit_details(&lines, 200.0, 40.0, height, true, |text, _, _| text.lines().map(str::to_owned).collect());
+        assert!(fit(13.6).is_err());
+        assert!(fit(14.0).unwrap().0 >= 3.0);
+    }
 
     fn multi_widget_sig_doc() -> Result<Document, Box<dyn std::error::Error>> {
         let mut doc = Document::new_empty();
