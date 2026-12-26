@@ -790,6 +790,13 @@ pub fn tools() -> Vec<ToolDef> {
         .ro()
         .with(schema(json!({ "doc": doc() }), &["doc"])),
         t(
+            "doc_stored_passwords",
+            "Find stored password values",
+            "Password text fields whose value an earlier saved revision of the file still stores (a save that withholds the value leaves the earlier revision as it was). Returns the field name and revision number of each, never the value: `revisions`, `unreadable_revisions` (revisions that could not be opened, so their fields are unknown), `in_latest` and `in_superseded` counts, and `stored` as {field, revision (1 = oldest), latest}. A superseded revision can be removed only by a full rewrite (Remove Hidden Information, then Save As).",
+        )
+        .ro()
+        .with(schema(json!({ "doc": doc() }), &["doc"])),
+        t(
             "doc_remove_hidden",
             "Remove hidden information / Sanitize",
             "Remove the listed categories (see doc_hidden_info), or every category when none are listed (Sanitize Document). Fails when the listed categories hold nothing. Form fields are flattened so their values stay visible. The next save rewrites the whole file. Undoable until saved.",

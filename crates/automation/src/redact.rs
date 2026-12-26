@@ -237,6 +237,22 @@ impl Automation {
         Ok(json!({ "total": total, "categories": items }))
     }
 
+    /// `doc_stored_passwords`: where the saved file still stores a password field's value. Names
+    /// fields and revisions; never a value.
+    pub(crate) fn doc_stored_passwords(&self, a: &Args) -> Result<Value> {
+        let scan = self.doc(a)?.stored_password_values();
+        let last = scan.revisions.saturating_sub(1);
+        let stored: Vec<Value> =
+            scan.stored.iter().map(|s| json!({ "field": s.field, "revision": s.revision + 1, "latest": s.revision == last })).collect();
+        Ok(json!({
+            "revisions": scan.revisions,
+            "unreadable_revisions": scan.unreadable_revisions,
+            "in_latest": scan.in_latest().count(),
+            "in_superseded": scan.in_superseded().count(),
+            "stored": stored,
+        }))
+    }
+
     pub(crate) fn doc_audit_redactions(&self, a: &Args) -> Result<Value> {
         let d = self.doc(a)?;
         let findings = d.audit_redactions().map_err(ToolError::Failed)?;

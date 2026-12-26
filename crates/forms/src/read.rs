@@ -416,6 +416,10 @@ pub struct Fields {
     pub items: Vec<Field>,
     /// How many fields were reachable only through page annotations.
     pub adopted_page_fields: usize,
+    /// The walk left part of the form unread: a field nested deeper than it reads, or a form
+    /// object (the `/AcroForm`, its `/Fields`, a field or a `/Kids` entry) that could not be
+    /// loaded. `items` may be incomplete.
+    pub truncated: bool,
 }
 
 /// Read all terminal fields and the page-only adoption count in one enumeration.
@@ -437,8 +441,8 @@ pub fn fields_with_adopted(doc: &Document) -> Fields {
     if let Some(fields) = kept {
         return fields;
     }
-    let (items, adopted_page_fields) = enumerate(doc);
-    let fields = Fields { items, adopted_page_fields };
+    let (items, adopted_page_fields, truncated) = enumerate(doc);
+    let fields = Fields { items, adopted_page_fields, truncated };
     // Not kept (the thread is ending, or the slot is in use) costs only a later walk.
     let _ = LAST_READING.try_with(|last| {
         if let Ok(mut last) = last.try_borrow_mut() {
@@ -464,7 +468,7 @@ pub fn form_reads_on_this_thread() -> usize {
     FORM_READS.try_with(std::cell::Cell::get).unwrap_or(0)
 }
 
-pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
+pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize, bool) {
     enumerate_tracking(doc, None)
 }
 
@@ -477,7 +481,7 @@ pub(super) fn listing_path(doc: &Document, field: ObjRef) -> Vec<ObjRef> {
     path
 }
 
-fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize) {
+fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize, bool) {
     let _ = FORM_READS.try_with(|n| n.set(n.get().saturating_add(1)));
     let af = acroform(doc);
     let mut page_of = std::collections::HashMap::new();
@@ -524,6 +528,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         by_parent,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
+        truncated: form_object_unloadable(doc),
     };
     for r in listed_roots {
         // A `/Fields` entry that is a nameless kid of a field `/Fields` doesn't list is read
@@ -532,7 +537,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         // `/Kids` omits is still read on its own, as before.
         let nameless_kid = doc.get(r).as_dict().is_some_and(|d| !d.contains(b"T") && d.contains(b"Parent"));
         if nameless_kid {
-            if let Some(root) = unlisted_root(doc, r, &seen.fields) {
+            if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, &base, &page_of, &mut seen, &mut out, 0);
             }
             if seen.widgets.contains(&r) {
@@ -545,7 +550,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
     adopt_page_fields(doc, &pages, &base, &page_of, &mut seen, &mut out);
     let adopted = out.len() - listed;
     rank_tabs(doc, &pages, &annot_index, &mut out);
-    (out, adopted)
+    (out, adopted, seen.truncated)
 }
 
 /// Widget annotations no `/Fields` entry reaches are adopted as fields, as Acrobat and the
@@ -577,7 +582,7 @@ fn adopt_page_fields(
             if !d.contains(b"FT") && !d.contains(b"T") && !d.contains(b"Parent") {
                 continue;
             }
-            if let Some(root) = unlisted_root(doc, r, &seen.fields) {
+            if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, base, page_of, seen, out, 0);
             }
         }
@@ -586,18 +591,29 @@ fn adopt_page_fields(
 
 /// The topmost field above `r` (itself without a `/Parent`), or `None` when `r` or an ancestor is
 /// already reachable from the `/Fields` tree, or a `/Parent` loop hides the top.
-fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<ObjRef>) -> Option<ObjRef> {
+/// `unreadable` is set when a `/Parent` on the way up is an object that would not load, or the
+/// climb stops at its depth limit: the widget is then read as a root without what that ancestor
+/// holds, or not read at all.
+fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<ObjRef>, unreadable: &mut bool) -> Option<ObjRef> {
     let mut top = r;
     let mut visited = std::collections::HashSet::from([r]);
     loop {
         let parent = doc.get(top).as_dict().and_then(|d| parent_of(doc, d));
+        if parent.is_none() {
+            let named = doc.get(top).as_dict().and_then(|d| d.reference(b"Parent"));
+            *unreadable |= named.is_some_and(|p| unloadable(doc, p));
+        }
         let Some(p) = parent else {
             return if seen.contains(&top) { None } else { Some(top) };
         };
-        if !visited.insert(p) || visited.len() > 64 {
+        if seen.contains(&p) {
             return None;
         }
-        if seen.contains(&p) {
+        if !visited.insert(p) {
+            return None;
+        }
+        if visited.len() > 64 {
+            *unreadable = true;
             return None;
         }
         top = p;
@@ -620,6 +636,50 @@ struct Seen<'a> {
     by_parent: std::collections::HashMap<ObjRef, Vec<ObjRef>>,
     scripts: DecodeBudget,
     values: DecodeBudget,
+    /// Part of the form was left unread: too deep, or an object that would not load.
+    truncated: bool,
+}
+
+/// Whether the object at `r` is in the file but would not load (it reads as null; ISO 32000-2
+/// §7.3.10 says the same of an undefined reference, which is not this).
+fn unloadable(doc: &Document, r: ObjRef) -> bool {
+    try_get_ref(doc, r).is_err()
+}
+
+/// The object a reference names, as `Document::get` reads it but telling a load failure from a
+/// reference that names nothing: `Err` when the object is in the file and would not load, `Ok`
+/// of null when the generation is not one the slot accepts (a repaired slot's header generation
+/// is) or the slot is free or unknown. Follows no further references.
+pub fn try_get_ref(doc: &Document, r: ObjRef) -> Result<std::sync::Arc<Object>, pdfcraft_cos::CosError> {
+    if doc.accepted_generations(r.num).contains(&r.generation) { doc.try_get(r.num) } else { Ok(std::sync::Arc::new(Object::Null)) }
+}
+
+/// Whether a reference in the chain `o` starts, followed as `Document::resolve` follows it (the
+/// same hop limit), names an object that would not load.
+fn chain_unloadable(doc: &Document, o: &Object) -> bool {
+    let mut next = o.as_ref();
+    for _ in 0..=CHAIN_HOPS {
+        let Some(r) = next else { return false };
+        match try_get_ref(doc, r) {
+            Err(_) => return true,
+            Ok(held) => next = Object::as_ref(&held),
+        }
+    }
+    false
+}
+
+/// Mirrors the references `Document::resolve` follows after the first (craft-pdf).
+const CHAIN_HOPS: usize = 32;
+
+/// Whether the `/AcroForm` or its `/Fields` is an indirect object that would not load.
+fn form_object_unloadable(doc: &Document) -> bool {
+    let Some(root) = doc.root() else { return false };
+    let Some(af) = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()) else { return false };
+    if af.as_ref().is_some_and(|r| unloadable(doc, r)) {
+        return true;
+    }
+    let fields = doc.resolve(&af).as_dict().and_then(|a| a.get(b"Fields").cloned());
+    fields.and_then(|f| f.as_ref()).is_some_and(|r| unloadable(doc, r))
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its
@@ -653,7 +713,11 @@ fn walk(
     out: &mut Vec<Field>,
     depth: usize,
 ) {
-    if depth > 64 || !seen.fields.insert(r) {
+    if depth > 64 {
+        seen.truncated = true;
+        return;
+    }
+    if !seen.fields.insert(r) {
         return;
     }
     if let Some((field, path)) = &mut seen.track
@@ -662,7 +726,10 @@ fn walk(
         path.extend_from_slice(&seen.path);
     }
     let obj = doc.get(r);
-    let Some(d) = obj.as_dict() else { return };
+    let Some(d) = obj.as_dict() else {
+        seen.truncated |= unloadable(doc, r);
+        return;
+    };
     let mut inh = parent.clone();
     if let Some(t) = d.get(b"T").and_then(|o| text_of(&doc.resolve(o))) {
         inh.name = if inh.name.is_empty() { t } else { format!("{}.{t}", inh.name) };
@@ -692,6 +759,8 @@ fn walk(
     }
     let kids: Vec<ObjRef> =
         d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|k| k.as_ref()).collect();
+    seen.truncated |= d.get(b"Kids").is_some_and(|k| chain_unloadable(doc, k));
+    seen.truncated |= kids.iter().any(|k| unloadable(doc, *k));
     // Kids with /T are fields; kids without are this field's widgets.
     let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) =
         kids.into_iter().partition(|k| doc.get(*k).as_dict().is_some_and(|kd| kd.contains(b"T")));
@@ -833,6 +902,7 @@ fn walk(
         obj: r,
         kind,
         value,
+        raw_value: inh.v.clone(),
         default,
         flags: ff,
         max_len: inh.max_len,

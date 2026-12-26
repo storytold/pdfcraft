@@ -765,7 +765,7 @@ fn widgets_naming_a_field_that_does_not_list_them_join_it() {
         w(9, "E", 500),                                                                      // 13: not in 9's /Kids
     ];
     let doc = document(&objs);
-    let (all, adopted) = enumerate(&doc);
+    let (all, adopted, _) = enumerate(&doc);
     let listed: Vec<(&str, Vec<ObjRef>)> = all.iter().map(|f| (f.name.as_str(), f.widgets.iter().map(|w| w.obj).collect())).collect();
     let r = |num| ObjRef::new(num, 0);
     assert_eq!(listed, [("radio", vec![r(7), r(4)]), ("pair", vec![r(11), r(12)]), ("other", vec![r(13)])]);

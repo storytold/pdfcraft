@@ -6161,6 +6161,18 @@ evidence = ["crates/redact/src/tests.rs::hidden_information_is_counted_and_remov
 notes = "metadata, attachments, comments, form fields (flattened), hidden text, hidden layers, bookmarks, links/actions/scripts (with the structure tree's references to removed links and comments, #2447), private data (page thumbnails included, #6749); overlapping objects and cropped content pending"
 
 [[feature]]
+id = "protect.stored-password-values"
+title = "Find password-field values an earlier revision still stores"
+area = "G"
+tier = "P3"
+milestone = "M8"
+status = "partial"
+commands = []
+tools = ["doc_stored_passwords"]
+evidence = ["crates/redact/src/tests/revision_passwords.rs::a_value_an_earlier_revision_stores_is_found_after_a_later_one_withholds_it", "crates/automation/tests/it/stored_passwords.rs::an_earlier_revision_that_stores_a_password_value_is_named_and_the_value_is_not"]
+notes = "Not an Acrobat panel: ISO 32000-1 12.7.4.3 says a reader should not store a password field's value, and an incremental update leaves an earlier revision's value in the file. doc_stored_passwords names the field and the revision, never the value; a revision that cannot be opened (or past the scan's bounds) is counted as unreadable. Headless only for now, no panel; the removal is Remove Hidden Information followed by a full save."
+
+[[feature]]
 id = "protect.sanitize"
 title = "Sanitize document (remove all hidden information)"
 area = "G"

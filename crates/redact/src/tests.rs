@@ -7198,6 +7198,7 @@ mod metadata_matching;
 mod operands_from_the_end;
 mod property_retirement;
 mod refusal_pages;
+mod revision_passwords;
 mod surviving_references;
 mod text_state;
 mod unparsed;
