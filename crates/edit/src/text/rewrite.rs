@@ -1289,7 +1289,8 @@ pub(crate) fn rewrite_block_from(
     let lead = line_lead(&b, &lines, style, &lead_scale);
     let gaps = paragraph_gaps((&b, &lines), &text, &starts, style, &lead_scale)?;
     // Saved with a chosen line spacing, or with the new size, for a later edit that wraps the row.
-    if style.line_spacing.is_some() || style.size.is_some() && o_state.leading > 0.0 {
+    let saves_leading = style.line_spacing.is_some() || style.size.is_some() && o_state.leading > 0.0;
+    if saves_leading {
         o_state.leading = lead;
     }
     let start = last.ops.first().copied().unwrap_or(emit.bt_op);
@@ -1343,6 +1344,13 @@ pub(crate) fn rewrite_block_from(
         underline: style.underline == Some(true),
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
+    // A saved leading widens the reader's join limit for the row below (1.5 times it), so the
+    // rewritten paragraph is marked, as the styled path marks its own: a neighbour that stayed
+    // apart before cannot join it on reopen. Every row of the paragraph is in this rewrite.
+    if saves_leading && let Some(last) = block_ops.len().checked_sub(1) {
+        block_ops.insert(last, Op::new("EMC", vec![]));
+        block_ops.insert(1.min(last), Op::new("BMC", vec![Object::name("P")]));
+    }
     let on_top = crate::lift_on_top(over, &mut block_ops);
     block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
     if split {

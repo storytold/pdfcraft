@@ -315,3 +315,26 @@ fn separate_body_paragraphs_keep_their_neighbour_when_edited() {
         assert_eq!(saved[1].rect, neighbour.rect);
     }
 }
+
+/// A line spacing saved with a one-row paragraph widens the join limit the reader uses for the row below it (1.5 times the
+/// leading), so the paragraph is marked: a row 30 pt below it, apart at the 12 pt leading it had, stays another paragraph
+/// after 3 times spacing is saved, and an edit of the first leaves it as it was.
+#[test]
+fn a_saved_line_spacing_does_not_join_the_row_below() {
+    let source = "BT /F1 10 Tf 12 TL 72 700 Td (One) Tj ET BT /F1 10 Tf 12 TL 72 670 Td (Two) Tj ET";
+    let mut doc = page(source);
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(blocks.len(), 2, "{blocks:?}");
+    let neighbour = blocks[1].clone();
+    let style = text::BlockStyle { line_spacing: Some(3.0), ..Default::default() };
+    text::rewrite_block(&mut doc, 0, 0, Some("One"), &style).unwrap();
+    let mut doc = reopen(&doc);
+    let saved = text::text_blocks(&doc, 0).unwrap();
+    assert_eq!(saved.len(), 2, "{saved:?}");
+    assert_eq!(saved[1].text, neighbour.text);
+    text::replace_block(&mut doc, 0, 0, "One\nTwo rows").unwrap();
+    let later = text::text_blocks(&reopen(&doc), 0).unwrap();
+    assert_eq!(later.len(), 2, "{later:?}");
+    assert_eq!(later[1].text, neighbour.text);
+    assert_eq!(later[1].rect, neighbour.rect);
+}
