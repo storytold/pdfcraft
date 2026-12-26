@@ -1,0 +1,202 @@
+// Copyright (c) 2026 Ken Mantle (KenM76)
+// SPDX-License-Identifier: MIT
+//
+// Adapted from pdfcer `crates/pdfcer-region/src/lib.rs` (commit 1b86395589a7162d6e6338912fdea6370fe1f165, MIT, same author),
+// rewritten onto PdfCraft's own page copy, flatten, sanitize and redaction.
+
+//! Save an area of one page as a new one-page PDF that keeps vectors and text, with everything
+//! outside the area removed from the file rather than hidden by a crop box.
+//!
+//! # Pipeline
+//!
+//! 1. The page is copied alone into a new document ([`pdfcraft_organize::extract_pages`]); the
+//!    source is never touched.
+//! 2. Comments and form fields are flattened into page content, then every category of hidden
+//!    information except invisible text is removed: document information and XMP, attachments,
+//!    remaining annotations, bookmarks, links, actions and scripts, thumbnails and private data,
+//!    and layers that are off together with their content.
+//! 3. Everything not wholly inside the area is removed ([`pdfcraft_redact::keep_only`]): glyphs,
+//!    paths, image pixels, shadings and form content, wherever the page's matrices put them.
+//! 4. The page boxes become the area, and what the page no longer uses is dropped (resources
+//!    nothing draws with, layers, catalog entries that name other pages).
+//! 5. The redaction proof checks the result independently. A survivor, or a part it can't check,
+//!    refuses the export.
+//!
+//! # What happens at the edge
+//!
+//! A glyph whose box crosses the edge at all is removed whole, its advance kept so the rest of the
+//! line does not move. A filled or stroked path that crosses the edge is removed whole too: cut
+//! back, its outline would still be in the file. Image samples outside are destroyed. A shading is
+//! clipped to the area. A clip that crosses the edge is kept with its outline (it only limits what
+//! is drawn, and what it limited is cut). Content wholly inside keeps its exact position.
+//! Invisible text (render mode 3, an OCR layer) inside the area stays, outside it goes. Shapes in
+//! the cell of a pattern or in a soft mask have no single place on the page and stay; text or a
+//! picture in one that may lie outside refuses the export.
+
+#![forbid(unsafe_code)]
+
+mod layers;
+mod tidy;
+mod usage;
+
+use pdfcraft_cos::{Document, Object};
+use pdfcraft_redact::sanitize::{Hidden, remove_hidden};
+use pdfcraft_redact::{ProofOptions, RedactError};
+
+/// A refused export.
+#[derive(Clone, Debug, PartialEq, thiserror::Error)]
+#[non_exhaustive]
+pub enum RegionError {
+    /// The area is not four finite numbers with a positive width and height.
+    #[error("the area must be a finite rectangle with a positive width and height")]
+    InvalidArea,
+    /// The page does not exist.
+    #[error("page {} does not exist", .0.saturating_add(1))]
+    NoSuchPage(usize),
+    /// The area has no overlap with the page's visible region.
+    #[error("the area lies outside the page")]
+    OutsidePage,
+    /// The page could not be copied, flattened or tidied.
+    #[error("{0}")]
+    Prepare(String),
+    /// Applying the cut was refused or failed; nothing was exported.
+    #[error("the cut could not be made: {0}")]
+    Cut(String),
+    /// The independent check still found something from outside the area in the result.
+    #[error("{0} item(s) from outside the area were still found after the cut, so nothing was exported")]
+    Survivors(usize),
+    /// The independent check could not examine part of the result.
+    #[error("part of the result could not be checked ({0}), so nothing was exported")]
+    Unchecked(String),
+}
+
+/// What the export did.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct RegionReport {
+    /// The area kept, in the source page's user space `[x0, y0, x1, y1]`, after clamping to the
+    /// page's visible region.
+    pub area: [f64; 4],
+    /// Glyphs removed from outside the area, including glyphs the edge crossed.
+    pub glyphs: usize,
+    /// Images removed or cleared (their pixels outside the area are gone).
+    pub images_changed: usize,
+    /// Paths removed, and shadings clipped to the area.
+    pub paths_changed: usize,
+    /// Form XObjects rewritten or removed.
+    pub forms_changed: usize,
+    /// Comments and form fields drawn into page content before the cut.
+    pub flattened: usize,
+    /// Why comments or form fields could not be drawn into the page, when flattening was refused:
+    /// all of them, or the form fields alone. Those were removed with the other annotations, so
+    /// what they showed is not in the new page.
+    pub flatten_error: Option<String>,
+    /// Annotations that were not drawn into the page and were removed (links, pop-ups, anything
+    /// without an appearance).
+    pub annotations_dropped: usize,
+    /// Items removed by the hidden-information pass, by category label.
+    pub hidden_removed: Vec<(&'static str, usize)>,
+    /// Layers dropped because nothing on the page uses them any more.
+    pub layers_dropped: usize,
+}
+
+/// The categories removed from the new page: everything the hidden-information pass knows except
+/// invisible text, which stays when it lies inside the area.
+const REMOVED: [Hidden; 8] = [
+    Hidden::Metadata,
+    Hidden::Attachments,
+    Hidden::Comments,
+    Hidden::FormFields,
+    Hidden::HiddenLayers,
+    Hidden::Bookmarks,
+    Hidden::LinksActionsScripts,
+    Hidden::PrivateData,
+];
+
+/// How far past the area's edge, in points, content may reach and still count as inside: room for
+/// the rounding of the numbers, far below anything that can be seen or read.
+const TOLERANCE: f64 = 0.001;
+
+/// The new one-page document holding `area` of page `page` (0-based) of `src`, with the cut made.
+///
+/// `area` is `[x0, y0, x1, y1]` in the page's user space; map a rectangle seen on screen with
+/// the page's rotation, crop box and user unit first. It is clamped to the page's visible region
+/// (`/CropBox` within `/MediaBox`); an area with no overlap is [`RegionError::OutsidePage`].
+///
+/// The caller checks the document's permissions (extracting pages) before calling.
+///
+/// # Errors
+///
+/// See [`RegionError`]. On any error nothing is returned and `src` is unchanged.
+pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Document, RegionReport), RegionError> {
+    if !area.iter().all(|v| v.is_finite()) {
+        return Err(RegionError::InvalidArea);
+    }
+    let area = [area[0].min(area[2]), area[1].min(area[3]), area[0].max(area[2]), area[1].max(area[3])];
+    let source_page = pdfcraft_model::page_at(src, page).ok_or(RegionError::NoSuchPage(page))?;
+    let crop = source_page.crop(src);
+    let kept = [area[0].max(crop[0]), area[1].max(crop[1]), area[2].min(crop[2]), area[3].min(crop[3])];
+    if !(kept[2] > kept[0] && kept[3] > kept[1]) {
+        return Err(if area[2] > area[0] && area[3] > area[1] { RegionError::OutsidePage } else { RegionError::InvalidArea });
+    }
+    let mut report = RegionReport { area: kept, ..RegionReport::default() };
+    let mut out = pdfcraft_organize::extract_pages(src, &[page]).map_err(|e| RegionError::Prepare(e.to_string()))?;
+    flatten_and_clean(&mut out, &mut report)?;
+    let cut = [kept[0] - TOLERANCE, kept[1] - TOLERANCE, kept[2] + TOLERANCE, kept[3] + TOLERANCE];
+    let (applied, snapshot) = pdfcraft_redact::keep_only(&mut out, 0, cut).map_err(|e| RegionError::Cut(e.to_string()))?;
+    report.glyphs = applied.glyphs;
+    report.images_changed = applied.images_removed.saturating_add(applied.images_cleared);
+    report.paths_changed = applied.paths_removed.saturating_add(applied.paths_clipped);
+    report.forms_changed = applied.forms_rewritten.saturating_add(applied.forms_removed);
+    tidy::frame_page(&mut out, kept).map_err(RegionError::Prepare)?;
+    tidy::strip_catalog(&mut out).map_err(RegionError::Prepare)?;
+    usage::drop_undrawn(&mut out).map_err(RegionError::Prepare)?;
+    report.layers_dropped = layers::drop_unused(&mut out).map_err(RegionError::Prepare)?;
+    let proof = snapshot.prove(&out, None, &ProofOptions::default());
+    if proof.survivors() > 0 {
+        return Err(RegionError::Survivors(proof.survivors()));
+    }
+    if !proof.passed() {
+        return Err(RegionError::Unchecked(format!(
+            "{} place(s) not searched, {} side(s) of the area not verified",
+            proof.unswept(),
+            proof.unverifiable()
+        )));
+    }
+    Ok((out, report))
+}
+
+/// Draws comments and form fields into the page, then removes them and everything hidden.
+fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
+    match pdfcraft_edit::flatten(out, &[0], true, true) {
+        Ok(n) => report.flattened = n,
+        Err(e) => report.flatten_error = Some(e.to_string()),
+    }
+    report.annotations_dropped = tidy::annotation_count(out);
+    let mut clean = out.clone();
+    let removed = match remove_hidden(&mut clean, &REMOVED) {
+        // Removing form fields draws them first, so a field that can't be drawn stops it as it
+        // stopped the flattening. The fields leave the page either way: hidden, none is drawn.
+        Err(e) if !matches!(e, RedactError::NothingToApply) => {
+            clean = out.clone();
+            tidy::hide_widgets(&mut clean).map_err(RegionError::Prepare)?;
+            report.flatten_error.get_or_insert_with(|| e.to_string());
+            remove_hidden(&mut clean, &REMOVED)
+        }
+        done => done,
+    };
+    report.hidden_removed = match removed {
+        Ok(done) => done.into_iter().map(|(h, n)| (h.label(), n)).collect(),
+        Err(RedactError::NothingToApply) => return Ok(()),
+        Err(e) => return Err(RegionError::Prepare(e.to_string())),
+    };
+    *out = clean;
+    Ok(())
+}
+
+/// A real-number array object.
+pub(crate) fn rect_object(r: [f64; 4]) -> Object {
+    Object::Array(r.iter().map(|v| Object::Real(*v)).collect())
+}
+
+#[cfg(test)]
+mod tests;

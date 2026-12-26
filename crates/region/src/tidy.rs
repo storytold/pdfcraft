@@ -1,0 +1,90 @@
+// Copyright (c) 2026 Ken Mantle (KenM76)
+// SPDX-License-Identifier: MIT
+//
+// Adapted from pdfcer `crates/pdfcer-region/src/frame.rs` (commit 1b86395589a7162d6e6338912fdea6370fe1f165, MIT, same author).
+
+//! The page and catalog entries that name anything but the kept area.
+
+use pdfcraft_cos::{Document, Object};
+
+/// Page keys that point at other pages, other content or a picture of the whole page.
+const PAGE_KEYS: &[&[u8]] =
+    &[b"TrimBox", b"BleedBox", b"ArtBox", b"Annots", b"Thumb", b"B", b"AA", b"Metadata", b"PieceInfo", b"LastModified", b"AF"];
+
+/// Catalog keys that name destinations, names, actions or documents beyond the one page.
+const CATALOG_KEYS: &[&[u8]] = &[
+    b"Names",
+    b"Dests",
+    b"Outlines",
+    b"PageLabels",
+    b"AA",
+    b"OpenAction",
+    b"Metadata",
+    b"Threads",
+    b"PieceInfo",
+    b"AcroForm",
+    b"Perms",
+    b"DSS",
+    b"Collection",
+    b"AF",
+    b"SpiderInfo",
+    b"Requirements",
+    b"URI",
+];
+
+/// How many entries the new page's `/Annots` lists.
+pub(crate) fn annotation_count(doc: &Document) -> usize {
+    let Some(page) = pdfcraft_model::page_at(doc, 0) else { return 0 };
+    page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().map(Vec::len)).unwrap_or(0)
+}
+
+/// Mark every form field widget on the page hidden (ISO 32000-2 §12.5.3).
+pub(crate) fn hide_widgets(doc: &mut Document) -> Result<(), String> {
+    let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
+    let entries = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let mut kept = Vec::with_capacity(entries.len());
+    for entry in entries {
+        let mut widget = match doc.resolve(&entry).as_dict() {
+            Some(d) if d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")) => d.clone(),
+            _ => {
+                kept.push(entry);
+                continue;
+            }
+        };
+        widget.set(b"F".to_vec(), Object::Int(2));
+        match entry.as_ref() {
+            Some(r) => {
+                doc.update_dict(r, |d| *d = widget).map_err(|e| e.to_string())?;
+                kept.push(entry);
+            }
+            None => kept.push(Object::Dict(widget)),
+        }
+    }
+    doc.update_dict(page.obj, |d| d.set(b"Annots".to_vec(), Object::Array(kept))).map_err(|e| e.to_string())
+}
+
+/// Set the page's boxes to `area`, and drop what else it lists that is not content.
+pub(crate) fn frame_page(doc: &mut Document, area: [f64; 4]) -> Result<(), String> {
+    let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
+    doc.update_dict(page.obj, |d| {
+        d.set(b"MediaBox".to_vec(), crate::rect_object(area));
+        d.set(b"CropBox".to_vec(), crate::rect_object(area));
+        for k in PAGE_KEYS {
+            d.remove(k);
+        }
+    })
+    .map_err(|e| e.to_string())
+}
+
+/// Remove the catalog entries that name other pages and the document information.
+pub(crate) fn strip_catalog(doc: &mut Document) -> Result<(), String> {
+    let root = doc.root().ok_or("the new document has no catalog")?;
+    doc.update_dict(root, |c| {
+        for k in CATALOG_KEYS {
+            c.remove(k);
+        }
+    })
+    .map_err(|e| e.to_string())?;
+    doc.trailer_mut().remove(b"Info");
+    Ok(())
+}

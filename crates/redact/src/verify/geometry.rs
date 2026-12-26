@@ -26,12 +26,17 @@ pub(super) struct Gs {
     pub(super) ctm: Matrix,
     /// Device-space boxes cut out of the clip (even-odd clips with a hole).
     pub(super) holes: Vec<[f64; 4]>,
+    /// A box around everything the clip lets through, once a clip was set.
+    pub(super) clip: Option<[f64; 4]>,
 }
 
 pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
+    /// Whether the regions are what surrounds a kept area. A shading there was given a clip to
+    /// the area, so its clip box is believed; under a mark every unclipped shading counts.
+    keeps: bool,
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
@@ -42,13 +47,13 @@ pub(super) struct Geo<'a> {
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
 /// images with pixels there, paths and shadings not clipped away from there.
-pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx) -> Vec<(usize, Finding)> {
+pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx, keeps: bool) -> Vec<(usize, Finding)> {
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let mut geo = Geo { doc, ctx, regions, keeps, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
-    geo.run(&data, &res, Matrix::IDENTITY, Vec::new(), 0);
+    geo.run(&data, &res, Gs { ctm: Matrix::IDENTITY, holes: Vec::new(), clip: None }, 0);
     geo.appearances(page, &res);
     geo.found
 }
@@ -110,7 +115,7 @@ impl Geo<'_> {
                         continue;
                     };
                     let own = st.dict.get(b"Resources").and_then(|x| doc.resolve(x).as_dict().cloned());
-                    self.run(&data, own.as_ref().unwrap_or(res), ctm, Vec::new(), 1);
+                    self.run(&data, own.as_ref().unwrap_or(res), Gs { ctm, holes: Vec::new(), clip: None }, 1);
                 }
             }
         }
@@ -128,7 +133,7 @@ impl Geo<'_> {
         !gs.holes.iter().any(|h| contains(*h, reach, 0.01))
     }
 
-    fn run(&mut self, data: &[u8], res: &Dict, ctm: Matrix, holes: Vec<[f64; 4]>, depth: usize) {
+    fn run(&mut self, data: &[u8], res: &Dict, mut gs: Gs, depth: usize) {
         if depth > MAX_DEPTH {
             for i in 0..self.regions.len() {
                 self.report(i, Finding::Unverifiable("forms are nested too deep to check"));
@@ -137,7 +142,6 @@ impl Geo<'_> {
         }
         let xobjects = res_dict(self.doc, res, b"XObject");
         self.hidden_images(res, depth);
-        let mut gs = Gs { ctm, holes };
         let mut stack: Vec<Gs> = Vec::new();
         // The current path in device space: its subpaths, and the clip operator it carries.
         let mut sub: Vec<Vec<(f64, f64)>> = Vec::new();
@@ -176,8 +180,9 @@ impl Geo<'_> {
                     }
                 }
                 b"sh" => {
+                    let shown = gs.clip.filter(|_| self.keeps).unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
                     for i in 0..self.regions.len() {
-                        if self.unclipped(i, [f64::MIN, f64::MIN, f64::MAX, f64::MAX], &gs) {
+                        if (!self.keeps || self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01))) && self.unclipped(i, shown, &gs) {
                             self.report(i, Finding::Shading);
                         }
                     }
@@ -229,6 +234,12 @@ impl Geo<'_> {
                     self.report(i, Finding::Path);
                 }
             }
+        }
+        if clip.is_some()
+            && let Some(b) = bbox
+            && pts.iter().all(|(u, v)| u.is_finite() && v.is_finite())
+        {
+            gs.clip = Some(gs.clip.map_or(b, |c| [c[0].max(b[0]), c[1].max(b[1]), c[2].min(b[2]), c[3].min(b[3])]));
         }
         // An even-odd clip whose subpaths are all axis-aligned rectangles lets through what an
         // odd number of the inner rectangles covers. Where a region lies under the outer box
@@ -283,7 +294,7 @@ impl Geo<'_> {
             return;
         };
         let own = s.dict.get(b"Resources").and_then(|r| self.doc.resolve(r).as_dict().cloned());
-        self.run(&data, own.as_ref().unwrap_or(parent), fctm, gs.holes.clone(), depth + 1);
+        self.run(&data, own.as_ref().unwrap_or(parent), Gs { ctm: fctm, ..gs.clone() }, depth + 1);
     }
 
     /// Images drawn from tiling patterns, soft-mask groups and Type3 glyph procedures can't be

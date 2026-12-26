@@ -943,6 +943,7 @@ impl PdfCraftApp {
                 self.quick_tool = crate::QuickTool::Snapshot;
                 self.notify_tr("Drag a rectangle around the area to copy");
             }
+            "edit.snapshot_area_pdf" => self.save_marked_area_pdf(),
             "comment.copy" => {
                 let Some(i) = active else { return Some(false) };
                 return Some(self.copy_selected_comments(i));

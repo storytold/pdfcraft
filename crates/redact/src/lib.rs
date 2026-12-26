@@ -606,6 +606,35 @@ fn appearance_refs(doc: &Document, annotation: &Dict) -> Option<HashSet<ObjRef>>
     Some(references)
 }
 
+/// Keep only `area` of page `page` (0-based) and remove everything not wholly inside it from the
+/// page's content, however far away it is: glyphs, pictures and paths, in forms too. A shading is
+/// clipped to the area and a picture that crosses its edge loses the pixels outside. The outline
+/// of a clip some of the area shows through stays as it is. Annotations are not looked at: flatten
+/// or remove them first. No box is drawn.
+///
+/// The [`Snapshot`] holds what was about to be removed, for [`Snapshot::prove`].
+///
+/// # Errors
+///
+/// As for [`apply`], and for a soft mask that draws text or pictures outside the area. On any
+/// error `doc` is left as it was.
+pub fn keep_only(doc: &mut Document, page: usize, area: [f64; 4]) -> Result<(Report, Snapshot), RedactError> {
+    let mark = Mark {
+        page,
+        obj: pdfcraft_model::page_at(doc, page).ok_or(RedactError::Unreadable(page.saturating_add(1)))?.obj,
+        rects: interp::keep::strips(area).to_vec(),
+        fill: None,
+        overlay: String::new(),
+        look: pdfcraft_annot::OverlayLook::default(),
+    };
+    let snapshot = Snapshot::capture_marks(doc, &[&mark], Some(area))?;
+    let mut work = doc.clone();
+    let images = pdfcraft_cos::ImageBudget::new(&work);
+    let report = apply_marks(&mut work, &[&mark], Some(area), images)?;
+    *doc = work;
+    Ok((report, snapshot))
+}
+
 /// [`apply`] without the copy: an error can leave `doc` part redacted.
 fn apply_to(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
     let images = pdfcraft_cos::ImageBudget::new(doc);
@@ -625,6 +654,11 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     if chosen.is_empty() {
         return Err(RedactError::NothingToApply);
     }
+    apply_marks(doc, &chosen, None, images)
+}
+
+/// Applies the `chosen` marks; with `keep`, they are the strips around the one area to keep.
+fn apply_marks(doc: &mut Document, chosen: &[&Mark], keep: Option<[f64; 4]>, images: pdfcraft_cos::ImageBudget) -> Result<Report, RedactError> {
     // Overlay text is drawn in Helvetica; applying can't be undone in the file, so text it can't
     // draw (a mark another program made) is refused before anything changes, never burnt in as `?`.
     if let Some((m, c)) = chosen.iter().find_map(|m| pdfcraft_fonts::first_undrawable(&m.overlay).map(|c| (m, c))) {
@@ -662,6 +696,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let listed_before = listed_annotations(doc);
     let mut applying = Applying {
         report,
+        keep,
         doomed_fields: Vec::new(),
         doomed_xobjects: Vec::new(),
         retired_properties: Vec::new(),
@@ -857,7 +892,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         let mut scratch = Report::default();
         // Verifying doesn't decode images: what clearing left is read as the page draws it.
         let mut images = pdfcraft_cos::ImageBudget::with_work(0);
-        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images);
+        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch, budget, &mut images).keeping(keep);
         residue += process(doc, &mut scope, &original, &resources, pdfcraft_content::Matrix::IDENTITY).residue;
     }
     if residue > 0 {
@@ -905,6 +940,8 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 /// What applying the marks collects across pages.
 struct Applying {
     report: Report,
+    /// The one area to keep, when the marks are the strips around it.
+    keep: Option<[f64; 4]>,
     doomed_fields: Vec<ObjRef>,
     /// The original image and form XObjects the rewrite drops or replaces, on any page.
     doomed_xobjects: Vec<ObjRef>,
@@ -944,6 +981,7 @@ fn redact_page_content(
     page: &pdfcraft_model::Page,
     rects: &[[f64; 4]],
 ) -> Result<(), RedactError> {
+    let keep = applying.keep;
     let Applying { report, doomed_xobjects, retired_properties, removed_text, removed_cut, removed_room, images, pruned_patterns, .. } = applying;
     // 1. Content.
     let mut budget = pdfcraft_cos::DecodeBudget::page();
@@ -951,7 +989,7 @@ fn redact_page_content(
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
     let (out, mut budget) = {
-        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
+        let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room).keeping(keep);
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
