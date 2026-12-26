@@ -8,7 +8,7 @@ use std::sync::Arc;
 use craft::host::{AppInfo, Host, Wake};
 use craft::platform::clipboard::EventClipboard;
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::StampKind;
 use pdfcraft_ui_egui::comments::CommentTool;
 use pdfcraft_ui_egui::fill_sign::FillTool;
@@ -1710,6 +1710,52 @@ fn with_prepare_on_a_locked_document_a_right_click_on_a_field_selects_nothing() 
     right_click(&mut h, on_box);
     assert!(h.state().views[0].session.prepare.selected.is_none(), "no field is selected");
     assert!(h.query_by_label("Duplicate…").is_none(), "no field menu");
+}
+
+/// Permission-disabled rows of the field and link menus say why, as the default page menu's do.
+#[test]
+fn field_and_link_menu_rows_disabled_by_security_say_why() {
+    use egui::accesskit::Role;
+    const CHANGE: &str = "The document's security settings don't allow this change";
+    let shows_reason =
+        |h: &Harness<'_, PdfCraftApp>| h.query_by(|n| n.role() == Role::Tooltip && n.label().is_some_and(|label| label.contains(CHANGE))).is_some();
+
+    // A link's menu on a document whose security allows no changes.
+    let locked = crate::editing::encrypted(link_pdf(), pdfcraft_cos::Algorithm::Aes256, "", "owner", 0);
+    let mut h = open(locked, "150", false);
+    let on_link = at(&h, 245.0, 325.0);
+    right_click(&mut h, on_link);
+    assert_eq!(h.state().views[0].session.links.context, Some((0, 0)), "the link's menu is open");
+    for row in ["Delete", "Remove all links"] {
+        // Move off any earlier row so its tooltip cannot stand in for this row's.
+        h.get_by_label("Properties…").hover();
+        h.run_steps(5);
+        let node = h.get_by_label(row);
+        assert!(node.accesskit_node().is_disabled(), "{row} is disabled");
+        node.hover();
+        h.run_steps(30);
+        assert!(shows_reason(&h), "{row} explains why it is disabled");
+    }
+
+    // A selected field's menu with Prepare open on such a document.
+    let locked = crate::editing::encrypted(comment_and_checkbox_pdf(), pdfcraft_cos::Algorithm::Aes256, "", "owner", 0);
+    let mut h = open(locked, "150", false);
+    h.state_mut().left = pdfcraft_ui_egui::LeftPanel::Tool("form");
+    h.state_mut().set_left_open(true);
+    h.state_mut().views[0].session.prepare.selected = Some(("agree".into(), 0));
+    h.run_steps(4);
+    assert!(h.state().is_preparing(), "Prepare is open");
+    let on_box = at(&h, 110.0, 210.0);
+    right_click(&mut h, on_box);
+    for row in ["Copy into Grid…", "Duplicate…", "Delete"] {
+        h.get_by_label("Properties…").hover();
+        h.run_steps(5);
+        let node = h.get_by_label(row);
+        assert!(node.accesskit_node().is_disabled(), "{row} is disabled");
+        node.hover();
+        h.run_steps(30);
+        assert!(shows_reason(&h), "{row} explains why it is disabled");
+    }
 }
 
 /// With Prepare open and a field selected, a right-click on the empty page opens the page's menu, and
