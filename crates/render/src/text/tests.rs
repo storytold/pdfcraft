@@ -2536,6 +2536,44 @@ fn rtl_line_with_number_and_punctuation_reads_in_logical_order() {
     assert_eq!(line(&["Total", "םולש", "price"]), "Total שלום price");
 }
 
+/// #10684: the first letter read in a Hebrew word is the one furthest to the right.
+/// Highlighting it with the preceding English word must not mark the rest of the Hebrew word.
+#[test]
+fn highlights_do_not_bridge_unselected_letters_in_a_bidirectional_line() {
+    let mut v = Vec::new();
+    word(&mut v, "Total", 10.0, 10.0, 6.0);
+    word(&mut v, "םולש", 46.0, 10.0, 6.0);
+    word(&mut v, "price", 76.0, 10.0, 6.0);
+    let text = layout(v);
+    assert_eq!(text.plain_text(), "Total שלום price");
+    for phrase in ["Total ש", "ם price", "Total שלו", "ום price"] {
+        let hit = text.find(phrase).pop().expect("a match across the change of direction");
+        let rects = text.line_rects(hit.clone());
+        for (i, g) in text.glyphs.iter().enumerate() {
+            let x = g.rect[0].midpoint(g.rect[2]);
+            let marked = rects.iter().any(|r| r[0] <= x && x <= r[2]);
+            assert_eq!(marked, hit.contains(&i), "{phrase}: {} in {rects:?}", g.text);
+        }
+    }
+    assert_eq!(text.line_rects(0..text.glyphs.len()).len(), 1, "the whole line is contiguous");
+}
+
+#[test]
+fn highlights_do_not_bridge_unselected_digits_in_a_right_to_left_sentence() {
+    let mut v = Vec::new();
+    word(&mut v, "םילקש", 10.0, 10.0, 6.0);
+    word(&mut v, "120", 46.0, 10.0, 6.0);
+    word(&mut v, "ריחמ", 70.0, 10.0, 6.0);
+    let text = layout(v);
+    assert_eq!(text.plain_text(), "מחיר 120 שקלים");
+    for phrase in ["מחיר 1", "0 שקלים"] {
+        let hit = text.find(phrase).pop().expect("a match ending or starting within the number");
+        let rects = text.glyph_rects(&hit.collect::<Vec<_>>());
+        let two = text.glyphs.iter().find(|g| g.text == "2").unwrap();
+        assert!(rects.iter().all(|r| r[2] <= two.rect[0] || r[0] >= two.rect[2]), "{phrase}: {rects:?}");
+    }
+}
+
 /// Two lines, "ab cd" and "e fg": words stop at blank glyphs, word gaps and line ends.
 #[test]
 fn words_and_lines_around_a_glyph() {

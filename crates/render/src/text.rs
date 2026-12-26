@@ -341,7 +341,7 @@ impl PageText {
         Some((first, last))
     }
 
-    /// Merge the boxes of `range` into one rectangle per line (for highlighting).
+    /// Merge the boxes of `range` into contiguous parts of each line (for highlighting).
     pub fn line_rects(&self, range: std::ops::Range<usize>) -> Vec<[f32; 4]> {
         self.merged_rects(range)
     }
@@ -355,26 +355,48 @@ impl PageText {
         self.merged_rects(indices.filter(|&i| self.glyphs[i].above(bottom)))
     }
 
-    /// One rectangle per run of consecutive glyphs on one line, for glyph indices in ascending
-    /// order (a reading-order range, or [`Self::glyphs_in`]). A run stops at a skipped glyph, so
-    /// the rectangle never covers text that is not selected.
+    /// Highlight rectangles for glyph indices in reading order. A skipped glyph
+    /// ends a run, as does a visual gap over an unselected letter on the same line.
     pub fn glyph_rects(&self, glyphs: &[usize]) -> Vec<[f32; 4]> {
         self.merged_rects(glyphs.iter().copied())
     }
 
     fn merged_rects(&self, glyphs: impl IntoIterator<Item = usize>) -> Vec<[f32; 4]> {
-        let mut out: Vec<(u32, usize, [f32; 4])> = Vec::new();
-        for i in glyphs {
-            let (Some(g), Some(&line)) = (self.glyphs.get(i), self.line_of.get(i)) else { break };
-            match out.last_mut() {
-                Some((l, last, r)) if *l == line && last.checked_add(1) == Some(i) => {
-                    *last = i;
-                    union(r, &g.rect);
-                }
-                _ => out.push((line, i, g.rect)),
+        let mut out = Vec::new();
+        let mut indices = glyphs.into_iter().peekable();
+        while let Some(first) = indices.next() {
+            let Some(&line) = self.line_of.get(first) else { break };
+            let mut end = first + 1;
+            while indices.next_if(|&i| i == end && self.line_of.get(i) == Some(&line)).is_some() {
+                end += 1;
             }
+            let Some((start, rest)) = self.glyphs.get(first..end).and_then(|run| run.split_first()) else { break };
+            // Reading order can jump over unselected letters at either end of a run
+            // when it changes direction (#10684). Check only its two neighbours, so
+            // many short matches on one line never have to scan the whole line each.
+            let neighbour = |i: usize| {
+                let [x0, y0, x1, y1] = self.glyphs.get(i)?.rect;
+                (self.line_of.get(i) == Some(&line)).then(|| (x0.midpoint(x1), y0.midpoint(y1)))
+            };
+            let outside = [first.checked_sub(1).and_then(neighbour), neighbour(end)];
+            let mut rect = start.rect;
+            for g in rest {
+                let mut joined = rect;
+                union(&mut joined, &g.rect);
+                let covers_neighbour = outside.iter().flatten().any(|&(x, y)| {
+                    let covers = |r: [f32; 4]| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3];
+                    covers(joined) && !covers(rect) && !covers(g.rect)
+                });
+                if covers_neighbour {
+                    out.push(rect);
+                    rect = g.rect;
+                } else {
+                    rect = joined;
+                }
+            }
+            out.push(rect);
         }
-        out.into_iter().map(|(_, _, r)| r).collect()
+        out
     }
 
     /// The anchor and head for [`Self::visual_between`] that take two units (words or lines, each
