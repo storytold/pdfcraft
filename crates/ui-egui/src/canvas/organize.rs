@@ -1,5 +1,5 @@
 use super::{DocView, Edit, Pos2, ViewAction};
-use craft::behavior::{GesturePhase, IconId, MiddleButton, Selection};
+use craft::behavior::{GesturePhase, IconId, MiddleButton, NavMove, Selection};
 use craft::keymap::CommandRef;
 use craft::pages::ui::thumbnails::{ORGANIZE_ZOOM, PageThumbnails, ThumbnailArrangement, ThumbnailEvent};
 use craft::theme::Variant;
@@ -9,6 +9,7 @@ use craft::ui::contract::overlay::Anchor;
 use craft::ui::contract::{Bind, Props as _, Show as _, ShowContainer as _};
 use craft::ui::display::{Divider, Text};
 use craft::ui::menu::{Menu, MenuItem};
+use craft::ui::runtime::keys;
 use craft::ui::style::DataColor;
 use craft::ui::tile_grid::ZoomStep;
 
@@ -159,6 +160,8 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         1 => tl!("1 page selected").to_string(),
         k => crate::i18n::fmt(tl!("{n} pages selected"), &[("n", &k.to_string())]),
     };
+    let can_move_earlier = editable && first > 0;
+    let can_move_later = editable && last.saturating_add(1) < n;
     let (mut earlier, mut later, mut save, mut close) = (false, false, false, false);
     let zoom = &mut *cx.zoom;
     Bar::new(tl!("Organize pages"), BarKind::Tool)
@@ -189,14 +192,25 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
         })
         .show(cx.ui, |ui, _| {
             Text::new(label.clone()).show(ui);
-            earlier = IconButton::new(IconId::new("chevron_left")).label(tl!("Move earlier")).enabled(editable && first > 0).show(ui).clicked();
-            later = IconButton::new(IconId::new("chevron_right")).label(tl!("Move later")).enabled(editable && last + 1 < n).show(ui).clicked();
+            earlier = IconButton::new(IconId::new("chevron_left")).label(tl!("Move earlier")).enabled(can_move_earlier).show(ui).clicked();
+            later = IconButton::new(IconId::new("chevron_right")).label(tl!("Move later")).enabled(can_move_later).show(ui).clicked();
         });
+    // Take only Ctrl+Up/Down routed to this editable grid, before the thumbnails use them
+    // to move the lead. At either end keep the selection where it is, as the buttons do.
+    let id = organize_grid_id(view);
+    if editable {
+        let mut intents = keys::intents_of(cx.ui.ctx(), Some(id), false);
+        if let Some((step, _)) = intents.take_move_where(|step, mods| mods.lead && !mods.extend && matches!(step, NavMove::Up | NavMove::Down)) {
+            keys::settle(cx.ui.ctx(), Some(id), &intents);
+            earlier |= can_move_earlier && step == NavMove::Up;
+            later |= can_move_later && step == NavMove::Down;
+        }
+    }
     if earlier {
-        view.session.pending_edit = Some(Edit::MovePages { pages: targets.clone(), to: first - 1 });
+        view.session.pending_edit = Some(Edit::MovePages { pages: targets.clone(), to: first.saturating_sub(1) });
     }
     if later {
-        view.session.pending_edit = Some(Edit::MovePages { pages: targets, to: first + 1 });
+        view.session.pending_edit = Some(Edit::MovePages { pages: targets, to: first.saturating_add(1) });
     }
     if save {
         view.pending_action = Some(ViewAction::Save);
@@ -234,7 +248,6 @@ pub(super) fn organize_grid(view: &mut DocView, doc: &pdfcraft_engine::Document,
     if reveal.is_some() {
         cx.ui.ctx().data_mut(|data| data.insert_temp(organize_grid_id(view).with("reveal-drawn"), true));
     }
-    let id = organize_grid_id(view);
     // PLAN: assumed `PageThumbnails::invert_middle(bool)` beside `middle_button` (pdf-canvas-w6).
     // With nothing picked, the current page shows as the picked one, as in production; that is a display, so the view's
     // own selection stays empty until a click changes it.

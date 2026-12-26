@@ -2796,8 +2796,8 @@ milestone = "M4"
 status = "shipped"
 commands = []
 tools = ["page_move"]
-evidence = ["crates/organize/src/tests.rs::move_pages_reorders", "crates/ui-egui/tests/it/editing.rs::shift_click_selects_a_range_and_moves_it"]
-notes = ""
+evidence = ["crates/organize/src/tests.rs::move_pages_reorders", "crates/ui-egui/tests/it/editing.rs::shift_click_selects_a_range_and_moves_it", "crates/ui-egui/tests/it/editing.rs::organize_control_arrows_move_the_same_pages_and_stop_at_the_ends"]
+notes = "In the Organize grid, Ctrl+Up and Ctrl+Down on Windows and Linux move the selection one position earlier or later."
 
 [[feature]]
 id = "organize.drag-reorder"
