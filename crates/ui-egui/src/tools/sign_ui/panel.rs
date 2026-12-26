@@ -93,8 +93,8 @@ pub enum PanelAction {
     },
     Sign(String),
     ExportCertificate(Box<Certificate>),
-    /// Certificate Viewer for the signer's chain (signer first).
-    ViewCertificate(Vec<Certificate>),
+    /// Certificate Viewer for the signer's chain (signer first); `doc_timestamp` if it is a document timestamp's.
+    ViewCertificate(Vec<Certificate>, bool),
 }
 
 /// A row of the Signatures tree: a signature's head, or one line of what its open head shows.
@@ -168,7 +168,7 @@ pub(super) fn children(s: &SignatureInfo) -> Vec<Child> {
     if let Some(c) = &s.certificate {
         let mut chain = vec![c.clone()];
         chain.extend(s.chain.iter().filter(|x| x.raw != c.raw).cloned());
-        lines.push(Child::Button(tl!("Show certificate…").into(), PanelAction::ViewCertificate(chain)));
+        lines.push(Child::Button(tl!("Show certificate…").into(), PanelAction::ViewCertificate(chain, s.doc_timestamp)));
         lines.push(Child::Button(tl!("Export certificate…").into(), PanelAction::ExportCertificate(Box::new(c.clone()))));
     }
     lines
@@ -328,6 +328,8 @@ pub(crate) fn panel(ui: &mut egui::Ui, sigs: &[SignatureInfo], open: &mut OpenSe
 #[derive(Clone, Debug)]
 pub struct CertViewer {
     pub chain: Vec<Certificate>,
+    /// The chain is a document timestamp's: only the user's own certificates anchor it.
+    pub doc_timestamp: bool,
     pub selected: usize,
     pub tab: CertTab,
 }
