@@ -6960,6 +6960,34 @@ fn replacing_pages_adds_no_field_from_the_replacement_file_through_tools() {
 }
 
 #[test]
+fn field_appearance_defaults_through_tools() {
+    let dir = workdir("field-defaults");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let add = |a: &mut Automation, name: &str| {
+        ok(
+            a,
+            "form_add_field",
+            json!({
+                "doc": doc, "name": name, "page": 1, "type": "text", "rect": [20, 20, 180, 42]
+            }),
+        )
+    };
+    add(&mut a, "source");
+    ok(&mut a, "form_set_props", json!({"doc": doc, "field": "source", "appearance": {"border": "none", "fill": "none", "font": "courier"}}));
+    let saved = ok(&mut a, "form_field_default", json!({"doc": doc, "field": "source"}));
+    assert_eq!(saved["defaults"].as_array().unwrap().len(), 1);
+    assert_eq!(saved["defaults"][0]["type"], "text");
+    assert_eq!(saved["defaults"][0]["font"], "Courier");
+    assert!(saved["defaults"][0]["fill"].is_null() && saved["defaults"][0]["border"].is_null());
+    add(&mut a, "next");
+    let copied = ok(&mut a, "form_field_default", json!({"doc": doc, "field": "next"}));
+    assert_eq!(copied, saved);
+    let cleared = ok(&mut a, "form_field_default", json!({"reset": "text"}));
+    assert_eq!(cleared["defaults"], json!([]));
+}
+
+#[test]
 fn preparing_a_form_through_tools() {
     let dir = workdir("prepare");
     let mut a = auto(&dir);

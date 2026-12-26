@@ -218,6 +218,7 @@ impl PdfCraftApp {
             ui_scale: self.ui_scale.map(f64::from),
             date_format: Some(self.session.date_format().to_string()),
             date_language: self.session.date_language().map(str::to_string),
+            field_defaults: crate::prepare::save_defaults(&self.session),
             author: Some(self.comment_prefs.author.clone()),
             hide_empty_highlight_hover: Some(self.comment_prefs.hide_empty_highlight_hover),
             comment_tool_pinned: Some(self.comment_prefs.pinned),
@@ -579,6 +580,7 @@ impl PdfCraftApp {
 
     /// Display defaults, units, language and the author.
     fn apply_view(&mut self, v: &settings::View) {
+        crate::prepare::restore_defaults(&mut self.session, v.field_defaults.as_deref());
         if let Some(colors) = v.reading_colors {
             self.reading_colors = colors;
         }

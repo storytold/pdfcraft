@@ -769,6 +769,7 @@ impl Automation {
             "form_set_image" => self.form_set_image(&a)?,
             "form_reset" => self.form_reset(&a)?,
             "form_add_field" => self.form_add_field(&a)?,
+            "form_field_default" => self.form_field_default(&a)?,
             "form_add_field_table" => self.form_add_field_table(&a)?,
             "form_set_props" => self.form_set_props(&a)?,
             "form_copy_field" => self.form_copy_field(&a)?,

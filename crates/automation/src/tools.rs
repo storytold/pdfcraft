@@ -610,6 +610,15 @@ pub fn tools() -> Vec<ToolDef> {
             .destructive()
             .with(schema(json!({ "doc": doc(), "fields": { "type": "array", "items": { "type": "string" } } }), &["doc"])),
         t(
+            "form_field_default",
+            "Default appearance of new form fields",
+            "List session defaults for new and detected form fields. Pass doc and field to use that field's appearance for new fields of its type, or reset with a type to restore built-in defaults. Date fields use text defaults. Image and signature fields keep their own appearance. Colors are RGB components from 0 to 1, with null for no color. Existing fields are unaffected.",
+        ).with(schema(json!({
+            "doc": doc(),
+            "field": { "type": "string" },
+            "reset": { "type": "string", "enum": ["text", "checkbox", "radio", "combo", "list", "button"] },
+        }), &[])),
+        t(
             "form_add_field",
             "Prepare form: add a field",
             "Add a form field on a page. type: text, date, checkbox, radio, combo, list, button, image (a picture placeholder; fill it with form_set_image), signature. rect in points from the top-left of the displayed page [x0, y0, x1, y1]. name defaults to Acrobat's next free name (Text1, Check Box1, Group1, Dropdown1, List Box1, Button1, Image1, Signature1, Date1); a dotted name such as MASTER.first makes the field first under the parent field MASTER. Radio buttons join the radio group named by group (a new group otherwise) with the export value export. Returns the field's name. Undoable.",

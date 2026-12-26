@@ -54,10 +54,40 @@ pub struct Session {
     /// Highlight fields, as the viewer shows it: what forms' scripts read as
     /// `app.runtimeHighlight` (off by default, as in a session without a viewer).
     pub(crate) field_highlight: bool,
+    /// Application defaults for newly created fields, shared with the edit that is in flight.
+    pub(crate) field_defaults: Arc<std::collections::BTreeMap<&'static str, crate::FieldLook>>,
     /// What the XFA scripts' time limits are multiplied by (`None`: 1); see
     /// [`Session::with_xfa_time_scale`].
     pub(crate) xfa_time_scale: Option<u32>,
     /// The answers the next XFA event takes for its message boxes, set by the caller running it
     /// (`js_run`'s answers, an app's button click) and taken by that event's edit.
     pub(crate) xfa_answers: Option<crate::xfa::XfaAnswers>,
+}
+
+impl Session {
+    pub fn field_default(&self, kind: crate::FormFieldKind) -> Option<crate::FieldLook> {
+        self.field_defaults.get(kind.key()).copied()
+    }
+
+    pub fn field_defaults(&self) -> impl Iterator<Item = (crate::FormFieldKind, crate::FieldLook)> + '_ {
+        self.field_defaults.iter().filter_map(|(key, look)| Some((crate::FormFieldKind::from_key(key)?, *look)))
+    }
+
+    pub fn validate_field_default(kind: crate::FormFieldKind, look: crate::FieldLook) -> Result<(), String> {
+        if kind == crate::FormFieldKind::Signature {
+            return Err("Signature fields do not have a default appearance.".into());
+        }
+        look.patch(kind).validate().map_err(|e| e.to_string())
+    }
+
+    /// Change the appearance of future fields only. An absent look restores the built-in default.
+    pub fn set_field_default(&mut self, kind: crate::FormFieldKind, look: Option<crate::FieldLook>) -> Result<(), String> {
+        if let Some(look) = look {
+            Self::validate_field_default(kind, look)?;
+            Arc::make_mut(&mut self.field_defaults).insert(kind.key(), look);
+        } else {
+            Arc::make_mut(&mut self.field_defaults).remove(kind.key());
+        }
+        Ok(())
+    }
 }

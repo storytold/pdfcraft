@@ -26,9 +26,9 @@ mod scripting;
 pub mod table;
 pub use actions::{FieldAction, Trigger, field_action_chains, field_actions, set_field_actions, widget_scripts};
 pub use author::{
-    BorderStyle, CheckStyle, FieldFont, FieldProps, Look, LookPatch, MIN_FIELD_SIDE, NewField, add_field, check_style, copy_field, copyable_widget,
-    delete_field, delete_field_object, delete_widget, duplicate_field, look, paste_field, redraw_field, redraw_fields, set_button_icon,
-    set_button_icon_target, set_props,
+    BorderStyle, CheckStyle, FieldFont, FieldProps, Look, LookPatch, MIN_FIELD_SIDE, NewField, add_field, add_field_with_look, check_style,
+    copy_field, copyable_widget, delete_field, delete_field_object, delete_widget, duplicate_field, look, paste_field, redraw_field, redraw_fields,
+    set_button_icon, set_button_icon_target, set_props,
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
 pub use scripting::{
@@ -94,6 +94,27 @@ pub enum FieldKind {
     Combo,
     List,
     Signature,
+}
+
+impl FieldKind {
+    /// Stable names for automation and preferences.
+    pub fn key(self) -> &'static str {
+        match self {
+            Self::Text => "text",
+            Self::CheckBox => "checkbox",
+            Self::Radio => "radio",
+            Self::PushButton => "button",
+            Self::Combo => "combo",
+            Self::List => "list",
+            Self::Signature => "signature",
+        }
+    }
+
+    pub fn from_key(key: &str) -> Option<Self> {
+        [Self::Text, Self::CheckBox, Self::Radio, Self::PushButton, Self::Combo, Self::List, Self::Signature]
+            .into_iter()
+            .find(|kind| kind.key() == key)
+    }
 }
 
 /// Field flags (§12.7.4, Tables 226, 228, 229, 231).

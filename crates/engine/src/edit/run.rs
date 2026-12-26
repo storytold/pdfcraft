@@ -367,6 +367,7 @@ pub(crate) struct EditCtx {
     pub(crate) pages: usize,
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
     pub(crate) highlight: bool,
+    pub(crate) field_defaults: Arc<std::collections::BTreeMap<&'static str, crate::FieldLook>>,
     pub(crate) date: Option<String>,
     /// Today in local time, for date tokens.
     pub(crate) today: (i64, u32, u32),
@@ -442,6 +443,7 @@ impl EditCtx {
             pages: 0,
             highlight: false,
             date: now.map(pdfcraft_cos::pdf_date),
+            field_defaults: Default::default(),
             today: (1970, 1, 1),
             seed,
             count: 0,
@@ -1032,7 +1034,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             }
         }
         Edit::AddField { page, rect, kind, name } => {
-            pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
+            let look = cx.field_defaults.get(kind.kind().key()).copied();
+            pdfcraft_forms::add_field_with_look(doc, *page, *rect, kind, name.as_deref(), look)?;
             invalidate_form_script_snapshot(cx);
         }
         Edit::SetFieldProps { name, props } => {

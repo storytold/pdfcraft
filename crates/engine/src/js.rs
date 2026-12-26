@@ -1550,10 +1550,10 @@ impl Session {
             };
             // The page already draws the line or box the field sits on, so the field gets no
             // border or fill of its own: an opaque fill would hide the printed form (#294, #2831).
-            let mut props = FieldProps {
-                appearance: Some(pdfcraft_forms::LookPatch { border: Some(None), fill: Some(None), ..Default::default() }),
-                ..Default::default()
-            };
+            let mut props = FieldProps::default();
+            if self.field_default(kind.kind()).is_none() {
+                props.appearance = Some(pdfcraft_forms::LookPatch { border: Some(None), fill: Some(None), ..Default::default() });
+            }
             if turn != 0 {
                 // A turned field keeps its place: the rectangle is already the one on the page.
                 props.rotation = Some((0, turn));
@@ -1564,7 +1564,9 @@ impl Session {
                 props.flags = vec![(pdfcraft_forms::flags::COMB, true)];
             }
             edits.push(Edit::AddField { page, rect: c.rect, kind, name: Some(c.name.clone()) });
-            edits.push(Edit::SetFieldProps { name: c.name, props: Box::new(props) });
+            if props != FieldProps::default() {
+                edits.push(Edit::SetFieldProps { name: c.name, props: Box::new(props) });
+            }
         }
         self.apply(id, Edit::Batch { label: "Detect form fields".into(), edits })?;
         Ok(names)

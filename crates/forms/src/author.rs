@@ -22,7 +22,7 @@ pub(crate) use tree::ancestor_sets;
 pub use copy::paste_field;
 pub use edit::set_props;
 pub(crate) use edit::set_props_object;
-pub use lifecycle::{add_field, copy_field, copyable_widget, delete_field, delete_field_object, delete_widget, duplicate_field};
+pub use lifecycle::{add_field, add_field_with_look, copy_field, copyable_widget, delete_field, delete_field_object, delete_widget, duplicate_field};
 pub(crate) use look::button_appearance;
 pub(crate) use look::redraw_field_object;
 pub use look::{
@@ -65,6 +65,18 @@ pub enum NewField {
 }
 
 impl NewField {
+    pub fn kind(&self) -> FieldKind {
+        match self {
+            Self::Text { .. } | Self::Date => FieldKind::Text,
+            Self::CheckBox => FieldKind::CheckBox,
+            Self::Radio { .. } => FieldKind::Radio,
+            Self::Combo { .. } => FieldKind::Combo,
+            Self::List { .. } => FieldKind::List,
+            Self::Button { .. } | Self::Image => FieldKind::PushButton,
+            Self::Signature => FieldKind::Signature,
+        }
+    }
+
     fn base_name(&self) -> &'static str {
         match self {
             NewField::Text { .. } => "Text",
