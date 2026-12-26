@@ -4096,36 +4096,92 @@ fn certify_level_one_forbids_adding_signature_fields_or_counter_signing() {
     assert_eq!(first_p2.status, Status::Valid, "{:?}", first_p2.modification);
 }
 
-/// Fields that name one signature value are listed each, under their own name, with the verdict
-/// the value earned once.
+/// A signature field added in a later revision that shares another field's `/V` is judged by its
+/// own history regardless of `/Fields` order: the original field stays valid and the added field
+/// is invalid with revision 0.
 #[test]
-fn fields_sharing_a_signature_value_are_listed_with_one_verdict() {
+fn shared_signature_value_is_judged_per_field_regardless_of_fields_order() {
     let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
     let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
-    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { field: Some("Approval".into()), ..opts() }).unwrap();
-    let v = open(&signed).get(pdfcraft_cos::ObjRef { num: 6, generation: 0 }).as_dict().and_then(|d| d.get(b"V").cloned()).unwrap();
-    let shared = edit_after(&signed, |doc| {
-        let mut w = pdfcraft_cos::Dict::new();
-        w.set(b"Type".to_vec(), Object::name("Annot"));
-        w.set(b"Subtype".to_vec(), Object::name("Widget"));
-        w.set(b"FT".to_vec(), Object::name("Sig"));
-        w.set(b"T".to_vec(), PdfString::text("Twin"));
-        w.set(b"V".to_vec(), v.clone());
-        w.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0); 4]));
-        let w = doc.add(Object::Dict(w));
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let sig_field_ref = open(&signed)
+        .get(open(&signed).root().unwrap())
+        .as_dict()
+        .and_then(|c| c.get(b"AcroForm"))
+        .map(|af| open(&signed).resolve(af))
+        .and_then(|af| af.as_dict().and_then(|d| d.get(b"Fields")).cloned())
+        .and_then(|f| open(&signed).resolve(&f).as_array().cloned())
+        .and_then(|a| {
+            a.into_iter().find_map(|item| {
+                let r = item.as_ref()?;
+                let d = open(&signed).get(r).as_dict().cloned()?;
+                (d.get(b"T").and_then(|t| t.as_string()).is_some_and(|s| s.bytes == b"Signature1")).then_some(r)
+            })
+        })
+        .unwrap();
+    let v = open(&signed).get(sig_field_ref).as_dict().and_then(|d| d.get(b"V").cloned()).unwrap();
+    for (order, copy_first) in [("copy-last", false), ("copy-first", true)] {
+        let shared = edit_after(&signed, |doc| {
+            let mut w = pdfcraft_cos::Dict::new();
+            w.set(b"Type".to_vec(), Object::name("Annot"));
+            w.set(b"Subtype".to_vec(), Object::name("Widget"));
+            w.set(b"FT".to_vec(), Object::name("Sig"));
+            w.set(b"T".to_vec(), PdfString::text("Added later"));
+            w.set(b"V".to_vec(), v.clone());
+            w.set(b"Rect".to_vec(), Object::Array(vec![Object::Int(0); 4]));
+            let w = doc.add(Object::Dict(w));
+            let root = doc.root().unwrap();
+            let af = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
+            let mut af = doc.resolve(&af).as_dict().cloned().unwrap();
+            let mut fields = af.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()).unwrap();
+            if copy_first {
+                fields.insert(0, Object::Ref(w));
+            } else {
+                fields.push(Object::Ref(w));
+            }
+            af.set(b"Fields".to_vec(), Object::Array(fields));
+            doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        });
+        let list = signatures(&open(&shared), &shared, &trust);
+        let original = list.iter().find(|s| s.field == "Signature1").unwrap();
+        let added = list.iter().find(|s| s.field == "Added later").unwrap();
+        assert!(original.signed && added.signed, "{order}");
+        assert_eq!(original.status, Status::Valid, "{order}: {:?}", original.details);
+        assert_eq!(original.revision, 2, "{order}: {:?}", original.details);
+        assert_eq!(added.status, Status::Invalid, "{order}: {:?}", added.details);
+        assert_eq!(added.revision, 0, "{order}: {:?}", added.details);
+    }
+}
+
+/// An earlier signature field in the signed revision whose non-certifying `/V` has a `/ByteRange`
+/// ending at the same byte offset must not clear a genuine P=1 certification signature's `certify`.
+#[test]
+fn earlier_decoy_ending_at_same_length_does_not_clear_certification() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let base_with_decoy = |end_len: usize| {
+        let objects: Vec<Vec<u8>> = vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm 5 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [6 0 R 7 0 R] >>".to_vec(),
+            format!("<< /Type /Sig /ByteRange [0 0 0 {end_len:010}] >>").into_bytes(),
+            b"<< /Fields [7 0 R 6 0 R] /SigFlags 3 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Approval) /Rect [150 20 280 70] /P 3 0 R /F 4 >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Widget /FT /Sig /T (Decoy) /V 4 0 R /Rect [10 20 120 70] /P 3 0 R /F 4 >>".to_vec(),
+        ];
+        let refs: Vec<&[u8]> = objects.iter().map(Vec::as_slice).collect();
+        write_pdf(&refs)
+    };
+    let probe = pdfcraft_sign::sign(&open(&base_with_decoy(0)), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
+    let certified = pdfcraft_sign::sign(&open(&base_with_decoy(probe.len())), &id, &SignOptions { certify: Some(1), ..opts() }).unwrap();
+    assert_eq!(certified.len(), probe.len());
+    let edited = edit_after(&certified, |doc| {
         let root = doc.root().unwrap();
-        let af = doc.get(root).as_dict().and_then(|c| c.get(b"AcroForm").cloned()).unwrap();
-        let af = doc.resolve(&af).as_dict().cloned().unwrap();
-        let mut fields = af.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()).unwrap();
-        fields.push(Object::Ref(w));
-        let mut af = af;
-        af.set(b"Fields".to_vec(), Object::Array(fields));
-        doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(af))).unwrap();
+        doc.update_dict(root, |c| c.set(b"Dummy".to_vec(), Object::Int(1))).unwrap();
     });
-    let list = signatures(&open(&shared), &shared, &trust);
-    let (a, b) = (list.iter().find(|s| s.field == "Approval").unwrap(), list.iter().find(|s| s.field == "Twin").unwrap());
-    assert!(a.signed && b.signed);
-    assert_eq!((a.status, &a.modification, &a.signer, a.signed_len), (b.status, &b.modification, &b.signer, b.signed_len));
+    let sig = signatures(&open(&edited), &edited, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
+    assert_eq!(sig.certify, Some(1), "{:?}", sig.details);
+    assert_eq!(sig.status, Status::Invalid, "{:?}", sig.details);
 }
 
 #[test]
