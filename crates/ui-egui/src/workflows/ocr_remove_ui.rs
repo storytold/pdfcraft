@@ -289,7 +289,9 @@ impl PdfCraftApp {
             Some(edit) => {
                 // The tab of the document that was counted, not whichever is showing now.
                 let tab = self.views.iter().position(|v| v.id == id);
-                if tab.is_some_and(|i| self.try_apply_edit_at(ctx, i, edit).is_ok()) {
+                if let Some(i) = tab.filter(|&i| self.try_apply_edit_at(ctx, i, edit).is_ok()) {
+                    // The notice names Ctrl+Z, which acts on the active tab: bring that one forward.
+                    self.active = Some(i);
                     self.notify(i18n::trn(
                         i18n::current(),
                         report.removed() as u64,

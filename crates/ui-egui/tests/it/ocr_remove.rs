@@ -203,6 +203,26 @@ fn confirming_removes_from_the_document_the_dialog_was_opened_on_even_after_a_ta
 }
 
 #[test]
+fn the_undo_the_notice_names_acts_on_the_document_that_was_cleared() {
+    let mut h = harness(scans_pdf(&FOUR), |app| {
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "other.pdf", None, scans_pdf(&[Kind::Marked])).unwrap();
+        app.active = Some(0);
+    });
+    let (first, second) = (h.state().views[0].id, h.state().views[1].id);
+    assert!(h.execute("ocr.remove_text"));
+    h.run_steps(2);
+    assert!(h.execute("view.next_tab"));
+    h.run_steps(2);
+    assert_eq!(h.state().active, Some(1), "the other tab is active under the open dialog");
+    assert!(press_remove(&mut h));
+    let active = h.state().active.map(|i| h.state().views[i].id);
+    assert_eq!(active, Some(first), "the tab Ctrl+Z acts on is the cleared document, not the other one");
+    assert!(h.state().session.get(first).unwrap().can_undo().is_some());
+    assert_eq!(h.state().session.get(second).unwrap().can_undo(), None);
+}
+
+#[test]
 fn the_count_follows_the_document_when_its_text_changes_under_the_open_dialog() {
     let mut h = harness(scans_pdf(&[Kind::Marked, Kind::Marked]), |_| {});
     let id = h.state().views[0].id;
