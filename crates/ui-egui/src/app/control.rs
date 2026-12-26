@@ -93,11 +93,12 @@ impl PdfCraftApp {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
             ("rulers", _) => {
-                self.show_rulers = match value {
+                let show = match value {
                     "on" => true,
                     "off" => false,
                     _ => return Err("rulers must be on or off".into()),
                 };
+                self.set_live_rulers(show);
             }
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;

@@ -257,6 +257,7 @@ struct PrefsDraft {
     text_links: bool,
     selection_footer_percent: u8,
     units: Unit,
+    show_rulers: bool,
     show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
     invert_middle_drag: bool,
@@ -300,6 +301,7 @@ impl PrefsDraft {
             text_links: app.text_links,
             selection_footer_percent: app.selection_footer_percent,
             units: app.units,
+            show_rulers: app.show_rulers,
             show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
             invert_middle_drag: app.invert_middle_drag,
@@ -348,6 +350,7 @@ impl PrefsDraft {
             text_links: true,
             selection_footer_percent: 0,
             units: Unit::default(),
+            show_rulers: false,
             show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
             invert_middle_drag: false,
@@ -396,6 +399,14 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_show_page_boxes(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.show_page_boxes = self.show_page_boxes;
+        }
+    }
+
+    /// Keep a ruler change from the command or control channel in an open Preferences draft.
+    pub(crate) fn set_live_rulers(&mut self, show: bool) {
+        self.show_rulers = show;
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.show_rulers = show;
         }
     }
 
@@ -745,6 +756,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.selection_footer_percent", PrefValue::Int(v)) => d.selection_footer_percent = v.clamp(0, 100) as u8,
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
+            ("view.rulers", PrefValue::Bool(on)) => d.show_rulers = on,
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
             ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
@@ -855,6 +867,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.text_links = fresh.text_links;
                 d.selection_footer_percent = fresh.selection_footer_percent;
                 d.units = fresh.units;
+                d.show_rulers = fresh.show_rulers;
                 d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
                 d.invert_middle_drag = fresh.invert_middle_drag;
@@ -965,6 +978,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.text_links = d.text_links;
         self.app.set_selection_footer_percent(d.selection_footer_percent);
         self.app.units = d.units;
+        self.app.show_rulers = d.show_rulers;
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
         self.app.invert_middle_drag = d.invert_middle_drag;
@@ -1124,7 +1138,8 @@ impl Prefs<'_> {
                 RowKind::int(i64::from(d.selection_footer_percent), 0..=100),
             )
             .help(tl!("Skip text in the bottom part of each page when selecting and copying. Set to 0 to include the whole page.")),
-            choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes and margins.")),
+            choice_row("view.units", tl!("Units"), d.units, &unit_table()).help(tl!("For page sizes, margins and rulers.")),
+            RowSpec::new("view.rulers", tl!("Show rulers"), RowKind::Bool(d.show_rulers)),
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),

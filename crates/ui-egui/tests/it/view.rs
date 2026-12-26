@@ -732,6 +732,27 @@ fn preferences_name_the_appearance_card_once() {
 }
 
 #[test]
+fn ruler_preference_changes_the_view_and_tracks_external_changes() {
+    let mut h = harness(&[]);
+    let before = h.state().views[0].viewport_rect();
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    choose_in_documents_preferences(&mut h, "Show rulers");
+    let after = h.state().views[0].viewport_rect();
+    assert!(after.top() > before.top() && after.left() > before.left());
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert!(restored.show_rulers);
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    h.set_option("rulers", "off").unwrap();
+    h.run_steps(2);
+    choose_in_documents_preferences(&mut h, "Show form field reminder");
+    assert!(!h.state().show_rulers);
+    assert_eq!(h.state().views[0].viewport_rect(), before);
+}
+
+#[test]
 fn preferences_turn_on_always_use_my_default_zoom_and_page_layout() {
     let mut h = harness(&[]);
     assert!(h.execute("app.preferences"));
