@@ -75,9 +75,8 @@ impl Layouter<'_> {
             }
             return self.split_block(first, y, drawn, flows_on);
         };
-        // The field breaks into pieces, each with the field's border all round (a border's
-        // default `break="close"`, XFA 3.3 pp. 629–630): the border drawn round the whole field
-        // comes out, to be drawn round each piece once the break is known.
+        // The field breaks into pieces: the border drawn round the whole field comes out,
+        // to be drawn round each piece once the breaks are known.
         self.leaves.clear();
         let border = match (node, border_items) {
             (Node::Field(f), Some((start, end))) if first <= start => {
@@ -98,10 +97,7 @@ impl Layouter<'_> {
         let pieces = self.splitting.take().map(|s| s.pieces).unwrap_or_default();
         split?;
         if let Some(b) = border {
-            // The last piece first: a piece's place on its page stays where it was found.
-            for (page, at, piece) in pieces.into_iter().rev() {
-                self.insert_border(b, piece, page, at)?;
-            }
+            self.insert_border_parts(b, pieces)?;
         }
         Ok(())
     }

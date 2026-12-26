@@ -9041,6 +9041,79 @@ fn a_widget_border_split_over_three_pages_is_closed_round_every_piece() {
     assert!(near_all(&last, &[36.25, 107.75]), "the last piece, closed at its top: {last:?}");
 }
 
+/// Open borders keep the two sides continuous across a split field and its enclosing section.
+#[test]
+fn split_outer_borders_open_only_at_the_page_breaks() {
+    let form = |open: bool, rounded: bool| {
+        let border = |color: &str| {
+            format!(
+                r#"<border break="{}"><edge><color value="{color}"/></edge>{}<fill/></border>"#,
+                if open { "open" } else { "close" },
+                if rounded { r#"<corner radius="6pt"/>"# } else { "" },
+            )
+        };
+        let body = format!(
+            r#"<subform name="sec" layout="tb" w="7.5in">
+ <margin topInset="0.25in" bottomInset="0.25in"/>{}
+ <draw name="filler" w="7.5in" h="8in"><value><text>above</text></value></draw>
+ <field name="notes" w="7in" minH="13in">{}
+  <ui><textEdit multiLine="1"><border><edge presence="hidden"/></border></textEdit></ui>
+ </field>
+</subform>"#,
+            border("255,0,0"),
+            border("0,0,255"),
+        );
+        layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap()
+    };
+    let closed = form(false, false);
+    let open = form(true, false);
+    assert_eq!(open.pages.len(), closed.pages.len());
+    assert_eq!(open.pages.len(), 3);
+    for (width, color) in [(540.0, [1.0, 0.0, 0.0]), (504.0, [0.0, 0.0, 1.0])] {
+        let levels: Vec<_> = closed.pages.iter().map(|p| level_lines(p, width)).collect();
+        assert!(levels.iter().all(|l| l.len() == 2));
+        let actual: Vec<_> = open.pages.iter().map(|p| level_lines(p, width)).collect();
+        assert!(near_all(&actual[0], &[levels[0][0]]), "first piece: {actual:?}");
+        assert!(actual[1].is_empty(), "middle piece: {actual:?}");
+        assert!(near_all(&actual[2], &[levels[2][1]]), "last piece: {actual:?}");
+        for page in &open.pages {
+            let sides = page
+                .items
+                .iter()
+                .filter(|item| {
+                    matches!(item,
+                        Item::Line { from, to, color: c, .. } if *c == color && (from.0 - to.0).abs() < 0.01 && (from.1 - to.1).abs() > 0.0
+                    )
+                })
+                .count();
+            assert_eq!(sides, 2, "both side strokes remain on every piece");
+            assert!(page.items.iter().any(|i| matches!(i, Item::Fill { rect, .. } if (rect.w - width).abs() < 0.01)), "each piece keeps its fill");
+        }
+    }
+
+    let rounded = form(true, true);
+    for (index, page) in rounded.pages.iter().enumerate() {
+        let borders: Vec<_> = page
+            .items
+            .iter()
+            .filter_map(|item| match item {
+                Item::Rounded(r) if r.edge.is_some() => Some(r),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(borders.len(), 2, "every fragment has both outer borders");
+        for border in borders {
+            assert_eq!((border.open_top, border.open_bottom), (index != 0, index != 2));
+            assert!(border.fill.is_some());
+            assert_eq!(border.radii[..2].iter().all(|r| *r == 0.0), index != 0);
+            assert_eq!(border.radii[2..].iter().all(|r| *r == 0.0), index != 2);
+        }
+    }
+    let whole = bordered_notes("notes", "1in", "").replace("<border>", r#"<border break="open">"#);
+    let whole = layout_xml(&one_area_form(r#"layout="tb""#, &whole)).unwrap();
+    assert_eq!(level_lines(&whole.pages[0], 540.0).len(), 2, "a field that fits keeps its entire outline");
+}
+
 /// #5525 review: a bordered section round an empty field split over three pages keeps its
 /// border on every page, even when what is left of the field draws nothing there (no widget
 /// border or fill): the middle page and the last still hold a part of the section. With or

@@ -468,7 +468,7 @@ impl Layouter<'_> {
     }
 
     /// Close flowed subform `f` once its content is placed: its last part ends where the flow
-    /// is, and its border (edges and fill) is drawn round each part, closed on every side, under
+    /// is, and its border (edges and fill) is drawn round each part, under
     /// that part's content. One holding something that didn't fit its content area ([`Frame::lost`])
     /// is drawn without its border, and the layout says so.
     pub(super) fn finish_frame(&mut self, mut f: Frame) -> Result<(), XfaError> {
@@ -490,18 +490,23 @@ impl Layouter<'_> {
             self.warn_once("a bordered section holding an item that doesn't fit on its page is drawn without its border");
             return Ok(());
         }
-        // The last part first: a part's place on its page stays where it was found.
-        for (page, at, rect) in f.parts.into_iter().rev() {
-            self.insert_border(&b, rect, page, at)?;
+        self.insert_border_parts(&b, f.parts)
+    }
+
+    /// Draw the border of each fragment beneath its content, last first so earlier insertion
+    /// positions stay valid. `break="open"` joins the fragments (XFA 3.3 pp. 294, 629–630).
+    pub(super) fn insert_border_parts(&mut self, b: &Border, parts: Vec<(usize, usize, Rect)>) -> Result<(), XfaError> {
+        let last = parts.len().saturating_sub(1);
+        for (i, (page, at, rect)) in parts.into_iter().enumerate().rev() {
+            self.insert_border(b, rect, page, at, (b.open_on_split && i > 0, b.open_on_split && i < last))?;
         }
         Ok(())
     }
 
-    /// Draw border `b` round `rect` on page `page` (an index), under what that page got from item
-    /// `at` on.
-    pub(super) fn insert_border(&mut self, b: &Border, rect: Rect, page: usize, at: usize) -> Result<(), XfaError> {
+    /// Draw border `b` round `rect` on page `page` (an index), under what that page got from item `at` on.
+    fn insert_border(&mut self, b: &Border, rect: Rect, page: usize, at: usize, open: (bool, bool)) -> Result<(), XfaError> {
         let before = self.pages.last().map_or(0, |p| p.items.len());
-        self.draw_border(b, rect)?;
+        self.draw_border_part(b, rect, open.0, open.1)?;
         let drawn: Vec<Item> = match self.pages.last_mut() {
             Some(p) => {
                 let from = before.min(p.items.len());

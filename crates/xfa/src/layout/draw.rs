@@ -232,27 +232,30 @@ impl Layouter<'_> {
     /// Draw border `b` around `rect`: its fill, then each shown edge as a line inside the box, or
     /// the whole box as one rounded shape when its corners are rounded.
     pub(super) fn draw_border(&mut self, b: &Border, rect: Rect) -> Result<(), XfaError> {
+        self.draw_border_part(b, rect, false, false)
+    }
+
+    /// Draw a fragment of a border. An open end has no closing edge or rounded corners.
+    pub(super) fn draw_border_part(&mut self, b: &Border, rect: Rect, open_top: bool, open_bottom: bool) -> Result<(), XfaError> {
         let vis = b.visible_edges();
         // Rounded corners: the box is one shape, filled and edged along its curves, when its
         // edges are all alike (all shown and the same, or all hidden). Edges that differ keep
         // square corners.
-        let radii = b.radii(rect.w, rect.h);
+        let mut radii = b.radii(rect.w, rect.h);
         let alike = b.edges.iter().all(|e| *e == b.edges[0]);
         if radii.iter().any(|r| *r > 0.0) && (vis == [true; 4] && alike || vis == [false; 4]) {
+            if open_top {
+                radii[..2].fill(0.0);
+            }
+            if open_bottom {
+                radii[2..].fill(0.0);
+            }
             let e = b.edges[0];
             let edge = vis[0].then(|| {
                 let color = if e.stroke == Stroke::Relief { [0.55, 0.55, 0.55] } else { e.color.0 };
                 (e.thickness.clamp(0.1, 20.0), color, matches!(e.stroke, Stroke::Dashed | Stroke::Dotted))
             });
-            let shape = Rounded {
-                rect,
-                radii,
-                inverted: b.corners.map(|c| c.inverted),
-                fill: b.fill().map(|f| f.0),
-                edge,
-                open_top: false,
-                open_bottom: false,
-            };
+            let shape = Rounded { rect, radii, inverted: b.corners.map(|c| c.inverted), fill: b.fill().map(|f| f.0), edge, open_top, open_bottom };
             return self.push(Item::Rounded(Box::new(shape)));
         }
         if let Some(fill) = b.fill() {
@@ -262,7 +265,7 @@ impl Layouter<'_> {
         // Top, right, bottom, left; lines sit inside the box.
         let segs = [((x0, y0), (x1, y0)), ((x1, y0), (x1, y1)), ((x0, y1), (x1, y1)), ((x0, y0), (x0, y1))];
         for (i, seg) in segs.iter().enumerate() {
-            if !vis[i] {
+            if !vis[i] || (i == 0 && open_top) || (i == 2 && open_bottom) {
                 continue;
             }
             let e = b.edges[i];
