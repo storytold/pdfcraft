@@ -600,12 +600,17 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
         }
         s
     }
-    // Paragraph boundaries from `p` are implicit (dropped when empty); `br` makes an explicit
-    // line break that stays even when the line is blank.
+    // Whitespace in the XML can be indentation. A generated tab is content even on its own.
+    #[derive(Clone, Copy, PartialEq, Eq)]
+    enum ParagraphKind {
+        Implicit,
+        Break,
+        WithTabs,
+    }
     /// Add the text under `n` to `out` as runs in `style`, as the elements it meets restyle it;
-    /// `p` and `br` start paragraphs (`explicit` marks the `br` ones) and `embed` spans add
+    /// `p` and `br` start paragraphs and `embed` spans add
     /// embedded fields. Nothing deeper than `MAX_DEPTH` is read.
-    fn walk(n: XmlNode, style: &Style, out: &mut RichText, explicit: &mut Vec<bool>, clipped: &mut bool, depth: usize) {
+    fn walk(n: XmlNode, style: &Style, out: &mut RichText, kinds: &mut Vec<ParagraphKind>, clipped: &mut bool, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -616,7 +621,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                 {
                     push_run(
                         out,
-                        explicit,
+                        kinds,
                         Run {
                             text: t.to_string(),
                             bold: style.bold,
@@ -641,15 +646,15 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                             .find_map(|d| d.split_once(':').filter(|(k, _)| k.trim() == "text-align").and_then(|(_, v)| HAlign::parse(Some(v))))
                     });
                     out.paragraphs.push(Paragraph { runs: Vec::new(), h_align: align });
-                    explicit.push(false);
-                    walk(c, &styled(style, c.attribute("style")), out, explicit, clipped, depth + 1);
+                    kinds.push(ParagraphKind::Implicit);
+                    walk(c, &styled(style, c.attribute("style")), out, kinds, clipped, depth + 1);
                     // The next text starts a new paragraph.
                     out.paragraphs.push(Paragraph::default());
-                    explicit.push(false);
+                    kinds.push(ParagraphKind::Implicit);
                 }
                 "br" => {
                     out.paragraphs.push(Paragraph::default());
-                    explicit.push(true);
+                    kinds.push(ParagraphKind::Break);
                 }
                 "span" | "b" | "i" | "u" | "a" | "div" | "font" => {
                     let mut st = styled(style, c.attribute("style"));
@@ -671,7 +676,7 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                     if embed.is_some() || tabs > 0 {
                         push_run(
                             out,
-                            explicit,
+                            kinds,
                             Run {
                                 text: "\t".repeat(tabs),
                                 bold: st.bold,
@@ -683,41 +688,46 @@ fn parse_rich(body: XmlNode, warnings: &mut Vec<String>) -> RichText {
                                 link: st.link.clone(),
                             },
                         );
+                        if tabs > 0
+                            && let Some(kind) = kinds.last_mut()
+                        {
+                            *kind = ParagraphKind::WithTabs;
+                        }
                     }
-                    walk(c, &st, out, explicit, clipped, depth + 1);
+                    walk(c, &st, out, kinds, clipped, depth + 1);
                 }
-                _ => walk(c, style, out, explicit, clipped, depth + 1),
+                _ => walk(c, style, out, kinds, clipped, depth + 1),
             }
         }
     }
-    fn push_run(out: &mut RichText, explicit: &mut Vec<bool>, run: Run) {
+    fn push_run(out: &mut RichText, kinds: &mut Vec<ParagraphKind>, run: Run) {
         if out.paragraphs.is_empty() {
             out.paragraphs.push(Paragraph::default());
-            explicit.push(false);
+            kinds.push(ParagraphKind::Implicit);
         }
         if let Some(p) = out.paragraphs.last_mut() {
             p.runs.push(run);
         }
     }
     let mut out = RichText::default();
-    let mut explicit = Vec::new();
+    let mut kinds = Vec::new();
     let mut clipped = false;
-    walk(body, &Style::default(), &mut out, &mut explicit, &mut clipped, 0);
+    walk(body, &Style::default(), &mut out, &mut kinds, &mut clipped, 0);
     if clipped {
         warnings.push(format!("a rich-text span requested more than {MAX_TABS} tabs, so only the first {MAX_TABS} were kept"));
     }
-    // Drop the empty paragraphs `p` boundaries leave behind; blank lines from `br` stay.
-    let mut cleaned: Vec<Paragraph> = Vec::new();
-    for (i, p) in out.paragraphs.into_iter().enumerate() {
-        let blank = p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none());
-        if blank && !explicit.get(i).copied().unwrap_or(false) {
-            continue;
+    // Keep interior line breaks but drop empty paragraph boundaries and trailing breaks.
+    let mut cleaned = Vec::new();
+    let mut end = 0;
+    for (p, kind) in out.paragraphs.into_iter().zip(kinds) {
+        if kind == ParagraphKind::WithTabs || p.runs.iter().any(|r| r.embed.is_some() || !r.text.trim().is_empty()) {
+            cleaned.push(p);
+            end = cleaned.len();
+        } else if kind == ParagraphKind::Break {
+            cleaned.push(p);
         }
-        cleaned.push(p);
     }
-    while cleaned.last().is_some_and(|p| p.runs.iter().all(|r| r.text.trim().is_empty() && r.embed.is_none())) {
-        cleaned.pop();
-    }
+    cleaned.truncate(end);
     RichText { paragraphs: cleaned }
 }
 

@@ -1297,6 +1297,14 @@ fn rich_tab_counts_separate_the_following_text_and_preserve_zero_count_content()
 }
 
 #[test]
+fn rich_tab_counts_survive_in_empty_and_final_paragraphs() {
+    let xml = rich_draw_form("4in", r#"A</p><p><span style="xfa-tab-count:1"/></p><p>	 </p><p>B</p><p><span style="xfa-tab-count:2"/>"#);
+    let (tpl, _) = crate::parse(&xml).unwrap();
+    let Node::Draw(draw) = &tpl.root.children[0] else { panic!("the draw") };
+    assert_eq!(draw.value.plain().as_deref(), Some("A\n\t\nB\n\t\t"));
+}
+
+#[test]
 fn excessive_rich_tab_counts_are_bounded_without_losing_the_suffix() {
     let xml = rich_draw_form("4in", r#"A<span style="xfa-tab-count:9999999999999999999999999"/>B"#);
     let (tpl, warnings) = crate::parse(&xml).unwrap();
