@@ -636,10 +636,11 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
     mine.iter().rev().copied().find(|r| !answered.contains(r))
 }
 
-/// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
-/// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
-/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
-fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+/// Resolve an optional geometry entry (or `/IRT`, for [`reply_state`]) without turning a dangling,
+/// freed, stale-generation, cyclic or unreadable reference into `null`. A direct `null` or a live
+/// indirect chain to `null` is absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails
+/// with `AnnotError::Invalid`.
+pub(crate) fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
     let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
     let mut cur = match o {
         Object::Null => return Ok(None),

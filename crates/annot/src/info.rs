@@ -1,7 +1,7 @@
 use super::create::finite;
 use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
-use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
+use super::modify::{callout_line, callout_text_box, fillable, resolve_present, touch, unlocked};
 use super::text_style;
 use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
@@ -118,10 +118,11 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
 /// `/StateModel` the model's default (ISO 32000-2 Table 175). Only a reply sets a state
 /// (§12.5.6.3: a state change's `/IRT` refers to the annotation it sets), so a note of its own
 /// with `/StateModel` (which some editors write on every note) or `/State` has none and is a
-/// comment. `/IRT` counts as written, a direct null being none (§7.3.9), so a state reply whose
-/// comment is gone stays one (keep in step with `pdfcraft_render::inspect`).
+/// comment. A null `/IRT`, direct or through a live reference, is none (§7.3.9), but a broken
+/// reference still counts, so a state reply whose comment is gone stays one (keep in step with
+/// `pdfcraft_render::inspect`).
 pub(crate) fn reply_state(doc: &Document, d: &Dict) -> Option<String> {
-    if d.get(b"IRT").is_none_or(|o| matches!(o, Object::Null)) {
+    if d.get(b"IRT").is_none_or(|o| matches!(resolve_present(doc, o, "/IRT"), Ok(None))) {
         return None;
     }
     text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {

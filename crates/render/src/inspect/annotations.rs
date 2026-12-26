@@ -316,10 +316,11 @@ impl<'a> Inspector<'a> {
             let parent = d.get(b"IRT").ok().and_then(|o| self.resolved_id(o)).and_then(|r| slots.get(&r).copied());
             // Only a reply sets a state (ISO 32000-2 §12.5.6.3: a state change's `/IRT` refers to
             // the annotation it sets), so a note of its own with `/StateModel` (which some editors
-            // write on every note) or `/State` is a comment. `/IRT` counts as written, a direct
-            // null being none (§7.3.9), so a state reply whose comment is gone stays one (keep in
-            // step with `pdfcraft_annot::summaries`).
-            let replies = d.get(b"IRT").is_ok_and(|o| !matches!(o, Object::Null));
+            // write on every note) or `/State` is a comment. A null `/IRT`, direct or through a
+            // live reference, is none (§7.3.9), but a broken reference still counts, so a state
+            // reply whose comment is gone stays one (keep in step with
+            // `pdfcraft_annot::summaries`).
+            let replies = d.get(b"IRT").is_ok_and(|o| !matches!(self.resolve(o), Object::Null));
             let fill_sign = self.is_fill_sign(d, &subtype);
             // Keep in step with `pdfcraft_annot::summaries`.
             let key: &[u8] = if subtype == "Line" { b"L" } else { b"Vertices" };
