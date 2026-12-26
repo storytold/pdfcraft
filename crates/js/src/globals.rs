@@ -300,6 +300,11 @@ fn get_page_box(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<Js
     Ok(JsArray::from_iter(rotated.into_iter().map(JsValue::from), ctx).into())
 }
 
+/// Warn through each host's bounded console without interrupting the form's script.
+pub(crate) fn console_visibility(member: &'static str, print: boa_engine::native_function::NativeFunctionPointer) -> NativeFunction {
+    NativeFunction::from_copy_closure(move |this, _, ctx| print(this, &[s(&format!("{member} cannot change the console window in PdfCraft"))], ctx))
+}
+
 /// Write a bounded line to the script console.
 fn println(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let m = text_line(&arg(args, 0), ctx)?;
@@ -642,8 +647,8 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("util"), util, rw)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(println), js_string!("println"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("hide"), 0)
+        .function(crate::globals::console_visibility("console.show", println), js_string!("show"), 0)
+        .function(crate::globals::console_visibility("console.hide", println), js_string!("hide"), 0)
         .function(NativeFunction::from_fn_ptr(console_clear), js_string!("clear"), 0)
         .build();
     ctx.register_global_property(js_string!("console"), console, rw)?;

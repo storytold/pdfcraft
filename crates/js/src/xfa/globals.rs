@@ -338,8 +338,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     ctx.register_global_property(js_string!("app"), app, rw)?;
     let console = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(console_println), js_string!("println"), 1)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("show"), 0)
-        .function(NativeFunction::from_fn_ptr(noop), js_string!("hide"), 0)
+        .function(crate::globals::console_visibility("console.show", console_println), js_string!("show"), 0)
+        .function(crate::globals::console_visibility("console.hide", console_println), js_string!("hide"), 0)
         .function(NativeFunction::from_fn_ptr(noop), js_string!("clear"), 0)
         .build();
     ctx.register_global_property(js_string!("console"), console, rw)?;

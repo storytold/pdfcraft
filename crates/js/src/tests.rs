@@ -493,6 +493,27 @@ fn exec_menu_item_requests_are_capped_like_other_requests() {
 }
 
 #[test]
+fn console_visibility_requests_report_the_missing_action() {
+    let script = "console.show(); console.println('running'); console.hide(); 6 * 7;";
+    let acro = go(script, &Event::doc("Open"));
+    let xfa = xfa::run_xfa(
+        script,
+        &xfa::XfaEvent { activity: "initialize".into(), target: "form1[0]".into(), ..Default::default() },
+        &xfa::XfaDoc::default(),
+        &xfa_model::form(),
+        Limits::default(),
+    );
+    for (error, result, lines) in [(acro.error, acro.result, acro.console), (xfa.error, xfa.result, xfa.console)] {
+        assert_eq!(error, None);
+        assert_eq!(result.as_deref(), Some("42"));
+        assert_eq!(
+            lines,
+            ["console.show cannot change the console window in PdfCraft", "running", "console.hide cannot change the console window in PdfCraft",]
+        );
+    }
+}
+
+#[test]
 fn console_alerts_and_requests_are_capped_in_count_and_bytes() {
     let o = go(
         "var s = 'x'; while (s.length < 8192) s += s; \
