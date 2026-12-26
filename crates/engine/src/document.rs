@@ -610,6 +610,18 @@ impl Document {
         }
     }
 
+    /// The print presets the document's `/ViewerPreferences` carries.
+    ///
+    /// A document whose objects could not be read was not checked, so it is an error rather than
+    /// an empty set of presets.
+    pub fn print_presets(&self) -> Result<pdfcraft_organize::PrintPresets, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| {
+            let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
+            EditError::Invalid(format!("the document's objects could not be read ({why}), so its print presets were not checked"))
+        })?;
+        Ok(pdfcraft_organize::print_presets(&editor.cos))
+    }
+
     pub fn initial_view(&self) -> InitialView {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
     }

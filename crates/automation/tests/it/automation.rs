@@ -7846,6 +7846,26 @@ fn printing_through_tools() {
 }
 
 #[test]
+fn doc_print_takes_preset_positions_as_page_numbers_not_labels() {
+    let dir = workdir("print-positions");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let n = ok(&mut a, "doc_info", json!({ "doc": doc }))["document"]["pages"].as_u64().unwrap();
+    assert!(n > 2, "the fixture has pages to leave out");
+    let r = ok(&mut a, "doc_print", json!({ "doc": doc, "page_positions": [[1, 2]], "path": "two.pdf" }));
+    assert_eq!(r["pages"].as_u64(), Some(2), "{r}");
+    // A range running past the end stops at the last page.
+    let r = ok(&mut a, "doc_print", json!({ "doc": doc, "page_positions": [[n, n + 5]], "path": "last.pdf" }));
+    assert_eq!(r["pages"].as_u64(), Some(1), "{r}");
+    for bad in [json!([[0, 2]]), json!([[3, 2]]), json!([[n + 1, n + 2]]), json!([[1]]), json!("1-2")] {
+        let args = json!({ "doc": doc, "page_positions": bad, "path": "x.pdf" });
+        assert!(matches!(a.call("doc_print", &args), Err(ToolError::InvalidArgs(_))), "{bad}");
+    }
+    let both = json!({ "doc": doc, "pages": "1", "page_positions": [[1, 1]], "path": "x.pdf" });
+    assert!(matches!(a.call("doc_print", &both), Err(ToolError::InvalidArgs(_))));
+}
+
+#[test]
 fn printer_papers_through_tools() {
     let dir = workdir("printer-papers");
     let mut a = auto(&dir);

@@ -318,8 +318,15 @@ impl Automation {
             "even" => Subset::Even,
             s => return Err(bad(format!("unknown subset {s:?}"))),
         };
-        let pages = print::select_pages(count, a.opt_str("pages")?, &labels, subset, a.opt_bool("reverse")?.unwrap_or(false))
-            .map_err(|e| bad(e.to_string()))?;
+        let reverse = a.opt_bool("reverse")?.unwrap_or(false);
+        let pages = match a.get("page_positions") {
+            Some(_) if a.get("pages").is_some() => return Err(bad("give pages or page_positions, not both")),
+            // No usable preset range: an empty list is no selection, so the job prints every page.
+            Some(v) if v.as_array().is_some_and(Vec::is_empty) => print::select_pages(count, None, &labels, subset, reverse),
+            Some(v) => print::select_listed(count, &position_list(v, count)?, subset, reverse),
+            None => print::select_pages(count, a.opt_str("pages")?, &labels, subset, reverse),
+        }
+        .map_err(|e| bad(e.to_string()))?;
         let layout = match a.opt_str("layout")?.unwrap_or("fit") {
             "custom" => Layout::Size(SizeMode::Custom(a.opt_num("scale")?.ok_or_else(|| bad("custom needs scale (percent)"))?)),
             "multiple" => {
@@ -550,6 +557,31 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
     let side = |t: &str| t.trim().parse::<f64>().ok().map(|v| v / per_point).filter(|v| (72.0..=14_400.0).contains(v));
     let (w, h) = (side(w)?, side(h)?);
     Some((w.min(h), w.max(h)))
+}
+
+/// `page_positions` as 0-based pages: `[first, last]` pairs of 1-based positions, never read as
+/// labels, as `doc_print_presets` returns them.
+fn position_list(value: &Value, count: usize) -> Result<Vec<usize>> {
+    let wrong = || bad("page_positions must be a list of [first, last] pairs of page numbers, first at least 1 and not past last");
+    let mut out = Vec::new();
+    for pair in value.as_array().ok_or_else(wrong)? {
+        let [first, last] = pair.as_array().map(Vec::as_slice).ok_or_else(wrong)? else { return Err(wrong()) };
+        let (first, last) = (first.as_u64().ok_or_else(wrong)?, last.as_u64().ok_or_else(wrong)?);
+        let first = usize::try_from(first).ok().filter(|f| *f >= 1).ok_or_else(wrong)?;
+        let last = usize::try_from(last).unwrap_or(usize::MAX);
+        if first > last {
+            return Err(wrong());
+        }
+        // A range past the end is cut at the last page, as presets do; one that starts there is an error.
+        if first > count {
+            return Err(bad(format!("page {first} is past the document's {count} pages")));
+        }
+        if out.len().saturating_add(last.min(count) - first + 1) > print::range::MAX_SELECTED {
+            return Err(bad("page_positions selects too many pages"));
+        }
+        out.extend(first - 1..last.min(count));
+    }
+    Ok(out)
 }
 
 #[cfg(test)]

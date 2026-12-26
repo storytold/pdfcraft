@@ -24,6 +24,7 @@ mod labels;
 mod outline;
 mod outline_io;
 mod pdfx;
+mod print_presets;
 mod prune;
 mod scale;
 mod separation;
@@ -48,6 +49,10 @@ pub use outline::{
     move_bookmark, rename_bookmark, set_bookmark_color, set_bookmark_open, set_bookmark_page, set_bookmark_style, top_level_bookmarks,
 };
 pub use outline_io::{MAX_IMPORT_BOOKMARKS, OutlineNode, OutlineTree, import_outline, outline_tree, unmapped, view_arity};
+pub use print_presets::{
+    EffectivePrint, MAX_PRINT_COPIES, MAX_PRINT_SELECTED, PresetBoundary, PresetDuplex, PresetNote, PresetScaling, PrintPresets, PrintRequest,
+    PrintScale, merge_print_presets, print_presets,
+};
 pub use scale::{
     MATCH_SPAN, MAX_LISTED_PAGES, MAX_MATCHES, MAX_RATIO_CHARS, ScaleMatch, ScaleMode, ScaleOrientation, ScaleReport, ScaleRequest, SharedMeasures,
     SharedScale, rescaled_measures, scale_pages, shared_measures,

@@ -35,6 +35,7 @@ mod ocr_engines;
 #[cfg(not(target_arch = "wasm32"))]
 mod ocr_models;
 mod print_colour;
+mod print_presets;
 mod printing;
 mod reading;
 mod redact;
