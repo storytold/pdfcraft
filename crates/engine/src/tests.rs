@@ -14291,6 +14291,197 @@ fn an_xfa_button_may_open_an_attached_file_and_other_events_may_not() {
     assert!(out.console.iter().any(|c| c.contains("open an attached file")), "{:?}", out.console);
 }
 
+fn scan_pdf417(session: &Session, id: DocId) -> rxing::RXingResult {
+    use rxing::common::HybridBinarizer;
+    use rxing::pdf417::PDF417Reader;
+    use rxing::{BinaryBitmap, Luma8LuminanceSource, Reader};
+
+    let page = render_page(session, id);
+    let grayscale = page.rgba.as_chunks::<4>().0.iter().map(|pixel| pixel[0]).collect();
+    let source = Luma8LuminanceSource::new(grayscale, page.width, page.height).unwrap();
+    let mut bitmap = BinaryBitmap::new(HybridBinarizer::new(source));
+    PDF417Reader::new().decode(&mut bitmap).expect("rendered page contains a readable PDF417")
+}
+
+#[test]
+fn a_pdf417_barcode_with_zero_automatic_dimensions_can_be_scanned() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" w="4in" h="1in"><value><text>DEMO INVENTORY 12345</text></value>
+  <ui><barcode type="pdf417" errorCorrectionLevel="5" moduleWidth="0.338mm" moduleHeight="0.676mm" dataRowCount="0" dataColumnCount="0"/></ui>
+ </field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-auto-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "DEMO INVENTORY 12345");
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "DEMO INVENTORY 12345");
+}
+
+/// A synthetic barcode's default includes spaces that a reset must restore to the payload.
+#[test]
+fn a_pdf417_barcode_reset_restores_the_complete_default() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" w="4in" h="1in"><value><text>  SAMPLE DEFAULT  </text></value>
+  <ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ <field name="update" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">code.rawValue = "SAMPLE UPDATE";</script></event></field>
+ <field name="reset" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">xfa.host.resetData("demo.code");</script></event></field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-barcode-reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let default = scan_pdf417(&session, id).getText().to_string();
+    assert_eq!(default, "  SAMPLE DEFAULT  ");
+    session.apply(id, Edit::XfaEvent { som: "demo[0].update[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "SAMPLE UPDATE");
+    session.apply(id, Edit::XfaEvent { som: "demo[0].reset[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), default);
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), default);
+}
+
+/// An invented form copies a barcode's template or dataset value through a script.
+#[test]
+fn xfa_scripts_copy_the_complete_pdf417_value() {
+    let template = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="source" presence="hidden" w="4in" h="1in"><value><text>  SAMPLE DEFAULT  </text></value>
+  <ui><barcode type="pdf417"/></ui></field>
+ <field name="copy" w="4in" h="1in"><ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ <field name="transfer" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">copy.rawValue = "COPY[" + source.rawValue + "]";</script></event></field>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><demo>{dataset}</demo></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    for (dataset, expected) in [("", "COPY[  SAMPLE DEFAULT  ]"), ("<source>  SAMPLE DATA  </source>", "COPY[  SAMPLE DATA  ]")] {
+        let xdp = template.replace("{dataset}", dataset);
+        let mut session = Session::new();
+        let id = session.open("synthetic-barcode-copy.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+        session.apply(id, Edit::XfaEvent { som: "demo[0].transfer[0]".into(), activity: "click".into() }).unwrap();
+        assert_eq!(scan_pdf417(&session, id).getText(), expected);
+    }
+}
+
+/// This invented XFA form exercises a barcode that a button updates after the initial layout.
+#[test]
+fn a_pdf417_barcode_is_regenerated_when_an_xfa_script_changes_its_value() {
+    use rxing::{RXingResultMetadataType, RXingResultMetadataValue};
+
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="code" w="4in" h="1in"><value><text>DEMO INVENTORY 12345</text></value>
+  <ui><barcode type="pdf417" errorCorrectionLevel="5" moduleWidth="0.338mm" moduleHeight="0.676mm"/></ui>
+ </field>
+ <field name="date" w="2in" h="0.3in"><ui><dateTimeEdit/></ui>
+  <value><date>2026-10-20</date></value><format><picture>date{E D}</picture></format>
+ </field>
+ <field name="observed" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+ <field name="cleared" w="3in" h="0.3in"><ui><textEdit/></ui>
+  <value><text>CLEARED FIELD DEFAULT</text></value></field>
+ <field name="untouched" w="3in" h="0.3in"><ui><textEdit/></ui>
+  <value><text>UNTOUCHED FIELD DEFAULT</text></value></field>
+ <field name="checkDate" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">
+   observed.rawValue = date.formattedValue;
+  </script></event>
+ </field>
+ <field name="update" w="2in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">
+   code.rawValue = "DEMO UPDATED CAFÉ 67890";
+  </script></event>
+ </field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let scan = |session: &Session| {
+        let decoded = scan_pdf417(session, id);
+        assert_eq!(
+            decoded.getRXingResultMetadata().get(&RXingResultMetadataType::ERROR_CORRECTION_LEVEL),
+            Some(&RXingResultMetadataValue::ErrorCorrectionLevel("5".into()))
+        );
+        decoded.getText().to_owned()
+    };
+    assert_eq!(scan(&session), "DEMO INVENTORY 12345");
+    let value = |session: &Session, name: &str| {
+        session.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.first().cloned().unwrap_or_default()
+    };
+    session.apply(id, Edit::XfaEvent { som: "demo[0].checkDate[0]".into(), activity: "click".into() }).unwrap();
+    assert_eq!(value(&session, "observed"), "20 20", "ordinary date fields retain their existing script-visible formatting");
+    assert_eq!(value(&session, "cleared"), "CLEARED FIELD DEFAULT");
+    session.apply(id, Edit::SetFieldValue { name: "cleared".into(), value: FieldValue::Text(String::new()) }).unwrap();
+    assert!(value(&session, "cleared").is_empty(), "the initial edit clears the field");
+    session.apply(id, Edit::XfaEvent { som: "demo[0].update[0]".into(), activity: "click".into() }).unwrap();
+    let updated = scan(&session);
+    assert_eq!(updated, "DEMO UPDATED CAFÉ 67890");
+    assert!(value(&session, "cleared").is_empty(), "a barcode-only redraw preserves an explicit empty value");
+    assert_eq!(value(&session, "untouched"), "UNTOUCHED FIELD DEFAULT");
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan(&session), updated, "flattening preserves the updated barcode");
+    let flattened = page_texts(&session, id).join("\n");
+    assert!(!flattened.contains("CLEARED FIELD DEFAULT"), "{flattened}");
+    assert!(flattened.contains("UNTOUCHED FIELD DEFAULT"), "{flattened}");
+}
+
+#[test]
+fn a_pdf417_barcode_follows_a_radio_selection_bound_to_the_same_data() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="demo">
+ <pageSet><pageArea name="front"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <area name="controls" x="0pt" y="0pt">
+  <exclGroup name="choice" layout="tb" w="120pt" h="48pt">
+   <field name="first" w="60pt" h="24pt"><ui><checkButton/></ui><items><text>Alpha</text></items></field>
+   <field name="second" w="60pt" h="24pt"><ui><checkButton/></ui><items><text>Bravo</text></items></field>
+  </exclGroup>
+ </area>
+ <area name="printed" x="0pt" y="72pt">
+  <field name="choice" w="288pt" h="72pt"><ui><barcode type="pdf417" moduleWidth="1pt" moduleHeight="3pt"/></ui></field>
+ </area>
+</subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <xfa:data><demo><choice>Alpha</choice></demo></xfa:data>
+</xfa:datasets>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-radio-barcode.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    let group = |session: &Session| session.get(id).unwrap().form.iter().find(|f| f.kind == pdfcraft_forms::FieldKind::Radio).unwrap().clone();
+    let field = group(&session);
+    assert_eq!(scan_pdf417(&session, id).getText(), "Alpha");
+    assert_eq!(field.value.first(), field.widgets[0].on_state.as_ref());
+    let select = Edit::SetFieldValue { name: field.name, value: FieldValue::Radio(field.widgets[1].on_state.clone()) };
+    session.apply(id, select.clone()).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "Bravo");
+    let after = group(&session);
+    assert_eq!(after.value.first(), after.widgets[1].on_state.as_ref());
+    session.apply(id, select).unwrap();
+    assert_eq!(group(&session).obj, after.obj, "reselecting the same value needs no redraw");
+    session.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+    assert_eq!(scan_pdf417(&session, id).getText(), "Bravo");
+}
+
 /// In a two-page XFA form a button's click script sees the bare `event` as another viewer
 /// gives it: named `Mouse Up`, of type `Field`, its target the document with `numPages` 2 (what
 /// `xfa.layout.pageCount()` says too); a text field's change and exit scripts see `Keystroke`
@@ -14781,6 +14972,32 @@ fn a_non_interactive_field_draws_the_value_a_script_gives_it() {
     s.apply(id, Edit::SetFieldValue { name: size, value: FieldValue::Radio(Some("SizeL".into())) }).unwrap();
     let after = text(&s);
     assert!(after.contains("SizeL") && !after.contains("SizeS"), "a picked shared value is drawn: {after}");
+}
+
+/// An invented form changes a growing widget into page text, then updates it in another script.
+#[test]
+fn a_growing_xfa_field_redraws_after_becoming_non_interactive() {
+    let xdp = r#"
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="note" w="4in"><ui><textEdit multiLine="1"/></ui><value><text>BEFORE CHANGE</text></value></field>
+ <field name="lock" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">note.access = "nonInteractive";</script></event></field>
+ <field name="update" w="1in" h="0.3in"><ui><button/></ui>
+  <event activity="click"><script contentType="application/x-javascript">note.rawValue = "AFTER CHANGE";</script></event></field>
+</subform>
+</template>
+</xdp:xdp>"#;
+    let mut session = Session::new();
+    let id = session.open("synthetic-growing-field.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).unwrap();
+    session.apply(id, Edit::XfaEvent { som: "form[0].lock[0]".into(), activity: "click".into() }).unwrap();
+    assert!(session.get(id).unwrap().form.iter().all(|field| field.name != "note"), "the field is drawn rather than shown as a widget");
+    assert!(page_texts(&session, id).join(" ").contains("BEFORE CHANGE"));
+    session.apply(id, Edit::XfaEvent { som: "form[0].update[0]".into(), activity: "click".into() }).unwrap();
+    let text = page_texts(&session, id).join(" ");
+    assert!(text.contains("AFTER CHANGE") && !text.contains("BEFORE CHANGE"), "{text}");
 }
 
 /// A reset gives a hidden floating field its default in every row of a repeating subform, not

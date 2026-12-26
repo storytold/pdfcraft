@@ -40,6 +40,8 @@ pub use items::{Action, BorderShape, Form, Item, Page, Rounded, Turned, Widget, 
 pub const MAX_PAGES: usize = 500;
 /// Most items (text spans, lines, widgets…) across all pages.
 const MAX_ITEMS: usize = 400_000;
+/// Barcodes are single layout items, but each contains many modules.
+const MAX_BARCODE_MODULES: usize = 1_000_000;
 /// Deepest nesting followed.
 const MAX_DEPTH: usize = 64;
 /// Most size measurements of one layout. Measurements of containers are memoized, so a real
@@ -211,6 +213,7 @@ struct Layouter<'t> {
     items: usize,
     /// Picture bytes laid out so far (see [`MAX_IMAGE_BYTES`]).
     image_bytes: usize,
+    barcode_modules: usize,
     /// Text carried by the widgets laid out so far (see [`MAX_WIDGET_TEXT_BYTES`]).
     text_bytes: usize,
     /// Container sizes by (address of the subform or area in the template, available width,
@@ -315,6 +318,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         fields: 0,
         items: 0,
         image_bytes: 0,
+        barcode_modules: 0,
         text_bytes: 0,
         measured: RefCell::new(HashMap::new()),
         measures: Cell::new(0),

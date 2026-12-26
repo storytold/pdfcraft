@@ -269,15 +269,13 @@ impl Walker<'_> {
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
     fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
-        let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        let value = match (radio, data_value) {
+        let value = match radio {
             // A radio button's value is its on value when the group picked it.
-            (Some(selected), _) => {
+            Some(selected) => {
                 let on = f.items.first().cloned().unwrap_or_default();
                 if selected == on { on } else { String::new() }
             }
-            (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
-            (None, None) => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
+            None => Self::plain_field_value(self.tpl, self.data, f, &som),
         };
         let value = self.keep_value(value);
         self.push_events(&som, &f.scripts, f.calculate.as_ref(), f.validate.as_ref(), f.validate_message.as_deref());
@@ -309,9 +307,17 @@ impl Walker<'_> {
     /// What [`Self::field`] gives a field outside an exclusion group: its data value (as saved,
     /// as scripts read it) or its template default.
     fn plain_field_value(tpl: &Template, data: Option<&DataNode>, f: &Field, som: &str) -> String {
-        let data_value = data.and_then(|d| d.value_at(&data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
-        match data_value {
-            Some(v) => f.saved_value(&Walker::as_scripts_read(f, &v)),
+        let path = data_path(tpl, som);
+        if f.pdf417.is_some() {
+            // The barcode and scripts both use the original value, including surrounding spaces.
+            return data.and_then(|d| d.text_at(&path)).map(str::to_owned).or_else(|| f.value.plain()).unwrap_or_default();
+        }
+        match data.and_then(|d| d.value_at(&path)) {
+            Some(value) => {
+                let value = value.trim();
+                // An explicitly cleared field has no saved value or date to normalize.
+                if value.is_empty() { String::new() } else { f.saved_value(&Self::as_scripts_read(f, value)) }
+            }
             None => f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default(),
         }
     }
@@ -700,7 +706,8 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
             if matches!(f.ui, crate::model::Ui::Button | crate::model::Ui::Signature | crate::model::Ui::ImageEdit) {
                 return None;
             }
-            Some(f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default())
+            // Spaces in a barcode default are part of its payload.
+            Some(f.value.plain().map(|v| if f.ui == crate::model::Ui::Barcode { v } else { f.saved_value(v.trim()) }).unwrap_or_default())
         }
         Node::ExclGroup(g) => Some(
             g.fields
@@ -865,8 +872,8 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
-/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
-/// in any instance of a repeating subform? A new value there needs the form laid out again.
+/// Does `path` hold a value that can be drawn directly on the page (a barcode or a bound
+/// non-interactive field)? A new value needs the form laid out again in any repeating instance.
 pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
