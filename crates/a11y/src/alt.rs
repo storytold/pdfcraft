@@ -33,6 +33,10 @@ pub enum AltError {
     Damaged,
     #[error("the structure tree has more than {limit} tags, the most PdfCraft reads, so the page of figure {0} is unknown and nothing was changed", limit = MAX_STRUCTURE_ELEMENTS)]
     PastLimit(u32),
+    #[error("the figure has no removable structure-tree parent")]
+    NoParent,
+    #[error("the parent must list the figure exactly once")]
+    AmbiguousParent,
     #[error("{0}")]
     Cos(#[from] pdfcraft_cos::CosError),
 }
@@ -1150,6 +1154,10 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
         MutationContentError::HasChildren => AltError::HasChildren,
         MutationContentError::Unsupported => AltError::UnsupportedContent,
     })?;
+    // The parent must list the figure exactly once, checked before any content changes: a figure
+    // that can't be taken out of the tree would stay there with nothing of its own.
+    let parent = d.get(b"P").and_then(Object::as_ref).ok_or(AltError::NoParent)?;
+    replacement_kids(doc, parent, obj)?;
     let (page_ids, forms) = split_by_stream(&owned);
     // Page content on no page of the document can't be changed, and retiring the figure would
     // leave it marked for a tag that no longer exists.
@@ -1182,18 +1190,8 @@ pub fn mark_decorative(doc: &mut Document, obj: ObjRef) -> Result<(), AltError> 
     }
     write_forms(doc, forms, obj)?;
     // Out of its parent's kids.
-    if let Some(parent) = d.get(b"P").and_then(Object::as_ref) {
-        let kids = doc.get(parent).as_dict().and_then(|p| p.get(b"K").cloned());
-        let keep = |o: &Object| o.as_ref() != Some(obj);
-        let new = match kids {
-            Some(Object::Array(a)) => Some(Object::Array(a.into_iter().filter(keep).collect())),
-            Some(Object::Ref(r)) if r == obj => Some(Object::Array(Vec::new())),
-            _ => None,
-        };
-        if let Some(k) = new {
-            doc.update_dict(parent, |p| p.set(b"K".to_vec(), k))?;
-        }
-    }
+    let replacement = replacement_kids(doc, parent, obj)?;
+    doc.update_dict(parent, |p| p.set(b"K".to_vec(), replacement))?;
     Ok(())
 }
 
@@ -1266,18 +1264,45 @@ pub fn mark_tag_artifact(doc: &mut Document, obj: ObjRef) -> Result<(), Artifact
     Ok(())
 }
 
-fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Object, ArtifactError> {
-    let kids = doc.get(parent).as_dict().and_then(|p| p.get(b"K").cloned()).ok_or(ArtifactError::NoParent)?;
-    match kids {
-        Object::Array(items) => {
-            if items.iter().filter(|item| item.as_ref() == Some(obj)).count() != 1 {
-                return Err(ArtifactError::AmbiguousParent);
-            }
-            Ok(Object::Array(items.into_iter().filter(|item| item.as_ref() != Some(obj)).collect()))
+/// Why a tag can't be taken out of its parent's `/K`.
+enum KidsError {
+    /// The parent has no list of tags.
+    NoList,
+    /// The parent doesn't list it exactly once.
+    Ambiguous,
+}
+
+impl From<KidsError> for ArtifactError {
+    fn from(e: KidsError) -> Self {
+        match e {
+            KidsError::NoList => ArtifactError::NoParent,
+            KidsError::Ambiguous => ArtifactError::AmbiguousParent,
         }
-        Object::Ref(r) if r == obj => Ok(Object::Array(Vec::new())),
-        _ => Err(ArtifactError::NoParent),
     }
+}
+
+impl From<KidsError> for AltError {
+    fn from(e: KidsError) -> Self {
+        match e {
+            KidsError::NoList => AltError::NoParent,
+            KidsError::Ambiguous => AltError::AmbiguousParent,
+        }
+    }
+}
+
+/// `parent`'s `/K` without `obj`, which it must list exactly once. An array the `/K` refers to is
+/// given back as a direct one, so another tag that shares the array object keeps its own kids.
+fn replacement_kids(doc: &Document, parent: ObjRef, obj: ObjRef) -> Result<Object, KidsError> {
+    let kids = doc.get(parent).as_dict().and_then(|p| p.get(b"K").cloned()).ok_or(KidsError::NoList)?;
+    if kids.as_ref() == Some(obj) {
+        return Ok(Object::Array(Vec::new()));
+    }
+    let kids = doc.resolve(&kids);
+    let items = kids.as_array().ok_or(KidsError::NoList)?;
+    if items.iter().filter(|item| item.as_ref() == Some(obj)).count() != 1 {
+        return Err(KidsError::Ambiguous);
+    }
+    Ok(Object::Array(items.iter().filter(|item| item.as_ref() != Some(obj)).cloned().collect()))
 }
 
 /// Replace `obj` by null in the parent-tree array of `key` (a page's or a form's `/StructParents`),

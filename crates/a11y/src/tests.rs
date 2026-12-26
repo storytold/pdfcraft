@@ -1444,6 +1444,36 @@ fn mark_tag_artifact_validates_parent_and_all_mcids_before_mutating_document() {
     assert_eq!(*absent.get(ObjRef::new(9, 0)), before_pt);
 }
 
+/// A parent whose `/K` refers to an array object: the tag leaves the tree, and another tag that
+/// shares the array keeps its kids. A figure its parent doesn't list once is refused before
+/// anything changes (#10771).
+#[test]
+fn a_tag_leaves_a_parent_whose_kids_are_an_indirect_array() {
+    use pdfcraft_cos::{ObjRef, Object};
+    let (document, figure, photo) = (ObjRef::new(6, 0), ObjRef::new(7, 0), ObjRef::new(8, 0));
+    let indirect = |kids: &[ObjRef]| {
+        let mut doc = figures_doc();
+        let kids = doc.add(Object::Array(kids.iter().copied().map(Object::Ref).collect()));
+        doc.update_dict(document, |d| d.set(b"K".to_vec(), Object::Ref(kids))).unwrap();
+        (doc, kids)
+    };
+    let edits: [fn(&mut Document, ObjRef) -> bool; 2] = [|d, r| mark_decorative(d, r).is_ok(), |d, r| mark_tag_artifact(d, r).is_ok()];
+    for edit in edits {
+        let (mut doc, kids) = indirect(&[figure, photo]);
+        assert!(edit(&mut doc, figure));
+        assert_eq!(tags(&doc).into_iter().map(|t| t.object).collect::<Vec<_>>(), [document, photo]);
+        assert_eq!(doc.get(kids).as_array().map(Vec::len), Some(2), "the shared array itself stays");
+
+        for listed in [vec![photo], vec![figure, photo, figure]] {
+            let (mut doc, _) = indirect(&listed);
+            let state = |doc: &Document| [3, 6, 7, 9].map(|n| doc.get(ObjRef::new(n, 0)).as_ref().clone());
+            let before = state(&doc);
+            assert!(!edit(&mut doc, figure), "{listed:?}");
+            assert_eq!(state(&doc), before, "{listed:?}");
+        }
+    }
+}
+
 /// zlib data that reads as `readable` and is then damaged, with more of the stream after the
 /// damage: a stored block, then a block of the reserved type (RFC 1951 §3.2.3), then `rest`.
 fn damaged_flate(readable: &[u8], rest: &[u8]) -> pdfcraft_cos::Stream {
