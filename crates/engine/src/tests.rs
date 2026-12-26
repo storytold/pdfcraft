@@ -18150,6 +18150,47 @@ fn save_as_pdfa_saves_a_compliant_file_header() {
     }
 }
 
+/// PDF/A 6.1.4 in a signed document: rewriting the table would invalidate the signature, so it is
+/// reported as not fixable, and Save as PDF/A still applies its other repairs.
+#[test]
+fn save_as_pdfa_keeps_a_signed_documents_cross_reference_table() {
+    let level = pdfcraft_preflight::Level::A2b;
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    // After the test certificate's start date (2026-10-02).
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    // The header Save as PDF/A wants (a signed file's isn't rewritten), and two end-of-line
+    // markers after `xref`.
+    let mut bytes = b"%PDF-1.7\n%\xE2\xE3\xCF\xD3\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in
+        ["<< /Type /Catalog /Pages 2 0 R >>", "<< /Type /Pages /Kids [3 0 R] /Count 1 >>", "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] >>"]
+            .iter()
+            .enumerate()
+    {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(b"xref\n\n0 4\n0000000000 65535 f \n");
+    for o in offsets {
+        bytes.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size 4 /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+    let id = s.open("x.pdf", None, Arc::new(bytes), None).unwrap();
+    let opts = SignOptions { page: 0, rect: Some([20.0, 20.0, 180.0, 60.0]), ..SignOptions::default() };
+    let signed = s.sign(id, &digital_id, opts).unwrap();
+    let id = s.open("signed.pdf", None, signed.clone(), None).unwrap();
+    let table = |s: &Session| {
+        let issues = s.get(id).unwrap().pdfa_verify(level).unwrap();
+        issues.iter().filter(|i| i.clause == "6.1.4").map(|i| i.fixable).collect::<Vec<_>>()
+    };
+    assert_eq!(table(&s), [false]);
+    s.apply(id, Edit::ConvertPdfA { level }).unwrap();
+    assert_eq!(table(&s), [false]);
+    assert!(s.save_bytes(id).unwrap().starts_with(&signed), "the signed bytes are kept");
+}
+
 /// ISO 32000-2 §7.6.6, Table 25: a document whose only encryption is for its embedded files,
 /// authorised when one is opened (`/AuthEvent /EFOpen`), opens without a password, lists its
 /// attachment, and saves with the attachment still encrypted.

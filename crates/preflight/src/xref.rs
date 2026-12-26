@@ -5,7 +5,8 @@
 //! The tables read are those of the file's revisions, where the `startxref` chain places them. A
 //! cross-reference stream has no `xref` keyword, and a section not found at its offset is left
 //! out, since where it is written isn't known. A document whose next save rewrites it in full is
-//! judged by the table that save writes, `xref` and one LF.
+//! judged by the table that save writes, `xref` and one LF. A signed document isn't rewritten in
+//! full, so its table is reported and left as it is ([`crate::verify_signed`]).
 
 use pdfcraft_cos::Document;
 

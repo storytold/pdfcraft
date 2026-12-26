@@ -657,6 +657,14 @@ thread_local! {
     static ANNOT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// [`verify`] for a signed document, which is only ever appended to: the cross-reference table is
+/// repaired by a full save, so [`convert_signed`] leaves it and its issue isn't `fixable`.
+pub fn verify_signed(doc: &Document, level: Level) -> Vec<Issue> {
+    let mut issues = verify(doc, level);
+    issues.iter_mut().filter(|i| i.clause == "6.1.4").for_each(|i| i.fixable = false);
+    issues
+}
+
 /// Check `doc` against `level`.
 pub fn verify(doc: &Document, level: Level) -> Vec<Issue> {
     // Shared by `issue` and `located_issue`, each of which takes the list out, adds one issue and
@@ -1517,6 +1525,17 @@ fn convert_direct_page_annots(
 /// is kept only when that check finds nothing; otherwise the earlier metadata is put back and
 /// the problems returned are those of the document as left.
 pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos::CosError> {
+    convert_document(doc, level, false)
+}
+
+/// [`convert`] for a signed document: it doesn't ask for a full save to rewrite the
+/// cross-reference table, which would invalidate the signatures and get the conversion refused.
+pub fn convert_signed(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos::CosError> {
+    convert_document(doc, level, true)
+}
+
+fn convert_document(doc: &mut Document, level: Level, signed: bool) -> Result<Report, pdfcraft_cos::CosError> {
+    let check = if signed { verify_signed } else { verify };
     let mut fixed = Vec::new();
     if doc.trailer().get(b"Encrypt").is_some() {
         doc.remove_encryption();
@@ -1525,7 +1544,9 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // A full save writes the header afresh, with the version it keeps and a binary comment.
     fixed.extend(header::rewrite(doc));
     fixed.extend(trailer::fix(doc));
-    fixed.extend(xref::rewrite(doc));
+    if !signed {
+        fixed.extend(xref::rewrite(doc));
+    }
     let root = doc.root().ok_or(pdfcraft_cos::CosError::Syntax { offset: 0, detail: "no catalog".into() })?;
     // Catalog: actions, JavaScript, NeedAppearances, output intent, metadata.
     let mut cat = catalog(doc);
@@ -1673,7 +1694,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         }
     }
     // Checked with the identification in place, to learn whether the file can carry it.
-    let mut remaining = verify(doc, level);
+    let mut remaining = check(doc, level);
     if !remaining.is_empty() {
         // Archives trust the identification, so a file that doesn't conform must not carry one
         // this run wrote (#6845): the catalog keeps the metadata it had before.
@@ -1689,7 +1710,7 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
         // The list is taken from the document as it now is, without the identification a failed
         // conversion takes back, so it names every problem the saved file has. When nothing
         // remained the document is unchanged and the first check stands.
-        remaining = verify(doc, level);
+        remaining = check(doc, level);
     }
     Ok(Report { fixed, remaining })
 }
