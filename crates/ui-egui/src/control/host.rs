@@ -173,13 +173,15 @@ impl crate::PdfCraftApp {
         })
     }
 
-    /// `ui.command`: runs a registered command, refused while it is disabled.
+    /// `ui.command`: runs a registered command, refused while it is disabled or when it declines to run (its notice says why).
     pub(crate) fn command(&mut self, ctx: &egui::Context, id: &str) -> Result<Value, String> {
         let spec = pdfcraft_engine::commands::command(id).ok_or_else(|| format!("unknown command {id:?} (see ui.commands)"))?;
         if !self.command_enabled(spec) {
             return Err(format!("{id} is disabled right now"));
         }
-        self.execute(ctx, id);
+        if !self.execute(ctx, id) {
+            return Err(format!("{id} did not run (see the notice in ui.state)"));
+        }
         Ok(json!({ "ran": id }))
     }
 

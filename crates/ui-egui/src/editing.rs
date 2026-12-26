@@ -3696,6 +3696,7 @@ mod revert_draft_tests {
         app.views[0].session.forms.focus = Some(focus("Later"));
         assert_eq!(app.run_form_command(&ctx, "form.add.text", Some(0)), Some(false));
         assert!(app.set_option(&ctx, "quick", "field-text").is_err());
+        assert!(app.command(&ctx, "form.add.text").is_err());
         assert!(!matches!(app.quick_tool, crate::QuickTool::Field(_)));
         assert!(app.process_pending_edits(&ctx));
         assert_eq!(value_of(&app, "name"), ["First"]);
