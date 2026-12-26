@@ -471,20 +471,36 @@ fn rewrite_moved_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Result<(),
 /// a range starting at `at` or later starts `count` pages later and keeps its first number. The new
 /// pages join the range of the page before them and continue its numbering; pages inserted before
 /// the first page get plain 1, 2, 3, which is what a page with no range shows, so the tree still
-/// labels page 0 (ISO 32000-2 §12.4.2). Labels never stop an insert: the ranges are the document's
-/// own, written back without the strict checks of an edit, so a label that doesn't fit (one that
+/// labels page 0 (ISO 32000-2 §12.4.2). The pages after the new ones that showed their physical
+/// number, being before the first range or in one with no style and no prefix, keep that number too.
+/// Labels never stop an insert: the ranges are the document's own, written back without the strict checks of an edit, so a label that doesn't fit (one that
 /// already did not, or a new page numbered past 32 bits) shows its physical number, as it does when
 /// read. A tree that can't be read, or that would grow past what can be read back, is left as it is.
 pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) -> Result<(), OrganizeError> {
     let Ok(old) = checked_ranges(doc) else { return Ok(()) };
-    if count == 0 || old.iter().all(|r| r.start < at) {
+    let physical = |r: &LabelRange| r.style == LabelStyle::None && r.prefix.is_empty();
+    let next = old.partition_point(|r| r.start < at);
+    let before = next.checked_sub(1).and_then(|i| old.get(i));
+    // The first page after the new ones showed its physical number, and no range starts on it.
+    let moved = !old.is_empty()
+        && before.is_none_or(physical)
+        && old.get(next).is_none_or(|r| r.start > at)
+        && page_count(doc).is_ok_and(|pages| at.saturating_add(count) < pages);
+    if count == 0 || (next == old.len() && !moved) {
         return Ok(());
     }
-    let mut ranges: Vec<LabelRange> = Vec::with_capacity(old.len() + 1);
-    if at == 0 && old.first().is_some_and(|r| r.start == 0) {
+    let mut ranges: Vec<LabelRange> = Vec::with_capacity(old.len() + 2);
+    ranges.extend(old.iter().take(next).cloned());
+    if at == 0 {
         ranges.push(default_range());
     }
-    ranges.extend(old.iter().map(|r| LabelRange { start: if r.start >= at { r.start.saturating_add(count) } else { r.start }, ..r.clone() }));
+    if moved {
+        ranges.push(source_physical_range(at.saturating_add(count), at));
+    }
+    ranges.extend(old.iter().skip(next).map(|r| {
+        let start = r.start.saturating_add(count);
+        if physical(r) { source_physical_range(start, r.start) } else { LabelRange { start, ..r.clone() } }
+    }));
     rewrite_moved_ranges(doc, &ranges)
 }
 

@@ -2727,6 +2727,53 @@ fn inserting_pages_keeps_the_label_ranges_on_their_pages() {
     assert_eq!(crate::page_labels(&d).unwrap(), ["1", "i", "ii", "1", "2", "3", "A-1"]);
 }
 
+/// Pages that show their physical number (before the first range, or in one with no style and no
+/// prefix) keep it when pages are inserted before them.
+#[test]
+fn inserting_pages_keeps_the_numbers_of_pages_without_a_label() {
+    use crate::{LabelRange, LabelStyle::*};
+    let leading = [LabelRange { start: 2, style: LowerRoman, prefix: String::new(), first: 1 }];
+    let plain = [
+        LabelRange { start: 0, style: LowerRoman, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: None, prefix: String::new(), first: 1 },
+    ];
+    for (ranges, want, physical_at) in [(&leading[..], ["1", "2", "i", "ii"], 1), (&plain[..], ["i", "ii", "3", "4"], 3)] {
+        let make = || {
+            let mut d = flat_doc(4);
+            // Written as a file has it: an edit would label the first page.
+            let nums = ranges.iter().flat_map(|r| {
+                let mut label = Dict::new();
+                if r.style == LowerRoman {
+                    label.set(b"S".to_vec(), Object::name("r"));
+                }
+                [Object::Int(r.start as i64), Object::Dict(label)]
+            });
+            let mut tree = Dict::new();
+            tree.set(b"Nums".to_vec(), Object::Array(nums.collect()));
+            let tree = d.add(Object::Dict(tree));
+            d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+            assert_eq!(crate::page_labels(&d).unwrap(), want);
+            let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+            (d, old)
+        };
+        // Before the first page, and between two pages that show their physical number.
+        for at in [0, physical_at] {
+            let (mut d, old) = make();
+            crate::insert_blank_page(&mut d, at, 300.0, 400.0).unwrap();
+            assert_eq!(labels_of_pages(&d, &old), want, "after a blank page at {at}: {:?}", crate::page_labels(&d).unwrap());
+            assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), crate::page_labels(&d).unwrap(), "reopened");
+            let (mut d, old) = make();
+            crate::insert_file_pages(&mut d, &doc_b(), "b", &[0, 1], at, FieldConflicts::Merge).unwrap();
+            assert_eq!(labels_of_pages(&d, &old), want, "after a file at {at}: {:?}", crate::page_labels(&d).unwrap());
+        }
+        // After the last page nothing moves, and no range is added.
+        let (mut d, old) = make();
+        let before = crate::page_label_ranges(&d);
+        crate::insert_blank_page(&mut d, 4, 300.0, 400.0).unwrap();
+        assert_eq!((labels_of_pages(&d, &old), crate::page_label_ranges(&d)), (want.map(String::from).to_vec(), before));
+    }
+}
+
 /// Inserting pages into a document without page labels doesn't give it any.
 #[test]
 fn inserting_pages_adds_no_labels_to_a_document_without_them() {
