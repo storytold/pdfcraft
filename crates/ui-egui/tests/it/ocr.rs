@@ -72,13 +72,21 @@ fn recognize_text_dialog_adds_searchable_text() {
     h.get_by_label("Document language");
     let dictionaries = "Turn off Tesseract dictionaries";
     assert!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled());
+    let tesseract = pdfcraft_engine::ocr::engines_status().iter().any(|e| e.id == "tesseract" && e.available);
+    let built_in = pdfcraft_engine::ocr::recognizers(&OcrSettings { engine: pdfcraft_engine::ocr::EngineChoice::Ocrs, ..Default::default() }).is_ok();
     set_field(&mut h, "engine", serde_json::json!("auto"));
-    h.run_steps(1);
+    set_field(&mut h, "strategy", serde_json::json!("primary"));
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled(), built_in || !tesseract);
+    set_field(&mut h, "strategy", serde_json::json!("confidence"));
     let option = h.get_by_role_and_label(Role::CheckBox, dictionaries);
-    assert!(!option.accesskit_node().is_disabled());
-    option.click();
-    h.run_steps(2);
-    set_field(&mut h, "engine", serde_json::json!("ocrs"));
+    assert_eq!(option.accesskit_node().is_disabled(), !tesseract);
+    if tesseract {
+        option.click();
+        h.run_steps(2);
+    }
+    if built_in {
+        set_field(&mut h, "engine", serde_json::json!("ocrs"));
+    }
     h.get_by_label("Output");
     if !pdfcraft_engine::ocr::available() {
         eprintln!("skipped: OCR models not installed");
@@ -86,7 +94,7 @@ fn recognize_text_dialog_adds_searchable_text() {
     }
     confirm_recognize(&mut h);
     h.run_steps(3);
-    assert!(h.state().ocr_draft.settings().disable_dictionaries);
+    assert_eq!(h.state().ocr_draft.settings().disable_dictionaries, tesseract);
     assert!(h.state().ocr_run.is_none(), "finished");
     let toast = notice(&h);
     assert!(toast.starts_with("Recognized ") && toast.contains("on 1 page"), "{toast}");

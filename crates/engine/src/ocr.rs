@@ -244,6 +244,16 @@ impl OcrSkip {
     }
 }
 
+/// Refuse the entire result before adding or exporting any of its words.
+fn check_readings(pages: &[OcrPage]) -> Result<(), String> {
+    for page in pages {
+        if let Some(OcrSkip::Failed(reason)) = &page.skipped {
+            return Err(format!("page {}: {reason}", page.page.saturating_add(1)));
+        }
+    }
+    Ok(())
+}
+
 /// What recognition found on one page.
 #[derive(Clone, Debug, PartialEq)]
 pub struct OcrPage {
@@ -304,6 +314,13 @@ pub fn install(ocr: Ocr) -> Arc<dyn Recognizer> {
 /// Whether an ocrs recogniser has been loaded (from the model files, or by [`install`]).
 fn ocrs_loaded() -> bool {
     ENGINES.lock().unwrap_or_else(|e| e.into_inner()).as_ref().is_some_and(|c| c.ocrs.is_some())
+}
+
+/// Whether Automatic has a loaded built-in primary. A dialog must not wait
+/// for the models to load or assume that discovered files will load successfully.
+#[cfg(not(target_arch = "wasm32"))]
+pub fn built_in_primary_ready() -> bool {
+    ENGINES.try_lock().is_ok_and(|slot| slot.as_ref().is_some_and(|cache| cache.ocrs.is_some()))
 }
 
 /// How long a negative engine probe (no program there) is remembered. A short TTL, not
@@ -1090,6 +1107,7 @@ impl Session {
 
     /// Add the words found by [`OcrJob::run`] as one undoable step. Returns the number of words.
     pub fn apply_ocr(&mut self, id: DocId, found: &[OcrPage]) -> Result<usize, EditError> {
+        check_readings(found).map_err(EditError::Invalid)?;
         let edits: Vec<Edit> =
             found.iter().filter(|p| !p.words.is_empty()).map(|p| Edit::AddOcrText { page: p.page, words: p.words.clone() }).collect();
         let words = found.iter().map(|p| p.words.len()).sum();
@@ -1147,6 +1165,7 @@ impl Session {
     /// touched; the caller chooses where the bytes are written. Refuses when there are no
     /// words at all (an empty document would silently lose the scan's content).
     pub fn editable_ocr_bytes(&self, id: DocId, found: &[OcrPage]) -> Result<Arc<Vec<u8>>, String> {
+        check_readings(found)?;
         let doc = self.get(id).ok_or("no such document")?;
         let words = layer::validate_words(found.iter().flat_map(|p| &p.words)).map_err(|e| e.to_string())?;
         if words == 0 {
@@ -1367,11 +1386,6 @@ impl FileJob {
 
     /// Add the words found and save: the searchable file, or the original when nothing was found.
     pub fn finish(mut self, pages: Vec<OcrPage>) -> Result<FileResult, String> {
-        for page in &pages {
-            if let Some(OcrSkip::Failed(reason)) = &page.skipped {
-                return Err(format!("page {}: {reason}", page.page + 1));
-            }
-        }
         if self.session.apply_ocr(self.id, &pages).map_err(|e| e.to_string())? == 0 {
             return Ok(FileResult { bytes: self.bytes, pages, file_skipped: None });
         }
@@ -1949,7 +1963,7 @@ mod tests {
     }
 
     #[test]
-    fn failed_page_blocks_batch_output_but_a_secondary_warning_keeps_the_reading() {
+    fn failed_page_blocks_all_output_but_a_secondary_warning_keeps_the_reading() {
         let bytes = Session::new().create_blank(100.0, 100.0, 2).unwrap();
         let open = || {
             let Opened::Read(file) = FileJob::open("scan.pdf", bytes.clone(), None, OcrSettings::default(), false).unwrap() else {
@@ -1962,7 +1976,14 @@ mod tests {
         let mut first = steps.next_page().unwrap().unwrap().read(&fake_recognizers().0);
         first.notes.push("secondary unavailable".into());
         let failed = steps.next_page().unwrap().unwrap().place(Err("dictionary option rejected".into()));
-        let error = file.finish(vec![first.clone(), failed]).err().unwrap();
+        let pages = vec![first.clone(), failed];
+        let before = file.session.get(file.id).unwrap().bytes.clone();
+        let error = file.session.apply_ocr(file.id, &pages).unwrap_err().to_string();
+        assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
+        assert!(Arc::ptr_eq(&before, &file.session.get(file.id).unwrap().bytes));
+        let error = file.session.editable_ocr_bytes(file.id, &pages).unwrap_err();
+        assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
+        let error = file.finish(pages).err().unwrap();
         assert!(error.contains("page 2") && error.contains("dictionary option rejected"), "{error}");
         let result = open().finish(vec![first]).unwrap();
         assert!(result.words() > 0 && !result.pages[0].notes.is_empty());

@@ -286,14 +286,14 @@ fn engine_unavailable_text(engine: EngineChoice) -> Option<String> {
     })
 }
 
-/// Automatic normally uses the built-in reader first. With no built-in
-/// models, Tesseract itself becomes the primary reader.
+/// Until the built-in reader loads, Automatic may still fall back to Tesseract
+/// even with Primary only and model files present.
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn uses_tesseract(engine: EngineChoice, strategy: MergeStrategy) -> bool {
     use pdfcraft_engine::ocr::engine_unavailable_reason;
     engine != EngineChoice::Ocrs
         && engine_unavailable_reason(EngineChoice::Tesseract).is_none()
-        && (engine == EngineChoice::Tesseract || strategy != MergeStrategy::PrimaryOnly || engine_unavailable_reason(EngineChoice::Ocrs).is_some())
+        && (engine == EngineChoice::Tesseract || strategy != MergeStrategy::PrimaryOnly || !pdfcraft_engine::ocr::built_in_primary_ready())
 }
 
 /// The values the Recognize Text dialog opens with: the draft's choices, the pages as a range.
