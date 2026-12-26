@@ -3368,6 +3368,26 @@ fn an_empty_draw_without_a_width_keeps_the_width_it_has_room_for() {
     assert!((widest - 540.0).abs() < 0.5, "the border spans the 7.5in box: {widest}");
 }
 
+#[test]
+fn a_long_button_caption_fits_inside_the_field_without_resizing_it() {
+    let button = |label: &str| {
+        let items = positioned(&format!(
+            r#"<field name="help" x="0" y="0" w="120pt" h="22pt"><ui><button/></ui>
+            <margin leftInset="4pt" rightInset="4pt"/>
+            <caption><value><text>{label}</text></value><font typeface="Arial" weight="bold" size="12pt"/></caption></field>"#
+        ));
+        items.into_iter().find_map(|i| if let Item::Widget(w) = i { Some(w) } else { None }).unwrap()
+    };
+    let short = button("Help");
+    let caption = "Open the filing instructions";
+    let long = button(caption);
+    assert_eq!(long.rect, short.rect);
+    assert_eq!(short.face.size, 12.0, "a caption that fits keeps its requested size");
+    assert!(short.face.width(caption) > short.rect.w);
+    assert!(long.face.width(caption) <= long.rect.w - 8.0, "caption must fit between the margins");
+    assert_eq!(long.kind, WidgetKind::Button { caption: caption.into() });
+}
+
 /// A button without a width is as wide as its caption, not the subform it sits in, unless its
 /// minimum width is wider.
 #[test]
