@@ -62,6 +62,16 @@ pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
 }
 
+/// The picture clause a time field shows its value in, as scripts read it: its display picture
+/// when that is one this reads, else the picture it is typed in, else the canonical form. It is
+/// the pattern the page draws (see `time_pattern`), as a clause `formatted_value` takes.
+pub(crate) fn time_display_picture(f: &Field) -> String {
+    [&f.display_picture, &f.picture]
+        .into_iter()
+        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
+}
+
 /// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`, with
 /// optional `.FFF` milliseconds and a zone, which are dropped) as hours, minutes and seconds.
 fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {

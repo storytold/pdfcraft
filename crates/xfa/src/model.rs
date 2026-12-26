@@ -675,7 +675,8 @@ pub struct Field {
     pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
     /// shows when not being edited, and what scripts read as `formattedValue` (a time picture
-    /// only on a date-time field: other fields show a time as it is).
+    /// only on a date-time field: other fields show a time as it is; a time field without a usable
+    /// one shows in its edit picture, as scripts read it too).
     pub display_picture: Option<String>,
     /// Its bind shares one data node among every field that names it: `match="global"`, or an
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each

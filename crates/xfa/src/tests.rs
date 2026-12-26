@@ -1820,6 +1820,28 @@ fn only_date_time_fields_keep_a_display_picture_for_scripts() {
     assert_eq!(pictures, [Some("time{h:MM A}"), None, Some("date{YYYYMMDD}"), Some("date{YYYYMMDD}")]);
 }
 
+/// A time field without a usable display picture gives scripts the picture its page shows it in:
+/// the one it is typed in, else the canonical form.
+#[test]
+fn time_fields_without_a_display_picture_give_scripts_their_edit_picture() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form1" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="edit" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value></field>
+ <field name="both" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM}</picture></format></field>
+ <field name="odd" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value><format><picture>time{HH:MM Z}</picture></format></field>
+ <field name="bare" w="1in" h="0.3in"><ui><dateTimeEdit/></ui><value><time/></value></field>
+</subform>
+</template>"##;
+    let (tpl, _) = parse(xdp).unwrap();
+    let root = form_tree(&tpl, None, &Overrides::default()).root;
+    let pictures: Vec<Option<&str>> = root.children.iter().map(|f| f.display_picture.as_deref()).collect();
+    assert_eq!(pictures, [Some("time{h:MM A}"), Some("time{HH:MM}"), Some("time{h:MM A}"), Some("time{HH:MM:SS}")]);
+    assert_eq!(crate::formatted_value(pictures[0].unwrap(), "14:05:29").as_deref(), Some("2:05 PM"));
+    assert_eq!(crate::formatted_value(pictures[3].unwrap(), "140529").as_deref(), Some("14:05:29"));
+}
+
 /// A non-interactive time field is drawn as text, in the display picture its widget would show
 /// (and scripts read), from the data or else the template's default.
 #[test]

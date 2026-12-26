@@ -52,7 +52,9 @@ pub struct FormNode {
     pub index: usize,
     pub children: Vec<FormNode>,
     /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`. A
-    /// time picture is kept only for a date-time field, the one kind that shows a time through it.
+    /// time picture is kept only for a date-time field, the one kind that shows a time through it,
+    /// and a time field without a usable display picture has the picture it is typed in, else the
+    /// canonical one, as its page shows it.
     pub display_picture: Option<String>,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
@@ -295,8 +297,14 @@ impl Walker<'_> {
             occur_max: Some(1),
             index,
             children: Vec::new(),
-            // Only a date-time field shows a time through its picture: on any other, the value stands.
-            display_picture: f.display_picture.clone().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()),
+            // Only a date-time field shows a time through its picture: on any other, the value
+            // stands. A time field shows it as its page does: the display picture, else the one it
+            // is typed in, else the canonical form.
+            display_picture: if crate::data::is_time_field(f) {
+                Some(crate::data::time_display_picture(f))
+            } else {
+                f.display_picture.clone().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none())
+            },
             props: Arc::clone(&f.common.props),
         }
     }
