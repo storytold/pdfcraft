@@ -961,7 +961,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 relaid: false,
                 instances_removed: &mut cx.xfa_instances_removed,
             };
-            let ran = if matches!(activity.as_str(), "enter" | "exit") {
+            let ran = if matches!(activity.as_str(), "enter" | "exit" | "preOpen" | "postOpen") {
                 xfa::on_focus(doc, &tpl, som, activity, &mut run).map(|changes| changes.is_empty())
             } else {
                 xfa::on_event(doc, &tpl, som, activity, &mut run).map(|()| false)

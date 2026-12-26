@@ -526,11 +526,11 @@ pub fn has_scripts(tpl: &Template) -> bool {
 }
 
 /// Does any field of the template (in the body, an exclusion group or a master page) have an
-/// `enter` or `exit` script? Forms without one have nothing to run when the focus moves.
+/// focus or drop-down opening script?
 pub fn has_focus_scripts(tpl: &Template) -> bool {
-    /// Has field `f` a non-blank enter or exit script?
+    /// Has field `f` a non-blank script for any of these activities?
     fn field(f: &Field) -> bool {
-        f.scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit") && !s.text.trim().is_empty())
+        f.scripts.iter().any(|s| matches!(s.activity.as_str(), "enter" | "exit" | "preOpen" | "postOpen") && !s.text.trim().is_empty())
     }
     /// Has any field among `nodes` (and their containers, `depth` levels down) one?
     fn walk(nodes: &[Node], depth: usize) -> bool {

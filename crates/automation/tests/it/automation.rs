@@ -13361,6 +13361,24 @@ fn repeated_xfa_print_buttons_work_through_tools_and_after_reopen() {
     check(&mut a, doc);
 }
 
+#[test]
+fn xfa_dropdown_open_events_run_through_form_focus() {
+    let dir = workdir("xfa-open-list");
+    std::fs::write(dir.join("choice.pdf"), pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::choice_open_template())).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path": "choice.pdf"}))["doc"].as_u64().unwrap();
+    let log = |a: &mut Automation| {
+        let fields = ok(a, "form_fields", json!({"doc": doc}));
+        fields["fields"].as_array().unwrap().iter().find(|f| f["name"] == "log").unwrap()["value"].clone()
+    };
+    for (event, expected) in [("preOpen", "before"), ("postOpen", "before after")] {
+        let result = ok(&mut a, "form_focus", json!({"doc": doc, "field": "city", "event": event}));
+        assert_eq!(result["changed"], true, "{result}");
+        assert_eq!(log(&mut a), expected);
+    }
+    assert!(a.call("form_focus", &json!({"doc": doc, "field": "log", "event": "preOpen"})).is_err());
+}
+
 /// form_focus runs a field's XFA enter and exit scripts on every focus change; scripts that
 /// change nothing leave no edit, a radio button's own scripts run for its widget, and unknown
 /// fields, widgets and events are refused.

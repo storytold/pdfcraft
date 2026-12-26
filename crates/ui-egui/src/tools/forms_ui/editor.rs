@@ -382,6 +382,16 @@ pub(crate) fn show(
         return None;
     };
     let widget = focus.widget;
+    if focus.list_open && doc.info.xfa.is_some() {
+        // A newly focused list waits for the end-of-pass enter and preOpen scripts before its
+        // first display. Their edits can replace the field or change what its value shows.
+        if session.forms.focused.as_ref().is_none_or(|(name, obj, wi)| *name != focus.name || *obj != focus.obj || *wi != widget) {
+            ui.ctx().request_repaint();
+            return None;
+        }
+        // Even a list that can't be drawn (e.g. off screen) needs its postOpen.
+        session.forms.list_attempted = session.forms.opening_list.is_some();
+    }
     let w = f.widgets.get(widget)?;
     let page = w.page?;
     let xf = session.page_xform(page, pages)?;
