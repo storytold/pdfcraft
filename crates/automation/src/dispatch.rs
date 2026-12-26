@@ -827,6 +827,7 @@ impl Automation {
             }
             "doc_convert_colours" => self.convert_colours(&a)?,
             "doc_convert_spots" => self.convert_spots(&a)?,
+            "doc_manage_inks" => self.manage_inks(&a)?,
             "attachment_edit" => {
                 let key = a.opt_str("key")?;
                 let name = a.opt_str("name")?;

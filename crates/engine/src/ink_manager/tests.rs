@@ -1,0 +1,123 @@
+use std::sync::Arc;
+
+use super::*;
+use pdfcraft_preflight::Ink;
+
+fn spot(name: &str) -> Ink {
+    Ink { name: name.into(), process: false, alternates: Vec::new(), pages: vec![0] }
+}
+
+fn list(names: &[&str]) -> InkList {
+    InkList { inks: names.iter().map(|n| spot(n)).collect(), dropped: 0, complete: true }
+}
+
+fn pair(a: &str, b: &str) -> (String, String) {
+    (a.into(), b.into())
+}
+
+fn aliases(pairs: &[(&str, &str)]) -> InkChoices {
+    InkChoices { aliases: pairs.iter().map(|(a, b)| pair(a, b)).collect(), convert: Vec::new() }
+}
+
+#[test]
+fn choices_that_cannot_be_one_run_are_refused_with_the_reason() {
+    let l = list(&["Gold", "Silver", "Navy"]);
+    let case = |c: InkChoices| check_choices(&l, &c).unwrap_err();
+    assert_eq!(case(InkChoices::default()), InkChoiceError::Nothing);
+    assert_eq!(case(aliases(&[("Gold", "Gold")])), InkChoiceError::OntoItself("Gold".into()));
+    assert_eq!(case(aliases(&[("Gold", "Silver"), ("Silver", "Gold")])), InkChoiceError::Loop { a: "Gold".into(), b: "Silver".into() });
+    assert_eq!(case(aliases(&[("Gold", "Silver"), ("Silver", "Navy")])), InkChoiceError::Chain { from: "Gold".into(), to: "Silver".into() });
+    assert_eq!(case(aliases(&[("Gold", "Silver"), ("Gold", "Navy")])), InkChoiceError::ChosenTwice("Gold".into()));
+    assert_eq!(case(InkChoices { aliases: vec![pair("Gold", "Navy")], convert: vec!["Gold".into()] }), InkChoiceError::ChosenTwice("Gold".into()));
+    assert_eq!(case(aliases(&[("Rose", "Navy")])), InkChoiceError::Unknown("Rose".into()));
+    assert_eq!(case(aliases(&[("Cyan", "Navy")])), InkChoiceError::Process("Cyan".into()));
+    assert_eq!(case(aliases(&[("Gold", "Rose")])), InkChoiceError::NoSuchTarget { from: "Gold".into(), to: "Rose".into() });
+    assert_eq!(case(InkChoices { aliases: Vec::new(), convert: vec!["All".into()] }), InkChoiceError::Unknown("All".into()));
+    let twice = list(&["Gold", "Gold"]);
+    assert_eq!(check_choices(&twice, &aliases(&[("Gold", "Black")])), Err(InkChoiceError::ListedTwice("Gold".into())));
+}
+
+#[test]
+fn a_spot_ink_may_print_as_a_process_ink_or_as_a_converted_ink() {
+    let l = list(&["Gold", "Silver"]);
+    assert_eq!(check_choices(&l, &aliases(&[("Gold", "Black")])), Ok(()));
+    let both = InkChoices { aliases: vec![pair("Gold", "Silver")], convert: vec!["Silver".into()] };
+    assert_eq!(check_choices(&l, &both), Ok(()));
+}
+
+const OBJS: [&str; 5] = [
+    "<< /Type /Catalog /Pages 2 0 R >>",
+    "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+    "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] /N [/Separation /Navy /DeviceCMYK 5 0 R] >> >> >>",
+    "<< /Length 54 >>\nstream\n/G cs 1 scn 0 0 50 50 re f /N cs 1 scn 60 0 50 50 re f\nendstream",
+    "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>",
+];
+
+fn pdf() -> Vec<u8> {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in OBJS.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", OBJS.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", OBJS.len() + 1).as_bytes());
+    out
+}
+
+fn open() -> (Session, DocId) {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("inks.pdf", None, Arc::new(pdf()), None).expect("opens");
+    (s, id)
+}
+
+fn names(s: &Session, id: DocId) -> Vec<String> {
+    s.get(id).and_then(|d| d.inks()).map(|l| l.inks.into_iter().map(|i| i.name).collect()).unwrap_or_default()
+}
+
+#[test]
+fn several_inks_are_applied_as_one_undo_step() {
+    let (mut s, id) = open();
+    let choices = InkChoices { aliases: vec![pair("Gold", "Black")], convert: vec!["Navy".into()] };
+    let plan = s.plan_ink_choices(id, &choices).expect("plans");
+    assert_eq!(plan.aliases.len(), 1);
+    assert!(plan.converted.as_ref().is_some_and(|c| c.converted() > 0));
+    let edit = plan.edit.expect("an edit");
+    assert!(matches!(&edit, Edit::Batch { edits, .. } if edits.len() == 2), "the alias and the conversion are one batch: {edit:?}");
+    s.apply(id, edit).expect("applies");
+    let after = names(&s, id);
+    assert!(!after.iter().any(|n| n == "Gold"), "the aliased ink is gone: {after:?}");
+    assert!(after.iter().any(|n| n == "Black"), "it prints as Black now: {after:?}");
+    assert!(after.iter().any(|n| n == "Silver"), "the ink left alone stays: {after:?}");
+    assert_eq!(s.get(id).and_then(|d| d.can_undo()), Some(INK_MANAGER_LABEL));
+    s.undo(id).expect("one undo");
+    let back = names(&s, id);
+    assert!(back.iter().any(|n| n == "Gold") && !back.iter().any(|n| n == "Black"), "the inks are back: {back:?}");
+    assert!(s.get(id).and_then(|d| d.can_undo()).is_none(), "the whole run was one step");
+}
+
+#[test]
+fn a_step_that_changes_nothing_is_dropped_instead_of_failing_the_run() {
+    let (s, id) = open();
+    // Silver is defined but nothing paints with it, so converting it changes nothing.
+    let choices = InkChoices { aliases: vec![pair("Gold", "Black")], convert: vec!["Silver".into()] };
+    let plan = s.plan_ink_choices(id, &choices).expect("plans");
+    let Some(Edit::Batch { edits, .. }) = plan.edit else { panic!("a batch") };
+    assert_eq!(edits.len(), 1, "only the alias remains");
+    assert!(plan.converted.is_none());
+    let only = InkChoices { aliases: Vec::new(), convert: vec!["Silver".into()] };
+    assert!(s.plan_ink_choices(id, &only).expect("plans").edit.is_none(), "nothing to do is no edit");
+}
+
+#[test]
+fn refused_choices_change_nothing() {
+    let (s, id) = open();
+    let before = names(&s, id);
+    let e = s.plan_ink_choices(id, &aliases(&[("Gold", "Gold")])).unwrap_err();
+    assert!(matches!(e, EditError::Invalid(_)), "{e:?}");
+    assert_eq!(names(&s, id), before);
+}

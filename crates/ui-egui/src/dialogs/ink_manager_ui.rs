@@ -1,0 +1,362 @@
+// Adapted from pdfcer-gui `pdfcer-gui-printdialog/src/prepress/inks.rs`, `apply.rs` and
+// `text/inks.rs` at d0b64896c904 (MIT, Copyright (c) 2026 Ken Mantle (KenM76)), re-laid out in
+// this app's components.
+
+//! Print production ▸ Ink Manager: the document's inks, and for each spot ink whether to keep it,
+//! print it as another ink or convert it to process colour. Applying is one undoable edit; Cancel
+//! changes nothing. The dialog follows the active document: another document, or an edit made
+//! meanwhile, closes it or lists the inks again, so a choice never lands on the wrong file.
+
+use std::collections::BTreeMap;
+
+use craft::theme::variant::Tone;
+use craft::ui::contract::{Bind, Entry, Show as _};
+use craft::ui::dialog::{DialogId, DialogResult, DialogStack, StackDialog, dialog_id};
+use craft::ui::display::{Shade, Text};
+use craft::ui::notices::{Notice, NoticeLayout};
+use craft::ui::patterns::form_dialogs::FormDialog;
+use craft::ui::pickers::Select;
+use craft::ui::style::TypeRole;
+use egui::Ui;
+use pdfcraft_engine::ink_manager::{InkChoiceError, InkChoices, PROCESS_INKS, check_choices};
+use pdfcraft_engine::pdfa::InkList;
+use pdfcraft_engine::{DocId, Document};
+
+use crate::PdfCraftApp;
+
+/// What to do with one spot ink.
+#[derive(Clone, Debug, PartialEq, Eq, Default)]
+enum Choice {
+    #[default]
+    Keep,
+    Convert,
+    /// Print as this ink.
+    As(String),
+}
+
+#[derive(Clone, Debug, Default, PartialEq)]
+struct Draft {
+    choices: BTreeMap<String, Choice>,
+}
+
+impl Draft {
+    /// The choices as the engine takes them, in the list's order.
+    fn to_choices(&self, list: &InkList) -> InkChoices {
+        let mut out = InkChoices::default();
+        for ink in list.inks.iter().filter(|i| !i.process) {
+            match self.choices.get(&ink.name) {
+                Some(Choice::As(to)) => out.aliases.push((ink.name.clone(), to.clone())),
+                Some(Choice::Convert) => out.convert.push(ink.name.clone()),
+                _ => {}
+            }
+        }
+        out
+    }
+}
+
+/// The ink manager, owned by the dialog host.
+pub(crate) struct InkManagerDialog {
+    id: DialogId,
+    doc: DocId,
+    name: String,
+    generation: u64,
+    list: Option<InkList>,
+    /// Why the document can't be changed, when it can't.
+    blocked: Option<String>,
+    signed: bool,
+    draft: Draft,
+}
+
+impl InkManagerDialog {
+    fn new(doc_id: DocId, doc: &Document) -> Self {
+        let mut d = InkManagerDialog {
+            id: dialog_id("ink-manager"),
+            doc: doc_id,
+            name: String::new(),
+            generation: 0,
+            list: None,
+            blocked: None,
+            signed: false,
+            draft: Draft::default(),
+        };
+        d.load(doc);
+        d
+    }
+
+    /// Reads the document again and drops every choice made against the old listing.
+    fn load(&mut self, doc: &Document) {
+        self.name = doc.display_name();
+        self.generation = doc.edit_generation();
+        self.list = doc.inks();
+        self.signed = doc.is_signed();
+        self.draft = Draft::default();
+        self.blocked = if !doc.editable() {
+            Some(doc.read_only_reason.clone().unwrap_or_else(|| tl!("The document can't be edited.").to_string()))
+        } else if !doc.allows_modification() {
+            Some(tl!("The document's permissions don't allow changes.").to_string())
+        } else {
+            None
+        };
+    }
+
+    /// Why Apply is unavailable, or `None` when the choices can be applied.
+    fn problem(&self) -> Option<String> {
+        if let Some(why) = &self.blocked {
+            return Some(why.clone());
+        }
+        let list = self.list.as_ref()?;
+        if !list.complete {
+            return Some(tl!("The inks could not all be listed, so nothing can be changed safely.").to_string());
+        }
+        match check_choices(list, &self.draft.to_choices(list)) {
+            Ok(()) => None,
+            Err(InkChoiceError::Nothing) => Some(tl!("Choose what to do with at least one spot ink.").to_string()),
+            Err(e) => Some(explain(&e)),
+        }
+    }
+}
+
+/// The refusal in the user's language.
+fn explain(e: &InkChoiceError) -> String {
+    use crate::i18n::fmt;
+    match e {
+        InkChoiceError::Nothing => tl!("Choose what to do with at least one spot ink.").to_string(),
+        InkChoiceError::ListedTwice(n) => fmt(tl!("The document lists the ink {ink} twice, so a choice for it would be ambiguous."), &[("ink", n)]),
+        InkChoiceError::Unknown(n) => fmt(tl!("The document names no ink {ink}."), &[("ink", n)]),
+        InkChoiceError::Process(n) => fmt(tl!("{ink} is a process ink and can't be changed."), &[("ink", n)]),
+        InkChoiceError::ChosenTwice(n) => fmt(tl!("The ink {ink} has two choices."), &[("ink", n)]),
+        InkChoiceError::OntoItself(n) => fmt(tl!("The ink {ink} can't print as itself."), &[("ink", n)]),
+        InkChoiceError::NoSuchTarget { from, to } => {
+            fmt(tl!("{from} can't print as {to}: the document names no such ink."), &[("from", from), ("to", to)])
+        }
+        InkChoiceError::Loop { a, b } => fmt(tl!("{a} and {b} would print as each other."), &[("a", a), ("b", b)]),
+        InkChoiceError::Chain { from, to } => fmt(
+            tl!("{from} prints as {to}, which is itself printed as another ink: choose that ink for {from} instead."),
+            &[("from", from), ("to", to)],
+        ),
+    }
+}
+
+/// The inks `name` may print as: every other listed ink, then the process inks not yet listed.
+fn targets(list: &InkList, name: &str) -> Vec<String> {
+    let mut out: Vec<String> = list.inks.iter().filter(|i| i.name != name).map(|i| i.name.clone()).collect();
+    for p in PROCESS_INKS {
+        if !out.iter().any(|n| n == p) && p != name {
+            out.push(p.to_owned());
+        }
+    }
+    out
+}
+
+const NAME_WIDTH: f32 = 260.0;
+const KIND_WIDTH: f32 = 80.0;
+const ALT_WIDTH: f32 = 130.0;
+const PAGES_WIDTH: f32 = 60.0;
+const ROW_HEIGHT: f32 = 30.0;
+
+fn cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
+    ui.allocate_ui_with_layout(egui::vec2(width, ROW_HEIGHT), egui::Layout::left_to_right(egui::Align::Center), |ui| {
+        ui.set_width(width);
+        add(ui);
+    });
+}
+
+fn heading(ui: &mut Ui, width: f32, text: &str) {
+    cell(ui, width, |ui| {
+        Text::new(text.to_owned()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+    });
+}
+
+/// One row of the table; a spot ink also gets its choice.
+fn row(ui: &mut Ui, list: &InkList, index: usize, draft: &mut Draft, editable: bool) {
+    let Some(ink) = list.inks.get(index) else { return };
+    ui.horizontal(|ui| {
+        cell(ui, NAME_WIDTH, |ui| {
+            ui.add(egui::Label::new(ink.name.as_str()).truncate()).on_hover_text(ink.name.as_str());
+        });
+        let kind = if ink.process { tl!("Process") } else { tl!("Spot") };
+        cell(ui, KIND_WIDTH, |ui| {
+            ui.label(kind.to_string());
+        });
+        cell(ui, ALT_WIDTH, |ui| {
+            let alt = ink.alternates.join(", ");
+            ui.add(egui::Label::new(alt.as_str()).truncate()).on_hover_text(alt.as_str());
+        });
+        cell(ui, PAGES_WIDTH, |ui| {
+            ui.label(ink.pages.len().to_string());
+        });
+        if !ink.process {
+            choice(ui, list, ink.name.as_str(), draft, editable);
+        }
+    });
+}
+
+/// The "Prints as" picker of spot ink `name`.
+fn choice(ui: &mut Ui, list: &InkList, name: &str, draft: &mut Draft, editable: bool) {
+    let to = targets(list, name);
+    let current = draft.choices.get(name).cloned().unwrap_or_default();
+    let at = match &current {
+        Choice::Keep => 0,
+        Choice::Convert => 1,
+        Choice::As(t) => to.iter().position(|n| n == t).map_or(0, |p| p + 2),
+    };
+    let mut entries = vec![Entry::new(0usize, tl!("Keep as a spot ink").to_string()), Entry::new(1, tl!("Convert to process colour").to_string())];
+    for (i, t) in to.iter().enumerate() {
+        entries.push(Entry::new(i + 2, crate::i18n::fmt(tl!("Print as {ink}"), &[("ink", t)])));
+    }
+    let label = crate::i18n::fmt(tl!("What to do with {ink}"), &[("ink", name)]);
+    ui.add_enabled_ui(editable, |ui| {
+        if let Some(picked) = Select::new(label, Bind::given(at), &entries).show(ui).value().copied() {
+            let next = match picked {
+                0 => Choice::Keep,
+                1 => Choice::Convert,
+                p => to.get(p - 2).cloned().map_or(Choice::Keep, Choice::As),
+            };
+            if next == Choice::Keep {
+                draft.choices.remove(name);
+            } else {
+                draft.choices.insert(name.to_owned(), next);
+            }
+        }
+    });
+}
+
+impl InkManagerDialog {
+    /// The notices above the table, then the table.
+    fn body(&mut self, ui: &mut Ui) {
+        let Self { name, list, blocked, signed, draft, .. } = self;
+        Notice::new(
+            Tone::Info,
+            tl!("This edits the document itself: the saved file carries the new inks. It is not a print setting. One undo takes the whole change back.")
+                .to_string(),
+        )
+        .layout(NoticeLayout::Inline)
+        .show(ui);
+        if *signed {
+            Notice::new(
+                Tone::Warn,
+                tl!("The document is signed. A change that needs the file rewritten is refused, and nothing is changed.").to_string(),
+            )
+            .layout(NoticeLayout::Inline)
+            .show(ui);
+        }
+        if let Some(why) = blocked {
+            Notice::new(Tone::Bad, why.clone()).layout(NoticeLayout::Inline).show(ui);
+        }
+        Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
+        let Some(list) = list else {
+            Text::new(tl!("The inks of this document can't be read.").to_string()).show(ui);
+            return;
+        };
+        if list.inks.is_empty() {
+            Text::new(tl!("No colour space in this document names an ink.").to_string()).show(ui);
+            return;
+        }
+        if !list.complete || list.dropped > 0 {
+            Notice::new(Tone::Warn, tl!("This list may be missing inks: the document has more than could be read.").to_string())
+                .layout(NoticeLayout::Inline)
+                .show(ui);
+        }
+        table(ui, list, draft, blocked.is_none());
+    }
+}
+
+fn table(ui: &mut Ui, list: &InkList, draft: &mut Draft, editable: bool) {
+    ui.horizontal(|ui| {
+        heading(ui, NAME_WIDTH, tl!("Ink"));
+        heading(ui, KIND_WIDTH, tl!("Type"));
+        heading(ui, ALT_WIDTH, tl!("Alternate"));
+        heading(ui, PAGES_WIDTH, tl!("Pages"));
+        heading(ui, 200.0, tl!("Prints as"));
+    });
+    egui::ScrollArea::both().id_salt("ink-manager-rows").auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, list.inks.len(), |ui, range| {
+        for i in range {
+            row(ui, list, i, draft, editable);
+        }
+    });
+}
+
+impl StackDialog for InkManagerDialog {
+    type Result = InkChoices;
+
+    fn id(&self) -> DialogId {
+        self.id
+    }
+
+    fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<InkChoices>> {
+        let problem = self.problem();
+        let ok = problem.is_none();
+        let mut draft = self.draft.clone();
+        let mut form = FormDialog::new(tl!("Ink Manager").to_string(), Bind::bound(&mut draft))
+            .ok_label(tl!("Apply").to_string())
+            .ok_enabled(ok)
+            .shaped(|d| d.resizable(true).roomy(true));
+        if let Some(problem) = problem {
+            form = form.ok_reason(problem);
+        }
+        let this = &mut *self;
+        let shown = form.show(ui, |ui, _, d| {
+            this.draft = d.clone();
+            this.body(ui);
+            *d = this.draft.clone();
+            true
+        });
+        match (shown.accepted, shown.closed) {
+            (Some(_), _) => self.list.as_ref().map(|l| DialogResult::Ok(self.draft.to_choices(l))),
+            (None, Some(_)) => Some(DialogResult::Cancel),
+            (None, None) => None,
+        }
+    }
+}
+
+impl PdfCraftApp {
+    /// Opens the Ink Manager over the active document.
+    pub(crate) fn open_ink_manager(&mut self) {
+        let Some((_, id)) = self.active_ids() else { return };
+        let Some(doc) = self.session.get(id) else { return };
+        let dialog = InkManagerDialog::new(id, doc);
+        crate::dialogs::host::open(self, dialog);
+    }
+
+    /// Keeps the open Ink Manager on the active document, and applies it when it was answered with Apply.
+    pub(crate) fn ink_manager_pass(&mut self, ctx: &egui::Context) {
+        if let Some(DialogResult::Ok(choices)) = self.dialogs.take::<InkManagerDialog>() {
+            self.apply_ink_choices(ctx, &choices);
+            return;
+        }
+        let Some((doc_id, generation)) = self.dialogs.get::<InkManagerDialog>().map(|d| (d.doc, d.generation)) else { return };
+        let active = self.active_ids().map(|(_, id)| id);
+        if active != Some(doc_id) || self.session.get(doc_id).is_none() {
+            self.dialogs.cancel::<InkManagerDialog>(ctx);
+            self.notify_tr("The Ink Manager closed because the active document changed. Nothing was changed.");
+            return;
+        }
+        let Some(doc) = self.session.get(doc_id) else { return };
+        if doc.edit_generation() != generation
+            && let Some(dialog) = self.dialogs.get_mut::<InkManagerDialog>()
+        {
+            dialog.load(doc);
+        }
+    }
+
+    /// Plans on a copy first, then makes the one edit and says what it did.
+    fn apply_ink_choices(&mut self, ctx: &egui::Context, choices: &InkChoices) {
+        let Some((_, id)) = self.active_ids() else { return };
+        let plan = match self.session.plan_ink_choices(id, choices) {
+            Ok(plan) => plan,
+            Err(e) => {
+                self.notify(e.to_string());
+                return;
+            }
+        };
+        let Some(edit) = plan.edit.clone() else {
+            self.notify_tr("Nothing needed changing: no colour space uses those inks.");
+            return;
+        };
+        if self.apply_edit(ctx, edit) {
+            let aliased = plan.aliases.len().to_string();
+            let converted = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
+            self.notify_fmt("Ink Manager: {a} inks renamed, {c} colours converted to process colour", &[("a", &aliased), ("c", &converted)]);
+        }
+    }
+}
