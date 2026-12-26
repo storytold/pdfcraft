@@ -459,7 +459,7 @@ type PreparedImage = Result<(&'static str, Arc<[u8]>), bool>;
 
 /// Displayed points per user-space unit on `info`'s page (`/UserUnit`), 1 when the page has no
 /// usable size.
-pub(crate) fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
+pub fn display_unit(info: &pdfcraft_render::PageInfo) -> f64 {
     let crop_width = f64::from(info.crop[2] - info.crop[0]);
     let display_width = f64::from(if info.rotation.is_multiple_of(180) { info.width } else { info.height });
     if crop_width > 0.0 && crop_width.is_finite() && display_width.is_finite() { display_width / crop_width } else { 1.0 }

@@ -489,7 +489,8 @@ impl<'a> FillSignTool<'a> {
             },
             mark => {
                 let mark = mark.mark()?;
-                let rect = mark.rect_at_size(at, rotation, self.input.mark_size);
+                let size = self.input.mark_size / pdfcraft_engine::compare::display_unit(p);
+                let rect = mark.rect_at_size(at, rotation, size);
                 Some(FillOutcome::Edit(Box::new(new(page, Shape::Mark { rect, mark }, String::new(), author))))
             }
         }

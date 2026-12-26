@@ -6350,6 +6350,25 @@ fn fill_and_sign_through_tools() {
 }
 
 #[test]
+fn fill_sign_marks_are_sized_in_points_on_a_scaled_turned_page() {
+    let dir = workdir("fill-sign-scaled-mark");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 108 72] /UserUnit 2 /Rotate 90 >>",
+    ]);
+    std::fs::write(dir.join("scaled.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"scaled.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "fill_sign_add", json!({"doc":doc,"page":1,"type":"line","at":[50,50],"mark_size":4}));
+    let list = ok(&mut a, "comment_list", json!({"doc":doc}));
+    let rect = &list["comments"][0]["rect"];
+    let width = rect[2].as_f64().unwrap() - rect[0].as_f64().unwrap();
+    assert!((width - 12.0).abs() < 0.01);
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn fill_sign_mark_size_scales_the_box_around_the_same_center() {
     let dir = workdir("fill-sign-mark-size");
     let mut a = auto(&dir);

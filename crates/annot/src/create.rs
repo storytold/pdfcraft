@@ -74,15 +74,14 @@ pub(crate) fn rect_for(shape: &Shape, style: &Style) -> Result<[f64; 4], AnnotEr
         | Shape::TextBox { rect, .. }
         | Shape::Typewriter { rect, .. }
         | Shape::Stamp { rect, .. }
-        | Shape::TypedSignature { rect, .. }
-        | Shape::Mark { rect, .. } => {
+        | Shape::TypedSignature { rect, .. } => {
             let r = normalize(*rect);
             if !finite(rect) || r[2] - r[0] < 1.0 || r[3] - r[1] < 1.0 {
                 return Err(bad("rectangle (too small)"));
             }
             r
         }
-        Shape::CustomStamp { rect, .. } => {
+        Shape::CustomStamp { rect, .. } | Shape::Mark { rect, .. } => {
             let r = normalize(*rect);
             // Image signatures may be very thin; a positive PDF appearance box still works.
             if !finite(rect) || r[2] <= r[0] || r[3] <= r[1] {
@@ -321,6 +320,12 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     let style = &new.style;
     validate_style(style)?;
     let rect = rect_for(&new.shape, style)?;
+    if matches!(new.shape, Shape::Mark { .. }) {
+        let unit = pdfcraft_model::page_at(doc, new.page).map_or(1.0, |p| p.user_unit(doc));
+        if (rect[2] - rect[0]) * unit < 1.0 || (rect[3] - rect[1]) * unit < 1.0 {
+            return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
+        }
+    }
     let mut d = base_dict(new.shape.subtype(), rect, page, &new.contents, &new.author, meta);
     d.set(b"Subj".to_vec(), PdfString::text(subject(&new.shape)));
     if style.fill_opacity.into_iter().chain(style.text_opacity).any(|o| !o.is_finite()) {

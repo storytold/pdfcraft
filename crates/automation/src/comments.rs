@@ -716,7 +716,8 @@ impl Automation {
                     "line" => FillMark::Line,
                     other => return Err(ToolError::InvalidArgs(format!("unknown type {other:?}"))),
                 };
-                (Shape::Mark { rect: mark.rect_at_size(at, i64::from(info.rotation), mark_size), mark }, String::new())
+                let size = mark_size / pdfcraft_engine::compare::display_unit(&info);
+                (Shape::Mark { rect: mark.rect_at_size(at, i64::from(info.rotation), size), mark }, String::new())
             }
         };
         let mut style = Style::default_for(&shape);
