@@ -736,7 +736,8 @@ fn clipping_mode_type3_text_is_kept_by_the_ocr_filter() {
     assert_eq!(filtered.plain_text().trim(), "AAA", "the 7 Tr text stays, the 3 Tr layer goes");
 }
 
-/// One page per `(encoding, content)`, in Helvetica (`/F1`).
+/// One page per `(encoding, content)`, in Helvetica (`/F1`). `/F2` is Helvetica too, in a font dictionary
+/// of its own: a font is told apart by its dictionary's bytes, so it also carries a `/Name`.
 fn encoded_pages(pages: &[(lopdf::Object, &[u8])]) -> Pdf {
     use lopdf::{Document, Object, Stream, dictionary};
     let mut doc = Document::with_version("1.7");
@@ -744,8 +745,11 @@ fn encoded_pages(pages: &[(lopdf::Object, &[u8])]) -> Pdf {
     let mut kids = Vec::new();
     for (encoding, content) in pages {
         let font = doc.add_object(dictionary! { "Type" => "Font", "Subtype" => "Type1", "BaseFont" => "Helvetica", "Encoding" => encoding.clone() });
+        let other = doc.add_object(
+            dictionary! { "Type" => "Font", "Subtype" => "Type1", "Name" => "F2", "BaseFont" => "Helvetica", "Encoding" => encoding.clone() },
+        );
         let content = doc.add_object(Stream::new(dictionary! {}, content.to_vec()));
-        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(300), Object::Integer(300)], "Resources" => dictionary! {"Font" => dictionary! {"F1" => font}}, "Contents" => content });
+        let page = doc.add_object(dictionary! { "Type" => "Page", "Parent" => pages_id, "MediaBox" => vec![Object::Integer(0), Object::Integer(0), Object::Integer(300), Object::Integer(300)], "Resources" => dictionary! {"Font" => dictionary! {"F1" => font, "F2" => other}}, "Contents" => content });
         kids.push(Object::Reference(page));
     }
     let count = kids.len() as i64;
@@ -786,6 +790,115 @@ fn the_annex_d2_alias_codes_read_as_an_ordinary_hyphen_and_space() {
     assert_eq!(texts(0), ["a", "-", "b", " ", "c"], "WinAnsi 0xAD and 0xA0");
     assert_eq!(texts(1), ["a", " ", "b"], "MacRoman 0xCA");
     assert_eq!(texts(2), ["a", "\u{ad}", "b", "\u{a0}", "c"], "a named glyph keeps its glyph list value");
+}
+
+/// #10047: TeX's `\accent` (Computer Modern in its built-in OT1 encoding, most of arXiv) draws an
+/// accent as a glyph of its own, moved back over its letter. It is joined to that letter, as
+/// pdftotext does, so "Cristóbal" reads, copies and is found as one word: before, the accent stayed
+/// a spacing character beside the letter ("Cristo´bal"). Helvetica's widths stand in for Computer
+/// Modern's here: acute, dieresis and cedilla 333, o, e and u 556, c 500, dotless i 278, l 222,
+/// A 667.
+#[test]
+fn an_accent_drawn_over_its_letter_joins_it() {
+    use lopdf::{Object, dictionary};
+    let encoding = Object::Dictionary(dictionary! {
+        "Type" => "Encoding",
+        "BaseEncoding" => "WinAnsiEncoding",
+        "Differences" => vec![Object::Integer(200), Object::Name(b"dotlessi".to_vec())],
+    });
+    // Line by line, four that join: the accent first and the letter moved back under it, as
+    // `\accent` draws it, the letter first and the accent moved back over it, a dotless i under its
+    // accent, as `\'{\i}` writes it, and an accent raised over a capital with a text rise. Two stay
+    // as they are: an accent that only stands next to its neighbours, and one less than half the
+    // letter's size.
+    let content = b"BT /F1 20 Tf 20 250 Td [(Crist) (\xb4) 444.5 (obal)] TJ ET \
+                    BT /F1 20 Tf 20 210 Td [(Gourie) 444.5 (\xb4) -111.5 (roux)] TJ ET \
+                    BT /F1 20 Tf 20 170 Td [(Mart) (\xb4) 305.5 (\xc8nez)] TJ ET \
+                    BT /F1 20 Tf 20 130 Td 4 Ts (\xb4) Tj 0 Ts [500 (Angel)] TJ ET \
+                    BT /F1 20 Tf 20 90 Td (x\xb4y) Tj ET \
+                    BT /F1 20 Tf 20 50 Td (f) Tj /F1 8 Tf [400 (\xb4)] TJ ET";
+    // On the second page: other accents (a dieresis, and a cedilla below its letter), a wide
+    // accent moved back over most of the "l" before it yet centred on the dotless i after it, an
+    // accent drawn again over its letter (fake bold), a span whose `/ActualText` covers a word with an
+    // accent drawn again outside it, and an accent from another font (a math accent over a
+    // variable), which stays as it is.
+    let more = b"BT /F1 20 Tf 20 250 Td [(M) (\xa8) 444.5 (uller)] TJ ET \
+                 BT /F1 20 Tf 20 210 Td [(Fran) (\xb8) 389 (cais)] TJ ET \
+                 BT /F1 20 Tf 20 170 Td [(pol) 138.5 (\xb4) 194.5 (\xc8tica)] TJ ET \
+                 BT /F1 20 Tf 20 130 Td [(Crist) (\xb4) 444.5 (o) 444.5 (\xb4) 444.5 (obal)] TJ ET \
+                 BT /F1 20 Tf 20 90 Td /Span <</ActualText (Le\xf3n)>> BDC [(Le) (\xb4) 444.5 (on)] TJ EMC ET \
+                 BT /F1 20 Tf 20 90 Td [(Le) (\xb4) 444.5 (on)] TJ ET \
+                 BT /F1 20 Tf 20 50 Td (Gourie) Tj /F2 20 Tf [444.5 (\xb4)] TJ /F1 20 Tf [-111.5 (roux)] TJ ET";
+    // On the third page, the wide accent of "política" again in text sheared by the text matrix,
+    // and accents and letters filled and stroked (`2 Tr`). Each string is painted twice, so a
+    // letter in a longer string is painted again only after the rest of it: under its accent
+    // painted before it, or before its accent painted after it.
+    let last = b"BT /F1 20 Tf 1 0 0.3 1 20 250 Tm [(pol) 138.5 (\xb4) 194.5 (\xc8tica)] TJ ET \
+                 BT /F1 20 Tf 2 Tr 20 210 Td (\xb4) Tj [444.5 (o)] TJ ET \
+                 BT /F1 20 Tf 2 Tr 20 170 Td (\xb4) Tj [444.5 (obal)] TJ ET \
+                 BT /F1 20 Tf 2 Tr 20 130 Td (ie) Tj [444.5 (\xb4)] TJ ET";
+    let pdf = encoded_pages(&[(encoding.clone(), &content[..]), (encoding.clone(), &more[..]), (encoding, &last[..])]);
+    let lines = |n| {
+        let text = extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().plain_text();
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(String::from).collect::<Vec<_>>()
+    };
+    assert_eq!(lines(0), ["Cristóbal", "Gouriéroux", "Martínez", "Ángel", "x\u{b4}y", "f\u{b4}"]);
+    assert_eq!(lines(1), ["Müller", "Français", "política", "Cristóbal", "León", "Gourie\u{b4}roux"]);
+    assert_eq!(lines(2), ["política", "ó", "óbal", "ié"]);
+    let page = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap();
+    assert_eq!(page.find("Cristóbal").len(), 1, "a search finds the word: {:?}", page.plain_text());
+}
+
+/// #10047, review on #10070: joining an accent leaves `/ActualText` alone. A letter joined inside
+/// one replacement doesn't change a letter at the same place in the next one, and a letter joined
+/// outside a replacement doesn't change the replacement's own text.
+#[test]
+fn a_join_leaves_actual_text_replacements_as_they_are() {
+    // An empty replacement over an accented "o", then one over a plain "o" at the same place and
+    // an "x" below it, which the page never closes (two lines, so its glyphs keep their own text).
+    let spans = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText ()>> BDC (o) Tj [444.5 (\xb4)] TJ EMC ET \
+                  BT /F1 20 Tf 20 250 Td /Span <</ActualText (ox)>> BDC (o) Tj 0 -100 Td (x) Tj ET";
+    // A replacement reading "o", then an accented "o" drawn at its place outside it.
+    let outside = b"BT /F1 20 Tf 20 250 Td /Span <</ActualText (o)>> BDC (o) Tj EMC ET \
+                    BT /F1 20 Tf 20 250 Td (o) Tj [444.5 (\xb4)] TJ ET";
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&[(win.clone(), &spans[..]), (win, &outside[..])]);
+    let texts = |n| extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().glyphs.into_iter().map(|g| g.text).collect::<Vec<_>>();
+    assert_eq!(texts(0), ["o", "x"]);
+    assert_eq!(texts(1), ["o", "ó"]);
+}
+
+/// Review on #10070: a word whose accent is drawn after its letter, painted twice at the same place
+/// (a redraw), reads once. The letter's copy takes the joined text, and the accent painted again
+/// over it goes with it: before, it stayed a spacing accent of its own ("Gourié\u{b4}roux").
+#[test]
+fn a_word_painted_again_with_its_accent_after_the_letter_reads_once() {
+    let word = b"BT /F1 20 Tf 20 250 Td [(Gourie) 444.5 (\xb4) -111.5 (roux)] TJ ET ";
+    let page = [&word[..], &word[..]].concat();
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&[(win, &page[..])]);
+    let text = extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap().plain_text();
+    assert_eq!(text.trim(), "Gouriéroux");
+}
+
+/// A font without `đ` makes TeX draw a macron across the stem of a `d` (review on #10070). That is
+/// not `d̄`, so the two stay as drawn, either order and in capitals. A macron over another letter
+/// still joins.
+#[test]
+fn a_macron_over_d_stays_loose() {
+    let pages: [&[u8]; 4] = [
+        b"BT /F1 20 Tf 20 250 Td (d) Tj [444.5 (\xaf)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (\xaf) Tj [444.5 (d)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (D) Tj [500 (\xaf)] TJ ET",
+        b"BT /F1 20 Tf 20 250 Td (a) Tj [444.5 (\xaf)] TJ ET",
+    ];
+    let win = lopdf::Object::Name(b"WinAnsiEncoding".to_vec());
+    let pdf = encoded_pages(&pages.map(|p| (win.clone(), p)));
+    let texts = |n| extract_page(&pdf, n, &InterpreterSettings::default()).unwrap().glyphs.into_iter().map(|g| g.text).collect::<Vec<_>>();
+    assert_eq!(texts(0), ["d", "\u{af}"]);
+    assert_eq!(texts(1), ["d", "\u{af}"]);
+    assert_eq!(texts(2), ["D", "\u{af}"]);
+    assert_eq!(texts(3), ["ā"]);
 }
 
 /// #3169, #3170: glyph names outside the Adobe Glyph List still read as text. Ligature
