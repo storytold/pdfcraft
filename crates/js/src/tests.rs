@@ -194,6 +194,16 @@ fn keystroke_scripts_see_the_change() {
     assert!(!o.rc);
 }
 
+/// Button highlight mode constants are available before a field is looked up (#8701).
+#[test]
+fn highlight_constants_name_each_button_mode() {
+    let o = go("highlight.p = 'other'; [highlight.n,highlight.i,highlight.p,highlight.o].join('|')", &Event::doc("Open"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("none|invert|push|outline"));
+    let local = go("var highlight = 7; highlight", &Event::doc("Open"));
+    assert_eq!(local.result.as_deref(), Some("7"));
+}
+
 #[test]
 fn scripts_change_other_fields_and_their_properties() {
     let o = go(

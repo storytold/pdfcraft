@@ -4783,8 +4783,8 @@ milestone = "M6"
 status = "partial"
 commands = ["form.fields"]
 tools = []
-evidence = ["crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert"]
-notes = "Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent"
+evidence = ["crates/js/src/tests.rs::highlight_constants_name_each_button_mode", "crates/ui-egui/tests/it/buttons.rs::buttons_reset_navigate_and_print", "crates/forms/src/af.rs::common_button_scripts_are_recognised", "crates/ui-egui/tests/it/javascript.rs::button_scripts_run_and_alert"]
+notes = "Scripts can read highlight.n, highlight.i, highlight.p and highlight.o. Reading or changing the highlight mode on a Field is still unsupported. Reset form, Named (print, page navigation), URI, Go to, and any JavaScript (run in the sandboxed engine); submit explained, not sent"
 
 [[feature]]
 id = "form.field-navigation"

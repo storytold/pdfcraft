@@ -654,6 +654,13 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         .property(js_string!("noView"), DISPLAY_NO_VIEW, Attribute::READONLY)
         .build();
     ctx.register_global_property(js_string!("display"), display, rw)?;
+    let highlight = ObjectInitializer::new(ctx)
+        .property(js_string!("n"), s("none"), Attribute::READONLY)
+        .property(js_string!("i"), s("invert"), Attribute::READONLY)
+        .property(js_string!("p"), s("push"), Attribute::READONLY)
+        .property(js_string!("o"), s("outline"), Attribute::READONLY)
+        .build();
+    ctx.register_global_property(js_string!("highlight"), highlight, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
     crate::source::install(ctx)?;
