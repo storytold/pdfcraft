@@ -957,8 +957,8 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// shrinks), so the limit holds after a refresh as after a build. `None`: a node bound there
 /// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
 /// object the template doesn't have), or the new output of a picture does not fit in what is
-/// left, or some picture was left out for want of room and the value shrinks, so one may now
-/// fit: rebuild the tree.
+/// left, or some picture was left out for want of room and the value, or its output under the
+/// field's own picture (kept or left out), shrinks, so one may now fit: rebuild the tree.
 pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
@@ -1006,11 +1006,18 @@ pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode
             if c.value != value {
                 // The output of the picture the build reserved for the old value, and of the
                 // new one (none for a field without a kept picture).
-                let shown_len = |v: &str| c.display_picture.as_deref().and_then(|p| crate::formatted_value(p, v)).map_or(0, |s| s.len());
-                let (old, new) = (shown_len(&c.value), shown_len(&value));
-                // A value that shrinks frees room a left-out picture may now use.
-                if cx.left_out && (value.len() < c.value.len() || new < old) {
-                    return None;
+                let shown_len = |p: Option<&str>, v: &str| p.and_then(|p| crate::formatted_value(p, v)).map_or(0, |s| s.len());
+                let kept = c.display_picture.as_deref();
+                let (old, new) = (shown_len(kept, &c.value), shown_len(kept, &value));
+                // A value that shrinks, or whose output under the picture the field would
+                // have (its own, if it was left out) shrinks, frees room a left-out picture
+                // may now use.
+                if cx.left_out {
+                    let own = script_display_picture(f);
+                    let own = kept.or(own.as_deref());
+                    if value.len() < c.value.len() || shown_len(own, &value) < shown_len(own, &c.value) {
+                        return None;
+                    }
                 }
                 if new > old {
                     *cx.bytes_left = cx.bytes_left.checked_sub(new - old)?;

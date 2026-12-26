@@ -9562,6 +9562,8 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     // one that does not shrink changes in place.
     let mut left_out = build(&late, used - 1);
     assert!(left_out.pictures_left_out && left_out.root.children[0].display_picture.is_none());
+    // The left-out picture's own field: same raw length, shorter output.
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&early), som), None);
     assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), som), None);
     assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), som), Some(true));
 
