@@ -77,8 +77,12 @@ fn dictionary_words(run: &str) -> usize {
     tests::LONGEST_RUN.with(|longest| longest.set(longest.get().max(run.len())));
     // The start of the run is among them, and so may be a place inside a letter and its marks.
     let starts: Vec<usize> = DICTIONARY.segment_str(run).collect();
-    run.unicode_word_indices().filter(|(at, letter)| starts.binary_search(at).is_ok() && !letter.starts_with(follows_a_letter)).count()
+    let is_word = |at: usize| run.get(at..).is_some_and(|rest| rest.starts_with(ET_CETERA) || !rest.starts_with(follows_a_letter));
+    run.unicode_word_indices().filter(|(at, _)| starts.binary_search(at).is_ok() && is_word(*at)).count()
 }
+
+/// The one Thai word that starts with the abbreviation sign.
+const ET_CETERA: &str = "ฯลฯ";
 
 /// Letters of the scripts the dictionary covers. Their digits are numbers, as in other scripts.
 fn needs_dictionary(c: char) -> bool {
@@ -88,9 +92,23 @@ fn needs_dictionary(c: char) -> bool {
         | '\u{a9e0}'..='\u{a9ef}' | '\u{a9fa}'..='\u{a9fe}' | '\u{aa60}'..='\u{aa7f}')
 }
 
-/// Thai and Lao vowels written after their consonant, and the repetition signs: never a word.
+/// Thai and Lao vowels written after their consonant, the repetition signs and the Thai abbreviation sign: never a word.
 fn follows_a_letter(c: char) -> bool {
-    matches!(c, '\u{e30}' | '\u{e32}' | '\u{e33}' | '\u{e45}' | '\u{e46}' | '\u{eb0}' | '\u{eb2}' | '\u{eb3}' | '\u{ebd}' | '\u{ec6}' | '\u{17d7}')
+    matches!(
+        c,
+        '\u{e2f}'
+            | '\u{e30}'
+            | '\u{e32}'
+            | '\u{e33}'
+            | '\u{e45}'
+            | '\u{e46}'
+            | '\u{eb0}'
+            | '\u{eb2}'
+            | '\u{eb3}'
+            | '\u{ebd}'
+            | '\u{ec6}'
+            | '\u{17d7}'
+    )
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -409,6 +427,11 @@ mod tests {
 
     #[test]
     fn signs_that_follow_a_thai_letter_are_not_words() {
+        // The abbreviation sign, in "Bangkok" and "etc.".
+        assert_eq!(count_words("กรุงเทพฯ"), 1);
+        assert_eq!(count_words("ไปกรุงเทพฯแล้ว"), count_words("ไป กรุงเทพ แล้ว"));
+        assert_eq!(count_words("ฯลฯ"), 1);
+        assert_eq!(count_words("เด็กฯลฯ"), 2);
         // A repetition sign, and the vowel Am as the two characters some PDFs give for it.
         assert_eq!(count_words("เด็กๆ"), count_words("เด็ก"));
         assert_eq!(count_words("เด็ก ๆ"), count_words("เด็ก"));
