@@ -13,7 +13,7 @@ use craft::host::{Picked, ScriptedFiles};
 use egui::os::OperatingSystem;
 use egui::{Key, Modifiers};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::commands::COMMANDS;
 use pdfcraft_ui_egui::PdfCraftApp;
 use serde_json::json;
@@ -375,6 +375,31 @@ const CHORDS: &[ChordRow] = &[
     ("Ctrl+Tab steps the tabs in order and wraps", ctrl_tab_steps_and_wraps),
     ("Escape leaves full screen", escape_leaves_full_screen),
 ];
+
+#[test]
+fn snapshot_shortcut_activates_the_pinned_tool_without_capturing_a_page() {
+    let mut h = harness();
+    h.set_option("left", "closed").unwrap();
+    h.set_option("hotbar-tools", "edit.snapshot").unwrap();
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(egui::accesskit::Role::Toolbar, "Toolbar").rect();
+    let pinned = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_all_by_label_contains("Take a snapshot")
+            .find(|n| toolbar.contains_rect(n.rect()))
+            .expect("pinned Snapshot")
+            .accesskit_node()
+            .toggled()
+    };
+    let before = pinned(&h);
+    h.key_press_modifiers(Modifiers::COMMAND | Modifiers::SHIFT, Key::X);
+    h.run_steps(3);
+    assert!(matches!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Snapshot));
+    assert!(h.state().last_snapshot.is_none());
+    assert_ne!(pinned(&h), before);
+    h.key_press(Key::V);
+    h.run_steps(3);
+    assert_eq!(pinned(&h), before);
+}
 
 #[test]
 fn platform_split_chords_fire_their_commands() {
