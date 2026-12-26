@@ -295,6 +295,8 @@ mod tests {
                 text: "Typed".into(),
                 picked: Vec::new(),
                 selection: Default::default(),
+                scroll_y: None,
+                drag_moved_caret: false,
                 list_open: false,
                 calendar_open: false,
             });
@@ -326,6 +328,8 @@ mod tests {
                 text: "Typed".into(),
                 picked: Vec::new(),
                 selection: Default::default(),
+                scroll_y: None,
+                drag_moved_caret: false,
                 list_open: false,
                 calendar_open: false,
             });
