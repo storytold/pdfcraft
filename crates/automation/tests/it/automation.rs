@@ -11283,6 +11283,35 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn js_run_reads_the_two_binary_trailer_ids_as_hex() {
+    let dir = workdir("js-doc-id");
+    let mut a = auto(&dir);
+    let base = String::from_utf8(fixture(1)).unwrap();
+    for (i, (entry, expected)) in [
+        ("/ID [<00ff8041> (AB)]", r#"["00FF8041","4142"]"#),
+        ("", "[]"),
+        ("/ID [<12>]", "[]"),
+        ("/ID [<12> 42]", "[]"),
+        ("/ID [<> <34>]", "[]"),
+        ("/ID [<12> <34> <56>]", "[]"),
+        (&format!("/ID [<12> ({})]", "x".repeat(32_768)), "[]"),
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        let path = format!("ids-{i}.pdf");
+        std::fs::write(dir.join(&path), base.replace("/Root 1 0 R", &format!("/Root 1 0 R {entry}"))).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({"path":path}))["doc"].clone();
+        let script = "JSON.stringify(this.docID)";
+        let result = ok(&mut a, "js_run", json!({"doc":doc,"script":script}));
+        assert_eq!(result["result"], expected, "{entry}");
+        let script = "this.docID[0] = 'edited'; this.docID = ['replacement']; JSON.stringify(this.docID)";
+        let result = ok(&mut a, "js_run", json!({"doc":doc,"script":script}));
+        assert_eq!(result["result"], expected, "{entry}");
+    }
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
