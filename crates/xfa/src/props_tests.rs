@@ -201,6 +201,28 @@ fn a_calculation_is_kept_with_its_override_message_and_script() {
     assert_eq!(f.calculate.as_ref().map(|s| s.text.as_str()), Some("a + b"));
 }
 
+#[test]
+fn disabled_calculation_is_visible_to_scripts_but_does_not_run() {
+    let disabled = r#"<field name="manual"><value><text>Entered</text></value>
+<calculate override="disabled"><script>1 + 2</script></calculate></field>"#;
+    let (tpl, _) = parse(&template(disabled)).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    assert!(live.events.is_empty());
+    assert!(!crate::script::has_scripts(&tpl));
+    let manual = &live.root.children[0];
+    assert_eq!(manual.value, "Entered");
+    let calc = manual.props.elements.iter().find(|p| p.tag == "calculate").unwrap();
+    assert_eq!(calc.children[0].text.as_deref(), Some("1 + 2"));
+
+    // Another field still calculates, and a separate event on the manual field still runs.
+    let body = disabled.replace("</field>", r#"<event activity="exit"><script>3</script></event></field>"#);
+    let body = format!(r#"{body}<field name="total"><calculate><script>1 + 2</script></calculate></field>"#);
+    let (tpl, _) = parse(&template(&body)).unwrap();
+    let live = form_tree(&tpl, None, &Overrides::default());
+    let events: Vec<_> = live.events.iter().map(|e| (e.som.as_str(), e.activity.as_str())).collect();
+    assert_eq!(events, [("form[0].manual[0]", "exit"), ("form[0].total[0]", "calculate")]);
+}
+
 /// A caption's rich text is kept as its words, and a field's items are kept whole, each entry
 /// with its text as the list shows it, outside the object's property budget (a long list of
 /// countries must not crowd out the other properties).

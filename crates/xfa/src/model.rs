@@ -663,7 +663,8 @@ pub struct Field {
     pub data_picture: Option<String>,
     /// `<event activity="…"><script>`: click, change, exit, initialize, …
     pub scripts: Vec<Script>,
-    /// `<calculate><script>`: the value is the script's result.
+    /// Active `<calculate><script>`: the value is the script's result. A disabled calculation
+    /// stays in the field's properties but has no event.
     pub calculate: Option<Script>,
     /// `<validate><script>`: false (or an exception) shows `validate_message`; the value stays,
     /// as Acrobat marks the field invalid rather than reverting it.
