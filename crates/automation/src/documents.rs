@@ -6,6 +6,87 @@ use super::{Arc, Automation, BlockKey, DocId, Document, Edit, Path, PathBuf, Tex
 /// How far a watermark may be moved from the page centre, in points (a page is at most 14,400).
 const WATERMARK_MAX_OFFSET: f64 = 20_000.0;
 
+/// Whether each paragraph's key matches another paragraph: indexed by text and top-left cell, so a
+/// large listing does not compare every paragraph with every other one.
+const BLOCK_TOLERANCE: f64 = 0.01;
+
+fn block_buckets(blocks: &[TextBlock]) -> std::collections::HashMap<(&str, i64, i64, i64, i64), Vec<usize>> {
+    let cell = |v: f64| v.is_finite().then(|| (v / (2.0 * BLOCK_TOLERANCE)).floor() as i64);
+    // Order each bucket by exact rectangle so a query only scans the tolerance window on x.
+    let mut order: Vec<usize> = (0..blocks.len()).collect();
+    order.sort_by(|&a, &b| blocks[a].rect.iter().zip(&blocks[b].rect).fold(std::cmp::Ordering::Equal, |ord, (a, b)| ord.then(a.total_cmp(b))));
+    let mut sorted = std::collections::HashMap::new();
+    for j in order {
+        let b = &blocks[j];
+        if let (Some(x), Some(y), Some(w), Some(h)) = (cell(b.rect[0]), cell(b.rect[1]), cell(b.rect[2]), cell(b.rect[3])) {
+            sorted.entry((b.text.as_str(), x, y, w, h)).or_insert_with(Vec::new).push(j);
+        }
+    }
+    sorted
+}
+
+/// The slice of a bucket whose x coordinate can match `rect` within [`BLOCK_TOLERANCE`].
+fn bucket_window<'a>(group: &'a [usize], blocks: &[TextBlock], rect: [f64; 4]) -> &'a [usize] {
+    let lo = group.partition_point(|&j| blocks[j].rect[0] - rect[0] < -BLOCK_TOLERANCE);
+    let hi = group.partition_point(|&j| blocks[j].rect[0] - rect[0] <= BLOCK_TOLERANCE);
+    &group[lo..hi]
+}
+
+/// Whether more than one paragraph in `blocks` matches `key`, using a prebuilt bucket index.
+fn key_ambiguous(key: &BlockKey, blocks: &[TextBlock], buckets: &std::collections::HashMap<(&str, i64, i64, i64, i64), Vec<usize>>) -> bool {
+    let cell = |v: f64| v.is_finite().then(|| (v / (2.0 * BLOCK_TOLERANCE)).floor() as i64);
+    let rect = key.rect();
+    let (Some(x), Some(y), Some(w), Some(h)) = (cell(rect[0]), cell(rect[1]), cell(rect[2]), cell(rect[3])) else { return false };
+    let mut found = 0usize;
+    if let Some(group) = buckets.get(&(key.text(), x, y, w, h)) {
+        for &j in bucket_window(group, blocks, rect) {
+            if key.matches(&blocks[j]) {
+                found += 1;
+                if found > 1 {
+                    return true;
+                }
+            }
+        }
+    }
+    for dx in -1..=1 {
+        for dy in -1..=1 {
+            for dw in -1..=1 {
+                for dh in -1..=1 {
+                    if dx == 0 && dy == 0 && dw == 0 && dh == 0 {
+                        continue;
+                    }
+                    let (Some(cx), Some(cy), Some(cw), Some(ch)) = (x.checked_add(dx), y.checked_add(dy), w.checked_add(dw), h.checked_add(dh))
+                    else {
+                        continue;
+                    };
+                    let Some(group) = buckets.get(&(key.text(), cx, cy, cw, ch)) else { continue };
+                    for &j in bucket_window(group, blocks, rect) {
+                        if key.matches(&blocks[j]) {
+                            found += 1;
+                            if found > 1 {
+                                return true;
+                            }
+                        }
+                    }
+                }
+            }
+        }
+    }
+    false
+}
+
+fn ambiguous_blocks(blocks: &[TextBlock]) -> Vec<bool> {
+    let buckets = block_buckets(blocks);
+    let mut seen: std::collections::HashMap<(String, [u64; 4]), bool> = std::collections::HashMap::new();
+    blocks
+        .iter()
+        .map(|block| {
+            let fingerprint = (block.text.clone(), block.rect.map(f64::to_bits));
+            *seen.entry(fingerprint).or_insert_with(|| key_ambiguous(&BlockKey::of(block), blocks, &buckets))
+        })
+        .collect()
+}
+
 /// `doc_optimize` with `target_bytes`: (max target ppi, max JPEG quality) per extra attempt, mildest first.
 /// The quality applies only to images the caller left on JPEG; zip and retain keep their encoding.
 const TARGET_LADDER: [(f64, u8); 5] = [(110.0, 45), (96.0, 35), (72.0, 28), (54.0, 20), (36.0, 12)];
@@ -210,7 +291,11 @@ impl Automation {
             self.evicted.extend(self.listed.keys().map(|(d, _)| *d));
             self.listed.clear();
         }
-        self.listed.insert((doc, page), blocks.iter().map(BlockKey::of).collect());
+        let (generation, fingerprint) = self.session.get(doc).map_or((0, None), |d| (d.content_generation(), d.page_content_fingerprint(page)));
+        let keys = blocks.iter().map(BlockKey::of).collect::<Vec<_>>();
+        let ambiguous = ambiguous_blocks(blocks);
+        let listed = keys.into_iter().zip(ambiguous).collect();
+        self.listed.insert((doc, page), (generation, fingerprint, listed));
     }
 
     /// The index in `blocks` (the page's paragraphs now) of paragraph number `k` (1-based).
@@ -221,36 +306,81 @@ impl Automation {
     /// and lose its text (#2516). So is any number on a page of a document whose listings were
     /// dropped at the cap, until the page is listed again.
     pub(crate) fn paragraph_index(&self, doc: DocId, page: usize, k: i64, blocks: &[TextBlock]) -> Result<usize> {
-        let keys = self.listed.get(&(doc, page));
+        let listing = self.listed.get(&(doc, page));
+        let keys = listing.map(|(_, _, keys)| keys.as_slice());
         if keys.is_none() && self.evicted.contains(&doc) {
             return Err(ToolError::InvalidArgs(format!(
                 "page {} has no paragraph listing any more: too many pages were listed and the oldest listings were dropped. List the page again with text_paragraphs",
                 page + 1
             )));
         }
-        let n = keys.map_or(blocks.len(), Vec::len);
+        let n = keys.map_or(blocks.len(), |keys| keys.len());
         let i = usize::try_from(k)
             .ok()
             .and_then(|k| k.checked_sub(1))
             .filter(|i| *i < n)
             .ok_or_else(|| ToolError::InvalidArgs(format!("paragraph {k} is out of range: page {} has {n} paragraphs", page + 1)))?;
         let Some(keys) = keys else { return Ok(i) };
-        keys.get(i).and_then(|key| key.find(blocks, i)).ok_or_else(|| {
+        // An edit on another page leaves this page's paragraph sequence unchanged, so its
+        // numbers still name the same paragraphs. When this page did change, a key that was
+        // ambiguous when listed, or that more than one paragraph matches now, is told apart only
+        // by order, which the edit may have changed: refuse it rather than resolve to the other
+        // copy.
+        let page_unchanged = keys.len() == blocks.len() && keys.iter().zip(blocks).all(|((key, _), block)| key.matches(block));
+        let edited = self.page_edited(doc, page, listing.map(|(generation, fingerprint, _)| (*generation, *fingerprint)), page_unchanged);
+        let (key, ambiguous_at_listing) = &keys[i];
+        let found = (!edited || (!*ambiguous_at_listing && blocks.iter().filter(|b| key.matches(b)).count() <= 1)).then_some(key);
+        found.and_then(|key| key.find(blocks, i)).ok_or_else(|| {
             ToolError::InvalidArgs(format!(
-                "paragraph {k} of page {} is no longer a paragraph of its own: an edit changed it or how the page is grouped. List the page again with text_paragraphs",
+                "paragraph {k} of page {} is no longer a paragraph of its own: the document changed since it was listed, or how the page is grouped. List the page again with text_paragraphs",
                 page + 1
             ))
+        })
+    }
+
+    /// Whether `page` changed since a listing at `generation` with `fingerprint`. An edit on
+    /// another page advances the document generation but leaves this page's content streams
+    /// unchanged, and a restack or swap on this page changes them even when its paragraph keys
+    /// still match in order.
+    fn page_edited(&self, doc: DocId, page: usize, listing: Option<(u64, Option<u64>)>, page_unchanged: bool) -> bool {
+        let Some((generation, fingerprint)) = listing else { return false };
+        self.session.get(doc).is_some_and(|d| {
+            if d.content_generation() == generation {
+                return false;
+            }
+            match (fingerprint, d.page_content_fingerprint(page)) {
+                (Some(before), Some(now)) => before != now,
+                _ => !page_unchanged,
+            }
         })
     }
 
     /// Update the listing after paragraph `k` was edited into `edited`, one of the page's
     /// paragraphs `after`. Returns the numbers of the listed paragraphs that are gone.
     pub(crate) fn follow_edit(&mut self, doc: DocId, page: usize, k: i64, edited: Option<&TextBlock>, after: &[TextBlock]) -> Vec<usize> {
-        let Some(keys) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
-        if let (Some(edited), Some(key)) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i))) {
+        let Some((generation, fingerprint, keys)) = self.listed.get(&(doc, page)) else { return Vec::new() };
+        let (generation, fingerprint) = (*generation, *fingerprint);
+        let page_unchanged = keys.len() == after.len() && keys.iter().zip(after).all(|((key, _), block)| key.matches(block));
+        // A no-op edit leaves the generation unchanged, so the resolver still accepts every
+        // listed paragraph by position: report stale numbers by the same committed-state rule.
+        let expired = self.page_edited(doc, page, Some((generation, fingerprint)), page_unchanged);
+        let buckets = block_buckets(after);
+        let mut seen: std::collections::HashMap<(String, [u64; 4]), bool> = std::collections::HashMap::new();
+        let mut ambiguous_now = |key: &BlockKey| {
+            let fingerprint = (key.text().to_owned(), key.rect().map(f64::to_bits));
+            *seen.entry(fingerprint).or_insert_with(|| key_ambiguous(key, after, &buckets))
+        };
+        let Some((_, _, keys)) = self.listed.get_mut(&(doc, page)) else { return Vec::new() };
+        if let (Some(edited), Some((key, ambiguous))) = (edited, usize::try_from(k).ok().and_then(|k| k.checked_sub(1)).and_then(|i| keys.get_mut(i)))
+        {
             *key = BlockKey::of(edited);
+            *ambiguous = ambiguous_now(key);
         }
-        keys.iter().enumerate().filter(|(i, key)| key.find(after, *i).is_none()).map(|(i, _)| i + 1).collect()
+        keys.iter()
+            .enumerate()
+            .filter(|(i, (key, ambiguous))| (expired && (*ambiguous || ambiguous_now(key))) || key.find(after, *i).is_none())
+            .map(|(i, _)| i + 1)
+            .collect()
     }
 
     /// The document, if its security allows copying text and images out of it (Table 22, bit 5).

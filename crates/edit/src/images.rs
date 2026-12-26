@@ -62,6 +62,11 @@ impl PageImage {
         self.clips.iter().any(|clip| clip.app_crop)
     }
 
+    /// The `Do` operator that draws it, in the page's streams joined.
+    pub(crate) fn paint_op(&self) -> usize {
+        self.op
+    }
+
     /// The editing frame, respecting explicit PDF/editor crops but not the page boundary.
     /// Selected handles remain reachable outside the page; body hits still use `contains`.
     pub fn frame_rect(&self) -> Option<[f64; 4]> {
@@ -2605,8 +2610,52 @@ pub(crate) fn selectable_images(
     Ok(page_images(doc, page)?
         .into_iter()
         .enumerate()
-        .filter(|(_, image)| !all.get(image.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r)))
+        .filter(|(_, image)| {
+            image.visible_rect.is_some() && !all.get(image.stream).and_then(|s| s.entry.as_ref()).is_some_and(|r| excluded.contains(&r))
+        })
         .collect())
+}
+
+/// Each added item's own `/Contents` entry occurrence, in page order, as
+/// `(content stream index, added index)`.
+fn added_entry_map(doc: &Document, page: usize, streams: &[ContentStream]) -> std::collections::HashMap<usize, usize> {
+    let added: Vec<_> = crate::list_added(doc).into_iter().filter(|a| a.page == page).collect();
+    let mut occurrences: std::collections::HashMap<ObjRef, std::collections::VecDeque<usize>> = std::collections::HashMap::new();
+    for (i, stream) in streams.iter().enumerate() {
+        if let Some(entry) = stream.entry.as_ref() {
+            occurrences.entry(entry).or_default().push_back(i);
+        }
+    }
+    let mut map = std::collections::HashMap::new();
+    for (added_index, a) in added.iter().enumerate() {
+        if let Some(entry) = occurrences.get_mut(&a.obj).and_then(std::collections::VecDeque::pop_front) {
+            map.insert(entry, added_index);
+        }
+    }
+    map
+}
+
+/// The added item whose own content stream draws page image `image_index`, when one does.
+///
+/// A picture placed with Add content lives in its own `/Contents` entry; the selected picture's
+/// stream identifies that entry directly, even when pictures share an XObject, are cropped, or
+/// their drawn matrix was rounded.
+pub fn added_index_for_image(doc: &Document, page: usize, image_index: usize) -> Result<Option<usize>, EditError> {
+    let p = page_of(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let images = page_images(doc, page)?;
+    let Some(image) = images.get(image_index) else { return Ok(None) };
+    Ok(added_entry_map(doc, page, &streams).get(&image.stream).copied())
+}
+
+/// Every page image drawn by an added item's own content stream, as `(image index, added index)`.
+/// Repeated `/Contents` entries map each occurrence to its own added item.
+pub fn added_image_indexes(doc: &Document, page: usize) -> Result<Vec<(usize, usize)>, EditError> {
+    let p = page_of(doc, page)?;
+    let streams = content_streams(doc, &p.dict)?;
+    let images = page_images(doc, page)?;
+    let map = added_entry_map(doc, page, &streams);
+    Ok(images.iter().enumerate().filter_map(|(image_index, image)| map.get(&image.stream).map(|&added_index| (image_index, added_index))).collect())
 }
 
 /// Whether an XObject drawn at or after operator `from` of the page's joined operators shows

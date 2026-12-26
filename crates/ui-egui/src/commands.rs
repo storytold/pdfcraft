@@ -15,6 +15,17 @@ use pdfcraft_engine::commands::{self, CommandSpec, Shortcut};
 
 use crate::{Mode, PdfCraftApp, PropsTab, RightPanel, SaveTarget};
 
+/// The restack command id and its direction.
+fn restack_direction(id: &str) -> Option<pdfcraft_engine::Restack> {
+    match id {
+        "edit.restack_front" => Some(pdfcraft_engine::Restack::Front),
+        "edit.restack_forward" => Some(pdfcraft_engine::Restack::Forward),
+        "edit.restack_backward" => Some(pdfcraft_engine::Restack::Backward),
+        "edit.restack_back" => Some(pdfcraft_engine::Restack::Back),
+        _ => None,
+    }
+}
+
 /// Chords of the catalog's view commands, for the View menu, tooltips and Help ▸ Keyboard
 /// shortcuts. Keep them in step with the catalog's bindings.
 pub(crate) const ACTUAL_SIZE: Shortcut = Shortcut::cmd("1");
@@ -397,6 +408,50 @@ impl PdfCraftApp {
         };
         crate::dialogs::discard_inactive_password_drafts(self);
         done
+    }
+
+    /// The page and references the restack commands can move: the objects selected together
+    /// first, then the one added item, picture or paragraph opened for editing. Added text being
+    /// typed, or a paragraph with unsaved typing, has none until it is applied.
+    pub(crate) fn restack_targets(&mut self, i: usize) -> Option<(usize, Vec<pdfcraft_engine::ObjectTarget>)> {
+        use pdfcraft_engine::{ObjectKind, ObjectTarget};
+        let selected_image = {
+            let session = &self.views.get(i)?.session;
+            if session.content.draft.is_some()
+                || session.pending_edit.is_some()
+                || session.line_editor.as_ref().is_some_and(|editor| editor.has_changes())
+            {
+                return None;
+            }
+            if let Some(targets) = session.objects.selection() {
+                return Some(targets);
+            }
+            session.image_selection.clone()
+        };
+        if let Some(selection) = selected_image {
+            let (page, index) = (selection.page, selection.index);
+            // The picture controller counts every picture on the page; an added one is not an Image
+            // in the inventory, so restacking it takes its Added entry instead. The inventory is the
+            // cached one: the buttons are drawn on every repaint and must not parse the page again.
+            let view_id = self.views.get(i)?.id;
+            let doc = self.session.get(view_id)?;
+            let (objects, added_images) = self.views.get_mut(i)?.session.objects.level_inventory(doc, page).ok()?;
+            if objects.iter().any(|o| o.target == ObjectTarget { kind: ObjectKind::Image, index }) {
+                return Some((page, vec![ObjectTarget { kind: ObjectKind::Image, index }]));
+            }
+            let target = ObjectTarget { kind: ObjectKind::Added, index: *added_images.get(&index)? };
+            return objects.iter().any(|o| o.target == target).then_some((page, vec![target]));
+        }
+        if let Some((page, index)) = self.views.get(i)?.session.content.selected {
+            return Some((page, vec![ObjectTarget { kind: ObjectKind::Added, index }]));
+        }
+        self.views
+            .get(i)?
+            .session
+            .line_editor
+            .as_ref()
+            .filter(|editor| !editor.has_changes())
+            .map(|editor| (editor.page, vec![ObjectTarget { kind: ObjectKind::Text, index: editor.block }]))
     }
 
     /// Why the command can't run right now, for the user.
@@ -930,6 +985,20 @@ impl PdfCraftApp {
             }
             "edit.links_from_urls" => self.links_from_urls(ctx),
             "edit.remove_links" => self.remove_all_links(ctx),
+            id if restack_direction(id).is_some() => {
+                let Some(direction) = restack_direction(id) else { return Some(false) };
+                let Some(i) = active else { return Some(true) };
+                let Some((page, objects)) = self.restack_targets(i) else {
+                    self.notify_tr("Select a text block, picture or added item first");
+                    return Some(true);
+                };
+                let edit = if let [object] = objects.as_slice() {
+                    Edit::RestackObject { page, object: *object, direction }
+                } else {
+                    Edit::RestackObjects { page, objects, direction }
+                };
+                self.apply_edit(ctx, edit);
+            }
             "comment.import" => self.import_comments_dialog(),
             "form.import_data" => self.import_data_dialog(),
             "comment.stamp" => {

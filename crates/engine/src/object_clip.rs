@@ -158,6 +158,9 @@ fn delete_one(page: usize, t: ObjectTarget) -> Edit {
 /// the other inventories leave out, after them. Deleting a paragraph also removes a copy drawn
 /// exactly over it (fake bold, a paste onto itself), which renumbers paragraphs before it too: so
 /// each paragraph is found again by its text and box, and one already gone with another is done.
+/// Deleting an added item removes every reference to its stream, which can take a sibling drawn
+/// from the same stream before a later selected item: so each added item is found again by its
+/// stream and content too, and one already gone with another is done.
 pub(crate) fn delete(
     doc: &mut pdfcraft_cos::Document,
     page: usize,
@@ -169,6 +172,11 @@ pub(crate) fn delete(
     targets.sort_by_key(|t| (t.kind == ObjectKind::Added, std::cmp::Reverse(t.index)));
     targets.dedup();
     let blocks = pdfcraft_edit::text_blocks(doc, page)?;
+    let added_on = |doc: &pdfcraft_cos::Document| pdfcraft_edit::list_added(doc).into_iter().filter(|a| a.page == page).collect::<Vec<_>>();
+    let added = if targets.iter().any(|t| t.kind == ObjectKind::Added) { added_on(doc) } else { Vec::new() };
+    // How many items of each identity this deletion has removed itself, by the identity's first
+    // position in `added`.
+    let mut removed: std::collections::HashMap<usize, usize> = std::collections::HashMap::new();
     for t in targets {
         let edit = match t.kind {
             ObjectKind::Text => {
@@ -178,7 +186,27 @@ pub(crate) fn delete(
                 let Some(block) = key.find(&pdfcraft_edit::text_blocks(doc, page)?, t.index) else { continue };
                 delete_one(page, ObjectTarget { kind: t.kind, index: block })
             }
-            _ => delete_one(page, t),
+            ObjectKind::Added => {
+                let stale =
+                    || EditError::Edit(pdfcraft_edit::EditError::Invalid("a selected item no longer exists; select the objects again".into()));
+                let item = added.get(t.index).ok_or_else(stale)?;
+                let first = added.iter().position(|a| a == item).unwrap_or(t.index);
+                // Items with one identity are taken from the last to the first, so the selected one
+                // keeps its rank among those this deletion hasn't removed.
+                let rank = added[..t.index].iter().filter(|a| *a == item).count();
+                let expected = added.iter().filter(|a| *a == item).count() - removed.get(&first).copied().unwrap_or(0);
+                let now: Vec<usize> = added_on(doc).iter().enumerate().filter(|(_, a)| *a == item).map(|(i, _)| i).collect();
+                if now.is_empty() {
+                    // Gone with a sibling drawn from the same stream.
+                    continue;
+                }
+                if now.len() != expected {
+                    return Err(stale());
+                }
+                *removed.entry(first).or_default() += 1;
+                delete_one(page, ObjectTarget { kind: t.kind, index: now[rank] })
+            }
+            ObjectKind::Image => delete_one(page, t),
         };
         run(doc, &edit)?;
     }

@@ -33,6 +33,10 @@ impl Automation {
             Some(Value::Object(params)) => params.clone(),
             Some(_) => return Err(ToolError::InvalidArgs("params must be an object".into())),
         };
+        // A paint-order command fixes the direction its tool moves the object.
+        if let Some((arg, value)) = tools::command_fixed(id) {
+            params.insert(arg.to_string(), Value::String(value.to_string()));
+        }
         // Without it the tool would do something else: add a header and footer, not update one.
         if let Some(arg) = tools::command_needs(id)
             && params.get(arg).is_none_or(Value::is_null)

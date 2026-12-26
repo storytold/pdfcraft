@@ -94,6 +94,15 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
     }
 }
 
+/// Drop paragraph and added-item references whose page slot may now hold another page. An editor
+/// with unsaved typing is kept so the user's text is not lost.
+fn clear_page_list_references(view: &mut crate::DocView) {
+    if view.session.line_editor.as_ref().is_some_and(|editor| !editor.has_changes()) {
+        view.session.line_editor = None;
+    }
+    view.session.content.selected = None;
+}
+
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
 /// is the page's annotations before a delete or a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
@@ -107,26 +116,37 @@ fn select_after_edit(
 ) {
     match edit {
         Edit::MovePages { pages, to } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, 0);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let to = (*to).min(info.pages.len() - n);
             view.select_pages(&(to..to + n).collect::<Vec<_>>());
         }
         Edit::DuplicatePages { pages, at: Some(at) } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, *at);
             let n = pages.iter().collect::<std::collections::BTreeSet<_>>().len();
             let at = (*at).min(info.pages.len().saturating_sub(n));
             view.select_pages(&(at..at + n).collect::<Vec<_>>());
         }
         Edit::InsertBlankPage { at, .. } => {
+            clear_page_list_references(view);
             clear_shifted_page_comment_state(view, *at);
             view.select_pages(&[(*at).min(info.pages.len() - 1)]);
         }
+        Edit::InsertPagesFrom { at, .. } => {
+            clear_page_list_references(view);
+            clear_shifted_page_comment_state(view, *at);
+        }
         Edit::DeletePages { pages } => {
+            clear_page_list_references(view);
             if let Some(&first) = pages.iter().min() {
                 clear_shifted_page_comment_state(view, first);
             }
             view.clear_page_selection(None);
+        }
+        Edit::ReplacePages { .. } => {
+            clear_page_list_references(view);
         }
         // A stroke drawn with the pen stays unselected, so the selection box and
         // author popup don't sit over the next stroke (#429).
@@ -224,6 +244,213 @@ fn form_edit_pages(
     (changed_pages, unbaked)
 }
 
+/// The single-object tool's selection before a restack, identified by what does not change when
+/// only the page's painting order does. Its index is remapped afterwards, so the paragraph,
+/// picture or added item stays selected for the next Manage levels button.
+struct RestackSelection {
+    page: usize,
+    target: pdfcraft_engine::ObjectTarget,
+    kind: pdfcraft_engine::ObjectKind,
+    content_type: &'static str,
+    text: Option<String>,
+    rect: [f64; 4],
+}
+
+/// The picture tool's picture when the object inventory doesn't list it as an Image (an added
+/// picture): its `page_images` identity, which a restack does not change.
+struct PictureSelection {
+    page: usize,
+    object: Option<pdfcraft_cos::ObjRef>,
+    rect: [f64; 4],
+    matrix: [f64; 6],
+    added: Option<usize>,
+    added_position: Option<usize>,
+}
+
+fn restack_selection(
+    session: &crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    edit: &Edit,
+) -> (Vec<RestackSelection>, Option<PictureSelection>) {
+    use pdfcraft_engine::{ObjectKind, ObjectTarget};
+    let page = match edit {
+        Edit::RestackObject { page, .. } | Edit::RestackObjects { page, .. } => *page,
+        _ => return (Vec::new(), None),
+    };
+    let Ok(objects) = doc.editable_objects(page) else { return (Vec::new(), None) };
+    let found = |target: ObjectTarget| {
+        objects.iter().find(|o| o.target == target).map(|object| RestackSelection {
+            page,
+            target,
+            kind: object.target.kind,
+            content_type: object.content_type,
+            text: object.text.clone(),
+            rect: object.rect,
+        })
+    };
+    let mut out = Vec::new();
+    let mut picture = None;
+    // Each tool's selection is followed separately: Manage levels can hold an added picture while
+    // the picture tool also holds one, and both must stay on what moved.
+    if let Some(editor) = session.line_editor.as_ref().filter(|e| e.page == page)
+        && let Some(selection) = found(ObjectTarget { kind: ObjectKind::Text, index: editor.block })
+    {
+        out.push(selection);
+    }
+    if let Some(selection) = session.image_selection.as_ref().filter(|s| s.page == page) {
+        if let Some(found) = found(ObjectTarget { kind: ObjectKind::Image, index: selection.index }) {
+            out.push(found);
+        } else if let Some(image) = doc.page_images(page).get(selection.index) {
+            // An added picture is not listed as an Image: follow it by its own identity, never by
+            // the Added index read as an Image index. Its Added target follows the restack mapping.
+            let pairs = doc.added_image_indexes(page);
+            let added_pair = pairs.iter().find(|(image_index, _)| *image_index == selection.index).copied();
+            let added = added_pair.map(|(_, added)| added);
+            let added_position = added_pair.map(|(_, added)| {
+                pairs.iter().take_while(|(image_index, _)| *image_index != selection.index).filter(|(_, other)| *other == added).count()
+            });
+            picture = Some(PictureSelection { page, object: image.object, rect: image.rect, matrix: image.matrix, added, added_position });
+        }
+    }
+    if let Some((_, index)) = session.content.selected.filter(|(at, _)| *at == page)
+        && let Some(selection) = found(ObjectTarget { kind: ObjectKind::Added, index })
+    {
+        out.push(selection);
+    }
+    (out, picture)
+}
+
+/// After an applied edit: a restack only reorders the page's content, so the objects selected together stay
+/// selected (remapped by their unchanged geometry at the next refresh), and the single tool's selection follows its
+/// object to its new index.
+fn after_restack(
+    session: &mut crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    edit: &Edit,
+    before: (Vec<RestackSelection>, Option<PictureSelection>),
+    unchanged: bool,
+    moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
+) {
+    // A no-op restack (the object was already at that end) leaves every index as it was: keep the
+    // selection's index instead of matching it to a look-alike object.
+    if !unchanged {
+        if let Edit::RestackObject { page, .. } | Edit::RestackObjects { page, .. } = edit
+            && session.objects.page() == Some(*page)
+        {
+            session.objects.keep_after_restack(moved, doc.content_generation());
+        }
+        let (before, picture) = before;
+        for old in before {
+            re_resolve_restacked_selection(session, doc, old, moved);
+        }
+        if let Some(pic) = picture
+            && session.image_selection.as_ref().is_some_and(|s| s.page == pic.page)
+        {
+            // Prefer the stream-ownership identity the restack mapping carried to the new Added
+            // target; fall back to matching geometry only when no valid identity mapping exists.
+            let mapped = pic.added.and_then(|added| {
+                let target = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Added, index: added };
+                let new_added = moved.iter().find(|(old, _)| *old == target).map(|(_, new)| new)?;
+                if new_added.kind != pdfcraft_engine::ObjectKind::Added {
+                    return None;
+                }
+                let images: Vec<usize> = doc
+                    .added_image_indexes(pic.page)
+                    .into_iter()
+                    .filter(|(_, added_index)| *added_index == new_added.index)
+                    .map(|(image_index, _)| image_index)
+                    .collect();
+                match pic.added_position {
+                    Some(position) => images.get(position).copied(),
+                    None => images.first().copied(),
+                }
+            });
+            if let Some(index) = mapped {
+                if let Some(selection) = session.image_selection.as_mut() {
+                    selection.index = index;
+                }
+            } else {
+                let images = doc.page_images(pic.page);
+                let mut matches = images.iter().enumerate().filter(|(_, image)| {
+                    image.object == pic.object
+                        && image.rect.iter().zip(pic.rect).all(|(a, b)| (a - b).abs() < 0.01)
+                        && image.matrix.iter().zip(pic.matrix).all(|(a, b)| (a - b).abs() < 1e-6)
+                });
+                let found = matches.next().filter(|_| matches.clone().next().is_none());
+                match found {
+                    Some((index, _)) => {
+                        if let Some(selection) = session.image_selection.as_mut() {
+                            selection.index = index;
+                        }
+                    }
+                    // Several look-alikes: as for any other picture, don't pick the first.
+                    None => session.image_selection = None,
+                }
+            }
+        }
+    }
+}
+
+/// Follows the single tool's selection to the index a restack moved it to, or drops it when it
+/// cannot be found again.
+fn re_resolve_restacked_selection(
+    session: &mut crate::canvas::PageSession,
+    doc: &pdfcraft_engine::Document,
+    old: RestackSelection,
+    moved: &[(pdfcraft_engine::ObjectTarget, pdfcraft_engine::ObjectTarget)],
+) {
+    use pdfcraft_engine::ObjectKind;
+    // Restacking keeps an object's text, type and box, so those identify it at its new index.
+    let remapped = doc.editable_objects(old.page).ok().and_then(|objects| {
+        let alike = |o: &pdfcraft_engine::EditableObject| {
+            o.target.kind == old.kind
+                && o.content_type == old.content_type
+                && o.text == old.text
+                && o.rect.iter().zip(old.rect).all(|(a, b)| (a - b).abs() < 0.01)
+        };
+        // Where the engine put it, when that is still what it looks like.
+        if let Some((_, to)) = moved.iter().find(|(from, _)| *from == old.target)
+            && let Some(object) = objects.iter().find(|o| o.target == *to && alike(o))
+        {
+            return Some(object.clone());
+        }
+        let mut matches = objects.into_iter().filter(|o| alike(o));
+        // Two images can share a box: an ambiguous match must not select the first one.
+        let first = matches.next()?;
+        matches.next().is_none().then_some(first)
+    });
+    match old.kind {
+        ObjectKind::Text => match remapped {
+            Some(object) => {
+                if let Some(editor) = session.line_editor.as_mut().filter(|e| e.page == old.page) {
+                    editor.block = object.target.index;
+                    if let Some(block) = doc.text_blocks(old.page).get(editor.block).cloned() {
+                        editor.remap_source(block, doc.text_lines(old.page));
+                    }
+                }
+            }
+            None => session.line_editor = None,
+        },
+        ObjectKind::Image => match remapped {
+            Some(object) => {
+                if let Some(selection) = session.image_selection.as_mut().filter(|s| s.page == old.page) {
+                    selection.index = object.target.index;
+                }
+            }
+            None => session.image_selection = None,
+        },
+        ObjectKind::Added => {
+            let target = remapped.map(|object| (old.page, object.target.index));
+            if session.content.selected.is_some_and(|(page, _)| page == old.page) {
+                session.content.selected = target;
+            }
+            if session.content.select_added.is_some_and(|(page, _)| page == old.page) {
+                session.content.select_added = target;
+            }
+        }
+    }
+}
+
 /// How a queued scroll commit's draft moves for the widget deletes of the pass edit (planned before the pass).
 enum Follow {
     Drop,
@@ -249,25 +476,7 @@ impl PdfCraftApp {
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
-        let target_arrange_image = match &edit {
-            Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } => {
-                let doc = self.session.get(id);
-                let target = doc.and_then(|d| d.page_images(*page).get(*index).cloned());
-                let ambiguous = doc.is_some_and(|d| {
-                    if let Some(t) = &target {
-                        d.page_images(*page)
-                            .iter()
-                            .filter(|img| img.name == t.name && img.object == t.object && rect_matches(img.rect, t.rect))
-                            .count()
-                            > 1
-                    } else {
-                        false
-                    }
-                });
-                target.map(|t| (t, ambiguous))
-            }
-            _ => None,
-        };
+        let target_arrange_image = arrange_image_target(self.session.get(id), &edit);
         let (form_before, page_count_before, had_xfa, signatures_before) = if let Some(d) = self.session.get(id) {
             (Some(std::sync::Arc::clone(&d.form)), d.info.pages.len(), d.xfa.is_some(), Some(std::sync::Arc::clone(&d.signatures)))
         } else {
@@ -291,16 +500,55 @@ impl PdfCraftApp {
             }
             _ => Vec::new(),
         };
+        // A restack changes indexes by reordering the page's content: note the single tool's
+        // selection first, and follow it to its new index below.
+        let generation_before = self.session.get(id).map(|d| d.edit_generation());
+        // Follow an open paragraph editor to the page that holds its content after a page edit.
+        let editor_page_obj = self
+            .views
+            .get(i)
+            .and_then(|view| view.session.line_editor.as_ref())
+            .and_then(|editor| self.session.get(id)?.page_objects()?.get(editor.page).copied());
+        let restacked =
+            self.views.get(i).zip(self.session.get(id)).map(|(view, doc)| restack_selection(&view.session, doc, &edit)).unwrap_or_default();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
                 let info = &doc.info;
                 let view = &mut self.views[i];
+                if !matches!(edit, Edit::ReversePages { .. })
+                    && let Some(object) = editor_page_obj
+                    && let Some(page) = doc.page_objects().and_then(|objects| objects.iter().position(|&candidate| candidate == object))
+                    && let Some(editor) = view.session.line_editor.as_mut()
+                {
+                    editor.page = page;
+                }
                 view.session.applied_editor = None;
+                let unchanged = generation_before.is_some_and(|g| g == doc.edit_generation());
+                // Where the engine put each object it moved tells apart pictures that look alike.
+                after_restack(&mut view.session, doc, &edit, restacked, unchanged, &doc.restacked);
                 // A picture picked with the Select tool may be the one this edit removed or moved:
                 // drop its highlight now, not on the next frame (which only comes with the next input).
                 view.session.picked_image = None;
+                // Reversing pages changes which page holds the selected picture; drop the stored
+                // picture selection instead of letting a later restack act on another page's picture.
+                if let Edit::ReversePages { pages } = &edit {
+                    view.session.image_selection = None;
+                    // Object references name objects on a page whose slot moved: drop them so a
+                    // later command never acts on the reversed page's different objects.
+                    view.session.objects.clear();
+                    // Paragraph editors and added-item references follow the page content they
+                    // name to its reversed slot, preserving unsaved drafts on the moved page.
+                    let mut slots = pages.clone();
+                    slots.sort_unstable();
+                    slots.dedup();
+                    let remap = |page: usize| slots.iter().position(|p| *p == page).map_or(page, |i| slots[slots.len() - 1 - i]);
+                    if let Some(editor) = view.session.line_editor.as_mut() {
+                        editor.page = remap(editor.page);
+                    }
+                    view.session.content.remap_pages(remap);
+                }
                 self.wake.wake();
                 if matches!(edit, Edit::AddAnnotation(_)) {
                     // A released drawing's raster can come now: it will have the annotation.
@@ -379,30 +627,34 @@ impl PdfCraftApp {
                 self.handle_js(ctx, id, out);
                 Ok(())
             }
-            Err(e) => {
-                if let Some(view) = self.views.get_mut(i) {
-                    // A drawing whose annotation wasn't added must not stay painted.
-                    view.session.comments.drawings_refused();
-                    if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
-                        view.session.image_selection = None;
-                    }
-                    // A paragraph that couldn't be applied opens again with its typing, instead of
-                    // the box the click moved to.
-                    if let Edit::EditTextBlock { page, block, .. } = &edit
-                        && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
-                    {
-                        ed.focus = true;
-                        view.session.line_editor = Some(ed);
-                        view.session.pending_text_open = None;
-                    }
-                }
-                let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
-                let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(&label)), ("e", &message)]);
-                self.last_edit_refusal = Some(text.clone());
-                self.notify(text);
-                Err(e)
+            Err(e) => Err(self.edit_refused(i, &edit, &label, e)),
+        }
+    }
+
+    /// Undoes what the view of tab `i` had ready for an edit the engine refused, tells the user
+    /// why, and returns the error.
+    fn edit_refused(&mut self, i: usize, edit: &Edit, label: &pdfcraft_engine::Label, e: pdfcraft_engine::EditError) -> pdfcraft_engine::EditError {
+        if let Some(view) = self.views.get_mut(i) {
+            // A drawing whose annotation wasn't added must not stay painted.
+            view.session.comments.drawings_refused();
+            if matches!(edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
+                view.session.image_selection = None;
+            }
+            // A paragraph that couldn't be applied opens again with its typing, instead of
+            // the box the click moved to.
+            if let Edit::EditTextBlock { page, block, .. } = edit
+                && let Some(mut ed) = view.session.applied_editor.take().filter(|ed| (ed.page, ed.block) == (*page, *block))
+            {
+                ed.focus = true;
+                view.session.line_editor = Some(ed);
+                view.session.pending_text_open = None;
             }
         }
+        let message = if matches!(edit, Edit::MoveObjects { .. }) { crate::object_ui::move_error(&e) } else { e.to_string() };
+        let text = crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", &crate::i18n::edit_label(label)), ("e", &message)]);
+        self.last_edit_refusal = Some(text.clone());
+        self.notify(text);
+        e
     }
 
     /// Shows the first notice the last edit left on document `id`, if any.
@@ -538,6 +790,9 @@ impl PdfCraftApp {
                 {
                     view.document_changed(ctx, &doc.info);
                     view.session.picked_image = None;
+                    view.session.objects.clear();
+                    view.session.content.selected = None;
+                    view.session.content.select_added = None;
                     if let Some((page, target, ambiguous_before)) = target_image {
                         let page_images = doc.page_images(page);
                         re_resolve_image_selection(view, page, &target, ambiguous_before, &page_images);
@@ -1925,6 +2180,17 @@ fn rect_matches(a: [f64; 4], b: [f64; 4]) -> bool {
     a.iter().zip(b.iter()).all(|(x, y)| (x - y).abs() < 1e-3)
 }
 
+/// The picture an arrange edit moves, and whether another picture on its page looks the same
+/// (same name, object and box), before the edit is applied.
+fn arrange_image_target(doc: Option<&pdfcraft_engine::Document>, edit: &Edit) -> Option<(pdfcraft_engine::PageImage, bool)> {
+    let Edit::EditPageImage { page, index, change: pdfcraft_engine::ImageEdit::Arrange(_) } = edit else { return None };
+    let images = doc?.page_images(*page);
+    let target = images.get(*index).cloned()?;
+    let ambiguous =
+        images.iter().filter(|img| img.name == target.name && img.object == target.object && rect_matches(img.rect, target.rect)).count() > 1;
+    Some((target, ambiguous))
+}
+
 fn re_resolve_image_selection(
     view: &mut crate::DocView,
     page: usize,
@@ -1977,7 +2243,9 @@ fn content_page(edit: &Edit) -> Option<usize> {
         | Edit::UpdateContent { page, .. }
         | Edit::DeleteContent { page, .. }
         | Edit::ReplaceImage { page, .. }
-        | Edit::PasteObjects { page, .. } => Some(*page),
+        | Edit::PasteObjects { page, .. }
+        | Edit::RestackObject { page, .. }
+        | Edit::RestackObjects { page, .. } => Some(*page),
         _ => None,
     }
 }
@@ -4102,6 +4370,14 @@ mod content_page_tests {
     fn single_page_content_edits_map_to_their_page() {
         let moved = Edit::MoveObjects { page: 3, objects: vec![ObjectTarget { kind: ObjectKind::Text, index: 0 }], offset: [1.0, 0.0] };
         assert_eq!(content_page(&moved), Some(3));
+        // Restacking rewrites one page's content only.
+        let object = ObjectTarget { kind: ObjectKind::Text, index: 0 };
+        for edit in [
+            Edit::RestackObject { page: 2, object, direction: pdfcraft_engine::Restack::Front },
+            Edit::RestackObjects { page: 2, objects: vec![object], direction: pdfcraft_engine::Restack::Back },
+        ] {
+            assert_eq!(content_page(&edit), Some(2), "{edit:?}");
+        }
         assert_eq!(content_page(&Edit::RotatePages { pages: vec![0], degrees: 90 }), None);
         assert_eq!(content_page(&Edit::SetInfo { key: "Title".into(), value: "x".into() }), None);
     }

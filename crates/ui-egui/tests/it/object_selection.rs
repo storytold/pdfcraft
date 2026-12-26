@@ -1,7 +1,7 @@
 //! Multi-object editing through the real shell. Synthetic artwork and standard-font text only.
 use egui::{Key, Modifiers, Pos2};
 use egui_kittest::Harness;
-use egui_kittest::kittest::Queryable;
+use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_engine::{AddedText, Edit, EditableObject};
 use pdfcraft_ui_egui::PdfCraftApp;
 
@@ -408,6 +408,155 @@ fn modifier_selection_picks_foreground_text_and_added_items_over_background_artw
     }
 }
 
+const LEVEL_BUTTONS: [&str; 4] = ["Bring to front", "Bring forward", "Send backward", "Send to back"];
+
+/// The Edit panel's Manage levels button named `label` (the undo announcement after a restack reads the same words).
+fn level_button<'h>(h: &'h Harness<'static, PdfCraftApp>, label: &'h str) -> egui_kittest::Node<'h> {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label)
+}
+
+#[test]
+fn the_level_buttons_are_always_shown_and_follow_any_selection() {
+    let mut h = harness();
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} is shown but disabled with nothing selected");
+    }
+    // A paragraph opened for editing is a selection too: the buttons that can move it become
+    // usable, while directions that would leave it at the bottom stay disabled.
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some());
+    for label in ["Bring to front", "Bring forward"] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} is enabled for the first-painted text block");
+    }
+    for label in ["Send backward", "Send to back"] {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} is disabled for the first-painted text block");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    // Esc leaves the text but selects the paragraph's box, as in Acrobat, so the same directions
+    // stay usable on it; a second Esc clears that selection and they all go back to disabled.
+    for label in ["Bring to front", "Bring forward"] {
+        assert!(!level_button(&h, label).accesskit_node().is_disabled(), "{label} follows the selected paragraph");
+    }
+    for label in ["Send backward", "Send to back"] {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} stays disabled for the first-painted paragraph");
+    }
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    for label in LEVEL_BUTTONS {
+        assert!(level_button(&h, label).accesskit_node().is_disabled(), "{label} goes back to disabled");
+    }
+}
+
+#[test]
+fn pressing_a_level_button_keeps_the_selection_for_the_next_press() {
+    let mut h = harness();
+    let p = at(&h, 245.0, 410.0);
+    click(&mut h, p, Modifiers::NONE);
+    let before = h.state().views[0].session.line_editor.clone().expect("the paragraph is open");
+    assert_eq!(h.state().views[0].session.line_editor.as_ref().unwrap().block, before.block);
+    let generation = |h: &Harness<'static, PdfCraftApp>| {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().edit_generation()
+    };
+    for _ in 0..2 {
+        let pressed_at = generation(&h);
+        level_button(&h, "Send backward").click();
+        h.run_steps(4);
+        let editor = h.state().views[0].session.line_editor.as_ref().expect("the paragraph stays selected");
+        assert_eq!(editor.text, before.text);
+        assert_eq!(generation(&h), pressed_at + 1, "the paragraph moved");
+        assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"));
+    }
+    // The group path keeps every selected object too, through a move that changes the order.
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    marquee(&mut h);
+    let selected = |h: &Harness<'static, PdfCraftApp>| {
+        let targets = h.state().views[0].session.selected_object_targets();
+        let inventory = objects(h);
+        let mut chosen: Vec<_> = targets
+            .iter()
+            .map(|t| {
+                let o = inventory.iter().find(|o| o.target == *t).expect("a selected object is in the inventory");
+                (o.target.kind, o.content_type, o.text.clone(), o.rect)
+            })
+            .collect();
+        chosen.sort_by_key(|(kind, ..)| *kind);
+        chosen
+    };
+    let before_group = selected(&h);
+    assert_eq!(before_group.len(), 3);
+    let pressed_at = generation(&h);
+    level_button(&h, "Send backward").click();
+    h.run_steps(4);
+    assert_eq!(generation(&h), pressed_at + 1, "the group moved");
+    h.get_by_label("3 objects selected");
+    assert_eq!(selected(&h), before_group, "the same objects stay selected");
+}
+
+/// Two pictures drawn in one box, so nothing in the inventory tells them apart but their place in
+/// the paint order.
+fn twin_pictures() -> Vec<u8> {
+    let stream = |body: &str, dict: &str| format!("<< {dict} /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /XObject << /Figure 5 0 R >> >> >>".into(),
+        stream("q 1 0 0 1 40 340 cm /Figure Do Q q 1 0 0 1 40 340 cm /Figure Do Q", ""),
+        stream("1 0.2 0.1 rg 0 0 60 30 re f", "/Type /XObject /Subtype /Form /BBox [0 0 60 30]"),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        out.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    out
+}
+
+/// One of two pictures that look alike, picked with Shift-click, stays the selected object when a
+/// level button moves it: the engine says which picture it became, where the picture's look can't.
+#[test]
+fn a_level_button_keeps_one_of_two_look_alike_pictures_selected() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = clipboard_app(&cc.egui_ctx, &Copies::default());
+        app.session = pdfcraft_engine::Session::new().with_clock(|| 1_700_000_000);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "twins.pdf", None, twin_pictures()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    let before = objects(&h);
+    assert_eq!(before.len(), 2);
+    assert_eq!(before[0].rect, before[1].rect, "the pictures look alike");
+    let p = at(&h, 70.0, 145.0);
+    click(&mut h, p, Modifiers::SHIFT);
+    h.get_by_label("1 object selected");
+    let picked = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.selected_object_targets();
+    let image = |index| pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Image, index };
+    assert_eq!(picked(&h), [image(1)], "the front picture is the one picked");
+    level_button(&h, "Send backward").click();
+    h.run_steps(4);
+    assert!(h.state().session.get(h.state().views[0].id).unwrap().can_undo() == Some("Send backward"), "the picture moved");
+    h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(0)], "the picked picture went to the back, and stays picked");
+    level_button(&h, "Bring forward").click();
+    h.run_steps(4);
+    h.get_by_label("1 object selected");
+    assert_eq!(picked(&h), [image(1)], "the picked picture came back to the front, and stays picked");
+}
+
 /// A press with Shift while a paragraph with changes is open is held until the button is up: it
 /// says why, the paragraph keeps its text, and nothing under the press is moved or selected, not
 /// even once the press turns into a drag.
@@ -671,4 +820,20 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     h.run_steps(3);
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
+}
+
+/// Replace Pages keeps the page object and rewrites its content, so a paragraph editor left open
+/// on it, unchanged, is closed: a restack would otherwise move whatever paragraph now has its
+/// number on the new content.
+#[test]
+fn replacing_a_page_closes_an_unchanged_paragraph_editor_on_it() {
+    let mut h = harness();
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    assert!(h.state().views[0].session.line_editor.is_some(), "the paragraph is open for typing");
+    let ctx_h = h.ctx.clone();
+    let replace = Edit::ReplacePages { pages: vec![0], name: "other.pdf".into(), bytes: std::sync::Arc::new(fixture(true)), src_pages: vec![0] };
+    assert!(h.state_mut().apply_edit(&ctx_h, replace));
+    h.run_steps(3);
+    assert!(h.state().views[0].session.line_editor.is_none(), "the editor named a paragraph of the old content");
 }

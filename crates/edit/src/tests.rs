@@ -10,6 +10,8 @@ mod added_view_tests;
 mod mark_transactions;
 #[path = "paragraph_grouping_tests.rs"]
 mod paragraph_grouping;
+#[path = "restack_tests.rs"]
+mod restack_tests;
 
 /// Three pages: an upright page with content that leaves the graphics state changed (an
 /// unbalanced `cm`), a page rotated 90° and one with inherited, shared resources.
@@ -2242,6 +2244,33 @@ fn added_text_and_images_are_page_content_that_stays_editable() {
     assert!(add_content(&mut doc, 0, &Content::Text(AddedText { rect: [0.0, 0.0, 100.0, 10.0], ..AddedText::default() })).is_err(), "empty text");
     // Page marks ignore added items.
     assert!(marks_present(&doc).is_empty());
+}
+
+#[test]
+fn added_pictures_map_to_their_own_stream_when_they_share_an_xobject_or_are_cropped() {
+    let mut doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] >>",
+    ]);
+    let mut d = Dict::new();
+    d.set(b"Type".to_vec(), Object::name("XObject"));
+    d.set(b"Subtype".to_vec(), Object::name("Image"));
+    d.set(b"Width".to_vec(), Object::Int(1));
+    d.set(b"Height".to_vec(), Object::Int(1));
+    d.set(b"ColorSpace".to_vec(), Object::name("DeviceGray"));
+    d.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+    let img = doc.add(Object::Stream(Stream::from_raw(d, vec![128])));
+    let plain = AddedImage::new([20.1234, 40.0, 120.1234, 90.0], img);
+    let cropped = AddedImage { crop: [0.1, 0.1, 0.1, 0.1], ..AddedImage::new([30.0, 50.0, 130.0, 100.0], img) };
+    add_content(&mut doc, 0, &Content::Image(plain)).unwrap();
+    add_content(&mut doc, 0, &Content::Image(cropped)).unwrap();
+    let images = page_images(&doc, 0).unwrap();
+    assert_eq!(images.len(), 2, "both added pictures share one XObject but draw in their own streams");
+    let mapped: Vec<usize> = (0..images.len())
+        .map(|index| crate::added_index_for_image(&doc, 0, index).unwrap().expect("an added picture has its own identity"))
+        .collect();
+    assert_eq!(mapped, [0, 1], "identity comes from the picture's own content stream, not its rounded or cropped box");
 }
 
 /// #6440: added text in a print file can be gray or CMYK, painted with `g` / `k`, so its black
@@ -5813,13 +5842,20 @@ fn remove_crop(doc: &mut Document, page: usize, index: usize) -> Result<(), Edit
 }
 
 fn image_page_with(content: &str) -> Document {
+    image_page_with_image(
+        content,
+        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream",
+    )
+}
+
+fn image_page_with_image(content: &str, image: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [7 0 R] /D << /Order [7 0 R] >> >> >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> /XObject << /Im0 6 0 R >> /ExtGState << /GS0 << /Type /ExtGState /ca 0.5 /CA 0.5 >> /GSalpha << /Type /ExtGState /ca 0.6 >> /GSblend << /Type /ExtGState /BM /Multiply >> /GS_translucent << /Type /ExtGState /ca 0.5 >> >> /Properties << /L0 7 0 R >> >> >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
-        "<< /Type /XObject /Subtype /Image /Width 4 /Height 2 /ColorSpace /DeviceGray /BitsPerComponent 8 /Length 8 >>\nstream\n\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\u{0}\nendstream".into(),
+        image.into(),
         "<< /Type /OCG /Name (Layer 0) >>".into(),
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -5863,7 +5899,10 @@ fn stencil_page_with(content: &str) -> Document {
 }
 
 fn form_page_with(content: &str) -> Document {
-    let form_content = "0 0 100 100 re f";
+    form_page_with_form(content, "0 0 100 100 re f")
+}
+
+fn form_page_with_form(content: &str, form_content: &str) -> Document {
     let objs: Vec<String> = vec![
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),

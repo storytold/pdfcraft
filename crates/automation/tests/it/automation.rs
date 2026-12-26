@@ -18164,6 +18164,125 @@ fn image_pages_go_on_a_chosen_paper_size_through_every_create_tool() {
     assert!(pages.len() > 2, "all three sources contributed pages: {}", pages.len());
 }
 
+#[test]
+fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("object-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    // Three paragraphs; restacking changes their paint order.
+    let content = "BT /F1 12 Tf 20 300 Td (First) Tj ET \
+                   BT /F1 12 Tf 20 200 Td (Second) Tj ET \
+                   BT /F1 12 Tf 20 100 Td (Keep me) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("restack.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"restack.pdf"}))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(before["count"], 3);
+    let first = before["objects"].as_array().unwrap().iter().find(|o| o["text"] == "First").unwrap().clone();
+    let order = |v: &serde_json::Value| -> Vec<String> {
+        v["objects"].as_array().unwrap().iter().filter_map(|o| o["text"].as_str().map(str::to_owned)).collect()
+    };
+    let texts = order(&before);
+
+    // A bad reference, direction or generation changes nothing.
+    for args in [
+        json!({"doc":doc,"page":1,"kind":"text","index":99,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"path","index":1,"direction":"front"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"sideways"}),
+        json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front","generation":before["generation"].as_u64().unwrap()+1}),
+    ] {
+        assert!(a.call("object_restack", &args).is_err(), "{args}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), before, "a refusal changes nothing");
+    }
+
+    let moved = ok(
+        &mut a,
+        "object_restack",
+        json!({"doc":doc,"page":1,"generation":before["generation"],"kind":"text","index":first["index"],"direction":"forward"}),
+    );
+    assert_eq!(moved["direction"], "forward");
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after["count"], 3, "nothing is lost or duplicated");
+    assert_ne!(order(&after), texts, "the paint order changed");
+    assert!(page_text(&mut a, doc)[0].contains("Keep me"));
+
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), texts, "undo restores the order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":first["index"],"direction":"front"}));
+    // Several references move as one group, keeping their own order; bad groups change nothing.
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let pair: Vec<_> = listed["objects"].as_array().unwrap().iter().take(2).map(|o| json!({"kind":o["kind"],"index":o["index"]})).collect();
+    for bad in [json!([]), json!([pair[0], json!({"kind":"graphic","index":99})])] {
+        assert!(a.call("object_restack", &json!({"doc":doc,"page":1,"objects":bad,"direction":"back"})).is_err(), "{bad}");
+        assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), listed, "a refused group changes nothing");
+    }
+    let before_group = order(&listed);
+    let pair_texts: Vec<String> =
+        listed["objects"].as_array().unwrap().iter().take(2).filter_map(|o| o["text"].as_str().map(str::to_owned)).collect();
+    let expected_after: Vec<String> = before_group
+        .iter()
+        .filter(|t| !pair_texts.contains(t))
+        .cloned()
+        .chain(before_group.iter().filter(|t| pair_texts.contains(t)).cloned())
+        .collect();
+    let grouped = ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"objects":pair,"direction":"front"}));
+    assert_eq!(grouped["direction"], "front");
+    let after_group = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    assert_eq!(after_group["count"], 3, "the group is not duplicated");
+    assert_eq!(order(&after_group), expected_after, "the group moved as a block keeping its internal order");
+    assert_ne!(order(&after_group), before_group, "the group move changes the paint order");
+    assert_eq!(after_group["generation"].as_u64(), listed["generation"].as_u64().map(|g| g + 1), "the group move advances the generation");
+    ok(&mut a, "edit_undo", json!({"doc":doc}));
+    assert_eq!(order(&ok(&mut a, "object_list", json!({"doc":doc,"page":1}))), before_group, "one undo restores the original order");
+    ok(&mut a, "edit_redo", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"out/restacked.pdf"}));
+    let reopened = ok(&mut a, "doc_open", json!({"path":"out/restacked.pdf"}))["doc"].as_u64().unwrap();
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":reopened,"page":1}))["count"], 3);
+    assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
+}
+
+/// Two paragraphs drawn on top of one another with the same text are told apart only by their
+/// order, which a restack changes: an old number is refused, not resolved to the other copy.
+#[test]
+fn a_paragraph_number_shared_by_coincident_copies_is_refused_after_a_restack() {
+    use pdfcraft_cos::{Dict, Document, Object, Stream, write_full};
+    let dir = workdir("coincident-restack");
+    let mut cos = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&cos)[0].clone();
+    let content = "q 1 0 0 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   q 0 0 1 rg BT /F1 12 Tf 20 300 Td (Twin) Tj ET Q \
+                   BT /F1 12 Tf 20 100 Td (Other) Tj ET";
+    let contents = cos.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    cos.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(contents))).unwrap();
+    std::fs::write(dir.join("twin.pdf"), write_full(&cos, &Default::default()).unwrap()).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"twin.pdf"}))["doc"].as_u64().unwrap();
+    let listing = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let twins: Vec<u64> =
+        listing["paragraphs"].as_array().unwrap().iter().filter(|p| p["text"] == "Twin").map(|p| p["paragraph"].as_u64().unwrap()).collect();
+    assert_eq!(twins.len(), 2, "the fixture lists two coincident copies: {listing}");
+
+    let objects = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let twin = objects["objects"].as_array().unwrap().iter().find(|o| o["text"] == "Twin").unwrap().clone();
+    // Swap the two adjacent coincident copies: their paragraph keys still match in order.
+    ok(&mut a, "object_restack", json!({"doc":doc,"page":1,"kind":"text","index":twin["index"],"direction":"forward"}));
+
+    let refused = a.call("text_edit", &json!({"doc":doc,"page":1,"paragraph":twins[0],"text":"Changed"}));
+    assert!(matches!(&refused, Err(ToolError::InvalidArgs(m)) if m.contains("text_paragraphs")), "{refused:?}");
+    assert!(!page_text(&mut a, doc)[0].contains("Changed"));
+
+    let again = ok(&mut a, "text_paragraphs", json!({"doc":doc,"page":1}));
+    let number = again["paragraphs"].as_array().unwrap().iter().find(|p| p["text"] == "Twin").unwrap()["paragraph"].as_u64().unwrap();
+    ok(&mut a, "text_edit", json!({"doc":doc,"page":1,"paragraph":number,"text":"Changed"}));
+    assert!(page_text(&mut a, doc)[0].contains("Changed"));
+}
+
 /// Scaling a page whose measuring scale a page left alone also uses: the query lists the shared
 /// scale and the existing one that matches; reusing it points the scaled page there, a scale that
 /// doesn't match is refused, and one undo restores both pages.

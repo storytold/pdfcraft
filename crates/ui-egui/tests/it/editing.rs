@@ -10711,6 +10711,106 @@ fn arrange_duplicate_image_clears_selection_when_ambiguous() {
     assert!(h.state().views[0].session.image_selection.is_none(), "selection is safely cleared when reordering ambiguous duplicate images");
 }
 
+/// Two pictures that look alike can't be told apart by their box, so the engine's own account of
+/// where a restack put the selected one keeps the selection on it.
+#[test]
+fn restacking_one_of_two_look_alike_pictures_keeps_it_selected() {
+    use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_incremental};
+    let mut doc = Document::open(std::sync::Arc::new(fixture(1))).unwrap();
+    let page = pdfcraft_model::pages(&doc)[0].clone();
+    let mut form = Dict::new();
+    form.set(b"Subtype".to_vec(), Object::name("Form"));
+    form.set(b"BBox".to_vec(), Object::Array([0, 0, 200, 300].map(Object::Int).to_vec()));
+    let artwork = doc.add(Object::Stream(Stream::flate(form, b"0.2 0.5 0.9 rg 20 20 160 260 re f")));
+    let contents = doc.add(Object::Stream(Stream::flate(Dict::new(), b"q 1 0 0 1 0 0 cm /Figure Do Q q 1 0 0 1 0 0 cm /Figure Do Q")));
+    doc.update_dict(page.obj, |d| {
+        d.set(b"Contents".to_vec(), Object::Ref(contents));
+        let mut xo = Dict::new();
+        xo.set(b"Figure".to_vec(), Object::Ref(artwork));
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(xo));
+        d.set(b"Resources".to_vec(), Object::Dict(resources));
+    })
+    .unwrap();
+    let bytes = write_incremental(&doc, &SaveOptions::default()).unwrap();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "dup.pdf", None, bytes.clone()).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let doc_id = h.state().views[0].id;
+    let images = h.state().session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images.len(), 2);
+    assert_eq!(images[0].rect, images[1].rect);
+
+    h.state_mut().views[0].session.image_selection = Some(pdfcraft_ui_egui::ImageSelection::at(0, 0));
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    let object = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Image, index: 0 };
+    let applied =
+        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RestackObject { page: 0, object, direction: pdfcraft_engine::Restack::Forward });
+    assert!(applied);
+    h.run_steps(2);
+    // The picture that was lowest is now the highest: its selection follows it, not the other one.
+    let selection = h.state().views[0].session.image_selection.as_ref().map(|s| s.index);
+    assert_eq!(selection, Some(1), "the selection follows the moved picture");
+}
+
+/// An added picture is not an Image in the object inventory: the picture tool's selection is its
+/// `page_images` entry, and it follows that picture, not the Added index, when a restack moves it.
+#[test]
+fn restacking_an_added_picture_keeps_the_picture_tool_on_it() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "pic.pdf", None, fixture(1)).expect("opens");
+            app
+        }
+    });
+    h.run_steps(4);
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
+    let ctx_h = h.ctx.clone();
+    for shade in [90u8, 200] {
+        let img = craft_image_codecs::Image::from_u8(30, 20, craft_image_codecs::ChannelLayout::Rgb, vec![shade; 1800]).unwrap();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        h.state_mut().add_image(&ctx_h, "logo.png".into(), png);
+        h.run_steps(3);
+    }
+    let doc_id = h.state().views[0].id;
+    let images = h.state().session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images.len(), 2);
+    assert_ne!(images[0].object, images[1].object, "two different pictures");
+    let first = images[0].object;
+
+    h.state_mut().views[0].session.image_selection = Some(pdfcraft_ui_egui::ImageSelection::at(0, 0));
+    h.state_mut().views[0].session.content.selected = Some((0, 0));
+    h.run_steps(2);
+    assert!(h.state().views[0].session.image_selection.is_some());
+    assert_eq!(h.state().views[0].session.content.selected, Some((0, 0)));
+
+    let object = pdfcraft_engine::ObjectTarget { kind: pdfcraft_engine::ObjectKind::Added, index: 0 };
+    let applied =
+        h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::RestackObject { page: 0, object, direction: pdfcraft_engine::Restack::Front });
+    assert!(applied);
+    h.run_steps(2);
+    let state = h.state();
+    let at = state.views[0].session.image_selection.as_ref().map(|s| s.index).expect("the picture tool keeps a selection");
+    let images = state.session.get(doc_id).unwrap().page_images(0);
+    assert_eq!(images[at].object, first, "the picture tool follows the picture that moved");
+    assert_eq!(at, 1);
+    assert_eq!(state.views[0].session.content.selected, Some((0, 1)));
+}
+
 #[test]
 fn arrange_unique_image_preserves_selection() {
     use pdfcraft_cos::{Dict, Document, Object, SaveOptions, Stream, write_incremental};
@@ -12031,10 +12131,25 @@ fn duplicate_xobject_at_different_rects_arrange_and_delete_keeps_other_instance_
     h.event(egui::Event::PointerButton { pos: p_b, button: egui::PointerButton::Secondary, pressed: false, modifiers: Default::default() });
     h.run_steps(2);
 
-    // 3. Open "Arrange image" submenu and click "Bring to front"
+    // 3. Open "Arrange image" submenu and click "Bring to front". The Edit panel's Manage
+    // levels section has a button with the same label, so pick the one inside the open menu.
     h.get_by_label("Arrange image").click();
     h.run_steps(2);
-    h.get_by_label("Bring to front").click();
+    let menu_item = h
+        .get_all_by_label("Bring to front")
+        .into_iter()
+        .find(|node| {
+            let mut parent = node.parent();
+            while let Some(ancestor) = parent {
+                if ancestor.accesskit_node().role() == Role::Menu {
+                    return true;
+                }
+                parent = ancestor.parent();
+            }
+            false
+        })
+        .expect("the context menu still offers Bring to front");
+    menu_item.click();
     h.run_steps(3);
 
     // 4. Selection must be preserved after arrange: B is now at index 1 (in front)

@@ -284,6 +284,13 @@ pub fn tools() -> Vec<ToolDef> {
                 "generation":{"type":"integer","minimum":0,"description":"Use generation returned by object_list to reject a stale selection."}}), &["doc","page"])),
         t("object_paste", "Paste copied objects", "Edit ▸ Paste of what object_copy copied, onto page of doc as page content that draws the same: where it was, or on the page it came from 18 points down and to the right, and 18 more for each further paste onto the same page; centred when that would leave it off the page. Resources join the page's under names that don't clash; into another document the fonts, images and other objects they use are copied (each once, sharing what is there; refused past 20,000 objects or 256 MB). Pasted content is untagged and in no layer. One undo step.")
             .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1}}), &["doc","page"])),
+        t("object_restack", "Restack an object", "Raise, lower, bring to front or send to back one object or a group from object_list: paragraphs, Image/Form artwork and added content. Give kind and index, or objects [{kind,index}] for a group (its paint order is kept). direction is \"front\", \"forward\", \"backward\" or \"back\"; generation rejects a stale reference. Only the objects' drawing moves in the page's paint order: glyphs, fonts, image data, colours and clips stay, and the rest of the content is copied unchanged. Undoable. Refused when an object shares its text object or content stream with content that would have to move with it, or when it is drawn under a clip made by text or in an optional-content layer shared with other content. An object already at the end it is sent to is not an edit.")
+            .with(schema(json!({"doc":doc(),"page":{"type":"integer","minimum":1},
+                "kind":{"type":"string","enum":["added","text","image"]},
+                "index":{"type":"integer","minimum":1,"description":"Object index from object_list."},
+                "objects":{"type":"array","minItems":1,"maxItems":1000,"items":{"type":"object","properties":{"kind":{"type":"string","enum":["added","text","image"]},"index":{"type":"integer","minimum":1}},"required":["kind","index"],"additionalProperties":false},"description":"Several objects to move together, instead of kind/index."},
+                "direction":{"type":"string","enum":["front","forward","backward","back"],"description":"Where to move it in the page's painting order."},
+                "generation":{"type":"integer","minimum":0,"description":"Use generation returned by object_list to reject a stale reference."}}), &["doc","page","direction"])),
         t("text_word_count", "Word count", "Count Unicode words and characters on selected pages (default all), with totals and per-page counts. Table/code exclusions use PDF structure tags, not visual guesses; unclassified text is retained. Image exclusion removes Figure-tagged and invisible/OCR text. Does not run OCR. Copy permission is required. Fails rather than returning a partial total when a page cannot be read.")
             .ro()
             .cmd("file.word_count")
@@ -2013,9 +2020,24 @@ pub(crate) fn find(name: &str) -> Option<&'static ToolDef> {
 const MORE_COMMANDS: &[(&str, &str, &str)] =
     &[("edit.header_footer.update", "doc_header_footer", "update"), ("page.duplicate_before", "page_duplicate", "at")];
 
+/// Commands that run a tool with one fixed argument value (the paint-order commands all run
+/// `object_restack` with their own `direction`).
+const FIXED_COMMANDS: &[(&str, &str, &str, &str)] = &[
+    ("edit.restack_front", "object_restack", "direction", "front"),
+    ("edit.restack_forward", "object_restack", "direction", "forward"),
+    ("edit.restack_backward", "object_restack", "direction", "backward"),
+    ("edit.restack_back", "object_restack", "direction", "back"),
+];
+
 pub(crate) fn tool_for_command(id: &str) -> Option<&'static str> {
     let more = || MORE_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, _)| *tool);
-    TOOLS.iter().find(|t| t.command == Some(id)).map(|t| t.name).or_else(more)
+    let fixed = || FIXED_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(_, tool, ..)| *tool);
+    TOOLS.iter().find(|t| t.command == Some(id)).map(|t| t.name).or_else(more).or_else(fixed)
+}
+
+/// The fixed argument a command supplies to its tool, if any.
+pub(crate) fn command_fixed(id: &str) -> Option<(&'static str, &'static str)> {
+    FIXED_COMMANDS.iter().find(|(command, ..)| *command == id).map(|(.., arg, value)| (*arg, *value))
 }
 
 /// The argument command `id` needs, when its tool does something else without it.

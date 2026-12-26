@@ -44,6 +44,9 @@ pub(super) fn edit_panel(app: &mut PdfCraftApp, ui: &mut egui::Ui, g: &'static T
             Text::new(crate::i18n::trn(crate::i18n::current(), count as u64, "{n} object selected", "{n} objects selected")).show(ui);
             Text::new(tl!("Drag the selection to move it. Esc clears the selection.").to_string()).show(ui);
         }
+        // Manage levels: always shown, its four buttons enabled while Edit text & images has one
+        // object or a group selected (a paragraph opened for editing too).
+        levels_section(app, ui);
         // Format text at the top while text is selected or being added.
         format_section(app, ui);
 
@@ -474,5 +477,42 @@ impl PdfCraftApp {
             }
         }
         self.views[index].session.line_editor = Some(ed);
+    }
+}
+
+/// Manage levels: Bring to front, Bring forward, Send backward and Send to back for what Edit text
+/// & images has selected, as one restack edit of the page's painting order. Disabled (still drawn)
+/// while nothing that can move between levels is selected; the selection stays, so the buttons can
+/// be pressed again to move it several levels.
+fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+    let active = app.active_ids();
+    let levels = active.filter(|_| app.quick_tool == crate::QuickTool::EditText).and_then(|(i, _)| {
+        let (page, objects) = app.restack_targets(i)?;
+        let id = app.views.get(i)?.id;
+        let doc = app.session.get(id)?;
+        let available = app.views.get_mut(i)?.session.objects.restack_availability(doc, page, &objects);
+        Some((page, objects, available))
+    });
+    let mut restack = None;
+    Section::fixed(tl!("Manage levels").to_string()).show(ui, |ui, _| {
+        Row::new().show(ui, |ui, _| {
+            for (index, (icon, label, command)) in [
+                ("arrow-up-from-line", "Bring to front", "edit.restack_front"),
+                ("chevron_up", "Bring forward", "edit.restack_forward"),
+                ("chevron_down", "Send backward", "edit.restack_backward"),
+                ("arrow-down-from-line", "Send to back", "edit.restack_back"),
+            ]
+            .into_iter()
+            .enumerate()
+            {
+                let enabled = levels.as_ref().is_some_and(|(_, _, available)| available[index]);
+                if IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
+                    restack = Some(command);
+                }
+            }
+        });
+    });
+    if let Some(command) = restack {
+        app.run_command(ui.ctx(), command);
     }
 }
