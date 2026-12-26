@@ -717,6 +717,7 @@ pub struct PdfCraftApp {
     /// The custom stamp library.
     pub custom_stamps: Vec<stamps_ui::CustomStamp>,
     /// Create custom stamp, while it is open.
+    pub(crate) stamp_editor: Option<stamps_ui::StampEditor>,
     pub(crate) stamp_dialog: Option<stamps_ui::CreateStampDialog>,
     /// The running optimization (Optimize PDF ▸ Advanced optimization).
     pub optimize_run: Option<optimize_ui::OptimizeRun>,

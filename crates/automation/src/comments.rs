@@ -935,10 +935,27 @@ impl Automation {
                 [ux, uy, ux, uy]
             }
         };
-        let path = self.resolve(a.str("path")?, false)?;
-        let bytes = crate::read_input(&path)?;
-        let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        let name = a.opt_str("name")?.map(str::to_owned).unwrap_or_else(|| file.rsplit_once('.').map_or(file.clone(), |(s, _)| s.to_owned()));
+        let (file, bytes, default_name) = match (a.opt_str("path")?, a.opt_str("label")?) {
+            (Some(path), None) if a.get("shape").is_none() && a.get("color").is_none() => {
+                let path = self.resolve(path, false)?;
+                let bytes = crate::read_input(&path)?;
+                let file = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_owned();
+                (file, bytes, name)
+            }
+            (None, Some(label)) if a.get("file_page").is_none() => {
+                let arrow = match a.opt_str("shape")?.unwrap_or("frame") {
+                    "frame" => false,
+                    "arrow" => true,
+                    _ => return Err(ToolError::InvalidArgs("shape must be frame or arrow".into())),
+                };
+                let color = a.color("color")?.unwrap_or_else(|| StampKind::Draft.color());
+                let bytes = pdfcraft_engine::text_stamp_pdf(label, arrow, color).map_err(ToolError::InvalidArgs)?;
+                ("stamp.pdf".to_owned(), bytes, label.trim().to_owned())
+            }
+            _ => return Err(ToolError::InvalidArgs("Pass path with optional file_page or label with optional shape and color".into())),
+        };
+        let name = a.opt_str("name")?.map(str::to_owned).unwrap_or(default_name);
         let author = a.opt_str("author")?.unwrap_or(DEFAULT_AUTHOR).to_string();
         let edit = Edit::AddCustomStamp {
             page,

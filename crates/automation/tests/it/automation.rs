@@ -8689,6 +8689,11 @@ fn stamps_through_tools() {
         a.call("comment_add", &json!({ "doc": doc, "page": 1, "type": "stamp", "stamp": "nonsense", "at": [1, 1] })),
         Err(ToolError::InvalidArgs(_))
     ));
+    for shape in ["frame", "arrow"] {
+        ok(&mut a, "stamp_custom", json!({"doc":doc,"page":1,"label":"PAYÉ (A)", "shape":shape, "color":"#193E77", "at":[120,300]}));
+        assert!(page_text(&mut a, doc)[0].contains("PAYÉ (A)"));
+        ok(&mut a, "edit_undo", json!({"doc":doc}));
+    }
     // A custom stamp from another PDF's page.
     ok(&mut a, "stamp_custom", json!({ "doc": doc, "page": 2, "path": "b.pdf", "file_page": 2, "at": [100, 150], "name": "Logo" }));
     let list = ok(&mut a, "comment_list", json!({ "doc": doc }));

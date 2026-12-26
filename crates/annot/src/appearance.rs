@@ -54,6 +54,7 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 mod symbols;
 
 pub(crate) use symbols::display_stamp;
+pub use symbols::stamp_contents;
 use symbols::{CAPTION_SIZE, attach_icon, ellipse, line_caption, line_layout, note_icon, stamp};
 
 /// Length of an arrowhead for a line of width `w`.

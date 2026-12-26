@@ -6,6 +6,41 @@ use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::QuickTool;
 
 #[test]
+fn creating_a_text_stamp() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "150").unwrap();
+            app
+        }
+    });
+    h.run_steps(6);
+    assert!(h.execute("comment.stamp"));
+    h.run_steps(2);
+    h.get_by_label("Create text stamp…").click();
+    h.run_steps(3);
+    assert!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").is_focused());
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").type_text("VALID");
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").type_text("É");
+    h.run_steps(2);
+    h.get_by_label("Left arrow").click();
+    h.run_steps(2);
+    h.get_by_label("Orange").click();
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").value().as_deref(), Some("VALIDÉ"));
+    h.get_by_label("Continue…").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
+    h.get_by_label("VALIDÉ");
+}
+
+#[test]
 fn choosing_and_placing_stamps() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
