@@ -48,7 +48,7 @@ pub(super) fn find(page: &PageText, query: &str, sensitive: bool, whole_words: b
         return Vec::new();
     }
     let texts: Vec<String> = page.glyphs.iter().map(|g| fold(&g.text)).collect();
-    let divided: Vec<bool> = (0..texts.len()).map(|i| divides(page, &texts, i)).collect();
+    let divided = divided_words(page, &texts);
     let readings: &[Hyphen] = if divided.contains(&true) { &[Hyphen::Written, Hyphen::Joined, Hyphen::Kept] } else { &[Hyphen::Written] };
     let prefix = prefix_table(&needle);
     let mut hits: Vec<(Range<usize>, usize)> = Vec::new();
@@ -153,27 +153,37 @@ fn prefix_table(needle: &[char]) -> Vec<usize> {
     prefix
 }
 
-/// Whether glyph `i` ends its line with a hyphen that follows a letter of its word, and the next
-/// line starts with a letter. `texts` are the glyphs' folded texts; the invisible characters find
-/// skips are passed over on both sides.
-fn divides(page: &PageText, texts: &[String], i: usize) -> bool {
-    let Some(text) = texts.get(i) else { return false };
-    let mut back = text.chars().rev().filter(|&c| !is_invisible(c));
-    if !back.next().is_some_and(is_hyphen) {
-        return false;
-    }
-    let before = match back.next() {
-        Some(c) => Some(c),
-        // A hyphen glyph of its own: the letter is the end of the glyph before, on its line with no word gap.
-        None if !page.space_before.get(i).copied().unwrap_or(false) && !breaks_before(page, i) => {
-            i.checked_sub(1).and_then(|p| texts.get(p)).and_then(|t| t.chars().rev().find(|&c| !is_invisible(c)))
+/// Mark a visible hyphen between letters and the invisible glyphs after it up to the
+/// line break. The joined reading drops the last visible character of the marked glyphs
+/// (only the hyphen has one), and both alternative readings skip the break after them.
+/// A word gap or a second line break interrupts the sequence, even on an empty glyph.
+fn divided_words(page: &PageText, texts: &[String]) -> Vec<bool> {
+    let mut divided = vec![false; texts.len()];
+    let mut previous = None;
+    let mut hyphen = None;
+    let mut across = None;
+    for (i, text) in texts.iter().enumerate() {
+        if breaks_before(page, i) {
+            across = hyphen.take().map(|owner| owner..i);
+            previous = None;
         }
-        None => None,
-    };
-    let Some(next) = i.checked_add(1) else { return false };
-    before.is_some_and(char::is_alphabetic)
-        && breaks_before(page, next)
-        && texts.get(next).and_then(|t| t.chars().find(|&c| !is_invisible(c))).is_some_and(char::is_alphabetic)
+        if page.space_before.get(i).copied().unwrap_or(false) {
+            across = None;
+            hyphen = None;
+            previous = None;
+        }
+        for c in text.chars().filter(|&c| !is_invisible(c)) {
+            if let Some(range) = across.take()
+                && c.is_alphabetic()
+                && let Some(markers) = divided.get_mut(range)
+            {
+                markers.fill(true);
+            }
+            hyphen = (is_hyphen(c) && previous.is_some_and(char::is_alphabetic)).then_some(i);
+            previous = Some(c);
+        }
+    }
+    divided
 }
 
 /// The page's characters in one `reading`, each with the glyph it came from, and whether a
