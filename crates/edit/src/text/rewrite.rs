@@ -1121,6 +1121,95 @@ fn source_font(doc: &Document, fonts_res: &Dict, font_name: &str, first: &TextLi
     SourceFont { metrics, reuse, space }
 }
 
+/// Whether `op` only sets how or where later text is shown, so nothing is lost when it goes with
+/// its text object from inside a `q`/`Q`: text state, text positioning, colour and graphics state.
+fn only_sets_state(op: &Op) -> bool {
+    matches!(
+        op.op.as_slice(),
+        b"Tc"
+            | b"Tw"
+            | b"Tz"
+            | b"TL"
+            | b"Tf"
+            | b"Tr"
+            | b"Ts"
+            | b"Td"
+            | b"TD"
+            | b"Tm"
+            | b"T*"
+            | b"CS"
+            | b"cs"
+            | b"SC"
+            | b"SCN"
+            | b"sc"
+            | b"scn"
+            | b"G"
+            | b"g"
+            | b"RG"
+            | b"rg"
+            | b"K"
+            | b"k"
+            | b"w"
+            | b"J"
+            | b"j"
+            | b"M"
+            | b"d"
+            | b"ri"
+            | b"i"
+            | b"gs"
+    )
+}
+
+/// Where the underline group [`underline_ops`] writes at `from` ends (its `Q`), for a text object
+/// whose text matrix was set with the operands `tm`.
+fn underline_end(ops: &[Op], from: usize, tm: &[Object]) -> Option<usize> {
+    let [q, cm, rest @ ..] = ops.get(from..)? else { return None };
+    if !(q.is("q") && cm.is("cm") && cm.operands == tm) {
+        return None;
+    }
+    let colours = rest.iter().take_while(|op| matches!(op.op.as_slice(), b"G" | b"RG" | b"K" | b"CS" | b"SC" | b"SCN")).count();
+    let [w, rest @ ..] = rest.get(colours..)? else { return None };
+    let width = w.num(0).filter(|_| w.is("w"))?;
+    let (pairs, _) = rest.as_chunks::<2>();
+    let lines = pairs.iter().take_while(|[m, l]| m.is("m") && l.is("l") && m.num(1) == l.num(1)).count();
+    // The first row's line is 0.12 × the size under its baseline, and 0.06 × the size wide.
+    let first = rest.first()?.num(1)?;
+    let [s, end, ..] = rest.get(lines * 2..)? else { return None };
+    (lines > 0 && (first + 2.0 * width).abs() < 1e-3 && s.is("S") && end.is("Q")).then_some(from + 2 + colours + 1 + lines * 2 + 1)
+}
+
+/// The `q…Q` group around a paragraph's text object, and whether it underlines the text.
+struct EnclosingBlock {
+    q: usize,
+    end: usize,
+    underlined: bool,
+}
+
+/// The group around the text object starting at `bt`, when it holds only that object, the `cm`s
+/// before it and maybe an underline after it (`q cm… BT … ET [underline] Q`), and the object has
+/// nothing but state, positioning, balanced marked content and the shows in `drop`.
+fn enclosing_block(ops: &[Op], bt: usize, drop: &std::collections::HashSet<usize>) -> Option<EnclosingBlock> {
+    let et = bt + ops.get(bt..)?.iter().position(|op| op.is("ET"))?;
+    let mut marked = 0usize;
+    for (i, op) in (bt + 1..).zip(ops.get(bt + 1..et)?) {
+        match op.op.as_slice() {
+            b"BMC" | b"BDC" => marked += 1,
+            b"EMC" => marked = marked.checked_sub(1)?,
+            b"Tj" | b"TJ" | b"'" | b"\"" if drop.contains(&i) => {}
+            _ if only_sets_state(op) => {}
+            _ => return None,
+        }
+    }
+    let q = (0..bt).rev().find(|i| ops.get(*i).is_none_or(|op| !op.is("cm")))?;
+    if marked != 0 || !ops.get(q)?.is("q") {
+        return None;
+    }
+    let tm = ops.get(bt..et)?.iter().find(|op| op.is("Tm"));
+    let underline = tm.and_then(|tm| underline_end(ops, et + 1, &tm.operands));
+    let end = underline.map_or(et + 1, |last| last + 1);
+    ops.get(end)?.is("Q").then_some(EnclosingBlock { q, end, underlined: underline.is_some() })
+}
+
 /// [`rewrite_block_with_limit`] with the page's [`text_lines`], read from `doc` as it is now.
 pub(crate) fn rewrite_block_from(
     doc: &mut Document,
@@ -1331,6 +1420,12 @@ pub(crate) fn rewrite_block_from(
     let over = crate::revealed_under_paint(doc, page, b.invisible, reach.bounds(), &ops, at);
     let initial = TextState::initial();
     let drawn_from = if over { &initial } else { after };
+    // A text object that shows only this paragraph, alone in its own group (the block an earlier
+    // edit wrote), is replaced whole: nesting the new block inside it would add one more `q` level
+    // and one more empty text object with every edit.
+    let group = if split { None } else { enclosing_block(&ops, emit.bt_op, &dropped) };
+    // The old underline goes with the group, so it is drawn again unless turned off.
+    let underline = style.underline.unwrap_or(group.as_ref().is_some_and(|g| g.underlined));
     let plan = BlockPlan {
         block: &b,
         lines: &lines,
@@ -1341,21 +1436,37 @@ pub(crate) fn rewrite_block_from(
         state: o_state,
         tm,
         size,
-        underline: style.underline == Some(true),
+        underline,
     };
     let mut block_ops = block_ops(&plan, &writer, &wrapped, &gaps, font.show_font.clone())?;
     let on_top = crate::lift_on_top(over, &mut block_ops);
-    block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
-    if split {
-        block_ops.insert(0, Op::new("ET", vec![]));
-        block_ops.extend(reopen_text_object(emit.tlm, emit.tm, after.font.as_ref().map(|(_, size)| *size), after.scale));
-    }
+    // Nothing of it is left to put in the group when it all goes on top of the page.
+    let replaced = group.filter(|_| !block_ops.is_empty()).map(|g| (g.q, g.end));
+    let at = if let Some((q, end)) = replaced {
+        // Its transforms stay: the paragraph's position and the move are in the space they make.
+        let cms = ops.get(q + 1..emit.bt_op).unwrap_or_default().iter().cloned();
+        block_ops.splice(1..1, cms);
+        dropped.extend(q..=end);
+        q
+    } else {
+        // A replaced block's `Q` restores the state, and the restatement after that block stays.
+        block_ops.extend(after.ops().into_iter().filter(|op| !op.is("Tf") || after.font.is_some()));
+        if split {
+            block_ops.insert(0, Op::new("ET", vec![]));
+            block_ops.extend(reopen_text_object(emit.tlm, emit.tm, after.font.as_ref().map(|(_, size)| *size), after.scale));
+        }
+        if split { start } else { emit.bt_op }
+    };
     let mut advances = dropped_advances(doc, &ops, &res, &dropped);
     let new_data = splice(&pieces, &ops, |i| {
         let mut insert = if i == at { std::mem::take(&mut block_ops) } else { Vec::new() };
         let keep = !dropped.contains(&i);
-        insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));
-        insert.extend(advances.remove(&i));
+        // A replaced block's `Q` restores the state its operators set, and the `T*` of a dropped
+        // `'` or `"` has no text object to move in once its `ET` is gone.
+        if !replaced.is_some_and(|(q, end)| (q..=end).contains(&i)) {
+            insert.extend(dropped_side_effects(&ops, i, keep, split.then_some(start)));
+            insert.extend(advances.remove(&i));
+        }
         (insert, keep)
     });
     let contents = rewritten_contents(doc, &streams, new_data)?;
