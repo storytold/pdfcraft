@@ -235,6 +235,11 @@ fn options_bar(app: &mut PdfCraftApp, ui: &mut Ui, n: &mut Intents) {
             (&mut d.deskew, tl!("Deskew"), tl!("Straightens skewed text lines before reading")),
             (&mut d.denoise, tl!("Denoise"), tl!("A 3×3 median filter against scan speckle")),
             (&mut d.binarize, tl!("Binarize"), tl!("Sauvola binarization: ink to black, paper to white")),
+            (
+                &mut d.sparse_text,
+                tl!("Sparse text"),
+                tl!("Tesseract reads text wherever it lies (drawings, forms, labels); the built-in engine is unaffected"),
+            ),
         ] {
             Checkbox::new(Bind::bound(flag)).label(label).tooltip(format!("{label} \u{2014} {why}")).show(ui);
         }
