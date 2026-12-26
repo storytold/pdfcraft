@@ -878,14 +878,15 @@ mod private_driver_tests {
         properties(&mut draft, Some(A3), Some((LETTER.1, LETTER.0)));
         assert_eq!((draft.paper, draft.orientation), (paper, orientation));
         let mut draft = on_a4();
-        let cancelled = draft.driver_dialog_with(|_| Ok(false), |_, _| panic!("a cancelled dialog reads no paper"));
+        let cancelled = draft.driver_dialog_with(|_| Ok(false), None, |_| panic!("a cancelled dialog reads no paper"));
         assert_eq!(cancelled, Ok(false));
         let other = draft.driver_dialog_with(
             |job| {
                 job.driver_settings = Some(settings("Other", 1));
                 Ok(true)
             },
-            |_, _| panic!("settings for another printer are refused before any paper is read"),
+            None,
+            |_| panic!("settings for another printer are refused before any paper is read"),
         );
         assert!(other.is_err());
         assert_eq!(draft.paper_size(), A4);
