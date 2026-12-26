@@ -10,14 +10,37 @@ pub(crate) use pdfcraft_model::time_picture::{pattern_to_canonical, time_pattern
 /// The pattern a time field without a time picture shows and is typed in: the canonical form.
 pub(crate) const CANONICAL_TIME: &str = "HH:MM:ss";
 
+/// A standalone time clause, with its optional predefined style and the picture body.
+fn time_clause(picture: &str) -> Option<(&str, &str)> {
+    let first = crate::picture::alternatives(picture).into_iter().next()?;
+    let (style, body) = first.trim().strip_prefix("time")?.split_once('{')?;
+    let (body, after) = body.split_once('}')?;
+    if !after.trim().is_empty() {
+        return None;
+    }
+    let style = style.trim();
+    match (style, body) {
+        ("", _) => Some((style, body)),
+        (".short" | ".medium" | ".default" | ".long" | ".full", "") => Some((style, body)),
+        _ => None,
+    }
+}
+
 /// The Acrobat time pattern (`AFTime_FormatEx` letters: `h`/`hh` and `H`/`HH` hours, `M`/`MM`
 /// minutes, `s`/`ss` seconds, `tt` AM or PM) of an XFA time picture clause such as
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
-    let first = crate::picture::alternatives(picture).into_iter().next()?;
-    let inner = first.trim().strip_prefix("time")?.trim_start().strip_prefix('{')?.strip_suffix('}')?;
+    let (style, body) = time_clause(picture)?;
+    // Built-in en_US pictures (XFA 3.3, "Predefined Picture Clauses", pp. 1155–1156).
+    // Long and full include zones, which the time editor cannot represent yet.
+    let inner = match style {
+        "" => body,
+        ".short" => "h:MM A",
+        ".medium" | ".default" => "h:MM:SS A",
+        _ => return None,
+    };
     let chars: Vec<char> = inner.chars().collect();
     let mut out = String::new();
     let mut i = 0;
@@ -51,9 +74,7 @@ pub(crate) fn is_time_field(f: &Field) -> bool {
 /// Whether the first alternative of `picture` is a time clause alone (`time{…}`), not a date and
 /// time picture such as `time{HH:MM} date{YYYY-MM-DD}`, which stays a date field.
 fn is_time_picture(picture: &str) -> bool {
-    let Some(first) = crate::picture::alternatives(picture).into_iter().next() else { return false };
-    let Some(body) = first.trim().strip_prefix("time").map(str::trim_start).and_then(|b| b.strip_prefix('{')) else { return false };
-    body.split_once('}').is_some_and(|(_, after)| after.trim().is_empty())
+    time_clause(picture).is_some()
 }
 
 /// The pattern a time field is typed in: its edit picture's, else its display picture's, else
@@ -244,11 +265,23 @@ mod tests {
 
     #[test]
     fn only_a_time_clause_alone_makes_a_time_field() {
-        for p in ["time{h:MM A}", " time {HH:MM}", "time{HH:MM}|date{YYYY-MM-DD}", "time{k:MM}"] {
+        for p in ["time{h:MM A}", " time {HH:MM}", "time{HH:MM}|date{YYYY-MM-DD}", "time{k:MM}", "time.short{}", "time.long{}", "time.full{}"] {
             assert!(is_time_picture(p), "{p}");
         }
-        for p in ["time{HH:MM} date{YYYY-MM-DD}", "date{YYYY-MM-DD} time{HH:MM}", "date{YYYY-MM-DD}", "HH:MM", ""] {
+        for p in [
+            "time{HH:MM} date{YYYY-MM-DD}",
+            "date{YYYY-MM-DD} time{HH:MM}",
+            "date{YYYY-MM-DD}",
+            "HH:MM",
+            "",
+            "time.short{HH}",
+            "time.unknown{}",
+            "time.medium{} date.short{}",
+        ] {
             assert!(!is_time_picture(p), "{p}");
+        }
+        for p in ["time.long{}", "time.full{}", "time.short(fr_FR){}", "time.short{HH}", "time.unknown{}"] {
+            assert_eq!(time_letters(p), None, "{p}");
         }
     }
 }

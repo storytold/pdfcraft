@@ -4372,6 +4372,26 @@ fn date_fields_are_shown_through_their_display_picture() {
     assert_eq!(action("none", b"F"), r#"AFDate_FormatEx("dd/mm/yyyy");"#);
 }
 
+/// Predefined time pictures use the built-in US clock formats, even on an untyped dateTimeEdit.
+#[test]
+fn predefined_time_pictures_show_and_edit_times() {
+    let xdp = crate::fixtures::time_template("<form><page><start>17:23:52</start><at>00:05:12</at></page></form>")
+        .replacen("time{h:MM A}", "time.medium{}", 1)
+        .replacen("time{h:MM A}", "time.short{}", 1)
+        .replace("<dateTimeEdit/></ui><value><time/>", "<dateTimeEdit/><picture>time.default{}</picture></ui><value><text/>");
+    let form = layout_xml(&xdp).unwrap();
+    let fields = widgets(&form.pages[0]);
+    let start = fields.iter().find(|w| w.name == "start").unwrap();
+    assert_eq!(start.value.as_deref(), Some("5:23:52 PM"));
+    let WidgetKind::Time(edit) = &start.kind else { panic!("expected a time editor") };
+    assert_eq!(crate::data::pattern_to_canonical("11:01:02 AM", edit).as_deref(), Some("11:01:02"));
+    let display = start.display_date.as_deref().unwrap();
+    assert_eq!(crate::data::canonical_to_pattern("17:23:52", display), "5:23 PM");
+    let at = fields.iter().find(|w| w.name == "at").unwrap();
+    assert!(matches!(at.kind, WidgetKind::Time(_)));
+    assert_eq!(at.value.as_deref(), Some("12:05:12 AM"));
+}
+
 /// A date field with a format action but no keystroke action (as another tool may lay one out)
 /// keeps its data in the format action's pattern: the date it shows is written to the datasets as
 /// ISO and read back in that pattern, rather than kept as text.
