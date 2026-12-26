@@ -80,8 +80,19 @@ impl Automation {
         let answers = answers(a)?;
         let identity = field_id(a)?;
         let (script, field) = (a.str("script")?, a.opt_str("field")?);
+        self.run_script_result(id, script, field, identity, &answers)
+    }
+
+    fn run_script_result(
+        &mut self,
+        id: pdfcraft_engine::DocId,
+        script: &str,
+        field: Option<&str>,
+        identity: Option<u64>,
+        answers: &[Option<String>],
+    ) -> Result<Value> {
         let (mut o, edit) =
-            self.session.with_own_js_output(id, |s| s.run_javascript_answers_target(id, script, field, identity, &answers)).map_err(failed)?;
+            self.session.with_own_js_output(id, |s| s.run_javascript_answers_target(id, script, field, identity, answers)).map_err(failed)?;
         o.alerts.extend(edit.alerts);
         o.console.extend(edit.console);
         o.requests.extend(edit.requests);
@@ -194,6 +205,101 @@ impl Automation {
         let id = self.doc(a)?.id;
         let ((), out) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
         Ok(json!({ "field": a.str("field")?, "event": a.str("event")?, "console": out.console, "errors": out.errors }))
+    }
+
+    /// Press a push button's primary action, returning viewer requests without carrying out
+    /// external actions. Reset and Hide use the same edits as the desktop button handler.
+    pub(crate) fn form_press(&mut self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::form_scripts::{ButtonAction as B, LayerOp as Op};
+        use pdfcraft_engine::js::{JsOutput, Request as R};
+        let name = a.str("field")?;
+        let identity = field_id(a)?;
+        let answers = answers(a)?;
+        let doc = self.doc(a)?;
+        let field = doc
+            .form
+            .iter()
+            .find(|f| f.name == name && identity.is_none_or(|i| pdfcraft_engine::js::field_object_id(f.obj) == i))
+            .ok_or_else(|| failed(format!("there is no field {name:?} with the requested identity (see form_fields)")))?;
+        if field.kind != pdfcraft_engine::FormFieldKind::PushButton {
+            return Err(ToolError::InvalidArgs(format!("{name:?} is not a push button")));
+        }
+        let widget = a.opt_int("widget")?.unwrap_or(1);
+        let w = usize::try_from(widget)
+            .ok()
+            .and_then(|n| n.checked_sub(1))
+            .and_then(|i| field.widgets.get(i))
+            .ok_or_else(|| ToolError::InvalidArgs(format!("widget must be between 1 and {} for {name:?}", field.widgets.len())))?;
+        let page = w.page.ok_or_else(|| failed(format!("{name:?} has no page for this widget")))?;
+        if !doc.allows_form_filling() || w.read_only || field.read_only() || !doc.shown_by_scripts(name).unwrap_or(!w.hidden) {
+            return Err(failed(format!("{name:?} cannot be pressed on this document")));
+        }
+        let action = field.button.clone().ok_or_else(|| failed(format!("{name:?} has no supported primary action")))?;
+        let (id, object, generation) = (doc.id, pdfcraft_engine::js::field_object_id(field.obj), doc.edit_generation());
+        let last = doc.info.pages.len().saturating_sub(1);
+        let edit = doc.button_edit(&action);
+        let layers_before: Vec<_> = doc.info.layers.iter().map(|l| l.visible).collect();
+        let mut out = JsOutput::default();
+        let mut result = match action {
+            B::Reset { .. } | B::ShowHide { .. } => {
+                if let Some(edit) = edit {
+                    let ((), output) = self.session.with_own_js_output(id, |s| s.apply(id, edit)).map_err(failed)?;
+                    out = output;
+                }
+                js_output_json(&out)
+            }
+            B::Script(source) => self.run_script_result(id, &source, Some(name), Some(object), &answers)?,
+            B::SetLayers { changes, preserve_rb } => {
+                let changes: Vec<_> = changes
+                    .into_iter()
+                    .map(|(op, group)| {
+                        let op = match op {
+                            Op::On => pdfcraft_render::LayerOp::On,
+                            Op::Off => pdfcraft_render::LayerOp::Off,
+                            Op::Toggle => pdfcraft_render::LayerOp::Toggle,
+                        };
+                        (op, group)
+                    })
+                    .collect();
+                self.session.set_layer_state(id, &changes, preserve_rb);
+                js_output_json(&out)
+            }
+            B::Alert(message) => {
+                out.alerts.push(pdfcraft_engine::js::Message::plain(message));
+                js_output_json(&out)
+            }
+            B::ImportIcon => {
+                let mut value = js_output_json(&out);
+                value["requests"] = json!([{"choose_field_image":name,"field_id":object}]);
+                value
+            }
+            action => {
+                let request = match action {
+                    B::Named(ref menu) => match menu.as_str() {
+                        "Print" => R::Print,
+                        "SaveAs" => R::SaveAs,
+                        "NextPage" => R::GoToPage(page.saturating_add(1).min(last)),
+                        "PrevPage" => R::GoToPage(page.saturating_sub(1)),
+                        "FirstPage" => R::GoToPage(0),
+                        "LastPage" => R::GoToPage(last),
+                        _ => return Err(failed(format!("unsupported button menu action {menu:?}"))),
+                    },
+                    B::GoTo(page) => R::GoToPage(page.min(last)),
+                    B::Uri(url) => R::LaunchUrl(url),
+                    B::Submit(url) => R::Submit(url),
+                    _ => return Err(failed("unsupported primary button action")),
+                };
+                out.requests.push(request);
+                js_output_json(&out)
+            }
+        };
+        let changed_view = self.session.get(id).is_some_and(|d| !d.info.layers.iter().map(|l| l.visible).eq(layers_before));
+        if changed_view {
+            self.renderers.remove(&id);
+        }
+        result["changed"] = json!(changed_view || self.session.get(id).is_some_and(|d| d.edit_generation() != generation));
+        result["action_scope"] = json!("primary");
+        Ok(result)
     }
 
     /// `form_focus`: field `field` (its 1-based `widget`) gains (`enter`) or loses (`exit`)

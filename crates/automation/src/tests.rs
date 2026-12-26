@@ -39,6 +39,48 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn a_push_button_runs_its_primary_action_headlessly() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 2);
+    for (name, kind, x) in [("group.first", "text", 20), ("other", "text", 120), ("press", "button", 220)] {
+        json(&mut a, "form_add_field", json!({"doc":doc.0,"page":1,"type":kind,"rect":[x,20,x+80,42],"name":name}));
+    }
+    let set_action = |a: &mut Automation, action: Value| {
+        json(a, "form_set_actions", json!({"doc":doc.0,"field":"press","actions":[action]}));
+    };
+    let press = |a: &mut Automation| json(a, "form_press", json!({"doc":doc.0,"field":"press"}));
+    let field_value = |a: &Automation, name: &str| a.session.get(doc).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    json(&mut a, "form_fill", json!({"doc":doc.0,"values":{"group.first":"one","other":"two"}}));
+    set_action(&mut a, json!({"trigger":"mouse_up","reset":["group"]}));
+    assert_eq!(press(&mut a)["changed"], true);
+    assert!(field_value(&a, "group.first").is_empty() || field_value(&a, "group.first") == [""]);
+    assert_eq!(field_value(&a, "other"), ["two"]);
+    a.session.undo(doc).unwrap();
+    assert_eq!(field_value(&a, "group.first"), ["one"]);
+    set_action(&mut a, json!({"trigger":"mouse_up","hide":["group"]}));
+    assert_eq!(press(&mut a)["changed"], true);
+    assert!(a.session.get(doc).unwrap().form.iter().find(|f| f.name == "group.first").unwrap().widgets[0].hidden);
+    a.session.undo(doc).unwrap();
+    assert!(!a.session.get(doc).unwrap().form.iter().find(|f| f.name == "group.first").unwrap().widgets[0].hidden);
+    set_action(&mut a, json!({"trigger":"mouse_up","menu":"NextPage"}));
+    let out = press(&mut a);
+    assert_eq!(out["requests"], json!([{"page":2}]));
+    assert_eq!(out["changed"], false);
+    assert_eq!(out["action_scope"], "primary");
+    set_action(&mut a, json!({"trigger":"mouse_up","submit":"https://example.invalid/form"}));
+    assert_eq!(press(&mut a)["requests"], json!([{"submit":"https://example.invalid/form"}]));
+    set_action(&mut a, json!({"trigger":"mouse_up","javascript":"getField('other').value = 'scripted';"}));
+    assert_eq!(press(&mut a)["changed"], true);
+    assert_eq!(field_value(&a, "other"), ["scripted"]);
+    assert!(a.call("form_press", &json!({"doc":doc.0,"field":"other"})).is_err());
+    assert!(a.call("form_press", &json!({"doc":doc.0,"field":"press","widget":2})).is_err());
+    let other_id = pdfcraft_engine::js::field_object_id(a.session.get(doc).unwrap().form.iter().find(|f| f.name == "other").unwrap().obj);
+    assert!(a.call("form_press", &json!({"doc":doc.0,"field":"press","field_id":other_id})).is_err());
+    json(&mut a, "form_set_props", json!({"doc":doc.0,"field":"press","read_only":true}));
+    assert!(a.call("form_press", &json!({"doc":doc.0,"field":"press"})).is_err());
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

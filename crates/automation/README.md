@@ -366,6 +366,8 @@ FreeText appearance and survives reopening. Other mark/signature types reject
 
 For distinct PDF fields sharing a name, form_fields exposes a document-local integer field_id. Pass it with field to js_run to bind event.target to that exact field (including ordered answers); omit it for existing first-match behavior. Mismatched names/IDs, missing names and non-integer/out-of-range IDs are refused before execution.
 
+`form_press` accepts a push button's `field`, optional `field_id`, 1-based `widget` (default 1), and optional script `answers`. The primary action resets or hides fields as the viewer does, runs its script, or changes the view's layers. Requests such as navigation, printing, Save As, submitting or launching a URL are returned as data; an image button requests `choose_field_image` with the exact field identity. Use `form_set_image` to supply that image. `action_scope` is `primary`; additional chains and separate pointer events are outside the tool's scope.
+
 `form_set_image` accepts the optional document-local `field_id` from `form_fields` alongside the matching `field` name, selecting an exact duplicate-name image button. Omit it for the legacy first-name match. IDs are unsigned 48-bit integers and must be rediscovered after structural edits or reopening.
 
 ## Reviewing OCR headlessly

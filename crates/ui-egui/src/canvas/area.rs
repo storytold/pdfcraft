@@ -186,16 +186,14 @@ pub(super) fn run_button(
     use pdfcraft_engine::form_scripts::ButtonAction as B;
     let pages = app.session.get(app.views[index].id).map_or(0, |d| d.info.pages.len());
     match action {
-        B::Reset { fields, exclude } => {
-            let all: Vec<String> = app.session.get(app.views[index].id).map(|d| d.form.iter().map(|f| f.name.clone()).collect()).unwrap_or_default();
-            let listed = |n: &String| fields.iter().any(|f| n == f || n.starts_with(&format!("{f}.")));
-            let names = match (fields.is_empty(), exclude) {
-                (true, _) => None,
-                (false, false) => Some(all.iter().filter(|n| listed(n)).cloned().collect()),
-                (false, true) => Some(all.iter().filter(|n| !listed(n)).cloned().collect()),
-            };
-            app.discard_form_typing(app.views[index].id, names.as_deref());
-            app.views[index].session.pending_edit = Some(pdfcraft_engine::Edit::ResetForm { names });
+        action @ (B::Reset { .. } | B::ShowHide { .. }) => {
+            let id = app.views[index].id;
+            if let Some(edit) = app.session.get(id).and_then(|d| d.button_edit(&action)) {
+                if let pdfcraft_engine::Edit::ResetForm { names } = &edit {
+                    app.discard_form_typing(id, names.as_deref());
+                }
+                app.views[index].session.pending_edit = Some(edit);
+            }
         }
         B::Named(n) => match n.as_str() {
             "Print" => app.open_print(),
@@ -210,34 +208,6 @@ pub(super) fn run_button(
         },
         B::Uri(u) => app.request_document_url(&u, crate::LinkOrigin::Button),
         B::GoTo(p) => app.views[index].go_to_page(p.min(pages.saturating_sub(1))),
-        B::ShowHide { fields, hide } => {
-            let listed = |n: &String| fields.iter().any(|f| n == f || n.starts_with(&format!("{f}.")));
-            // `display.hidden` 1, `display.visible` 0, as a script setting `field.display` would.
-            let changes: Vec<pdfcraft_engine::FieldChange> = app
-                .session
-                .get(app.views[index].id)
-                .map(|d| d.form.iter().filter(|f| listed(&f.name)).map(|f| f.name.clone()).collect::<Vec<_>>())
-                .unwrap_or_default()
-                .into_iter()
-                .map(|name| pdfcraft_engine::FieldChange {
-                    name,
-                    value: None,
-                    formatted: false,
-                    read_only: None,
-                    required: None,
-                    display: Some(if hide { 1 } else { 0 }),
-                    caption: None,
-                    text_color: None,
-                    fill_color: None,
-                    ..Default::default()
-                })
-                .collect();
-            if !changes.is_empty() {
-                let label = if hide { "Hide a field" } else { "Show a field" };
-                app.views[index].session.pending_edit =
-                    Some(pdfcraft_engine::Edit::Batch { label: label.into(), edits: vec![pdfcraft_engine::Edit::ApplyScriptChanges { changes }] });
-            }
-        }
         B::SetLayers { changes, preserve_rb } => {
             use pdfcraft_engine::form_scripts::LayerOp as Op;
             let changes: Vec<(LayerOp, (u32, u16))> = changes

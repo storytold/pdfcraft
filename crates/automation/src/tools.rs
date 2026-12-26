@@ -606,6 +606,16 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             &["doc", "field", "event"],
         )),
+        t(
+            "form_press",
+            "Press a push button",
+            "Run a push button's primary action; reset and show/hide fields are undoable, scripts run with optional answers, and layer changes apply to the view. Print, navigation, URL, submit and Save As actions return viewer requests. An image button returns choose_field_image; use form_set_image to provide the file. No external actions are executed. Select the field and optional exact field_id and widget (1-based, default 1, from form_fields). Returns changed, action_scope (primary), alerts, console, requests and errors. Additional action chains and pointer events are outside this action; js_event runs pointer JavaScript.",
+        )
+        .destructive()
+        .with(schema(json!({
+            "doc": doc(), "field": {"type":"string"}, "field_id": {"type":"integer","minimum":0,"maximum":281474976710655u64},
+            "widget": {"type":"integer","minimum":1}, "answers": {"type":"array","maxItems":32,"items":{"type":["string","null"]}}
+        }), &["doc","field"])),
         t("form_reset", "Clear form", "Reset fields to their default values: all of them, or only those listed. Undoable.")
             .destructive()
             .with(schema(json!({ "doc": doc(), "fields": { "type": "array", "items": { "type": "string" } } }), &["doc"])),

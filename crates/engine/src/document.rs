@@ -809,6 +809,36 @@ impl Document {
         Some(form_appearance::text_box(cos, f, w))
     }
 
+    /// The undoable form edit for a push button's native ResetForm or Hide action, shared by
+    /// the viewer and automation. A parent name selects its named descendants as well.
+    pub fn button_edit(&self, action: &crate::form_scripts::ButtonAction) -> Option<Edit> {
+        use crate::form_scripts::ButtonAction;
+        let listed = |name: &str, fields: &[String]| {
+            fields.iter().any(|parent| name == parent || name.strip_prefix(parent).is_some_and(|rest| rest.starts_with('.')))
+        };
+        match action {
+            ButtonAction::Reset { fields, exclude } => {
+                let names =
+                    (!fields.is_empty()).then(|| self.form.iter().filter(|f| listed(&f.name, fields) != *exclude).map(|f| f.name.clone()).collect());
+                Some(Edit::ResetForm { names })
+            }
+            ButtonAction::ShowHide { fields, hide } => {
+                let changes: Vec<_> = self
+                    .form
+                    .iter()
+                    .filter(|f| listed(&f.name, fields))
+                    .map(|f| crate::FieldChange { name: f.name.clone(), display: Some(if *hide { 1 } else { 0 }), ..Default::default() })
+                    .collect();
+                if changes.is_empty() {
+                    return None;
+                }
+                let label = if *hide { "Hide a field" } else { "Show a field" };
+                Some(Edit::Batch { label: label.into(), edits: vec![Edit::ApplyScriptChanges { changes }] })
+            }
+            _ => None,
+        }
+    }
+
     /// Filling in form fields is allowed (Table 22, bits 6 and 9).
     pub fn allows_form_filling(&self) -> bool {
         self.editable() && self.permissions().is_none_or(|p| p.fill_forms())
