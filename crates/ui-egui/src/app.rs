@@ -437,6 +437,7 @@ impl PdfCraftApp {
             script_shown: None,
             posted_notices: Vec::new(),
             last_edit_refusal: None,
+            last_svg: None,
             notices: craft::ui::notices::NoticeCenter::new(),
             progress_requests: Vec::new(),
             progress_cards: Default::default(),

@@ -203,6 +203,11 @@ fn insert_from_file_uses_the_pick_on_the_next_frame() {
 
 const SVG: &str = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#ff0000"/></svg>"##;
 
+fn doc_bytes(app: &PdfCraftApp) -> Vec<u8> {
+    let (_, id) = app.active_ids().unwrap();
+    app.session.get(id).unwrap().bytes.to_vec()
+}
+
 fn undo_label(app: &PdfCraftApp) -> Option<String> {
     let (_, id) = app.active_ids().unwrap();
     app.session.get(id).unwrap().can_undo().map(|l| l.to_string())
@@ -247,6 +252,48 @@ fn insert_svg_adds_a_page_the_size_of_the_drawing_after_the_current_page() {
     let ctx = h.ctx.clone();
     h.state_mut().undo(&ctx);
     assert_eq!(pages(h.state(), 0), 3);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn undoing_and_redoing_a_drawing_restores_the_document_exactly() {
+    let mut h = harness(&[3]);
+    let before = doc_bytes(h.state());
+    let dir = scratch("svg-undo");
+    let file = dir.join("mark.svg");
+    std::fs::write(&file, SVG).unwrap();
+    for command in ["edit.svg", "page.insert_svg"] {
+        assert!(h.execute(command));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![file.clone()]));
+        let after = doc_bytes(h.state());
+        assert_ne!(after, before, "{command}: the drawing is in the document");
+        let ctx = h.ctx.clone();
+        h.state_mut().undo(&ctx);
+        assert_eq!(doc_bytes(h.state()), before, "{command}: undo gives back the document byte for byte");
+        h.state_mut().redo(&ctx);
+        assert_eq!(doc_bytes(h.state()), after, "{command}: redo draws it again");
+        h.state_mut().undo(&ctx);
+    }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_with_unsupported_parts_still_goes_in_and_says_what_was_left_out() {
+    let svg = r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><rect width="200" height="100" fill="#00f"/><text x="5" y="20">hi</text><text x="5" y="40">there</text></svg>"##;
+    let (h, dir) = pick_svg("edit.svg", "words.svg", svg.as_bytes());
+    assert_eq!(undo_label(h.state()).as_deref(), Some("Add SVG drawing"), "the rest of the drawing is added");
+    let said = support::shown_notice(&h).expect("the user is told");
+    assert!(said.contains("words.svg") && said.contains("page 1"), "{said}: says what went where");
+    assert!(said.contains("Not drawn") && said.contains("text (2)"), "{said}: names the skipped text and how many");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn a_drawing_that_is_carried_whole_says_nothing_was_left_out() {
+    let (h, dir) = pick_svg("edit.svg", "mark.svg", SVG.as_bytes());
+    let said = support::shown_notice(&h).expect("the user is told it was added");
+    assert!(!said.contains("Not drawn") && !said.contains("approximately"), "{said}");
     let _ = std::fs::remove_dir_all(&dir);
 }
 

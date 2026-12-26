@@ -2,9 +2,9 @@
 //! and hand it to the engine's `PlaceSvg` and `InsertSvgPage` edits, one undo step each.
 
 use craft::host::{PickRequest, Picked};
-use pdfcraft_engine::Edit;
+use pdfcraft_engine::{Edit, SvgFeature, SvgImportNotes};
 
-use crate::PdfCraftApp;
+use crate::{PdfCraftApp, i18n};
 
 /// The most a picked drawing may weigh before it is refused unread. The importer's own limit on
 /// the unpacked text is lower; this only keeps a mistaken pick (a video, a disc image) from being
@@ -61,7 +61,20 @@ impl PdfCraftApp {
         });
     }
 
-    /// Draw or insert the picked file.
+    /// Apply `edit` to document `id`; an SVG edit keeps what the importer left out in
+    /// `last_svg`, for [`Self::use_svg`] to say.
+    pub(crate) fn apply_in_session(&mut self, id: pdfcraft_engine::DocId, edit: &Edit) -> Result<(), pdfcraft_engine::EditError> {
+        self.last_svg = None;
+        let placed = match edit {
+            Edit::PlaceSvg { page, rect, name, bytes } => self.session.place_svg(id, *page, *rect, name.clone(), bytes.clone())?,
+            Edit::InsertSvgPage { at, name, bytes } => self.session.insert_svg_page(id, *at, name.clone(), bytes.clone())?,
+            _ => return self.session.apply(id, edit.clone()),
+        };
+        self.last_svg = Some(placed);
+        Ok(())
+    }
+
+    /// Draw or insert the picked file, and say what of it was left out.
     fn use_svg(&mut self, ctx: &egui::Context, then: Use, name: String, bytes: Vec<u8>) {
         if bytes.is_empty() {
             self.notify_fmt("{name} is empty, so there is no drawing to add.", &[("name", &name)]);
@@ -69,14 +82,56 @@ impl PdfCraftApp {
         }
         let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return };
         let bytes = std::sync::Arc::new(bytes);
-        let edit = match then {
-            Use::OnPage => Edit::PlaceSvg { page: view.current(), rect: None, name, bytes },
+        let (page, edit) = match then {
+            Use::OnPage => (view.current(), Edit::PlaceSvg { page: view.current(), rect: None, name: name.clone(), bytes }),
             Use::AsPage => {
                 let after = view.target_pages().last().map_or(0, |p| p + 1);
-                Edit::InsertSvgPage { at: after, name, bytes }
+                (after, Edit::InsertSvgPage { at: after, name: name.clone(), bytes })
             }
         };
-        self.apply_edit(ctx, edit);
+        if !self.apply_edit(ctx, edit) {
+            return;
+        }
+        let notes = self.last_svg.take().map(|p| p.notes).unwrap_or_default();
+        let page = (page + 1).to_string();
+        let said = match then {
+            Use::OnPage => i18n::fmt(tl!("Added {name} to page {page}."), &[("name", &name), ("page", &page)]),
+            Use::AsPage => i18n::fmt(tl!("Added {name} as page {page}."), &[("name", &name), ("page", &page)]),
+        };
+        self.notify(match left_out(&notes) {
+            Some(rest) => format!("{said} {rest}"),
+            None => said,
+        });
+    }
+}
+
+/// What the importer skipped or approximated, in plain words, or `None` when it carried it all.
+fn left_out(notes: &SvgImportNotes) -> Option<String> {
+    let list = |m: &std::collections::BTreeMap<SvgFeature, usize>| {
+        m.iter().map(|(f, n)| format!("{} ({n})", feature_words(*f))).collect::<Vec<_>>().join(", ")
+    };
+    let mut parts = Vec::new();
+    if !notes.skipped.is_empty() {
+        parts.push(i18n::fmt(tl!("Not drawn: {list}."), &[("list", &list(&notes.skipped))]));
+    }
+    if !notes.approximated.is_empty() {
+        parts.push(i18n::fmt(tl!("Drawn only approximately: {list}."), &[("list", &list(&notes.approximated))]));
+    }
+    (!parts.is_empty()).then(|| parts.join(" "))
+}
+
+fn feature_words(feature: SvgFeature) -> String {
+    match feature {
+        SvgFeature::Text => tl!("text").to_string(),
+        SvgFeature::Filter => tl!("filters such as blur and shadow").to_string(),
+        SvgFeature::ForeignObject => tl!("embedded web content").to_string(),
+        SvgFeature::RasterImage => tl!("pictures").to_string(),
+        SvgFeature::OtherElement => tl!("animation, scripts and media").to_string(),
+        SvgFeature::LuminanceMask => tl!("brightness masks").to_string(),
+        SvgFeature::GradientSpread => tl!("repeating gradients").to_string(),
+        SvgFeature::MiterClipJoin => tl!("mitre-clip line corners").to_string(),
+        SvgFeature::NestedPattern => tl!("patterns nested deeper than four levels").to_string(),
+        other => other.name().to_string(),
     }
 }
 

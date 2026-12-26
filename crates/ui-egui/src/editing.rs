@@ -285,7 +285,7 @@ impl PdfCraftApp {
             _ => Vec::new(),
         };
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
-        match self.session.apply(id, edit.clone()) {
+        match self.apply_in_session(id, &edit) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
                 let info = &doc.info;
