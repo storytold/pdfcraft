@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ken Mantle (KenM76)
 // SPDX-License-Identifier: MIT
 //
-// Adapted from pdfcer `crates/pdfcer-core/src/redact_vector.rs` (`cut_path`, commit
+// Adapted from pdfcer `crates/pdfce-core/src/redact_vector.rs` (`cut_path`, commit
 // 194b3a1fc7f1ecb1501e48c8adcadb72a7e0efa7, MIT, same author), narrowed from subtracting a region
 // to intersecting with the one kept rectangle.
 
@@ -10,9 +10,16 @@
 //! The work is done in the path's own user space against the area's quad there, so a rotated or
 //! skewed matrix needs nothing special. Fills are clipped polygon by polygon (exact for nonzero and
 //! even-odd). Strokes are cut at the centreline: lines at the crossing, curves flattened first
-//! unless they lie wholly inside. Not carried over: the ink of a stroke whose centreline is just
-//! outside the edge, the shape of a join or cap at the cut, and a dash pattern's phase (it starts
-//! afresh at each cut). A path that can't be cut safely is given back as `None` to be removed.
+//! unless they lie wholly inside. Every point of the path's own operators outside the area leaves
+//! the file, including a lone `m`, the points of an operator that has no current point, and those
+//! of a path that only clips.
+//!
+//! Not carried over: the ink of a stroke whose centreline is outside the edge but whose width
+//! reaches in (it is dropped), the shape of a join or cap at the cut (a round cap's points are
+//! not added), a dash pattern's phase (it starts afresh at each cut), and the pairing of a fill
+//! and a stroke from one `B`/`b` (they are written as an `f` and an `S`). A path that can't be
+//! cut safely is given back as `None` to be removed. The flattened points one page may cost are
+//! counted across all its paths and forms, through the budget the caller passes.
 
 mod geom;
 
@@ -31,6 +38,16 @@ pub(super) struct Cut {
     pub(super) ops: Vec<Op>,
     /// Whether anything had to be cut; if not, the original path stays as it was.
     pub(super) changed: bool,
+    /// Whether a fill, and a stroke, survive in `ops`.
+    pub(super) fills: bool,
+    pub(super) strokes: bool,
+}
+
+/// What a path's operators describe: its subpaths with something to paint, and the points that
+/// have nothing to paint (a lone `m`, a move closed at once, a segment with no current point).
+struct Parsed {
+    subs: Vec<Sub>,
+    stray: Vec<P>,
 }
 
 struct Sub {
@@ -93,56 +110,80 @@ fn segment(op: &Op, cur: P) -> Option<Seg> {
     })
 }
 
-fn flush(subs: &mut Vec<Sub>, open: &mut Option<Sub>) {
-    if let Some(s) = open.take().filter(|s| !s.segs.is_empty()) {
-        subs.push(s);
+fn flush(parsed: &mut Parsed, open: &mut Option<Sub>) {
+    if let Some(s) = open.take() {
+        if s.segs.is_empty() {
+            parsed.stray.push(s.start);
+        } else {
+            parsed.subs.push(s);
+        }
     }
 }
 
+/// Every point an operator names, for one that is dropped.
+fn all_points(op: &Op) -> Option<Vec<P>> {
+    if !op.operands.len().is_multiple_of(2) {
+        return None;
+    }
+    (0..op.operands.len()).step_by(2).map(|i| point(op, i)).collect()
+}
+
 /// The path's subpaths; `None` for anything that is not plain path construction.
-fn parse(body: &[Op]) -> Option<Vec<Sub>> {
+fn parse(body: &[Op]) -> Option<Parsed> {
     if body.len() > MAX_OPS {
         return None;
     }
-    let (mut subs, mut open, mut cur) = (Vec::new(), None::<Sub>, (0.0, 0.0));
+    let mut parsed = Parsed { subs: Vec::new(), stray: Vec::new() };
+    let (mut open, mut cur) = (None::<Sub>, None::<P>);
     for op in body {
         match op.op.as_slice() {
             b"m" => {
-                flush(&mut subs, &mut open);
+                flush(&mut parsed, &mut open);
                 if op.operands.len() != 2 {
                     return None;
                 }
-                cur = point(op, 0)?;
-                open = Some(Sub { start: cur, segs: Vec::new(), closed: false });
+                let at = point(op, 0)?;
+                cur = Some(at);
+                open = Some(Sub { start: at, segs: Vec::new(), closed: false });
             }
             b"l" | b"c" | b"v" | b"y" => {
-                let (from, seg) = (cur, segment(op, cur)?);
-                cur = seg.end();
+                let Some(from) = cur else {
+                    // With no current point there is nothing to draw from, and drawing from the
+                    // origin would add ink.
+                    parsed.stray.extend(all_points(op)?);
+                    continue;
+                };
+                let seg = segment(op, from)?;
+                cur = Some(seg.end());
                 open.get_or_insert_with(|| Sub { start: from, segs: Vec::new(), closed: false }).segs.push(seg);
             }
             b"h" => {
-                if let Some(mut s) = open.take().filter(|s| !s.segs.is_empty()) {
-                    s.closed = true;
-                    cur = s.start;
-                    subs.push(s);
+                if let Some(mut s) = open.take() {
+                    cur = Some(s.start);
+                    if s.segs.is_empty() {
+                        parsed.stray.push(s.start);
+                    } else {
+                        s.closed = true;
+                        parsed.subs.push(s);
+                    }
                 }
             }
             b"re" => {
-                flush(&mut subs, &mut open);
+                flush(&mut parsed, &mut open);
                 if op.operands.len() != 4 {
                     return None;
                 }
                 let (x, y, w, h) = (operand(op, 0)?, operand(op, 1)?, operand(op, 2)?, operand(op, 3)?);
                 let segs = vec![Seg::Line((x + w, y)), Seg::Line((x + w, y + h)), Seg::Line((x, y + h))];
-                subs.push(Sub { start: (x, y), segs, closed: true });
-                cur = (x, y);
+                parsed.subs.push(Sub { start: (x, y), segs, closed: true });
+                cur = Some((x, y));
             }
             b"W" | b"W*" => {}
             _ => return None,
         }
     }
-    flush(&mut subs, &mut open);
-    Some(subs)
+    flush(&mut parsed, &mut open);
+    Some(parsed)
 }
 
 fn real(p: P) -> Vec<Object> {
@@ -351,38 +392,68 @@ impl Ctx {
     }
 }
 
-fn paint_ops(out: &mut Vec<Op>, path: Vec<Op>, paint: &str) {
-    if !path.is_empty() {
-        out.extend(path);
-        out.push(Op::new(paint, vec![]));
+/// Writes `path` and `paint`; whether anything was written.
+fn paint_ops(out: &mut Vec<Op>, path: Vec<Op>, paint: &str) -> bool {
+    if path.is_empty() {
+        return false;
     }
+    out.extend(path);
+    out.push(Op::new(paint, vec![]));
+    true
+}
+
+/// The clip to `keep`, in the user space of `ctm`, with each corner inside it; `None` when the
+/// space has no inverse.
+pub(super) fn clip_ops(keep: [f64; 4], ctm: &Matrix) -> Option<Vec<Op>> {
+    let q = Quad::new(keep, ctm)?;
+    let inverse = ctm.invert()?;
+    let corners = [(keep[0], keep[1]), (keep[2], keep[1]), (keep[2], keep[3]), (keep[0], keep[3])];
+    let mut ops = Vec::new();
+    for (i, (x, y)) in corners.iter().enumerate() {
+        ops.push(Op::new(if i == 0 { "m" } else { "l" }, real(q.settle(inverse.apply(*x, *y))?)));
+    }
+    ops.extend(["h", "W", "n"].map(|o| Op::new(o, vec![])));
+    Some(ops)
+}
+
+/// A one-point path inside the area: a clip made of it has no area.
+pub(super) fn anchor(keep: [f64; 4], ctm: &Matrix) -> Option<Op> {
+    Some(Op::new("m", real(Quad::new(keep, ctm)?.anchor()?)))
 }
 
 /// `body` painted by `op`, cut to `keep` (page space, with `ctm` mapping the path's space to it).
+/// `points` is what the page has spent of its flattened-point allowance, and is updated.
 /// `None` when it can't be cut safely.
-pub(super) fn cut(keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: bool) -> Option<Cut> {
-    let paint = paint_of(op)?;
-    let subs = parse(body)?;
+pub(super) fn cut(keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: bool, points: &mut usize) -> Option<Cut> {
     let q = Quad::new(keep, ctm)?;
-    let mut ctx = Ctx { tol: q.tolerance(), q, changed: false, points: 0 };
-    let mut ops = Vec::new();
+    let mut ctx = Ctx { tol: q.tolerance(), q, changed: false, points: *points };
+    let result = cut_in(&mut ctx, keep, ctm, body, op, clips);
+    *points = ctx.points;
+    result
+}
+
+fn cut_in(ctx: &mut Ctx, keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: bool) -> Option<Cut> {
+    let paint = paint_of(op)?;
+    let Parsed { subs, stray } = parse(body)?;
+    ctx.changed = stray.iter().any(|p| !ctx.q.holds(*p));
+    let (mut ops, mut fills, mut strokes) = (Vec::new(), false, false);
     if paint.fill.is_none() && !paint.stroke && !clips {
         // A path that paints and clips nothing has no effect; none of it is kept.
-        return Some(Cut { ops, changed: true });
+        return Some(Cut { ops, changed: true, fills, strokes });
     }
     if let Some(even_odd) = paint.fill {
         let mut path = Vec::new();
         for s in &subs {
             ctx.fill_sub(s, &mut path)?;
         }
-        paint_ops(&mut ops, path, if even_odd { "f*" } else { "f" });
+        fills = paint_ops(&mut ops, path, if even_odd { "f*" } else { "f" });
     }
     if paint.stroke {
         let mut path = Vec::new();
         for s in &subs {
             ctx.stroke_sub(s, paint.close, &mut path)?;
         }
-        paint_ops(&mut ops, path, "S");
+        strokes = paint_ops(&mut ops, path, "S");
     }
     if clips {
         let mut path = Vec::new();
@@ -391,12 +462,12 @@ pub(super) fn cut(keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: boo
         }
         if path.is_empty() {
             // Moving without drawing gives the clip no area.
-            path.push(Op::new("m", real((0.0, 0.0))));
+            path.push(anchor(keep, ctm)?);
         }
         let rule = if body.iter().any(|o| o.is("W*")) { "W*" } else { "W" };
         ops.extend(path);
         ops.push(Op::new(rule, vec![]));
         ops.push(Op::new("n", vec![]));
     }
-    Some(Cut { ops, changed: ctx.changed })
+    Some(Cut { ops, changed: ctx.changed, fills, strokes })
 }

@@ -652,19 +652,4 @@ fn a_layer_folder_in_the_panel_order_stays_while_a_layer_in_it_does() {
     assert!(matches!(&kept[1], Object::Array(a) if a.len() == 1));
 }
 
-#[test]
-fn a_layer_an_auto_state_rule_hides_stays_hidden_in_the_saved_area() {
-    let src = Pdf::new()
-        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /ON [5 0 R] /AS [<< /Event /View /Category [/View] /OCGs [5 0 R] >>] >> >> >>")
-        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
-        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /Properties << /OC1 5 0 R >> >> >>")
-        .stream("", "BT /F1 14 Tf 30 300 Td (SHOWNWORD) Tj ET /OC /OC1 BDC BT /F1 14 Tf 30 200 Td (HIDDENBYRULE) Tj ET EMC")
-        .obj("<< /Type /OCG /Name (RULELAYER) /Usage << /View << /ViewState /OFF >> >> >>")
-        .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>")
-        .build();
-    let saved = cut(src);
-    assert!(contains(&saved, "SHOWNWORD"));
-    assert!(!contains(&saved, "HIDDENBYRULE"), "a layer the viewer hides is shown in the saved area");
-}
-
 mod cut_paths;

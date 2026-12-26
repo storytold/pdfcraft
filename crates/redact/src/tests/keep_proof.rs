@@ -1,0 +1,33 @@
+// Copyright (c) 2026 Ken Mantle (KenM76)
+// SPDX-License-Identifier: MIT
+
+//! The proof of a kept area looks at every point of every path, painted or not.
+
+use super::*;
+
+const AREA: [f64; 4] = [20.0, 20.0, 200.0, 280.0];
+
+/// The proof of `AREA` kept from a page, once its content is replaced by `content`.
+fn proof_of(content: &str) -> Proof {
+    let mut doc = one_page(b"0 g 30 30 40 40 re f", "", vec![]);
+    let (_, snapshot) = keep_only(&mut doc, 0, AREA).unwrap();
+    let page = pdfcraft_model::page_at(&doc, 0).unwrap();
+    let new = doc.add(Object::Stream(Stream::flate(Dict::new(), content.as_bytes())));
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(new))).unwrap();
+    snapshot.prove(&doc, None, &ProofOptions::default())
+}
+
+#[test]
+fn a_point_outside_is_found_in_a_path_whatever_becomes_of_it() {
+    for (what, content) in [
+        ("a path that paints nothing", "0 g 30 30 m 233.5 100 l n"),
+        ("a lone move before a clip", "q 233.5 100 m 30 30 40 40 re W n Q"),
+        ("a lone move before a fill", "0 g 233.5 100 m 30 30 40 40 re f"),
+        ("a fill with no area", "0 g 30 30 m 233.5 100 l f"),
+        ("a line", "0 G 30 30 m 233.5 30 l S"),
+    ] {
+        assert!(!proof_of(content).passed(), "{what} was not found");
+    }
+    let inside = proof_of("0 g 30 30 m 90 90 l n 30 30 40 40 re f q 30 30 m W n Q");
+    assert!(inside.passed(), "paths inside are not findings: {:?}", inside.failures);
+}

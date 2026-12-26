@@ -34,9 +34,10 @@ pub(super) struct Geo<'a> {
     pub(super) doc: &'a Document,
     pub(super) ctx: &'a Ctx,
     pub(super) regions: &'a [[f64; 4]],
-    /// Whether the regions are what surrounds a kept area. A shading there was given a clip to
-    /// the area, so its clip box is believed; under a mark every unclipped shading counts.
-    keeps: bool,
+    /// The kept area, when the regions are what surrounds it. A shading there was given a clip to
+    /// the area, so its clip box is believed; under a mark every unclipped shading counts. Every
+    /// point of every path, painted or not, must lie inside it.
+    keep: Option<[f64; 4]>,
     pub(super) found: Vec<(usize, Finding)>,
     /// What `found` already holds: each finding is recorded once per region, so a page that
     /// paints thousands of times cannot grow the report (or the memory) with repeats.
@@ -47,11 +48,11 @@ pub(super) struct Geo<'a> {
 
 /// What still paints inside `regions` on a page of the output (the overlay boxes excepted):
 /// images with pixels there, paths and shadings not clipped away from there.
-pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx, keeps: bool) -> Vec<(usize, Finding)> {
+pub(super) fn check_geometry(doc: &Document, page: &Dict, regions: &[[f64; 4]], ctx: &Ctx, keep: Option<[f64; 4]>) -> Vec<(usize, Finding)> {
     let unverifiable = |why: &'static str| (0..regions.len()).map(|i| (i, Finding::Unverifiable(why))).collect();
     // The redaction boxes are painted on purpose.
     let Ok(data) = page_content(doc, page, ctx, true) else { return unverifiable("the page content can't be read in full") };
-    let mut geo = Geo { doc, ctx, regions, keeps, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
+    let mut geo = Geo { doc, ctx, regions, keep, found: Vec::new(), reported: HashSet::new(), searched: HashSet::new() };
     let res = page.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     geo.run(&data, &res, Gs { ctm: Matrix::IDENTITY, holes: Vec::new(), clip: None }, 0);
     geo.appearances(page, &res);
@@ -180,9 +181,9 @@ impl Geo<'_> {
                     }
                 }
                 b"sh" => {
-                    let shown = gs.clip.filter(|_| self.keeps).unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
+                    let shown = gs.clip.filter(|_| self.keep.is_some()).unwrap_or([f64::MIN, f64::MIN, f64::MAX, f64::MAX]);
                     for i in 0..self.regions.len() {
-                        if (!self.keeps || self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01))) && self.unclipped(i, shown, &gs) {
+                        if (self.keep.is_none() || self.regions.get(i).is_some_and(|r| overlaps(*r, shown, 0.01))) && self.unclipped(i, shown, &gs) {
                             self.report(i, Finding::Shading);
                         }
                     }
@@ -226,6 +227,13 @@ impl Geo<'_> {
                 Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
             })
         });
+        if let Some(keep) = self.keep
+            && pts.iter().any(|&(u, v)| !contains(keep, [u, v, u, v], 0.0))
+        {
+            // A point alone paints nothing and a line has no area, so the strips never see them;
+            // a clip or an unpainted path still has the point in the file.
+            self.report(0, Finding::Path);
+        }
         if o != b"n"
             && let Some(b) = bbox
         {

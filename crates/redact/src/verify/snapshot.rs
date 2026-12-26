@@ -35,8 +35,8 @@ pub(super) struct PageSnap {
 
 /// What redaction is about to remove, recorded before it does.
 pub struct Snapshot {
-    /// Whether everything around one area is cut, rather than what marks cover.
-    keeps: bool,
+    /// The one area everything around which is cut, rather than what marks cover.
+    keep: Option<[f64; 4]>,
     regions: Vec<RegionSnap>,
     pages: BTreeMap<usize, PageSnap>,
     needles: Vec<Needle>,
@@ -185,7 +185,7 @@ impl Snapshot {
         for (n, allow) in needles.iter_mut().zip(name_allow) {
             n.name_allowance = allow.unwrap_or(0);
         }
-        Ok(Snapshot { keeps: keep.is_some(), regions, pages, needles, problems, src: (src_text, src_raw), names, overlay: HashSet::new() })
+        Ok(Snapshot { keep, regions, pages, needles, problems, src: (src_text, src_raw), names, overlay: HashSet::new() })
     }
 
     /// Tell the proof which streams this run created to draw the redaction boxes and labels
@@ -342,7 +342,7 @@ impl Snapshot {
                     }
                 }
             }
-            for (k, f) in check_geometry(out, &page.dict, &rects, ctx, self.keeps) {
+            for (k, f) in check_geometry(out, &page.dict, &rects, ctx, self.keep) {
                 if let Some(&i) = idx.get(k) {
                     findings.entry(i).or_default().push(f);
                 }

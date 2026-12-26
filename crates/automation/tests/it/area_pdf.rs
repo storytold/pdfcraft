@@ -271,3 +271,34 @@ fn a_client_is_told_that_saving_an_area_can_replace_a_file() {
     assert!(tool.destructive, "so the tool says it can");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_shape_across_the_edge_is_cut_there_and_leaves_no_coordinate_from_outside() {
+    // The block runs from x = 150 to 357.5, across the area's edge at 200; a stray move sits beyond it.
+    let content = "0 0.6 0 rg 150 100 207.5 60 re f\n0 g 391.25 391.5 m 40 40 20 20 re f\n";
+    let crossing = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> >>")
+        .obj(pdfcraft_testkit::stream_obj("", content.as_bytes()))
+        .build();
+    let dir = workdir("crossing");
+    std::fs::write(dir.join("in.pdf"), crossing).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_export_area_pdf", json!({ "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "area.pdf" }));
+    let saved = recoverable(&std::fs::read(dir.join("area.pdf")).unwrap());
+    for outside in [&b"357.5"[..], b"391.25", b"391.5"] {
+        assert!(!has(&saved, outside), "{} is still in the saved file", String::from_utf8_lossy(outside));
+    }
+    let out = ok(&mut a, "doc_open", json!({ "path": "area.pdf" }))["doc"].as_u64().unwrap();
+    let (sw, _, src) = pixels(&mut a, doc);
+    let (w, h, got) = pixels(&mut a, out);
+    let differing = (0..h)
+        .flat_map(|y| (0..w).map(move |x| (x, y)))
+        .filter(|&(x, y)| src[((y + 20) * sw + x + 20) * 4..][..4] != got[(y * w + x) * 4..][..4])
+        .count();
+    assert_eq!(differing, 0, "the part inside is drawn as it was");
+    assert!(got.as_chunks::<4>().0.iter().any(|p| p[..3] != [255, 255, 255]), "something is drawn");
+    let _ = std::fs::remove_dir_all(&dir);
+}
