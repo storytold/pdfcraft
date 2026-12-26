@@ -43,6 +43,8 @@ pub struct FieldChange {
     /// This value came from a Calculate script or a `field.value` assignment; redraw it through
     /// the field's Format script.
     pub formatted: bool,
+    /// A new text limit, or `Some(None)` to clear it.
+    pub max_len: Option<Option<usize>>,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
@@ -256,6 +258,16 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// Set the limit before a simultaneous value assignment, which may need the extra room.
+fn apply_char_limit(doc: &mut Document, f: &Field, change: &FieldChange) -> Result<(), FormError> {
+    let Some(limit) = change.max_len else { return Ok(()) };
+    if f.kind != FieldKind::Text || f.has(flags::FILE_SELECT) {
+        return Err(FormError::Invalid("charLimit needs a text field without file selection".into()));
+    }
+    crate::author::set_props_object(doc, &change.name, f.obj, &crate::FieldProps { max_len: Some(limit), ..Default::default() })?;
+    Ok(())
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -289,6 +301,7 @@ pub(crate) fn apply_changes(
 
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        apply_char_limit(doc, f, c)?;
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {
@@ -315,11 +328,14 @@ pub(crate) fn apply_changes(
             };
             if let Some(value) = value {
                 let mut tmp = f.clone();
+                tmp.max_len = c.max_len.unwrap_or(f.max_len);
                 tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
-                tmp.actions = Default::default();
+                let actions = std::mem::take(&mut tmp.actions);
                 crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
                 if c.formatted {
-                    crate::redraw_calculated_value(doc, f, v, scripts)?;
+                    tmp.flags = f.flags;
+                    tmp.actions = actions;
+                    crate::redraw_calculated_value(doc, &tmp, v, scripts)?;
                 }
             }
         }

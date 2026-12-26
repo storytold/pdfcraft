@@ -98,6 +98,24 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
     };
     let num_items = getter!(ctx, n, |f, _c| JsValue::from(f.options.len() as f64));
     let char_limit = getter!(ctx, n, |f, _c| JsValue::from(f.char_limit.unwrap_or(0) as f64));
+    let char_limit_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let limit = arg(args, 0).to_number(c)?;
+            if !(0.0..=f64::from(i32::MAX)).contains(&limit) || limit.fract() != 0.0 {
+                return Err(error("charLimit must be a non-negative integer"));
+            }
+            let field = read(c, name)?;
+            if field.kind != FieldType::Text || field.file_select {
+                return Err(error("charLimit needs a text field without file selection"));
+            }
+            if field.comb && limit == 0.0 {
+                return Err(error("a comb needs a positive charLimit"));
+            }
+            write(c, name, |f| f.char_limit = (limit > 0.0).then_some(limit as usize))?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let export_values = getter!(ctx, n, |f, c| {
         let vals: Vec<JsValue> = f.options.iter().map(|o| s(&o.0)).collect();
         JsArray::from_iter(vals, c).into()
@@ -385,7 +403,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("display"), Some(display_get), Some(display_set), rw)
         .accessor(js_string!("hidden"), Some(hidden_get), Some(hidden_set), rw)
         .accessor(js_string!("numItems"), Some(num_items), None, rw)
-        .accessor(js_string!("charLimit"), Some(char_limit), None, rw)
+        .accessor(js_string!("charLimit"), Some(char_limit), Some(char_limit_set), rw)
         .accessor(js_string!("exportValues"), Some(export_values), None, rw)
         .accessor(js_string!("currentValueIndices"), Some(indices), None, rw)
         .accessor(js_string!("textColor"), Some(text_color_get), Some(text_color_set), rw)

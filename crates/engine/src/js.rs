@@ -323,6 +323,8 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
     s.char_limit = f.max_len;
+    s.comb = f.has(pdfcraft_forms::flags::COMB);
+    s.file_select = f.has(pdfcraft_forms::flags::FILE_SELECT);
     s.options = match f.kind {
         FieldKind::CheckBox | FieldKind::Radio => f.widgets.iter().filter_map(|w| w.on_state.clone()).map(|o| (o.clone(), o)).collect(),
         _ => f.options.clone(),
@@ -413,6 +415,7 @@ fn changes(
                     .map(|id| pdfcraft_cos::ObjRef::new((id >> 16) as u32, id as u16)),
                 value: (a.value != b.value).then(|| a.value.clone()),
                 formatted: a.value != b.value && formatted.contains(&a.name),
+                max_len: (a.char_limit != b.char_limit).then_some(a.char_limit),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
                 display: (a.display != b.display).then_some(a.display),
@@ -430,6 +433,7 @@ fn changes(
                 actions: a.actions.clone(),
             };
             (c.value.is_some()
+                || c.max_len.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
                 || c.display.is_some()
@@ -494,6 +498,7 @@ impl JsRunner {
             let stale = |state: &pdfcraft_js::FieldState, field: &Field| {
                 state.name != field.name
                     || state.value != field.value
+                    || state.char_limit != field.max_len
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
             };
@@ -502,6 +507,7 @@ impl JsRunner {
                     if stale(state, field) {
                         state.name.clone_from(&field.name);
                         state.value.clone_from(&field.value);
+                        state.char_limit = field.max_len;
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
                     }
@@ -526,6 +532,7 @@ impl JsRunner {
                 let mut state = template.clone();
                 state.name.clone_from(&field.name);
                 state.value.clone_from(&field.value);
+                state.char_limit = field.max_len;
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
                 state
@@ -1257,6 +1264,7 @@ impl Session {
                 object: _,
                 value: _,
                 formatted: _,
+                max_len,
                 read_only,
                 required,
                 display,
@@ -1273,7 +1281,8 @@ impl Session {
                 options,
                 actions,
             } = c;
-            read_only.is_some()
+            max_len.is_some()
+                || read_only.is_some()
                 || required.is_some()
                 || display.is_some()
                 || rect.is_some()

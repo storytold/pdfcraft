@@ -7592,6 +7592,27 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn scripted_char_limit_is_undoable_and_survives_reopening() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let limit = |s: &Session, id| s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().max_len;
+    let set = "var f = getField('price'); f.charLimit = 5; event.value = f.charLimit;";
+    let result = s.run_javascript(id, set, Some("go")).unwrap();
+    assert_eq!(result.error, None);
+    assert_eq!(result.result.as_deref(), Some("5"));
+    assert_eq!(limit(&s, id), Some(5));
+    s.undo(id).unwrap();
+    assert_eq!(limit(&s, id), None);
+    s.run_javascript(id, set, Some("go")).unwrap();
+    let saved = s.save_bytes(id).unwrap();
+    let again = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(limit(&s, again), Some(5));
+    s.run_javascript(again, "var p = getField('price'); p.charLimit = 0; p.value = '123456';", None).unwrap();
+    assert_eq!(s.get(again).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["123456"]);
+    assert_eq!(limit(&s, again), None);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]
@@ -16416,6 +16437,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('total').charLimit = 5;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

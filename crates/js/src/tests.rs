@@ -195,6 +195,28 @@ fn keystroke_scripts_see_the_change() {
 }
 
 #[test]
+fn scripted_char_limit_rejects_invalid_writes_and_keeps_existing_text() {
+    let event = Event::field("Mouse Up", "agree", "");
+    let out = go("var f = getField('zip'); f.charLimit = 3; event.value = f.charLimit;", &event);
+    assert_eq!(out.error, None);
+    assert_eq!(out.value, "3");
+    assert_eq!(out.changed[0].char_limit, Some(3));
+    assert_eq!(out.changed[0].value, ["02134"]);
+    let mut restricted = fields();
+    restricted[0].comb = true;
+    restricted[0].char_limit = Some(5);
+    restricted[1].file_select = true;
+    for script in ["getField('price').charLimit = 0;", "getField('qty').charLimit = 5;"] {
+        let out = run(script, &event, &doc(), &restricted, &[], Limits::default());
+        assert!(out.error.is_some() && out.changed.is_empty(), "{script}");
+    }
+    for (field, value) in [("size", "5"), ("qty", "-1"), ("qty", "2.5"), ("qty", "NaN"), ("qty", "Infinity"), ("qty", "1e20")] {
+        let out = go(&format!("getField('{field}').charLimit = {value};"), &event);
+        assert!(out.error.is_some() && out.changed.is_empty(), "{field} {value}");
+    }
+}
+
+#[test]
 fn scripts_change_other_fields_and_their_properties() {
     let o = go(
         "var t = getField('total'); t.value = 99; t.readonly = true; t.display = display.hidden; \
