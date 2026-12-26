@@ -5096,6 +5096,36 @@ fn accessibility_tags_reads_table_attributes_from_classes() {
     );
 }
 
+/// #10160: clearing a table summary or header scope a structure class gives the tag fails, and
+/// leaves every tag's listing as it was, instead of reporting a clear the listing contradicts.
+#[test]
+fn clearing_a_table_attribute_given_by_a_class_fails() {
+    let dir = workdir("a11y-clear-class-attribute");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /MarkInfo << /Marked true >> /StructTreeRoot 4 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>",
+        "<< /Type /StructTreeRoot /K [5 0 R 6 0 R] /ClassMap << /Shared << /O /Table /Summary (Opening hours) >> /Header << /O /Table /Scope /Column >> >> >>",
+        "<< /Type /StructElem /S /Table /P 4 0 R /K 7 0 R /C /Shared >>",
+        "<< /Type /StructElem /S /Table /P 4 0 R /C /Shared >>",
+        "<< /Type /StructElem /S /TR /P 5 0 R /K [8 0 R 9 0 R] >>",
+        "<< /Type /StructElem /S /TH /P 7 0 R /C /Header >>",
+        "<< /Type /StructElem /S /TH /P 7 0 R /A << /O /Table /Scope /Row >> >>",
+    ]);
+    std::fs::write(dir.join("classed-table.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let fd = ok(&mut a, "doc_open", json!({ "path": "classed-table.pdf" }))["doc"].as_u64().unwrap();
+    let before = ok(&mut a, "accessibility_tags", json!({ "doc": fd }));
+    for (object, property) in [(5, "summary"), (8, "scope")] {
+        let cleared = a.call("accessibility_set_tag_property", &json!({ "doc": fd, "object": object, "generation": 0, "property": property }));
+        assert!(matches!(cleared, Err(ToolError::Failed(_))), "clearing a class's {property} must fail: {cleared:?}");
+    }
+    assert_eq!(ok(&mut a, "accessibility_tags", json!({ "doc": fd })), before, "a refused clear changes no tag");
+    let cleared = ok(&mut a, "accessibility_set_tag_property", json!({ "doc": fd, "object": 9, "generation": 0, "property": "scope" }));
+    let th = cleared["tags"].as_array().unwrap().iter().find(|tag| tag["object"] == 9).unwrap();
+    assert!(th["scope"].is_null(), "a tag's own scope still clears: {th}");
+}
+
 /// A table's summary and a header cell's scope are set through `accessibility_set_tag_property`
 /// (#4103, #4104): the summary clears the table-summary finding, both are listed with the tags,
 /// undone, and saved.
