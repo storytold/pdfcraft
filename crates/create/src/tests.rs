@@ -1658,6 +1658,26 @@ fn tiff_pages_are_decoded_within_a_total_budget() {
     assert!(image_xobject(&mut doc, "t.tif", &tif).is_ok(), "the unreadable last page is never decoded");
 }
 
+/// A scan whose copy stopped partway names a next page the file doesn't hold. It is refused, not made
+/// into a PDF without its last pages; an image that needs only the first page still reads it.
+#[test]
+fn a_tiff_cut_short_is_refused_rather_than_losing_its_last_pages() {
+    let whole = gray_tiff(3, false);
+    let third = usize::try_from(craft_image_codecs::tiff_info(&whole).unwrap().pages[2].ifd_offset).unwrap();
+    let cut = whole[..third].to_vec();
+    assert_eq!(tiff_pages("scan.tif", &cut, 2).unwrap().len(), 2, "the first two pages are whole");
+    let refused = from_images(&[("scan.tif".into(), cut.clone())]).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(refused.contains("scan.tif") && refused.contains("after page 2"), "{refused:?}");
+    assert!(image_xobject(&mut Document::new_empty(), "scan.tif", &cut).is_ok());
+
+    // A last page that points back to the first loses nothing: all three are made.
+    let mut looped = whole;
+    let end = looped.len() - 4;
+    let first: [u8; 4] = looped[4..8].try_into().unwrap();
+    looped[end..].copy_from_slice(&first);
+    assert_eq!(pages(&from_images(&[("scan.tif".into(), looped)]).unwrap()).len(), 3);
+}
+
 /// A one-pixel GIF on a `w`×`h` logical screen: the decoder paints it on a canvas that size.
 fn gif_on_screen(w: u16, h: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();
