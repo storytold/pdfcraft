@@ -1,4 +1,4 @@
-use std::cell::OnceCell;
+use std::cell::RefCell;
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
@@ -19,8 +19,8 @@ pub(super) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             .map(|pattern| (pattern, data_date_letters(f)));
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
-            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date, labelled: OnceCell::new() };
-        src.value = src.shown(data_value(data, &src.path));
+            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), date, labelled: RefCell::new(None) };
+        src.value = src.shown(src.data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
     out
@@ -35,10 +35,10 @@ pub(super) struct EmbedSource<'t> {
     pub(super) value: String,
     /// A date field's display pattern and data pattern.
     date: Option<(String, Option<String>)>,
-    /// A list's `value` with its saved values shown as labels, as far as one text block takes
-    /// of it ([`crate::text::MAX_EMBEDDED`]): made once, on the first embed, so a long saved
+    /// A list's `value` with its saved values shown as labels, as far as the largest budget an
+    /// embed has asked (the budget is kept with it): made on the first embed, so a long saved
     /// value is not scanned again for each span that embeds the field.
-    labelled: OnceCell<String>,
+    labelled: RefCell<Option<(String, usize)>>,
 }
 
 /// Saved choices in display order. The first matching saved value wins; a saved value with no
@@ -104,11 +104,28 @@ impl<'t> ChoiceLabels<'t> {
 
 impl EmbedSource<'_> {
     /// The first instance's value as a list shows it, cut to `max` bytes; `None` for a field
-    /// that is not a list with saved values.
-    pub(super) fn first_labelled(&self, max: usize) -> Option<&str> {
+    /// that is not a list with saved values. What is kept is no more than the largest `max`
+    /// asked so far: a later ask for more than a cut result holds makes it again.
+    pub(super) fn first_labelled(&self, max: usize) -> Option<String> {
         let labels = self.labels.as_ref()?;
-        let all = self.labelled.get_or_init(|| labels.display(&self.value, crate::text::MAX_EMBEDDED));
-        Some(crate::text::prefix(all, max))
+        let max = max.min(crate::text::MAX_EMBEDDED);
+        let mut kept = self.labelled.borrow_mut();
+        // A result shorter than the budget it was made for was not cut.
+        let enough = kept.as_ref().is_some_and(|(all, budget)| max <= all.len() || all.len() < *budget);
+        if !enough {
+            *kept = Some((labels.display(&self.value, max), max));
+        }
+        kept.as_ref().map(|(all, _)| crate::text::prefix(all, max).to_string())
+    }
+
+    /// The value the data holds at `path` for this field, unless it is blank: a list's saved
+    /// values keep their spaces (they may be part of a saved value; [`ChoiceLabels`] tries them
+    /// as written first), only the line endings around them go; any other value is trimmed.
+    pub(super) fn data_value(&self, data: Option<&DataNode>, path: &DataPath) -> Option<String> {
+        if self.labels.is_none() {
+            return data_value(data, path);
+        }
+        data.and_then(|d| d.value_at(path)).filter(|t| !t.trim().is_empty()).map(|t| t.trim_matches(['\r', '\n']).to_string())
     }
 
     /// What the field shows for the data's value `data` (the default without one).

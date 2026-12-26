@@ -110,9 +110,9 @@ impl Layouter<'_> {
                     let at = super::common::instance_path(&src.path, &data_path(self.tpl, scope));
                     if at == src.path {
                         // A list's labels are made once, not for each span that embeds it.
-                        src.first_labelled(max).unwrap_or_else(|| text::prefix(&src.value, max)).to_string()
+                        src.first_labelled(max).unwrap_or_else(|| text::prefix(&src.value, max).to_string())
                     } else {
-                        let shown = src.shown(super::common::data_value(self.data, &at));
+                        let shown = src.shown(src.data_value(self.data, &at));
                         match &src.labels {
                             Some(labels) => labels.display(&shown, max),
                             None => text::prefix(&shown, max).to_string(),

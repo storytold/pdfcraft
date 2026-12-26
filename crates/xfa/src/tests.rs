@@ -340,9 +340,32 @@ fn embedded_choices_show_labels_for_each_row_and_the_template_default() {
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
     let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
+    // Spans are in layout order, so what follows each "Pick" is that row's text.
+    let rendered = form.pages.iter().flat_map(texts).collect::<Vec<_>>().join("|");
+    let rows: Vec<&str> = rendered.split("Pick").skip(1).collect();
+    assert_eq!(rows.len(), 3, "{rendered}");
+    assert!(rows[0].contains("Red") && rows[0].contains("other") && !rows[0].contains("Blue"), "{rendered}");
+    for row in &rows[1..] {
+        assert!(row.contains("Blue") && !row.contains("Red") && !row.contains("other"), "{rendered}");
+    }
+}
+
+/// A saved value with spaces keeps them for the lookup, as the static field does: the data's
+/// `Y ` names the second item, not the first.
+#[test]
+fn embedded_choice_matches_a_saved_value_with_spaces_from_the_data() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb"><field name="pick" id="pick" presence="hidden"><ui><choiceList/></ui>
+<items><text>Plain</text><text>Spaced</text></items><items save="1"><text>Y</text><text>Y </text></items></field>
+<draw w="4in" h="1in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+<p>Pick <span xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xfa:embed="#pick"/> end</p>
+</body></exData></value></draw></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><pick>Y </pick></form></xfa:data></xfa:datasets></xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    let form = crate::layout::layout(&tpl, Some(&data)).unwrap();
     let rendered = form.pages.iter().flat_map(texts).collect::<String>();
-    assert!(rendered.contains("Pick Red") && rendered.contains("other"), "{rendered}");
-    assert_eq!(rendered.matches("Pick Blue").count(), 2, "{rendered}");
+    assert!(rendered.contains("Spaced") && !rendered.contains("Plain"), "{rendered}");
 }
 
 /// Rendered text of one embedded choice field with the given saved values and template default.
