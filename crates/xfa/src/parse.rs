@@ -281,6 +281,8 @@ fn parse_common(n: XmlNode, warnings: &mut Vec<String>) -> Common {
         para: parse_para(child(n, "para")),
         col_span: n.attribute("colSpan").and_then(|c| c.trim().parse::<usize>().ok()).unwrap_or(1).clamp(1, 64),
         traversal: parse_traversal(child(n, "traversal")),
+        // Numbered once the whole template is read ([`crate::numbering`]).
+        som_index: 0,
     }
 }
 
@@ -1420,6 +1422,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         }
         apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"));
     }
+    crate::numbering::number(&mut root_sf);
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
     collect_page_roles(&root_node, &mut page_roles, 0);
@@ -1432,16 +1435,24 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
         embedded_paths: Default::default(),
         drawn_paths: Default::default(),
         cache: Default::default(),
+        numbered_by_container: false,
     };
+    (tpl.embedded_paths, tpl.drawn_paths) = text_paths(&tpl);
+    Ok((tpl, warnings))
+}
+
+/// The data paths, by name alone, of the fields rich text embeds ([`Template::embedded_paths`])
+/// and of those whose data the page draws as text ([`Template::drawn_paths`]).
+pub(crate) fn text_paths(tpl: &Template) -> (std::collections::BTreeSet<Vec<String>>, std::collections::BTreeSet<Vec<String>>) {
     let mut paths = std::collections::BTreeSet::new();
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
-    for (som, f) in crate::data::fields_with_som(&tpl) {
+    for (som, f) in crate::data::fields_with_som(tpl) {
         let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
         if !embedded && !f.draws_data_as_text() {
             continue;
         }
-        let path: Vec<String> = crate::data::data_path(&tpl, &som).into_iter().map(|(name, _)| name).collect();
+        let path: Vec<String> = crate::data::data_path(tpl, &som).into_iter().map(|(name, _)| name).collect();
         if embedded {
             paths.insert(path.clone());
         }
@@ -1449,9 +1460,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             drawn.insert(path);
         }
     }
-    tpl.embedded_paths = paths;
-    tpl.drawn_paths = drawn;
-    Ok((tpl, warnings))
+    (paths, drawn)
 }
 
 fn parse_access(a: Option<&str>) -> Option<Access> {
