@@ -565,9 +565,12 @@ fn som_name_predicate_selects_the_requested_class_and_keeps_property_steps() {
          xfa.resolveNode('$form..#field[name="styled"]').name,
          this.resolveNode('#field[name="label"]') === null,
          this.resolveNode('#field[name="plain"') === null,
-         this.resolveNode('#field[name="plain" or name="styled"]') === null].join('|')
+         this.resolveNode('#field[name="plain" or name="styled"]') === null,
+         this.resolveNode('#field[name="styled"].border[0') === null,
+         this.resolveNodes('#field[name="styled"].border[0').length,
+         xfa.resolveNode('form1.#field[name="styled"].border[0') === null].join('|')
     "#;
-    assert_eq!(eval_on(&root, script, "plain"), "1|field|draw|hidden|styled|true|true|true");
+    assert_eq!(eval_on(&root, script, "plain"), "1|field|draw|hidden|styled|true|true|true|true|0|true");
 }
 
 #[test]
