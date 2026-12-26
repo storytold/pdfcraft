@@ -80,7 +80,7 @@ impl Shared {
                     shared.insert(at.num);
                 }
                 if held || !counts.lone(doc, *head) {
-                    outside.insert(at);
+                    outside.insert(at.num);
                 }
             }
         };
