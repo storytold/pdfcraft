@@ -16,9 +16,11 @@ use pdfcraft_render::{PageInfo, PageRenderer, RenderConfig, RenderRequest, Reque
 
 #[cfg(not(target_arch = "wasm32"))]
 pub use pdfcraft_ocr::addons;
+#[cfg(not(target_arch = "wasm32"))]
+pub use pdfcraft_ocr::tesseract;
 pub use pdfcraft_ocr::{
     ConfidenceBand, DETECTION_MODEL, LANGUAGES, Line, MergeStrategy, Models, Ocr, OcrError, OcrImage, PlacedWord, RECOGNITION_MODEL, Recognizer,
-    StrategyOutcome, Word, band_for, is_suspect, lines_from_json, low_confidence,
+    StrategyOutcome, Word, band_for, find_models, is_suspect, lines_from_json, low_confidence, model_search_dirs,
 };
 pub use pdfcraft_ocr::{addon_manifest, languages};
 
@@ -34,8 +36,8 @@ pub fn validate_ocr_words<'a>(words: impl IntoIterator<Item = &'a PlacedWord>) -
 }
 
 /// Which recognition engine to use. The default is ocrs, the pure-Rust engine; "Automatic" is
-/// an ensemble — ocrs reading first, Tesseract as a second opinion, merged per the strategy —
-/// when both are available.
+/// an ensemble — ocrs reading first with Tesseract as a second opinion for English, or Tesseract /
+/// OS-native OCR for non-English — when available.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, Hash)]
 pub enum EngineChoice {
     /// The pure-Rust ocrs engine (the default).
@@ -430,7 +432,7 @@ fn models_installed_cached() -> bool {
     {
         return found;
     }
-    let found = Models::find().is_some();
+    let found = find_models().is_some();
     *slot = Some((found, Instant::now()));
     found
 }
@@ -501,7 +503,7 @@ pub fn engines_status() -> Vec<EngineStatus> {
 /// takes a location, because an agent must not choose which program runs; the tools report the
 /// default settings.)
 pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
-    let ocrs = ocrs_loaded() || Models::find().is_some();
+    let ocrs = ocrs_loaded() || find_models().is_some();
     let mut out = vec![EngineStatus { id: "ocrs", available: ocrs, why_not: (!ocrs).then(models_missing), program: None, version: None }];
     #[cfg(not(target_arch = "wasm32"))]
     {
@@ -524,7 +526,147 @@ pub fn engines_status_for(settings: &OcrSettings) -> Vec<EngineStatus> {
         let _ = settings;
         out.push(EngineStatus { id: "tesseract", available: false, why_not: Some(tesseract_unavailable()), program: None, version: None });
     }
+    if let Some(os) = pdfcraft_ocr::os_recognizer() {
+        let avail = os.available();
+        out.push(EngineStatus {
+            id: os.id(),
+            available: avail,
+            why_not: (!avail).then(|| "no OS OCR language packs are installed".into()),
+            program: None,
+            version: None,
+        });
+    }
     out
+}
+
+/// Languages supported by `engine` (`Ocrs` returns its built-in English table; `Tesseract`
+/// maps installed tessdata codes to ISO codes; `Auto` returns the union across available engines).
+pub fn languages_for_engine(engine: EngineChoice, configured_tesseract: Option<&str>) -> Vec<(String, String)> {
+    match engine {
+        EngineChoice::Ocrs => LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect(),
+        EngineChoice::Tesseract => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let env_path = configured_tesseract
+                    .map(str::to_string)
+                    .or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
+                tesseract_engine(env_path.as_deref()).map_or_else(Vec::new, |r| tesseract_iso_languages(r.as_ref()))
+            }
+            #[cfg(target_arch = "wasm32")]
+            {
+                let _ = configured_tesseract;
+                Vec::new()
+            }
+        }
+        EngineChoice::Auto => available_languages_with_tesseract(configured_tesseract),
+    }
+}
+
+/// Languages supported by the currently available OCR engines (`ocrs`, OS-native OCR, and
+/// `tesseract`), deduplicated with `"en"` first. Does not load the `ocrs` ONNX models.
+pub fn available_languages() -> Vec<(String, String)> {
+    available_languages_with_tesseract(None)
+}
+
+fn available_languages_with_tesseract(configured_tesseract: Option<&str>) -> Vec<(String, String)> {
+    let ocrs_ok = ocrs_loaded() || find_models().is_some();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tess = {
+        let configured =
+            configured_tesseract.map(str::to_string).or_else(|| std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned()));
+        tesseract_engine(configured.as_deref())
+    };
+    #[cfg(target_arch = "wasm32")]
+    let tess: Option<Arc<dyn Recognizer>> = {
+        let _ = configured_tesseract;
+        None
+    };
+    collect_languages(ocrs_ok, tess)
+}
+
+/// Non-blocking version of [`languages_for_engine`] for the UI thread.
+pub fn languages_for_engine_cached(engine: EngineChoice) -> Vec<(String, String)> {
+    match engine {
+        EngineChoice::Ocrs => LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect(),
+        EngineChoice::Tesseract => {
+            #[cfg(not(target_arch = "wasm32"))]
+            {
+                let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+                match tesseract_engine_now(configured.as_deref()) {
+                    Probe::Known(Some(r)) => tesseract_iso_languages(r.as_ref()),
+                    _ => Vec::new(),
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Vec::new()
+        }
+        EngineChoice::Auto => available_languages_cached(),
+    }
+}
+
+/// Non-blocking version of [`available_languages`] for the UI thread: uses the cached Tesseract
+/// probe (triggering a background probe if not yet run) plus OS-native OCR and built-in `ocrs`,
+/// without loading ONNX models.
+pub fn available_languages_cached() -> Vec<(String, String)> {
+    let ocrs_ok = models_installed_cached();
+    #[cfg(not(target_arch = "wasm32"))]
+    let tess = {
+        let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
+        match tesseract_engine_now(configured.as_deref()) {
+            Probe::Known(found) => found,
+            Probe::Pending => None,
+        }
+    };
+    #[cfg(target_arch = "wasm32")]
+    let tess: Option<Arc<dyn Recognizer>> = None;
+    collect_languages(ocrs_ok, tess)
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn tesseract_iso_languages(tess: &dyn Recognizer) -> Vec<(String, String)> {
+    let mut out = Vec::new();
+    for (raw, _) in tess.languages() {
+        if let Some(&(iso, _)) = pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().find(|&&(_, tess_code)| tess_code == raw)
+            && !out.iter().any(|(c, _)| c == iso)
+        {
+            let name = pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().find(|&&(k, _)| k == iso).map_or(iso, |&(_, n)| n);
+            out.push((iso.to_string(), name.to_string()));
+        }
+    }
+    out
+}
+
+fn collect_languages(ocrs_ok: bool, tess: Option<Arc<dyn Recognizer>>) -> Vec<(String, String)> {
+    let os = pdfcraft_ocr::os_recognizer().filter(|r| r.available());
+    let mut refs: Vec<&dyn Recognizer> = Vec::new();
+    if let Some(ref o) = os {
+        refs.push(o.as_ref());
+    }
+    let mut langs = pdfcraft_ocr::all_languages(&refs);
+    #[cfg(not(target_arch = "wasm32"))]
+    if let Some(ref t) = tess {
+        for (code, name) in tesseract_iso_languages(t.as_ref()) {
+            if !langs.iter().any(|(c, _)| c == &code) {
+                langs.push((code, name));
+            }
+        }
+    }
+    #[cfg(target_arch = "wasm32")]
+    let _ = tess;
+    if ocrs_ok {
+        for (code, name) in LANGUAGES {
+            if !langs.iter().any(|(c, _)| c == code) {
+                langs.push(((*code).to_string(), (*name).to_string()));
+            }
+        }
+    }
+    if let Some(en_pos) = langs.iter().position(|(c, _)| c == "en")
+        && en_pos > 0
+    {
+        let en = langs.remove(en_pos);
+        langs.insert(0, en);
+    }
+    langs
 }
 
 /// The web build never spawns processes, so it never has Tesseract.
@@ -584,6 +726,16 @@ fn tesseract_reads(_language: &str) -> bool {
     false
 }
 
+fn load_cached_ocrs() -> Option<Arc<dyn Recognizer>> {
+    let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
+    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
+    if cache.ocrs.is_none() {
+        // Cheap to re-attempt while the models are missing; expensive work is cached forever.
+        cache.ocrs = find_models().and_then(|m| pdfcraft_ocr::OcrsRecognizer::load(&m).ok()).map(|r| Arc::new(r) as Arc<dyn Recognizer>);
+    }
+    cache.ocrs.clone()
+}
+
 fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     // The Tesseract probe (a `--list-langs` process) runs before any static mutex is taken, so
     // recognition on other threads is never blocked behind someone's discovery. A job that
@@ -592,21 +744,56 @@ fn built_in_recognizers(settings: &OcrSettings) -> Result<Recognizers, String> {
     let configured = configured_tesseract(settings);
     let tesseract =
         if matches!(settings.engine, EngineChoice::Tesseract | EngineChoice::Auto) { tesseract_engine(configured.as_deref()) } else { None };
-    let mut slot = ENGINES.lock().unwrap_or_else(|e| e.into_inner());
-    let cache = slot.get_or_insert_with(|| EngineCache { ocrs: None });
-    if cache.ocrs.is_none() {
-        // Cheap to re-attempt while the models are missing; expensive work is cached forever.
-        cache.ocrs = pdfcraft_ocr::OcrsRecognizer::find().ok().map(|r| Arc::new(r) as Arc<dyn Recognizer>);
-    }
-    let ocrs = cache.ocrs.clone();
+    let lang = {
+        let trimmed = settings.language.trim().to_ascii_lowercase();
+        if trimmed.is_empty() { "en".to_string() } else { trimmed }
+    };
+    let codes = pdfcraft_ocr::languages::parse_set(&lang)?;
+    #[cfg(not(target_arch = "wasm32"))]
+    let tess_supports_lang = |r: &Arc<dyn Recognizer>| {
+        let installed = tesseract_iso_languages(r.as_ref());
+        codes.iter().all(|code| installed.iter().any(|(c, _)| c == code))
+    };
+    #[cfg(target_arch = "wasm32")]
+    let tess_supports_lang = |_r: &Arc<dyn Recognizer>| false;
     match settings.engine {
-        EngineChoice::Ocrs => Ok(Recognizers { primary: ocrs.ok_or_else(models_missing)?, secondary: None }),
-        EngineChoice::Tesseract => Ok(Recognizers { primary: tesseract.ok_or_else(tesseract_unavailable)?, secondary: None }),
-        EngineChoice::Auto => match (ocrs, tesseract) {
-            (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
-            (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
-            (None, None) => Err(models_missing()),
-        },
+        EngineChoice::Ocrs => {
+            if lang != "en" {
+                return Err(format!("the built-in engine supports only English (en), not '{lang}'"));
+            }
+            Ok(Recognizers { primary: load_cached_ocrs().ok_or_else(models_missing)?, secondary: None })
+        }
+        EngineChoice::Tesseract => {
+            let primary = tesseract.ok_or_else(tesseract_unavailable)?;
+            if !tess_supports_lang(&primary) {
+                return Err(format!("Tesseract does not support language '{lang}'"));
+            }
+            Ok(Recognizers { primary, secondary: None })
+        }
+        EngineChoice::Auto => {
+            let os_rec: Option<Arc<dyn Recognizer>> = pdfcraft_ocr::os_recognizer().filter(|r| r.available()).map(Arc::from);
+            let os_supports_lang = |r: &Arc<dyn Recognizer>| codes.len() == 1 && r.languages().iter().any(|(c, _)| c.eq_ignore_ascii_case(&codes[0]));
+            let tess_ok = tesseract.as_ref().filter(|r| tess_supports_lang(r)).cloned();
+            let os_ok = os_rec.as_ref().filter(|r| os_supports_lang(r)).cloned();
+            if lang != "en" {
+                // `ocrs` only reads English/unaccented Latin, so route non-English languages to
+                // Tesseract or OS-native OCR when available.
+                return match (tess_ok, os_ok) {
+                    (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
+                    (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
+                    (None, None) => Err(format!("no available OCR engine supports language '{lang}'")),
+                };
+            }
+            let ocrs = load_cached_ocrs();
+            match (ocrs, tess_ok) {
+                (Some(p), s) => Ok(Recognizers { primary: p, secondary: s }),
+                (None, Some(p)) => Ok(Recognizers { primary: p, secondary: None }),
+                (None, None) => match os_ok {
+                    Some(p) => Ok(Recognizers { primary: p, secondary: None }),
+                    None => Err(models_missing()),
+                },
+            }
+        }
     }
 }
 
@@ -628,13 +815,16 @@ fn models_missing() -> String {
     pdfcraft_ocr::OcrError::NoModels.to_string()
 }
 
-/// Whether recognition can run at all: the ocrs models are installed, or (off the web) a
-/// Tesseract program is found. This may run the Tesseract probe (a process, cached) and so
-/// waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`], which
-/// never waits.
+/// Whether recognition can run at all: the ocrs models are installed, (off the web) a Tesseract
+/// program is found, or OS-native OCR is available. This may run the Tesseract probe (a process,
+/// cached) and so waits for it: tools and tests call it; the UI asks [`engine_unavailable_reason`],
+/// which never waits.
 pub fn available() -> bool {
     let configured = std::env::var_os("PDFCRAFT_TESSERACT").map(|v| v.to_string_lossy().into_owned());
-    ocrs_loaded() || Models::find().is_some() || tesseract_engine(configured.as_deref()).is_some()
+    ocrs_loaded()
+        || find_models().is_some()
+        || tesseract_engine(configured.as_deref()).is_some()
+        || pdfcraft_ocr::os_recognizer().is_some_and(|r| r.available())
 }
 
 /// Why `engine` cannot run right now, named for the UI's tooltips (the Engine dropdown
@@ -665,7 +855,13 @@ pub fn engine_unavailable_reason(engine: EngineChoice) -> Option<String> {
         EngineChoice::Tesseract => tesseract.err(),
         EngineChoice::Auto => match (ocrs, tesseract) {
             (true, _) | (false, Ok(())) => None,
-            (false, Err(why)) => Some(format!("{}; {why}", models_missing())),
+            (false, Err(why)) => {
+                if pdfcraft_ocr::os_recognizer().is_some_and(|r| r.available()) {
+                    None
+                } else {
+                    Some(format!("{}; {why}", models_missing()))
+                }
+            }
         },
     }
 }
@@ -1584,8 +1780,8 @@ mod tests {
     /// yields the same words, in the same places (needs the models).
     #[test]
     fn preprocessing_flags_flow_through_the_job() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !ocrs_loaded() && find_models().is_none() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -1714,8 +1910,8 @@ mod tests {
     /// edited document applies.
     #[test]
     fn stale_results_are_refused_end_to_end_through_the_recognition_flow() {
-        if !available() {
-            eprintln!("skipped: no OCR engine available");
+        if !ocrs_loaded() && find_models().is_none() {
+            eprintln!("skipped: OCR models not installed");
             return;
         }
         let mut s = Session::new().with_clock(|| 1_700_000_000);
@@ -1805,14 +2001,14 @@ mod tests {
     }
 
     /// Beside a named add-on, "automatic" brings Tesseract along only for a language it reads as
-    /// named: a code it does not list (`pl`, `deu`, `pt-br`), alone or in a set, would be read as
+    /// named: a code it does not list (`xx`, `deu`, `pt-br`), alone or in a set, would be read as
     /// English and mixed into the add-on's text.
     #[cfg(not(target_arch = "wasm32"))]
     #[test]
     fn tesseract_joins_an_addon_only_for_languages_it_reads_as_named() {
         let with = |engine, language: &str| second_engine_joins(&OcrSettings { engine, language: language.into(), ..Default::default() });
         assert!(with(EngineChoice::Auto, "en") && with(EngineChoice::Auto, "en+fr"));
-        for unread in ["pl", "deu", "pt-br", "pl+en", "en+deu"] {
+        for unread in ["xx", "deu", "pt-br", "xx+en", "en+deu"] {
             assert!(!with(EngineChoice::Auto, unread), "{unread}");
         }
         assert!(!with(EngineChoice::Ocrs, "en"), "a named engine never takes a second");
@@ -1976,7 +2172,7 @@ mod tests {
     /// and from then on is the engine every job reads with.
     #[test]
     fn an_installed_recognizer_is_available_and_handed_out() {
-        let Some(models) = Models::find().filter(|m| m.detection.ends_with(DETECTION_MODEL)) else {
+        let Some(models) = find_models().filter(|m| m.detection.ends_with(DETECTION_MODEL)) else {
             eprintln!("skipped: ONNX OCR models not installed");
             return;
         };
@@ -2537,7 +2733,7 @@ mod tests {
     #[test]
     fn the_first_and_last_letters_of_a_line_are_read() {
         // The default engine is ocrs: Tesseract alone makes `available()` true but cannot run it.
-        if Models::find().is_none() {
+        if find_models().is_none() {
             eprintln!("skipped: OCR models not installed");
             return;
         }
@@ -2569,5 +2765,57 @@ mod tests {
         }
         let errors = row[want.len()];
         assert!(errors * 100 <= want.len(), "{errors} word errors in {} words:\n{read}", want.len());
+    }
+
+    #[test]
+    fn non_english_auto_routing_and_available_languages() {
+        let langs = available_languages();
+        if available() {
+            assert!(!langs.is_empty(), "{langs:?}");
+        }
+        if ocrs_loaded() || find_models().is_some() {
+            assert!(langs.iter().any(|(c, _)| c == "en"), "{langs:?}");
+        }
+        let statuses = engines_status_for(&OcrSettings::default());
+        assert!(statuses.iter().any(|s| s.id == "ocrs"));
+        let err = recognizers(&OcrSettings { engine: EngineChoice::Auto, language: "zz".into(), ..Default::default() })
+            .err()
+            .expect("Auto must refuse an unsupported non-English language");
+        assert!(err.contains("zz"), "{err}");
+        if let Some((code, _)) = langs.iter().find(|(c, _)| c != "en") {
+            let settings = OcrSettings { engine: EngineChoice::Auto, language: code.clone(), ..Default::default() };
+            let recs = recognizers(&settings).unwrap();
+            assert_ne!(recs.primary.id(), "ocrs", "non-English Auto should prefer tesseract or OS-native OCR");
+        }
+    }
+
+    #[test]
+    fn tesseract_raw_codes_map_to_iso_and_ocrs_rejects_non_english() {
+        struct FakeTess;
+        impl Recognizer for FakeTess {
+            fn id(&self) -> &'static str {
+                "tesseract"
+            }
+            fn available(&self) -> bool {
+                true
+            }
+            fn languages(&self) -> Vec<(String, String)> {
+                vec![("eng".into(), "eng".into()), ("fra".into(), "fra".into()), ("osd".into(), "osd".into())]
+            }
+            fn recognize(
+                &self,
+                _: &pdfcraft_ocr::OcrImage,
+                _: &pdfcraft_ocr::RecognizeOptions,
+            ) -> Result<Vec<pdfcraft_ocr::Line>, pdfcraft_ocr::OcrError> {
+                Ok(Vec::new())
+            }
+        }
+        let iso = tesseract_iso_languages(&FakeTess);
+        let iso_codes: Vec<&str> = iso.iter().map(|(c, _)| c.as_str()).collect();
+        assert_eq!(iso_codes, ["en", "fr"]);
+        let err = recognizers(&OcrSettings { engine: EngineChoice::Ocrs, language: "fr".into(), ..Default::default() })
+            .err()
+            .expect("Ocrs must refuse non-English language");
+        assert!(err.contains("English"), "{err}");
     }
 }

@@ -181,7 +181,17 @@ pub fn addon_unrunnable(m: &addons::OcrModel) -> Option<String> {
 pub fn offered_languages(engine: EngineChoice, addon: Option<&[String]>) -> Vec<String> {
     let ocrs = || addon.filter(|l| !l.is_empty()).map_or_else(built_in_languages, <[String]>::to_vec);
     match engine {
-        EngineChoice::Ocrs | EngineChoice::Auto => ocrs(),
+        EngineChoice::Ocrs => ocrs(),
+        EngineChoice::Auto => {
+            if addon.is_some() {
+                return ocrs();
+            }
+            let mut langs: Vec<String> = super::available_languages().into_iter().map(|(c, _)| c).collect();
+            if !langs.iter().any(|c| c == "en") {
+                langs.insert(0, "en".to_string());
+            }
+            langs
+        }
         #[cfg(not(target_arch = "wasm32"))]
         EngineChoice::Tesseract => pdfcraft_ocr::tesseract::LANGUAGE_CODES.iter().map(|(c, _)| (*c).to_string()).collect(),
         #[cfg(target_arch = "wasm32")]
@@ -329,7 +339,7 @@ fn remember(loaded: &mut Vec<Loaded>, m: &addons::OcrModel, r: &Arc<dyn Recogniz
     loaded.push((m.clone(), r.clone()));
 }
 
-/// Check `m`'s listed files, then read and load its ocrs model pair.
+/// Check `m`'s listed files, then read and load its ocrs model pair from the verified bytes.
 #[cfg(not(target_arch = "wasm32"))]
 fn load_addon(m: &addons::OcrModel) -> Result<Arc<dyn Recognizer>, String> {
     let name = &m.name;
@@ -399,14 +409,23 @@ mod tests {
         settings.language = "de".into();
         assert!(check_language_set(&settings, None).is_ok(), "one code keeps the engine's own fallback");
         assert!(check_language_set(&settings, Some(&stated)).is_err(), "an add-on is held to the codes it states");
-        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+fr".into(), ..Default::default() };
+        let auto = OcrSettings { engine: EngineChoice::Auto, language: "en+zz".into(), ..Default::default() };
         let err = check_language_set(&auto, None).unwrap_err();
-        assert!(err.contains("does not read fr"), "Automatic's second engine never stands in for a language: {err}");
+        assert!(err.contains("does not read zz"), "Automatic refuses unavailable languages in a set: {err}");
         #[cfg(not(target_arch = "wasm32"))]
         {
             settings.language = "en+fr".into();
             settings.engine = EngineChoice::Tesseract;
             assert!(check_language_set(&settings, None).is_ok());
+        }
+    }
+
+    #[test]
+    fn automatic_offers_available_languages_for_routing() {
+        let offered = offered_languages(EngineChoice::Auto, None);
+        assert!(offered.iter().any(|c| c == "en"), "en is always offered: {offered:?}");
+        for (code, _) in super::super::available_languages() {
+            assert!(offered.iter().any(|c| c == &code), "Auto must offer available language {code}: {offered:?}");
         }
     }
 }

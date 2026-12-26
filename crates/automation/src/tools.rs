@@ -104,7 +104,6 @@ fn ocr_engine() -> Value {
 fn ocr_model() -> Value {
     json!({ "type": "string", "description": "An OCR add-on to read with, by name (ocr_engines). Only ocrs add-ons run in this build. With engine auto it reads first and the installed tesseract program second; the language codes must be ones the add-on states." })
 }
-
 struct T {
     name: &'static str,
     title: &'static str,
@@ -1748,7 +1747,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
-        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: ocrs (built in, models) and tesseract (an installed program, with its path).")
+        t("ocr_status", "OCR status", "Whether text recognition is available, where it looks for models (release packages include them; a source build fetches them with `cargo xtask models`; PDFCRAFT_MODELS overrides), its languages, and the engines: ocrs (built in, models), tesseract (an installed program, with its path), and OS-native OCR where supported.")
             .ro()
             .cmd("ocr.recognize")
             .with(schema(json!({}), &[])),
