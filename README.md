@@ -147,6 +147,8 @@ Right-click a PDF tab to close it, reopen the last closed file-backed tab, or re
 
 Bookmarks, page thumbnails and the document's own page labels (i, ii, 1, 2…) keep you oriented in long documents. Search bookmark titles in the Bookmarks panel to find nested entries even when their parents are collapsed. Matches keep their ancestors for context; Clear restores the unfiltered tree without changing its expansion state.
 
+**Keep Bookmarks closed by default.** With Bookmarks open, press **F4** or choose **View → Show or hide the side panel**. PdfCraft remembers this choice for other PDFs and after a restart, even if a PDF asks to show its bookmarks. This applies to the whole side panel, including Comments and Pages. To bring it back, press **F4** again or select a panel from the side rail. Your PDF and its bookmarks stay unchanged.
+
 In **Inspector > Pages**, use **Thumbnail size** and the smaller/larger buttons to show more pages or inspect larger previews (50–150%). This changes only the thumbnails, keeping multi-page selection and the current page in view. The size belongs to the open document view and survives reloading its file; it is not remembered after restarting. Agents can set it with `ui.set {"key":"thumbnail-zoom","value":"75"}` and read `active.thumbnail_zoom` from `ui.state`.
 
 <table>
