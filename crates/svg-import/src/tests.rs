@@ -545,6 +545,46 @@ fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
 }
 
 #[test]
+fn the_expansion_scan_builds_no_xml_tree_past_the_node_limit() {
+    let text = format!("{}{}</svg>", String::from_utf8_lossy(&svg("")).trim_end_matches("</svg>"), "<g/>".repeat(600));
+    assert!(super::expand::check(&text, 500).is_err());
+    assert!(super::expand::check(&text, 100_000).is_ok());
+}
+
+#[test]
+fn the_unprefixed_href_decides_what_a_use_expands_to_whatever_the_attribute_order() {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g><g id="empty"/>"#);
+    for level in 1..=7 {
+        let uses = format!(r##"<use xlink:href="#g{}" href="#empty"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g7"/>"##);
+    let head = HEAD.replace("<svg ", r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" "#);
+    let done = import(format!("{head}{body}</svg>").as_bytes());
+    assert!(done.is_ok(), "{:?}", done.err());
+}
+
+/// A `use` fan-out of twelve levels, each `use` written as `attrs` with `{t}` the target id.
+fn use_bomb(attrs: &str) -> Vec<u8> {
+    let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=12 {
+        let uses = format!("<use {}/>", attrs.replace("{t}", &format!("g{}", level - 1))).repeat(10);
+        body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
+    }
+    body.push_str(r##"<use href="#g12"/>"##);
+    let head = HEAD.replace("<svg ", r#"<svg xmlns:xlink="http://www.w3.org/1999/xlink" "#);
+    format!("{head}{body}</svg>").into_bytes()
+}
+
+#[test]
+fn use_bombs_are_refused_however_the_reference_is_written() {
+    for (what, attrs) in [("xlink:href alone", r##"xlink:href="#{t}""##), ("space before the #", r##"href=" #{t}""##)] {
+        let err = import(&use_bomb(attrs)).unwrap_err();
+        assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{what}: {err:?}");
+    }
+}
+
+#[test]
 fn a_modest_use_fan_out_still_imports() {
     let mut body = String::from(r#"<g id="g0"><rect width="1" height="1"/></g>"#);
     for level in 1..=3 {
