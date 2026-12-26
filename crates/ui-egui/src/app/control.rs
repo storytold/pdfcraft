@@ -92,6 +92,13 @@ impl PdfCraftApp {
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }
+            ("writing_guides", _) => {
+                self.show_writing_guides = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("writing_guides must be on or off".into()),
+                };
+            }
             ("rulers", _) => {
                 self.show_rulers = match value {
                     "on" => true,

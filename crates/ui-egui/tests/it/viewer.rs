@@ -3648,3 +3648,61 @@ fn find_shortcut_ignores_a_select_all_of_the_document() {
     let f = h.state().views[0].find.as_ref().expect("the find bar is open");
     assert_eq!(f.query, "", "nothing of it is taken as the search");
 }
+
+/// Writing guides are a view-only overlay controlled by the command and UI automation.
+#[test]
+fn writing_guides_toggle_and_control_state() {
+    let (tx, rx) = std::sync::mpsc::channel();
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.attach_control(craft::automation::ControlChannel::new(rx), None);
+        app.open_bytes(&egui::Context::default(), "a.pdf", None, fixture(2)).unwrap();
+        app
+    });
+
+    h.run_steps(4);
+
+    let initial = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(initial["writing_guides"], false);
+    assert_eq!(initial["active"]["writing_guides"], false);
+
+    let before = h.state().views[0].viewport_rect();
+    let id = h.state().views[0].id;
+    let original_bytes = h.state().session.save_bytes(id).unwrap();
+    assert!(!h.state().session.get(id).unwrap().dirty);
+
+    assert!(h.execute("view.writing_guides"));
+    h.run_steps(3);
+
+    let shown = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(shown["writing_guides"], true);
+    assert_eq!(shown["active"]["writing_guides"], true);
+    assert!(!h.state().session.get(id).unwrap().dirty);
+    assert_eq!(h.state().session.save_bytes(id).unwrap(), original_bytes, "Writing guides must not modify the PDF");
+
+    assert_eq!(h.state().views[0].viewport_rect(), before);
+
+    assert!(h.set_option("writing_guides", "maybe").is_err());
+
+    h.set_option("writing_guides", "off").unwrap();
+    h.run_steps(3);
+
+    let hidden = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(hidden["writing_guides"], false);
+    assert_eq!(hidden["active"]["writing_guides"], false);
+
+    h.set_option("writing_guides", "on").unwrap();
+    h.run_steps(3);
+
+    assert!(h.execute("view.writing_guides"));
+    h.run_steps(3);
+
+    let restored = crate::control::ok(&mut h, &tx, "ui.state", json!({}));
+    assert_eq!(restored["writing_guides"], false);
+    assert!(!h.state().session.get(id).unwrap().dirty);
+    assert_eq!(h.state().session.save_bytes(id).unwrap(), original_bytes, "Toggling writing guides preserves saved PDF bytes");
+
+    assert_eq!(h.state().views[0].viewport_rect(), before);
+}
