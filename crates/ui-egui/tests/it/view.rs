@@ -638,6 +638,51 @@ fn the_rail_zoom_field_sets_a_typed_zoom() {
     assert_eq!(h.get_by_role_and_label(Role::SpinButton, "Zoom").value().as_deref(), Some("200 %"));
 }
 
+/// The rail's zoom field shows a whole percent, with no decimal mark to crowd the rail, while the zoom keeps its
+/// fraction (#10269).
+#[test]
+fn the_rail_zoom_field_shows_a_whole_percent() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(&[]);
+    h.get_by_role_and_label(Role::SpinButton, "Zoom").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::SpinButton, "Zoom").type_text(&crate::support::typed_decimal(133.33, 2));
+    h.run_steps(1);
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let zoom = h.state().views[0].zoom();
+    assert!(zoom > 1.333 && zoom < 1.334, "the typed fraction applies: {zoom}");
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Zoom").value().unwrap_or_default();
+    assert!(shown.starts_with("133"), "the field shows the zoom: {shown}");
+    assert!(!shown.contains(['.', ',']), "the field shows no decimals: {shown}");
+}
+
+/// Tab rewrites the zoom field the way it shows a zoom, in whole percents, so Enter after it applies what the field
+/// shows and not the fraction typed before.
+#[test]
+fn tab_in_the_rail_zoom_field_rounds_a_typed_fraction_to_a_whole_percent() {
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(&[]);
+    h.get_by_role_and_label(Role::SpinButton, "Zoom").click();
+    h.run_steps(2);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::A);
+    h.run_steps(1);
+    h.get_by_role_and_label(Role::SpinButton, "Zoom").type_text(&crate::support::typed_decimal(62.4, 1));
+    h.run_steps(1);
+    h.key_press(Key::Tab);
+    h.run_steps(2);
+    let shown = h.get_by_role_and_label(Role::SpinButton, "Zoom").value().unwrap_or_default();
+    assert!(shown.starts_with("62") && !shown.contains(['.', ',']), "Tab leaves a whole percent: {shown}");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    let zoom = h.state().views[0].zoom();
+    assert!((zoom - 0.62).abs() < 0.001, "Enter applies the percent the field shows: {zoom}");
+}
+
 /// A long document whose first twelve pages are numbered i, ii, …: the rail shows a label and a "page/count" position.
 fn long_labelled_pdf(pages: usize) -> Vec<u8> {
     let kids: Vec<String> = (0..pages).map(|i| format!("{} 0 R", i + 3)).collect();
