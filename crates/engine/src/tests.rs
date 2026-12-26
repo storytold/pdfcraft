@@ -8320,6 +8320,21 @@ fn detected_fields_have_no_border_or_fill() {
     assert!(look.border.is_some() && look.fill.is_some(), "{look:?}");
 }
 
+/// #10764: text that a page's `/Rotate` shows upright is exported as upright, whichever way round the
+/// page is turned: a Word export sets turned text in fixed boxes.
+#[test]
+fn text_shown_upright_by_the_page_rotation_is_exported_upright() {
+    for (degrees, w, h, turned) in [(90, 300, 420, "0 1 -1 0 300 0"), (180, 420, 300, "-1 0 0 -1 420 300"), (270, 300, 420, "0 -1 1 0 0 420")] {
+        let mut s = Session::new();
+        let pdf = paper_form_with(w, h, &format!("q {turned} cm BT /F1 12 Tf 30 200 Td (Upright here) Tj ET Q"));
+        let id = s.open("turned.pdf", None, Arc::new(pdf), None).unwrap();
+        s.apply(id, Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+        let pages = s.get(id).unwrap().export_pages();
+        let angles: Vec<f64> = pages[0].blocks.iter().map(|b| b.rotation).collect();
+        assert!(!angles.is_empty() && angles.iter().all(|a| a.abs() < 0.01), "/Rotate {degrees}: {angles:?}");
+    }
+}
+
 fn paper_form_with(w: u32, h: u32, content: &str) -> Vec<u8> {
     let objs = [
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
