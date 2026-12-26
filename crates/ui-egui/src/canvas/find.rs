@@ -7,7 +7,12 @@ use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
 use craft::ui::canvas_controls::TaskBar;
 use craft::ui::runtime::{focus, keys};
 
+use std::collections::HashMap;
 use std::ops::Range;
+use std::sync::{Arc, Weak};
+
+use pdfcraft_render::PageText;
+use pdfcraft_render::text::SearchText;
 
 use super::{DocView, Rect, ViewAction};
 
@@ -40,6 +45,37 @@ pub struct Find {
     /// The pass [`Find::bar_rect`] was drawn in: a tab in the background keeps the rect from when it was last shown,
     /// so only the bars drawn in the latest pass take a click.
     pub bar_pass: u64,
+    /// The held pages' text as the search reads it, made once for the keystrokes after.
+    search_texts: SearchTexts,
+}
+
+/// Each held page's text as find reads it ([`SearchText`]), kept while a search runs, so a keystroke only runs the
+/// matcher over every page instead of folding each page's text again (#10487). An entry serves only the text layer
+/// it was made from (held as a [`Weak`], so it keeps no replaced layer alive) and the case mode it was made in.
+#[derive(Default)]
+struct SearchTexts(HashMap<usize, (Weak<PageText>, SearchText)>);
+
+#[cfg(test)]
+thread_local! {
+    /// Page texts prepared for search on this thread ([`SearchTexts::of`]).
+    pub(super) static SEARCH_TEXTS_MADE: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+impl SearchTexts {
+    /// The text of `page`, whose text layer is `text`, prepared for a search that is `case_sensitive` or not: the one
+    /// kept from an earlier search when it was made from that layer in that mode, else one made now.
+    fn of(&mut self, page: usize, text: &Arc<PageText>, case_sensitive: bool) -> Option<&SearchText> {
+        let kept = self
+            .0
+            .get(&page)
+            .is_some_and(|(of, prepared)| std::ptr::eq(of.as_ptr(), Arc::as_ptr(text)) && prepared.case_sensitive() == case_sensitive);
+        if !kept {
+            #[cfg(test)]
+            SEARCH_TEXTS_MADE.with(|n| n.set(n.get() + 1));
+            self.0.insert(page, (Arc::downgrade(text), text.search_text(case_sensitive)));
+        }
+        self.0.get(&page).map(|(_, prepared)| prepared)
+    }
 }
 
 /// The search and the current match the Search panel's list was last scrolled to.
@@ -138,14 +174,18 @@ impl DocView {
         let from = f.matches.from().unwrap_or(current);
         f.matches = FindMatches::new(from);
         if f.case_query.trim().is_empty() {
+            // Nothing is searched: the prepared texts go until a search needs them again.
+            f.search_texts.0.clear();
             return;
         }
+        f.search_texts.0.retain(|page, _| self.session.texts.contains_key(page));
         let mut pages: Vec<usize> = self.session.texts.keys().copied().collect();
         pages.sort();
         let mut reveal = false;
         for &p in &pages {
             if let Some(text) = self.session.texts.get(&p) {
-                reveal |= f.matches.set_page(p, text.find_opts(&f.case_query, f.options.match_case, f.options.whole_word));
+                let found = f.search_texts.of(p, text, f.options.match_case).map(|t| t.find(&f.case_query, f.options.whole_word, usize::MAX));
+                reveal |= f.matches.set_page(p, found.unwrap_or_default());
             }
         }
         let covering = selected.and_then(|(page, glyphs)| {
@@ -166,7 +206,8 @@ impl DocView {
         if f.case_query.trim().is_empty() {
             return;
         }
-        let reveal = f.matches.set_page(page, text.find_opts(&f.case_query, f.options.match_case, f.options.whole_word));
+        let found = f.search_texts.of(page, text, f.options.match_case).map(|t| t.find(&f.case_query, f.options.whole_word, usize::MAX));
+        let reveal = f.matches.set_page(page, found.unwrap_or_default());
         let target = f.matches.current_match().map(|m| m.page).filter(|_| reveal);
         if let Some(p) = target {
             self.flash_match(p);

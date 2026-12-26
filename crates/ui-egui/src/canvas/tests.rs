@@ -49,6 +49,45 @@ fn text_view(text: &str) -> DocView {
     v
 }
 
+/// #10487: a search reads each held page's text once; the keystrokes after it only run the matcher
+/// over what it read.
+#[test]
+fn typing_on_in_the_find_bar_reads_no_page_again() {
+    let read = || super::find::SEARCH_TEXTS_MADE.with(std::cell::Cell::get);
+    let search = |v: &mut DocView, query: &str| {
+        v.find.as_mut().unwrap().query = query.into();
+        v.rerun_find();
+    };
+    let mut v = text_view("a needle in a haystack");
+    v.open_find();
+    let before = read();
+    search(&mut v, "ne");
+    let first = read() - before;
+    assert_eq!(first, v.session.texts.len(), "the first search reads each held page");
+    for query in ["nee", "need", "needl", "needle"] {
+        search(&mut v, query);
+    }
+    assert_eq!(read() - before, first, "typing on reads no page again");
+    assert_eq!(v.find.as_ref().unwrap().matches.len(), 3, "and still finds the word on every page");
+}
+
+/// #10487: a page whose text is read again (after an edit) is searched by its new text, not by
+/// what the search kept of the old one.
+#[test]
+fn a_page_read_again_is_searched_by_its_new_text() {
+    let mut v = needle_view();
+    v.open_find();
+    v.find.as_mut().unwrap().query = "needle".into();
+    v.rerun_find();
+    assert_eq!(v.find.as_ref().unwrap().matches.len(), 3);
+    let haystack = text_view("haystack").session.texts[&0].clone();
+    v.session.texts.insert(1, haystack);
+    v.find.as_mut().unwrap().query = "haystack".into();
+    v.rerun_find();
+    let pages: Vec<usize> = v.find.as_ref().unwrap().matches.matches().iter().map(|m| m.page).collect();
+    assert_eq!(pages, vec![1], "only the page read again holds the new word");
+}
+
 /// #5141: a selection's search starts from the page the reader is on now, not from the page an
 /// earlier search began on.
 #[test]
