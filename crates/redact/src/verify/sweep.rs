@@ -1,6 +1,7 @@
 //! Sweeping the serialized output for the removed strings, on every surface a reader could
 //! recover them from.
 
+use std::cell::RefCell;
 use std::collections::{BTreeMap, BTreeSet, HashSet};
 use std::sync::Arc;
 
@@ -64,15 +65,16 @@ pub(super) fn add_needle(set: &mut Vec<Needle>, raw_view: bool, shown: String, o
     set.push(Needle { raw_view, shown, key, bytes, owners: owner.into_iter().collect(), allowance: 0, name_allowance: 0 });
 }
 
-pub(super) struct Acc {
+pub(super) struct Acc<'a> {
     pub(super) reps: BTreeMap<Surface, SurfaceReport>,
     pub(super) failed_needles: HashSet<usize>,
     pub(super) ctx: Ctx,
+    matchers: Matchers<'a>,
 }
 
-impl Acc {
-    pub(super) fn new(ctx: Ctx) -> Self {
-        let mut a = Acc { reps: BTreeMap::new(), failed_needles: HashSet::new(), ctx };
+impl<'a> Acc<'a> {
+    pub(super) fn new(ctx: Ctx, needles: &'a [Needle]) -> Self {
+        let mut a = Acc { reps: BTreeMap::new(), failed_needles: HashSet::new(), ctx, matchers: Matchers::new(needles) };
         for s in SURFACES {
             a.rep(s);
         }
@@ -124,16 +126,16 @@ impl Acc {
 
     /// The needles (at least `min` long) found in `hay`; running out of search work is a
     /// problem of `surface`.
-    pub(super) fn bytes(&mut self, surface: Surface, needles: &[Needle], hay: &[u8], min: usize) -> Vec<usize> {
-        bytes_hits(needles, hay, min, &self.ctx).unwrap_or_else(|| {
+    pub(super) fn bytes(&mut self, surface: Surface, hay: &[u8], min: usize) -> Vec<usize> {
+        self.matchers.bytes_hits(hay, min, &self.ctx).unwrap_or_else(|| {
             self.problem(surface, "the search work limit was reached".into());
             Vec::new()
         })
     }
 
     /// How often each needle (at least `min` long) occurs in `hay`, as `(needle, count)`.
-    pub(super) fn counts(&mut self, surface: Surface, needles: &[Needle], hay: &[u8], min: usize) -> Vec<(usize, usize)> {
-        bytes_counts(needles, hay, min, &self.ctx).unwrap_or_else(|| {
+    pub(super) fn counts(&mut self, surface: Surface, hay: &[u8], min: usize) -> Vec<(usize, usize)> {
+        self.matchers.bytes_counts(hay, min, &self.ctx).unwrap_or_else(|| {
             self.problem(surface, "the search work limit was reached".into());
             Vec::new()
         })
@@ -174,19 +176,19 @@ impl Tally {
 
     /// Report what is left of each needle's occurrences after its allowance (none inside an
     /// attachment, where nothing legitimately remains).
-    pub(super) fn settle(self, surface: Surface, needles: &[Needle], depth: usize, acc: &mut Acc) {
-        self.settle_with(surface, needles, depth, acc, |n| n.allowance)
+    pub(super) fn settle(self, surface: Surface, depth: usize, acc: &mut Acc<'_>) {
+        self.settle_with(surface, depth, acc, |n| n.allowance)
     }
 
     /// The name surface: the input's own name matches are the allowance (redaction never edits
     /// names), so what is left is a surplus of matches over the input.
-    pub(super) fn settle_names(self, surface: Surface, needles: &[Needle], depth: usize, acc: &mut Acc) {
-        self.settle_with(surface, needles, depth, acc, |n| n.name_allowance)
+    pub(super) fn settle_names(self, surface: Surface, depth: usize, acc: &mut Acc<'_>) {
+        self.settle_with(surface, depth, acc, |n| n.name_allowance)
     }
 
-    fn settle_with(self, surface: Surface, needles: &[Needle], depth: usize, acc: &mut Acc, allow_of: impl Fn(&Needle) -> usize) {
+    fn settle_with(self, surface: Surface, depth: usize, acc: &mut Acc<'_>, allow_of: impl Fn(&Needle) -> usize) {
         for (ni, places) in self.0 {
-            let mut allow = if depth == 0 { needles.get(ni).map_or(0, &allow_of) } else { 0 };
+            let mut allow = if depth == 0 { acc.matchers.needles.get(ni).map_or(0, &allow_of) } else { 0 };
             for (loc, count) in places {
                 let used = count.min(allow);
                 allow -= used;
@@ -198,161 +200,206 @@ impl Tally {
     }
 }
 
-/// Search all encodings in one bounded pass, including overlapping matches.
-fn pattern_matches<'a>(
-    patterns: impl IntoIterator<Item = (usize, &'a [u8])>,
-    hay: &[u8],
-    ctx: &Ctx,
-    mut found: impl FnMut(usize, usize, usize) -> bool,
-) -> Option<()> {
-    const MAX_PATTERNS: usize = 100_000;
-    const MAX_PATTERN_BYTES: usize = 16 << 20;
-    const MAX_MATCHES: usize = 1 << 20;
-    if !ctx.charge(hay.len()) {
-        return None;
-    }
-    let mut map: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
-    let (mut bytes, mut links) = (0usize, 0usize);
-    for (owner, pattern) in patterns {
-        if pattern.is_empty() {
-            continue;
+/// A distinct set of patterns. Keep the minimum and the raw/decoded text distinction: a
+/// shorter needle must not consume the match allowance of a search it takes no part in.
+#[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
+enum Patterns {
+    Bytes(usize),
+    Keys { raw: bool, min: usize },
+}
+
+/// One bounded automaton, with the needles that own each of its patterns.
+struct Matcher {
+    automaton: Option<aho_corasick::AhoCorasick>,
+    owners: Vec<Vec<usize>>,
+}
+
+impl Matcher {
+    fn build<'a>(patterns: impl IntoIterator<Item = (usize, &'a [u8])>, ctx: &Ctx) -> Option<Self> {
+        const MAX_PATTERNS: usize = 100_000;
+        const MAX_PATTERN_BYTES: usize = 16 << 20;
+        let mut map: BTreeMap<Vec<u8>, Vec<usize>> = BTreeMap::new();
+        let (mut bytes, mut links) = (0usize, 0usize);
+        for (owner, pattern) in patterns {
+            if pattern.is_empty() {
+                continue;
+            }
+            if !ctx.charge(pattern.len().saturating_add(1)) {
+                return None;
+            }
+            if !map.contains_key(pattern) {
+                bytes = bytes.checked_add(pattern.len())?;
+                if bytes > MAX_PATTERN_BYTES || map.len() >= MAX_PATTERNS {
+                    return None;
+                }
+            }
+            let owners = map.entry(pattern.to_vec()).or_default();
+            if owners.last() != Some(&owner) {
+                links = links.checked_add(1)?;
+                if links > MAX_PATTERNS {
+                    return None;
+                }
+                owners.push(owner);
+            }
         }
-        if !ctx.charge(pattern.len().saturating_add(1)) {
+        let automaton = if map.is_empty() { None } else { Some(aho_corasick::AhoCorasick::new(map.keys()).ok()?) };
+        Some(Self { automaton, owners: map.into_values().collect() })
+    }
+
+    fn search(&self, hay: &[u8], ctx: &Ctx, mut found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
+        const MAX_MATCHES: usize = 1 << 20;
+        let Some(matcher) = &self.automaton else { return Some(()) };
+        let mut matches = 0usize;
+        for hit in matcher.find_overlapping_iter(hay) {
+            for &owner in self.owners.get(hit.pattern().as_usize())? {
+                matches = matches.checked_add(1)?;
+                if matches > MAX_MATCHES || !ctx.charge(1) || !found(owner, hit.start(), hit.end()) {
+                    return None;
+                }
+            }
+        }
+        Some(())
+    }
+}
+
+/// The needles are immutable throughout a sweep, including the sweeps of its attachments.
+/// Build each kind of matcher on first use and charge its patterns only then. A refused
+/// build is cached too, so another surface reports it as unswept instead of retrying it.
+struct Matchers<'a> {
+    needles: &'a [Needle],
+    built: RefCell<BTreeMap<Patterns, Option<Matcher>>>,
+}
+
+impl<'a> Matchers<'a> {
+    fn new(needles: &'a [Needle]) -> Self {
+        Self { needles, built: RefCell::new(BTreeMap::new()) }
+    }
+
+    fn search(&self, kind: Patterns, hay: &[u8], ctx: &Ctx, found: impl FnMut(usize, usize, usize) -> bool) -> Option<()> {
+        if !ctx.charge(hay.len()) {
             return None;
         }
-        if !map.contains_key(pattern) {
-            bytes = bytes.checked_add(pattern.len())?;
-            if bytes > MAX_PATTERN_BYTES || map.len() >= MAX_PATTERNS {
-                return None;
-            }
-        }
-        let owners = map.entry(pattern.to_vec()).or_default();
-        if owners.last() != Some(&owner) {
-            links = links.checked_add(1)?;
-            if links > MAX_PATTERNS {
-                return None;
-            }
-            owners.push(owner);
-        }
-    }
-    if map.is_empty() {
-        return Some(());
-    }
-    let matcher = aho_corasick::AhoCorasick::new(map.keys()).ok()?;
-    let owners: Vec<Vec<usize>> = map.into_values().collect();
-    let mut matches = 0usize;
-    for hit in matcher.find_overlapping_iter(hay) {
-        for &owner in owners.get(hit.pattern().as_usize())? {
-            matches = matches.checked_add(1)?;
-            if matches > MAX_MATCHES || !ctx.charge(1) || !found(owner, hit.start(), hit.end()) {
-                return None;
-            }
-        }
-    }
-    Some(())
-}
-
-/// Count normalized text keys in one pass, with the same non-overlap rule as `str::matches`.
-pub(super) fn key_counts(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
-    key_counts_from(needles, hay, raw, ctx, 0)
-}
-
-/// [`key_counts`] of the needles at least `min` long, so a one-letter needle can't use up the match
-/// limits of a search it takes no part in.
-fn key_counts_from(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx, min: usize) -> Option<Vec<(usize, usize)>> {
-    let patterns = needles.iter().enumerate().filter(|(_, n)| n.raw_view == raw && n.at_least(min)).map(|(i, n)| (i, n.key.as_bytes()));
-    let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    pattern_matches(patterns, hay.as_bytes(), ctx, |i, a, b| {
-        let hits = spans.entry(i).or_default();
-        if hits.len() >= MAX_COUNTED {
-            return false;
-        }
-        hits.push((a, b));
-        true
-    })?;
-    Some(
-        spans
-            .into_iter()
-            .map(|(i, mut hits)| {
-                hits.sort_unstable();
-                let (mut count, mut end) = (0, 0);
-                for (a, b) in hits {
-                    if a >= end {
-                        count += 1;
-                        end = b;
-                    }
+        let mut built = self.built.borrow_mut();
+        let matcher = built.entry(kind).or_insert_with(|| {
+            let needles = self.needles.iter().enumerate();
+            match kind {
+                Patterns::Bytes(min) => {
+                    Matcher::build(needles.filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice()))), ctx)
                 }
-                (i, count)
-            })
-            .collect(),
-    )
-}
+                Patterns::Keys { raw, min } => {
+                    Matcher::build(needles.filter(|(_, n)| n.raw_view == raw && n.at_least(min)).map(|(i, n)| (i, n.key.as_bytes())), ctx)
+                }
+            }
+        });
+        matcher.as_ref()?.search(hay, ctx, found)
+    }
 
-pub(super) fn bytes_hits(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<usize>> {
-    let patterns = needles.iter().enumerate().filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice())));
-    let mut found = BTreeSet::new();
-    pattern_matches(patterns, hay, ctx, |i, _, _| {
-        found.insert(i);
-        true
-    })?;
-    Some(found.into_iter().collect())
+    /// Count normalized text keys with the same non-overlap rule as `str::matches`.
+    fn key_counts(&self, hay: &str, raw: bool, ctx: &Ctx, min: usize) -> Option<Vec<(usize, usize)>> {
+        let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        self.search(Patterns::Keys { raw, min }, hay.as_bytes(), ctx, |i, a, b| {
+            let hits = spans.entry(i).or_default();
+            if hits.len() >= MAX_COUNTED {
+                return false;
+            }
+            hits.push((a, b));
+            true
+        })?;
+        Some(
+            spans
+                .into_iter()
+                .map(|(i, mut hits)| {
+                    hits.sort_unstable();
+                    let (mut count, mut end) = (0, 0);
+                    for (a, b) in hits {
+                        if a >= end {
+                            count += 1;
+                            end = b;
+                        }
+                    }
+                    (i, count)
+                })
+                .collect(),
+        )
+    }
+
+    fn bytes_hits(&self, hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<usize>> {
+        let mut found = BTreeSet::new();
+        self.search(Patterns::Bytes(min), hay, ctx, |i, _, _| {
+            found.insert(i);
+            true
+        })?;
+        Some(found.into_iter().collect())
+    }
+
+    fn bytes_counts(&self, hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
+        let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
+        self.search(Patterns::Bytes(min), hay, ctx, |i, a, b| {
+            let hits = spans.entry(i).or_default();
+            if hits.len() >= MAX_COUNTED {
+                return false;
+            }
+            hits.push((a, b));
+            true
+        })?;
+        Some(
+            spans
+                .into_iter()
+                .map(|(i, mut spans)| {
+                    spans.sort_unstable();
+                    spans.dedup();
+                    let (mut count, mut end) = (0usize, 0usize);
+                    for (a, b) in spans {
+                        if count == 0 || a >= end {
+                            count += 1;
+                        }
+                        end = end.max(b);
+                    }
+                    (i, count)
+                })
+                .collect(),
+        )
+    }
+
+    fn string_hits(&self, value: &PdfString, ctx: &Ctx) -> Option<Vec<usize>> {
+        let text = value.to_text();
+        let key = squash(&text);
+        if !ctx.charge(value.bytes.len().saturating_add(key.len())) {
+            return None;
+        }
+        let mut found: BTreeSet<usize> = self.bytes_hits(&value.bytes, MIN_NEEDLE, ctx)?.into_iter().collect();
+        self.search(Patterns::Keys { raw: false, min: MIN_NEEDLE }, key.as_bytes(), ctx, |i, _, _| {
+            found.insert(i);
+            true
+        })?;
+        let tokens: BTreeSet<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
+        for (i, needle) in self.needles.iter().enumerate().filter(|(_, n)| n.short() && n.allowance == 0 && !n.raw_view) {
+            if !ctx.charge(needle.shown.len().saturating_add(1)) {
+                return None;
+            }
+            if tokens.contains(needle.shown.as_str()) {
+                found.insert(i);
+            }
+        }
+        Some(found.into_iter().collect())
+    }
 }
 
 /// A larger count is incomplete evidence, never a silently truncated count.
 pub(super) const MAX_COUNTED: usize = 1 << 16;
 
-pub(super) fn bytes_counts(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
-    let patterns = needles.iter().enumerate().filter(|(_, n)| n.at_least(min)).flat_map(|(i, n)| n.bytes.iter().map(move |b| (i, b.as_slice())));
-    let mut spans: BTreeMap<usize, Vec<(usize, usize)>> = BTreeMap::new();
-    pattern_matches(patterns, hay, ctx, |i, a, b| {
-        let hits = spans.entry(i).or_default();
-        if hits.len() >= MAX_COUNTED {
-            return false;
-        }
-        hits.push((a, b));
-        true
-    })?;
-    Some(
-        spans
-            .into_iter()
-            .map(|(i, mut spans)| {
-                spans.sort_unstable();
-                spans.dedup();
-                let (mut count, mut end) = (0usize, 0usize);
-                for (a, b) in spans {
-                    if count == 0 || a >= end {
-                        count += 1;
-                    }
-                    end = end.max(b);
-                }
-                (i, count)
-            })
-            .collect(),
-    )
+/// One-shot searches used outside the sweep while the snapshot is still being built.
+pub(super) fn key_counts(needles: &[Needle], hay: &str, raw: bool, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
+    Matchers::new(needles).key_counts(hay, raw, ctx, 0)
 }
 
-pub(super) fn string_hits(needles: &[Needle], value: &PdfString, ctx: &Ctx) -> Option<Vec<usize>> {
-    let text = value.to_text();
-    let key = squash(&text);
-    if !ctx.charge(value.bytes.len().saturating_add(key.len())) {
-        return None;
-    }
-    let mut found: BTreeSet<usize> = bytes_hits(needles, &value.bytes, MIN_NEEDLE, ctx)?.into_iter().collect();
-    let patterns = needles.iter().enumerate().filter(|(_, n)| !n.raw_view && !n.short()).map(|(i, n)| (i, n.key.as_bytes()));
-    pattern_matches(patterns, key.as_bytes(), ctx, |i, _, _| {
-        found.insert(i);
-        true
-    })?;
-    let tokens: BTreeSet<&str> = text.split(|c: char| !c.is_alphanumeric()).filter(|s| !s.is_empty()).collect();
-    for (i, needle) in needles.iter().enumerate().filter(|(_, n)| n.short() && n.allowance == 0 && !n.raw_view) {
-        if !ctx.charge(needle.shown.len().saturating_add(1)) {
-            return None;
-        }
-        if tokens.contains(needle.shown.as_str()) {
-            found.insert(i);
-        }
-    }
-    Some(found.into_iter().collect())
+pub(super) fn bytes_hits(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<usize>> {
+    Matchers::new(needles).bytes_hits(hay, min, ctx)
+}
+
+#[cfg(test)]
+pub(super) fn bytes_counts(needles: &[Needle], hay: &[u8], min: usize, ctx: &Ctx) -> Option<Vec<(usize, usize)>> {
+    Matchers::new(needles).bytes_counts(hay, min, ctx)
 }
 
 /// Streams whose data is binary rather than text: images, embedded font programs, colour
@@ -395,12 +442,12 @@ pub(super) fn walk_strings(o: &Object, depth: usize, f: &mut impl FnMut(&Object)
 }
 
 /// Sweep a document (the output, or an attachment) on every surface.
-pub(super) fn sweep_doc(needles: &[Needle], doc: &Document, bytes: &[u8], depth: usize, tag: &str, acc: &mut Acc) {
-    let (embedded, overlay_raw) = sweep_objects(needles, doc, depth, tag, acc);
-    sweep_file(needles, doc, bytes, overlay_raw, depth, tag, acc);
-    sweep_pages(needles, doc, depth, tag, acc);
-    sweep_info(needles, doc, tag, acc);
-    sweep_xmp(needles, doc, tag, acc);
+pub(super) fn sweep_doc(doc: &Document, bytes: &[u8], depth: usize, tag: &str, acc: &mut Acc<'_>) {
+    let (embedded, overlay_raw) = sweep_objects(doc, depth, tag, acc);
+    sweep_file(doc, bytes, overlay_raw, depth, tag, acc);
+    sweep_pages(doc, depth, tag, acc);
+    sweep_info(doc, tag, acc);
+    sweep_xmp(doc, tag, acc);
 
     // Revision structure: one revision, no earlier content kept.
     acc.scanned(Surface::Revisions);
@@ -409,12 +456,12 @@ pub(super) fn sweep_doc(needles: &[Needle], doc: &Document, bytes: &[u8], depth:
         acc.survivor(Surface::Revisions, format!("{tag}{revs} revisions: earlier ones keep the original content"), None);
     }
 
-    sweep_attachments(needles, doc, &embedded, depth, tag, acc);
+    sweep_attachments(doc, &embedded, depth, tag, acc);
 }
 
 /// Every object: strings, names and stream data (orphans included). Returns the embedded file
 /// streams found, and the raw bytes of the overlay streams (to leave out of the raw sweep).
-fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, acc: &mut Acc) -> (BTreeSet<u32>, Vec<Vec<u8>>) {
+fn sweep_objects(doc: &Document, depth: usize, tag: &str, acc: &mut Acc<'_>) -> (BTreeSet<u32>, Vec<Vec<u8>>) {
     let mut embedded: BTreeSet<u32> = BTreeSet::new();
     let mut overlay_raw: Vec<Vec<u8>> = Vec::new();
     let mut in_streams = Tally::default();
@@ -442,11 +489,11 @@ fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, ac
             _ => None,
         };
         let complete = walk_strings(without_id.as_ref().unwrap_or(&obj), 0, &mut |o| match o {
-            Object::String(s) => match string_hits(needles, s, ctx) {
+            Object::String(s) => match acc.matchers.string_hits(s, ctx) {
                 Some(h) => hits.extend(h),
                 None => spent = true,
             },
-            Object::Name(n) => match bytes_hits(needles, n, MIN_NEEDLE, ctx) {
+            Object::Name(n) => match acc.matchers.bytes_hits(n, MIN_NEEDLE, ctx) {
                 // A name the input had its own matches in is structure, not a leftover copy:
                 // the matches are tallied and settled against the input's count.
                 Some(h) => h.into_iter().for_each(|ni| in_names.add(ni, &loc, 1)),
@@ -482,7 +529,7 @@ fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, ac
                 // The pixels of an image codec are still encoded and are not text: their stored
                 // bytes are searched for whole strings only.
                 acc.raw_only(Surface::DecodedStreams);
-                for n in acc.bytes(Surface::DecodedStreams, needles, &s.raw, MIN_STRUCTURED_NEEDLE) {
+                for n in acc.bytes(Surface::DecodedStreams, &s.raw, MIN_STRUCTURED_NEEDLE) {
                     acc.survivor(Surface::DecodedStreams, format!("{loc} (raw)"), Some(n));
                 }
             } else if binary_stream(&s.dict) {
@@ -492,13 +539,13 @@ fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, ac
                 // decode (damaged, or past the cap) is searched as stored bytes only and counted
                 // as raw only: it holds no page content, and redaction never touches it. A
                 // cross-reference or object stream that won't decode is a problem of the proof.
-                for n in acc.bytes(Surface::DecodedStreams, needles, &s.raw, MIN_STRUCTURED_NEEDLE) {
+                for n in acc.bytes(Surface::DecodedStreams, &s.raw, MIN_STRUCTURED_NEEDLE) {
                     acc.survivor(Surface::DecodedStreams, format!("{loc} (raw)"), Some(n));
                 }
                 match acc.ctx.decode(doc, s) {
                     Ok(d) => {
                         let loc = format!("{loc} (decoded)");
-                        for (n, c) in acc.counts(Surface::DecodedStreams, needles, &d, MIN_STRUCTURED_NEEDLE) {
+                        for (n, c) in acc.counts(Surface::DecodedStreams, &d, MIN_STRUCTURED_NEEDLE) {
                             in_streams.add(n, &loc, c);
                         }
                     }
@@ -513,14 +560,14 @@ fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, ac
                     Ok(d) if acc.ctx.is_overlay(&d) => overlay_raw.push(s.raw.to_vec()),
                     Ok(d) => {
                         let loc = format!("{loc} (decoded)");
-                        for (n, c) in acc.counts(Surface::DecodedStreams, needles, &d, MIN_STRUCTURED_NEEDLE) {
+                        for (n, c) in acc.counts(Surface::DecodedStreams, &d, MIN_STRUCTURED_NEEDLE) {
                             in_streams.add(n, &loc, c);
                         }
                     }
                     // Colour-space lookup data and function samples are data tables, not content.
                     Err(()) if !acc.ctx.decode_spent() && (lookup.contains(&num) || s.dict.contains(b"FunctionType")) => {
                         acc.raw_only(Surface::DecodedStreams);
-                        for n in acc.bytes(Surface::DecodedStreams, needles, &s.raw, MIN_STRUCTURED_NEEDLE) {
+                        for n in acc.bytes(Surface::DecodedStreams, &s.raw, MIN_STRUCTURED_NEEDLE) {
                             acc.survivor(Surface::DecodedStreams, format!("{loc} (raw)"), Some(n));
                         }
                     }
@@ -529,8 +576,8 @@ fn sweep_objects(needles: &[Needle], doc: &Document, depth: usize, tag: &str, ac
             }
         }
     }
-    in_names.settle_names(Surface::ObjectStrings, needles, depth, acc);
-    in_streams.settle(Surface::DecodedStreams, needles, depth, acc);
+    in_names.settle_names(Surface::ObjectStrings, depth, acc);
+    in_streams.settle(Surface::DecodedStreams, depth, acc);
     (embedded, overlay_raw)
 }
 
@@ -553,23 +600,23 @@ fn lookup_streams(doc: &Document) -> BTreeSet<u32> {
 
 /// The raw bytes of the whole file, the overlay streams (stored as they are, or not at all) and
 /// the file identifier (random bytes, regenerated on every write) aside.
-fn sweep_file(needles: &[Needle], doc: &Document, bytes: &[u8], overlay_raw: Vec<Vec<u8>>, depth: usize, tag: &str, acc: &mut Acc) {
+fn sweep_file(doc: &Document, bytes: &[u8], overlay_raw: Vec<Vec<u8>>, depth: usize, tag: &str, acc: &mut Acc<'_>) {
     acc.scanned(Surface::RawBytes);
     let mut mask = overlay_raw;
     mask.extend(id_spellings(doc));
     let masked = mask_all(bytes, &mask, &acc.ctx);
     let mut in_file = Tally::default();
-    for (n, c) in acc.counts(Surface::RawBytes, needles, masked.as_deref().unwrap_or(bytes), MIN_STRUCTURED_NEEDLE) {
+    for (n, c) in acc.counts(Surface::RawBytes, masked.as_deref().unwrap_or(bytes), MIN_STRUCTURED_NEEDLE) {
         in_file.add(n, &format!("{tag}file"), c);
     }
-    in_file.settle(Surface::RawBytes, needles, depth, acc);
+    in_file.settle(Surface::RawBytes, depth, acc);
     if masked.is_none() && !mask.is_empty() {
         acc.problem(Surface::RawBytes, "the search work limit was reached".into());
     }
 }
 
 /// Embedded files, PDF attachments swept in full.
-fn sweep_attachments(needles: &[Needle], doc: &Document, embedded: &BTreeSet<u32>, depth: usize, tag: &str, acc: &mut Acc) {
+fn sweep_attachments(doc: &Document, embedded: &BTreeSet<u32>, depth: usize, tag: &str, acc: &mut Acc<'_>) {
     for &num in embedded {
         let loc = format!("{tag}attachment object {num}");
         acc.scanned(Surface::EmbeddedFiles);
@@ -585,7 +632,7 @@ fn sweep_attachments(needles: &[Needle], doc: &Document, embedded: &BTreeSet<u32
                 continue;
             }
         };
-        sweep_payload(needles, &payload, depth, &loc, acc);
+        sweep_payload(&payload, depth, &loc, acc);
     }
 }
 
@@ -617,7 +664,7 @@ pub(super) fn mask_all(bytes: &[u8], pats: &[Vec<u8>], ctx: &Ctx) -> Option<Vec<
 
 /// One attachment: a PDF is swept as a document, text is searched, containers are reported as
 /// unswept (their content can't be seen), images are searched as raw bytes only.
-pub(super) fn sweep_payload(needles: &[Needle], payload: &[u8], depth: usize, loc: &str, acc: &mut Acc) {
+pub(super) fn sweep_payload(payload: &[u8], depth: usize, loc: &str, acc: &mut Acc<'_>) {
     let head = payload.get(..1024).unwrap_or(payload);
     let tag = format!("{loc} > ");
     if find(head, b"%PDF-") {
@@ -628,7 +675,7 @@ pub(super) fn sweep_payload(needles: &[Needle], payload: &[u8], depth: usize, lo
         match Document::open(Arc::new(payload.to_vec())) {
             Ok(inner) => {
                 let before = acc.totals();
-                sweep_doc(needles, &inner, payload, depth + 1, &tag, acc);
+                sweep_doc(&inner, payload, depth + 1, &tag, acc);
                 // What the attachment's own sweep found counts against the attachment too.
                 let after = acc.totals();
                 if after.0 > before.0 {
@@ -661,12 +708,12 @@ pub(super) fn sweep_payload(needles: &[Needle], payload: &[u8], depth: usize, lo
         acc.raw_only(Surface::EmbeddedFiles);
     }
     let min = if image { MIN_STRUCTURED_NEEDLE } else { MIN_NEEDLE };
-    for n in acc.bytes(Surface::EmbeddedFiles, needles, payload, min) {
+    for n in acc.bytes(Surface::EmbeddedFiles, payload, min) {
         acc.survivor(Surface::EmbeddedFiles, loc.to_string(), Some(n));
     }
     if !image {
         let key = squash(&decode_text(payload));
-        match key_counts_from(needles, &key, false, &acc.ctx, MIN_NEEDLE) {
+        match acc.matchers.key_counts(&key, false, &acc.ctx, MIN_NEEDLE) {
             Some(counts) => {
                 for (i, count) in counts {
                     if count > 0 {
@@ -679,7 +726,7 @@ pub(super) fn sweep_payload(needles: &[Needle], payload: &[u8], depth: usize, lo
     }
 }
 
-pub(super) fn sweep_pages(needles: &[Needle], doc: &Document, depth: usize, tag: &str, acc: &mut Acc) {
+pub(super) fn sweep_pages(doc: &Document, depth: usize, tag: &str, acc: &mut Acc<'_>) {
     let mut shown = Tally::default();
     'pages: for (i, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         acc.scanned(Surface::ExtractedText);
@@ -689,7 +736,7 @@ pub(super) fn sweep_pages(needles: &[Needle], doc: &Document, depth: usize, tag:
             continue;
         };
         for (hay, raw) in [(&e.text, false), (&e.raw, true)] {
-            let Some(counts) = key_counts(needles, hay, raw, &acc.ctx) else {
+            let Some(counts) = acc.matchers.key_counts(hay, raw, &acc.ctx, 0) else {
                 acc.problem(Surface::ExtractedText, "the search work limit was reached".into());
                 break 'pages;
             };
@@ -701,10 +748,10 @@ pub(super) fn sweep_pages(needles: &[Needle], doc: &Document, depth: usize, tag:
     // A surplus over what legitimately remains anywhere in the document is a survivor. The
     // counts made before the work ran out are settled too: a survivor already seen is
     // reported where it sits, not hidden behind the limit.
-    shown.settle(Surface::ExtractedText, needles, depth, acc);
+    shown.settle(Surface::ExtractedText, depth, acc);
 }
 
-pub(super) fn sweep_info(needles: &[Needle], doc: &Document, tag: &str, acc: &mut Acc) {
+pub(super) fn sweep_info(doc: &Document, tag: &str, acc: &mut Acc<'_>) {
     let Some(info) = doc.trailer().get(b"Info").map(|i| doc.resolve(i)) else { return };
     let Some(d) = info.as_dict() else {
         acc.problem(Surface::Info, format!("{tag}Info is not a dictionary"));
@@ -718,7 +765,7 @@ pub(super) fn sweep_info(needles: &[Needle], doc: &Document, tag: &str, acc: &mu
         let ctx = &acc.ctx;
         let complete = walk_strings(&v, 0, &mut |o| {
             if let Object::String(s) = o {
-                match string_hits(needles, s, ctx) {
+                match acc.matchers.string_hits(s, ctx) {
                     Some(h) => hits.extend(h),
                     None => spent = true,
                 }
@@ -733,7 +780,7 @@ pub(super) fn sweep_info(needles: &[Needle], doc: &Document, tag: &str, acc: &mu
     }
 }
 
-pub(super) fn sweep_xmp(needles: &[Needle], doc: &Document, tag: &str, acc: &mut Acc) {
+pub(super) fn sweep_xmp(doc: &Document, tag: &str, acc: &mut Acc<'_>) {
     let Some(root) = doc.root() else { return };
     let Some(meta) = doc.get(root).as_dict().and_then(|c| c.get(b"Metadata")).map(|m| doc.resolve(m)) else { return };
     acc.scanned(Surface::Xmp);
@@ -746,9 +793,9 @@ pub(super) fn sweep_xmp(needles: &[Needle], doc: &Document, tag: &str, acc: &mut
         acc.problem(Surface::Xmp, format!("{loc} can't be decoded in full"));
         return;
     };
-    let mut hits: BTreeSet<usize> = acc.bytes(Surface::Xmp, needles, &data, MIN_NEEDLE).into_iter().collect();
+    let mut hits: BTreeSet<usize> = acc.bytes(Surface::Xmp, &data, MIN_NEEDLE).into_iter().collect();
     let key = squash(&xml_unescape(&decode_text(&data)));
-    for (i, n) in needles.iter().enumerate() {
+    for (i, n) in acc.matchers.needles.iter().enumerate() {
         if n.at_least(MIN_NEEDLE) && !n.raw_view && key.contains(&n.key) {
             hits.insert(i);
         }

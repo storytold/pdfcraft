@@ -259,7 +259,7 @@ impl Snapshot {
     }
 
     fn prove_inner(&self, bytes: &[u8], live: Option<&Document>, password: Option<&str>, opts: &ProofOptions) -> Proof {
-        let mut acc = Acc::new(Ctx::new(self.overlay.clone()));
+        let mut acc = Acc::new(Ctx::new(self.overlay.clone()), &self.needles);
         let mut failures: Vec<String> = Vec::new();
         for p in &self.problems {
             acc.problem(Surface::ExtractedText, p.clone());
@@ -269,7 +269,7 @@ impl Snapshot {
         // must fail closed (an unswept output, never a false pass) without it.
         let parsed = if bytes.is_empty() { None } else { Document::open_with_password(Arc::new(bytes.to_vec()), password).ok() };
         match &parsed {
-            Some(out) => sweep_doc(&self.needles, out, bytes, 0, "", &mut acc),
+            Some(out) => sweep_doc(out, bytes, 0, "", &mut acc),
             None => {
                 let why = "the output could not be read back".to_string();
                 for s in SURFACES {
