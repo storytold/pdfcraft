@@ -1662,6 +1662,20 @@ mod formcalc {
         assert_eq!(calc("xfa.layout.sheetCount()"), "3");
     }
 
+    #[test]
+    fn formcalc_reports_unsupported_runtime_writes_before_later_effects() {
+        for member in ["host.numPages", "layout.ready", "event.name", "event.unknownProperty"] {
+            for root in ["$", "xfa."] {
+                let script = format!("{root}{member} = 1\n$host.beep()");
+                let out = go(&script, "form1[0].page1[0].go[0]", "click");
+                let error = out.error.expect("the assignment cannot take effect");
+                assert!(error.contains(member) && error.contains("not supported"), "{script}: {error}");
+                assert!(out.effects.is_empty(), "{script} continued after a failed assignment");
+            }
+        }
+        assert_eq!(calc("$event.target.rawValue = 7\n$event.target.rawValue"), "7");
+    }
+
     /// A layout method's arguments are evaluated, once each, for what they do: a message box
     /// in one still shows.
     #[test]
