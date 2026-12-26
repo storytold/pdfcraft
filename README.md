@@ -188,7 +188,9 @@ Open **Organize pages** to see every page at once:
 
 When open documents exceed the window width, scroll over the tab strip with the mouse wheel or trackpad, or use its horizontal scrollbar. Opening or switching to a document brings its tab into view.
 
-Unsaved documents carry a dot on their tab, and closing or quitting asks before anything is lost. Changes are autosaved every minute. If PdfCraft ever quits unexpectedly, it offers to recover your work the next time it opens. Encrypted documents stay encrypted on disk.
+A dot on a tab means the document has unsaved changes. PdfCraft asks before you close or quit with unsaved changes. Use **Save** to write them to the PDF. On desktop, PdfCraft also saves a separate recovery copy every minute while you have unsaved changes. If PdfCraft quits unexpectedly, it offers to recover your work the next time it opens. The first save after recovery asks where to write the PDF. Encrypted documents stay encrypted on disk.
+
+When filling an XFA form, save the PDF before sharing it. The [form’s own autosave setting](crates/xfa/README.md#saving-a-filled-form) has no effect on recovery or on the file you opened.
 
 </td>
 <td width="50%" valign="top"><img src="docs/images/pdfcraft-split.png" alt="The Split document dialog over the organize view, set to one page per file and reporting that it creates 13 files from 13 pages"><br><sub>Split document: one page per file makes 13 files.</sub></td>

@@ -16,6 +16,19 @@ across pages, with a warning that it can no longer be edited as a widget. Fixed-
 keep their geometry. If a value cannot be synchronized to the datasets, the engine reports
 that warning and keeps the existing layout and accepted widget values.
 
+## Saving a filled form
+
+PdfCraft ignores `config/acrobat/autoSave` in the XDP packet. Setting it in a form neither
+schedules writes to the original PDF nor changes the desktop recovery interval.
+
+- **While editing**, the engine updates the form’s datasets in memory. Check the document’s
+  warnings for values it could not write to the datasets.
+- **To keep or share the result**, use **Save** or **Save As**. In [automation](../automation/README.md),
+  call `doc_save` after `form_fill` and check that the save succeeded before closing the document.
+- **After a crash**, the desktop app can offer a recovery copy if its recovery folder was
+  available. Choose a destination when saving the recovered form. The web build has no recovery
+  folder, so save your filled form before leaving the page.
+
 ## What it does
 
 - **Packets** (`read_packets`): the XDP from one stream or the `(name, stream)` array; UTF-8
