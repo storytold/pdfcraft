@@ -321,7 +321,8 @@ impl PdfCraftApp {
     /// The recent files, how Home lists them and how many are kept.
     fn apply_recent(&mut self, s: &settings::Recent) {
         if let Some(entries) = parsed(&s.recent).as_ref().and_then(serde_json::Value::as_array) {
-            let files: Vec<crate::RecentFile> = entries.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            let mut files: Vec<crate::RecentFile> = entries.iter().filter_map(|e| serde_json::from_value(e.clone()).ok()).collect();
+            super::files::dedup_recent(&mut files);
             // Entries whose files are gone leave once the window is up: asking here could block
             // startup on a mount that has stopped answering (#5682).
             self.recent_check.restored(files.iter().map(|f| f.path.clone()).collect());

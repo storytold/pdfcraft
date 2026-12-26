@@ -27,6 +27,13 @@ pub(crate) fn same_file(open: &str, path: &str) -> bool {
     craft::platform::open::same_file(std::path::Path::new(open), std::path::Path::new(path), None)
 }
 
+/// Drop later recent-file entries whose path equals an earlier one (`Path` equality, no disk I/O),
+/// keeping the most recent spelling in order.
+pub(crate) fn dedup_recent(recent: &mut Vec<RecentFile>) {
+    let mut seen = std::collections::HashSet::with_capacity(recent.len());
+    recent.retain(|r| seen.insert(std::path::PathBuf::from(&r.path)));
+}
+
 impl PdfCraftApp {
     /// Shows `panel` as the right panel, or closes the one showing for `None`.
     pub(crate) fn set_right(&mut self, panel: Option<RightPanel>) {
@@ -499,7 +506,7 @@ impl PdfCraftApp {
         if let Some(p) = path {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(std::path::Path::new(&p));
-            self.recent.retain(|r| r.path != p);
+            self.recent.retain(|r| !same_file(&r.path, &p));
             self.recent_check.opened(&p);
             self.recent.insert(0, RecentFile { name: name.to_string(), path: p, pages, size });
             self.recent.truncate(self.recent_limit);
