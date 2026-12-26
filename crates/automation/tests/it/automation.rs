@@ -11973,6 +11973,10 @@ fn exporting_to_word_html_and_rtf() {
 /// #3120: a PDF whose pages draw "Head", then a chain of `depths[page]` nested forms whose
 /// innermost writes "TAIL".
 fn nested_forms_pdf(depths: &[usize]) -> Vec<u8> {
+    nested_forms_with_heading(depths, "Head")
+}
+
+fn nested_forms_with_heading(depths: &[usize], heading: &str) -> Vec<u8> {
     let mut objs: Vec<String> =
         vec!["<< /Type /Catalog /Pages 2 0 R >>".into(), String::new(), "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into()];
     let mut kids = Vec::new();
@@ -11988,7 +11992,7 @@ fn nested_forms_pdf(depths: &[usize]) -> Vec<u8> {
                 body.len()
             ));
         }
-        let body = "BT /F1 24 Tf 20 250 Td (Head) Tj ET /D1 Do";
+        let body = format!("BT /F1 24 Tf 20 250 Td ({heading}) Tj ET /D1 Do");
         objs.push(format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len()));
         objs.push(format!("<< /Type /Page /Parent 2 0 R /Contents {} 0 R /Resources {resources} >>", objs.len()));
         kids.push(format!("{} 0 R", objs.len()));
@@ -12007,6 +12011,24 @@ fn nested_forms_pdf(depths: &[usize]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+#[test]
+fn redaction_refuses_incomplete_text_before_marking_or_writing_a_copy() {
+    let dir = workdir("incomplete-redaction");
+    let bytes = nested_forms_with_heading(&[1, pdfcraft_engine::compare::MAX_FORM_DEPTH + 1], "a@example.org");
+    std::fs::write(dir.join("deep.pdf"), bytes).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"deep.pdf"}))["doc"].as_u64().unwrap();
+    let error = err(&mut a, "redact_mark", json!({"doc":doc,"find":"example"}));
+    assert!(error.to_string().contains("incomplete on page 2"), "{error}");
+    assert_eq!(a.session().docs().iter().find(|d| d.id.0 == doc).unwrap().redaction_marks(), 0);
+    let report = ok(&mut a, "doc_batch", json!({"paths":["deep.pdf"],"steps":["redact"],"redact_pattern":"email","out_dir":"out"}));
+    assert_eq!(report["failed"], 1, "{report}");
+    assert!(report["files"][0]["error"].as_str().unwrap().contains("incomplete on page 2"), "{report}");
+    assert!(!dir.join("out/deep.pdf").exists());
+    // An explicitly selected, completely extracted page is still searchable.
+    assert_eq!(ok(&mut a, "redact_mark", json!({"doc":doc,"page":1,"pattern":"email"}))["marked"], 1);
 }
 
 /// #3120: export reads forms as deeply nested as the renderer draws them (13 used to lose their
