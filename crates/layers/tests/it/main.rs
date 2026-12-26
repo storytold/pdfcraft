@@ -804,6 +804,43 @@ fn printing_when_visible_is_checked_against_the_other_layers_too() {
     assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
 
+/// Walls' export application leads 1,023 empty entries and then its print application, which is
+/// out of the reader's 1,024 applications until clearing the export state drops the first.
+fn export_state_off_then_print_out_of_reach(print_state: Option<&str>) -> (Document, Vec<ObjRef>) {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut usage = Dict::new();
+    let mut export = Dict::new();
+    export.set("ExportState", Object::name("OFF"));
+    usage.set("Export", Object::Dict(export));
+    if let Some(name) = print_state {
+        let mut print = Dict::new();
+        print.set("PrintState", Object::name(name));
+        usage.set("Print", Object::Dict(print));
+    }
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut list = vec![usage_application("Export", "Export", l[0])];
+    list.extend(vec![Object::Null; 1023]);
+    list.push(usage_application("Print", "Print", l[0]));
+    set_config(&mut doc, "AS", Object::Array(list));
+    (doc, l)
+}
+
+#[test]
+fn an_export_edit_is_not_refused_for_a_print_listing_that_recommends_nothing() {
+    let (mut doc, l) = export_state_off_then_print_out_of_reach(None);
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Ok(()), "Walls has no print state, so reaching its print application changes nothing printed");
+}
+
+#[test]
+fn an_export_edit_is_still_refused_when_a_print_state_would_become_readable() {
+    let (mut doc, l) = export_state_off_then_print_out_of_reach(Some("OFF"));
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
+}
+
 #[test]
 fn a_layer_an_application_of_its_own_lists_is_not_added_to_the_others() {
     let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);

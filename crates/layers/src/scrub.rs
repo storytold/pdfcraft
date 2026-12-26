@@ -211,17 +211,24 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     Ok(Some((out, st.done)))
 }
 
+/// The text rendering mode and saved modes a page's content streams hand to each other.
+#[derive(Default)]
+pub(crate) struct ClipScan {
+    mode: i64,
+    saved: Vec<i64>,
+}
+
 /// Whether `data` calls an object (`Do`) while the text rendering mode adds text to the clipping
-/// path (modes 4 to 7), which the object then inherits.
-pub(crate) fn calls_under_clip(data: &[u8]) -> bool {
-    let (mut mode, mut saved) = (0i64, Vec::<i64>::new());
+/// path (modes 4 to 7), which the object then inherits. `state` carries on from the stream before
+/// and is left for the next.
+pub(crate) fn calls_under_clip(data: &[u8], state: &mut ClipScan) -> bool {
     for op in &parse(data).ops {
         match op.op.as_slice() {
-            b"q" if saved.len() < MAX_SAVED => saved.push(mode),
+            b"q" if state.saved.len() < MAX_SAVED => state.saved.push(state.mode),
             b"q" => return true,
-            b"Q" => mode = saved.pop().unwrap_or(mode),
-            b"Tr" => mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
-            b"Do" if (4..=7).contains(&mode) => return true,
+            b"Q" => state.mode = state.saved.pop().unwrap_or(state.mode),
+            b"Tr" => state.mode = op.operands.first().and_then(Object::as_int).unwrap_or(0),
+            b"Do" if (4..=7).contains(&state.mode) => return true,
             _ => {}
         }
     }

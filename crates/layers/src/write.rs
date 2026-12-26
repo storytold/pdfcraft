@@ -93,8 +93,14 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
             let was = auto::applied_groups(before, &old, event.as_bytes(), category, &auto::OUTPUT);
             let now = auto::applied_groups(after, &new, event.as_bytes(), category, &auto::OUTPUT);
             let asked = (event == "Print" && edit.print.is_some()) || (event == "Export" && edit.export.is_some());
+            let key = [&category[..], &b"State"[..]].concat();
             let others = |g: &&ObjRef| !(asked && **g == layer);
-            if was.iter().filter(others).any(|g| !now.contains(g)) || now.iter().filter(others).any(|g| !was.contains(g)) {
+            // The edited layer is held to what readers would recommend for it, not to being listed.
+            let said = |doc: &Document, listed: bool| if listed { recommendation(doc, layer, category, &key) } else { OutputState::WhenVisible };
+            let changed = |g: &ObjRef| {
+                if *g == layer { said(before, was.contains(g)) != said(after, now.contains(g)) } else { was.contains(g) != now.contains(g) }
+            };
+            if was.iter().chain(now.iter()).filter(others).any(changed) {
                 return Err(LayerError::OutputBeyondReaders(event));
             }
         }
@@ -113,6 +119,13 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
         return Err(LayerError::ViewBeyondReaders);
     }
     Ok(())
+}
+
+/// The recommendation `layer`'s usage dictionary gives for `category` under `key`.
+fn recommendation(doc: &Document, layer: ObjRef, category: &[u8], key: &[u8]) -> OutputState {
+    let group = doc.resolve(&Object::Ref(layer));
+    let usage = group.as_dict().map(|d| doc.resolve(d.get(b"Usage").unwrap_or(&Object::Null)));
+    output_state(doc, usage.as_ref().and_then(|u| u.as_dict()), category, key)
 }
 
 fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {

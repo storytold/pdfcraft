@@ -160,12 +160,18 @@ fn rewrite_streams(doc: &mut Document, plan: &Plan, remove: bool) -> Result<(usi
 /// be decoded is taken to.
 fn calls_under_clip(doc: &Document, plan: &Plan) -> bool {
     let mut budget = DecodeBudget::new(MAX_DECODED, 0);
-    for stream in plan.streams.keys() {
-        let object = doc.get(*stream);
-        let Object::Stream(s) = &*object else { continue };
-        let Ok(data) = budget.decode_strict(doc, s) else { return true };
-        if scrub::calls_under_clip(&data) {
-            return true;
+    // A page's streams are one content stream: the mode and saved states go from each to the next.
+    let in_page: BTreeSet<ObjRef> = plan.sequences.iter().flatten().copied().collect();
+    let loose = plan.streams.keys().filter(|s| !in_page.contains(s)).map(|s| vec![*s]);
+    for sequence in plan.sequences.iter().cloned().chain(loose) {
+        let mut state = scrub::ClipScan::default();
+        for stream in &sequence {
+            let object = doc.get(*stream);
+            let Object::Stream(s) = &*object else { continue };
+            let Ok(data) = budget.decode_strict(doc, s) else { return true };
+            if scrub::calls_under_clip(&data, &mut state) {
+                return true;
+            }
         }
     }
     false
