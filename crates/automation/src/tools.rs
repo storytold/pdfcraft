@@ -1982,9 +1982,10 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "xfa_to_static",
             "Convert an XFA form to a static form",
-            "Make an XFA form an ordinary PDF form: the XFA packets (template, data, scripts) and PdfCraft's private keys go; the pages as laid out and the fields with their values stay, so every viewer shows the same form and none lays it out again. Its scripts no longer run. Undoable until saved.",
+            "Make an XFA form an ordinary PDF form: the XFA packets (template, data, scripts) and PdfCraft's private keys go; the pages as laid out and the fields with their values stay, so every viewer shows the same form and none lays it out again. It needs form fields, and a dynamic form must have been laid out; doc_flatten with comments false takes the XFA out of a laid-out form without fields and leaves its comments. Its scripts no longer run. Undoable until saved.",
         )
         .destructive()
+        .cmd("form.xfa_to_static")
         .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("edit_undo", "Undo", "Undo the last edit of a document.").cmd("edit.undo").with(schema(json!({ "doc": doc() }), &["doc"])),
         t("edit_redo", "Redo", "Redo the last undone edit of a document.").cmd("edit.redo").with(schema(json!({ "doc": doc() }), &["doc"])),

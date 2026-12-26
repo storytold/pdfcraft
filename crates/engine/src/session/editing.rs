@@ -262,6 +262,7 @@ impl Session {
         let is_xfa = doc.info.xfa.is_some();
         let scope = scope_of(&edit);
         let mut cx = EditCtx::new(now, doc.generation ^ (id.0 << 48));
+        cx.xfa_dynamic = doc.info.xfa == Some(pdfcraft_render::Xfa::Dynamic);
         if !js_off {
             cx.xfa = doc.xfa_template.clone();
         }
@@ -546,6 +547,7 @@ impl Session {
             Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
         }
         doc.edit_notices = notices;
+        doc.xfa_lost = std::mem::take(&mut cx.xfa_lost);
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
         // no reason to skip a later one.
         doc.xfa_exited.clear();

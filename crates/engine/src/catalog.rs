@@ -351,6 +351,7 @@ pub static TOOL_GROUPS: &[ToolGroup] = &[
                     item("Tab order by columns", "columns-3", "form.tab_order.column", Ready),
                     item("Calculation order", "list_numbered", "form.calculation_order", Ready),
                     item("Flatten form fields", "layers", "form.flatten", Ready),
+                    item("Convert to a static form", "file-pen-line", "form.xfa_to_static", Ready),
                     item("Import data", "file-input", "form.import_data", Ready),
                     item("Export data", "file-output", "form.export_data", Ready),
                 ],

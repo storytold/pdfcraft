@@ -42,6 +42,9 @@ pub enum Needs {
     HasFields,
     /// Form data that may be exported: exporting copies it out of the document.
     HasFieldsCopying,
+    /// The document is an XFA form whose pages and fields can stand as an ordinary static form
+    /// (a static XFA form, or a dynamic one that was laid out, with fields), and it allows changes.
+    XfaForm,
     /// The document's security allows some import: comments or changes (ISO 32000-2 Table 22,
     /// bits 6 or 4), or filling in form fields (bit 9) where it has fields or an XFA form to take
     /// the values. What the file brings in is checked once it is read.
@@ -365,6 +368,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("form.detect", "Detect form fields", None, None, Modification, "scan"),
     c("form.merge_data", "Merge data files into spreadsheet…", None, None, Nothing, "file-spreadsheet"),
     c("form.flatten", "Flatten form fields", None, None, HasFields, "layers"),
+    c("form.xfa_to_static", "Convert to a static form", None, None, XfaForm, "file-pen-line"),
     c("form.prepare", "Prepare a form", None, None, Modification, "text-cursor-input"),
     c("form.tab_order.row", "Tab order: by rows", None, None, HasFields, "rows-3"),
     c("form.tab_order.column", "Tab order: by columns", None, None, HasFields, "columns-3"),
@@ -523,6 +527,10 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
         // bit 5), which is what `export_data` checks, so the entry must not offer it otherwise.
         HasCommentsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.info.annotations.is_empty()),
         HasFieldsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.form.is_empty()),
+        // The same check `Edit::XfaToStatic` makes: a dynamic form keeps only placeholder pages
+        // until it is laid out, so only a laid-out one, or a static form, has a static form
+        // to keep, and only with fields. It reads `/NeedsRendering` in the AcroForm too, which the inspector doesn't.
+        XfaForm => doc.is_some_and(|d| d.allows_modification() && d.xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::convertible)),
         HasRedactions => doc.is_some_and(|d| d.allows_modification() && d.redaction_marks() > 0),
         Security => doc.is_some_and(|d| d.allows_security_change() || d.can_unlock()),
         ProtectedSecurity => doc.is_some_and(|d| (d.allows_security_change() || d.can_unlock()) && d.security_summary().is_some()),

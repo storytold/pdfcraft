@@ -24,14 +24,27 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     Some(to_node(data, 0))
 }
 
-/// The `xfa:data` element of a datasets packet as the datasets writer reads it before changing it:
-/// a packet of an array may use the `xfa` and `xdp` prefixes its XDP envelope declares, so it is
-/// read inside an element declaring them when it doesn't parse alone, and the datasets element in
-/// the XFA data namespace is preferred over another with the same local name. Reading the packet
-/// any other way could miss the values the writer put in it.
-pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
+/// What a datasets packet holds, as [`datasets_in`] reads it.
+pub(super) enum Datasets {
+    /// The text isn't XML this reads, or is past its limits.
+    Unreadable,
+    /// No datasets element.
+    Missing,
+    /// A datasets element without `xfa:data`: no form data.
+    Empty,
+    /// The `xfa:data` element. `whole` is false when the text holds more than the tree does: what
+    /// [`tree_holds_all`] looks for, or a second data or datasets element.
+    Data { tree: DataNode, whole: bool },
+}
+
+/// A datasets packet as the datasets writer reads it before changing it: a packet of an array may
+/// use the `xfa` and `xdp` prefixes its XDP envelope declares, so it is read inside an element
+/// declaring them when it doesn't parse alone, and the datasets element in the XFA data namespace
+/// is preferred over another with the same local name. Reading the packet any other way could
+/// miss the values the writer put in it.
+pub(super) fn datasets_in(text: &str) -> Datasets {
     if crate::xml_nesting_depth(text) > crate::MAX_XML_DEPTH {
-        return None;
+        return Datasets::Unreadable;
     }
     let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let wrapped;
@@ -39,16 +52,64 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
         Ok(d) => d,
         Err(_) => {
             wrapped = format!("{}{text}{}", super::merge::WRAP_OPEN, super::merge::WRAP_CLOSE);
-            crate::xml::Document::parse_with_options(&wrapped, opts()).ok()?
+            match crate::xml::Document::parse_with_options(&wrapped, opts()) {
+                Ok(d) => d,
+                Err(_) => return Datasets::Unreadable,
+            }
         }
     };
     let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name;
-    let datasets = doc
+    let Some(datasets) = doc
         .descendants()
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
-        .or_else(|| doc.descendants().find(|n| is(n, "datasets")))?;
-    let data = datasets.children().find(|n| is(n, "data"))?;
-    Some(to_node(data, 0))
+        .or_else(|| doc.descendants().find(|n| is(n, "datasets")))
+    else {
+        return Datasets::Missing;
+    };
+    // A datasets element inside this one is form data (or its description) of that name.
+    let inside = datasets.range();
+    let other = doc.descendants().any(|n| is(&n, "datasets") && !(inside.start <= n.range().start && n.range().end <= inside.end));
+    let mut data = datasets.children().filter(|n| is(n, "data"));
+    match (data.next(), other) {
+        (Some(d), _) => Datasets::Data { whole: !other && data.next().is_none() && tree_holds_all(d), tree: to_node(d, 0) },
+        // Another datasets element may hold the data this one lacks.
+        (None, true) => Datasets::Unreadable,
+        (None, false) => Datasets::Empty,
+    }
+}
+
+/// Whether [`to_node`] keeps every value under `data`: it leaves out the text of an element that
+/// has child elements, the elements past [`MAX_DEPTH`], and the attributes (values too, but for
+/// those that say how the XML is to be read).
+fn tree_holds_all(data: crate::xml::Node) -> bool {
+    let mut todo = vec![(data, 0)];
+    let about_the_xml =
+        [super::XFA_DATA_NS, "http://www.w3.org/2000/xmlns/", "http://www.w3.org/2001/XMLSchema-instance", "http://www.w3.org/XML/1998/namespace"];
+    while let Some((n, depth)) = todo.pop() {
+        let value = |a: &crate::xml::Attribute| {
+            a.name() != "xmlns" && !a.namespace().is_some_and(|ns| about_the_xml.contains(&ns)) && !a.value().trim().is_empty()
+        };
+        if n.attributes().any(|a| value(&a)) {
+            return false;
+        }
+        let mut kids = n.children().filter(|c| c.is_element()).peekable();
+        if kids.peek().is_none() {
+            continue;
+        }
+        if depth >= MAX_DEPTH || n.children().any(|c| c.is_text() && c.text().is_some_and(|t| !t.trim().is_empty())) {
+            return false;
+        }
+        todo.extend(kids.map(|c| (c, depth + 1)));
+    }
+    true
+}
+
+/// The `xfa:data` element of a datasets packet, as [`datasets_in`] reads it.
+pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
+    match datasets_in(text) {
+        Datasets::Data { tree, .. } => Some(tree),
+        _ => None,
+    }
 }
 
 /// The data path a SOM expression names: `form[0].#subform[0].name[1]` → `[(form, 0), (name, 1)]`.

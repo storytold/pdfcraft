@@ -399,6 +399,31 @@ impl PdfCraftApp {
         done
     }
 
+    /// After Convert to a static form: what went with the XFA that the form doesn't show it lost
+    /// (data no field showed, buttons that ran scripts, values that differed from the data). The
+    /// form still looks complete, so without this the user would save it unaware. Nothing is
+    /// said when nothing of the sort was lost.
+    fn say_what_the_conversion_lost(&mut self) {
+        let lost = self.active_ids().and_then(|(_, id)| self.session.get(id)).map(|d| d.xfa_lost.clone()).unwrap_or_default();
+        if !lost.is_empty() {
+            let message = lost.iter().map(|w| format!("{}.", w.trim_end_matches('.'))).collect::<Vec<_>>().join("\n");
+            self.posted_notices
+                .push(craft::ui::notices::PostedNotice::new(tl!("Converted to a static form. Some of the XFA form is gone:")).message(message));
+        }
+    }
+
+    /// Why Convert to a static form can't run on the front document: its security, an XFA form
+    /// with nothing a static form could keep, or no XFA form at all.
+    fn no_xfa_to_convert(&self) -> String {
+        let doc = self.active_ids().and_then(|(_, id)| self.session.get(id));
+        match doc.map(|d| (d.allows_modification(), d.xfa_shape())) {
+            Some((false, _)) => tl!("The document's security settings don't allow this change").to_string(),
+            Some((_, Some(shape))) if shape.unlaid() => tl!("This dynamic XFA form wasn't laid out, so there is no static form to keep").to_string(),
+            Some((_, Some(_))) => tl!("This XFA form has no form fields to keep").to_string(),
+            _ => tl!("This document has no XFA form to convert").to_string(),
+        }
+    }
+
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
         match spec.needs {
@@ -408,6 +433,7 @@ impl PdfCraftApp {
                 tl!("This document has no form fields you can fill in").to_string()
             }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
+            commands::Needs::XfaForm if self.active.is_some() => self.no_xfa_to_convert(),
             // Both editing and exporting require changes. Only exports also require copying (#9832).
             commands::Needs::HasFields | commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
                 match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
@@ -1001,6 +1027,12 @@ impl PdfCraftApp {
                 // Flatten what's typed in a field too (#166); a refused value flattens nothing.
                 if self.commit_form_typing(ctx) {
                     self.apply_edit(ctx, Edit::Flatten { comments: false, fields: true });
+                }
+            }
+            "form.xfa_to_static" => {
+                // What is typed in a field goes into the static form too; a refused value converts nothing.
+                if self.commit_form_typing(ctx) && self.apply_edit(ctx, Edit::XfaToStatic) {
+                    self.say_what_the_conversion_lost();
                 }
             }
             "form.clear" => {

@@ -10958,6 +10958,7 @@ fn flattening_an_xfa_form_bakes_its_pages_and_takes_the_xfa_out() {
     assert!(d.form.is_empty(), "no fields remain");
     assert_eq!(d.info.xfa, None, "no longer an XFA form: Adobe's viewers show the baked pages");
     assert!(d.xfa.is_none());
+    assert!(!d.xfa_lost.iter().any(|n| n.contains("XFA data")), "the pages show every value: {:?}", d.xfa_lost);
     let texts = page_texts(&s, id).join("\n");
     for want in ["Japan", "typed here", "Country: JP", "12345"] {
         assert!(texts.contains(want), "{want} is page content now: {texts}");
@@ -11011,6 +11012,194 @@ fn a_dynamic_xfa_form_that_was_never_laid_out_keeps_its_xfa_and_the_user_is_told
     let w = s.get(id).unwrap().info.warnings.clone();
     assert!(!w.iter().any(|n| n.starts_with("XFA removed")), "{w:?}");
     assert_eq!(s.get(id).unwrap().info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+}
+
+/// What the form loses of its data with the XFA is what none of its fields holds, by the names and
+/// kinds the fields are read with. Flattening takes the fields away first: that is no reason to
+/// call their values lost.
+#[test]
+fn taking_the_xfa_out_counts_the_data_values_no_field_holds() {
+    let shell = |data: &str, from: &str, to: &str| {
+        let file = pdfcraft_xfa::fixtures::static_shell(&format!("<form1><page1>{data}</page1></form1>"));
+        // One byte per character, so the replacement leaves the other bytes as they are.
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(from), "{from}");
+        Arc::new(file.replacen(from, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>())
+    };
+    let name = "/FT /Tx /T (name[0]) /Parent 7 0 R";
+    let list = "/FT /Ch /Ff 2097152 /Opt [(a) (b) (c)] /T (name[0]) /Parent 7 0 R";
+    let picks = "<name><value>a</value><value>b</value></name>";
+    let country = "/FT /Ch /Ff 131072 /Opt [[(CA) (Canada)] [(FR) (France)]] /V (CA) /T (name[0]) /Parent 7 0 R";
+    let gone = "1 value(s) the form's XFA data held that no field showed";
+    let differs = "1 field(s) held a value other than the form's XFA data";
+    for (what, file, lost) in [
+        ("both fields' values", shell("<name>Ada</name><agree>1</agree>", name, name), ""),
+        ("a value of no field", shell("<name>Ada</name><note>Call back</note>", name, name), gone),
+        ("a multi-select list's picks", shell(picks, name, list), ""),
+        ("a push button's name", shell("<name>Ada</name>", name, "/FT /Btn /Ff 65536 /T (name[0]) /Parent 7 0 R"), gone),
+        ("a signature field's name", shell("<name>Ada</name>", name, "/FT /Sig /T (name[0]) /Parent 7 0 R"), gone),
+        ("the name of the fields' parent", shell("Call back", name, name), gone),
+        ("a field without its parent", shell("<name>Ada</name>", name, "/FT /Tx /T (name[0])"), gone),
+        ("a choice by its saved value", shell("<name>CA</name>", name, country), ""),
+        ("a choice by its shown text", shell("<name>Canada</name>", name, country), ""),
+        ("a choice the field doesn't have", shell("<name>Peru</name>", name, country), differs),
+        ("a check box's word for off", shell("<agree>0</agree>", name, name), ""),
+        ("neither of a check box's items", shell("<agree>maybe</agree>", name, name), differs),
+        // The box reads its on item with its spaces, so this data leaves it off.
+        ("a check box's on item without its spaces", shell("<agree>yes</agree>", "/T (agree[0])", "/T (agree[0]) /PCItems [( yes ) (no)]"), differs),
+    ] {
+        for edit in [Edit::XfaToStatic, Edit::Flatten { comments: false, fields: true }] {
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            let id = s.open("static.pdf", None, file.clone(), None).expect("opens");
+            s.apply(id, edit.clone()).unwrap();
+            let d = s.get(id).unwrap();
+            assert_eq!(d.info.xfa, None, "{what}");
+            let said: Vec<&String> = d.xfa_lost.iter().filter(|n| n.contains("XFA data")).collect();
+            assert_eq!(said.len(), usize::from(!lost.is_empty()), "{what}, {edit:?}: {said:?}");
+            assert!(said.iter().all(|n| n.starts_with(lost)), "{what}, {edit:?}: {said:?}");
+            for note in said {
+                assert!(d.info.warnings.iter().any(|w| w.ends_with(note.as_str())), "{what}: also among the warnings");
+            }
+        }
+    }
+}
+
+/// Flattening keeps the values of the fields it draws and of those it leaves in the form. A field
+/// on no page, of no size, or whose appearance draws nothing goes with its value, and a password is
+/// drawn as asterisks: that is said.
+#[test]
+fn flattening_an_xfa_form_reports_the_values_of_fields_it_drops() {
+    let gone = "1 value(s) the form's XFA data held that no field showed";
+    let name = "/T (name[0]) /Parent 7 0 R /Rect [72 700 300 720]";
+    let off = "/V /Off /AS /Off /MK << /BC [0 0 0] >> /AP << /N << /1 10 0 R /Off 10 0 R >> >>";
+    for (what, from, to, lost, fields) in [
+        ("drawn", name, name, "", 0),
+        ("on no page", "/Annots [8 0 R 9 0 R]", "/Annots [9 0 R]", gone, 0),
+        ("of no size", name, "/T (name[0]) /Parent 7 0 R /Rect [72 700 72 700]", gone, 0),
+        ("hidden", name, "/F 2 /T (name[0]) /Parent 7 0 R /Rect [72 700 300 720]", "", 1),
+        ("a password", name, "/Ff 8192 /T (name[0]) /Parent 7 0 R /Rect [72 700 300 720]", gone, 0),
+        ("a check box that is off, of no size", "/Rect [72 660 84 672]", "/Rect [72 660 72 672]", gone, 0),
+        // Nothing is drawn for it, and nothing was: its place shows it off, as before.
+        ("a check box without a look for off", off, "/AS /Off /AP << /N << /1 10 0 R >> >>", "", 0),
+    ] {
+        let file = pdfcraft_xfa::fixtures::static_shell("<form1><page1><name>Ada</name><agree>0</agree></page1></form1>");
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(from), "{from}");
+        let file = Arc::new(file.replacen(from, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>());
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("static.pdf", None, file, None).expect("opens");
+        assert!(s.get(id).unwrap().form.iter().any(|f| f.value == ["Ada"]), "{what}: the field holds its value");
+        s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!((d.info.xfa, d.form.len()), (None, fields), "{what}");
+        let said: Vec<&String> = d.xfa_lost.iter().filter(|n| n.contains("XFA data")).collect();
+        assert_eq!(said.len(), usize::from(!lost.is_empty()), "{what}: {said:?}");
+        assert!(said.iter().all(|n| n.starts_with(lost)), "{what}: {said:?}");
+    }
+}
+
+/// Of a field with several widgets, flattening keeps the value when one is drawn on: another of them
+/// can share the name of its on state and be drawn off.
+#[test]
+fn flattening_an_xfa_form_reports_a_selection_drawn_off() {
+    let gone = "1 value(s) the form's XFA data held that no field showed";
+    // The second button is on (`/Opt` position 1), or a first one that shares its on state's name.
+    let second = [("/V /Off", "/V /1"), ("/AS /Off /MK << /BC [0 0 0] >> /AP << /N << /1", "/AS /1 /MK << /BC [0 0 0] >> /AP << /N << /1")];
+    let shared = [("/V /Off", "/V /1"), ("/AS /Off /MK << /BC [0 0 0] >> /AP << /N << /0", "/AS /1 /MK << /BC [0 0 0] >> /AP << /N << /1")];
+    let no_size = |x: &str| (format!("/Rect [{x} 700"), format!("/Rect [{x} 700 {x} 712] /X ["));
+    for (what, on, flat, lost) in [
+        ("the button that is on is drawn", second, None, ""),
+        ("the button that is on has no size", second, Some("144"), gone),
+        ("one of two buttons of a name is drawn on", shared, None, ""),
+        ("one of two buttons of a name is drawn off", shared, Some("72"), gone),
+    ] {
+        for check_box in [false, true] {
+            // A check box reads the data as on or off: its on state's own name.
+            let item = if check_box { "1" } else { "2" };
+            let file = pdfcraft_xfa::fixtures::static_radio_shell(&format!("<form1><page1><lang>{item}</lang></page1></form1>"));
+            let mut file: String = file.iter().map(|b| char::from(*b)).collect();
+            let kind =
+                check_box.then_some(("/Ff 49152 /T (lang[0]) /Parent 7 0 R /Opt [(1) (2)]".to_string(), "/T (lang[0]) /Parent 7 0 R".to_string()));
+            for (from, to) in on.map(|(a, b)| (a.to_string(), b.to_string())).into_iter().chain(flat.map(no_size)).chain(kind) {
+                assert!(file.contains(&from), "{from}");
+                file = file.replacen(&from, &to, 1);
+            }
+            let mut s = Session::new().with_clock(|| 1_700_000_000);
+            let id = s.open("static.pdf", None, Arc::new(file.chars().map(|c| c as u8).collect::<Vec<u8>>()), None).expect("opens");
+            let field = &s.get(id).unwrap().form[0];
+            assert_eq!((field.kind == pdfcraft_forms::FieldKind::CheckBox, &field.value[..]), (check_box, &["1".to_string()][..]), "{what}");
+            assert_eq!(field.widgets.iter().filter(|w| w.state.as_deref() == Some("1")).count(), 1, "{what}: {:?}", field.widgets);
+            s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+            let d = s.get(id).unwrap();
+            assert_eq!((d.info.xfa, d.form.len()), (None, 0), "{what}");
+            let said: Vec<&String> = d.xfa_lost.iter().filter(|n| n.contains("XFA data")).collect();
+            assert_eq!(said.len(), usize::from(!lost.is_empty()), "{what}, check box {check_box}: {said:?}");
+            assert!(said.iter().all(|n| n.starts_with(lost)), "{what}, check box {check_box}: {said:?}");
+        }
+    }
+}
+
+/// A check box with one appearance for on and off alike shows its mark whatever its state says, so
+/// flattening keeps its value.
+#[test]
+fn flattening_an_xfa_form_keeps_a_check_box_of_one_look() {
+    let look = "/V /Off /AS /Off /MK << /BC [0 0 0] >> /AP << /N << /1 10 0 R /Off 10 0 R >> >>";
+    for (what, to, notes) in [
+        ("one look", "/V /1 /AS /Off /PCItems [(1) (0)] /AP << /N 10 0 R >>", 0),
+        ("a look for each state", "/V /1 /AS /Off /PCItems [(1) (0)] /AP << /N << /1 10 0 R /Off 10 0 R >> >>", 1),
+    ] {
+        let file = pdfcraft_xfa::fixtures::static_shell("<form1><page1><agree>1</agree></page1></form1>");
+        let file: String = file.iter().map(|b| char::from(*b)).collect();
+        assert!(file.contains(look));
+        let file = Arc::new(file.replacen(look, to, 1).chars().map(|c| c as u8).collect::<Vec<u8>>());
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("static.pdf", None, file, None).expect("opens");
+        let agree = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("agree[0]")).unwrap();
+        assert_eq!((&agree.value[..], agree.widgets[0].state.as_deref()), (&["1".to_string()][..], Some("Off")), "{what}");
+        s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+        let d = s.get(id).unwrap();
+        assert_eq!((d.info.xfa, d.form.len()), (None, 0), "{what}");
+        assert_eq!(d.xfa_lost.iter().filter(|n| n.contains("XFA data")).count(), notes, "{what}: {:?}", d.xfa_lost);
+    }
+}
+
+/// A form with fields can ask to be laid out in its configuration alone. When that fails it has
+/// only the pages it was saved with: opening calls it dynamic, and converting it is refused.
+#[test]
+fn a_form_whose_configuration_requires_rendering_is_converted_only_once_laid_out() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("saved.pdf", None, Arc::new(pdfcraft_xfa::fixtures::unlayable_saved_with_pages_shell()), None).expect("opens");
+    let d = s.get(id).unwrap();
+    assert_eq!(d.info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+    assert!(d.xfa.is_none(), "not laid out");
+    assert!(d.xfa_shape().is_some_and(|x| x.has_fields && !x.convertible()));
+    let refused = s.apply(id, Edit::XfaToStatic).unwrap_err().to_string();
+    assert!(refused.contains("was not laid out"), "{refused}");
+    // Laid out, or signed and so opened as saved, there is a form to keep.
+    for signed in [false, true] {
+        let file = Arc::new(pdfcraft_xfa::fixtures::saved_with_pages_shell("required", signed));
+        let id = s.open("saved.pdf", None, file, None).expect("opens");
+        assert!(s.get(id).unwrap().xfa_shape().is_some_and(pdfcraft_xfa::XfaShape::convertible), "signed: {signed}");
+    }
+}
+
+/// A laid-out form without fields has nothing a static form would keep: converting it is refused
+/// and changes nothing, and flattening takes its XFA out.
+#[test]
+fn a_laid_out_xfa_form_without_fields_is_flattened_not_converted() {
+    use pdfcraft_xfa::fixtures;
+    // Laid out on opening, and by an earlier version, which left no trace of it on the page.
+    for bytes in [fixtures::shell(&fixtures::text_only_template()), fixtures::text_only_layout_without_page_keys()] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("text.pdf", None, Arc::new(bytes), None).expect("opens");
+        assert!(s.get(id).unwrap().xfa.is_some() && s.get(id).unwrap().form.is_empty(), "laid out, no fields");
+        let refused = s.apply(id, Edit::XfaToStatic).unwrap_err().to_string();
+        assert!(refused.contains("no form fields to keep") && refused.contains("flattening"), "{refused}");
+        assert_eq!(s.get(id).unwrap().info.xfa, Some(pdfcraft_render::Xfa::Dynamic));
+        s.apply(id, Edit::Flatten { comments: false, fields: true }).unwrap();
+        assert_eq!(s.get(id).unwrap().info.xfa, None);
+        assert!(page_texts(&s, id).join("\n").contains("Hello"));
+    }
 }
 
 #[test]

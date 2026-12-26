@@ -53,7 +53,7 @@ pub use objects::{
 };
 
 mod flatten;
-pub use flatten::{flatten, flatten_fill_sign};
+pub use flatten::{Flattened, flatten, flatten_drawn, flatten_fill_sign};
 mod image_opacity;
 pub mod images;
 pub use image_opacity::image_opacities;

@@ -182,6 +182,11 @@ pub fn static_shell(data: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// A dynamic form of one line of text: no fields, no data, and a page area without a name.
+pub fn text_only_template() -> String {
+    r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form1" layout="tb"><pageSet><pageArea><contentArea w="7in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet><draw w="2in" h="0.3in"><value><text>Hello</text></value></draw></subform></template></xdp:xdp>"#.into()
+}
+
 /// A static XFA form with one exclusion group `form1[0].page1[0].lang[0]` (items `1` English,
 /// `2` French) bound to the data by name, laid out as an AcroForm radio group whose `/Opt` holds
 /// the items and whose on states are the buttons' positions `/0` and `/1` (ISO 32000-2 Table 230),
@@ -1015,6 +1020,21 @@ pub fn shell(xdp: &str) -> Vec<u8> {
     assemble(objs)
 }
 
+/// A form of one line of text as PdfCraft saved it before each page it laid out carried its page
+/// area key: the layout mark alone says it was laid out.
+pub fn text_only_layout_without_page_keys() -> Vec<u8> {
+    let xdp = text_only_template();
+    let objs: Vec<Vec<u8>> = vec![
+        b"<< /Type /Catalog /Pages 2 0 R /NeedsRendering true /AcroForm << /XFA 5 0 R /Fields [] /PCXfaLayout << /Pages 1 /Fields 0 >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> >>"
+            .to_vec(),
+        b"<< /Length 36 >>\nstream\nBT /F1 12 Tf 72 700 Td (Hello) Tj ET\nendstream".to_vec(),
+        format!("<< /Length {} >>\nstream\n{xdp}\nendstream", xdp.len()).into_bytes(),
+    ];
+    assemble(objs)
+}
+
 /// [`shell`] with bookmarks and named destinations that name the placeholder page: a
 /// `/Outlines` item with a `/Dest`, one with a `GoTo` action, a `/Dests` entry, and a
 /// `/Names` tree entry, all at the page.
@@ -1099,6 +1119,22 @@ pub fn signed_shell() -> Vec<u8> {
 /// `<dynamicRender>{render}</dynamicRender>` (none when `render` is empty).
 pub fn saved_with_pages_shell(render: &str, signed: bool) -> Vec<u8> {
     assemble(saved_with_pages_objects(render, signed))
+}
+
+/// [`saved_with_pages_shell`]`("required", false)` whose template is empty: it asks to be laid out,
+/// has a field of its own, and can't be laid out.
+pub fn unlayable_saved_with_pages_shell() -> Vec<u8> {
+    let mut objs = saved_with_pages_objects("required", false);
+    if let Some(xdp) = objs.get_mut(4) {
+        let text = String::from_utf8_lossy(xdp).into_owned();
+        if let Some((before, rest)) = text.split_once("<subform")
+            && let Some((form, after)) = rest.split_once("</subform>")
+        {
+            // Spaces in its place keep the stream's length.
+            *xdp = format!("{before}{}{after}", " ".repeat("<subform".len() + form.len() + "</subform>".len())).into_bytes();
+        }
+    }
+    assemble(objs)
 }
 
 /// [`saved_with_pages_shell`]`("required", false)` whose signature box sits under `depth` nested

@@ -34,8 +34,13 @@ pub(crate) fn undrawn_field_warnings(doc: &pdfcraft_cos::Document) -> Vec<String
 
 /// The form's fields as the XFA data layer wants them.
 fn xfa_field_data(doc: &pdfcraft_cos::Document) -> Vec<pdfcraft_xfa::FieldDatum> {
+    field_data(pdfcraft_forms::fields(doc))
+}
+
+/// `fields` as the XFA data layer wants them.
+fn field_data(fields: Vec<pdfcraft_forms::Field>) -> Vec<pdfcraft_xfa::FieldDatum> {
     use pdfcraft_forms::FieldKind as K;
-    pdfcraft_forms::fields(doc)
+    fields
         .into_iter()
         .map(|f| {
             let data = match f.kind {
@@ -129,19 +134,113 @@ fn radio_button(doc: &pdfcraft_cos::Document, f: &pdfcraft_forms::Field, datum: 
         .unwrap_or_else(|| item.to_owned())
 }
 
-/// Take the XFA out of `doc` and note what went with it: the packets, data no field showed,
-/// buttons that did nothing but run scripts, and fields whose value differs from the form's
-/// data (data PdfCraft could not read into them, now lost).
-pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> Result<(), EditError> {
+/// What a form's XFA data holds that taking the XFA out loses. It compares the data with the
+/// fields, so it takes the form as it was before either went.
+pub(crate) struct XfaDataLosses {
+    /// Values no field holds ([`pdfcraft_xfa::unheld_values`]); `None` when that can't be told.
+    unheld: Option<usize>,
+    /// Fields whose value differs from the data's (data PdfCraft could not read into them).
+    differ: usize,
+}
+
+impl XfaDataLosses {
+    pub(crate) fn of(doc: &pdfcraft_cos::Document) -> Self {
+        Self::with(doc, &xfa_field_data(doc))
+    }
+
+    /// The losses when the fields of `before` were flattened, which left `after` and drew the
+    /// widgets `drawn` ([`pdfcraft_edit::Flattened::widgets`]): a field that went without being drawn (it was on no page or of no size, or
+    /// its appearance drew nothing) holds its value no more, and neither does one drawn without it.
+    pub(crate) fn of_flattened(
+        before: &pdfcraft_cos::Document,
+        after: &pdfcraft_cos::Document,
+        drawn: &std::collections::HashMap<pdfcraft_cos::ObjRef, bool>,
+    ) -> Self {
+        let stay: std::collections::HashSet<pdfcraft_cos::ObjRef> = pdfcraft_forms::fields(after).into_iter().map(|f| f.obj).collect();
+        let shown = |f: &pdfcraft_forms::Field| {
+            use pdfcraft_forms::FieldKind as K;
+            f.widgets.iter().any(|w| match f.value.first() {
+                // Empty or off, its place on the page looks as it did, drawn or not; an image
+                // field's picture is on the page itself. That takes a place.
+                None => w.page.is_some() && w.rect[2] - w.rect[0] > 1e-9 && w.rect[3] - w.rect[1] > 1e-9,
+                Some(on) => drawn.get(&w.obj).is_some_and(|by_state| match f.kind {
+                    // Of its widgets, one drawn on, or one that looks the same on and off.
+                    K::CheckBox => !by_state || w.state.as_deref() != Some("Off"),
+                    // The button that is on. Others of the group can share the name of its on
+                    // state, so it is their own state that tells.
+                    K::Radio => w.state.as_ref().or(w.on_state.as_ref()).is_none_or(|s| s == on),
+                    // Drawn as asterisks.
+                    K::Text => !f.has(pdfcraft_forms::flags::PASSWORD),
+                    _ => true,
+                }),
+            })
+        };
+        let kept = pdfcraft_forms::fields(before).into_iter().filter(|f| stay.contains(&f.obj) || shown(f)).collect();
+        Self::with(before, &field_data(kept))
+    }
+
+    /// The losses when the fields of `data` hold their values.
+    fn with(doc: &pdfcraft_cos::Document, data: &[pdfcraft_xfa::FieldDatum]) -> Self {
+        Self { unheld: pdfcraft_xfa::unheld_values(doc, data), differ: differing_fields(doc, data) }
+    }
+
+    /// The losses, as lines for the user (empty when there are none).
+    fn notes(&self) -> Vec<String> {
+        let mut out = Vec::new();
+        match self.unheld {
+            Some(0) => {}
+            Some(n) => out.push(format!("{n} value(s) the form's XFA data held that no field showed are gone with it")),
+            None => out.push("The form's XFA data could not be compared with its fields, so data the fields didn't show may be gone with it".into()),
+        }
+        if self.differ > 0 {
+            out.push(format!(
+                "{} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone",
+                self.differ
+            ));
+        }
+        out
+    }
+}
+
+/// The values a choice field's XFA data `text` picks: saved values, one per line for a multi-select
+/// list; shown text stands for its saved value (an older viewer may have written it).
+fn picked_values(f: &pdfcraft_forms::Field, text: &str) -> Vec<String> {
+    let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
+    if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
+        text.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
+    } else {
+        vec![saved(text.trim())]
+    }
+}
+
+/// How many fields hold a value other than the one the form's data has for them.
+fn differing_fields(doc: &pdfcraft_cos::Document, data: &[pdfcraft_xfa::FieldDatum]) -> usize {
+    use pdfcraft_forms::FieldKind as K;
     let fields = pdfcraft_forms::fields(doc);
-    let data = xfa_field_data(doc);
-    let differ = pdfcraft_xfa::read_values(doc, &data)
+    // Check boxes whose data is neither of their items: it reads as not checked, which the box may
+    // well be, but the text itself is only in the data. Read as text, the data comes as it is.
+    let boxes: Vec<_> = data.iter().filter(|d| matches!(d.data, pdfcraft_xfa::FieldData::Check(_))).collect();
+    let as_text: Vec<_> = boxes
+        .iter()
+        .map(|d| pdfcraft_xfa::FieldDatum { obj: d.obj, name: d.name.clone(), data: pdfcraft_xfa::FieldData::Text(String::new()) })
+        .collect();
+    let unread: std::collections::HashSet<String> = pdfcraft_xfa::read_values(doc, &as_text)
+        .into_iter()
+        .filter(|(name, text)| {
+            let pdfcraft_xfa::FieldData::Text(text) = text else { return false };
+            boxes.iter().find(|d| d.name == *name).is_some_and(|d| !pdfcraft_xfa::is_check_item(doc, d, text))
+        })
+        .map(|(name, _)| name)
+        .collect();
+    pdfcraft_xfa::read_values(doc, data)
         .into_iter()
         .filter(|(name, value)| {
             let Some(f) = fields.iter().find(|f| f.name == *name) else { return false };
             match value {
-                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t && !t.trim().is_empty(),
-                pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on,
+                pdfcraft_xfa::FieldData::Text(t) if t.trim().is_empty() => false,
+                pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, K::Combo | K::List) => f.value != picked_values(f, t),
+                pdfcraft_xfa::FieldData::Text(t) => f.value.join("\n") != *t,
+                pdfcraft_xfa::FieldData::Check(on) => f.value.is_empty() == *on || unread.contains(name),
                 // The field holds an on-state name; the data names a button by its item. They agree
                 // when the data holds what saving writes (`/PCOn`, the `/Opt` entry or the state
                 // name), or names the same button as opening reads it ([`radio_button`]).
@@ -155,14 +254,17 @@ pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx) -> R
                 pdfcraft_xfa::FieldData::None => false,
             }
         })
-        .count();
+        .count()
+}
+
+/// Take the XFA out of `doc` and note what went with it: the packets, the data the fields don't
+/// hold (`lost`), and what no longer works (buttons that did nothing but run scripts).
+pub(crate) fn strip_xfa(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, lost: &XfaDataLosses) -> Result<(), EditError> {
     let r = pdfcraft_xfa::strip(doc).map_err(|e| EditError::Write(e.to_string()))?;
     cx.xfa_removed.extend(r.notes());
-    if differ > 0 {
-        cx.xfa_removed.push(format!(
-            "{differ} field(s) held a value other than the form's XFA data (data PdfCraft could not read into them); the data's version is gone"
-        ));
-    }
+    cx.xfa_removed.extend(lost.notes());
+    cx.xfa_lost.extend(lost.notes());
+    cx.xfa_lost.extend(r.losses());
     Ok(())
 }
 
@@ -305,14 +407,7 @@ pub(crate) fn xfa_values_from_datasets(doc: &mut pdfcraft_cos::Document) -> Resu
         let Some(f) = by_name.get(name.as_str()) else { continue };
         let new = match value {
             pdfcraft_xfa::FieldData::Text(t) if matches!(f.kind, pdfcraft_forms::FieldKind::Combo | pdfcraft_forms::FieldKind::List) => {
-                // Saved values, one per line for a multi-select list; shown text stands for
-                // its saved value (an older viewer may have written it).
-                let saved = |v: &str| f.options.iter().find(|(e, s)| e == v || s == v).map_or(v.to_string(), |(e, _)| e.clone());
-                let picked: Vec<String> = if f.has(pdfcraft_forms::flags::MULTI_SELECT) {
-                    t.lines().map(str::trim).filter(|l| !l.is_empty()).map(saved).collect()
-                } else {
-                    vec![saved(t.trim())]
-                };
+                let picked = picked_values(f, &t);
                 (f.value != picked).then_some(FieldValue::Choice(picked))
             }
             pdfcraft_xfa::FieldData::Text(t) => (f.value.join("\n") != t).then_some(FieldValue::Text(t)),

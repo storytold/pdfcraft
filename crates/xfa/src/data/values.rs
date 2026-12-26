@@ -31,7 +31,7 @@ pub(super) fn text_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
 }
 
 /// The SOM path of a field: its `/PCSom` when PdfCraft generated it, else its name.
-fn som_of(doc: &Document, f: &FieldDatum) -> String {
+pub(super) fn som_of(doc: &Document, f: &FieldDatum) -> String {
     doc.get(f.obj).as_dict().and_then(|d| text_of(doc, d, crate::pdf::SOM_KEY)).unwrap_or_else(|| f.name.clone())
 }
 
@@ -280,11 +280,25 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     out
 }
 
+/// Whether check box `f` holds what the data value `text` says: it is the box's on or off item, or
+/// one of the usual words for off. Any other text reads as off ([`is_on`], which takes the on item
+/// as written, spaces included), and only the data has it.
+pub fn is_check_item(doc: &Document, f: &FieldDatum, text: &str) -> bool {
+    let (on, off) = items_of(doc, f);
+    let t = text.trim();
+    t == on || t == off.trim() || means_off(t)
+}
+
+/// The words for "not checked" that data may hold in place of a check box's off item.
+fn means_off(text: &str) -> bool {
+    matches!(text.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no")
+}
+
 /// Does a data value mean "checked" for a button whose on value is `on`?
 pub fn is_on(text: &str, on: &str) -> bool {
     let t = text.trim();
     if t == on {
         return true;
     }
-    !matches!(t.to_ascii_lowercase().as_str(), "" | "0" | "off" | "false" | "no") && on.trim().is_empty()
+    !means_off(t) && on.trim().is_empty()
 }

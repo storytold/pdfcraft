@@ -87,6 +87,11 @@ pub struct Document {
     /// applied redactions left that still hold the removed text. The interface shows it; tools
     /// return it.
     pub edit_notices: Vec<EditNotice>,
+    /// What the last successful [`Session::apply`](crate::Session::apply) took out with the XFA
+    /// that the form doesn't show it lost: data no field showed, buttons that ran scripts, values
+    /// that differed from the data. Empty when it kept the XFA or lost nothing of the sort. The
+    /// interface says it after a conversion, since the form still looks complete.
+    pub xfa_lost: Vec<String>,
     /// Which parts of pictures with transparency show, for picking them ([`Document::image_shows_at`]).
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
@@ -301,6 +306,13 @@ impl Document {
     /// read for editing).
     pub fn accessibility_check(&self, options: &a11y::Options) -> Option<a11y::Report> {
         self.editor.as_ref().map(|e| a11y::check(&e.cos, options))
+    }
+
+    /// The XFA entry as `Edit::XfaToStatic` reads it, from the dictionaries the editor holds and
+    /// how the form opened (no packet decoded); `None` without XFA, or when the document can't be
+    /// read for editing.
+    pub fn xfa_shape(&self) -> Option<pdfcraft_xfa::XfaShape> {
+        self.editor.as_ref().and_then(|e| pdfcraft_xfa::xfa_shape(&e.cos)).map(|s| s.opened_as(self.info.xfa == Some(pdfcraft_render::Xfa::Dynamic)))
     }
 
     /// A script of this XFA form ran past its time limit and was abandoned, so the form's
