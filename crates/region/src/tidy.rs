@@ -38,6 +38,23 @@ pub(crate) fn annotation_count(doc: &Document) -> usize {
     page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().map(Vec::len)).unwrap_or(0)
 }
 
+/// How many entries the new page's `/Annots` lists that are comments a viewer shows, which
+/// flattening left undrawn: not hidden or no-view (`/F` bits 2 and 32), and not a reply, which
+/// no page shows.
+pub(crate) fn undrawn_comment_count(doc: &Document) -> usize {
+    let Some(page) = pdfcraft_model::page_at(doc, 0) else { return 0 };
+    let entries = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    let shown = |e: &Object| {
+        doc.resolve(e).as_dict().is_some_and(|d| {
+            let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+            let subtype = d.get(b"Subtype").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| String::from_utf8_lossy(n).into_owned()));
+            let reply = d.get(b"IRT").is_some_and(|o| doc.resolve(o).as_dict().is_some());
+            flags & (2 | 32) == 0 && !reply && subtype.is_some_and(|s| pdfcraft_annot::is_comment_subtype(&s))
+        })
+    };
+    entries.iter().filter(|e| shown(e)).count()
+}
+
 /// How many entries the new page's `/Annots` lists that are form field widgets a viewer shows:
 /// flattening draws no hidden or no-view one (`/F` bits 2 and 32).
 pub(crate) fn widget_count(doc: &Document) -> usize {

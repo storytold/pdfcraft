@@ -168,7 +168,15 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
 /// Draws comments and form fields into the page, then removes them and everything hidden.
 fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
     match pdfcraft_edit::flatten(out, &[0], true, true) {
-        Ok(n) => report.flattened = n,
+        Ok(n) => {
+            report.flattened = n;
+            // A comment this build cannot draw (a cloudy square) is kept by flattening, then
+            // removed with the annotations: the export would silently omit it.
+            let left = tidy::undrawn_comment_count(out);
+            if left > 0 {
+                report.flatten_error = Some(format!("{left} comment(s) could not be drawn, so they are not in the new page"));
+            }
+        }
         Err(e) => report.flatten_error = Some(e.to_string()),
     }
     report.annotations_dropped = tidy::annotation_count(out);
