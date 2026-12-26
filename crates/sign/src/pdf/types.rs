@@ -1,12 +1,28 @@
 use super::Certificate;
 
-/// Certificates trusted for signing (Acrobat: Trusted Certificates). Only `certs`, the user's own
-/// list, is trusted by default; a trust list has to be loaded.
+/// Certificates the user trusts for signing (Acrobat: Trusted Certificates), each with what it
+/// is trusted for. Only the user's own lists (`certs`, `signers`, `tsas`) are trusted by default;
+/// a trust list has to be loaded.
 #[derive(Clone, Debug, Default)]
 pub struct TrustStore {
+    /// Trust anchors: certificates the user chose to trust as roots (imported, or trusted as a
+    /// root in the Certificate Viewer). A chain that reaches one is trusted, so one that may issue
+    /// vouches for every certificate it issues, and one issued for time stamping is a trusted
+    /// timestamp authority.
     pub certs: Vec<Certificate>,
+    /// Signer-only trust: each trusts the signatures made with exactly that certificate, and
+    /// nothing else. It never vouches for a certificate it issued, whatever its own extensions
+    /// say, is never a timestamp authority and never joins [`anchors`](Self::anchors) (#6758).
+    /// "Add to trusted certificates" on a signature stores the signer here.
+    pub signers: Vec<Certificate>,
+    /// Timestamp authorities trusted for time alone: each makes the RFC 3161 timestamps signed
+    /// with exactly that certificate trusted time, when it is issued for time stamping and was
+    /// valid when it stamped. It is never a signer's identity and never vouches for another
+    /// certificate (#6786).
+    pub tsas: Vec<Certificate>,
     /// Lists of CA certificates the user loaded (e.g. the EU Trusted Lists' qualified CAs). They
-    /// vouch for signers, never for a time-stamp authority: trusted time comes from `certs` alone.
+    /// vouch for signers, never for a time-stamp authority: trusted time comes from `certs` and
+    /// `tsas` alone.
     pub lists: Vec<crate::trust::TrustList>,
 }
 
@@ -32,7 +48,8 @@ impl TrustStore {
         self.lists.retain(|l| l.name != name);
     }
 
-    /// Every certificate that can anchor a signer's chain: the user's, then the loaded lists'.
+    /// Every certificate that can anchor a signer's chain: the user's roots, then the loaded
+    /// lists'. Signer-only and timestamp-only entries are not anchors.
     pub(super) fn anchors(&self) -> impl Iterator<Item = &Certificate> + Clone {
         self.certs.iter().chain(self.lists.iter().flat_map(|l| l.certs.iter()))
     }
@@ -46,9 +63,31 @@ impl TrustStore {
         }
     }
 
-    /// Whether the user's own list holds `c`. Only that vouches for a time-stamp authority.
+    /// Whether `c` is one of the user's trust anchors: trusted as a root. Only that, or a
+    /// timestamp-only entry, vouches for a time-stamp authority.
     pub(super) fn trusts(&self, c: &Certificate) -> bool {
         self.certs.iter().any(|t| t.raw == c.raw)
+    }
+
+    /// Whether `c` is trusted as a timestamp authority in its own right, not through a root.
+    pub(super) fn trusts_tsa(&self, c: &Certificate) -> bool {
+        self.tsas.iter().any(|t| t.raw == c.raw)
+    }
+
+    /// Whether signatures made with exactly `c` are trusted: it is a trusted signer or an anchor.
+    pub(super) fn trusts_signer(&self, c: &Certificate) -> bool {
+        self.signers.iter().any(|t| t.raw == c.raw) || self.trusts(c)
+    }
+
+    /// Drop the signer and timestamp-authority entries of certificates also trusted as roots. A
+    /// root already trusts the signatures made with it, and the timestamps it signs when it is
+    /// issued for time stamping, so those entries add nothing. Signer and timestamp-authority
+    /// entries are independent of each other and both stay. Whichever order the scopes were
+    /// added in, the lists come out the same.
+    pub fn collapse_into_roots(&mut self) {
+        let roots: std::collections::HashSet<&[u8]> = self.certs.iter().map(|c| c.raw.as_slice()).collect();
+        self.signers.retain(|c| !roots.contains(c.raw.as_slice()));
+        self.tsas.retain(|c| !roots.contains(c.raw.as_slice()));
     }
 }
 
@@ -250,7 +289,7 @@ pub const WORDINGS: &[&str] = &[
     "The signature's timestamp token does not cover the signature value.",
     "The signature's timestamp token could not be verified ({}).",
     "The embedded timestamp token is valid and its authority is trusted; trusted time is {}.",
-    "The signature carries an unverified timestamp ({}): the timestamp authority is not in your list of trusted certificates, so the signing time claimed by the signer is used instead.",
+    "The signature carries an unverified timestamp ({}): the timestamp authority is not trusted for timestamps, so the signing time claimed by the signer is used instead.",
     // What the document's own revocation evidence says about the signer.
     "The signer's certificate has been revoked ({}).",
     "The document's embedded revocation information shows that the signer's certificate has not been revoked.",
@@ -267,7 +306,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has been modified since this timestamp was applied, but the changes are permitted ({}).",
     "The document has been altered since this timestamp was applied in ways it does not permit ({}).",
     "The timestamp token is valid and its authority is trusted.",
-    "The timestamp token is valid, but the timestamp authority is not in your list of trusted certificates.",
+    "The timestamp token is valid, but the timestamp authority is not trusted for timestamps.",
     // What the list itself could not read.
     "This form has too many fields, or a field name too long, for PdfCraft to read them all. Any signature among the rest is not listed, so the document is treated as signed.",
     // The one line that stands for all of it.

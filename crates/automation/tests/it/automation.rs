@@ -10071,6 +10071,8 @@ fn sign_document_and_verify_trust(a: &mut Automation, dir: &Path) -> u64 {
     doc
 }
 
+/// The signed document's revisions, then its verdict as trust changes: cleared, a signer-only certificate, an unknown
+/// scope refused, and the same certificate from a PKCS #7 bundle.
 fn verify_signature_revisions_and_bundle(a: &mut Automation, doc: u64, dir: &Path) {
     // A full rewrite is refused for a signed document.
     assert!(matches!(a.call("doc_save", &json!({ "doc": doc, "path": "copy.pdf", "full": true })), Err(ToolError::Failed(_))));
@@ -10085,6 +10087,22 @@ fn verify_signature_revisions_and_bundle(a: &mut Automation, doc: u64, dir: &Pat
     assert!(matches!(a.call("doc_open_revision", &json!({ "doc": doc, "revision": 4 })), Err(ToolError::Failed(_))));
     assert_eq!(ok(a, "sign_trust", json!({ "clear": true }))["trusted"].as_array().unwrap().len(), 0);
     assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "unknown");
+    // Trusted as a signer only, as the Signatures panel's one click trusts it (#6758): the
+    // signature is valid, and the certificate is not a root.
+    let t = ok(a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": "signer" }));
+    assert_eq!((t["trusted"].as_array().unwrap().len(), t["trusted_signers"].as_array().unwrap().len()), (0, 1));
+    assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "valid");
+    assert!(matches!(a.call("sign_trust", &json!({ "scope": "issuer" })), Err(ToolError::InvalidArgs(_))));
+    // Trusted for timestamps only (#6786): the certificate is neither a root nor a signer, so the
+    // signature it made is not trusted by that.
+    ok(a, "sign_trust", json!({ "clear": true }));
+    let t = ok(a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": "tsa" }));
+    let lens = |t: &Value, k: &str| t[k].as_array().unwrap().len();
+    assert_eq!((lens(&t, "trusted"), lens(&t, "trusted_signers"), lens(&t, "trusted_tsas")), (0, 0, 1));
+    assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "unknown");
+    let t = ok(a, "sign_trust", json!({ "clear": true }));
+    assert_eq!((lens(&t, "trusted"), lens(&t, "trusted_signers"), lens(&t, "trusted_tsas")), (0, 0, 0));
+    assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "unknown");
     // The same certificate from a PKCS #7 bundle (.p7b), as Windows, Acrobat and CAs export one.
     use pdfcraft_engine::sign::{cms, der, pkcs12};
     let cert = pkcs12::open(&std::fs::read(dir.join("ada.p12")).unwrap(), "secret12").unwrap().certificate.raw;
@@ -10092,6 +10110,90 @@ fn verify_signature_revisions_and_bundle(a: &mut Automation, doc: u64, dir: &Pat
     std::fs::write(dir.join("ada.p7b"), der::seq(&[&der::oid(cms::SIGNED_DATA), &der::explicit(0, &sd)])).unwrap();
     assert_eq!(ok(a, "sign_trust", json!({ "paths": ["ada.p7b"] }))["trusted"].as_array().unwrap().len(), 1);
     assert_eq!(ok(a, "sign_list", json!({ "doc": doc }))["signatures"][0]["status"], "valid");
+}
+
+/// #6788 review: `sign_trust` gives the same lists whichever order a certificate's scopes are
+/// added in. A root already covers the signer and timestamp scopes, so those entries are dropped
+/// whether the root came first or last; the signer and timestamp scopes are independent and both
+/// stay.
+#[test]
+fn sign_trust_scopes_come_out_the_same_in_either_order() {
+    let dir = workdir("sign-trust-order");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let lens = |t: &Value| ["trusted", "trusted_signers", "trusted_tsas"].map(|k| t[k].as_array().map_or(usize::MAX, Vec::len));
+    let mut trust_in = |order: &[&str]| {
+        let mut t = ok(&mut a, "sign_trust", json!({ "clear": true }));
+        for scope in order {
+            t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": scope }));
+        }
+        lens(&t)
+    };
+    for (first, then) in [("root", "tsa"), ("root", "signer")] {
+        let (forward, backward) = (trust_in(&[first, then]), trust_in(&[then, first]));
+        assert_eq!(forward, backward, "{first} then {then} and back must agree");
+        assert_eq!(forward, [1, 0, 0], "{first} and {then}: the root covers the other scope");
+    }
+    assert_eq!(trust_in(&["signer", "tsa"]), [0, 1, 1], "signer and timestamp scopes are independent");
+    assert_eq!(trust_in(&["signer", "tsa", "root"]), trust_in(&["root", "signer", "tsa"]));
+}
+
+/// #6774 review: `clear` empties the user's own three lists and leaves a loaded trust list alone.
+/// #6788 review: a certificate trusted for timestamps that is not issued for time stamping is kept,
+/// as asked, with a warning that it can never make trusted time.
+#[test]
+fn sign_trust_clear_keeps_trust_lists_and_a_tsa_entry_that_cannot_stamp_warns() {
+    let dir = workdir("sign-trust-clear");
+    let mut a = auto(&dir);
+    ok(&mut a, "sign_id_create", json!({ "name": "Ada Lovelace", "key": "p256", "password": "secret12", "path": "ada.p12" }));
+    let ada = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(dir.join("ada.p12")).unwrap(), "secret12").unwrap();
+    std::fs::write(dir.join("list.der"), &ada.certificate.raw).unwrap();
+    let lens = |t: &Value| ["trusted", "trusted_signers", "trusted_tsas", "trust_lists"].map(|k| t[k].as_array().map_or(usize::MAX, Vec::len));
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": "signer", "eu_trusted_list": "list.der" }));
+    assert_eq!(lens(&t), [0, 1, 0, 1]);
+    assert_eq!(lens(&ok(&mut a, "sign_trust", json!({ "clear": true }))), [0, 0, 0, 1], "the loaded list stays");
+
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": "tsa" }));
+    assert_eq!(lens(&t), [0, 0, 1, 1], "kept as asked");
+    let warnings = t["warnings"].as_array().cloned().unwrap_or_default();
+    assert!(warnings.len() == 1 && warnings[0].as_str().is_some_and(|w| w.contains("Ada Lovelace") && w.contains("time stamping")), "{t}");
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["ada.p12"], "password": "secret12", "scope": "signer" }));
+    assert!(t.get("warnings").is_none(), "a signer needs no time stamping: {t}");
+}
+
+/// #6788 pre-review: a `.p12` trusted as a signer or a timestamp authority adds its own
+/// certificate only. Its issuers can't sign documents or stamp, so as signer or timestamp entries
+/// they would trust nothing; as roots they come with it, as before. A warning names only what the
+/// call added, so an entry from an earlier call isn't warned of again.
+#[test]
+fn sign_trust_takes_only_the_identity_from_a_p12_under_a_narrow_scope_and_warns_once() {
+    let dir = workdir("sign-trust-p12-chain");
+    let mut a = auto(&dir);
+    // Ada Lovelace's identity, which embeds the test root that issued it.
+    std::fs::copy(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/chain.p12"), dir.join("chain.p12")).unwrap();
+    ok(&mut a, "sign_id_create", json!({ "name": "Grace Hopper", "key": "p256", "password": "secret12", "path": "grace.p12" }));
+    let lens = |t: &Value| ["trusted", "trusted_signers", "trusted_tsas"].map(|k| t[k].as_array().map_or(usize::MAX, Vec::len));
+    let warnings = |t: &Value| t["warnings"].as_array().cloned().unwrap_or_default();
+    let mut trust_chain = |scope: &str| {
+        ok(&mut a, "sign_trust", json!({ "clear": true }));
+        ok(&mut a, "sign_trust", json!({ "paths": ["chain.p12"], "password": "test", "scope": scope }))
+    };
+    let root = lens(&trust_chain("root"))[0];
+    assert!(root > 1, "as roots the identity's issuers come with it");
+    let signer = trust_chain("signer");
+    assert_eq!(lens(&signer), [0, 1, 0], "the identity only: {signer}");
+    let tsa = trust_chain("tsa");
+    assert_eq!(lens(&tsa), [0, 0, 1], "the identity only: {tsa}");
+    assert_eq!(warnings(&tsa).len(), 1, "{tsa}");
+
+    // A second certificate under the same scope: the warning names it, not Ada's again.
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["grace.p12"], "password": "secret12", "scope": "tsa" }));
+    assert_eq!(lens(&t), [0, 0, 2], "{t}");
+    let said = warnings(&t);
+    assert!(said.len() == 1 && said[0].as_str().is_some_and(|w| w.contains("Grace Hopper")), "{t}");
+    // The same certificate again adds nothing, and says nothing.
+    let t = ok(&mut a, "sign_trust", json!({ "paths": ["grace.p12"], "password": "secret12", "scope": "tsa" }));
+    assert!(t.get("warnings").is_none(), "{t}");
 }
 
 /// The decoded text of every visible signature appearance (Helvetica forms) in a signed file.

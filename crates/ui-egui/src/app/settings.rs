@@ -165,8 +165,19 @@ pub struct Signature {
     pub signatures: Option<craft::review::ui::signature::SignatureSettings>,
     pub sign_graphic: Option<crate::sign_ui::SignGraphic>,
     pub digital_ids: Option<Vec<crate::DigitalIdEntry>>,
-    /// PEM text of each trusted certificate.
+    /// PEM text of each trusted certificate, as releases before scoped trust kept them (0.23's
+    /// `config.toml` and the older `app.ron`): one list, each entry trusted as a root. Read and
+    /// migrated by [`PdfCraftApp::apply_settings`](crate::PdfCraftApp::apply_settings), then
+    /// written as `None`: a known field, so saving drops it instead of keeping it as an unknown
+    /// key that a 0.23 build would go on reading as roots.
     pub trusted: Option<Vec<String>>,
+    /// PEM text of each certificate trusted as a root: it vouches for every certificate it may
+    /// issue, and is a timestamp authority when issued for time stamping.
+    pub trusted_roots: Option<Vec<String>>,
+    /// PEM text of each certificate trusted as a signer only (#6758).
+    pub trusted_signers: Option<Vec<String>>,
+    /// PEM text of each certificate trusted as a timestamp authority only (#6786).
+    pub trusted_tsas: Option<Vec<String>>,
     /// JSON text: the custom stamps.
     pub custom_stamps: Option<String>,
     /// JSON text: the custom actions.
@@ -745,6 +756,10 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             sign_graphic,
             digital_ids: r.list("digital_ids"),
             trusted: r.list("trusted"),
+            // The last release kept one unscoped list; the scoped ones begin with config.toml.
+            trusted_roots: None,
+            trusted_signers: None,
+            trusted_tsas: None,
             custom_stamps: r.text("custom_stamps"),
             actions: r.text("actions"),
             javascript: r.bool("javascript"),
