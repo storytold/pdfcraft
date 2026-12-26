@@ -183,6 +183,12 @@ fn an_msi_update_opt_out_applies_only_to_the_registered_copy() {
     assert!(!disabled("Programs/ArtCraft/PdfCraftPortable"));
     assert!(!disabled("Programs/ArtCraft"));
     assert!(!disabled(""));
+    #[cfg(windows)]
+    {
+        let exe = std::path::Path::new(r"D:\pdfcraft.exe");
+        assert!(super::installed_update_check_disabled(exe, r"d:\"));
+        assert!(!super::installed_update_check_disabled(exe, "D:"));
+    }
 }
 
 #[cfg(windows)]

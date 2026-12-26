@@ -249,7 +249,8 @@ fn portable() -> bool {
 #[cfg(any(test, target_os = "windows"))]
 fn installed_update_check_disabled(executable: &std::path::Path, location: &str) -> bool {
     let Some(folder) = executable.parent().and_then(std::path::Path::to_str) else { return false };
-    let location = location.trim_end_matches(['\\', '/']);
+    let path = std::path::Path::new(location);
+    let location = if path.has_root() && path.parent().is_none() { location } else { location.trim_end_matches(['\\', '/']) };
     !location.is_empty() && folder.eq_ignore_ascii_case(location)
 }
 
