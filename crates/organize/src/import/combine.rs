@@ -66,7 +66,7 @@ fn extract_with(src: &Document, pages: &[usize], index: Option<Arc<PageIndex>>) 
             crate::set_info(&mut out, key, &v)?;
         }
     }
-    let ua = tags.finish(&mut out)?;
+    let ua = tags.finish(&mut out, None)?;
     // After the title: the XMP packet repeats it.
     crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects, ua.as_ref())?;
     // The pages share their source's resource dictionary, so the part would otherwise carry every
@@ -275,7 +275,7 @@ impl Combiner {
     /// [`Combiner::finish`] reporting what the combine renamed.
     pub fn finish_with_renames(self) -> Result<CombineOutcome, OrganizeError> {
         let Combiner { mut out, marks, attachments, labels, has_labels, standard, agreed, renamed_fields, tags, .. } = self;
-        let ua = tags.finish(&mut out)?;
+        let ua = tags.finish(&mut out, None)?;
         match standard.filter(|_| agreed) {
             Some(first) => crate::pdfx::carry(&mut out, first.source.as_ref(), &first.declared, first.objects, ua.as_ref())?,
             None => identify_ua(&mut out, ua.as_ref())?,
@@ -384,19 +384,26 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
     let mut order: Vec<(ObjRef, Dict)> = Vec::new();
     let mut labels = Vec::new();
     let mut has_labels = false;
-    // A file's tags stay together, in its own order, and the files' tags go in the order the files
-    // were copied. When another file's pages come between two of its runs, or the files' pages
-    // come in another order, the tags no longer follow the pages, so the result can't claim a
-    // logical reading order (PDF/UA). A run with no pages shows nothing, so it doesn't count.
+    // Split tags only where the visible runs differ from file order. Adjacent runs of one
+    // file remain one logical unit, including when an empty run lies between them.
     let mut runs_of: Vec<usize> = slices.iter().filter(|(_, _, len)| *len > 0).map(|(file, _, _)| *file).collect();
     runs_of.dedup();
-    if !runs_of.windows(2).all(|w| matches!(w, [a, b] if a < b)) {
-        tags.drop_claim();
-    }
+    let mut run_of_page = (!runs_of.windows(2).all(|w| matches!(w, [a, b] if a < b))).then(HashMap::new);
+    let mut last_file = None;
+    let mut index = 0usize;
     for (file, start, len) in slices {
         let end = start.saturating_add(len);
         let at = order.len();
         let run = copies.get(file).and_then(|c| c.get(start..end)).unwrap_or_default();
+        if let Some(by_page) = &mut run_of_page
+            && !run.is_empty()
+        {
+            if last_file != Some(file) {
+                index = index.saturating_add(1);
+                last_file = Some(file);
+            }
+            by_page.extend(run.iter().map(|page| (*page, index)));
+        }
         order.extend(run.iter().map(|r| (*r, Dict::new())));
         if let Some((_, f)) = files.get(file)
             && let Some(pages) = f.pages.get(start..end)
@@ -405,7 +412,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
         }
     }
     rebuild(&mut out, &order)?;
-    let ua = tags.finish(&mut out)?;
+    let ua = tags.finish(&mut out, run_of_page.as_ref())?;
     match standard.filter(|_| agreed) {
         Some((declared, src, objects)) => crate::pdfx::carry(&mut out, Some(src), &declared, objects, ua.as_ref())?,
         None => identify_ua(&mut out, ua.as_ref())?,
