@@ -105,7 +105,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     // The highlight is the lead the panel menu acts on: a merge or delete that moves or clears the lead moves or
     // clears the highlight with it.
     let row = lead.and_then(|lead| lead_row(info, lead));
-    let mut held = Selection::<usize> { items: row.into_iter().collect(), lead: row, anchor: row };
+    let mut held = Selection::<usize>::new(row.into_iter().collect(), row, row);
     let out = List::<usize>::new(tl!("Layers").to_string())
         .header(false)
         .selection(Bind::bound(&mut held))
