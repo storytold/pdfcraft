@@ -113,7 +113,10 @@ impl Scripts for NoScripts {
     /// Keep the native range check when a mixed validation script cannot run.
     fn run(&mut self, event: FieldEvent, script: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
         let message = if event == FieldEvent::Validate {
-            crate::af::parse_validate(script).and_then(|rule| crate::af::validate(&rule, value).err())
+            // Only a complete leading range statement is unconditional. Searching
+            // the whole script could enforce a check inside an untaken branch.
+            let first = script.split_once(';').map_or(script, |(first, _)| first);
+            crate::af::standalone_validation(first).and_then(|rule| crate::af::validate(&rule, value).err())
         } else {
             None
         };

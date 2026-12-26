@@ -7549,6 +7549,10 @@ fn mixed_validation_keeps_the_native_range_when_the_helper_is_unavailable() {
         s.apply(id, change("100")).unwrap();
         assert!(s.apply(id, change("101")).is_err());
         assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value, ["100"]);
+        let conditional = "if (event.value < 50) AFRange_Validate(true, 0, true, 10);";
+        s.apply(id, Edit::SetFieldScript { name: "qty".into(), event: "validate".into(), script: Some(conditional.into()) }).unwrap();
+        s.apply(id, change("101")).unwrap();
+        assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value, ["101"]);
     }
 }
 
