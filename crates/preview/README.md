@@ -8,7 +8,9 @@ First-page preview of PDF files in the Windows File Explorer preview pane (#3207
 - On Windows the crate also builds `pdfcraft_preview.dll`, an `IPreviewHandler` that Explorer and
   other preview hosts load for files whose type is `PdfCraft.Document`, so PDFs show their first
   page in the preview pane while PdfCraft is the default PDF app. The MSI registers it under HKMU
-  (per-user or per-machine), consistent with the thumbnail handler (`packaging/windows/pdfcraft.wxs`):
+  (per-user or per-machine, following the install), consistent with the thumbnail handler
+  (`packaging/windows/pdfcraft.wxs`). Per machine is the tested registration; per-user activation in
+  File Explorer varies between machines, and Outlook needs per machine (see below):
 
   ```
   HKMU\Software\Classes\CLSID\{C31A5F44-7E02-4D9A-A1B3-8F2E6D4C0A91}
@@ -34,8 +36,8 @@ linked for shared tests of the rendering helper.
 
 Outlook lists only preview handlers registered per machine (the `PreviewHandlers` value under
 `HKLM\Software\Microsoft\Windows\CurrentVersion`): Outlook's attachment preview does not offer
-a handler installed per user. In File Explorer a per-user install worked on one test machine and
-did not activate on another, so per machine is the tested registration.
+a handler installed per user. In File Explorer a per-user registration worked on some test machines
+and did not activate on another, so per machine is the tested registration.
 
 The page is shown in a window of the handler's own (class `PdfCraftPreviewPane`), a child of the
 host's window, owned by one preview thread per process with its own message loop. The COM calls
@@ -45,5 +47,6 @@ passes an empty rectangle to `SetWindow` and sizes its pane only after `DoPrevie
 takes the host's size, or waits for `SetRect`. `SetRect` moves and re-renders the window, a new
 `SetWindow` moves it into the new host, and `Unload` or the last release destroys it.
 
-This is the one crate where `unsafe` is allowed, and only in `src/windows.rs`: a COM server's
-exported entry points take raw pointers, and the page is painted through GDI.
+This is one of two crates where `unsafe` is allowed (the other is `pdfcraft-thumbnails`), and only
+in `src/windows.rs`: a COM server's exported entry points take raw pointers, and the page is painted
+through GDI.

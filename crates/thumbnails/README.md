@@ -8,7 +8,9 @@ First-page thumbnails of PDF files for the operating system's file manager.
 - On Windows the crate also builds `pdfcraft_thumbnails.dll`, an `IThumbnailProvider` that File
   Explorer loads (in its isolated thumbnail process) for files whose type is `PdfCraft.Document`,
   so PDFs show their first page while PdfCraft is the default PDF app. The MSI registers it under HKMU
-  (per-user or per-machine), consistent with other handler keys (`packaging/windows/pdfcraft.wxs`):
+  (per-user or per-machine, following the install), consistent with other handler keys
+  (`packaging/windows/pdfcraft.wxs`). Per machine is the tested registration; per-user activation
+  varies between machines:
 
   ```
   HKMU\Software\Classes\CLSID\{68E114F4-EB01-42A6-BD92-1695F3711CD1}\InprocServer32
@@ -20,5 +22,6 @@ First-page thumbnails of PDF files for the operating system's file manager.
 macOS draws PDF thumbnails itself (Quick Look), and Linux file managers use their own
 thumbnailers, so there the crate is only the shared rendering function.
 
-This is the one crate where `unsafe` is allowed, and only in `src/windows.rs`: a COM server's
-exported entry points take raw pointers, and the bitmap is filled through one.
+This is one of two crates where `unsafe` is allowed (the other is `pdfcraft-preview`), and only in
+`src/windows.rs`: a COM server's exported entry points take raw pointers, and the bitmap is filled
+through one.
