@@ -44,17 +44,19 @@ published (`gh workflow run release.yml --ref <branch>`).
 
 | Platform | Artifacts | Built on |
 |---|---|---|
-| macOS 11+ (universal: Apple silicon + Intel) | `pdfcraft-<v>-macos-universal.dmg`, `pdfcraft-cli-<v>-macos-universal.zip` | `macos-15` (each architecture on its own runner, then packaged) |
+| macOS 11+ (Apple silicon, Intel, and universal) | `pdfcraft-<v>-macos-<arch>.dmg`, `pdfcraft-cli-<v>-macos-<arch>.zip` | `macos-15` (each architecture on its own runner, then packaged) |
 | Windows 10+ x64 | `pdfcraft-<v>-windows-x64.msi`, `pdfcraft-<v>-windows-x64-portable.zip` | `windows-latest` |
 | Windows 10+ x86 (32-bit) | `pdfcraft-<v>-windows-x86.msi`, `pdfcraft-<v>-windows-x86-portable.zip` | `windows-latest` |
 | Windows 11 on ARM64 | `pdfcraft-<v>-windows-arm64.msi`, `pdfcraft-<v>-windows-arm64-portable.zip` | `windows-latest` (cross-compiled) |
 | Linux x86_64 | `pdfcraft-<v>-linux-x86_64.{AppImage,AppImage.zsync,deb,rpm,tar.gz}`, `pdfcraft-cli-<v>-linux-x86_64.tar.gz` | `ubuntu-22.04` |
 | Linux aarch64 | `pdfcraft-<v>-linux-aarch64.{AppImage,AppImage.zsync,deb,rpm,tar.gz}`, `pdfcraft-cli-<v>-linux-aarch64.tar.gz` | `ubuntu-22.04-arm` |
-| Linux riscv64 | `pdfcraft-<v>-linux-riscv64.tar.gz`, `pdfcraft-cli-<v>-linux-riscv64.tar.gz` (glibc 2.39+) | `ubuntu-24.04` (cross-compiled; CLI smoke-tested under QEMU) |
+| Linux riscv64 | `pdfcraft-<v>-linux-riscv64.{deb,rpm,tar.gz}` (glibc 2.39+) | `ubuntu-24.04` (cross-compiled; CLI smoke-tested under QEMU) |
 | Flatpak x86_64 | `pdfcraft-<v>-linux-x86_64.flatpak` | `ubuntu-24.04` (repackages the Linux tarball) |
 | Flatpak aarch64 | `pdfcraft-<v>-linux-aarch64.flatpak` | `ubuntu-24.04-arm` (repackages the Linux tarball) |
 | FreeBSD 15.1+ x86_64 | `pdfcraft-<v>-freebsd-x86_64.tar.gz` | FreeBSD VM on `ubuntu-latest` |
 | Web | `pdfcraft-web-<v>.zip` (a static site; see [`packaging/web/README.md`](../packaging/web/README.md)) | `ubuntu-latest` |
+
+For macOS, `<arch>` is `aarch64` for Apple silicon, `x86_64` for Intel, or `universal` during the transition.
 
 The ARM64 Windows build is cross-compiled on the x64 runner, so signing and WiX work as for the
 other Windows builds; `.github/workflows/windows-arm64.yml` installs and runs it on ARM64 hardware.
@@ -199,6 +201,15 @@ install), a **.deb** and an **.rpm** (built with [nfpm](https://nfpm.goreleaser.
 **`pdfcraft-cli-<v>-linux-<arch>.tar.gz`** (the stripped `pdfcraft-cli` plus the licences and
 README, for servers, CI and agent sandboxes). `--formats` picks a subset (`appimage deb rpm tar cli`).
 
+The tree also carries the file managers' own entries that add "Combine files in PdfCraft" to the right-click menu of
+selected PDFs and pictures (#585): a KDE service menu for Dolphin (`kio-servicemenus/`, `usr/share/kio/servicemenus/`),
+a Nemo action (`nemo-actions/`, `usr/share/nemo/actions/`) and a libfm action for PCManFM (`file-manager-actions/`,
+`usr/share/file-manager/actions/`), each running `pdfcraft --combine %F`. The `.desktop` file's `Combine` action is only a
+launcher quicklist entry (it has no selection). GNOME Files has no declarative menu format: `nautilus-scripts/` holds a
+script the .deb and .rpm put in `usr/share/pdfcraft/nautilus-scripts/`, to copy to `~/.local/share/nautilus/scripts/`.
+The .deb and .rpm install all of these; the Nightly .deb and .rpm leave them out, since Nightly installs no `pdfcraft` command and the stable package owns those paths. The AppImage and the .tar.gz carry the files but do not install them (copy them
+to the file manager's user folder by hand, for example `~/.local/share/kio/servicemenus/`), and the Flatpak exports none.
+
 The binaries are built on Ubuntu 22.04, the oldest GitHub-hosted image, so they need only
 **glibc ≥ 2.35**: Ubuntu 22.04+, Debian 12+, Fedora 36+, RHEL 10. Windowing (X11, Wayland,
 xkbcommon) and the GPU (Vulkan, EGL) are loaded at runtime from the system; the .deb and .rpm declare
@@ -301,3 +312,15 @@ a match of the `CobaltStrikeBeacon` family rule.
 7. **Report.** To the scanner, send the file's SHA-256, the release URL, the rule name and revision,
    and the matched identifiers and offsets. Report PdfCraft problems at
    <https://github.com/storytold/pdfcraft/issues> with the same facts.
+
+## Flatpak OCI images
+
+The release run builds and signs the Flatpak OCI images but pushes no registry tag
+(`stage-flatpak-oci: true`, storytold/craft-common-actions#536). Publishing the draft starts the
+Release workflow's `flatpak-oci` job, which pushes the staged images to
+`ghcr.io/storytold/pdfcraft` (`<version>-<arch>` and, for a stable version, `stable-<arch>`), so
+nothing reaches Flatpak users while the release is a draft. Publish in the GitHub UI or with `gh`
+as yourself: a release published with the workflow's `GITHUB_TOKEN` fires no `release` event. If
+the job fails, rerun it, or run the Release workflow by hand on `release` with `flatpak-oci-tag`
+set to the tag (`v1.2.3`). The staged images expire with the run's artifacts (90 days by default),
+so publish before then, or push to `release` again to rebuild the draft.

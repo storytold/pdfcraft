@@ -5,6 +5,7 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, Stream};
+use pdfcraft_fonts::shaped_text::{self, Piece, ShapedFonts};
 use pdfcraft_fonts::{literal, win_ansi};
 
 use crate::XfaError;
@@ -719,6 +720,32 @@ impl Emitter<'_> {
         r
     }
 
+    /// The page's Thai text, drawn shaped as Type 3 glyphs from the Thai face beside the standard
+    /// font that draws the rest, as PdfCraft's own text is: each text step's pieces, the fonts
+    /// that show them (one set for the page) and those fonts as page resources. A glyph that
+    /// can't be read leaves the document as it was and the Thai to the standard font (`?`).
+    fn thai_text(&mut self, steps: &[Step]) -> (BTreeMap<usize, Vec<Piece>>, ShapedFonts, Dict) {
+        let mut thai: BTreeMap<usize, Vec<Piece>> = BTreeMap::new();
+        for (i, step) in steps.iter().enumerate() {
+            if let Some(Item::Text(s)) = step.item().map(bare)
+                && s.text.chars().any(shaped_text::is_thai)
+                && let Ok(pieces) = shaped_text::thai_pieces(&s.text)
+            {
+                thai.insert(i, pieces);
+            }
+        }
+        let mut fonts = Dict::new();
+        if thai.is_empty() {
+            return (thai, ShapedFonts::default(), fonts);
+        }
+        let doc = &mut self.doc;
+        let clusters = shaped_text::clusters(thai.values().map(Vec::as_slice));
+        match ShapedFonts::new(clusters, pdfcraft_fonts::shaped_glyph, &Dict::new(), &mut fonts, "PCTh", &mut |o| Object::Ref(doc.add(o))) {
+            Ok(shaped) => (thai, shaped, fonts),
+            Err(_) => (BTreeMap::new(), ShapedFonts::default(), Dict::new()),
+        }
+    }
+
     /// Write one laid-out page under `pages_ref`: its fills, lines, text and pictures in a
     /// content stream, the fonts and images it uses as resources, and its widgets and the links
     /// in its text as annotations. Returns the page object.
@@ -735,6 +762,7 @@ impl Emitter<'_> {
         // The link the text before ended in, which a next piece of it on the line widens.
         let mut last_link: Option<LinkPiece> = None;
         let steps = steps(&page.items);
+        let (thai, shaped, thai_fonts) = self.thai_text(&steps);
         let mut turn = None;
         for (i, step) in steps.iter().enumerate() {
             let item = match step {
@@ -812,9 +840,11 @@ impl Emitter<'_> {
                     );
                 }
                 Item::Text(s) => {
-                    // The form's own text, set in the standard fonts: what they can't draw is
-                    // shown as `?` and reported once (the layout goes on), never silently.
-                    if let Some(c) = pdfcraft_fonts::first_undrawable(&s.text) {
+                    // The form's own text, set in the standard fonts and its Thai shaped: what
+                    // neither draws is shown as `?` and reported once (the layout goes on), never
+                    // silently.
+                    let pieces = thai.get(&i);
+                    if let Some(c) = undrawable(s, pieces) {
                         const PREFIX: &str = "some of the form's text has characters the standard fonts can't draw";
                         if !self.warnings.iter().any(|w| w.starts_with(PREFIX)) {
                             self.warnings.push(format!(
@@ -826,17 +856,7 @@ impl Emitter<'_> {
                     }
                     let name = s.face.resource_name();
                     fonts.insert(name, s.face.family.base_font(s.face.bold, s.face.italic));
-                    // Horizontal scaling is text state, which outlives the text object: a
-                    // condensed span gets a graphics state of its own, so the next isn't.
-                    let scaled = (s.face.h_scale - 1.0).abs() > 1e-6;
-                    let (open, tz, close) =
-                        if scaled { ("q BT", format!(" {} Tz", n(s.face.h_scale * 100.0)), " ET Q") } else { ("BT", String::new(), " ET") };
-                    content.extend(
-                        format!("{open} /{name} {} Tf {} rg{tz} 1 0 0 1 {} {} Tm ", n(s.face.size), rgb(s.face.color), n(s.x), n(h - s.baseline))
-                            .bytes(),
-                    );
-                    content.extend(literal(&win_ansi(&s.text)));
-                    content.extend_from_slice(format!(" Tj{close}\n").as_bytes());
+                    write_text(&mut content, s, name, pieces, &shaped, h);
                     if let Some(r) = self.text_link(s, h, page_ref, &mut last_link, turn)? {
                         // A link works only where its text shows: one in print-only text is
                         // NoView (32), so it can't be clicked on screen, and one in screen-only
@@ -870,6 +890,9 @@ impl Emitter<'_> {
         let mut font_dict = Dict::new();
         for (name, base) in fonts {
             font_dict.set(name.as_bytes().to_vec(), standard_font(base));
+        }
+        for (name, font) in thai_fonts.iter() {
+            font_dict.set(name.clone(), font.clone());
         }
         let mut res = Dict::new();
         res.set(b"Font".to_vec(), Object::Dict(font_dict));
@@ -1013,6 +1036,45 @@ fn bare(item: &Item) -> &Item {
         Item::Only { item, .. } => item,
         other => other,
     }
+}
+
+/// The first character of span `s` that is drawn as `?`: one the standard fonts can't draw, in
+/// the text left to them when its Thai is drawn shaped (`pieces`).
+fn undrawable(s: &Span, pieces: Option<&Vec<Piece>>) -> Option<char> {
+    match pieces {
+        Some(pieces) => pieces.iter().find_map(|p| match p {
+            Piece::Latin(t) => pdfcraft_fonts::first_undrawable(t),
+            Piece::Shaped(_) => None,
+        }),
+        None => pdfcraft_fonts::first_undrawable(&s.text),
+    }
+}
+
+/// Write span `s` (on a page `h` tall) in its standard font, resource `name`; with `pieces`, its
+/// Thai in the shaped fonts.
+fn write_text(content: &mut Vec<u8>, s: &Span, name: &str, pieces: Option<&Vec<Piece>>, shaped: &ShapedFonts, h: f64) {
+    // Horizontal scaling is text state, which outlives the text object: a condensed span gets a
+    // graphics state of its own, so the next isn't.
+    let scaled = (s.face.h_scale - 1.0).abs() > 1e-6;
+    if let Some(pieces) = pieces {
+        // Each piece is placed with its own `Tm`, which `Tz` doesn't scale: a condensed span is
+        // scaled about its start instead.
+        let (open, close) = if scaled {
+            (format!("q {} 0 0 1 {} 0 cm BT", n(s.face.h_scale), n(s.x * (1.0 - s.face.h_scale))), "ET Q")
+        } else {
+            ("BT".to_string(), "ET")
+        };
+        content.extend(format!("{open} /{name} {} Tf {} rg\n", n(s.face.size), rgb(s.face.color)).bytes());
+        let face = s.face.clone().unscaled();
+        let mut current = None;
+        shaped.show_line(content, pieces, s.x, h - s.baseline, s.face.size, name, win_ansi, |t| face.width(t), &mut current);
+        content.extend_from_slice(format!("{close}\n").as_bytes());
+        return;
+    }
+    let (open, tz, close) = if scaled { ("q BT", format!(" {} Tz", n(s.face.h_scale * 100.0)), " ET Q") } else { ("BT", String::new(), " ET") };
+    content.extend(format!("{open} /{name} {} Tf {} rg{tz} 1 0 0 1 {} {} Tm ", n(s.face.size), rgb(s.face.color), n(s.x), n(h - s.baseline)).bytes());
+    content.extend(literal(&win_ansi(&s.text)));
+    content.extend_from_slice(format!(" Tj{close}\n").as_bytes());
 }
 
 /// What a page's content is written from: its items, with a turned draw opened out.
