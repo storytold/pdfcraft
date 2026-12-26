@@ -1961,6 +1961,20 @@ fn alternate_bind_dates_are_read_in_order_and_written_in_the_first_picture() {
     assert_eq!(iso_to_data("2026-10-19".into(), patterns.as_deref()), "20261019");
 }
 
+/// An ISO fallback written for a date the first picture can't hold is not reread through a later
+/// alternative that would swap its day and month.
+#[test]
+fn iso_fallback_is_not_reread_through_later_alternatives() {
+    use crate::data::{data_to_iso, iso_to_data};
+    let patterns = Some("yymmdd|yyyy-dd-mm");
+    for iso in ["2030-01-02", "2030-05-06", "2026-10-05"] {
+        let written = iso_to_data(iso.into(), patterns);
+        assert_eq!(data_to_iso(&written, patterns), iso);
+    }
+    assert_eq!(data_to_iso("2026-25-10", patterns), "2026-10-25");
+    assert_eq!(data_to_iso("260102", patterns), "2026-01-02");
+}
+
 /// A date its data picture can't hold (2030 in a two-digit year) is written as ISO and reads
 /// back as written.
 #[test]
