@@ -9837,6 +9837,16 @@ fn signing_with_an_image_typed_or_drawn_graphic_through_tools() {
     let inked = |y0: usize, y1: usize| (y0..y1).any(|y| (23..97).any(|x| px(x, y).iter().all(|c| *c < 100)));
     assert!(inked(130, 180), "the typed name is drawn");
     assert!(inked(60, 110), "the strokes are drawn");
+
+    let stacked = json!({
+        "doc": doc, "id": "ada.p12", "password": "secret12", "page": 1, "rect": [20, 200, 180, 300],
+        "graphic": {"image": "logo.png"}, "appearance": {"graphic_above": true}, "out": "stacked.pdf"
+    });
+    ok(&mut a, "sign_document", stacked);
+    let content = signature_appearances(&dir.join("stacked.pdf"));
+    let image = content.lines().rfind(|line| line.contains("/Im1 Do")).unwrap();
+    let matrix: Vec<f64> = image.split_whitespace().filter_map(|s| s.parse().ok()).collect();
+    assert!(matrix[5] > 50.0 && matrix[4] + matrix[0] > 80.0, "{image}");
 }
 
 /// Signing a dynamic form's signature box through sign_document runs its XFA signing scripts only

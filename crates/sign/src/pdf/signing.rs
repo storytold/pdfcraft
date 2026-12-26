@@ -12,11 +12,13 @@ pub struct Appearance {
     pub location: bool,
     pub distinguished_name: bool,
     pub labels: bool,
+    /// Place an explicitly supplied graphic above the details instead of beside them.
+    pub graphic_above: bool,
 }
 
 impl Default for Appearance {
     fn default() -> Self {
-        Self { name: true, date: true, reason: false, location: false, distinguished_name: false, labels: true }
+        Self { name: true, date: true, reason: false, location: false, distinguished_name: false, labels: true, graphic_above: false }
     }
 }
 
@@ -612,8 +614,42 @@ struct SharedParts {
     image: Option<ObjRef>,
 }
 
+/// Wrap the details at the available width. In the stacked layout, reject a box that
+/// would force the text into the graphic or below the widget even at the minimum size.
+fn fit_details(
+    lines: &[String],
+    width: f64,
+    box_height: f64,
+    height: f64,
+    stacked: bool,
+    wrap: impl Fn(&str, f64, f64) -> Vec<String>,
+) -> Result<(f64, Vec<String>), SignError> {
+    let mut size = (box_height / (lines.len().max(1) as f64 * 1.15)).min(12.0);
+    if stacked {
+        size = (height / (lines.len() as f64 * 1.15)).clamp(3.0, 12.0);
+    }
+    loop {
+        let all: Vec<String> = lines.iter().flat_map(|l| wrap(l, size, width)).collect();
+        if all.len() as f64 * size * 1.15 <= height {
+            return Ok((size, all));
+        }
+        if size <= 3.0 {
+            if stacked {
+                return Err(SignError::Unsupported(
+                    "The signature is too small for the graphic above the details. Use a larger box or show fewer details.".into(),
+                ));
+            }
+            return Ok((size, all));
+        }
+        size *= 0.9;
+        if stacked {
+            size = size.max(3.0);
+        }
+    }
+}
+
 /// The visible signature: the signer's name large on the left, or the graphic in its place, and
-/// the details on the right (Acrobat's standard layout), in Helvetica, or in the bundled Inter
+/// the details on the right or below a supplied graphic, in Helvetica, or in the bundled Inter
 /// font when a detail needs characters beyond Western European. A graphic with no details beside
 /// it fills the box. An error, before anything is drawn, when a detail it writes (the signer's
 /// name, the certificate's subject, the reason or the location) has a character neither font can
@@ -737,14 +773,21 @@ fn appearance(
         |l: &str| -> Vec<u8> { if let Some(m) = &metrics { literal(&m.encode(l).unwrap_or_else(|| win_ansi(l))) } else { literal(&win_ansi(l)) } };
     if w > 1.0 && h > 1.0 {
         let pad = (h * 0.06).clamp(1.0, 6.0);
+        let stacked = a.graphic_above && opts.graphic.is_some() && !lines.is_empty();
         let (left_w, right_x) = match (&opts.graphic, a.name) {
-            (Some(_), _) if lines.is_empty() => (w, pad),
+            (Some(_), _) if stacked || lines.is_empty() => (w, pad),
             (Some(_), _) | (None, true) => (w * 0.5, w * 0.5 + pad),
             (None, false) => (0.0, pad),
         };
         let right_w = (w - right_x - pad).max(1.0);
+        let (bottom, details_top, details_h) = if stacked {
+            let half = (h - 3.0 * pad) / 2.0;
+            (h - pad - half, pad + half, half)
+        } else {
+            (pad, h - pad, h - 2.0 * pad)
+        };
         if let Some(g) = &opts.graphic {
-            let (ops, im) = g.draw(doc, [pad, pad, (left_w - 2.0 * pad).max(0.0), (h - 2.0 * pad).max(0.0)], &mut shared.image)?;
+            let (ops, im) = g.draw(doc, [pad, bottom, (left_w - 2.0 * pad).max(0.0), details_h.max(0.0)], &mut shared.image)?;
             out.extend(ops.bytes());
             image = im;
         }
@@ -765,16 +808,8 @@ fn appearance(
                 y -= size * 1.1;
             }
         }
-        // The details, shrunk to fit the right side.
-        let mut size = (h / (lines.len().max(1) as f64 * 1.15)).min(12.0);
-        let wrapped = loop {
-            let all: Vec<String> = lines.iter().flat_map(|l| wrap_text(l, size, right_w)).collect();
-            if all.len() as f64 * size * 1.15 <= h - 2.0 * pad || size <= 3.0 {
-                break all;
-            }
-            size *= 0.9;
-        };
-        let mut y = h - pad - size * 0.9;
+        let (size, wrapped) = fit_details(&lines, right_w, h, details_h, stacked, wrap_text)?;
+        let mut y = details_top - size * 0.9;
         for l in &wrapped {
             out.extend(format!("/{font_tag} {} Tf 1 0 0 1 {} {} Tm ", fmt(size), fmt(right_x), fmt(y)).bytes());
             out.extend(encode_line(l));
@@ -819,6 +854,14 @@ mod tests {
 
     use super::*;
     use crate::pdf::{Status, TrustStore, list};
+
+    #[test]
+    fn stacked_details_must_fit_at_the_minimum_font_size() {
+        let lines = ["a\na\na\na".to_owned()];
+        let fit = |height| fit_details(&lines, 200.0, 40.0, height, true, |text, _, _| text.lines().map(str::to_owned).collect());
+        assert!(fit(13.6).is_err());
+        assert!(fit(14.0).unwrap().0 >= 3.0);
+    }
 
     fn multi_widget_sig_doc() -> Result<Document, Box<dyn std::error::Error>> {
         let mut doc = Document::new_empty();
