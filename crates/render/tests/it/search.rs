@@ -121,26 +121,29 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
             .find(|&c| c == '\u{AD}' || !invisible(c))
             == Some('\u{AD}')
     };
-    // A visible hyphen between letters at a line end.
-    let hyphen = |c: char| matches!(c, '-' | '\u{2010}');
-    let divided: Vec<bool> = (0..n)
-        .map(|i| {
-            let chars: Vec<char> = visible(texts[i].clone()).chars().collect();
-            let Some(&last) = chars.last() else { return false };
-            let before = if chars.len() >= 2 {
-                Some(chars[chars.len() - 2])
-            } else if i > 0 && !page.space_before[i] && !new_line(i) {
-                visible(texts[i - 1].clone()).chars().last()
-            } else {
-                None
-            };
-            hyphen(last)
-                && before.is_some_and(char::is_alphabetic)
-                && i + 1 < n
-                && new_line(i + 1)
-                && visible(texts[i + 1].clone()).chars().next().is_some_and(char::is_alphabetic)
-        })
-        .collect();
+    // Flatten visible characters and their owners. A line break (None) is distinct
+    // from a real space, so only a letter, hyphen, break, letter sequence joins.
+    let mut layout = Vec::new();
+    for (i, text) in texts.iter().enumerate() {
+        if new_line(i) {
+            layout.push((None, i));
+        }
+        if page.space_before[i] {
+            layout.push((Some(' '), i));
+        }
+        layout.extend(text.chars().filter(|&c| !invisible(c)).map(|c| (Some(c), i)));
+    }
+    let mut divided = vec![false; n];
+    let mut continues = vec![false; n];
+    for window in layout.windows(4) {
+        if let [(Some(a), _), (Some('-' | '\u{2010}'), owner), (None, start), (Some(b), _)] = window
+            && a.is_alphabetic()
+            && b.is_alphabetic()
+        {
+            divided[*owner] = true;
+            continues[*start] = true;
+        }
+    }
     let mut all = Vec::new();
     let readings = if divided.contains(&true) { 3 } else { 1 };
     for reading in 0..readings {
@@ -148,7 +151,7 @@ fn reference(page: &PageText, query: &str, sensitive: bool, whole: bool, limit: 
         let mut chars: Vec<(char, usize, bool)> = Vec::new();
         let mut after_zwsp = false;
         for i in 0..n {
-            let joined = reading > 0 && i > 0 && divided[i - 1];
+            let joined = reading > 0 && continues[i];
             let line_break = new_line(i) && !ends_in_soft_hyphen(i - 1) && !joined;
             if i > 0 && (page.space_before[i] || line_break) && chars.last().is_some_and(|&(c, ..)| c != ' ') {
                 chars.push((' ', i, false));
@@ -254,6 +257,26 @@ fn a_word_divided_by_a_line_end_hyphen_matches_whole_and_as_written() {
     assert!(lined(&["a", "-", "2", "0"], &[0, 0, 1, 1]).find("a20").is_empty(), "before a number");
     assert!(lined(&["1", "0", "-", "a", "b"], &[0, 0, 0, 1, 1]).find("10ab").is_empty(), "after a number");
     assert!(lined(&["a", "-"], &[0, 0]).find("a-").len() == 1, "at the end of the page");
+}
+
+#[test]
+fn a_line_end_hyphen_joins_past_invisible_glyphs_but_not_word_gaps() {
+    // The hidden characters can be their own glyphs, on either side of the hyphen or the break.
+    let mut text = lined(&["inter", "\u{200D}", "-", "", "\u{2060}", "\u{200B}", "national"], &[0, 0, 0, 0, 0, 1, 1]);
+    for query in ["international", "inter-national", "inter- national"] {
+        assert_eq!(text.find_opts(query, true, true), vec![0..7], "{query}");
+        assert_eq!(reference(&text, query, true, true, usize::MAX), vec![0..7], "{query}");
+    }
+    assert_eq!(text.find("national"), vec![6..7], "a match on the second line starts on its letter");
+    for gap in 1..7 {
+        text.space_before[gap] = true;
+        assert!(text.find("international").is_empty(), "gap at {gap}");
+        assert!(text.find("inter national").is_empty(), "a separated dash stays visible at {gap}");
+        text.space_before[gap] = false;
+    }
+    text.line_of[4] = 1;
+    text.line_of[5..].fill(2);
+    assert!(text.find("international").is_empty(), "a line of its own is not skipped");
 }
 
 #[test]
