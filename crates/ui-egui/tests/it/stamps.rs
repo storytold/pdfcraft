@@ -42,6 +42,10 @@ fn choosing_and_placing_stamps() {
 
     let ctx = h.ctx.clone();
     h.state_mut().quick_tool = QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved);
+    h.state_mut().set_option(&ctx, "show_builtin_stamps", "false").unwrap();
+    assert_eq!(h.state().quick_tool, QuickTool::Select, "a hidden stamp must no longer be ready to place");
+    h.state_mut().set_option(&ctx, "show_builtin_stamps", "true").unwrap();
+    h.state_mut().quick_tool = QuickTool::Stamp(pdfcraft_engine::StampKind::DynApproved);
     h.state_mut().set_full_screen(true);
     h.run_steps(2);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
