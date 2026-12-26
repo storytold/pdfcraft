@@ -488,7 +488,8 @@ impl Automation {
         } else {
             Default::default()
         };
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
+        let mut report = print::report::PrintReport::default();
+        let bytes = self.session.print_pdf_reported(id, &settings, marks.as_ref(), &mut report).map_err(failed)?;
         let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
@@ -501,15 +502,17 @@ impl Automation {
             Destination::File(path) => {
                 write_atomic(&path, &bytes)?;
                 out["path"] = json!(path.to_string_lossy());
+                report.route = Some(print::report::Route::File);
             }
             Destination::Printer(mut job) => {
                 // A GDI (v3) driver gets transparent sheets flattened (#6155, #5838, #5940); XPS
                 // (v4) drivers print them as they are.
                 let flatten = job.printer.as_deref().is_some_and(spool::gdi_driver);
-                let bytes = pdfcraft_engine::spooler::spooler_copy(bytes, &mut job, flatten);
+                let bytes = pdfcraft_engine::spooler::spooler_copy_reported(bytes, &mut job, flatten, &mut report);
                 out["job"] = json!(spool::submit(&bytes, &job).map_err(|e| failed(e.to_string()))?);
             }
         }
+        out["report"] = crate::print_report::report_json(&report);
         Ok(out)
     }
 

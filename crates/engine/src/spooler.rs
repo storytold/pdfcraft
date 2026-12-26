@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_full};
+use pdfcraft_print::report::{KeptVectors, LimitKind, Lowered, Picture as Drawn, PrintReport, Route, Step, Unflattened};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderConfig, RenderRequest, Tile};
 
 /// The resolution [`spooler_copy`] flattens a sheet at, unless the sheet is too large for it
@@ -48,6 +49,14 @@ const MAX_FLATTENED_BYTES: usize = 512 << 20;
 /// and a grayscale job whose pages couldn't be made grey keeps asking the driver for grey,
 /// strictly, as before.
 pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool) -> Vec<u8> {
+    spooler_copy_reported(bytes, job, flatten_transparency, &mut PrintReport::default())
+}
+
+/// [`spooler_copy`], recording in `report` that the job goes to the spooler, each sheet
+/// flattened and at what resolution, each that kept its vectors and why, and the flattening
+/// limits used ([`flattened_reported`]).
+pub fn spooler_copy_reported(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_transparency: bool, report: &mut PrintReport) -> Vec<u8> {
+    report.route = Some(Route::Spooler);
     let mut bytes = Arc::new(bytes);
     if job.grayscale {
         match greyed(bytes.clone()) {
@@ -63,7 +72,7 @@ pub fn spooler_copy(bytes: Vec<u8>, job: &mut crate::print::spool::Job, flatten_
         // `greyed` hands back a new document, so `bytes` has no other owner here: no copy.
         return Arc::try_unwrap(bytes).unwrap_or_else(|shared| (*shared).clone());
     }
-    if flatten_transparency && let Some(flat) = flattened(bytes.clone(), FLATTEN_DPI) {
+    if flatten_transparency && let Some(flat) = flattened_reported(bytes.clone(), FLATTEN_DPI, report) {
         bytes = Arc::new(flat);
     }
     // Once `tiled` returns, its document is gone and `bytes` is the only owner left: no copy.
@@ -126,14 +135,32 @@ pub fn tiled(bytes: Arc<Vec<u8>>) -> Option<Vec<u8>> {
 /// A page whose picture can't be rendered keeps its vectors, as does one whose picture would take
 /// the pictures past 512 MB encoded.
 pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
-    crate::doc_state::guard_logged("making transparent pages opaque", || {
-        let mut doc = pdfcraft_cos::Document::open(bytes.clone()).ok()?;
+    flattened_reported(bytes, dpi, &mut PrintReport::default())
+}
+
+/// [`flattened`], recording in `report` each sheet's picture, each sheet that uses transparency
+/// but kept its vectors and why, and how much of each flattening limit the job used.
+pub fn flattened_reported(bytes: Arc<Vec<u8>>, dpi: f64, report: &mut PrintReport) -> Option<Vec<u8>> {
+    flattened_within(bytes, dpi, MAX_FLATTENED_BYTES, report)
+}
+
+/// [`flattened_reported`] with at most `limit` bytes of encoded pictures.
+fn flattened_within(bytes: Arc<Vec<u8>>, dpi: f64, limit: usize, report: &mut PrintReport) -> Option<Vec<u8>> {
+    let mut found = PrintReport::default();
+    // Set once the copy is known to hold a sheet that uses transparency: only then is a failure
+    // a sheet that kept its vectors.
+    let known = std::cell::Cell::new(false);
+    let copy = |found: &mut PrintReport| {
+        // The print-ready bytes were checked to reopen, so a copy that doesn't open has not been
+        // found to hold a transparent sheet.
+        let Ok(mut doc) = pdfcraft_cos::Document::open(bytes.clone()) else { return None };
         let pages = pdfcraft_model::pages(&doc);
         let transparent: Vec<usize> =
             pages.iter().enumerate().filter(|(_, p)| pdfcraft_preflight::page_uses_transparency(&doc, &p.dict)).map(|(i, _)| i).collect();
         if transparent.is_empty() {
             return None;
         }
+        known.set(true);
         // As Print as image renders (`print_raster`): printing is not the View event, comments
         // are drawn, and the sheet clears to white; `PRINT_TAG` turns reading colours off. The
         // print-ready PDF already holds the layers as they print.
@@ -141,14 +168,22 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
         let mut renderer = PageRenderer::new(bytes, config);
         // The renderer must list the same pages, or a sheet could get another one's picture.
         if renderer.page_count() != pages.len() {
+            found.kept_vectors.push(KeptVectors { sheet: None, reason: Unflattened::CopyFailed });
             return None;
         }
         let dpi = if dpi.is_finite() { dpi.clamp(72.0, 600.0) } else { FLATTEN_DPI };
-        let mut budget = MAX_FLATTENED_BYTES;
+        let mut budget = limit;
         let mut done = 0usize;
         for i in transparent {
             let Some(page) = pages.get(i) else { continue };
-            let Some(picture) = sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget) else { continue };
+            let before = budget;
+            let picture = match sheet_picture(&doc, &mut renderer, page, i, dpi, &mut budget, found) {
+                Ok(picture) => picture,
+                Err(reason) => {
+                    found.kept_vectors.push(KeptVectors { sheet: Some(i), reason });
+                    continue;
+                }
+            };
             let mut xobjects = Dict::new();
             for (name, image) in picture.tiles {
                 xobjects.set(name, Object::Ref(doc.add(Object::Stream(image))));
@@ -164,11 +199,48 @@ pub fn flattened(bytes: Arc<Vec<u8>>, dpi: f64) -> Option<Vec<u8>> {
             });
             if replaced.is_ok() {
                 done += 1;
+            } else {
+                found.pictures.retain(|p| !(p.step == Step::Flatten && p.index == i));
+                // The discarded picture used none of the byte limit.
+                budget = before;
+                found.kept_vectors.push(KeptVectors { sheet: Some(i), reason: Unflattened::NotDrawn });
             }
         }
-        (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten()
-    })
-    .flatten()
+        let written = (done > 0).then(|| write_full(&doc, &SaveOptions::default()).ok()).flatten();
+        if done > 0 && written.is_none() {
+            found.pictures.retain(|p| p.step != Step::Flatten);
+            found.kept_vectors.push(KeptVectors { sheet: None, reason: Unflattened::CopyFailed });
+        }
+        charge_flattened(found, limit.saturating_sub(budget) as u64, limit as u64, written.is_some());
+        written
+    };
+    let Some(flat) = crate::doc_state::guard_logged("making transparent pages opaque", || copy(&mut found)) else {
+        // A panic: no sheet drawn so far reaches the spooler.
+        found.pictures.retain(|p| p.step != Step::Flatten);
+        found.limits.retain(|l| !matches!(l.kind, LimitKind::FlattenedBytes | LimitKind::FlattenedSheetPixels | LimitKind::FlattenedSheetSide));
+        if known.get() {
+            found.kept_vectors.push(KeptVectors { sheet: None, reason: Unflattened::CopyFailed });
+        }
+        report.absorb(found);
+        return None;
+    };
+    report.absorb(found);
+    flat
+}
+
+/// What the flattened sheets that reach the spooler used of the flattening limits: `bytes` of the
+/// `limit` for all of them, and each sheet's own pixels and longest side. Nothing is charged when
+/// the flattened copy was not written, so a sheet that was thrown away uses none of a limit.
+fn charge_flattened(report: &mut PrintReport, bytes: u64, limit: u64, written: bool) {
+    if !written {
+        return;
+    }
+    report.charge(LimitKind::FlattenedBytes, bytes, limit);
+    let sheets: Vec<_> = report.pictures.iter().filter(|p| p.step == Step::Flatten).map(|p| (p.width, p.height)).collect();
+    for (width, height) in sheets {
+        report.charge(LimitKind::FlattenedSheetPixels, u64::from(width) * u64::from(height), MAX_FLATTENED_PIXELS as u64);
+        report.charge(LimitKind::FlattenedSheetSide, u64::from(width.max(height)), MAX_FLATTENED_SIDE as u64);
+    }
 }
 
 /// A page drawn as tiles: the content that draws them, and each tile's resource name and image.
@@ -184,10 +256,24 @@ fn flatten_scale(w: f64, h: f64, dpi: f64) -> f64 {
     (dpi / 72.0).min((MAX_FLATTENED_PIXELS / (w * h)).sqrt()).min(MAX_FLATTENED_SIDE / w.max(h))
 }
 
+/// How a `w` × `h` pt sheet is flattened for `dpi`: the `f32` scale it is drawn at, the
+/// resolution that reports, and the limit that lowered it, if it was lowered. Whether it was
+/// lowered is read from the reported resolution, so a report never says lowered at the dpi asked.
+fn flatten_report(w: f64, h: f64, dpi: f64) -> (f32, f64, Option<Lowered>) {
+    let scale = flatten_scale(w, h, dpi) as f32;
+    let used = pdfcraft_print::report::snapped(f64::from(scale) * 72.0, dpi);
+    if used >= dpi {
+        return (scale, used, None);
+    }
+    let (w, h) = (w.max(1.0), h.max(1.0));
+    let (by_pixels, by_side) = ((MAX_FLATTENED_PIXELS / (w * h)).sqrt(), MAX_FLATTENED_SIDE / w.max(h));
+    (scale, used, Some(if by_side <= by_pixels { Lowered::SheetSide } else { Lowered::SheetPixels }))
+}
+
 /// Page `index` of `doc` rendered by `renderer` as tiles at `dpi` (see [`flattened`]), with the
-/// content that draws them where the page shows. `None` when a tile doesn't render, or the
-/// tiles' encoded size would pass what is left of `budget`, which a page that succeeds is
-/// charged.
+/// content that draws them where the page shows, recorded in `report`. Fails with the reason when
+/// a tile doesn't render, or the tiles' encoded size would pass what is left of `budget`, which a
+/// page that succeeds is charged.
 fn sheet_picture(
     doc: &pdfcraft_cos::Document,
     renderer: &mut PageRenderer,
@@ -195,13 +281,14 @@ fn sheet_picture(
     index: usize,
     dpi: f64,
     budget: &mut usize,
-) -> Option<Picture> {
+    report: &mut PrintReport,
+) -> Result<Picture, Unflattened> {
     // The renderer draws the page as displayed (crop box, `/UserUnit`, `/Rotate`), y down; the
     // view matrix takes that display space (y up) back to the page's user space.
     let (w, h) = page.display_size(doc);
-    let scale = flatten_scale(w, h, dpi) as f32;
+    let (scale, reported, lowered) = flatten_report(w, h, dpi);
     if !(scale.is_finite() && scale > 0.0) {
-        return None;
+        return Err(Unflattened::NotDrawn);
     }
     let (width, height) = (pdfcraft_render::device_pixels(w as f32, scale), pdfcraft_render::device_pixels(h as f32, scale));
     let s = f64::from(scale);
@@ -215,7 +302,7 @@ fn sheet_picture(
                 renderer.render(RenderRequest { page: index, scale, tile: Some(Tile { x, y, w: tw, h: th }), tag: PRINT_TAG, ..Default::default() });
             let pixels = (tw as usize) * (th as usize);
             if r.error.is_some() || r.width != tw || r.height != th || r.rgba.len() != pixels * 4 {
-                return None;
+                return Err(Unflattened::NotDrawn);
             }
             let mut rgba = r.rgba.to_vec();
             crate::print_raster::over_white(&mut rgba, false);
@@ -230,7 +317,7 @@ fn sheet_picture(
             let image = Stream::flate(image, &rgb);
             used = used.saturating_add(image.raw.len());
             if used > *budget {
-                return None;
+                return Err(Unflattened::Budget);
             }
             // The tile's place in display space, y up: its top edge is `y` pixels below the top.
             // The last row and column may reach past the page by under a pixel, which the crop
@@ -243,7 +330,8 @@ fn sheet_picture(
     }
     content.push_str("Q\n");
     *budget -= used;
-    Some(Picture { content: content.into_bytes(), tiles })
+    report.pictures.push(Drawn { step: Step::Flatten, index, asked: Some(dpi), used: reported, lowered, width, height });
+    Ok(Picture { content: content.into_bytes(), tiles })
 }
 
 /// `m` as the six operands of `cm`, at full precision.
@@ -692,5 +780,73 @@ mod tests {
         } else {
             assert_eq!(sent, source);
         }
+    }
+
+    /// Once the flattened pictures would pass their byte limit, the next sheet that uses
+    /// transparency keeps its vectors, and the report names it and the bytes used.
+    #[test]
+    fn a_sheet_past_the_flattening_budget_keeps_its_vectors_and_says_so() {
+        let source = pdf_of(|doc| vec![soft_masked_page(doc), soft_masked_page(doc)]);
+        let mut both = PrintReport::default();
+        flattened_reported(Arc::new(source.clone()), 72.0, &mut both).expect("flattened");
+        assert!(!both.worth_telling(), "{both:?}");
+        let bytes = |r: &PrintReport| r.limits.iter().find(|l| l.kind == LimitKind::FlattenedBytes).map(|l| (l.used, l.limit));
+        let one = bytes(&both).expect("bytes charged").0 / 2;
+        let limit = usize::try_from(one + one / 2).unwrap();
+        let mut report = PrintReport::default();
+        let flat = flattened_within(Arc::new(source.clone()), 72.0, limit, &mut report).expect("the first sheet fits");
+        assert_eq!(report.kept_vectors, [KeptVectors { sheet: Some(1), reason: Unflattened::Budget }]);
+        assert!(report.worth_telling());
+        let (used, max) = bytes(&report).expect("bytes charged");
+        assert!(used <= max && used > 0, "{used} of {max}");
+        let doc = Document::open(Arc::new(flat)).unwrap();
+        assert!(!page_images(&doc, 0).is_empty());
+        let original = Document::open(Arc::new(source)).unwrap();
+        assert_eq!(page_of(&doc, 1).1, page_of(&original, 1).1, "the second sheet is as it was");
+    }
+
+    /// A flattened copy that was not written charges no flattening limit, and one that was charges
+    /// each surviving sheet's own pixels and side.
+    #[test]
+    fn only_flattened_sheets_that_reach_the_spooler_charge_the_limits() {
+        let sheet = |index, width, height| Drawn { step: Step::Flatten, index, asked: Some(300.0), used: 300.0, lowered: None, width, height };
+        let mut report = PrintReport::default();
+        report.pictures.extend([sheet(0, 100, 200), sheet(1, 300, 50)]);
+        charge_flattened(&mut report, 1000, 5000, false);
+        assert!(report.limits.is_empty(), "{:?}", report.limits);
+        charge_flattened(&mut report, 1000, 5000, true);
+        let used = |kind| report.limits.iter().find(|l| l.kind == kind).map(|l| l.used);
+        assert_eq!(used(LimitKind::FlattenedBytes), Some(1000));
+        assert_eq!(used(LimitKind::FlattenedSheetPixels), Some(20_000));
+        assert_eq!(used(LimitKind::FlattenedSheetSide), Some(300));
+    }
+
+    /// A banner is flattened at less than asked so its longer side stays within the limit, and
+    /// the report says which limit lowered it.
+    #[test]
+    fn a_banner_flattened_at_a_lower_resolution_says_which_limit() {
+        let source = pdf_of(|doc| {
+            let mut p = soft_masked_page(doc);
+            p.set("MediaBox", Object::Array([0, 0, 2592, 86400].map(Object::Int).to_vec()));
+            vec![p]
+        });
+        let mut report = PrintReport::default();
+        flattened_reported(Arc::new(source), FLATTEN_DPI, &mut report).expect("flattened");
+        let [picture] = report.pictures.as_slice() else { panic!("{report:?}") };
+        assert_eq!(picture.lowered, Some(Lowered::SheetSide));
+        assert!(picture.used < FLATTEN_DPI && f64::from(picture.width.max(picture.height)) <= MAX_FLATTENED_SIDE, "{picture:?}");
+        assert_eq!(flatten_report(36.0 * 72.0, 48.0 * 72.0, FLATTEN_DPI).2, Some(Lowered::SheetPixels), "a large sheet is lowered by its pixels");
+        assert_eq!(flatten_report(612.0, 792.0, FLATTEN_DPI).2, None);
+    }
+
+    /// A sheet reported at the dpi asked is not reported lowered. The width is where the side
+    /// limit in `f64` falls just under 299.5 dpi while the `f32` scale drawn reads just over it,
+    /// so the report snaps to 300: the old check read the `f64` and called it lowered.
+    #[test]
+    fn a_sheet_reported_at_the_dpi_asked_is_not_lowered() {
+        let (_, used, lowered) = flatten_report(3846.410694474124, 100.0, 300.0);
+        assert_eq!((used, lowered), (300.0, None));
+        let (_, used, lowered) = flatten_report(4000.0, 100.0, 300.0);
+        assert!(used < 300.0 && lowered == Some(Lowered::SheetSide), "{used} {lowered:?}");
     }
 }
