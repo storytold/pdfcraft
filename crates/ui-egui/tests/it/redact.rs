@@ -628,6 +628,30 @@ fn redaction_codes_become_the_overlay_text() {
     assert_eq!(h.state().redact_prefs.overlay_text(), "CONFIDENTIAL", "custom text is kept while codes are used");
 }
 
+#[test]
+fn the_white_swatch_gives_the_next_redaction_a_white_fill() {
+    let mut h = harness();
+    assert!(h.execute("redact.properties"));
+    h.run_steps(6);
+    h.get_by_label("No fill").scroll_to_me();
+    h.run_steps(5);
+    h.get_by_label("No fill").click();
+    h.run_steps(3);
+    assert_eq!(h.state().redact_props.as_ref().unwrap().fill, None);
+    // The fill palette comes first, before the overlay and outline colours.
+    h.get_all_by_label("White").next().expect("fill swatch").scroll_to_me();
+    h.run_steps(4);
+    h.get_all_by_label("White").next().expect("fill swatch").click();
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    h.run_steps(2);
+    let prefs = &h.state().redact_prefs;
+    let pdfcraft_engine::Edit::AddAnnotation(mark) = prefs.mark(0, vec![pdfcraft_engine::rect_quad([10.0, 10.0, 50.0, 30.0])], "T") else {
+        panic!("a mark adds an annotation")
+    };
+    assert_eq!(mark.style.fill, Some([1.0; 3]));
+}
+
 /// The Redaction Tool Properties are the next run's too, like every other tool's defaults
 /// (Acrobat's "Make Properties Default" without the box): fill, overlay text or codes, the
 /// text's look, and the mark's outline colour and opacity all come back from the settings.

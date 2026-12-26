@@ -345,7 +345,7 @@ pub(crate) fn annotate_icons() -> AnnotateIcons {
 }
 
 /// The comment swatches (our palette, close to Acrobat's quick colours).
-pub const SWATCHES: [(&str, Rgb); 10] = [
+pub const SWATCHES: [(&str, Rgb); 11] = [
     ("Yellow", [1.0, 0.94, 0.0]),
     ("Orange", [1.0, 0.54, 0.0]),
     ("Red", [0.89, 0.13, 0.13]),
@@ -356,6 +356,7 @@ pub const SWATCHES: [(&str, Rgb); 10] = [
     ("Green", [0.18, 0.62, 0.36]),
     ("Gray", [0.5, 0.5, 0.5]),
     ("Black", [0.0, 0.0, 0.0]),
+    ("White", [1.0, 1.0, 1.0]),
 ];
 
 pub fn color32(c: Rgb) -> Color32 {
