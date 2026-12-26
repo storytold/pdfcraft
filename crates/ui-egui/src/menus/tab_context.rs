@@ -133,7 +133,7 @@ impl crate::PdfCraftApp {
                 }
             }
             Action::Detach(tab) => {
-                let position = ctx.input(|input| input.viewport().outer_rect.map_or(egui::Pos2::ZERO, |rect| rect.center()));
+                let position = ctx.input(|input| input.viewport().outer_rect.map(|rect| rect.center()));
                 self.detach_tabs(&[tab], tab, position);
             }
             Action::Reopen => {

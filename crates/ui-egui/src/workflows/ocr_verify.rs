@@ -304,7 +304,10 @@ impl Default for OcrVerify {
 impl OcrVerify {
     pub(crate) fn open_in(&mut self, place: crate::panes::Place, mode: crate::state::Mode) {
         self.open = true;
-        self.shown_in_place = Some(place);
+        self.shown_in_place = Some(match place {
+            crate::panes::Place::Second => crate::panes::Place::Main,
+            place => place,
+        });
         self.shown_in = Some(mode);
     }
 
@@ -1538,6 +1541,15 @@ mod tests {
         let mut v = OcrVerify::default();
         v.load(id, job.guard.clone(), vec![page]);
         (id, v)
+    }
+
+    #[test]
+    fn opening_ocr_review_from_the_second_pane_uses_the_main_document_panel() {
+        let mut verify = OcrVerify::default();
+
+        verify.open_in(crate::panes::Place::Second, crate::state::Mode::Read);
+
+        assert_eq!(verify.shown_in_place, Some(crate::panes::Place::Main));
     }
 
     /// #10332: a recognizer that panics ends a Run with an error, and landing it leaves Running,

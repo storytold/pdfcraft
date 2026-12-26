@@ -431,7 +431,8 @@ fn handle_strip_output(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place, entri
             })
             .collect();
         if let StripTab::View(grabbed) = torn.grabbed {
-            app.detach_tabs(&keys, grabbed, torn.pointer);
+            let position = ui.ctx().input(|input| input.viewport().outer_rect.map(|outer| outer.min + torn.pointer.to_vec2()));
+            app.detach_tabs(&keys, grabbed, position);
         }
     }
 

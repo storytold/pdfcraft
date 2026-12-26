@@ -220,14 +220,14 @@ impl PdfCraftApp {
         self.combine_tab.focused = false;
     }
 
-    pub(crate) fn detach_tabs(&mut self, keys: &[u64], grabbed: u64, pointer: egui::Pos2) -> Option<u64> {
+    pub(crate) fn detach_tabs(&mut self, keys: &[u64], grabbed: u64, position: Option<egui::Pos2>) -> Option<u64> {
         let keys: Vec<u64> = keys.iter().copied().filter(|key| self.tab_with_key(*key).is_some()).collect();
         if keys.is_empty() {
             return None;
         }
         let id = self.panes.next_detached_id;
         self.panes.next_detached_id = self.panes.next_detached_id.saturating_add(1);
-        self.panes.detached.push(DetachedWindow { id, position: Some(pointer), closing: false });
+        self.panes.detached.push(DetachedWindow { id, position, closing: false });
         let place = Place::Detached(id);
         for key in keys {
             if let Some(index) = self.tab_with_key(key)
@@ -518,10 +518,16 @@ impl PdfCraftApp {
             self.active = Some(index);
             return Some(index);
         }
+        let there = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key);
+        if there.is_some() && self.has_unsaved_typing(index) {
+            self.activate_tab_key(key);
+            self.notify_tr("Finish or discard this tab's uncommitted edits before merging it with the other view");
+            return Some(index);
+        }
         if place == Place::Second && self.panes.split.is_none() {
             self.panes.split = Some(Split::new(false));
         }
-        if let Some(there) = self.views.iter().position(|v| v.id == id && v.pane.place == place && v.pane.key != key) {
+        if let Some(there) = there {
             let keep = self.views.get(there).map(|v| v.pane.key);
             self.drop_view(index);
             self.active = keep.and_then(|k| self.tab_with_key(k));
@@ -725,7 +731,7 @@ mod detached_tests {
         }
         let original: Vec<(u64, DocId)> = app.views.iter().map(|view| (view.pane.key, view.id)).collect();
         let keys = [original[0].0, original[1].0];
-        let window = app.detach_tabs(&keys, keys[1], egui::pos2(1200.0, 200.0)).unwrap();
+        let window = app.detach_tabs(&keys, keys[1], Some(egui::pos2(1200.0, 200.0))).unwrap();
         let place = Place::Detached(window);
 
         assert_eq!(app.tabs_in(place).len(), keys.len());
@@ -752,7 +758,7 @@ mod detached_tests {
         app.views[1].pane.placed = true;
         app.panes.split = Some(Split::new(false));
         app.activate_tab_key(split_key);
-        let detached = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        let detached = app.detach_tabs(&[detached_key], detached_key, Some(egui::pos2(1200.0, 200.0))).unwrap();
 
         assert_eq!(app.panes.focus, Place::Detached(detached));
         app.restore_main_focus();
@@ -775,7 +781,7 @@ mod detached_tests {
         app.views[1].pane.placed = true;
         app.panes.split = Some(Split::new(false));
         app.activate_tab_key(main_key);
-        app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        app.detach_tabs(&[detached_key], detached_key, Some(egui::pos2(1200.0, 200.0))).unwrap();
 
         app.with_main_shell_view(|app| assert_eq!(app.active_key(), Some(main_key)));
 
@@ -791,7 +797,7 @@ mod detached_tests {
             app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
         }
         let detached_key = app.views[1].pane.key;
-        let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        let window = app.detach_tabs(&[detached_key], detached_key, Some(egui::pos2(1200.0, 200.0))).unwrap();
         let detached = Place::Detached(window);
 
         app.ocr_verify.open = true;
@@ -818,7 +824,7 @@ mod detached_tests {
         let main_key = app.views[0].pane.key;
         let detached_key = app.views[1].pane.key;
         app.activate_tab_key(main_key);
-        let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        let window = app.detach_tabs(&[detached_key], detached_key, Some(egui::pos2(1200.0, 200.0))).unwrap();
         app.ocr_verify.open_in(Place::Detached(window), app.mode);
         app.all_tools_full = true;
         app.all_tools_place = Some(Place::Detached(window));
@@ -843,7 +849,7 @@ mod detached_tests {
             app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
         }
         let detached_key = app.views[0].pane.key;
-        let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        let window = app.detach_tabs(&[detached_key], detached_key, Some(egui::pos2(1200.0, 200.0))).unwrap();
         let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
         app.open_bytes(&ctx, "three.pdf", None, bytes.to_vec()).unwrap();
         let opened = app.views.last().unwrap().pane.key;
@@ -881,5 +887,29 @@ mod detached_tests {
         assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
         app.undo(&ctx);
         assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 0);
+    }
+
+    #[test]
+    fn merging_a_twin_does_not_discard_its_uncommitted_typing() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "shared.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.views[0].id;
+        let info = app.session.get(id).unwrap().info.clone();
+        let mut twin = app.views[0].twin(&info);
+        twin.pane.place = Place::Detached(0);
+        twin.pane.placed = true;
+        let detached_key = twin.pane.key;
+        app.views.push(twin);
+        app.panes.detached.push(DetachedWindow { id: 0, position: None, closing: false });
+        app.views[1].session.pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+
+        assert_eq!(app.move_tab_to(1, Place::Main), Some(1));
+
+        assert_eq!(app.views.len(), 2);
+        assert_eq!(app.tab_with_key(detached_key), Some(1));
+        assert_eq!(app.views[1].place(), Place::Detached(0));
+        assert!(app.has_unsaved_typing(1));
     }
 }
