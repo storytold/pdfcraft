@@ -414,31 +414,33 @@ fn a_search_flash_preserves_following_while_an_unrelated_drag_is_held() {
     );
 }
 
+/// Find the visible thumb inside the accessibility node, not an unrelated page shape.
+fn painted_document_thumb(shape: &egui::Shape, bar: egui::Rect) -> Option<(egui::Rect, egui::Color32)> {
+    match shape {
+        egui::Shape::Vec(children) => children.iter().find_map(|child| painted_document_thumb(child, bar)),
+        egui::Shape::Rect(paint)
+            if paint.fill.a() > 0
+                && bar.expand(1.0).contains_rect(paint.rect)
+                && paint.rect.width() >= bar.width() - 1.0
+                && paint.rect.height() > paint.rect.width()
+                && paint.rect.height() < bar.height() - 1.0 =>
+        {
+            Some((paint.rect, paint.fill))
+        }
+        _ => None,
+    }
+}
+
 /// #9001: the document thumb is visibly wide at rest and can be dragged from that width.
 #[test]
 fn document_scrollbar_is_wide_at_rest_and_draggable() {
-    fn painted_thumb(shape: &egui::Shape, bar: egui::Rect) -> Option<egui::Rect> {
-        match shape {
-            egui::Shape::Vec(children) => children.iter().find_map(|child| painted_thumb(child, bar)),
-            egui::Shape::Rect(paint)
-                if paint.fill.a() > 0
-                    && bar.expand(1.0).contains_rect(paint.rect)
-                    && paint.rect.width() >= bar.width() - 1.0
-                    && paint.rect.height() > paint.rect.width()
-                    && paint.rect.height() < bar.height() - 1.0 =>
-            {
-                Some(paint.rect)
-            }
-            _ => None,
-        }
-    }
-
     let mut h = harness();
     h.state_mut().active = Some(0);
     h.run_steps(5);
     let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
     assert!(bar.width() >= 14.0, "the document target is comfortably wide: {bar:?}");
-    let thumb = h.output().shapes.iter().find_map(|shape| painted_thumb(&shape.shape, bar)).expect("a full-width thumb is painted before hovering");
+    let (thumb, _) =
+        h.output().shapes.iter().find_map(|shape| painted_document_thumb(&shape.shape, bar)).expect("a full-width thumb is painted before hovering");
     let start = egui::pos2(thumb.left() + 2.0, thumb.center().y);
     let before = h.state().views[0].page_screen_rect(0).expect("first page visible").top();
     h.hover_at(start);
@@ -451,6 +453,50 @@ fn document_scrollbar_is_wide_at_rest_and_draggable() {
     h.run_steps(3);
     let after = h.state().views[0].page_screen_rect(0).map(|r| r.top());
     assert!(after.is_none_or(|top| top < before - 10.0), "dragging the visible thumb moves the document: {before} -> {after:?}");
+}
+
+/// #5326: an Ink stroke is a document drag, not a reason to fade the docked scrollbar.
+#[test]
+fn document_scrollbar_stays_visible_during_an_ink_stroke() {
+    fn thumb_color(h: &Harness<'static, PdfCraftApp>) -> egui::Color32 {
+        let bar = h.get_by_role_and_label(egui::accesskit::Role::ScrollBar, "Vertical scroll bar").rect();
+        h.output().shapes.iter().find_map(|shape| painted_document_thumb(&shape.shape, bar)).expect("a thumb is painted inside the scrollbar").1
+    }
+
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.set_option("quick", "ink").unwrap();
+    h.run_steps(5);
+    let doc = h.state().views[0].id;
+    let from = h.state().views[0].page_screen_rect(0).expect("first page visible").center();
+    let to = from + egui::vec2(24.0, 12.0);
+    h.hover_at(from);
+    h.run_steps(2);
+    let idle = thumb_color(&h);
+    let theme = h.ctx.theme();
+    let parent_style = h.ctx.style_of(theme);
+    h.drag_at(from);
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "pressing to draw does not flash the thumb");
+    assert_eq!(h.ctx.style_of(theme), parent_style, "the press does not change the parent style");
+    h.hover_at(from + (to - from) * 0.5);
+    h.run_steps(2);
+    assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint during the page drag");
+    h.hover_at(to);
+    h.run_steps(2);
+    assert_eq!(thumb_color(&h), idle, "the thumb keeps its paint as the stroke moves");
+    // drop_at queues both a release and PointerGone; step would render both and expose only the second frame.
+    h.event(egui::Event::PointerButton { pos: to, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "releasing the Ink stroke does not flash the thumb");
+    assert_eq!(h.ctx.style_of(theme), parent_style, "the release does not change the parent style");
+    h.remove_cursor();
+    h.step();
+    assert_eq!(thumb_color(&h), idle, "the thumb stays stable on the following frame");
+    assert!(
+        h.state().session.get(doc).unwrap().info.annotations.iter().any(|annotation| annotation.subtype == "Ink"),
+        "the gesture really drew on the page"
+    );
 }
 
 /// The document scroll bar is its own scroll surface: a track click moves the offset with no
