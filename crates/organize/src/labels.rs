@@ -433,7 +433,8 @@ fn write_label_tree(doc: &mut Document, root: ObjRef, sorted: &[LabelRange]) -> 
 /// ranges with the pages they label: a range starts as many pages earlier as were deleted before
 /// it, and keeps its first number, so numbering continues over the gap as in Acrobat. A range whose
 /// first page went starts on the next page left; one left with no pages gives way to the next.
-/// A tree that can't be read is left as it is: the delete still goes ahead.
+/// Labels never stop a delete: the ranges are written back as [`shift_for_inserted`] writes them,
+/// without the strict checks of an edit. A tree that can't be read is left as it is.
 pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Result<(), OrganizeError> {
     let Ok(old) = checked_ranges(doc) else { return Ok(()) };
     let mut deleted = deleted.to_vec();
@@ -451,7 +452,18 @@ pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Resul
     if ranges == old {
         return Ok(());
     }
-    set_page_label_ranges(doc, &ranges)
+    rewrite_moved_ranges(doc, &ranges)
+}
+
+/// Write back the document's own ranges after their pages moved, sorted and each start once. A label
+/// that doesn't fit shows its physical number, as it does when read; a tree that would not read
+/// back is left as it is.
+fn rewrite_moved_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), OrganizeError> {
+    let Some(root) = doc.root() else { return Ok(()) };
+    if !written_tree_fits(ranges.len()) || ranges.iter().any(|r| i64::try_from(r.start).is_err()) {
+        return Ok(());
+    }
+    write_label_tree(doc, root, ranges)
 }
 
 /// After `count` pages are inserted at `at` (0-based, as the pages were numbered before the
@@ -473,11 +485,7 @@ pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) ->
         ranges.push(default_range());
     }
     ranges.extend(old.iter().map(|r| LabelRange { start: if r.start >= at { r.start.saturating_add(count) } else { r.start }, ..r.clone() }));
-    let Some(root) = doc.root() else { return Ok(()) };
-    if !written_tree_fits(ranges.len()) || ranges.iter().any(|r| i64::try_from(r.start).is_err()) {
-        return Ok(());
-    }
-    write_label_tree(doc, root, &ranges)
+    rewrite_moved_ranges(doc, &ranges)
 }
 
 /// Acrobat's "Number pages": label pages `from..=to` (0-based) with `style`, `prefix` and

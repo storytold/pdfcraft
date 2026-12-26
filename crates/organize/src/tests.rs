@@ -2782,6 +2782,45 @@ fn inserting_pages_is_never_refused_over_page_labels() {
     }
 }
 
+/// Labels never refuse a delete either: the ranges the document has (here a Roman numeral past
+/// 1,024 bytes, shown as the physical number) move back with their pages, including after an insert
+/// put pages inside them.
+#[test]
+fn deleting_pages_is_never_refused_over_page_labels() {
+    // `pages` pages: "r" from 1,025,000 on page 0, then "1, 2…" from `body`.
+    let roman = |pages: usize, body: i64| {
+        let mut d = flat_doc(pages);
+        let mut huge = Dict::new();
+        huge.set(b"S".to_vec(), Object::name("r"));
+        huge.set(b"St".to_vec(), Object::Int(1_025_000));
+        let mut decimal = Dict::new();
+        decimal.set(b"S".to_vec(), Object::name("D"));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(huge), Object::Int(body), Object::Dict(decimal)]));
+        let tree = d.add(Object::Dict(tree));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+        d
+    };
+    // Inserting a page at 1 and deleting it again gives back the labels the document had.
+    for insert in 0..3 {
+        let mut d = roman(2, 1);
+        let before = crate::page_labels(&d).unwrap();
+        match insert {
+            0 => drop(crate::insert_blank_page(&mut d, 1, 300.0, 400.0).unwrap()),
+            1 => drop(crate::insert_file_pages(&mut d, &doc_b(), "b", &[0], 1, FieldConflicts::Merge).unwrap()),
+            _ => crate::duplicate_pages(&mut d, &[0], Some(1)).unwrap(),
+        }
+        crate::delete_pages(&mut d, &[1]).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), before, "insert {insert}, then delete");
+    }
+    // A delete that moves a later range keeps that range's labels.
+    let mut d = roman(3, 2);
+    let last = pages(&d).unwrap()[2].obj;
+    let label = labels_of_pages(&d, &[last]);
+    crate::delete_pages(&mut d, &[1]).unwrap();
+    assert_eq!(labels_of_pages(&d, &[last]), label);
+}
+
 /// Replace Pages borrows its copies only for what they show, so their brief stay at the end of
 /// the document doesn't move or check the labels: a range starting past the last page is fine.
 #[test]
