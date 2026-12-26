@@ -34,6 +34,12 @@ fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
+    display_time_letters(picture).filter(|p| !p.contains('F'))
+}
+
+/// XFA display patterns also admit milliseconds. Keep FFF out of the PDF widget's
+/// AFTime actions, which do not understand that symbol.
+pub(crate) fn display_time_letters(picture: &str) -> Option<String> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
     let (locale, inner) = time_clause(picture)?;
     // Numeric components use the separators written in the picture. The widget only
@@ -55,6 +61,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
             ('H' | 'h' | 'M', 1 | 2) => out.extend(std::iter::repeat_n(c, run)),
             // XFA's seconds are `S`; Acrobat's are `s`.
             ('S', 1 | 2) => out.extend(std::iter::repeat_n('s', run)),
+            ('F', 3) => out.push_str("FFF"),
             ('A', 1) => out.push_str("tt"),
             (':' | '.' | ' ' | '-' | ',', _) => out.extend(std::iter::repeat_n(c, run)),
             _ => return None,
@@ -83,14 +90,14 @@ pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
 }
 
-/// The picture clause a time field shows its value in, as scripts read it: its display picture
-/// when that is one this reads, else the picture it is typed in, else the canonical form. It is
-/// the pattern the page draws (see `time_pattern`), as a clause `formatted_value` takes.
-pub(crate) fn time_display_picture(f: &Field) -> String {
+/// The picture clause for scripts and the corresponding pattern for drawing. Prefer the
+/// display picture, then the edit picture, and fall back to the canonical clock.
+pub(crate) fn time_display_picture(f: &Field) -> (&str, String) {
     [&f.display_picture, &f.picture]
         .into_iter()
-        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
-        .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
+        .filter_map(|p| p.as_deref())
+        .find_map(|p| display_time_letters(p).map(|pattern| (p, pattern)))
+        .unwrap_or_else(|| ("time{HH:MM:SS}", CANONICAL_TIME.to_string()))
 }
 
 /// Zone following a canonical clock (XFA 3.3 p. 1046). Only one designator is allowed.
@@ -113,8 +120,8 @@ fn valid_zone(zone: &str) -> bool {
 }
 
 /// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`) as
-/// hours, minutes and seconds. Only a complete clock may carry milliseconds or a zone.
-fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
+/// hours, minutes, seconds and three millisecond digits. Only a complete clock may carry milliseconds or a zone.
+fn read_canonical(text: &str) -> Option<(u32, u32, u32, &str)> {
     let text = text.trim();
     if text.len() > "HH:MM:SS.FFF+HH:MM".len() {
         return None;
@@ -124,10 +131,10 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
         Some(_) => return None,
         None => text,
     };
-    let t = match clock.split_once('.') {
-        Some((time, ms)) if ms.len() == 3 && ms.bytes().all(|b| b.is_ascii_digit()) => time,
+    let (t, millis) = match clock.split_once('.') {
+        Some((time, ms)) if ms.len() == 3 && ms.bytes().all(|b| b.is_ascii_digit()) => (time, ms),
         Some(_) => return None,
-        None => clock,
+        None => (clock, "000"),
     };
     let parts: Vec<&str> = if t.contains(':') {
         t.split(':').collect()
@@ -144,7 +151,7 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
     }
     let n = |i: usize| parts.get(i).map_or(Some(0), |p| p.parse::<u32>().ok());
     let (h, m, s) = (n(0)?, n(1)?, n(2)?);
-    (h < 24 && m < 60 && s < 60).then_some((h, m, s))
+    (h < 24 && m < 60 && s < 60).then_some((h, m, s, millis))
 }
 
 /// The canonical time `canonical` shown in `pattern` (`14:30:00` in `h:MM tt` → `2:30 PM`). A
@@ -152,7 +159,18 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
 /// (p. 156), and a data value is read canonically first, whatever order the picture puts its
 /// fields in.
 pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
-    let Some((h, m, s)) = read_canonical(canonical) else { return canonical.to_string() };
+    let Some((h, m, s, _)) = read_canonical(canonical) else { return canonical.to_string() };
+    format_clock(h, m, s, pattern)
+}
+
+/// Only a display pattern from `display_time_letters` can use FFF for milliseconds.
+/// In a PDF edit pattern those letters would be literal text.
+pub(crate) fn display_time(canonical: &str, pattern: &str) -> String {
+    let Some((h, m, s, millis)) = read_canonical(canonical) else { return canonical.to_string() };
+    if pattern.contains("FFF") { format_clock(h, m, s, &pattern.replace("FFF", millis)) } else { format_clock(h, m, s, pattern) }
+}
+
+fn format_clock(h: u32, m: u32, s: u32, pattern: &str) -> String {
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
     let mut out = String::new();
     let tokens = time_tokens(pattern);
