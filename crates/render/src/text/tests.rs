@@ -4494,3 +4494,69 @@ fn an_unattached_alphabetic_mark_reads_with_the_glyphs_at_its_place() {
     let text = layout(v).plain_text();
     assert_eq!(text, "שלום\u{345}ab");
 }
+
+/// A `TJ` adjustment that moves the pen back over spaces already drawn puts the next word's letters on them: the spaces
+/// stay before that word instead of splitting it (#10697).
+#[test]
+fn a_word_drawn_back_over_spaces_stays_whole() {
+    let read = |ops: &str| page_glyphs(ops).plain_text().split_whitespace().collect::<Vec<_>>().join(" ");
+    assert_eq!(read("BT /F1 12 Tf 72 100 Td [(Name: Johnny    ) 1056 (  Age: 30)] TJ ET"), "Name: Johnny Age: 30");
+    // The spaces reach past the word's first letter, and the word's own space, kerned tight, still ends it.
+    assert_eq!(read("BT /F1 12 Tf 72 100 Td [(Name: Johnny    ) 1056 (Age ) 200 (30)] TJ ET"), "Name: Johnny Age 30");
+    // Letters a word gap apart are two words, so the space drawn between them earlier stays there.
+    let v = vec![g("x", 0.0, 10.0, 6.0), g(" ", 12.5, 10.0, 15.5), g("a", 6.5, 10.0, 12.5), g("b", 15.5, 10.0, 21.5)];
+    let text = layout(v);
+    assert_eq!(text.glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), "xa b");
+}
+
+/// A word whose later letters were drawn out of order is left as x order has it, and a combining mark stays with its
+/// letter when the spaces move (#10697).
+#[test]
+fn spaces_move_out_of_a_word_only_when_all_of_it_was_drawn_in_order() {
+    let text = |v: Vec<TextGlyph>| layout(v).glyphs.iter().map(|g| g.text.as_str()).collect::<String>();
+    let out_of_order =
+        vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("b", 6.0, 10.0, 12.0), g("d", 18.0, 10.0, 24.0), g("c", 12.0, 10.0, 18.0)];
+    assert_eq!(text(out_of_order), "a bcd");
+    // The same when the letter drawn out of order is the word's first.
+    let first_out =
+        vec![g(" ", 17.0, 10.0, 20.0), g("b", 6.0, 10.0, 12.0), g("c", 12.0, 10.0, 18.0), g("d", 18.0, 10.0, 24.0), g("a", 0.0, 10.0, 6.0)];
+    assert_eq!(text(first_out), "abc d");
+    // A space drawn after a word ends it: the next word, close behind and drawn out of order, is not part of it.
+    let next_out = vec![
+        g(" ", 5.0, 10.0, 8.0),
+        g("A", 0.0, 10.0, 6.0),
+        g("g", 6.0, 10.0, 12.0),
+        g("e", 12.0, 10.0, 18.0),
+        g(" ", 18.0, 10.0, 19.0),
+        g("1", 25.0, 10.0, 31.0),
+        g("3", 19.0, 10.0, 25.0),
+    ];
+    assert_eq!(text(next_out), " Age 31");
+    let marked = vec![g(" ", 5.0, 10.0, 8.0), g("a", 0.0, 10.0, 6.0), g("\u{301}", 8.0, 10.0, 13.0), g("b", 6.0, 10.0, 12.0)];
+    let marked = text(marked);
+    assert_eq!(marked, " a\u{301}b");
+}
+
+/// A space drawn after a word ends it even when it lands on an earlier space and is dropped as a redraw of it: the
+/// earlier space is then the only break between the two words, and stays there (#10697).
+#[test]
+fn a_dropped_space_still_ends_its_word() {
+    let text = page_glyphs("BT /F1 12 Tf 50 Tz 72 100 Td [(x  ) 540 (I am)] TJ ET").plain_text();
+    assert_eq!(text.split_whitespace().collect::<Vec<_>>().join(" "), "x I am");
+    // A space left of the letter, dropped with a fake-bold copy of the word's start, does not end the word.
+    let mut v = vec![g(" ", 14.0, 10.0, 17.0)];
+    for _ in 0..2 {
+        v.extend([g(" ", 0.0, 10.0, 3.0), g("A", 3.0, 10.0, 9.0), g("g", 9.0, 10.0, 15.0)]);
+    }
+    v.push(g("e", 15.0, 10.0, 21.0));
+    let text = layout(v).plain_text();
+    assert_eq!(text.trim(), "Age");
+}
+
+/// A combining mark whose font gives it an advance of its own moves the pen, so the next letter starts a mark's width
+/// past its base. The word goes on there, and a space under it still goes before the whole word (#10697).
+#[test]
+fn a_space_moves_out_of_a_word_whose_accent_has_its_own_advance() {
+    let v = vec![g(" ", 5.0, 10.0, 8.0), g("e", 0.0, 10.0, 6.0), g("\u{301}", 6.0, 10.0, 12.0), g("s", 12.0, 10.0, 18.0)];
+    assert_eq!(layout(v).glyphs.iter().map(|g| g.text.as_str()).collect::<String>(), " e\u{301}s");
+}
