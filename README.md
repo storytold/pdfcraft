@@ -514,6 +514,9 @@ welcome screen (type it, or Browse…) or pass it on the command line:
 on the command line for everyone). An upgrade keeps the folder the installed version uses unless
 the command line gives another one.
 
+If Windows or the ArtCraft Launcher still lists PdfCraft after you lose a USB drive, see
+[Reinstalling after a drive goes missing](docs/windows-missing-drive.md).
+
 **Pin the checksum, not just the version.** Release candidates of a version share its MSI version
 (MSI versions are numbers only, so 1.2.3-rc.1 and 1.2.3 are both 1.2.3), and the installer lets an
 MSI of the same version replace the installed one without asking. Two different `0.7.1` MSIs can't
