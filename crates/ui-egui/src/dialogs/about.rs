@@ -27,7 +27,7 @@ fn info(version: Option<&str>) -> AboutInfo {
     )
     .mark(AboutImage::svg("ArtCraft", MARK))
     .part_of(AboutImage::svg("ArtCraft", LOGO).dark(LOGO_WHITE))
-    .built_with("Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)");
+    .built_with(tl!("Rendering: hayro (bootstrap) · UI: egui · Icons: Lucide (ISC) · Fonts: Inter, JetBrains Mono, Dancing Script (OFL)"));
     let copy = AboutLink::new(tl!("Copy version info").to_string(), COPY_LINK).icon(IconId::new("copy"));
     info.links(
         pdfcraft_engine::links::LINKS
