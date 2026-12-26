@@ -143,7 +143,8 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let pinned_folders = app.pinned_folders(&Env::of(ui));
 
     let pinned_tools: Vec<&'static ToolGroup> = app.pinned_tools.iter().filter_map(|id| catalog::group(id)).collect();
-    let recommended: Vec<&'static ToolGroup> = RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id)).filter_map(|id| catalog::group(id)).collect();
+    let recommended: Vec<&'static ToolGroup> =
+        RECOMMENDED.iter().filter(|id| !app.is_tool_pinned(id) && app.hidden_tools.shows(id)).filter_map(|id| catalog::group(id)).collect();
     // Embedded mode (#2490) leaves the community card out, as closing it does.
     let community_card = !app.community_card_closed && !app.embedded;
     let asked = RefCell::new(Vec::new());
@@ -199,8 +200,11 @@ pub fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
     screen = screen
         .section(StartPlace::BeforeRecent, |ui, _| {
+            // Tools hidden in Preferences (and pinned ones, listed below) leave the cards; the Open card stays.
             Stack::new().label(tl!("Recommended tools")).fill_width().surface(SurfaceKind::Raised).pad(Pad::Roomy).show(ui, |ui, _| {
-                let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);
+                if !recommended.is_empty() {
+                    let _ = Text::new(tl!("Recommended tools").to_string()).role(TypeRole::Heading).show(ui);
+                }
                 recommended_grid(ui, &recommended, &asked);
             });
         })
