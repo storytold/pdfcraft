@@ -1947,14 +1947,20 @@ fn node_at<'a>(live: &'a crate::script::FormNode, som: &str) -> Option<&'a crate
 
 #[test]
 fn ordinal_date_pictures_round_trip_through_xfa_data() {
-    let xml = bound_date_template("<form><page><due>2024-060</due></page></form>").replace("date{YYYYMMDD}", "date{YYYY-JJJ}");
-    let form = layout_xml(&xml).unwrap();
-    let due = widgets(&form.pages[0]).into_iter().find(|w| w.name == "due").unwrap();
-    assert_eq!(due.value.as_deref(), Some("02/29/2024"));
-    let (tpl, _) = parse(&xml).unwrap();
-    let live = form_tree(&tpl, parse_datasets(&xml).as_ref(), &Overrides::default());
-    assert_eq!(node_at(&live.root, "form[0].page[0].due[0]").unwrap().value, "2024-02-29");
+    // A month and day beside the day of year still make a whole date.
+    for (picture, data) in [("date{YYYY-JJJ}", "2024-060"), ("date{YYYY-MM-DD JJJ}", "2024-02-29 060")] {
+        let xml = bound_date_template(&format!("<form><page><due>{data}</due></page></form>")).replace("date{YYYYMMDD}", picture);
+        let form = layout_xml(&xml).unwrap();
+        let due = widgets(&form.pages[0]).into_iter().find(|w| w.name == "due").unwrap();
+        assert_eq!(due.value.as_deref(), Some("02/29/2024"));
+        let (tpl, _) = parse(&xml).unwrap();
+        let live = form_tree(&tpl, parse_datasets(&xml).as_ref(), &Overrides::default());
+        assert_eq!(node_at(&live.root, "form[0].page[0].due[0]").unwrap().value, "2024-02-29");
+    }
     for (pattern, iso, data) in [
+        ("yyyy-mm-dd jjj", "2024-02-29", "2024-02-29 060"),
+        ("yyyy-jjj (j)", "2024-02-29", "2024-060 (60)"),
+        ("yyyyjmmdd", "2024-02-29", "2024600229"),
         ("yyyy-jjj", "2024-02-29", "2024-060"),
         ("j/yyyy", "2023-03-01", "60/2023"),
         ("yyjjj", "2000-12-31", "00366"),
@@ -1967,6 +1973,10 @@ fn ordinal_date_pictures_round_trip_through_xfa_data() {
     for invalid in ["2023-366", "2024-000", "2024-60", "2024-060x"] {
         assert_eq!(crate::data::data_to_iso(invalid, Some("yyyy-jjj")), invalid);
     }
+    for disagreeing in ["2024-03-29 060", "2024-02-28 060"] {
+        assert_eq!(pattern_to_iso(disagreeing, "yyyy-mm-dd jjj"), None);
+    }
+    assert_eq!(pattern_to_iso("2024-060 (61)", "yyyy-jjj (j)"), None);
     assert_eq!(iso_to_pattern("2023-02-29", "yyyy-jjj"), "2023-02-29");
 }
 

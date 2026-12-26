@@ -27,7 +27,7 @@ pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
     let letters = f.data_picture.as_deref().and_then(date_letters)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
-    let whole = if has(&["j", "jjj"]) { !has(&["mm", "m", "dd", "d"]) } else { has(&["mm", "m"]) && has(&["dd", "d"]) };
+    let whole = has(&["j", "jjj"]) || (has(&["mm", "m"]) && has(&["dd", "d"]));
     (has(&["yyyy", "yy"]) && whole).then_some(letters)
 }
 
@@ -163,14 +163,19 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     for (i, t) in tokens.iter().enumerate() {
         match t.as_str() {
             "j" | "jjj" => {
-                let digits = rest.bytes().take(7).take_while(u8::is_ascii_digit).count();
-                // In JYYYY the variable-width day must leave the year its digits.
-                let year_width = tokens.get(i + 1).filter(|s| matches!(s.as_str(), "yy" | "yyyy")).map_or(0, String::len);
-                let width = if t == "jjj" { 3 } else { digits.checked_sub(year_width)? };
-                if !(1..=3).contains(&width) || digits < width || ordinal.is_some() {
+                // The variable-width day must leave the fixed-width fields right after it their
+                // digits (`JYYYY`, `JMMDD`).
+                let after: usize =
+                    tokens.iter().skip(i + 1).map_while(|s| matches!(s.as_str(), "yyyy" | "yy" | "mm" | "dd").then_some(s.len())).sum();
+                let digits = rest.bytes().take(after + 4).take_while(u8::is_ascii_digit).count();
+                let width = if t == "jjj" { 3 } else { digits.checked_sub(after)? };
+                if !(1..=3).contains(&width) || digits < width {
                     return None;
                 }
-                ordinal = Some(rest.get(..width)?.parse::<u32>().ok()?);
+                let day = rest.get(..width)?.parse::<u32>().ok()?;
+                if ordinal.replace(day).is_some_and(|other| other != day) {
+                    return None;
+                }
                 rest = rest.get(width..)?;
             }
             "yyyy" | "yy" | "mm" | "m" | "dd" | "d" => {
@@ -212,10 +217,11 @@ pub fn pattern_to_iso(text: &str, pattern: &str) -> Option<String> {
     }
     let y = y?;
     let (m, d) = if let Some(day) = ordinal {
-        if m.is_some() || d.is_some() {
+        let date = NaiveDate::from_yo_opt(i32::try_from(y).ok()?, day)?;
+        // A month or a day written beside the day of year has to name the same date.
+        if m.is_some_and(|m| m != date.month()) || d.is_some_and(|d| d != date.day()) {
             return None;
         }
-        let date = NaiveDate::from_yo_opt(i32::try_from(y).ok()?, day)?;
         (date.month(), date.day())
     } else {
         (m?, d?)
