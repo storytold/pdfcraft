@@ -1992,9 +1992,16 @@ fn a_field_name_that_does_not_fit_the_text_budget_is_unreadable() {
         (31, LinkTarget::ResetForm { fields: vec!["person.name".into()], exclude: false }),
     ] {
         let mut budget = 100;
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(whole.clone()));
+        // Exactly what the name keeps: its parts, the dot and its place in the list.
+        let kept = "person.name".len() + std::mem::size_of::<String>();
+        let mut budget = kept;
         assert_eq!(inspector.action_target(action(n), &mut budget), Some(whole));
-        let mut budget = "name".len() + 1;
+        assert_eq!(budget, 0);
+        let mut budget = kept - 1;
         let unrun = if n == 30 { "Hide" } else { "ResetForm" };
+        assert_eq!(inspector.action_target(action(n), &mut budget), Some(LinkTarget::Other(unrun.into())), "{n}");
+        let mut budget = "name".len() + 1;
         assert_eq!(inspector.action_target(action(n), &mut budget), Some(LinkTarget::Other(unrun.into())), "{n}");
     }
 }
@@ -2139,6 +2146,56 @@ fn links_sharing_a_long_chain_keep_no_more_text_than_the_budget() {
     let first = &info.links[0];
     assert_eq!(first.next.len(), MAX_LINK_ACTIONS - 1);
     assert!(first.next.iter().all(|t| name_bytes(t) == 1000), "{:?}", first.next.first());
+}
+
+/// Review on #4525: links sharing one chain each keep their own copy of its lists, so the lists
+/// are spent from the link text budget, not only the text in them: the changes of set-layer
+/// actions, the names (and their place in the list) of hide and reset-form ones, and the named
+/// destination of an embedded Go-To. Before, these 24 links kept over 90 MB.
+#[test]
+fn links_sharing_a_chain_keep_no_more_lists_than_the_budget() {
+    const LINKS: usize = 24;
+    let links = "<< /Type /Annot /Subtype /Link /Rect [0 0 1 1] /A 40 0 R >> ".repeat(LINKS);
+    // The most entries each action reads.
+    let state = "5 0 R ".repeat(1023);
+    let names = "(f) ".repeat(1024);
+    let destination = "d".repeat(1024);
+    let mut pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+         2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj\n\
+         3 0 obj << /Type /Page /Parent 2 0 R /Annots [{links}] >> endobj\n\
+         8 0 obj [/ON {state}] endobj\n\
+         9 0 obj [{names}] endobj\n\
+         40 0 obj << /S /SetOCGState /State 8 0 R /Next 100 0 R >> endobj\n"
+    );
+    for k in 0..MAX_LINK_ACTIONS {
+        let action = match k % 4 {
+            0 => "/S /SetOCGState /State 8 0 R".to_owned(),
+            1 => "/S /Hide /T 9 0 R".to_owned(),
+            2 => "/S /ResetForm /Fields 9 0 R".to_owned(),
+            _ => format!("/S /GoToE /T << /R /C /N (a) >> /D ({destination})"),
+        };
+        pdf.push_str(&format!("{} 0 obj << {action} /Next {} 0 R >> endobj\n", 100 + k, 101 + k));
+    }
+    pdf.push_str("trailer << /Root 1 0 R >>\n%%EOF");
+    let info = inspect(Arc::new(pdf.into_bytes()), None).expect("opens");
+    assert_eq!(info.links.len(), LINKS);
+    let names_bytes = |fields: &Vec<String>| fields.capacity() * std::mem::size_of::<String>() + fields.iter().map(String::len).sum::<usize>();
+    let bytes = |t: &LinkTarget| match t {
+        LinkTarget::SetLayers { changes, .. } => changes.capacity() * std::mem::size_of::<(LayerOp, (u32, u16))>(),
+        LinkTarget::Hide { fields, .. } | LinkTarget::ResetForm { fields, .. } => names_bytes(fields),
+        LinkTarget::EmbeddedGoTo { destination: RemoteDestination::Named(name), .. } => name.len(),
+        _ => 0,
+    };
+    let kept: usize = info.links.iter().flat_map(|l| std::iter::once(&l.target).chain(&l.next)).map(bytes).sum();
+    assert!(kept > 0 && kept <= MAX_LINK_ATTACHMENT_TEXT_BYTES, "{kept} bytes kept");
+    // A set-layer list is whole or not run.
+    for target in info.links.iter().flat_map(|l| std::iter::once(&l.target).chain(&l.next)) {
+        if let LinkTarget::SetLayers { changes, .. } = target {
+            assert_eq!(changes.len(), 1023);
+        }
+    }
+    assert!(info.links.iter().flat_map(|l| &l.next).any(|t| *t == LinkTarget::Other("SetOCGState".into())));
 }
 
 /// Embedded Go-To actions (§12.6.4.4, Tables 204–205) to a child of this document are read
