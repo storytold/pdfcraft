@@ -2331,6 +2331,53 @@ fn v_h_and_space_pick_the_quick_tools() {
     assert_eq!(h.state().quick_tool, QuickTool::Select, "typing a space in the find bar");
 }
 
+#[test]
+fn toolbar_tool_shortcuts_switch_tools_and_respect_focus_and_modals() {
+    use egui::{Key, Modifiers};
+    use pdfcraft_ui_egui::{QuickTool, comments::CommentTool};
+    let mut h = harness();
+    h.state_mut().active = Some(0);
+    h.run_steps(2);
+    let press = |h: &mut Harness<'static, PdfCraftApp>, key| {
+        h.key_press(key);
+        h.run_steps(2);
+        h.state().quick_tool
+    };
+    let bindings = [
+        (Key::C, QuickTool::Crop),
+        (Key::S, QuickTool::Comment(CommentTool::Note)),
+        (Key::X, QuickTool::Comment(CommentTool::TextBox)),
+        (Key::U, QuickTool::Comment(CommentTool::Highlight)),
+        (Key::D, QuickTool::Comment(CommentTool::Ink)),
+    ];
+    for (key, expected) in bindings {
+        assert_eq!(press(&mut h, key), expected, "bare key {key:?}");
+    }
+    // With a modifier, bare-key tool shortcuts must not fire.
+    h.state_mut().quick_tool = QuickTool::Select;
+    for (key, _) in bindings {
+        h.key_press_modifiers(Modifiers::SHIFT, key);
+        h.run_steps(2);
+        assert_eq!(h.state().quick_tool, QuickTool::Select, "Shift+{key:?}");
+    }
+    // Typing in a text field keeps the current tool.
+    h.state_mut().quick_tool = QuickTool::Select;
+    h.state_mut().views[0].open_find();
+    h.run_steps(4);
+    for (key, _) in bindings {
+        assert_eq!(press(&mut h, key), QuickTool::Select, "typing {key:?} in the find bar");
+    }
+    h.state_mut().views[0].find = None;
+    h.run_steps(2);
+    // While a modal dialog is open, tool shortcuts must not fire.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    assert_eq!(h.query_all_by_role_and_label(egui::accesskit::Role::Label, "Appearance").count(), 1, "Preferences modal is open");
+    for (key, _) in bindings {
+        assert_eq!(press(&mut h, key), QuickTool::Select, "{key:?} with modal open");
+    }
+}
+
 /// Like [`fixture`], with each page's size given.
 fn sized_fixture(sizes: &[(u32, u32)]) -> Vec<u8> {
     let n = sizes.len();
