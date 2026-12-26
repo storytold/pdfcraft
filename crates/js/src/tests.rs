@@ -297,6 +297,48 @@ fn choice_and_check_box_object_model() {
     assert_eq!(o.value, "3|Large|1|m|Off|false|combobox");
 }
 
+/// Colour utilities compare rendered device colours and produce arrays assignable to form fields.
+#[test]
+fn color_methods_convert_and_compare_form_colors() {
+    for (script, expected) in [
+        ("color.convert(color.green, 'CMYK').join(',')", "CMYK,1,0,1,0"),
+        ("color.convert(color.gray, 'CMYK').join(',')", "CMYK,0,0,0,0.5"),
+        ("color.convert(['CMYK',0.2,0.4,0.6,0.3],'RGB').every((v,i)=>i===0?v==='RGB':Math.abs(v-[0,0.5,0.3,0.1][i])<1e-12)", "true"),
+        ("Math.abs(color.convert(color.red,'G')[1]-0.3)<1e-12", "true"),
+        ("Math.abs(color.convert(['CMYK',1,0,0,0.5],'G')[1]-0.2)<1e-12", "true"),
+        ("color.convert(color.gray,'RGB').join(',')", "RGB,0.5,0.5,0.5"),
+        ("color.convert(color.cyan,'CMYK').join(',')", "CMYK,1,0,0,0"),
+        ("color.convert(color.white,'T').join(',')", "T"),
+        ("color.convert(color.transparent,'RGB').join(',')", "T"),
+        ("color.equal(color.yellow,['RGB',1,1,0])", "true"),
+        ("color.equal(['RGB',0.8,0.6,0.4],['CMYK',0.2,0.4,0.6,0])", "true"),
+        ("color.equal(color.gray,['RGB',0.5,0.5,0.5])", "true"),
+        ("color.equal(color.red,['G',0.3])", "false"),
+        ("color.equal(color.white,color.transparent)", "false"),
+        ("color.equal(color.transparent,['T'])", "true"),
+        ("color.convert(['RGB',1],'CMYK').join(',')", "CMYK,0,0,0,1"),
+        ("color.equal(['bogus',0],color.black)", "true"),
+        ("color.equal(['RGB',NaN,0,0],color.black)", "true"),
+        ("color.equal(['G',2],color.black)", "true"),
+        ("var a=['RGB',1,0,0]; a.length=1000000; color.equal(a,color.black)", "true"),
+        ("try { color.convert(color.red,'Lab'); false; } catch(e) { e instanceof TypeError; }", "true"),
+        ("color.convert({colorArray:color.green,cColorspace:'CMYK'}).join(',')", "CMYK,1,0,1,0"),
+        ("color.equal({colorArray1:color.cyan,colorArray2:['RGB',0,1,1]})", "true"),
+    ] {
+        let outcome = go(script, &Event::doc("Console"));
+        assert_eq!(outcome.error, None, "{script}: {outcome:?}");
+        assert_eq!(outcome.result.as_deref(), Some(expected), "{script}");
+    }
+    let outcome = go(
+        "var f = getField('total'); f.fillColor = color.convert(color.green,'CMYK'); color.equal(f.fillColor,color.green)",
+        &Event::doc("Console"),
+    );
+    assert_eq!(outcome.error, None, "{outcome:?}");
+    assert_eq!(outcome.result.as_deref(), Some("true"));
+    let field = outcome.changed.iter().find(|f| f.name == "total").unwrap();
+    assert_eq!(field.fill_color.as_deref().unwrap(), ["CMYK", "1", "0", "1", "0"]);
+}
+
 #[test]
 fn util_printf_zero_pads_hexadecimal_fields() {
     let o = go("util.printf('%04x|%4x|%02x|%04x|%04s', 255, 255, 4096, 0, 'xy')", &Event::doc("Console"));

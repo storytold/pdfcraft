@@ -477,6 +477,128 @@ fn js_number(v: f64) -> String {
     if v.fract() == 0.0 && v.abs() < 1e15 { format!("{}", v as i64) } else { format!("{v}") }
 }
 
+#[derive(Clone, Copy)]
+enum ColorSpace {
+    Transparent,
+    Gray,
+    Rgb,
+    Cmyk,
+}
+
+impl ColorSpace {
+    fn from_js(value: &JsValue) -> Option<Self> {
+        let name = value.as_string()?;
+        if name.len() > 4 {
+            return None;
+        }
+        match name.to_std_string_escaped().as_str() {
+            "T" => Some(Self::Transparent),
+            "G" => Some(Self::Gray),
+            "RGB" => Some(Self::Rgb),
+            "CMYK" => Some(Self::Cmyk),
+            _ => None,
+        }
+    }
+
+    fn components(self) -> usize {
+        match self {
+            Self::Transparent => 0,
+            Self::Gray => 1,
+            Self::Rgb => 3,
+            Self::Cmyk => 4,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum ScriptColor {
+    Transparent,
+    Gray(f64),
+    Rgb([f64; 3]),
+    Cmyk([f64; 4]),
+}
+
+impl ScriptColor {
+    /// A malformed colour array is black, as specified by the JavaScript API's colour arrays.
+    /// Check the arity before reading components, so even a sparse or very long array takes bounded work.
+    fn from_js(value: &JsValue, ctx: &mut Context) -> JsResult<Self> {
+        let black = Self::Gray(0.0);
+        let Some(object) = value.as_object().filter(|o| o.is_array()) else { return Ok(black) };
+        let array = JsArray::from_object(object.clone())?;
+        let Some(space) = ColorSpace::from_js(&array.get(0, ctx)?) else { return Ok(black) };
+        if array.length(ctx)? != (space.components() + 1) as u64 {
+            return Ok(black);
+        }
+        let mut values = [0.0; 4];
+        for (i, slot) in values.iter_mut().take(space.components()).enumerate() {
+            let Some(number) = array.get((i + 1) as u64, ctx)?.as_number().filter(|n| n.is_finite() && (0.0..=1.0).contains(n)) else {
+                return Ok(black);
+            };
+            *slot = number;
+        }
+        let [a, b, c, d] = values;
+        Ok(match space {
+            ColorSpace::Transparent => Self::Transparent,
+            ColorSpace::Gray => Self::Gray(a),
+            ColorSpace::Rgb => Self::Rgb([a, b, c]),
+            ColorSpace::Cmyk => Self::Cmyk([a, b, c, d]),
+        })
+    }
+
+    /// Device colour conversions from ISO 32000-2 §10.4.2, omitting black generation and
+    /// undercolour removal for RGB to CMYK as the scripting API specifies. Transparent has
+    /// no device components to convert, so it remains transparent.
+    fn convert(self, to: ColorSpace) -> Self {
+        match (self, to) {
+            (Self::Transparent, _) | (_, ColorSpace::Transparent) => Self::Transparent,
+            (Self::Gray(_), ColorSpace::Gray) | (Self::Rgb(_), ColorSpace::Rgb) | (Self::Cmyk(_), ColorSpace::Cmyk) => self,
+            (Self::Gray(g), ColorSpace::Rgb) => Self::Rgb([g; 3]),
+            (Self::Gray(g), ColorSpace::Cmyk) => Self::Cmyk([0.0, 0.0, 0.0, 1.0 - g]),
+            (Self::Rgb([r, g, b]), ColorSpace::Gray) => Self::Gray(0.3 * r + 0.59 * g + 0.11 * b),
+            (Self::Rgb([r, g, b]), ColorSpace::Cmyk) => Self::Cmyk([1.0 - r, 1.0 - g, 1.0 - b, 0.0]),
+            (Self::Cmyk([c, m, y, k]), ColorSpace::Gray) => Self::Gray(1.0 - (0.3 * c + 0.59 * m + 0.11 * y + k).min(1.0)),
+            (Self::Cmyk([c, m, y, k]), ColorSpace::Rgb) => Self::Rgb([c, m, y].map(|v| 1.0 - (v + k).min(1.0))),
+        }
+    }
+
+    fn into_js(self, ctx: &mut Context) -> JsValue {
+        let (space, components): (&str, &[f64]) = match &self {
+            Self::Transparent => ("T", &[]),
+            Self::Gray(g) => ("G", std::slice::from_ref(g)),
+            Self::Rgb(rgb) => ("RGB", rgb),
+            Self::Cmyk(cmyk) => ("CMYK", cmyk),
+        };
+        JsArray::from_iter(std::iter::once(s(space)).chain(components.iter().copied().map(JsValue::from)), ctx).into()
+    }
+}
+
+fn color_convert(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let first = arg(args, 0);
+    let (source, target) = match named_params(&first, "colorArray", ctx)? {
+        Some(o) => (o.get(js_string!("colorArray"), ctx)?, o.get(js_string!("cColorspace"), ctx)?),
+        None => (first, arg(args, 1)),
+    };
+    let target = ColorSpace::from_js(&target).ok_or_else(|| error("color.convert requires a color space T, G, RGB or CMYK"))?;
+    Ok(ScriptColor::from_js(&source, ctx)?.convert(target).into_js(ctx))
+}
+
+fn color_equal(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let first = arg(args, 0);
+    let (left, right) = match named_params(&first, "colorArray1", ctx)? {
+        Some(o) => (o.get(js_string!("colorArray1"), ctx)?, o.get(js_string!("colorArray2"), ctx)?),
+        None => (first, arg(args, 1)),
+    };
+    // Compare in RGB, which retains the chromatic differences a gray conversion would lose.
+    // A few ulps tolerate the floating-point rounding in complementary component calculations.
+    let left = ScriptColor::from_js(&left, ctx)?.convert(ColorSpace::Rgb);
+    let right = ScriptColor::from_js(&right, ctx)?.convert(ColorSpace::Rgb);
+    Ok(JsValue::from(match (left, right) {
+        (ScriptColor::Transparent, ScriptColor::Transparent) => true,
+        (ScriptColor::Rgb(a), ScriptColor::Rgb(b)) => a.iter().zip(b).all(|(a, b)| (a - b).abs() <= 4.0 * f64::EPSILON),
+        _ => false,
+    }))
+}
+
 /// The `color` object: each named color (`transparent`, `black`, `red`, `cyan`, `gray`, …) as
 /// an array of its color space (`T`, `G`, `RGB` or `CMYK`) followed by its components.
 fn color_object(ctx: &mut Context) -> JsObject {
@@ -499,7 +621,9 @@ fn color_object(ctx: &mut Context) -> JsObject {
     for (k, v) in arrays {
         o.property(JsString::from(k), v, Attribute::all());
     }
-    o.build()
+    o.function(NativeFunction::from_fn_ptr(color_convert), js_string!("convert"), 2)
+        .function(NativeFunction::from_fn_ptr(color_equal), js_string!("equal"), 2)
+        .build()
 }
 
 /// The XFA version scripts see as `xfa_version`.
