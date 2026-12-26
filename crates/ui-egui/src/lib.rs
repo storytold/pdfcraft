@@ -116,6 +116,7 @@ pub(crate) use app::same_file;
 pub use app::settings;
 pub(crate) use app::{MAX_AUTHOR_CHARS, copy_refused, date_text_for_pdf, print_refused};
 use canvas::image_pick;
+pub use canvas::middle_button;
 pub use canvas::scroll_speed;
 use canvas::signature_drag;
 use canvas::zoom_snap;
@@ -385,6 +386,8 @@ pub struct PdfCraftApp {
     pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.
     pub scroll_speed: scroll_speed::ScrollSpeed,
+    /// Preferences ▸ Middle-button drag: pan, auto-scroll, or Okular-style vertical drag-to-zoom.
+    pub middle_button_action: middle_button::MiddleButtonAction,
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
     /// view the other way. Off by default.
     pub invert_middle_drag: bool,
