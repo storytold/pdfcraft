@@ -1371,6 +1371,9 @@ fn edit_a_pdf_from_all_tools_turns_on_editing() {
     h.get_by_label("Edit a PDF").click();
     h.run_steps(3);
     assert_eq!(h.state().mode, Mode::AllTools, "the workspace stays All tools, with its way back");
+    assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+    assert_eq!(h.query_all_by_label("Close Edit a PDF").count(), 1);
+    assert!(h.query_by_label("Close panel").is_none(), "only the dock header offers Close");
     assert_eq!(h.state().quick_tool, QuickTool::EditText, "Edit text & images is on at once");
     h.set_option("tool", "organize").unwrap();
     h.run_steps(3);
