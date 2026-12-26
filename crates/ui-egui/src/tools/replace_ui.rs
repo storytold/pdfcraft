@@ -91,9 +91,9 @@ fn outcome(plan: &Replacement, all: bool) -> Option<String> {
         if plan.skipped_pages_truncated {
             pages.push_str(", …");
         }
-        let review = if plan.skipped_pages.len() == 1 { tl!("Review page {pages}") } else { tl!("Review pages {pages}") };
+        let review = crate::i18n::trn(lang, plan.skipped_pages.len() as u64, "Review page {pages}", "Review pages {pages}");
         message.push_str(". ");
-        message.push_str(&crate::i18n::fmt(review, &[("pages", &pages)]));
+        message.push_str(&crate::i18n::fmt(&review, &[("pages", &pages)]));
     }
     Some(message)
 }
