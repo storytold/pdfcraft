@@ -46,6 +46,23 @@ fn set_runtime_highlight(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
+/// `xfa.host.calculationsEnabled`: whether the form's calculate scripts run.
+fn calculations_enabled(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    Ok(JsValue::from(!host(ctx)?.borrow().doc.calculations_paused))
+}
+
+/// `xfa.host.calculationsEnabled = on`: pauses the form's calculate scripts, or lets them run
+/// again. XFA writes a boolean as 0 or 1, so the text "0" is off too, as "false" is.
+fn set_calculations_enabled(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let v = arg(args, 0);
+    let on = match v.as_string() {
+        Some(t) => !matches!(t.to_std_string_lossy().trim(), "" | "0" | "false"),
+        None => v.to_boolean(),
+    };
+    host(ctx)?.borrow_mut().set_calculations(on);
+    Ok(JsValue::undefined())
+}
+
 /// Shows message box `m` and returns the button picked ([`XHost::message_box`]).
 fn show(ctx: &mut Context, m: crate::Message) -> JsResult<JsValue> {
     let reply = host(ctx)?.borrow_mut().message_box(m).map_err(super::error)?;
@@ -214,6 +231,8 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
     let this_node = node_object(ctx, current)?;
+    let calculations_get = function(ctx, NativeFunction::from_fn_ptr(calculations_enabled));
+    let calculations_set = function(ctx, NativeFunction::from_fn_ptr(set_calculations_enabled));
     let host_obj = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(message_box), js_string!("messageBox"), 4)
         .function(NativeFunction::from_fn_ptr(reset_data), js_string!("resetData"), 1)
@@ -236,7 +255,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .property(js_string!("variation"), s("Full"), Attribute::READONLY)
         .property(js_string!("language"), s("en"), Attribute::READONLY)
         .property(js_string!("platform"), s(platform()), Attribute::READONLY)
-        .property(js_string!("calculationsEnabled"), JsValue::from(true), rw)
+        .accessor(js_string!("calculationsEnabled"), Some(calculations_get), Some(calculations_set), rw)
         .property(js_string!("validationsEnabled"), JsValue::from(true), rw)
         .property(js_string!("title"), s(&doc.file_name), rw)
         .build();

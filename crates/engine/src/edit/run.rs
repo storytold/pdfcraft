@@ -352,6 +352,8 @@ pub(crate) struct EditCtx {
     pub(crate) xfa_datasets: Option<pdfcraft_cos::ObjRef>,
     /// A form script ran too long and was abandoned: the document's scripts go off.
     pub(crate) xfa_ran_away: bool,
+    /// Whether the form's calculations are paused or owed ([`Document::xfa_calculations`]).
+    pub(crate) xfa_calculations: xfa::Calculations,
     /// An XFA enter or exit event whose scripts changed nothing: no edit to keep.
     pub(crate) xfa_unchanged: bool,
     /// What the XFA scripts' time limits are multiplied by ([`Session::with_xfa_time_scale`]).
@@ -433,6 +435,7 @@ impl EditCtx {
             xfa_out: Default::default(),
             xfa_datasets: None,
             xfa_ran_away: false,
+            xfa_calculations: Default::default(),
             xfa_unchanged: false,
             xfa_time_scale: 1,
             xfa_answers: Default::default(),
@@ -956,6 +959,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 datasets: cx.xfa_datasets,
                 ran_away: false,
                 highlight,
+                calculations: cx.xfa_calculations,
                 time_scale: cx.xfa_time_scale,
                 answers: std::mem::take(&mut cx.xfa_answers),
                 relaid: false,
@@ -968,6 +972,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             };
             cx.xfa_datasets = run.datasets;
             cx.xfa_ran_away |= run.ran_away;
+            cx.xfa_calculations = run.calculations;
             // The next XFA run of a batch starts from the page count this one left.
             cx.pages = run.page_count;
             cx.xfa_relaid |= run.relaid;

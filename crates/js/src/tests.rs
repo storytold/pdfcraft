@@ -3215,6 +3215,28 @@ mod runtime_highlight {
         assert_eq!(out.result.as_deref(), Some("100"));
     }
 
+    /// `xfa.host.calculationsEnabled` reads the form's setting and what the script last set, and
+    /// the outcome says how the script left it, once it turned them on or off. XFA writes a boolean
+    /// as 0 or 1, so the text "0" turns the calculations off too.
+    #[test]
+    fn xfa_calculations_enabled_reads_the_setting_and_reports_a_change() {
+        let ev = XfaEvent { activity: "click".into(), target: "form1[0]".into(), ..Default::default() };
+        let root = XfaNode { name: "form1".into(), som: "form1[0]".into(), ..Default::default() };
+        let paused = XfaDoc { calculations_paused: true, ..Default::default() };
+        for (doc, set, read, change) in [
+            (XfaDoc::default(), "", "true", None),
+            (XfaDoc::default(), "xfa.host.calculationsEnabled = false;", "false", Some(false)),
+            (XfaDoc::default(), "xfa.host.calculationsEnabled = '0';", "false", Some(false)),
+            (XfaDoc::default(), "xfa.host.calculationsEnabled = 0; xfa.host.calculationsEnabled = 1;", "true", Some(true)),
+            (paused.clone(), "", "false", None),
+            (paused, "xfa.host.calculationsEnabled = '1';", "true", Some(true)),
+        ] {
+            let o = run_xfa(&format!("{set} String(xfa.host.calculationsEnabled)"), &ev, &doc, &root, Limits::default());
+            assert_eq!(o.error, None, "{set}");
+            assert_eq!((o.result.as_deref(), o.calculations_enabled), (Some(read), change), "{set}");
+        }
+    }
+
     /// The same in XFA scripts, where the change is an effect; nothing is asked for when the
     /// setting is already what the script wants.
     #[test]

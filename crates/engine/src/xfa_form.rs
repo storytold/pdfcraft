@@ -242,6 +242,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             datasets: cx.xfa_datasets,
             ran_away: false,
             highlight,
+            calculations: cx.xfa_calculations,
             time_scale: cx.xfa_time_scale,
             answers: Default::default(),
             relaid: false,
@@ -251,6 +252,7 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             .unwrap_or_else(|m| Err(format!("laying the form out again failed unexpectedly ({m})")));
         cx.xfa_datasets = run.datasets;
         cx.xfa_ran_away |= run.ran_away;
+        cx.xfa_calculations = run.calculations;
         // The next XFA run of a batch starts from the page count this one left.
         cx.pages = run.page_count;
         cx.xfa_relaid |= run.relaid;
