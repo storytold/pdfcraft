@@ -1151,7 +1151,13 @@ impl PdfCraftApp {
             if let Some(view) = self.views.get_mut(index)
                 && !view.pane.placed
             {
-                view.pane.place = if self.panes.split.is_some() { target_place } else { crate::panes::Place::Main };
+                view.pane.place = if self.panes.split.is_some() {
+                    target_place
+                } else if let crate::panes::Place::Detached(id) = self.panes.focused {
+                    crate::panes::Place::Detached(id)
+                } else {
+                    crate::panes::Place::Main
+                };
                 view.pane.placed = true;
             }
             self.add_tab_to_group(index, gid);
@@ -1297,10 +1303,33 @@ fn looks_like_pdf(bytes: &[u8]) -> bool {
 #[cfg(test)]
 mod tests {
     use super::PdfCraftApp;
+    use crate::last_session::OpenGroup;
+    use crate::panes::{DetachedWindow, Place};
+    use crate::tab_group::TabGroupColor;
 
     #[test]
     fn the_open_password_is_named_as_such() {
         assert!(PdfCraftApp::wrong_unlock_message(true).contains("open password"));
         assert_eq!(PdfCraftApp::wrong_unlock_message(false), "Incorrect password. Try again.");
+    }
+
+    #[test]
+    fn a_group_targeted_open_joins_the_focused_detached_window_without_a_split() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "group.pdf", None, bytes.to_vec()).unwrap();
+        let group = app.create_tab_group("Group".into(), TabGroupColor::Blue);
+        app.add_tab_to_group(0, group);
+        app.panes.detached.push(DetachedWindow { id: 4, position: None, closing: false });
+        app.panes.focused = Place::Detached(4);
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "new.pdf", None, bytes.to_vec()).unwrap();
+        let opened = app.active.unwrap();
+
+        app.attach_tab_to_target_group(opened, Some(OpenGroup::Existing((group, Place::Main))));
+
+        assert_eq!(app.views[opened].place(), Place::Detached(4));
+        assert_eq!(app.views[opened].group, Some(group));
     }
 }

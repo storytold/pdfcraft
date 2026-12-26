@@ -448,6 +448,7 @@ impl PdfCraftApp {
             host_dirty: None,
             os_events: None,
             close_guard: None,
+            close_guard_view_keys: None,
             close_guard_dialog: None,
             props_session: None,
             summary_sort: Default::default(),
@@ -866,9 +867,7 @@ impl PdfCraftApp {
         #[cfg(test)]
         self.injected_panic(crate::frame_guard::FramePart::Logic);
         if ctx.input(|input| input.focused) && matches!(self.panes.focused, panes::Place::Detached(_)) {
-            self.panes.focus = panes::Place::Main;
-            self.panes.focused = panes::Place::Main;
-            self.active = self.pane_front(panes::Place::Main);
+            self.restore_main_focus();
         }
         // Files the operating system asked to open reach the intake before this frame opens it.
         if let Some(poll) = &self.os_events {
@@ -980,8 +979,7 @@ impl PdfCraftApp {
         self.panes.any_focused = ctx.input(|input| input.focused);
         if self.panes.any_focused {
             if matches!(self.panes.focused, panes::Place::Detached(_)) {
-                self.panes.focus = panes::Place::Main;
-                self.active = self.pane_front(panes::Place::Main);
+                self.restore_main_focus();
             }
             self.panes.focused = panes::Place::Main;
             if let Some(index) = self.pane_front(self.panes.focus)
@@ -1001,7 +999,7 @@ impl PdfCraftApp {
         // PLAN: assumed chrome::shell(&mut PdfCraftApp, &mut egui::Ui), the AppShell pass: menu bar, tab strip, mode bar, window edges and captions (pdf-chrome-w10).
         // The shell's body is the dock, whose document panel draws the page area or what takes its place
         // (`side_panels::document_view`).
-        chrome::shell(self, ui, panes::Place::Main);
+        self.with_main_shell_view(|app| chrome::shell(app, ui, panes::Place::Main));
         #[cfg(not(target_arch = "wasm32"))]
         self.show_detached_windows(&ctx);
         // The keys the app reads itself, once the shell's pass has fired the commands and the tool host has taken
@@ -1063,19 +1061,25 @@ impl PdfCraftApp {
                 if close_requested {
                     child_ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
                     if !window.closing && self.close_guard.is_none() {
+                        let view_keys: Vec<u64> =
+                            self.tabs_in(place).into_iter().filter_map(|index| self.views.get(index).map(|view| view.pane.key)).collect();
                         let mut documents = Vec::new();
-                        for index in self.tabs_in(place) {
-                            if let Some(id) = self.views.get(index).map(|view| view.id)
+                        for key in &view_keys {
+                            if let Some(index) = self.tab_with_key(*key)
+                                && let Some(id) = self.views.get(index).map(|view| view.id)
                                 && !documents.contains(&id)
                             {
                                 documents.push(id);
                             }
                         }
                         if !documents.is_empty() {
+                            self.active = self.pane_front(place);
+                            self.panes.focus = place;
+                            self.panes.focused = place;
                             if let Some(open) = self.panes.detached.iter_mut().find(|open| open.id == window.id) {
                                 open.closing = true;
                             }
-                            self.begin_close(&child_ctx, craft::quit::CloseScope::Close, documents);
+                            self.begin_close_for_views(&child_ctx, craft::quit::CloseScope::Close, documents, view_keys);
                         }
                     }
                 }

@@ -142,16 +142,54 @@ impl PdfCraftApp {
     /// The tab a close question about document `id` is about: the active one when it shows `id`
     /// (in split view two tabs can), else the document's first.
     pub(crate) fn asking_tab(&self, id: DocId) -> Option<usize> {
+        if let Some(keys) = &self.close_guard_view_keys {
+            return self
+                .active
+                .filter(|&index| self.views.get(index).is_some_and(|view| view.id == id && keys.contains(&view.pane.key)))
+                .or_else(|| keys.iter().find_map(|key| self.tab_with_key(*key).filter(|&index| self.views[index].id == id)));
+        }
         self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).or_else(|| self.views.iter().position(|v| v.id == id))
+    }
+
+    fn close_guard_tabs(&self, id: DocId) -> Vec<usize> {
+        match &self.close_guard_view_keys {
+            Some(keys) => keys
+                .iter()
+                .filter_map(|key| self.tab_with_key(*key))
+                .filter(|&index| self.views.get(index).is_some_and(|view| view.id == id))
+                .collect(),
+            None => self.asking_tab(id).into_iter().collect(),
+        }
+    }
+
+    fn close_guard_views(&mut self, id: DocId) {
+        let keys = match &self.close_guard_view_keys {
+            Some(keys) => keys.iter().filter(|key| self.tab_with_key(**key).is_some_and(|index| self.views[index].id == id)).copied().collect(),
+            None => self.asking_tab(id).and_then(|index| self.views.get(index).map(|view| vec![view.pane.key])).unwrap_or_default(),
+        };
+        for key in keys {
+            if let Some(index) = self.tab_with_key(key) {
+                self.close_tab(index);
+            }
+        }
     }
 
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
     /// one still asking; a quit it replaces is called off.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
+        self.begin_close_with_views(ctx, scope, docs, None);
+    }
+
+    pub(crate) fn begin_close_for_views(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>, view_keys: Vec<u64>) {
+        self.begin_close_with_views(ctx, scope, docs, Some(view_keys));
+    }
+
+    fn begin_close_with_views(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>, view_keys: Option<Vec<u64>>) {
         let Some(first) = docs.first().copied() else { return };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
             self.session_keeper.quit_cancelled();
         }
+        self.close_guard_view_keys = view_keys;
         self.close_guard = Some(CloseGuard::new(scope, docs));
         self.run_guard_step(ctx, GuardStep::Ask(first));
     }
@@ -260,7 +298,7 @@ impl PdfCraftApp {
     /// means meanwhile, is answered as discarded: there is nothing to ask.
     fn ask_close(&mut self, ctx: &egui::Context, doc: DocId) {
         let Some(scope) = self.close_guard.as_ref().map(|g| g.scope()) else { return };
-        let asks = self.asking_tab(doc).is_some_and(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
+        let asks = self.close_guard_tabs(doc).into_iter().any(|i| scope == CloseScope::Revert || self.has_unsaved_work(i));
         if !asks {
             self.answer_close(ctx, CloseAnswer::DontSave, false);
             return;
@@ -320,15 +358,14 @@ impl PdfCraftApp {
     /// An OCR review started meanwhile holds the close as it holds a new one.
     fn guard_saved(&mut self, ctx: &egui::Context, doc: DocId) {
         let current = self.close_guard.as_ref().and_then(|g| g.current()) == Some(&doc);
-        if let Some(i) = self.asking_tab(doc) {
-            if self.hold_close_for_ocr_review(i) {
-                if current {
-                    self.end_close_guard(ctx, false);
-                }
-                return;
+        let tabs = self.close_guard_tabs(doc);
+        if tabs.iter().copied().any(|index| self.hold_close_for_ocr_review(index)) {
+            if current {
+                self.end_close_guard(ctx, false);
             }
-            self.close_tab(i);
+            return;
         }
+        self.close_guard_views(doc);
         if !current {
             return;
         }
@@ -339,16 +376,16 @@ impl PdfCraftApp {
     /// Closes `doc`'s tab without saving (a revert keeps the tab and goes back to the saved file).
     /// Whether an OCR review held it.
     fn discard_for_guard(&mut self, ctx: &egui::Context, doc: DocId) -> bool {
-        let Some(index) = self.asking_tab(doc) else { return false };
+        let Some(index) = self.close_guard_tabs(doc).first().copied() else { return false };
         if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Revert) {
             self.active = Some(index);
             self.revert_active(ctx);
             return false;
         }
-        if self.hold_close_for_ocr_review(index) {
+        if self.close_guard_tabs(doc).into_iter().any(|index| self.hold_close_for_ocr_review(index)) {
             return true;
         }
-        self.close_tab(index);
+        self.close_guard_views(doc);
         false
     }
 
@@ -362,7 +399,11 @@ impl PdfCraftApp {
             close_root_window(ctx);
             return;
         }
-        let Some(guard) = self.close_guard.take() else { return };
+        let Some(guard) = self.close_guard.take() else {
+            self.close_guard_view_keys = None;
+            return;
+        };
+        self.close_guard_view_keys = None;
         if guard.scope() != CloseScope::Quit {
             return;
         }
@@ -382,10 +423,12 @@ mod tests {
     use std::sync::Arc;
 
     use craft::host::{AppInfo, Host, ManualJobs, ScriptedFiles};
+    use craft::quit::{CloseAnswer, CloseScope};
     use craft::ui::dialog::HostedUnsavedChangesDialog;
     use craft::ui::shell::embed::CloseDecision;
 
     use crate::PdfCraftApp;
+    use crate::panes::{DetachedWindow, Place};
 
     fn app() -> PdfCraftApp {
         let info = AppInfo { id: "pdfcraft", name: "PdfCraft", version: env!("CARGO_PKG_VERSION") };
@@ -410,5 +453,37 @@ mod tests {
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
         assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
+    }
+
+    #[test]
+    fn detached_close_discards_all_its_duplicate_views_without_closing_an_external_twin() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "shared.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.views[0].id;
+        let info = app.session.get(id).unwrap().info.clone();
+        for _ in 0..2 {
+            let mut twin = app.views[0].twin(&info);
+            twin.pane.place = Place::Detached(7);
+            twin.pane.placed = true;
+            app.views.push(twin);
+        }
+        app.panes.detached.push(DetachedWindow { id: 7, position: None, closing: false });
+        app.panes.focus = Place::Detached(7);
+        app.panes.focused = Place::Detached(7);
+        app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        let detached_keys = app.views.iter().filter(|view| view.place() == Place::Detached(7)).map(|view| view.pane.key).collect();
+        app.active = Some(0);
+
+        app.begin_close_for_views(&ctx, CloseScope::Close, vec![id], detached_keys);
+        assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>());
+        app.answer_close(&ctx, CloseAnswer::DontSave, false);
+
+        assert_eq!(app.views.len(), 1);
+        assert_eq!(app.views[0].place(), Place::Main);
+        assert!(app.session.get(id).is_some(), "the view outside the closing window keeps its document open");
+        assert!(app.has_unsaved_work(0), "the outside twin keeps the unsaved document available");
+        assert!(app.close_guard_view_keys.is_none());
     }
 }
