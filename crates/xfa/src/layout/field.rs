@@ -332,6 +332,8 @@ impl Layouter<'_> {
             value,
             default,
             action,
+            down_caption: f.down_caption.clone(),
+            rollover_caption: f.rollover_caption.clone(),
             items,
             no_scroll: f.no_scroll,
             display_date,

@@ -185,6 +185,15 @@ fn existing_fields(doc: &Document, catalog: &Dict) -> (HashMap<String, Signed>, 
     (out, names)
 }
 
+fn write_button_captions(mk: &mut Dict, caption: &str, w: &Widget) {
+    mk.set(b"CA".to_vec(), Object::String(PdfString::text(caption)));
+    for (key, legend) in [(b"AC", &w.down_caption), (b"RC", &w.rollover_caption)] {
+        if let Some(text) = legend {
+            mk.set(key.to_vec(), Object::String(PdfString::text(text)));
+        }
+    }
+}
+
 /// Required (`Ff` bit 2), which viewers outline when they highlight a form's fields, for widget
 /// `w` when it must be filled in. A radio button's flags are its group's (the group takes it,
 /// [`Emitter::radio_group`]), and a push button keeps no value (ISO 32000-2 §12.7.5.2.2), so
@@ -477,7 +486,7 @@ impl Emitter<'_> {
             WidgetKind::Button { caption } => {
                 d.set(b"FT".to_vec(), Object::name("Btn"));
                 ff |= 1 << 16;
-                mk.set(b"CA".to_vec(), Object::String(PdfString::text(caption)));
+                write_button_captions(mk, caption, w);
                 write_button_action(w.action.as_ref(), d);
             }
         }
