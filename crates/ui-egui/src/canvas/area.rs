@@ -295,6 +295,7 @@ mod tests {
                 text: "Typed".into(),
                 picked: Vec::new(),
                 selection: Default::default(),
+                history: crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("Typed".into(), None, Vec::new())),
                 list_open: false,
                 calendar_open: false,
             });
@@ -326,6 +327,7 @@ mod tests {
                 text: "Typed".into(),
                 picked: Vec::new(),
                 selection: Default::default(),
+                history: crate::edit_text_ui::TypingHistory::new(crate::edit_text_ui::Typed::of("Typed".into(), None, Vec::new())),
                 list_open: false,
                 calendar_open: false,
             });

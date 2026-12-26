@@ -16,6 +16,7 @@ use pdfcraft_render::DocInfo;
 use super::submit_text;
 
 use crate::canvas::PageSession;
+use crate::edit_text_ui::{Typed, TypingHistory};
 
 /// Line height over font size, as the typewriter annotation lays its text out.
 const LINE: f32 = 1.2;
@@ -26,6 +27,8 @@ const MARGIN_Y: f32 = 2.0;
 /// points of the pass, with the first line's top-left at `origin`.
 struct TypeBoxHost<'a> {
     text: &'a mut String,
+    history: &'a mut TypingHistory,
+    pre_selection: TextSelection,
     ctx: &'a egui::Context,
     origin: Pos2,
     size: f32,
@@ -117,12 +120,21 @@ impl TextEditorHost for TypeBoxHost<'_> {
         self.text
     }
 
-    fn replace(&mut self, range: Range<usize>, text: &str, _kind: EditKind) -> Option<TextReplacement> {
+    fn replace(&mut self, range: Range<usize>, text: &str, kind: EditKind) -> Option<TextReplacement> {
         let count = self.text.chars().count();
         let (start, end) = (range.start.min(count), range.end.clamp(range.start.min(count), count));
         let (a, b) = (self.byte_of(start), self.byte_of(end));
+        let before = self.text.clone();
         self.text.replace_range(a..b, text);
-        let inserted = start..start + text.chars().count();
+        let kept = text.chars().count();
+        let caret = start + kept;
+        if *self.text != before || kind == EditKind::Committed {
+            let before_sel = if self.pre_selection.range() == (start..end) { self.pre_selection } else { TextSelection::new(start, end) };
+            self.history.set_selection(Some(before_sel));
+            self.history.record(kind, Typed::of(self.text.clone(), Some(TextSelection::caret_at(caret)), Vec::new()));
+        }
+        self.pre_selection = TextSelection::caret_at(caret);
+        let inserted = start..start + kept;
         Some(TextReplacement::new(inserted.clone(), TextSelection::caret_at(inserted.end)))
     }
 
@@ -204,7 +216,7 @@ impl TextEditorHost for TypeBoxHost<'_> {
 /// The type box's editor over its page. Returns the edit once it is committed (Cmd+Enter, Tab,
 /// or a press elsewhere on the canvas); Escape or an empty box drops it.
 pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, info: &DocInfo, author: &str) -> Option<Edit> {
-    let PageSession { fill_text, fill_text_placement, fill_selection, .. } = session;
+    let PageSession { fill_text, fill_text_placement, fill_selection, fill_history, .. } = session;
     // The page may already have submitted this box while handling the same click. Its lost
     // focus must not queue it again or discard the next box requested by that click.
     if fill_text_placement.is_some() {
@@ -213,6 +225,12 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let tb = fill_text.as_mut()?;
     let placed = body.pages.iter().find(|p| p.page == tb.page)?;
     let page = info.pages.get(tb.page)?;
+    // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
+    // canvas background: that press is the one that opened it, not a click away from it.
+    let fresh = std::mem::take(&mut tb.focus);
+    if std::mem::take(&mut tb.fresh_history) {
+        fill_history.restart(Typed::of(tb.text.clone(), None, Vec::new()));
+    }
     let v = page.user_to_view(tb.at[0] as f32, tb.at[1] as f32);
     let corner = placed.rect.lerp_inside(vec2(v[0] / page.width.max(f32::EPSILON), v[1] / page.height.max(f32::EPSILON)));
     // Screen pixels per unit of the page's own space, which `/UserUnit` scales: the placed text's size and border are in
@@ -222,7 +240,14 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let zoom = placed.scale as f32 * unit;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
-    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
+    let mut host = TypeBoxHost {
+        text: &mut tb.text,
+        history: fill_history,
+        pre_selection: *fill_selection,
+        ctx: &ctx,
+        origin: corner + vec2(MARGIN_X, MARGIN_Y),
+        size,
+    };
     let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
     let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).min(600.0 * unit).max(60.0);
@@ -270,15 +295,13 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
         }
     }
     // Escape cancels: the page's Escape belongs to the editor while a box is open.
-    // A box still waiting for its focus was started in this pass by the press the editor also sees as a press on the
-    // canvas background: that press is the one that opened it, not a click away from it.
-    let fresh = std::mem::take(&mut tb.focus);
     let editor = TextEditor::new(tl!("Text to place"), &mut host, Bind::bound(fill_selection)).esc_commits(false);
     let out = if fresh { editor.request_focus(FocusRequest::Take) } else { editor }.show_at(ui, rect);
     ui.set_clip_rect(clip);
     match out.ended.filter(|end| !(fresh && *end == EditorEnd::Commit))? {
         EditorEnd::Cancel => {
             *fill_text = None;
+            fill_history.restart(Typed::of(String::new(), None, Vec::new()));
             None
         }
         EditorEnd::Commit | EditorEnd::Next | EditorEnd::Previous => submit_text(fill_text, fill_text_placement, None, info, author),
