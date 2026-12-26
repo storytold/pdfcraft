@@ -92,6 +92,16 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
 pub struct PickTarget {
     doc: DocId,
     generation: Option<u64>,
+    follow_timers: bool,
+}
+
+impl PickTarget {
+    /// Only exports that read the current document can follow a timer's field changes.
+    pub(crate) fn follow_timer_edit(&mut self, doc: DocId, before: u64, after: u64) {
+        if self.follow_timers && self.doc == doc && self.generation == Some(before) {
+            self.generation = Some(after);
+        }
+    }
 }
 
 /// What Split does once confirmed.
@@ -329,7 +339,7 @@ impl PdfCraftApp {
 
     /// `doc` as it is now, for a pick that will edit it.
     pub(crate) fn pick_target(&self, doc: Option<DocId>) -> Option<PickTarget> {
-        doc.map(|doc| PickTarget { doc, generation: self.session.get(doc).map(|d| d.edit_generation()) })
+        doc.map(|doc| PickTarget { doc, generation: self.session.get(doc).map(|d| d.edit_generation()), follow_timers: false })
     }
 
     /// Whether a pick for `target` may still be used: the document is still the active one and
@@ -845,12 +855,8 @@ impl PdfCraftApp {
     }
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
-    pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
+    pub fn export_office_dialog(&mut self, _ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
         let Some((_, id)) = self.active_ids() else { return };
-        // What's typed in a form field or open text box is part of the document (#166).
-        if !self.commit_typing_in(ctx, id) {
-            return;
-        }
         if !self.may_copy(id) {
             return;
         }
@@ -858,15 +864,20 @@ impl PdfCraftApp {
         let stem = doc.name.trim_end_matches(".pdf").trim_end_matches(".PDF").to_string();
         let ext = format.extension();
         let doc_path = doc.path.as_deref().map(std::path::PathBuf::from);
-        let bytes = doc.export_office(format);
         let fallback = self.host.files().last_folder("export.office");
         let mut request =
             PickRequest::save("export.office").title(tl!("Export")).filter(ext.to_uppercase(), &[ext]).file_name(format!("{stem}.{ext}"));
         if let Some(folder) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
             request = request.directory(folder);
         }
-        self.pick_file(request, None, move |app, _, picked| {
-            let Some(path) = picked.first_path() else { return };
+        let target = PickTarget { doc: id, generation: Some(doc.edit_generation()), follow_timers: true };
+        self.pick_first(request, Some(target), move |app, ctx, path| {
+            // Include pending typing (#166) only once the user has chosen a destination.
+            if !app.commit_typing_in(ctx, id) || !app.may_copy(id) {
+                return;
+            }
+            let Some(doc) = app.session.get(id) else { return };
+            let bytes = doc.export_office(format);
             if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
                 app.remember_export_folder_of(id, doc_path, dir.to_path_buf());
             }
