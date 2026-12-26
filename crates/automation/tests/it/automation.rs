@@ -17540,6 +17540,82 @@ fn comments_copy_and_paste_between_documents_through_tools() {
     assert_eq!(ok(&mut a, "comment_list", json!({ "doc": src }))["comments"].as_array().unwrap().len(), 2, "the source is untouched");
 }
 
+/// #10802: comments are listed and summarized from the top of the page as displayed, whatever its
+/// `/Rotate` (pages 4 and 5 inherit theirs, page 5 with no `/Parent`, as in a damaged file), both
+/// after an edit (the engine's list) and as opened (the inspector's). The rectangle starts between
+/// two notes, less than an icon above the lower one: a note is NoRotate, so it is placed by the
+/// corner it is drawn from, not by its turned `/Rect`.
+#[test]
+fn comments_on_a_turned_page_are_listed_from_its_top_as_displayed() {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R 7 0 R] /Count 5 /MediaBox [0 0 300 300] /Rotate 270 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 0 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 90 >>",
+        "<< /Type /Page /Parent 2 0 R /Rotate 180 >>",
+        "<< /Type /Page /Parent 2 0 R >>",
+        "<< /Type /Page >>",
+    ];
+    let dir = workdir("turned-comment-order");
+    std::fs::write(dir.join("turned.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "turned.pdf" }))["doc"].as_u64().unwrap();
+    let mut want = Vec::new();
+    for page in 1..=5 {
+        // Added out of order, so the order in /Annots is not the answer.
+        for (name, at) in [("third", [20, 120]), ("fourth", [240, 220]), ("first", [60, 20])] {
+            ok(&mut a, "comment_add", json!({ "doc": doc, "page": page, "type": "note", "at": at, "contents": format!("{name} on {page}") }));
+        }
+        let second = json!({ "doc": doc, "page": page, "type": "rectangle", "rect": [150, 112, 190, 140], "contents": format!("second on {page}") });
+        ok(&mut a, "comment_add", second);
+        want.extend(["first", "second", "third", "fourth"].map(|name| format!("{name} on {page}")));
+    }
+    let listed = |a: &mut Automation, doc: u64| -> Vec<String> {
+        let list = ok(a, "comment_list", json!({ "doc": doc }));
+        list["comments"].as_array().unwrap().iter().map(|c| c["contents"].as_str().unwrap().to_string()).collect()
+    };
+    assert_eq!(listed(&mut a, doc), want, "after an edit");
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    let saved = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    assert_eq!(listed(&mut a, saved), want, "as opened");
+
+    ok(&mut a, "comments_summarize", json!({ "doc": saved, "out": "summary.pdf" }));
+    let summary = ok(&mut a, "doc_open", json!({ "path": "summary.pdf" }))["doc"].as_u64().unwrap();
+    let text = page_text(&mut a, summary).join("\n");
+    let places: Vec<usize> = want.iter().map(|c| text.find(c.as_str()).unwrap_or_else(|| panic!("{c:?} is not in {text}"))).collect();
+    assert!(places.is_sorted(), "the summary follows the list: {text}");
+}
+
+/// Review on #10991: turning a page changes the order of its comments, not what they say. A
+/// strikeout without text shows the same one of its two carets' texts, and a reviewer who set two
+/// states that don't chain keeps the same one, whichever way up the page is.
+#[test]
+fn turning_a_page_changes_no_comments_text_or_status() {
+    let dir = workdir("turned-comment-content");
+    let mut a = auto(&dir);
+    for turn in [0, 90, 180, 270] {
+        let page = format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Rotate {turn} /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] >>");
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            page.as_str(),
+            "<< /Type /Annot /Subtype /StrikeOut /Rect [20 90 200 110] /QuadPoints [20 110 200 110 20 90 200 90] /NM (strike) /T (Ada) >>",
+            "<< /Type /Annot /Subtype /Caret /Rect [200 200 220 220] /NM (c1) /T (Ada) /Contents (upper) /IRT 4 0 R /RT /Group >>",
+            "<< /Type /Annot /Subtype /Caret /Rect [40 40 60 60] /NM (c2) /T (Ada) /Contents (lower) /IRT 4 0 R /RT /Group >>",
+            "<< /Type /Annot /Subtype /Square /Rect [100 120 160 160] /NM (square) /T (Ada) /Contents (Check) >>",
+            "<< /Type /Annot /Subtype /Text /Rect [200 200 220 220] /NM (s1) /T (Eve) /IRT 7 0 R /StateModel /Review /State /Accepted >>",
+            "<< /Type /Annot /Subtype /Text /Rect [40 40 60 60] /NM (s2) /T (Eve) /IRT 7 0 R /StateModel /Review /State /Rejected >>",
+        ];
+        let file = format!("turned-{turn}.pdf");
+        std::fs::write(dir.join(&file), pdf_of(&objs)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": file }))["doc"].as_u64().unwrap();
+        let list = ok(&mut a, "comment_list", json!({ "doc": doc }));
+        let find = |id: &str| list["comments"].as_array().unwrap().iter().find(|c| c["id"] == id).unwrap_or_else(|| panic!("no {id}: {list}"));
+        assert_eq!(find("strike")["contents"], "upper", "/Rotate {turn}");
+        assert_eq!(find("square")["status"], "Rejected", "/Rotate {turn}");
+    }
+}
+
 /// #7684: a sticky note is NoRotate, so on a turned page it is drawn upright about its upper-left
 /// corner, not where its `/Rect` lies. A note pasted `at` a point is centred there as it is drawn,
 /// on a page turned any quarter (with a crop box off the origin), not one icon away from it.

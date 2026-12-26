@@ -1,4 +1,5 @@
 use super::{HashMap, HashSet};
+use pdfcraft_geom::{Rotation, displayed_top};
 
 /// What kind of XFA form a document has (`/AcroForm /XFA`).
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -462,8 +463,17 @@ pub fn group_primaries(all: &[Annotation]) -> Vec<Option<usize>> {
     all.iter().enumerate().map(|(i, a)| if a.is_group_member() { primary(i) } else { None }).collect()
 }
 
+/// The order two annotations would be listed in were no page turned. What a comment shows when
+/// several annotations offer it (a text, a state) is chosen in this order rather than the list's,
+/// which follows the page as displayed: turning a page changes no comment.
+fn unturned_order(a: &Annotation, b: &Annotation) -> std::cmp::Ordering {
+    let top = |a: &Annotation| displayed_top(a.rect, Rotation::R0, a.no_rotate);
+    a.page.cmp(&b.page).then_with(|| top(a).total_cmp(&top(b))).then(a.index.cmp(&b.index))
+}
+
 /// Give a group's StrikeOut primary with no text of its own (`/Contents` missing or empty) the
-/// text of its first Caret subordinate that has some. A reader ignores a subordinate's
+/// text of its first Caret subordinate that has some, in the order an unturned page lists them, so
+/// that turning the page doesn't change the text. A reader ignores a subordinate's
 /// `/Contents` (ISO 32000-2 §12.5.6.2), but Replace Text groups written by earlier PdfCraft builds
 /// made the strikeout the primary, with no text, and kept the replacement only on the caret:
 /// without this they would list as a comment with no text. A primary's own text always wins, no
@@ -477,18 +487,22 @@ pub fn fill_group_text(all: &mut [Annotation]) {
     let lacks_text = |p: usize| all.get(p).is_some_and(|a| a.subtype == "StrikeOut" && a.contents.as_deref().is_none_or(str::is_empty));
     // Keyed by the primary's position: the first caret with text per primary wins (an empty one
     // lends nothing), and each primary is written once, so the order of the map does not matter.
-    let mut texts: HashMap<usize, String> = HashMap::new();
+    let mut lenders: HashMap<usize, &Annotation> = HashMap::new();
     for (a, p) in all.iter().zip(&primaries) {
         if let (Some(p), Some(text), "Caret") = (*p, a.contents.as_ref(), a.subtype.as_str())
             && !text.is_empty()
             && lacks_text(p)
         {
-            texts.entry(p).or_insert_with(|| text.clone());
+            let first = lenders.entry(p).or_insert(a);
+            if unturned_order(a, first).is_lt() {
+                *first = a;
+            }
         }
     }
+    let texts: Vec<(usize, Option<String>)> = lenders.into_iter().map(|(p, a)| (p, a.contents.clone())).collect();
     for (p, text) in texts {
         if let Some(primary) = all.get_mut(p) {
-            primary.contents = Some(text);
+            primary.contents = text;
         }
     }
 }
@@ -722,10 +736,14 @@ impl<'a> ReviewStates<'a> {
                 by_target.entry(t).or_default().push(r);
             }
         }
+        // Changes that don't chain are told apart only by their order (see [`latest`]).
+        for replies in by_target.values_mut() {
+            replies.sort_by(|a, b| unturned_order(a, b));
+        }
         Self { by_target }
     }
 
-    /// Every status and checkmark reply about `target`, in document order.
+    /// Every status and checkmark reply about `target`, in the order an unturned page lists them.
     pub fn history(&self, target: &Annotation) -> &[&'a Annotation] {
         self.by_target.get(&(target.page, target.index)).map(Vec::as_slice).unwrap_or(&[])
     }
