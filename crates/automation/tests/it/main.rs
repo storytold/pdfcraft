@@ -23,6 +23,7 @@ mod model_3d;
 mod model_render;
 mod office;
 mod optimize_content_boundaries;
+mod output_preview;
 mod page_actions;
 mod page_templates;
 mod portfolio_info;

@@ -14,6 +14,8 @@ pdfcraft-fonts = { workspace = true }
 # The usable-quad rule `/QuadPoints` readers share.
 pdfcraft-geom = { workspace = true }
 craft-pdf = { workspace = true, features = ["raster"] }
+# Output Preview: the page separated into ink plates and composited to sRGB.
+craft-prepress = { workspace = true }
 # Picks the face of an installed font collection (the version pdfcraft-fonts already uses).
 skrifa = "0.44"
 lopdf = { workspace = true }

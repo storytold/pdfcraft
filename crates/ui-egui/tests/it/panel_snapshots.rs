@@ -88,6 +88,11 @@ fn harness(panel: &'static str) -> Harness<'static, PdfCraftApp> {
         }
     });
     h.run_steps(6);
+    if panel == "output-preview" {
+        // The page is separated on a worker: the snapshot is of the finished panel, not of its loading line.
+        let ready = crate::support::step_until(&mut h, |h| h.query_by_label_contains("Page maximum").is_some());
+        assert!(ready, "timed out waiting for the Output preview inks");
+    }
     h
 }
 
@@ -165,7 +170,7 @@ fn check(h: &Harness<'static, PdfCraftApp>, name: &str, label: &'static str) -> 
 }
 
 /// Every panel, in the order of the rail.
-const ALL: [RightPanel; 12] = [
+const ALL: [RightPanel; 13] = [
     RightPanel::Comments,
     RightPanel::Bookmarks,
     RightPanel::Pages,
@@ -178,6 +183,7 @@ const ALL: [RightPanel; 12] = [
     RightPanel::Search,
     RightPanel::Compare,
     RightPanel::Properties,
+    RightPanel::OutputPreview,
 ];
 
 /// Opens `p` with something in it and names its snapshot. No wildcard on purpose: a new
@@ -193,6 +199,7 @@ fn open(p: RightPanel) -> (Harness<'static, PdfCraftApp>, &'static str) {
         RightPanel::Signatures => "signatures",
         RightPanel::Tags => "tags",
         RightPanel::Properties => "properties",
+        RightPanel::OutputPreview => "output-preview",
         RightPanel::Accessibility => {
             let mut h = harness("none");
             assert!(h.execute("a11y.check"));
@@ -261,6 +268,7 @@ fn every_panel_matches_its_snapshot() {
             RightPanel::Search => "Search",
             RightPanel::Compare => "Compare",
             RightPanel::Properties => "Properties",
+            RightPanel::OutputPreview => "Output preview",
         };
         if let Err(e) = check(&h, name, label) {
             failures.push(e);

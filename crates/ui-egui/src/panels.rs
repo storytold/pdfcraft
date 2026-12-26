@@ -15,6 +15,7 @@ mod fields;
 pub(super) mod format_text_ui;
 mod layers;
 pub(super) mod organize_panel;
+pub(crate) mod output_preview;
 mod pages;
 pub(super) mod properties_panel;
 mod right;

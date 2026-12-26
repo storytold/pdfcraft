@@ -109,6 +109,11 @@ impl Files for ConfinedFiles {
         self.inner.read(path)
     }
 
+    fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
+        check(path, FileUse::Read)?;
+        self.inner.read_metadata(path)
+    }
+
     fn write(&self, path: &Path, bytes: &[u8], intent: WriteIntent) -> Result<bool, FileError> {
         check(path, FileUse::Write)?;
         self.inner.write(path, bytes, intent)
@@ -184,6 +189,8 @@ mod tests {
             assert_eq!(files.read(&inside.join("doc.pdf")).unwrap(), b"doc");
             assert!(files.read(&outside.join("secret.pdf")).is_err(), "a read outside the folders is refused");
             assert!(!files.exists(&outside.join("secret.pdf")), "nor is it there for the request");
+            assert_eq!(files.read_metadata(&inside.join("doc.pdf")).unwrap(), (true, 3));
+            assert!(files.read_metadata(&outside.join("secret.pdf")).is_err(), "nor is its size told");
             assert!(files.write(&inside.join("out.pdf"), b"pdf", WriteIntent::SaveAs).is_ok());
             assert!(files.write(&outside.join("out.pdf"), b"pdf", WriteIntent::Save).is_err(), "a save outside is refused");
             assert!(files.answer_next(Picked::Paths(vec![outside.join("secret.pdf")])).is_err(), "so is a pick answer");

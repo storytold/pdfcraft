@@ -396,6 +396,7 @@ pub struct PageSession {
     pub(crate) pending_text_open: Option<(usize, pdfcraft_engine::BlockKey)>,
     pub(crate) text_background: crate::edit_text_ui::TextBackground,
     pub(crate) move_background: crate::content_ui::MoveBackground,
+    pub(crate) output_preview: crate::panels::output_preview::OutputPreview,
     pub(crate) objects: crate::object_ui::ObjectSelection,
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
@@ -492,6 +493,7 @@ impl PageSession {
             pending_text_open: None,
             text_background: Default::default(),
             move_background: Default::default(),
+            output_preview: Default::default(),
             objects: Default::default(),
             image_selection: None,
             image_serials: Default::default(),
@@ -1978,6 +1980,15 @@ fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (
     (visible, rest)
 }
 
+/// Lets go of the output preview work every view holds, for a frame whose document view runs no canvas (the expanded
+/// All tools view and the OCR Verify screen): nothing is prepared there, and a separation left running would keep
+/// `render_pending` true.
+pub(crate) fn release_output_previews(app: &mut PdfCraftApp) {
+    for v in &mut app.views {
+        v.session.output_preview.release_idle();
+    }
+}
+
 /// Draws the document tab at `index` in the room left in `ui`: [`document_area_at`] with the available rect.
 pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
     let rect = ui.available_rect_before_wrap();
@@ -1995,6 +2006,17 @@ pub fn document_area(app: &mut PdfCraftApp, index: usize, ui: &mut egui::Ui) {
 pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mut egui::Ui) -> Option<PageViewOutput> {
     // The seam returns `None` for a tab that closes, has no pages or shows the Organize grid: no page view runs there,
     // and `PageViewOutput` cannot be built outside its crate.
+    // Output preview work is held only by a view whose page shows with the panel open: the other tabs (those no frame
+    // prepares any more), and this one behind the Organize pages grid, let it go (a finished job would otherwise keep
+    // `render_pending` true).
+    let output_open = app.right() == Some(crate::RightPanel::OutputPreview);
+    for (i, v) in app.views.iter_mut().enumerate() {
+        if !output_open || (i == index && v.organize) {
+            v.session.output_preview.release_idle();
+        } else if i != index {
+            v.session.output_preview.release_unseen(ui.ctx().cumulative_frame_nr());
+        }
+    }
     // The Search panel closed: its search moves to the find bar.
     let search_open = app.right() == Some(crate::RightPanel::Search);
     if let Some(f) = app.views.get_mut(index).and_then(|v| v.find.as_mut())
@@ -2342,6 +2364,16 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         view.session.text_queue =
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
+    let on_screen: Vec<usize> = out.visible.clone().collect();
+    let frame = crate::panels::output_preview::Frame {
+        doc,
+        open: output_open,
+        current: view.view.current,
+        on_screen: &on_screen,
+        host: &app.host,
+        wake: &app.wake,
+    };
+    view.session.output_preview.prepare(ui.ctx(), &frame);
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
     view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
 
