@@ -12,6 +12,7 @@
 use craft::behavior::{CursorIcon, HitShape, IconId, Input, PointerButton, PressPhase, Sense};
 use craft::pages::ui::PlacedPage;
 use craft::theme::variant::Tone;
+use craft::theme::{Rgba, contrast_ratio};
 use craft::ui::contract::{Access, Animate as _, Common, Component, Cx, MeasureCx, NoValue, Outcome, PaintUi, Props, Role, Show as _};
 use craft::ui::fonts::FontRef;
 use craft::ui::primitives::{DocRun, DocText, Draw, HAlign, IconSpec, PaintShape, StrokeWidth, TextRun};
@@ -665,13 +666,7 @@ impl PageOverlays<'_> {
     /// blank poster) doesn't look empty. Its colours follow the page's paper, not the theme: they are data drawn on
     /// the page.
     fn paint_models_3d(&self, draw: &Draw<'_>) {
-        let paper = self.paper;
-        let dark = u16::from(paper.r()) + u16::from(paper.g()) + u16::from(paper.b()) < 3 * 128;
-        let (accent, note) = if dark {
-            (Color32::from_rgb(0x7F, 0xB0, 0xFF), Color32::from_gray(0xC0))
-        } else {
-            (Color32::from_rgb(0x1B, 0x63, 0xE0), Color32::from_gray(0x55))
-        };
+        let (accent, note) = model_mark_colours(self.paper);
         let info = &self.doc.info;
         for model in info.annots_3d.iter().filter(|m| m.page == self.page) {
             let rect = self.xf.user_rect(info, self.page, model.rect);
@@ -904,6 +899,25 @@ impl Component for PageDraft<'_> {
     fn finish(self, cx: Cx<'_, Self>) -> Response {
         cx.response.clone()
     }
+}
+
+/// The WCAG contrast ratio of two opaque colours, 1 to 21.
+fn contrast(a: Color32, b: Color32) -> f64 {
+    contrast_ratio(Rgba::from(a), Rgba::from(b))
+}
+
+/// The colours of a 3D model's mark on `paper`, its title's and outline's then its notice's: blue and grey, each
+/// replaced by black or white where it would not reach the 4.5:1 contrast of small text (custom reading colours allow
+/// any paper, and black or white always reaches it).
+pub(super) fn model_mark_colours(paper: Color32) -> (Color32, Color32) {
+    let black_reads_better = contrast(Color32::BLACK, paper) >= contrast(Color32::WHITE, paper);
+    let (plain, blue, grey) = if black_reads_better {
+        (Color32::BLACK, Color32::from_rgb(0x1B, 0x63, 0xE0), Color32::from_gray(0x55))
+    } else {
+        (Color32::WHITE, Color32::from_rgb(0x7F, 0xB0, 0xFF), Color32::from_gray(0xC0))
+    };
+    let readable = |colour| if contrast(colour, paper) >= 4.5 { colour } else { plain };
+    (readable(blue), readable(grey))
 }
 
 /// Paints a sign tab laid out by [`overlay_parts`]: an accent chip with the signature icon and "Sign" on it,
