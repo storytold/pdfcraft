@@ -116,23 +116,23 @@ pub struct ExtractOptions {
     /// The pages to extract as typed ranges, 1-based ("1-5, 8, 11-13") (#3593). Empty means the
     /// selected pages (or the current one); the dialog opens with it empty.
     pub pages: String,
+    /// Whether to keep all, odd or even physical page numbers.
+    pub subset: pdfcraft_engine::print::Subset,
 }
 
 /// The pages to extract (0-based, in the order typed, each once) from a document of `count`
 /// pages: the typed ranges in `text`, or `selected` when none are typed. Says what is wrong with
 /// a range that can't be read or takes no page.
-pub(crate) fn pages_to_extract(text: &str, selected: Vec<usize>, count: usize) -> Result<Vec<usize>, String> {
-    if text.trim().is_empty() {
-        return Ok(selected);
-    }
-    match pdfcraft_engine::print::select_pages(count, Some(text), &[], pdfcraft_engine::print::Subset::All, false) {
-        Ok(p) if p.is_empty() => Err(tl!("No pages selected").to_string()),
-        Ok(p) => {
-            let mut seen = std::collections::HashSet::new();
-            Ok(p.into_iter().filter(|page| seen.insert(*page)).collect())
-        }
-        Err(e) => Err(e.to_string()),
-    }
+pub(crate) fn pages_to_extract(text: &str, selected: &[usize], count: usize, subset: pdfcraft_engine::print::Subset) -> Result<Vec<usize>, String> {
+    let result = if text.trim().is_empty() {
+        pdfcraft_engine::print::select_listed(count, selected, subset, false)
+    } else {
+        pdfcraft_engine::extract_page_range(count, text, subset)
+    };
+    result.map_err(|error| match error {
+        pdfcraft_engine::print::PrintError::NoPages => tl!("No pages selected").to_string(),
+        _ => error.to_string(),
+    })
 }
 
 /// A file name's last component ("file.pdf" when the path has none).
@@ -485,12 +485,13 @@ impl PdfCraftApp {
     /// Copy the pages typed in Extract pages, else the selected pages (or the current page), into
     /// a new unsaved document tab.
     pub fn extract_selection(&mut self, ctx: &egui::Context, opts: ExtractOptions) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         let Some((i, id)) = self.active_ids() else { return };
-        let pages = match pages_to_extract(&opts.pages, self.views[i].target_pages(), self.views[i].page_count()) {
+        let pages = match pages_to_extract(&opts.pages, &self.views[i].target_pages(), self.views[i].page_count(), opts.subset) {
             Ok(pages) => pages,
             Err(e) => {
                 self.notify_fmt("Couldn't extract pages: {e}", &[("e", &e)]);
@@ -523,13 +524,18 @@ impl PdfCraftApp {
             // the user chooses the folder, and only if they are still what was written: the
             // document must be unedited since (page numbers shift, and edits to those pages
             // aren't in the files) and still the active one (deleting edits the active document).
+            // Text typed meanwhile and still open is applied first, so it counts as an edit; if
+            // it is refused, the pages stay with it.
             let generation = self.session.get(id).map(|d| d.edit_generation());
             let delete = move |app: &mut Self, ctx: &egui::Context| {
                 if !opts.delete {
                     return;
                 }
-                let unchanged = app.session.get(id).map(|d| d.edit_generation()) == generation;
-                if unchanged && app.active_ids().map(|(_, active)| active) == Some(id) {
+                let active = |app: &Self| app.active_ids().is_some_and(|(_, active)| active == id);
+                // Looked at again after the typing is applied: its scripts can change tabs.
+                let unchanged =
+                    active(app) && app.commit_typing_in(ctx, id) && active(app) && app.session.get(id).map(|d| d.edit_generation()) == generation;
+                if unchanged {
                     app.apply_edit(ctx, pdfcraft_engine::Edit::DeletePages { pages: doomed });
                 } else {
                     app.notify_tr("The pages were extracted but not deleted, because the document changed while you were choosing a folder.");
@@ -695,11 +701,11 @@ impl PdfCraftApp {
     /// Split the active document and write the parts: into a chosen folder (desktop, written on
     /// a later frame once the user has chosen it) or as downloads (web).
     pub fn split_active(&mut self, ctx: &egui::Context, plan: &SplitPlan) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         let stem = self.session.get(id).map(|d| strip_pdf(&d.name).to_string()).unwrap_or_else(|| "document".into());
         let (parts, titles) = match plan {
             SplitPlan::By(by) => (self.session.split(id, by), Vec::new()),
@@ -840,11 +846,11 @@ impl PdfCraftApp {
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
     pub fn export_office_dialog(&mut self, ctx: &egui::Context, format: pdfcraft_engine::compare::OfficeFormat) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         if !self.may_copy(id) {
             return;
         }
