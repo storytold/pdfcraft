@@ -2434,6 +2434,19 @@ fn mac_roman_only_subset_looks_each_space_code_up_at_its_own_position() {
     }
 }
 
+/// A (1, 0) record whose subtable nothing can be looked up in says nothing about the subset's
+/// glyphs, unlike a readable table in which no character resolves.
+#[test]
+fn an_unreadable_mac_roman_subtable_sets_no_glyph_limit() {
+    // A format that does not exist, and format 2, which `map_codepoint` does not read.
+    let mut format2 = vec![0, 2, 2, 6, 0, 0];
+    format2.resize(518, 0);
+    for subtable in [vec![0, 99], format2] {
+        let m = simple_with_program(sfnt_with_cmaps(&[(1, 0, subtable)]), 32, Some(Object::name("WinAnsiEncoding")));
+        assert_eq!(m.encode("A").as_deref(), Some(&b"A"[..]));
+    }
+}
+
 /// Only the Unicode subtable has a space glyph. Neither Mac Roman 0xCA nor a `post` name can supply it.
 fn mixed_space_subset(base: &str, space: u16) -> Metrics {
     let program = sfnt_with_cmaps(&[(1, 0, mac_format6(&[(0x41, 1)])), (3, 1, format4_cmap(&[(space, 2)]))]);

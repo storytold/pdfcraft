@@ -411,9 +411,20 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
     }
 }
 
+/// Whether `cmap` has a Macintosh Roman (1, 0) subtable to look a glyph up in. A record whose
+/// subtable cannot be read, or has a format `map_codepoint` does not read, counts as absent.
 fn has_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
-    use skrifa::raw::tables::cmap::PlatformId;
-    cmap.encoding_records().iter().any(|record| record.platform_id() == PlatformId::Macintosh && record.encoding_id() == 0)
+    use skrifa::raw::tables::cmap::{CmapSubtable as Table, PlatformId};
+    cmap.encoding_records().iter().any(|record| {
+        record.platform_id() == PlatformId::Macintosh
+            && record.encoding_id() == 0
+            && record.subtable(cmap.offset_data()).is_ok_and(|table| {
+                matches!(
+                    table,
+                    Table::Format0(_) | Table::Format4(_) | Table::Format6(_) | Table::Format10(_) | Table::Format12(_) | Table::Format13(_)
+                )
+            })
+    })
 }
 
 /// Prefer the encoding's character in the Unicode cmap. In a non-symbolic font, the
