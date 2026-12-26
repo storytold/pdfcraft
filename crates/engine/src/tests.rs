@@ -8693,6 +8693,139 @@ fn exporting_office_files_keeps_images() {
     assert!(String::from_utf8(d.export_office(compare::OfficeFormat::Html)).unwrap().contains("data:image/png;base64,"));
 }
 
+/// #7196: a detailed export also lists each page's text runs, each pointing at its exported
+/// paragraph, and the paths it paints, on the displayed page (y up, inside the crop box).
+#[test]
+fn a_detailed_export_lists_text_runs_and_drawings_on_the_displayed_page() {
+    let content = "BT /F1 10 Tf 172 700 Td (E = mc) Tj 4 Ts /F1 6 Tf (2) Tj ET\n\
+                   BT 0 Ts /F1 10 Tf 172 650 Td (Body text) Tj ET\n\
+                   150 300 m 160 340 190 280 200 300 c S 150 200 40 20 re f";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [100 100 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"
+            .to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut s = Session::new();
+    let id = s.open("runs.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let d = s.get(id).unwrap();
+
+    let plain = &d.export_pages()[0];
+    assert!(plain.runs.is_empty() && plain.drawings.is_empty(), "other exports don't pay for them");
+
+    let (pages, truncated) = d.export_pages_detailed();
+    assert!(truncated.is_empty());
+    let page = &pages[0];
+    assert_eq!(plain.blocks, page.blocks, "the paragraphs are the same");
+    let runs: Vec<_> = page.runs.iter().map(|r| (r.text.as_str(), r.size, r.baseline[1], r.block)).collect();
+    let block = |text: &str| page.blocks.iter().position(|b| b.text == text);
+    assert_eq!(runs, [("E = mc", 10.0, 600.0, block("E = mc")), ("2", 6.0, 604.0, block("2")), ("Body text", 10.0, 550.0, block("Body text"))]);
+    assert_eq!(page.runs[0].baseline[0], 72.0, "x from the crop box's left edge");
+    assert!(page.runs[2].words.len() == 2 && page.runs[2].words[0][0] == 72.0, "{:?}", page.runs[2].words);
+    assert_eq!(
+        page.drawings,
+        [
+            pdfcraft_export::Drawing { rect: [50.0, 180.0, 100.0, 240.0], stroked: true, filled: false },
+            pdfcraft_export::Drawing { rect: [50.0, 100.0, 90.0, 120.0], stroked: false, filled: true },
+        ]
+    );
+}
+
+#[test]
+fn a_detailed_export_lists_the_pages_whose_drawings_are_missing() {
+    let content = |dict: &str, data: &[u8]| {
+        let head = format!("<< /Length {} {dict} >>\nstream\n", data.len());
+        [head.as_bytes(), data, b"\nendstream"].concat()
+    };
+    // A stored block that reads, then one of the reserved type (RFC 1951 §3.2.3).
+    let readable = b"BT /F1 12 Tf 72 700 Td (Damaged) Tj ET 10 10 m 90 90 l S\n";
+    let len = readable.len() as u16;
+    let damaged = [&[0x78, 0x01, 0x00][..], &len.to_le_bytes(), &(!len).to_le_bytes(), readable, &[0x07]].concat();
+    let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] {contents} >>").into_bytes();
+    let objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R 6 0 R] /Count 4 >>".to_vec(),
+        page("/Contents 7 0 R"),
+        page("/Contents 8 0 R"),
+        page("/Contents 9 0 R"),
+        page(""),
+        content("", b"10 10 m 90 90 l S"),
+        content("/Filter /FlateDecode", &damaged),
+        content("", &b"10 10 m 90 90 l S\n".repeat(20_000)),
+    ];
+    let mut s = Session::new();
+    let id = s.open("drawings.pdf", None, Arc::new(pdf_of_objects(&objs)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let (pages, truncated) = d.export_pages_detailed();
+    assert_eq!(truncated, [1, 2], "the damaged page and the one with too many, not the whole or the blank one");
+    assert!(pages[1].drawings.is_empty() && !pages[2].drawings.is_empty());
+    assert!(d.export_office_checked(compare::OfficeFormat::Docx).truncated_pages.is_empty(), "other exports don't read drawings");
+}
+
+#[test]
+fn a_detailed_export_reads_upright_and_slanted_runs_on_a_turned_page() {
+    for (turn, matrix) in [(0, "1 0 0 1"), (90, "0 1 -1 0"), (180, "-1 0 0 -1"), (270, "0 -1 1 0")] {
+        let content = format!(
+            "BT /F1 10 Tf {matrix} 300 400 Tm (E = mc) Tj 4 Ts /F1 6 Tf (2) Tj ET\n\
+             BT 0 Ts /F1 10 Tf 1 0 0.3 1 100 100 Tm (Slanted) Tj ET"
+        );
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /Rotate {turn} /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>"),
+            format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        ];
+        let mut s = Session::new();
+        let id = s.open("turned.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+        let (pages, _) = s.get(id).unwrap().export_pages_detailed();
+        let scripts = &pdfcraft_export::structure(&pages)[0].scripts;
+        let found = |text: &str| pages[0].runs.iter().zip(scripts).find(|(r, _)| r.text == text).unwrap();
+        let (raised, script) = found("2");
+        assert!(raised.rotation.abs() < 0.1, "/Rotate {turn}: {}", raised.rotation);
+        assert_eq!(*script, pdfcraft_export::Script::Super, "/Rotate {turn}");
+        assert!(found("Slanted").0.italic && !raised.italic, "/Rotate {turn}: the text matrix slants it, not the font");
+    }
+}
+
+#[test]
+fn the_export_outline_says_where_each_bookmark_goes_on_the_displayed_page() {
+    let content = "BT /F1 18 Tf 172 700 Td (1 Introduction) Tj ET BT /F1 10 Tf 172 600 Td (Body text under it.) Tj ET";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 4 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /CropBox [100 100 600 800] /Contents 8 0 R /Resources << /Font << /F1 9 0 R >> >> >>"
+            .to_string(),
+        "<< /Type /Outlines /First 5 0 R /Last 7 0 R /Count 3 >>".to_string(),
+        "<< /Title (Introduction) /Parent 4 0 R /Next 7 0 R /First 6 0 R /Last 6 0 R /Count 1 /Dest [3 0 R /XYZ 100 720 0] >>".to_string(),
+        "<< /Title (Scope) /Parent 5 0 R /Dest [3 0 R /FitH 650] >>".to_string(),
+        "<< /Title (Whole page) /Parent 4 0 R /Prev 5 0 R /Dest [3 0 R /Fit] >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut s = Session::new();
+    let id = s.open("outline.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
+    let d = s.get(id).unwrap();
+    let outline = d.export_outline();
+    let entry = |title: &str, level, top| pdfcraft_export::OutlineEntry { title: title.into(), level, page: 0, top };
+    assert_eq!(
+        outline,
+        [entry("Introduction", 0, Some(620.0)), entry("Scope", 1, Some(550.0)), entry("Whole page", 0, None)],
+        "heights from the crop box's bottom"
+    );
+    let (pages, _) = d.export_pages_detailed();
+    let headings = &pdfcraft_export::structure_with_outline(&pages, &outline)[0].headings;
+    let title = pages[0].blocks.iter().position(|b| b.text == "1 Introduction");
+    assert_eq!(headings.iter().map(|h| (h.entry, h.block)).collect::<Vec<_>>(), [(0, title), (1, None), (2, None)]);
+
+    let turned = objs.map(|o| o.replace("/MediaBox", "/Rotate 90 /MediaBox"));
+    let id = s.open("turned.pdf", None, Arc::new(pdf_of(&turned)), None).unwrap();
+    let tops: Vec<_> = s.get(id).unwrap().export_outline().into_iter().map(|e| e.top).collect();
+    assert_eq!(tops, [None, None, None], "a turned page's heights are not heights on the displayed page");
+}
+
 /// #314: a page whose content is drawn through a form XObject exports its text (the file from
 /// the report: no xref table, wrong stream lengths).
 #[test]

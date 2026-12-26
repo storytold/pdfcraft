@@ -409,6 +409,9 @@ pub fn reading_blocks(doc: &Document, page: usize) -> Result<Vec<TextBlock>, Edi
 pub struct ReadingBlocks {
     /// The paragraphs, as [`reading_blocks`] returns them.
     pub blocks: Vec<TextBlock>,
+    /// The lines the paragraphs are made of: [`TextBlock::lines`] indexes into it. Each is a run
+    /// of one font, size and colour, so a subscript or a bold word is a line of its own.
+    pub lines: Vec<TextLine>,
     /// The page draws forms nested deeper than [`MAX_FORM_DEPTH`], more of them than
     /// [`MAX_FORM_VISITS`], or forms that run past what the page's content left of its decode
     /// budget. Reading leaves those forms out to stay bounded on hostile files, so their text
@@ -429,7 +432,7 @@ pub fn reading_blocks_checked(doc: &Document, page: usize) -> Result<ReadingBloc
     for line in &mut lines {
         line.italic = line.slanted || leans_right(line.origin.tm, line.origin.ctm);
     }
-    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), truncated })
+    Ok(ReadingBlocks { blocks: regions::group_reading_blocks(&lines), lines, truncated })
 }
 
 /// How far (degrees) text whose letters lean right through its matrix is from upright, at least
