@@ -21,22 +21,29 @@ pub fn set_properties(doc: &mut Document, layer: ObjRef, edit: &LayerEdit) -> Re
 }
 
 /// [`set_properties`] for each of `layers` in turn, reading the document's references once for
-/// all of them. An error stops at the layer it came from; the layers before it keep the edit.
+/// all of them. An error leaves the document as it was, whatever layers came before the one that failed.
 pub fn set_properties_all(doc: &mut Document, layers: &[ObjRef], edit: &LayerEdit) -> Result<(), LayerError> {
     if edit.name.as_deref().is_some_and(str::is_empty) {
         return Err(LayerError::EmptyName);
     }
-    let counts = RefCounts::of(doc);
-    layers.iter().try_for_each(|layer| set_one(doc, *layer, edit, &counts))
+    if layers.is_empty() {
+        return Ok(());
+    }
+    // Built on a copy and kept only when every layer's edit succeeds.
+    let mut staged = doc.clone();
+    let mut counts = RefCounts::of(doc);
+    layers.iter().try_for_each(|layer| set_one(&mut staged, *layer, edit, &mut counts))?;
+    *doc = staged;
+    Ok(())
 }
 
-/// One layer's edit. `counts` were read from the document before this edit or any in the same
-/// run: an edit only adds objects, so a count that is out of date stays on the safe side.
-fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts) -> Result<(), LayerError> {
+/// One layer's edit. `counts` were read from the document before the run and are kept up to date
+/// as edits copy shared arrays' references into their parents.
+fn set_one(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
     require_layer(doc, layer)?;
     if edit.sets_outputs() {
         let mut trial = doc.clone();
-        apply(&mut trial, layer, edit, counts)?;
+        apply(&mut trial, layer, edit, &mut counts.clone())?;
         within_reach(&trial, layer, edit)?;
         keeps_others(doc, &trial, layer, edit)?;
     }
@@ -92,7 +99,7 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
     Ok(())
 }
 
-fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts) -> Result<(), LayerError> {
+fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCounts) -> Result<(), LayerError> {
     let mut group = DictSlot::indirect(doc, layer);
     edit_group(doc, &mut group.dict, edit)?;
     group.close(doc)?;
@@ -106,6 +113,7 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
+        counts.add_holders(shared.take_copied());
         return Ok(());
     }
     let config = config.close(doc)?;
@@ -113,6 +121,7 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &RefCounts
     let ocp = ocp.close(doc)?;
     catalog.dict.set("OCProperties", ocp);
     catalog.close(doc)?;
+    counts.add_holders(shared.take_copied());
     Ok(())
 }
 
@@ -135,17 +144,17 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
     // Built on a copy and kept only when the whole addition succeeds.
     let mut staged = doc.clone();
     let layer = staged.add(Object::Dict(group));
-    let counts = RefCounts::of(doc);
-    register(&mut staged, root, layer, &counts)?;
+    let mut counts = RefCounts::of(doc);
+    register(&mut staged, root, layer, &mut counts)?;
     let rest = LayerEdit { name: None, visible: Some(edit.visible.unwrap_or(true)), ..edit.clone() };
-    set_one(&mut staged, layer, &rest, &counts)?;
+    set_one(&mut staged, layer, &rest, &mut counts)?;
     *doc = staged;
     Ok(layer)
 }
 
 /// List `layer` in the catalog's `/OCProperties /OCGs` and its default configuration's `/Order`,
 /// creating either where missing.
-fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &RefCounts) -> Result<(), LayerError> {
+fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCounts) -> Result<(), LayerError> {
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root);
     let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
@@ -171,6 +180,7 @@ fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &RefCounts)
     let ocp = ocp.close(doc)?;
     catalog.dict.set("OCProperties", ocp);
     catalog.close(doc)?;
+    counts.add_holders(shared.take_copied());
     Ok(())
 }
 

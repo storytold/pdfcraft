@@ -3,6 +3,7 @@
 //! membership dictionary may name the same array).
 
 use std::collections::HashMap;
+use std::sync::Arc;
 
 use pdfcraft_cos::{Document, ObjRef, Object};
 
@@ -13,8 +14,12 @@ const MAX_NODES: usize = 8_000_000;
 /// Most references followed from one entry to its value.
 const MAX_HOPS: usize = 32;
 
+#[derive(Clone)]
 pub(crate) struct RefCounts {
-    counts: HashMap<ObjRef, u32>,
+    /// Counted over the document once.
+    counts: Arc<HashMap<ObjRef, u32>>,
+    /// Holders added since by edits that copied a shared array's references into a parent.
+    extra: HashMap<ObjRef, u32>,
     /// Whether every object was read; when not, nothing is proven to have one owner.
     complete: bool,
     max_nodes: usize,
@@ -31,25 +36,27 @@ impl RefCounts {
         #[cfg(test)]
         SCANS.with(|n| n.set(n.get() + 1));
         let numbers = doc.object_numbers();
-        let mut me = Self { counts: HashMap::new(), complete: numbers.len() <= max_objects, max_nodes };
+        let mut me = Self { counts: Arc::new(HashMap::new()), extra: HashMap::new(), complete: numbers.len() <= max_objects, max_nodes };
         if !me.complete {
             return me;
         }
+        let mut counts = HashMap::new();
         let mut nodes = 0usize;
-        me.tally(&Object::Dict(doc.trailer().clone()), &mut nodes);
+        me.tally(&Object::Dict(doc.trailer().clone()), &mut counts, &mut nodes);
         for (_, object) in doc.scan_objects_checked() {
             match object {
-                Ok(object) => me.tally(&object, &mut nodes),
+                Ok(object) => me.tally(&object, &mut counts, &mut nodes),
                 Err(_) => me.complete = false,
             }
             if !me.complete {
                 break;
             }
         }
+        me.counts = Arc::new(counts);
         me
     }
 
-    fn tally(&mut self, root: &Object, nodes: &mut usize) {
+    fn tally(&mut self, root: &Object, counts: &mut HashMap<ObjRef, u32>, nodes: &mut usize) {
         let mut stack = vec![root];
         while let Some(object) = stack.pop() {
             *nodes = nodes.saturating_add(1);
@@ -59,7 +66,7 @@ impl RefCounts {
             }
             match object {
                 Object::Ref(r) => {
-                    let n = self.counts.entry(*r).or_insert(0);
+                    let n = counts.entry(*r).or_insert(0);
                     *n = n.saturating_add(1);
                 }
                 Object::Array(items) => stack.extend(items.iter()),
@@ -68,6 +75,20 @@ impl RefCounts {
                 _ => {}
             }
         }
+    }
+
+    /// Notes one more holder for each of `refs`: an edit copied them into a parent entry while
+    /// the array they came from still holds them.
+    pub(crate) fn add_holders(&mut self, refs: impl IntoIterator<Item = ObjRef>) {
+        for r in refs {
+            let n = self.extra.entry(r).or_insert(0);
+            *n = n.saturating_add(1);
+        }
+    }
+
+    fn held(&self, at: &ObjRef) -> u32 {
+        let base = self.counts.get(at).copied().unwrap_or(0);
+        base.saturating_add(self.extra.get(at).copied().unwrap_or(0))
     }
 
     /// Whether every read was made, so a count of one is a proof.
@@ -83,7 +104,7 @@ impl RefCounts {
         }
         let mut at = head;
         for _ in 0..MAX_HOPS {
-            if self.counts.get(&at).copied().unwrap_or(0) > 1 {
+            if self.held(&at) > 1 {
                 return false;
             }
             match &*doc.get(at) {
@@ -93,6 +114,22 @@ impl RefCounts {
         }
         false
     }
+}
+
+/// Every reference held by `root` or by the values nested directly in it.
+pub(crate) fn refs_in(root: &Object) -> Vec<ObjRef> {
+    let mut found = Vec::new();
+    let mut stack = vec![root];
+    while let Some(object) = stack.pop() {
+        match object {
+            Object::Ref(r) => found.push(*r),
+            Object::Array(items) => stack.extend(items.iter()),
+            Object::Dict(d) => stack.extend(d.iter().map(|(_, v)| v)),
+            Object::Stream(s) => stack.extend(s.dict.iter().map(|(_, v)| v)),
+            _ => {}
+        }
+    }
+    found
 }
 
 #[cfg(test)]

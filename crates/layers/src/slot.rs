@@ -1,13 +1,15 @@
 //! Editing values that may be direct or indirect. [`Slot`] edits either in place and writes an
 //! indirect one back only when it changed, unless another owner shares it ([`Shared`]).
 
+use std::cell::Cell;
 use std::collections::HashSet;
+use std::rc::Rc;
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
 use crate::LayerError;
-use crate::owners::RefCounts;
+use crate::owners::{RefCounts, refs_in};
 
 /// Most references followed from one entry to its value, as [`Document::resolve`] follows them.
 const MAX_REF_HOPS: usize = 32;
@@ -42,17 +44,20 @@ pub(crate) struct Shared {
     outside: HashSet<ObjRef>,
     /// Ownership outside the configuration could not be shown for any object.
     outside_all: bool,
+    /// References that edits through this value copied into a parent entry: the array they came
+    /// from still holds them, so each has one more holder than the counts say.
+    copied: Rc<Cell<Vec<ObjRef>>>,
 }
 
 impl Shared {
     pub(crate) fn nothing() -> Self {
-        Self { all: false, objects: HashSet::new(), outside: HashSet::new(), outside_all: false }
+        Self { all: false, objects: HashSet::new(), outside: HashSet::new(), outside_all: false, copied: Rc::default() }
     }
 
     /// Nothing is written in place: for dictionaries that describe one layer, where an object
     /// that looks private may be another layer's too.
     pub(crate) fn everything() -> Self {
-        Self { all: true, objects: HashSet::new(), outside: HashSet::new(), outside_all: false }
+        Self { all: true, objects: HashSet::new(), outside: HashSet::new(), outside_all: false, copied: Rc::default() }
     }
 
     /// The objects named more than once by `ocp` (the catalog's `/OCProperties`), its default
@@ -64,38 +69,45 @@ impl Shared {
         let mut seen = HashSet::new();
         let mut shared = HashSet::new();
         let mut outside = HashSet::new();
-        let mut note = |entry: Option<&Object>| {
+        // `held` is whether a holder of the value the entry sits in is not alone in holding it: what
+        // such a value names is reachable from the other holder too.
+        let mut note = |entry: Option<&Object>, held: bool| {
             if let Some(Object::Ref(head)) = entry
                 && let Some((at, _)) = chase(doc, *head)
             {
                 if !seen.insert(at) {
                     shared.insert(at);
                 }
-                if !counts.lone(doc, *head) {
+                if held || !counts.lone(doc, *head) {
                     outside.insert(at);
                 }
             }
         };
         let mut whole = true;
         let mut budget = MAX_ORDER_ENTRIES;
-        note(ocp.get(b"OCGs"));
-        note(ocp.get(b"D"));
+        note(ocp.get(b"OCGs"), false);
+        note(ocp.get(b"D"), false);
         if let Some(config) = ocp.get(b"D").map(|d| doc.resolve(d))
             && let Some(config) = config.as_dict()
         {
-            whole &= note_config(doc, config, &mut note, &mut budget);
+            whole &= note_config(doc, config, counts, &mut note, &mut budget);
         }
         // The alternate configurations name lists the default one may name too.
         let alternates = ocp.get(b"Configs").map(|c| doc.resolve(c));
         let alternates = alternates.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice);
         whole &= alternates.len() <= MAX_CONFIGS;
         for alternate in alternates.iter().take(MAX_CONFIGS) {
-            note(Some(alternate));
+            note(Some(alternate), false);
             if let Some(alternate) = doc.resolve(alternate).as_dict() {
-                whole &= note_config(doc, alternate, &mut note, &mut budget);
+                whole &= note_config(doc, alternate, counts, &mut note, &mut budget);
             }
         }
-        Self { all: !whole, objects: shared, outside, outside_all: !counts.complete() }
+        Self { all: !whole, objects: shared, outside, outside_all: !counts.complete(), copied: Rc::default() }
+    }
+
+    /// The references copied into a parent entry by edits so far, which are then taken off.
+    pub(crate) fn take_copied(&self) -> Vec<ObjRef> {
+        self.copied.take()
     }
 
     /// Whether another entry of the configuration holds `object` too.
@@ -112,26 +124,30 @@ impl Shared {
 /// Notes the objects one configuration's entries, the arrays nested in its `/Order`, its radio
 /// button groups and its usage applications' groups and categories name, spending `budget` on the
 /// entries it reads. Whether all of it was read.
-fn note_config(doc: &Document, config: &Dict, note: &mut impl FnMut(Option<&Object>), budget: &mut usize) -> bool {
+fn note_config(doc: &Document, config: &Dict, counts: &RefCounts, note: &mut impl FnMut(Option<&Object>, bool), budget: &mut usize) -> bool {
+    let lone = |entry: Option<&Object>| !matches!(entry, Some(Object::Ref(head)) if !counts.lone(doc, *head));
     for key in [&b"Order"[..], b"ON", b"OFF", b"Locked", b"AS", b"RBGroups"] {
-        note(config.get(key));
+        note(config.get(key), false);
     }
     // An indirect array nested anywhere in `/Order` is a list too: `/ON` or `/OFF` may name it.
     let (nested, whole) = order_arrays(doc, config.get(b"Order"), budget);
+    let held = !lone(config.get(b"Order")) || nested.iter().any(|n| !lone(Some(n)));
     for nested in nested {
-        note(Some(&nested));
+        note(Some(&nested), held);
     }
     for key in [&b"RBGroups"[..], b"AS"] {
         let entries = config.get(key).map(|a| doc.resolve(a));
+        let list_held = !lone(config.get(key));
         for entry in entries.as_deref().and_then(Object::as_array).into_iter().flatten() {
             let Some(rest) = budget.checked_sub(1) else { return false };
             *budget = rest;
-            note(Some(entry));
+            note(Some(entry), list_held);
             if key == b"AS"
                 && let Some(application) = doc.resolve(entry).as_dict()
             {
-                note(application.get(b"OCGs"));
-                note(application.get(b"Category"));
+                let held = list_held || !lone(Some(entry));
+                note(application.get(b"OCGs"), held);
+                note(application.get(b"Category"), held);
             }
         }
     }
@@ -178,6 +194,7 @@ struct Target {
     at: ObjRef,
     before: Arc<Object>,
     shared: bool,
+    copied: Rc<Cell<Vec<ObjRef>>>,
 }
 
 impl Target {
@@ -201,7 +218,13 @@ impl Slot {
         match entry {
             Some(Object::Ref(head)) => match chase(doc, *head) {
                 Some((at, before)) => {
-                    let target = Target { head: *head, at, shared: shared.holds(at) || shared.held_elsewhere(at), before: before.clone() };
+                    let target = Target {
+                        head: *head,
+                        at,
+                        shared: shared.holds(at) || shared.held_elsewhere(at),
+                        before: before.clone(),
+                        copied: shared.copied.clone(),
+                    };
                     Self { value: Object::clone(&before), target: Some(target) }
                 }
                 None => Self { target: None, value: Object::Null },
@@ -225,6 +248,9 @@ impl Slot {
     pub(crate) fn close(self, doc: &mut Document) -> Result<Object, LayerError> {
         let Some(target) = self.target else { return Ok(self.value) };
         if target.detaches(&self.value) {
+            let mut copied = target.copied.take();
+            copied.extend(refs_in(&self.value));
+            target.copied.set(copied);
             return Ok(self.value);
         }
         if *target.before != self.value {
