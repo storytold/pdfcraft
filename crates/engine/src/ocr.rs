@@ -810,14 +810,22 @@ impl OcrJob {
         self.infos.get(page).map_or(1.0, |i| (SHEET / i.width.max(i.height).max(1e-3)).min(1.0))
     }
 
+    /// Whether the words replace the pages' invisible text: the guard's answer, which is what
+    /// the result is applied with, so one job never reads and applies by two different modes
+    /// (`settings` is public and can change after the job is made).
+    fn replaces_invisible_text(&self) -> bool {
+        self.guard.replaces_invisible_text
+    }
+
     /// Whether any of the job's pages already has text (at least one non-blank run): the
     /// batch flow's "Skip files that already contain text" probe. A failed probe never
     /// enables a skip, so a page whose text cannot be read counts as no text there. When the
     /// words replace an earlier recognition, only text that shows counts, as for pages.
     pub fn has_text(&self) -> bool {
+        let replaces = self.replaces_invisible_text();
         let mut r = PageRenderer::new(self.bytes.clone(), RenderConfig { password: self.password.as_deref().map(Arc::from), ..Default::default() });
         self.pages.iter().any(|&page| {
-            if self.settings.replace_invisible_text {
+            if replaces {
                 return has_own_visible_text(&mut r, page).unwrap_or(false);
             }
             let t = r.render(RenderRequest { page, kind: RequestKind::Text, scale: 1.0, ..Default::default() });
@@ -893,9 +901,10 @@ impl OcrSteps {
 
     fn prepare(&mut self, page: usize, info: PageInfo) -> Result<OcrShot, OcrPage> {
         let settings = &self.job.settings;
+        let replaces = self.job.replaces_invisible_text();
         let skip = |why: &str| OcrPage { page, words: Vec::new(), already_on_page: 0, skipped: Some(why.into()), notes: Vec::new() };
         // The earlier recognition goes from the whole page, so a region can't replace it.
-        if settings.replace_invisible_text && settings.region.is_some() {
+        if replaces && settings.region.is_some() {
             return Err(skip("a region can't replace the earlier recognition, which covers the whole page"));
         }
         let r = &mut self.renderer;
@@ -905,7 +914,7 @@ impl OcrSteps {
         // invisible text, only the text that shows counts, and a page where it can't be told
         // apart is not read: its words would be added again.
         let unclear = |e: String| skip(&format!("the text that shows can't be told from the earlier recognition: {e}"));
-        let (existing, own) = if settings.replace_invisible_text {
+        let (existing, own) = if replaces {
             (visible_text(r, page).map(|t| boxes(&t)).map_err(unclear)?, has_own_visible_text(r, page).map_err(unclear)?)
         } else {
             let all = r
@@ -920,7 +929,7 @@ impl OcrSteps {
         // layer beside the first.
         if settings.skip_text_pages && !existing.is_empty() && own {
             if self.job.offer_replacing
-                && !settings.replace_invisible_text
+                && !replaces
                 && has_own_visible_text(r, page) == Ok(false)
                 && objects(&mut self.objects, &self.job.bytes, self.job.password.as_deref()).is_some_and(|d| {
                     !pdfcraft_edit::has_recognized_text_layer(d, page)
@@ -935,7 +944,7 @@ impl OcrSteps {
         }
         // A page whose earlier recognition can't come off whole is not read: the new words would
         // sit beside what stays of it.
-        if settings.replace_invisible_text
+        if replaces
             && objects(&mut self.objects, &self.job.bytes, self.job.password.as_deref())
                 .is_none_or(|d| pdfcraft_edit::invisible_text(d, page) == pdfcraft_edit::InvisibleText::Stays)
         {
@@ -1334,7 +1343,7 @@ impl Session {
             return Err(why);
         }
         let recognizers = recognizers(&job.settings)?;
-        let replace = job.settings.replace_invisible_text;
+        let replace = job.replaces_invisible_text();
         let found = job.run(&recognizers, |_, _| true);
         self.apply_ocr_with(id, &found, replace).map_err(|e| e.to_string())?;
         Ok(found)
@@ -1353,7 +1362,7 @@ impl Session {
         if let Some(why) = self.get(id).and_then(|d| d.read_only_reason.clone()) {
             return Err(why);
         }
-        let replace = job.settings.replace_invisible_text;
+        let replace = job.replaces_invisible_text();
         let found = job.run(recognizers, |_, _| true);
         self.apply_ocr_with(id, &found, replace).map_err(|e| e.to_string())?;
         Ok(found)
@@ -2093,6 +2102,32 @@ mod tests {
         s.undo(id).unwrap();
         let undone = text(&mut s);
         assert!(undone.contains("earlier") && !undone.contains("word"), "Undo brings the old layer back: {undone:?}");
+    }
+
+    /// `settings` is public: changing the replacement flag after the job is made must not make the
+    /// job read by one mode and apply by the other.
+    #[test]
+    fn a_job_reads_and_applies_by_the_mode_it_was_made_with() {
+        let text = |s: &Session, id| crate::tests::page_texts(s, id).concat();
+        let (mut s, id) = scan_with_an_earlier_layer();
+        let (r, fake) = fake_recognizers();
+        let mut job = s.ocr_job(id, &[], OcrSettings::default()).unwrap();
+        job.settings.replace_invisible_text = true;
+        let guard = job.guard.clone();
+        let found = job.run(&r, |_, _| true);
+        assert_eq!(fake.calls(), 0, "made without replacing: the earlier layer still counts as the page's text");
+        assert!(found.first().is_some_and(|p| p.skipped.is_some()), "{found:?}");
+        s.apply_ocr_checked(id, &found, &guard).unwrap();
+        assert!(text(&s, id).contains("earlier") && !text(&s, id).contains("word"));
+
+        let mut job = s.ocr_job(id, &[], OcrSettings { replace_invisible_text: true, ..Default::default() }).unwrap();
+        job.settings.replace_invisible_text = false;
+        let guard = job.guard.clone();
+        let found = job.run(&r, |_, _| true);
+        assert_eq!(fake.calls(), 1, "made replacing: the page is read");
+        s.apply_ocr_checked(id, &found, &guard).unwrap();
+        let after = text(&s, id);
+        assert!(after.contains("word") && !after.contains("earlier"), "the old layer came off with the new words: {after:?}");
     }
 
     /// A blank page carrying an earlier recognition's word, "earlier".
