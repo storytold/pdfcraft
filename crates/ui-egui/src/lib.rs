@@ -440,6 +440,9 @@ pub struct PdfCraftApp {
     /// The update check, its prompt and the self-update.
     #[cfg(not(target_arch = "wasm32"))]
     pub(crate) updater: craft::update::updater::Updater,
+    /// An installed update will restart the app when this exit completes.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) update_restart_pending: bool,
     /// The desktop app asks for a newer release once it has started (Preferences permitting).
     pub(crate) startup_check: bool,
     /// Lists the Print dialog's printers in the background (the desktop app sets it; see
@@ -486,8 +489,17 @@ pub struct PdfCraftApp {
     /// The files open when PdfCraft last closed, read from the settings for
     /// [`PdfCraftApp::reopen_last_files`].
     pub last_session: craft::platform::session::Session,
+    /// The files open when an update restart began, taken from `session.update_session` and
+    /// consumed once by [`PdfCraftApp::reopen_last_files`].
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) restart_session: craft::platform::session::Session,
     /// What a quit that closes unsaved tabs one by one began with.
     session_keeper: craft::platform::session::SessionKeeper,
+    /// During a quit: each open document's path when the quit began, so a Save As that moves one
+    /// can be written back into the session the quit remembered.
+    quit_paths: Vec<(DocId, String)>,
+    /// Paths a Save As moved during the quit: the old path and the new one.
+    quit_saved_as: Vec<(String, String)>,
     /// Preferences: reload a document when its file changes on disk (#431).
     pub reload_changed_files: bool,
     /// Preferences: ask for a newer release when the desktop app starts (#5737). Off, the app
