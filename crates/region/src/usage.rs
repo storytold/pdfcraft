@@ -134,8 +134,8 @@ impl Walk<'_> {
         let resolved = doc.resolve(entry);
         let resources = resolved.as_dict()?;
         let holder = entry.as_ref().map_or(Holder::In(owner), Holder::Shared);
-        if !self.found.contains_key(&holder) {
-            self.found.insert(holder, (resources.clone(), Names::default()));
+        if let std::collections::btree_map::Entry::Vacant(v) = self.found.entry(holder) {
+            v.insert((resources.clone(), Names::default()));
         }
         Some(holder)
     }
