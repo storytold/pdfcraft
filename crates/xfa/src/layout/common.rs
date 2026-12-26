@@ -339,7 +339,6 @@ fn predefined_datetime(picture: &str, raw: &str) -> Option<String> {
         "datetime.medium{}" | "datetime.default{}" => "%b %-d, %Y %-I:%M:%S %p",
         _ => return None,
     };
-    let raw = raw.trim();
     let input = match raw.len() {
         19 => "%Y-%m-%dT%H:%M:%S",
         16 => "%Y-%m-%dT%H:%M",
