@@ -25,6 +25,8 @@ pub(crate) struct OpenPrompts {
     pub(crate) lock_signatures: Option<DialogId>,
     /// The confirmation question before deleting pages.
     pub(crate) delete_pages: Option<DialogId>,
+    /// The confirmation question before sending a modified document by email.
+    pub(crate) send_email: Option<(DialogId, DocId)>,
 }
 
 /// `name` cut to at most `max` characters by replacing its middle with "…", keeping the start and
@@ -227,6 +229,26 @@ impl PdfCraftApp {
                 self.dialogs.cancel_by_id(ctx, dialog);
                 self.prompts.delete_pages = None;
                 self.delete_pages_draft = None;
+            }
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((dialog, doc_id)) = self.prompts.send_email {
+            if let Some(result) = self.dialogs.take_by_id::<StandardPrompt>(dialog) {
+                self.prompts.send_email = None;
+                if let DialogResult::Ok(answer) = result {
+                    match answer.choice {
+                        PromptChoice::Proceed => {
+                            if let Some(i) = self.views.iter().position(|v| v.id == doc_id) {
+                                self.save_then(ctx, i, crate::SaveTarget::InPlace, move |app, _| app.launch_email_for_doc(doc_id), |_, _| {});
+                            }
+                        }
+                        PromptChoice::Alternate => self.launch_email_for_doc(doc_id),
+                        _ => {}
+                    }
+                }
+            } else if self.session.get(doc_id).is_none() {
+                self.dialogs.cancel_by_id(ctx, dialog);
+                self.prompts.send_email = None;
             }
         }
         if self.pending_link.is_some() && self.prompts.link.is_none() {
