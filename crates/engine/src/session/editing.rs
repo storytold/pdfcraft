@@ -896,7 +896,7 @@ impl Session {
     fn carry_layer_choices(doc: LayerState<'_>, info: &mut pdfcraft_render::DocInfo, renumbered: bool) {
         if renumbered {
             doc.gone.clear();
-            carry_renumbered_layer_choices(&doc.old, &mut info.layers);
+            carry_renumbered_layer_choices(doc.old, &mut info.layers);
         } else {
             for l in &mut info.layers {
                 // A layer keeps the choice made on it unless its file default was edited: then it shows
