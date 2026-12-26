@@ -270,6 +270,7 @@ impl DocumentCopyJob {
                         scale: 1.0,
                         tag: 0,
                         preview: false,
+                        magnification: None,
                     };
                     r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
                 }

@@ -401,7 +401,8 @@ fn ink_of(r: &mut PageRenderer, page: usize, size: [f32; 2], scale: f32, region:
     for ty in (0..on_h).step_by(RENDER_TILE as usize) {
         for tx in (0..on_w).step_by(RENDER_TILE as usize) {
             let tile = Tile { x: x0 as u32 + tx, y: y0 as u32 + ty, w: RENDER_TILE.min(on_w - tx), h: RENDER_TILE.min(on_h - ty) };
-            let drawn = r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false });
+            let drawn =
+                r.render(RenderRequest { page, kind: RequestKind::Pixels, tile: Some(tile), scale, tag: 0, preview: false, magnification: None });
             if let Some(e) = drawn.error {
                 let file = if old { "old" } else { "new" };
                 out.errors.push(format!("the {file} file's page {}: {e}", page.saturating_add(1)));
