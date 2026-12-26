@@ -3,7 +3,7 @@ use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
 use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
 use super::text_style;
-use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
+use super::types::{BorderShape, FLAG_HIDDEN, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -112,6 +112,20 @@ pub(crate) fn text_value(doc: &Document, d: &Dict, key: &[u8]) -> Option<String>
     let keep_breaks = key == b"Contents" && name_is(b"Subtype", b"FreeText") && name_is(b"IT", b"FreeTextTypeWriter");
     let s = if keep_breaks { s } else { s.trim() };
     (!s.trim().is_empty()).then(|| s.to_owned())
+}
+
+/// A visible standalone note is not a state reply (ISO 32000-2 §12.5.6.3). Keep actual state
+/// records hidden even if their parent is unlisted or their `/IRT` was removed, as when an
+/// attachment is discarded. A reply giving only `/StateModel` has its default state (Table 175).
+pub(crate) fn reply_state(doc: &Document, d: &Dict) -> Option<String> {
+    if d.reference(b"IRT").is_none() && annotation_flags(doc, d) & FLAG_HIDDEN == 0 {
+        return None;
+    }
+    text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
+        Some("Marked") => Some("Unmarked".into()),
+        Some("Review") => Some("None".into()),
+        _ => None,
+    })
 }
 
 /// Whether an annotation subtype is a comment. Links, form widgets, pop-ups and the non-markup
@@ -236,13 +250,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 grouped,
                 rect,
                 color,
-                // A reply that gives only `/StateModel` has the model's default state (ISO 32000-2
-                // Table 175), as `last_state_reply` and the inspector read it.
-                state: text_value(doc, d, b"State").or_else(|| match text_value(doc, d, b"StateModel").as_deref() {
-                    Some("Marked") => Some("Unmarked".into()),
-                    Some("Review") => Some("None".into()),
-                    _ => None,
-                }),
+                state: reply_state(doc, d),
                 quads,
                 locked: annotation_flags(doc, d) & FLAG_LOCKED != 0,
                 intent: d.get(b"IT").and_then(|o| doc.resolve(o).as_name().map(|n| String::from_utf8_lossy(n).into_owned())),
