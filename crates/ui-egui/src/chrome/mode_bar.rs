@@ -18,7 +18,7 @@ use pdfcraft_engine::catalog::{Availability, TOOL_GROUPS};
 use crate::{Mode, PdfCraftApp};
 
 /// The modes the strip offers. Read is a View command, not a tab.
-const MODES: [(Mode, &str); 4] = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
+const MODES: [(Mode, &str); 4] = [(Mode::AllTools, "All tools"), (Mode::Edit, "Edit a PDF"), (Mode::Convert, "Convert"), (Mode::Sign, "E-Sign")];
 
 /// The mode labels, keyed by position.
 struct ModeTabs;
