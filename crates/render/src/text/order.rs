@@ -40,6 +40,8 @@ pub(super) struct Seg {
 
 #[derive(Default)]
 struct SegExtra {
+    /// The first glyph of any of the segment's runs and the one past the last, for [`Seg::drawn`].
+    drawn: (usize, usize),
     more: Vec<Run>,
     /// The runs of `more` that were attached as superscripts or subscripts, with the scripts attached to them.
     scripts: Vec<Run>,
@@ -48,6 +50,32 @@ struct SegExtra {
 /// The right edge of `g`'s ink, for [`Seg::ink`]: negative infinity for a blank glyph.
 pub(super) fn ink_of(g: &TextGlyph) -> f32 {
     if g.text.trim().is_empty() { f32::NEG_INFINITY } else { g.rect[2] }
+}
+
+/// Most characters of a glyph's text that [`is_blank`] looks at. A replacement text (`/ActualText`) arrives as one glyph
+/// and may be as long as the page's allowance, so what the crossing check reads of a glyph has to be bounded by
+/// something other than its length.
+pub(super) const BLANK_PROBE: usize = 64;
+
+/// Whether `text` is blank (no character but whitespace), and how many characters were looked at to tell: at most
+/// [`BLANK_PROBE`] + 1, so a glyph costs the same however long its text is. A text longer than the probe is not blank
+/// (no real glyph is more than [`BLANK_PROBE`] spaces long, and one that is counts as ink).
+pub(super) fn blank_probe(text: &str) -> (bool, usize) {
+    let mut seen = 0;
+    for c in text.chars() {
+        if seen == BLANK_PROBE {
+            return (false, seen);
+        }
+        seen += 1;
+        if !c.is_whitespace() {
+            return (false, seen);
+        }
+    }
+    (true, seen)
+}
+
+fn is_blank(text: &str) -> bool {
+    blank_probe(text).0
 }
 
 /// Whether `(script_bbox, script_h)` is a superscript or subscript on `(host_bbox, host_h)`.
@@ -93,6 +121,25 @@ impl Seg {
         (self.bbox[1] + self.bbox[3]) / 2.0
     }
 
+    /// The stretch of the content stream the segment was drawn in: its earliest glyph and one past its latest.
+    fn drawn(&self) -> (usize, usize) {
+        self.extra.as_deref().map_or((self.first.start, self.first.end), |e| e.drawn)
+    }
+
+    /// Whether one of `self` and `other` is drawn right after the other, with no glyph between them.
+    fn drawn_next_to(&self, other: &Seg) -> bool {
+        let ((a, b), (c, d)) = (self.drawn(), other.drawn());
+        b == c || d == a
+    }
+
+    fn run_count(&self) -> usize {
+        1 + self.extra.as_deref().map_or(0, |e| e.more.len())
+    }
+
+    fn script_count(&self) -> usize {
+        self.extra.as_deref().map_or(0, |e| e.scripts.len())
+    }
+
     fn runs(&self) -> impl Iterator<Item = Run> + '_ {
         std::iter::once(self.first).chain(self.extra.iter().flat_map(|e| e.more.iter().copied()))
     }
@@ -119,14 +166,14 @@ impl Seg {
     /// fraction of the width. A sub- or superscript sits beside its host's glyphs, not across them, so its sum is
     /// near zero. Blank glyphs and runs attached as scripts ([`Seg::attach`]) are left out: a script at the same x as
     /// another script, or over a run of spaces, is not drawn across the host's text. `glyphs` is the list the
-    /// segment's runs index into. Scans every glyph of `self`.
+    /// segment's runs index into. Scans every glyph of `self`, and at most [`BLANK_PROBE`] characters of each one's text.
     pub(super) fn covered(&self, glyphs: &[&TextGlyph], x0: f32, x1: f32) -> f32 {
         let scripts = self.extra.as_deref().map_or(&[][..], |e| &e.scripts);
         self.runs()
             .filter(|r| !scripts.contains(r))
             .filter_map(|r| glyphs.get(r.range()))
             .flatten()
-            .filter(|g| !g.text.trim().is_empty())
+            .filter(|g| !is_blank(&g.text))
             .map(|g| (g.rect[2].min(x1) - g.rect[0].max(x0)).max(0.0))
             .sum()
     }
@@ -145,7 +192,9 @@ impl Seg {
     fn join(&mut self, other: Seg, script: bool) {
         self.extend_box(&other.bbox, other.h);
         self.ink = self.ink.max(other.ink);
+        let ((a, b), (c, d)) = (self.drawn(), other.drawn());
         let extra = self.extra.get_or_insert_with(Default::default);
+        extra.drawn = (a.min(c), b.max(d));
         let first = other.first;
         let (more, scripts) = other.extra.map_or_else(Default::default, |o| (o.more, o.scripts));
         if script {
@@ -999,4 +1048,158 @@ pub(super) fn same_line(p: &Seg, s: &Seg) -> bool {
     let baseline = |seg: &Seg| seg.bbox[3] - 0.2 * seg.h;
     let gap = s.bbox[0] - p.bbox[2];
     (baseline(p) - baseline(s)).abs() < 0.2 * h && gap > -WORD_GAP * h && gap < SAME_LINE_GAP * p.h.max(s.h)
+}
+
+/// Most distance between a glyph and the one drawn next, in heights of the smaller, that still continues the same run
+/// of a line. Words further apart are two runs, and always have a space between them: the line's typical letter gap
+/// cannot hide it, as it does for a line of single-letter cells.
+pub(super) const RUN_GAP: f32 = 3.0;
+
+/// Work the crossing check may spend in one [`arrange`](super::layout) call, counted in segments scanned, runs and
+/// glyphs walked by [`gap_is_crossed`] and [`Seg::covered`], the sort of the lines next to a pair, and the pairs of
+/// each extra pass of the merge loop that a crossing join makes necessary. A glyph counts as one unit however long its
+/// text is (see [`blank_probe`]). A unit costs about a nanosecond (up to [`BLANK_PROBE`] times that for a glyph of
+/// blank text), so this is a few milliseconds a page, far more than
+/// the justified lines and gutters of a real page need. Once spent the check answers false and the loop makes no extra
+/// pass, which is how the merge behaved before the check existed, so a hostile page (thousands of wide-gap words under
+/// one long line) costs a constant on top of the old pairwise loop.
+pub(super) const CROSSING_WORK: usize = 4_000_000;
+
+/// Take `units` from `work`, or empty it and answer no when there are not that many: a check that is refused spends the
+/// rest of the budget, so no later call starts.
+fn spend(work: &mut usize, units: usize) -> bool {
+    match work.checked_sub(units) {
+        Some(left) => {
+            *work = left;
+            true
+        }
+        None => {
+            *work = 0;
+            false
+        }
+    }
+}
+
+/// Whether `segs[s]` is the rest of the line of `segs[p]` after a word gap wider than the runs of one line allow
+/// (a justified line, or a `TJ` adjustment or new text matrix drawn out as far): [`same_line`] holds, one piece is
+/// drawn right after the other, a line next to them (no further above or below than a block's line gap) reaches past
+/// both ends of the gap and has text over most of its middle half, and no line next to them shows the gap as a column
+/// gutter. A gutter between columns is empty on every line, and a table's cells leave it empty too, so they keep the
+/// reading order of their blocks. So does a column whose line above ends in the gap, and a wide label that has a gap of
+/// its own between the cells.
+///
+/// A justified line is usually written in one go. Columns that share a baseline are usually written one after the other,
+/// with the rest of a column drawn between their pieces; that keeps apart the short lines of ragged columns, whose wide
+/// gaps the full rows next to them can cross. Columns written row by row are not told apart this way.
+///
+/// A full-width line (a centred heading, the last line of an abstract) next to the first or last row of two columns
+/// reaches across their gutter too, so that alone is not evidence of a justified line. What tells them apart is the
+/// other side: the row of the columns on the other side of the pair has text under each piece and nothing in the gap
+/// (see [`gutter_is_shown_empty`]). The justified line's neighbours cross the gap, or end before it with no text
+/// after it that overlaps the line's right piece. A single row of columns under a heading has no such neighbour, and
+/// is joined if its pieces are drawn one after the other.
+/// `glyphs` is the list the segments' runs index into; `work` is what is left of the page's [`CROSSING_WORK`].
+pub(super) fn gap_is_crossed(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: usize, work: &mut usize) -> bool {
+    let (Some(sp), Some(ss)) = (segs.get(p), segs.get(s)) else { return false };
+    let (left, right) = (sp.bbox[2], ss.bbox[0]);
+    if right <= left || !same_line(sp, ss) || !sp.drawn_next_to(ss) || *work < segs.len() {
+        return false;
+    }
+    *work -= segs.len();
+    let (x0, x1) = (left + (right - left) * 0.25, right - (right - left) * 0.25);
+    let (h, top, bottom) = (sp.h.max(ss.h), sp.bbox[1].min(ss.bbox[1]), sp.bbox[3].max(ss.bbox[3]));
+    let crossed = segs.iter().enumerate().any(|(c, sc)| {
+        // Geometry first; the glyph sum, last, is paid only by a segment that reaches across the gap.
+        c != p
+            && c != s
+            && sc.bbox[0] < left
+            && sc.bbox[2] > right
+            && sc.bbox[3] > top - h * 1.1
+            && sc.bbox[1] < bottom + h * 1.1
+            && sc.barcode == sp.barcode
+            && (sc.cy() - sp.cy()).abs() >= sp.h.min(ss.h) * 0.5
+            && pay_for_walk(sc, work)
+            && sc.covered(glyphs, x0, x1) > (x1 - x0) * 0.5
+    });
+    // A line that crosses the gap is only evidence of a justified line when no line next to the pair shows a gutter.
+    crossed && spend(work, segs.len()) && !gutter_is_shown_empty(segs, glyphs, p, s, work)
+}
+
+/// Pays for one [`Seg::covered`] walk of `sc` before it is made: the runs and, for every run, the segment's scripts it
+/// is looked up in, and then the glyphs the sum visits.
+fn pay_for_walk(sc: &Seg, work: &mut usize) -> bool {
+    spend(work, sc.run_count() * (sc.script_count() + 1)) && spend(work, sc.runs().map(Run::len).sum::<usize>())
+}
+
+/// Whether one line above or below the pair `segs[p]`, `segs[s]` (within the same reach as [`gap_is_crossed`]) has text
+/// under both pieces and none in the middle half of the gap between them: a segment ending before the gap that
+/// overlaps `p`'s columns, and one starting after it that overlaps `s`'s, on one baseline, with no segment overlapping
+/// the middle half on that baseline. That is a row of two columns; a justified line has its own gap elsewhere, and its
+/// other words cross this one. The evidence has to come from one line: text left of the gap on the line above and text
+/// right of it on the line below show no gutter that either line has. Text is ink, as [`Seg::covered`] counts it: spaces
+/// in the gap leave it empty, and spaces beside it are not text there. One scan of the segments, which the caller has
+/// paid for, then the glyph walks and a sort of the segments that matter, each paid for here before it is made.
+fn gutter_is_shown_empty(segs: &[Seg], glyphs: &[&TextGlyph], p: usize, s: usize, work: &mut usize) -> bool {
+    let (Some(sp), Some(ss)) = (segs.get(p), segs.get(s)) else { return false };
+    let (left, right) = (sp.bbox[2], ss.bbox[0]);
+    let (x0, x1) = (left + (right - left) * 0.25, right - (right - left) * 0.25);
+    let (h, top, bottom) = (sp.h.max(ss.h), sp.bbox[1].min(ss.bbox[1]), sp.bbox[3].max(ss.bbox[3]));
+    // Per segment that shows something of a gutter: its baseline, and text before the gap, text after it, or across it.
+    let mut shown: Vec<(f32, [bool; 3])> = Vec::new();
+    for (c, sc) in segs.iter().enumerate() {
+        if c == p
+            || c == s
+            || sc.bbox[3] <= top - h * 1.1
+            || sc.bbox[1] >= bottom + h * 1.1
+            || sc.barcode != sp.barcode
+            || (sc.cy() - sp.cy()).abs() < sp.h.min(ss.h) * 0.5
+        {
+            continue;
+        }
+        // Whether the segment has ink in `from..to`: only what its box reaches is walked, and `None` is a walk that
+        // cannot be paid for, refused as the sort below is (the pair is not joined).
+        let mut inked = |from: f32, to: f32| {
+            if sc.bbox[0] >= to || sc.bbox[2] <= from {
+                return Some(false);
+            }
+            pay_for_walk(sc, work).then(|| sc.covered(glyphs, from, to) > 0.0)
+        };
+        // The middle first: ink there settles it, whatever stands beside it.
+        let Some(across) = inked(x0, x1) else { return true };
+        let flags = if across {
+            [false, false, true]
+        } else {
+            let (Some(before), Some(after)) = (inked(sp.bbox[0], x0), inked(x1, ss.bbox[2])) else { return true };
+            if !before && !after {
+                continue;
+            }
+            [before, after, false]
+        };
+        shown.push((sc.bbox[3] - 0.2 * sc.h, flags));
+    }
+    // Sorting `n` items takes about `n log2 n` steps.
+    // A sort that cannot be paid for is refused as a check is: the pair is not joined, as before the check existed.
+    if !spend(work, shown.len() * shown.len().checked_ilog2().map_or(0, |l| l as usize)) {
+        return true;
+    }
+    shown.sort_unstable_by(|a, b| a.0.total_cmp(&b.0));
+    // Baselines within a fifth of the smaller height of the pair (as in [`same_line`]) of the first one of a group are
+    // one line.
+    let tolerance = 0.2 * sp.h.min(ss.h);
+    let mut i = 0;
+    while i < shown.len() {
+        // Consume the first item even when its baseline is non-finite.
+        let (first, mut found) = shown[i];
+        i += 1;
+        while let Some(&(_, flags)) = shown.get(i).filter(|(b, _)| b - first < tolerance) {
+            for (seen, flag) in found.iter_mut().zip(flags) {
+                *seen |= flag;
+            }
+            i += 1;
+        }
+        if found[0] && found[1] && !found[2] {
+            return true;
+        }
+    }
+    false
 }
