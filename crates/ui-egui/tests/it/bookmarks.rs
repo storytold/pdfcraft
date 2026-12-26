@@ -134,14 +134,17 @@ fn reopening_restores_bookmark_expansion_without_editing_the_file() {
     let id = h.state().views[0].id;
     let bytes = h.state().session.save_full_bytes(id).unwrap();
     let path = std::env::temp_dir().join("pdfcraft-last-outline.pdf").to_string_lossy().into_owned();
-    let reopen = |h: &mut Harness<'static, PdfCraftApp>| {
+    let reopen = |h: &mut Harness<'static, PdfCraftApp>, saved: Option<&pdfcraft_ui_egui::settings::PdfCraftSettings>| {
         let ctx = h.ctx.clone();
         h.state_mut().close_tab(0);
+        if let Some(saved) = saved {
+            h.state_mut().apply_settings(saved);
+        }
         h.state_mut().open_bytes(&ctx, "outline.pdf", Some(path.clone()), bytes.as_ref().clone()).unwrap();
         h.set_option("panel", "bookmarks").unwrap();
         h.run_steps(4);
     };
-    reopen(&mut h);
+    reopen(&mut h, None);
     let first = h.state().session.get(h.state().views[0].id).unwrap().info.outline[0].open;
     h.get_by_role_and_label(egui::accesskit::Role::Button, "Panel Menu").click();
     h.run_steps(2);
@@ -150,14 +153,13 @@ fn reopening_restores_bookmark_expansion_without_editing_the_file() {
     assert_eq!(h.query_by_label("First child").is_some(), !first);
     assert!(!h.state().session.get(h.state().views[0].id).unwrap().dirty);
     let saved = h.state().settings_snapshot();
-    reopen(&mut h);
+    reopen(&mut h, None);
     assert_eq!(h.query_by_label("First child").is_some(), !first);
-    h.state_mut().apply_settings(&saved);
-    reopen(&mut h);
+    reopen(&mut h, Some(&saved));
     assert_eq!(h.query_by_label("First child").is_some(), !first);
     assert_eq!(h.query_by_label("Second child").is_some(), !first);
     h.state_mut().restore_last_view = false;
-    reopen(&mut h);
+    reopen(&mut h, None);
     assert_eq!(h.query_by_label("First child").is_some(), first);
 }
 
