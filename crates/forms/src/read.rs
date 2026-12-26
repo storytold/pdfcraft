@@ -522,6 +522,19 @@ pub fn form_reads_on_this_thread() -> usize {
 }
 
 pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
+    enumerate_tracking(doc, None)
+}
+
+/// The ancestors that actually passed their entries to `field`, outermost first. For a move
+/// without a `/Parent` chain, use the same first visit as the reader, even for a field listed
+/// both in `/Fields` and among its parent's kids.
+pub(super) fn listing_path(doc: &Document, field: ObjRef) -> Vec<ObjRef> {
+    let mut path = Vec::new();
+    enumerate_tracking(doc, Some((field, &mut path)));
+    path
+}
+
+fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>) -> (Vec<Field>, usize) {
     let _ = FORM_READS.try_with(|n| n.set(n.get().saturating_add(1)));
     let af = acroform(doc);
     let mut page_of = std::collections::HashMap::new();
@@ -564,6 +577,7 @@ pub(crate) fn enumerate(doc: &Document) -> (Vec<Field>, usize) {
         widgets: std::collections::HashSet::new(),
         roots: listed_roots.iter().copied().collect(),
         path: Vec::new(),
+        track,
         by_parent,
         scripts: script_budget(),
         values: DecodeBudget::new(MAX_VALUE_BYTES, 0),
@@ -649,8 +663,10 @@ fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<Obj
 
 /// What one reading of the form's fields has used: the field and widget dictionaries read, the
 /// script budget their actions share, and the budget their value streams share.
-struct Seen {
+struct Seen<'a> {
     fields: std::collections::HashSet<ObjRef>,
+    /// Only for `listing_path`: the field whose first visit records its ancestors.
+    track: Option<(ObjRef, &'a mut Vec<ObjRef>)>,
     /// A widget belongs to the first field that lists it, however often it is listed.
     widgets: std::collections::HashSet<ObjRef>,
     /// The fields `/Fields` lists: root fields, with no ancestors (ISO 32000-2 §12.7.3, Table 224).
@@ -696,6 +712,11 @@ fn walk(
 ) {
     if depth > 64 || !seen.fields.insert(r) {
         return;
+    }
+    if let Some((field, path)) = &mut seen.track
+        && *field == r
+    {
+        path.extend_from_slice(&seen.path);
     }
     let obj = doc.get(r);
     let Some(d) = obj.as_dict() else { return };
