@@ -926,9 +926,18 @@ impl Session {
             }
         } else {
             for l in &mut info.layers {
-                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id) {
+                // A layer keeps the choice made on it unless its file default was edited: then it shows
+                // the new default.
+                if let Some(old) = doc.info.layers.iter().find(|o| o.id == l.id)
+                    && old.initial == l.initial
+                {
                     l.visible = old.visible;
                 }
+            }
+            // The renderer is told the shown states too, or the page would follow the file and the
+            // eye not.
+            if !doc.config.layers.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+                doc.config.layers = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
             }
         }
         note_warnings(&mut info.warnings, &doc.xfa_warnings);
@@ -1019,7 +1028,8 @@ fn carry_renumbered_layer_choices(old: &[pdfcraft_render::Layer], new: &mut [pdf
         let nth = seen.entry(layer.name.as_str()).or_insert(0);
         let counterpart = old.iter().filter(|o| o.name == layer.name).nth(*nth);
         *nth += 1;
-        layer.visible = counterpart.map_or(layer.initial, |o| o.visible);
+        // As elsewhere: the choice made on a layer stands unless its file default was edited.
+        layer.visible = counterpart.filter(|o| o.initial == layer.initial).map_or(layer.initial, |o| o.visible);
     }
 }
 

@@ -654,6 +654,14 @@ impl Session {
         self.split(id, &pdfcraft_organize::SplitBy::Before(cuts))
     }
 
+    /// The properties a layer of document `id` states, the layer named by object number and
+    /// generation as the inspection lists it. Reading a layer does not depend on the page tree.
+    pub fn layer_properties(&self, id: DocId, layer: (u32, u16)) -> Result<pdfcraft_layers::LayerProperties, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let cos = doc.editor.as_ref().map(|e| &e.cos).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+        Ok(pdfcraft_layers::properties(cos, pdfcraft_cos::ObjRef::new(layer.0, layer.1))?)
+    }
+
     /// The document's object model, for copying its pages out: refused when its page tree is not
     /// the one shown ([`crate::document::Document::check_page_tree`]).
     fn cos(&self, id: DocId) -> Result<&pdfcraft_cos::Document, EditError> {
