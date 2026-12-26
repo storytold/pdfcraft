@@ -1590,6 +1590,9 @@ pub(crate) fn on_changes(
     exited: &mut Vec<String>,
 ) -> Result<(), String> {
     let mut r = Runner::new(doc, tpl, run, OPEN_BUDGET_MS);
+    use pdfcraft_xfa::model::ValidationMessaging;
+    let mut failures = 0;
+    let mut combined = String::new();
     // Each field's value once its scripts have run, for a later mention of the same field.
     let mut done: HashMap<String, Vec<String>> = HashMap::new();
     for name in names {
@@ -1632,12 +1635,28 @@ pub(crate) fn on_changes(
         for ev in r.events_of(&som, "validate") {
             let Some(o) = r.run(&ev, &value)? else { continue };
             if (o.result_bool == Some(false) || o.error.is_some()) && !value.trim().is_empty() {
-                r.alert(crate::js::Message::plain(ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"))));
+                failures += 1;
+                let message = || ev.message.clone().unwrap_or_else(|| format!("{name}: the value is not valid"));
+                match tpl.validation_messaging {
+                    ValidationMessaging::None => {}
+                    ValidationMessaging::First if failures > 1 => {}
+                    ValidationMessaging::Together if failures > MAX_ALERTS_PER_EVENT => r.dropped_output += 1,
+                    ValidationMessaging::Together => {
+                        if !combined.is_empty() {
+                            combined.push('\n');
+                        }
+                        combined.push_str(&message());
+                    }
+                    ValidationMessaging::First | ValidationMessaging::Individually => r.alert(crate::js::Message::plain(message())),
+                }
             }
         }
         if let Some(f) = r.fields().get(name) {
             done.insert(name.clone(), f.value.clone());
         }
+    }
+    if !combined.is_empty() {
+        r.alert(crate::js::Message::plain(combined));
     }
     r.calculates()?;
     r.finish().map(|_| ())

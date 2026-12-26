@@ -910,8 +910,19 @@ pub struct PageArea {
     pub occur_min: usize,
 }
 
+/// How to show validation failures from one operation (XFA 3.3, p. 386).
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub enum ValidationMessaging {
+    #[default]
+    Individually,
+    Together,
+    First,
+    None,
+}
+
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
+    pub validation_messaging: ValidationMessaging,
     pub root: Subform,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.

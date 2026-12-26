@@ -10699,6 +10699,34 @@ fn a_page_master_script_of_a_page_gone_does_not_hide_the_form() {
     }
 }
 
+#[test]
+fn xfa_validation_messaging_only_groups_validation_failures() {
+    let qty = "Quantity must be 100 or less";
+    for (mode, expected) in [
+        ("other", vec![qty, "Price"]),
+        ("allMessagesIndividually", vec![qty, "Price"]),
+        (" allMessagesTogether ", vec!["Quantity must be 100 or less\nPrice"]),
+        ("firstMessageOnly", vec![qty]),
+        ("noMessages", vec![]),
+    ] {
+        let template = pdfcraft_xfa::fixtures::scripted_template()
+            .replace("<template xmlns=", &format!("<config><common><validationMessaging>{mode}</validationMessaging></common></config><template xmlns="))
+            .replace("<integer>5</integer></value></field>", r#"<integer>5</integer></value>
+            <validate><script contentType="application/x-javascript">xfa.host.messageBox("ran"); false</script><message><text name="scriptTest">Price</text></message></validate></field>"#);
+        let mut s = Session::new();
+        let id = s.open("form.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        s.take_js_output(id);
+        let edits =
+            ["qty", "price"].into_iter().map(|name| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("200".into()) }).collect();
+        s.apply(id, Edit::Batch { label: "Fill".into(), edits }).unwrap();
+        let out = s.take_js_output(id);
+        let alerts: Vec<_> = out.alerts.iter().map(|a| a.text.as_str()).collect();
+        assert_eq!(alerts.iter().filter(|a| **a == "ran").count(), 1, "{mode}: {out:?}");
+        assert_eq!(alerts.into_iter().filter(|a| *a != "ran").collect::<Vec<_>>(), expected, "{mode}");
+        assert_eq!(field_text(&s, id, "price"), "200");
+    }
+}
+
 /// An XFA form's scripts initialize, calculate, validate, show subforms and add and remove rows,
 /// with undo and save/reopen.
 #[test]

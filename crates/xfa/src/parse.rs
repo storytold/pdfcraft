@@ -8,7 +8,7 @@ use crate::XfaError;
 use crate::model::{
     Access, Anchor, Area, Border, BreakMode, Caption, ChoiceList, Color, Common, Corner, Draw, Edge, ExclGroup, Field, FontSpec, HAlign, Layout,
     Margin, Node, Occur, PageArea, PageRole, PageSet, ParaSpec, Paragraph, Placement, Presence, Prop, Props, Rect, RichText, Run, Script, Stroke,
-    Subform, Template, Traversal, Ui, VAlign, Value,
+    Subform, Template, Traversal, Ui, VAlign, ValidationMessaging, Value,
 };
 
 /// Deepest element nesting followed (templates are shallow; hostile ones are not).
@@ -1425,7 +1425,16 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
+    // Only the configuration packet can choose how failures are displayed.
+    let config = (root.tag_name().name() == "xdp").then(|| child(root, "config")).flatten();
+    let messaging = config.and_then(|c| child(c, "common")).and_then(|c| child(c, "validationMessaging")).and_then(|m| m.text());
     let mut tpl = Template {
+        validation_messaging: match messaging.map(str::trim) {
+            Some("allMessagesTogether") => ValidationMessaging::Together,
+            Some("firstMessageOnly") => ValidationMessaging::First,
+            Some("noMessages") => ValidationMessaging::None,
+            _ => ValidationMessaging::Individually,
+        },
         root: root_sf,
         page_roles,
         embedded,

@@ -108,6 +108,9 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   (preSign first, so what it changes is signed too). Every generated copy of a page-master button resolves
   its own PDF field to the shared XFA click script, so clicking an early copy works as well
   as the last, including through `js_run` and after save/reopen.
+  When fields change together, `config/common/validationMessaging` controls how the engine
+  reports validation script failures (individually, together, first only or silently).
+  Scripts still run and can show their own messages in all four modes.
   While this XFA layout is active, the engine does not
   initialize Acrobat JavaScript with the PDF container's document-level scripts (including
   non-XFA-viewer warnings). They stay available for inspection and saving; explicit console
