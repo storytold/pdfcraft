@@ -292,6 +292,7 @@ impl PdfCraftApp {
             _ => Vec::new(),
         };
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
+        let generation_before = self.session.get(id).map(|d| d.edit_generation());
         match self.session.apply(id, edit.clone()) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return Ok(()) };
@@ -309,6 +310,8 @@ impl PdfCraftApp {
                     // Only a new drawing waits on its raster; any other edit may remove or move it.
                     view.session.comments.settling.clear();
                 }
+                let only_comments = comment_page(&edit).is_some();
+                view.session.measure.edit_applied(&edit, generation_before.filter(|_| only_comments), doc.edit_generation());
                 view.session.signature_drag.committed(&edit, doc.edit_generation());
                 view.session.move_background.committed(&edit, doc.edit_generation());
                 view.session.text_background.committed(&edit);
@@ -383,6 +386,7 @@ impl PdfCraftApp {
                 if let Some(view) = self.views.get_mut(i) {
                     // A drawing whose annotation wasn't added must not stay painted.
                     view.session.comments.drawings_refused();
+                    view.session.measure.settling.retain(|f| f.saved);
                     if matches!(&edit, Edit::EditPageImage { change, .. } if !matches!(change, pdfcraft_engine::ImageEdit::Arrange(_))) {
                         view.session.image_selection = None;
                     }
@@ -2046,6 +2050,7 @@ fn places_fill_text(edit: &Edit, draft: &crate::fill_sign::TypeBox) -> bool {
 fn comment_page(edit: &Edit) -> Option<usize> {
     match edit {
         Edit::AddAnnotation(a) => Some(a.page),
+        Edit::AddMeasurement(m) => Some(m.page),
         Edit::DeleteAnnotation { page, .. }
         | Edit::SetAnnotationContents { page, .. }
         | Edit::ReplyToAnnotation { page, .. }

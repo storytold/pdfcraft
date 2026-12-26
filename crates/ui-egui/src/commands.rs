@@ -307,7 +307,7 @@ impl PdfCraftApp {
                 if let Some(i) = active {
                     let doc = self.views[i].id;
                     if self.session.reset_layers(doc) {
-                        self.views[i].invalidate_content();
+                        self.views[i].invalidate_display();
                     }
                 }
             }
@@ -956,7 +956,7 @@ impl PdfCraftApp {
                     let id = self.views[i].id;
                     let hide = !self.session.get(id).is_some_and(|d| d.comments_hidden());
                     if self.session.set_hide_comments(id, hide) {
-                        self.views[i].invalidate_content();
+                        self.views[i].invalidate_display();
                     }
                 }
             }

@@ -1839,6 +1839,10 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             if placed.picture_revision == Some(craft::pages::ui::PageRevision { document, page }) {
                 if session.pending_edit.is_none() {
                     session.comments.page_rendered(placed.page);
+                    // Hidden comments leave the picture without it: it takes over only once they show again.
+                    if !cx.comments_hidden {
+                        session.measure.page_rendered(placed.page);
+                    }
                 }
                 session.move_background.page_received(placed.page);
                 session.text_background.page_received(placed.page);
@@ -1865,6 +1869,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let pointer = ui.input(|i| i.pointer.hover_pos().filter(|_| !i.pointer.any_down()));
         let hover = comments::Hover { pointer, redact: cx.redact_hover, pick, allowed: cx.allowed };
         comments::show(ui, body, session, cx.rotation, cx.info, cx.prefs, cx.tool, hover);
+        crate::measure_ui::show_finished(ui, &session.measure.settling, &map, body.rect);
     }
     if cx.calc_order {
         let hovered = match &parts_out.hovered {

@@ -1,4 +1,5 @@
 //! Measure objects: page-space clicks, live readings and persistent drawing scales.
+use crate::canvas::rulers::token_color;
 use crate::{LeftPanel, PdfCraftApp, QuickTool, comments::PageMap};
 use craft::behavior::{CancelReason, Cursor, CursorIcon, DisplayOrder, ItemSource, Selection, geometry::turn_to_45, kurbo};
 use craft::host::{
@@ -16,7 +17,7 @@ use craft::ui::{
     notices::Notice,
     pickers::{Select, UnitSelect},
     primitives::{Draw, PaintShape, StrokeWidth, TextRun, glyph},
-    runtime::env::UnitKind,
+    runtime::env::{Env, UnitKind},
     text::{NumberField, TextField},
 };
 use pdfcraft_engine::{
@@ -61,6 +62,17 @@ impl Tool {
 /// The snapping geometry of one page read by a queued job: (page, edit generation, geometry or why not).
 type PathsRead = (usize, u64, Result<measure::snap::Geometry, String>);
 
+/// A finished measurement, drawn from its points until its page's picture shows it (as a released pen stroke is).
+#[derive(Clone, Debug)]
+pub(crate) struct Finished {
+    page: usize,
+    tool: Tool,
+    points: Vec<Point>,
+    label: String,
+    /// It is in the document, so a picture of the page from now on shows it.
+    pub(crate) saved: bool,
+}
+
 pub struct MeasureView {
     pub points: Vec<Point>,
     pub page: Option<usize>,
@@ -95,6 +107,8 @@ pub struct MeasureView {
     reads: Option<JobQueue<(), PathsRead>>,
     /// The (page, edit generation) whose snapping geometry `reads` is reading.
     pending_read: Option<(usize, u64)>,
+    /// The finished measurements their pages' pictures don't show yet.
+    pub(crate) settling: Vec<Finished>,
     /// Saved measurements per edit generation, for the panel.
     listing: Option<(u64, Result<measure::Listing, String>)>,
     /// The pointer's page, point (user space) and snap kind at its last hover or press. It lives here, not on the tool: the
@@ -131,6 +145,7 @@ impl Default for MeasureView {
             paths: None,
             reads: None,
             pending_read: None,
+            settling: Vec::new(),
             listing: None,
             hover: None,
             hover_at: None,
@@ -238,6 +253,29 @@ impl MeasureView {
         self.reading = None;
         self.scale = None;
     }
+
+    /// `edit` was applied, taking the document to generation `now`. With `before`, the generation it was applied to, it
+    /// touched only comments: the drawing is as it was read then, and needs no reading again.
+    pub(crate) fn edit_applied(&mut self, edit: &Edit, before: Option<u64>, now: u64) {
+        if let Some(before) = before {
+            let read = self.paths.as_mut().map(|(_, generation, _)| generation);
+            let reading = self.pending_read.as_mut().map(|(_, generation)| generation);
+            for generation in read.into_iter().chain(reading).filter(|g| **g == before) {
+                *generation = now;
+            }
+        }
+        if matches!(edit, Edit::AddMeasurement(_)) {
+            self.settling.iter_mut().for_each(|f| f.saved = true);
+        } else {
+            // Any other edit may move or remove it.
+            self.settling.clear();
+        }
+    }
+
+    /// A picture of `page` as it is now is on screen, and shows the measurements saved on it.
+    pub(crate) fn page_rendered(&mut self, page: usize) {
+        self.settling.retain(|f| f.page != page || !f.saved);
+    }
 }
 /// Snaps `point` to the page's drawn geometry (endpoints, midpoints, intersections, paths),
 /// recording in `state` why it couldn't when the content is too complex or unreadable.
@@ -293,9 +331,10 @@ fn load_paths(state: &mut MeasureView, doc: &Document, page: usize) -> bool {
     }
     // One read at a time, each being a whole page: one of another page or edit is let finish, and
     // its answer dropped.
-    if state.pending_read.is_some() {
+    // (An edit that left the drawing as it was moved the read's generation on: `edit_applied`.)
+    if let Some((read_page, read_generation)) = state.pending_read {
         let Some(done) = state.reads.as_ref().and_then(|queue| queue.try_recv()) else { return false };
-        let (read_page, read_generation, answer) = done.result;
+        let (.., answer) = done.result;
         state.pending_read = None;
         if current(read_page, read_generation) {
             state.paths = Some((read_page, read_generation, answer));
@@ -448,7 +487,35 @@ impl<'a> MeasureTool<'a> {
     }
 
     fn finish(&mut self, page: usize) {
-        finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
+        let made = finish(self.view, &mut self.edit, self.doc, page, self.tool, &self.author, self.units);
+        if made && let Some(Edit::AddMeasurement(m)) = &self.edit {
+            let label = measure::reading(m.kind, &m.points, &m.scale).map(|r| r.label).unwrap_or_default();
+            self.view.settling.push(Finished { page, tool: self.tool, points: m.points.clone(), label, saved: false });
+        }
+    }
+}
+
+/// The finished measurements their pages' pictures don't show yet, whatever tool runs now.
+pub(crate) fn show_finished(ui: &egui::Ui, finished: &[Finished], pages: &PageMap<'_>, view: egui::Rect) {
+    if finished.is_empty() {
+        return;
+    }
+    let env = Env::of(ui);
+    let color = token_color(env.tokens.color.accent.solid.0);
+    let stroke = egui::Stroke::new(env.tokens.stroke.medium, color);
+    let painter = ui.painter_at(view);
+    for f in finished {
+        let line: Vec<egui::Pos2> = f.points.iter().filter_map(|&p| pages.to_screen(f.page, pages.to_doc(f.page, p))).collect();
+        if let Some(&last) = line.last() {
+            painter.text(
+                last + egui::Vec2::splat(env.tokens.space.gap.inline),
+                egui::Align2::LEFT_TOP,
+                &f.label,
+                egui::TextStyle::Body.resolve(ui.style()),
+                color,
+            );
+        }
+        painter.add(if f.tool == Tool::Area { egui::Shape::closed_line(line, stroke) } else { egui::Shape::line(line, stroke) });
     }
 }
 
@@ -608,7 +675,16 @@ impl CanvasTool for MeasureTool<'_> {
     }
 }
 
-fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, page: usize, tool: Tool, author: &str, units: crate::units::Unit) {
+/// Finish the measurement in progress. Whether it made an edit.
+fn finish(
+    state: &mut MeasureView,
+    pending: &mut Option<Edit>,
+    doc: &Document,
+    page: usize,
+    tool: Tool,
+    author: &str,
+    units: crate::units::Unit,
+) -> bool {
     if tool == Tool::Calibrate {
         if let [a, b] = state.points.as_slice() {
             let a = doc.measurement_to_view(page, *a);
@@ -618,25 +694,25 @@ fn finish(state: &mut MeasureView, pending: &mut Option<Edit>, doc: &Document, p
             }
         }
         state.cancel();
-        return;
+        return false;
     }
     let minimum = if tool == Tool::Area { 3 } else { 2 };
     if state.points.len() < minimum {
         state.error = Some(crate::i18n::fmt(tl!("This measurement needs at least {n} points."), &[("n", &minimum.to_string())]));
-        return;
+        return false;
     }
-    if let Some(scale) = state.scale.clone() {
-        *pending = Some(Edit::AddMeasurement(NewMeasurement {
-            page,
-            kind: tool.kind(),
-            points: state.points.clone(),
-            scale,
-            style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
-            label: state.label.clone(),
-            author: author.into(),
-        }));
-        state.cancel();
-    }
+    let Some(scale) = state.scale.clone() else { return false };
+    *pending = Some(Edit::AddMeasurement(NewMeasurement {
+        page,
+        kind: tool.kind(),
+        points: state.points.clone(),
+        scale,
+        style: Style { color: [0.0, 0.47, 0.84], ..Style::default() },
+        label: state.label.clone(),
+        author: author.into(),
+    }));
+    state.cancel();
+    true
 }
 
 /// The unit select's entry for a page unit.

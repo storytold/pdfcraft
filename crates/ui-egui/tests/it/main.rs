@@ -63,6 +63,7 @@ mod link_actions;
 mod links;
 mod macos_localizations;
 mod marks;
+mod measuring;
 mod min_window;
 mod object_properties;
 mod object_selection;

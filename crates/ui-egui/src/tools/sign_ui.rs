@@ -674,7 +674,7 @@ impl PdfCraftApp {
     pub fn apply_trusted_certificates(&mut self, certs: Vec<Certificate>) {
         self.session.set_trusted_certificates(certs);
         for view in &mut self.views {
-            view.invalidate_content();
+            view.invalidate_display();
         }
     }
 
@@ -697,7 +697,7 @@ impl PdfCraftApp {
             return;
         }
         for view in self.views.iter_mut().filter(|v| drawing.contains(&v.id)) {
-            view.invalidate_content();
+            view.invalidate_display();
         }
     }
 

@@ -249,7 +249,7 @@ pub fn page_origin_and_scale(page_rect: Rect, page_size_pt: (f32, f32), view_rot
 }
 
 /// Converts an RGBA theme token value (`craft::theme::Rgba.0`) into an `egui::Color32`.
-fn token_color([r, g, b, a]: [u8; 4]) -> Color32 {
+pub(crate) fn token_color([r, g, b, a]: [u8; 4]) -> Color32 {
     Color32::from_rgba_unmultiplied(r, g, b, a)
 }
 
