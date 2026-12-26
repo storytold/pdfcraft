@@ -756,8 +756,8 @@ impl PdfCraftApp {
         discard: &[Hidden],
         destination: Option<String>,
     ) {
-        // What's typed in a form field is part of the document (#166).
-        if !self.commit_form_typing(ctx) {
+        // What's typed in a form field or open text box is part of the document (#166).
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
         if self.optimize_run.is_some() {
@@ -1012,6 +1012,25 @@ mod tests {
         jobs.run_all();
         let done = app.optimize_jobs.try_recv().expect("the optimization reported its outcome");
         assert!(matches!(done.result, Err(EditError::Cancelled)), "the worker must observe the cancellation");
+    }
+
+    /// A text box still being typed is in the optimized copy.
+    #[test]
+    fn an_optimized_copy_has_the_text_box_still_being_typed() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let host = craft::host::Host::builder(craft::host::AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).jobs(jobs.clone()).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        let ctx = egui::Context::default();
+        app.open_bytes(&ctx, "notes.txt", None, b"hello".to_vec()).unwrap();
+        let (i, id) = app.active_ids().unwrap();
+        let style = crate::content_ui::default_style();
+        app.views[i].session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, [20.0, 200.0, 220.0, 220.0], "Typed".into(), style));
+        app.run_optimize(&ctx, id, OptimizeKind::Advanced, &Settings::default(), &[], None);
+        jobs.run_all();
+        let (copy, _) = app.optimize_jobs.try_recv().expect("the optimization reported its outcome").result.unwrap();
+        let mut renderer = pdfcraft_render::PageRenderer::new(copy, Default::default());
+        let request = pdfcraft_render::RenderRequest { page: 0, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+        assert!(renderer.render(request).text.unwrap().plain_text().contains("Typed"));
     }
 
     /// Runs an optimization of `pdf` to `dest` on `jobs`, pressing Cancel once the job has made and

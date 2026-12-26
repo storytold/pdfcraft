@@ -237,6 +237,31 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
     assert_eq!(tpl.page_roles, vec![("sheet".to_string(), PageRole::Number), ("sheets".to_string(), PageRole::Count)]);
 }
 
+#[test]
+fn uri_embeds_only_read_fields_in_the_same_document() {
+    let layout = |refs: &str| {
+        let body = format!(
+            r#"<field name="answer" id="answer" presence="hidden"><value><text>Yes</text></value></field>
+            <draw w="4in" h="1in"><value><exData contentType="text/html">
+            <body xmlns="http://www.w3.org/1999/xhtml" xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/">
+            <p>Start {refs} end</p></body></exData></value></draw>"#
+        );
+        layout_xml(&one_area_form(r#"layout="tb""#, &body)).unwrap()
+    };
+    for reference in ["#answer", ".#answer"] {
+        let form = layout(&format!(r#"<span d:embedType="uri" d:embed="{reference}"/>"#));
+        assert!(texts(&form.pages[0]).concat().contains("Yes"), "{reference}");
+        assert!(form.warnings.is_empty(), "{:?}", form.warnings);
+    }
+    // A relative document name can coincide with a local field id.
+    let form = layout(
+        r###"<span d:embedType="uri" d:embed="answer"/><span d:embedType="uri" d:embed="other#answer"/><span d:embedType="uri" d:embed="##answer"/>"###,
+    );
+    let shown = texts(&form.pages[0]).concat();
+    assert!(shown.contains("Start") && shown.contains("end") && !shown.contains("Yes"), "{shown}");
+    assert_eq!(form.warnings.iter().filter(|w| w.contains("URI")).count(), 1);
+}
+
 /// An embedded sheet number is the page's own on every page, not a constant 1, and the sheet
 /// count is the number of pages.
 #[test]
@@ -1814,6 +1839,25 @@ fn a_date_is_read_from_the_data_in_its_data_picture() {
     let by = |n: &str| all.iter().find(|w| w.name == n).unwrap_or_else(|| panic!("no widget {n}"));
     assert_eq!(by("due").value.as_deref(), Some("10/18/2026"));
     assert_eq!(by("when").value.as_deref(), Some("10/18/2026"), "no data picture: the data holds ISO");
+}
+
+#[test]
+fn non_interactive_date_defaults_follow_the_display_picture() {
+    let shown = |date: &str, display: &str, bind: &str| {
+        let field = format!(
+            r#"<field name="due" access="nonInteractive" w="3in" h="0.4in">
+            <ui><dateTimeEdit/><picture>date{{MM/DD/YYYY}}</picture></ui>
+            <value><date>{date}</date></value>{display}{bind}</field>"#
+        );
+        let xdp = one_area_form(r#"layout="tb""#, &field);
+        texts(&layout_xml(&xdp).unwrap().pages[0]).concat()
+    };
+    let display = "<format><picture>date{DD.MM.YYYY}</picture></format>";
+    let bind = r#"<bind match="once"><picture>date{DDMMYYYY}</picture></bind>"#;
+    assert_eq!(shown("2026-10-18", display, bind), "18.10.2026");
+    assert_eq!(shown("20261018", display, r#"<bind match="none"/>"#), "18.10.2026");
+    assert_eq!(shown("20261018", "", bind), "10/18/2026");
+    assert_eq!(shown("pending", display, bind), "pending");
 }
 
 /// A non-interactive field is drawn as text, but it is still bound: it shows its data, not
