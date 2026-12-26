@@ -543,6 +543,32 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
+/// Form data methods with no script implementation. A form can catch the error
+/// and choose a fallback. Never inspect a path or invoke an options getter here.
+fn install_unavailable_data_methods(ctx: &mut Context) -> JsResult<()> {
+    for (name, arity) in [
+        ("importAnFDF", 1),
+        ("importAnXFDF", 1),
+        ("importTextData", 2),
+        ("importXFAData", 1),
+        ("exportAsFDF", 6),
+        ("exportAsFDFStr", 6),
+        ("exportAsXFDF", 5),
+        ("exportAsXFDFStr", 5),
+        ("exportAsText", 3),
+        ("exportXFAData", 3),
+    ] {
+        let call = NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let message = format!("PdfCraft does not support Doc.{name}");
+            let exception = super::JsNativeError::error().with_message(message).into_opaque(ctx);
+            exception.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(exception.into()))
+        });
+        ctx.register_global_callable(JsString::from(name), arity, call)?;
+    }
+    Ok(())
+}
+
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let globals: [(&str, usize, NativeFunction); 15] = [
@@ -565,6 +591,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
+    install_unavailable_data_methods(ctx)?;
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 
