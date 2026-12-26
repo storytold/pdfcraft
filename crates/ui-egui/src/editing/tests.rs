@@ -824,6 +824,7 @@ fn a_text_box_takes_over_the_look_and_place_another_view_gave_its_text() {
         assert_eq!((theirs.text.as_str(), theirs.size), (text, 20.0));
 
         let id = app.views[other].id;
+        assert_eq!(app.commit_typing_in(&ctx, id), text == "B", "words typed there stop the first try");
         assert!(app.commit_typing_in(&ctx, id));
         let now = added_text(&app, 1);
         assert!(now.rect.iter().zip(theirs.rect).all(|(a, b)| (a - b).abs() < 1.0e-3), "{:?} is not {:?}", now.rect, theirs.rect);
@@ -856,6 +857,7 @@ fn a_text_box_keeps_its_rows_alignments_unless_another_view_picked_others() {
         update_text(&mut app, &ctx, tab, 1, AddedText { text: theirs.into(), align, aligns: their_rows, ..item });
 
         let id = app.views[other].id;
+        assert_eq!(app.commit_typing_in(&ctx, id), theirs == text, "words typed there stop the first try");
         assert!(app.commit_typing_in(&ctx, id));
         let now = added_text(&app, 1);
         assert_eq!((now.text.as_str(), now.align, now.aligns), (mine, align, expected));
@@ -889,6 +891,60 @@ fn a_look_set_in_a_refused_text_box_outlives_another_views_restyle() {
     assert!(app.commit_typing_in(&ctx, id));
     let now = added_text(&app, 1);
     assert_eq!((now.text.as_str(), now.size, now.align), ("Same", 30.0, TextAlign::Right));
+}
+
+/// An alignment picked in a box whose text can't be written, and which the page has too, is no longer the
+/// box's own: the one the other view picks after it wins.
+#[test]
+fn an_alignment_the_page_has_too_gives_way_to_a_later_one() {
+    use pdfcraft_engine::{AddedText, TextAlign};
+    let (left, center, right) = (TextAlign::Left, TextAlign::Center, TextAlign::Right);
+    // Picked there too, or put back in the box to what the page has.
+    for (picked, theirs) in [(vec![right], vec![right, center]), (vec![right, left], vec![center])] {
+        let ctx = egui::Context::default();
+        let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+        retype(&mut app, other, 1, "\u{4e2d}");
+        for align in picked {
+            let style = AddedText { align, ..added_text(&app, 1) };
+            app.restyle_draft(&ctx, other, style);
+        }
+        for align in theirs {
+            let text = AddedText { align, ..added_text(&app, 1) };
+            update_text(&mut app, &ctx, tab, 1, text);
+        }
+        app.views[other].session.content.draft.as_mut().expect("the box stays open").text = "Mine".into();
+        let id = app.views[other].id;
+        assert!(app.commit_typing_in(&ctx, id));
+        assert_eq!((added_text(&app, 1).text.as_str(), added_text(&app, 1).align), ("Mine", center));
+    }
+}
+
+/// Undo in a box takes back its typing, not the alignment another view gave its rows meanwhile.
+#[test]
+fn undo_in_a_text_box_keeps_the_alignment_another_view_picked() {
+    use craft::text::ui::editor::EditKind;
+    use pdfcraft_engine::{AddedText, TextAlign};
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    let item = AddedText { text: "A\nB".into(), aligns: vec![None, Some(TextAlign::Right)], ..added_text(&app, 1) };
+    update_text(&mut app, &ctx, tab, 1, item.clone());
+    retype(&mut app, other, 1, "A\nB");
+    let edit = |app: &mut crate::PdfCraftApp, kind: EditKind, text: &str| {
+        let draft = app.views[other].session.content.draft.as_mut().unwrap();
+        draft.text = text.into();
+        draft.history.record(kind, crate::edit_text_ui::Typed::of(text.into(), None, draft.style.aligns.clone()));
+    };
+    edit(&mut app, EditKind::Typed, "A\nBx");
+    let centred = vec![None, Some(TextAlign::Center)];
+    update_text(&mut app, &ctx, tab, 1, AddedText { aligns: centred.clone(), ..item });
+    edit(&mut app, EditKind::Pasted, "A\nBxy");
+
+    app.active = Some(other);
+    for text in ["A\nBx", "A\nB"] {
+        app.undo(&ctx);
+        let draft = app.views[other].session.content.draft.as_ref().expect("the box stays open");
+        assert_eq!((draft.text.as_str(), &draft.style.aligns), (text, &centred));
+    }
 }
 
 /// A size picked in the box and written to the page is the page's: the size the other view picks after
@@ -979,6 +1035,100 @@ fn a_queued_save_stops_when_the_other_pane_retyped_the_open_text() {
     assert_eq!(added_texts(&app), ["A", "B", "Theirs"]);
     assert_eq!(app.views[tab].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"));
     assert_eq!(app.active, Some(tab), "the box stays in front");
+    let id = app.views[tab].id;
+    assert!(app.commit_typing_in(&ctx, id), "that Save was the one that stops");
+    assert_eq!(added_texts(&app), ["A", "B", "Mine"]);
+}
+
+/// Another view's typing on the text of an open box is found as the views are brought up to date. Save, a click
+/// away or putting the tool down then stops once and says so, as when it is found while saving.
+#[test]
+fn a_box_stops_once_for_words_another_view_typed_before_it_was_applied() {
+    use pdfcraft_engine::{AddedContent, AddedText, Edit};
+    let ctx = egui::Context::default();
+    for way in ["save", "click away", "tool put down"] {
+        for queued in [false, true] {
+            let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+            retype(&mut app, tab, 1, "Mine");
+            let theirs = AddedText { text: "Theirs".into(), ..added_text(&app, 1) };
+            if queued {
+                app.active = Some(tab);
+                app.views[other].session.pending_edit = Some(Edit::UpdateContent { page: 0, index: 1, content: AddedContent::Text(theirs) });
+                assert!(app.process_pending_edits(&ctx), "no Save waits for it");
+            } else {
+                update_text(&mut app, &ctx, other, 1, theirs);
+            }
+            assert!(!app.posted_notices.is_empty(), "the user is told at once");
+            app.posted_notices.clear();
+            app.settle_panes(&ctx);
+            assert!(app.posted_notices.is_empty(), "and not again while nothing is applied");
+
+            app.active = Some(tab);
+            let id = app.views[tab].id;
+            for (applied, text) in [(false, "Theirs"), (true, "Mine")] {
+                let went_in = match way {
+                    "save" => app.commit_typing_in(&ctx, id),
+                    "click away" => {
+                        let added = app.session.get(id).unwrap().added().to_vec();
+                        let session = &mut app.views[tab].session;
+                        session.pending_edit = session.content.queue_draft(&added);
+                        app.process_pending_edits(&ctx)
+                    }
+                    _ => app.close_text_editors(&ctx, tab, id),
+                };
+                assert_eq!(went_in, applied, "{way}, queued: {queued}");
+                assert_eq!(added_texts(&app), ["A", text, "C"], "{way}, queued: {queued}");
+                assert_eq!(app.posted_notices.is_empty(), applied, "the stop says why");
+                let left = app.views[tab].session.content.draft.as_ref().map(|d| d.text.as_str());
+                assert_eq!(left, (!applied).then_some("Mine"));
+                app.posted_notices.clear();
+            }
+        }
+    }
+}
+
+/// A comment saved by the click that closes the box goes in, even when the box's text stops.
+#[test]
+fn a_comment_queued_with_a_text_that_stops_is_kept() {
+    use pdfcraft_engine::{AddedText, Edit, NewAnnotation, Shape, Style, rect_quad};
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    retype(&mut app, tab, 1, "Mine");
+    let theirs = AddedText { text: "Theirs".into(), ..added_text(&app, 1) };
+    update_text(&mut app, &ctx, other, 1, theirs);
+    app.active = Some(tab);
+    let id = app.views[tab].id;
+    let added = app.session.get(id).unwrap().added().to_vec();
+    let shape = Shape::Redact { quads: vec![rect_quad([10.0, 140.0, 90.0, 180.0])], overlay: String::new(), look: Default::default() };
+    let comment = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+    let session = &mut app.views[tab].session;
+    let text = session.content.queue_draft(&added).unwrap();
+    session.pending_edit = Some(Edit::Batch { label: "Edit comment".into(), edits: vec![text, Edit::AddAnnotation(comment)] });
+    assert!(!app.process_pending_edits(&ctx), "the text stops");
+    assert_eq!(added_texts(&app), ["A", "Theirs", "C"]);
+    assert_eq!(app.session.get(id).unwrap().redaction_marks(), 1, "the comment is in the document");
+    assert_eq!(app.views[tab].session.content.draft.as_ref().map(|d| d.text.as_str()), Some("Mine"));
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!(added_texts(&app), ["A", "Mine", "C"]);
+}
+
+/// Words the other view typed and took back before the box is applied are no reason to stop.
+#[test]
+fn a_box_does_not_stop_for_words_the_other_view_took_back() {
+    use pdfcraft_engine::AddedText;
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    let item = added_text(&app, 1);
+    retype(&mut app, tab, 1, "Mine");
+    for text in ["Theirs", "Theirs too"] {
+        update_text(&mut app, &ctx, other, 1, AddedText { text: text.into(), ..item.clone() });
+    }
+    app.posted_notices.clear();
+    update_text(&mut app, &ctx, other, 1, item);
+    assert!(app.posted_notices.is_empty(), "nothing to tell");
+    let id = app.views[tab].id;
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!(added_texts(&app), ["A", "Mine", "C"]);
 }
 
 /// Added text retyped or emptied in its box is asked about before its view closes.
@@ -1023,6 +1173,7 @@ fn a_text_box_follows_its_page_when_the_other_view_moves_or_deletes_it() {
         assert_eq!(place(&app), Some((0, None, "Typed".into())));
         let notices = crate::notices::texts(&mut app, &ctx);
         assert!(notices.iter().any(|n| n.contains("The page you were typing on was removed")), "the user is told: {notices:?}");
+        assert!(!app.commit_typing_in(&ctx, id), "the first try stops");
         assert!(app.commit_typing_in(&ctx, id));
         assert_eq!(added_texts(&app), ["Typed"]);
     }

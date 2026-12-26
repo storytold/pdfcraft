@@ -224,10 +224,11 @@ impl TypingHistory {
         true
     }
 
-    /// An alignment was picked: the alignments of the texts the box showed are stale, and a step
-    /// follows the edit on the current ones instead, so Undo never takes back the pick.
-    pub(crate) fn pick_align(&mut self) {
+    /// An alignment was picked, and the box's rows have `aligns` now: the alignments of the texts the box
+    /// showed are stale, and a step follows the edit on the current ones instead, so Undo never takes back the pick.
+    pub(crate) fn pick_align(&mut self, aligns: &[Option<pdfcraft_engine::TextAlign>]) {
         self.seen.clear();
+        self.current.aligns = aligns.to_vec();
     }
 
     /// Whether an Undo would change the box.
@@ -1678,7 +1679,7 @@ mod tests {
         edit(&mut history, &mut now, EditKind::Deleted, "A\nC");
         // An alignment picked for the first row, with no typing.
         now.aligns = vec![Some(Right), Some(Right)];
-        history.pick_align();
+        history.pick_align(&now.aligns);
         let picked = now.aligns.clone();
         assert!(history.step(&mut now, Step::Undo));
         assert_eq!(now.text, "A\nB\nC");

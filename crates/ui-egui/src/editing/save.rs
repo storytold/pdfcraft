@@ -661,11 +661,26 @@ impl PdfCraftApp {
         }
     }
 
+    /// Runs `run` on the added text of each view of document `id`.
+    fn each_text_box(&mut self, id: DocId, run: impl Fn(&mut crate::content_ui::ContentView, &pdfcraft_engine::Document)) {
+        let Some(doc) = self.session.get(id) else { return };
+        for view in self.views.iter_mut().filter(|view| view.id == id) {
+            run(&mut view.session.content, doc);
+        }
+    }
+
     /// The document `id` was written as `bytes`: it is saved now, under `path` when it takes a new
     /// file. Returns `true` unless reopening the written bytes failed.
     fn finish_save(&mut self, ctx: &egui::Context, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> bool {
         let old_path = self.session.get(id).and_then(|d| d.path.clone());
-        match self.session.mark_saved(id, bytes, path.clone()) {
+        // An open text box knows its page and item by their objects, which a file written in full numbers again. In the
+        // browser one can be opened while the user is asked where to save.
+        self.each_text_box(id, |content, doc| {
+            content.follow_item(doc);
+        });
+        let marked = self.session.mark_saved(id, bytes, path.clone());
+        self.each_text_box(id, crate::content_ui::ContentView::renumbered);
+        match marked {
             Ok(()) => {
                 if let Some(new) = path {
                     self.move_export_folder(old_path.as_deref().map(Path::new), PathBuf::from(new));
@@ -742,6 +757,54 @@ mod delivery_tests {
         assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::AddAnnotation(mark)));
         assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
         assert_eq!(app.views[0].redactions_applied, previous + 1);
+    }
+
+    /// In the browser a text box can be opened while the user is asked where to save. The file written in full has
+    /// other object numbers: what is typed after that still goes in the box's own text, on its own page.
+    #[test]
+    fn a_text_box_opened_during_a_full_save_keeps_its_page_and_text() {
+        use crate::content_ui::{TextDraft, default_style};
+        use pdfcraft_engine::{AddedContent, AddedText, Edit};
+        for (page, expected) in [(0, ["Typed", "B"]), (1, ["A", "Typed"])] {
+            let ctx = egui::Context::default();
+            let mut app = app();
+            for at in [1, 2] {
+                assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at, width: 200.0, height: 300.0 }));
+            }
+            // The objects after the first page's get lower numbers once it is left out of the file.
+            assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+            for (page, text) in ["A", "B"].into_iter().enumerate() {
+                let text = AddedText { rect: [20.0, 200.0, 180.0, 220.0], text: text.into(), ..default_style() };
+                assert!(app.apply_edit(&ctx, Edit::AddText { page, text }));
+            }
+            app.split_tab(&ctx, 0, false);
+            app.active = Some(0);
+            let id = app.views[0].id;
+            let snapshot = app.delivery_snapshot(id, app.session.save_full_bytes(id).unwrap()).unwrap();
+
+            let doc = app.session.get(id).unwrap();
+            let (before, items) = (doc.page_objects().unwrap(), doc.added().to_vec());
+            let AddedContent::Text(text) = &items[page].content else { panic!("{items:?}") };
+            let draft = TextDraft::of_item(page, 0, items[page].obj, text).on_page_of(doc);
+            for view in &mut app.views {
+                view.session.content.draft = Some(draft.clone());
+            }
+            assert!(app.finish_delivery(&ctx, snapshot, None));
+            let doc = app.session.get(id).unwrap();
+            let now = doc.page_objects().unwrap();
+            assert!(before.iter().zip(&now).all(|(a, b)| a != b), "the save numbers the pages again: {before:?}, {now:?}");
+            assert_ne!(doc.added()[page].obj, items[page].obj, "and the texts");
+            app.settle_panes(&ctx);
+            assert!(app.views[1].session.content.draft.is_none(), "the other view starts afresh, and nothing was typed there");
+
+            app.views[0].session.content.draft.as_mut().expect("the box stays open").text = "Typed".into();
+            assert!(app.commit_typing_in(&ctx, id), "page {page}");
+            let texts = app.session.get(id).unwrap().added().iter().map(|added| match &added.content {
+                AddedContent::Text(text) => (added.page, text.text.clone()),
+                other => panic!("{other:?}"),
+            });
+            assert_eq!(texts.collect::<Vec<_>>(), [(0, expected[0].to_string()), (1, expected[1].to_string())]);
+        }
     }
 
     #[test]

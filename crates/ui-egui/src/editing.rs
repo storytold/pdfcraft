@@ -579,6 +579,9 @@ impl PdfCraftApp {
     /// stays open) while it holds text the standard fonts can't draw, or text that couldn't be
     /// applied: it is shown, never lost.
     pub(crate) fn close_text_editors(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
+        if !self.follow_text_box(i, id, true) {
+            return false;
+        }
         let Some(view) = self.views.get_mut(i) else { return true };
         if let Some(c) = view.session.content.blocked() {
             view.session.content.hold_blocked();
@@ -774,10 +777,12 @@ impl PdfCraftApp {
         let opened = !modal && self.modal_open();
         self.active = Some(i);
         let mut followed = true;
+        // With nothing waiting to run after it, the next Save or click away is what stops for a box.
+        let waiting = self.views[i].pending_action.is_some();
         if generation(self) != before {
             for j in 0..self.views.len() {
                 if j != k && self.views.get(j).is_some_and(|v| v.id == id) {
-                    followed &= self.follow_text_box(j, id);
+                    followed &= self.follow_text_box(j, id, waiting);
                 }
             }
         }
@@ -1531,12 +1536,22 @@ impl PdfCraftApp {
         }
     }
 
+    /// Takes the edit queued on tab `i`. When it puts in the text of the box `queued`, which another view changed
+    /// since, that text is left out once and the user is told, as Save does; what is queued with it still goes in.
+    fn take_pending_edit(&mut self, i: usize, queued: Option<&mut crate::content_ui::QueuedText>) -> Option<Edit> {
+        let edit = self.views.get_mut(i)?.session.pending_edit.take()?;
+        let Some(queued) = queued.filter(|queued| queued.included_in(&edit)) else { return Some(edit) };
+        let Some(lost) = queued.take_conflict() else { return Some(edit) };
+        self.notify_item_lost(lost);
+        queued.taken_out_of(edit)
+    }
+
     /// The pass's own edit. With `reopen` false (a field tool was chosen) a refused typed value is not put back in
     /// the focus: an editor open on another field stays as it is.
     fn apply_pass_edit(&mut self, ctx: &egui::Context, i: usize, reopen: bool) -> bool {
-        let queued_text = self.views.get_mut(i).and_then(|v| v.session.content.queued.take());
+        let mut queued_text = self.views.get_mut(i).and_then(|v| v.session.content.queued.take());
         let text_placement = self.views.get_mut(i).and_then(|v| v.session.fill_text_placement.take());
-        let Some(edit) = self.views.get_mut(i).and_then(|v| v.session.pending_edit.take()) else {
+        let Some(edit) = self.take_pending_edit(i, queued_text.as_mut()) else {
             self.finish_fill_text_placement(ctx, i, text_placement, false, false);
             return self.finish_queued_text(i, queued_text, false);
         };
@@ -1749,7 +1764,7 @@ impl PdfCraftApp {
     fn commit_typing_of_tab(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
         // An earlier tab's commit may have moved this one's item or page. The box follows before anything
         // here can refuse: this tab then stays the active one, which `sync_views` doesn't bring up to date.
-        if !self.follow_text_box(i, id) {
+        if !self.follow_text_box(i, id, true) {
             self.active = Some(i);
             return false;
         }
@@ -1809,14 +1824,18 @@ impl PdfCraftApp {
     }
 
     /// Points tab `i`'s open text box at its item again after another view of document `id` changed
-    /// the page (#10971). False, having told the user, when that view took the item or its page away:
-    /// what was typed is still in the box, and goes in the next time it is applied.
-    fn follow_text_box(&mut self, i: usize, id: pdfcraft_engine::DocId) -> bool {
+    /// the page (#10971), and tells the user when that view retyped the item or took it or its page away.
+    /// With `applying`, the box is about to be applied: false when that view did so since the last attempt, now
+    /// or when the views were brought up to date. What was typed is still in the box, and goes in the next time.
+    fn follow_text_box(&mut self, i: usize, id: pdfcraft_engine::DocId, applying: bool) -> bool {
         let Some(doc) = self.session.get(id) else { return true };
         let Some(view) = self.views.get_mut(i) else { return true };
-        let Some(lost) = view.session.content.follow_item(doc) else { return true };
+        let content = &mut view.session.content;
+        let found = content.follow_item(doc);
+        let lost = if applying { content.draft.as_mut().and_then(crate::content_ui::TextDraft::take_conflict) } else { found };
+        let Some(lost) = lost else { return true };
         self.notify_item_lost(lost);
-        false
+        !applying
     }
 
     /// Says why the text typed in a box was not applied, and what applying it again does.
@@ -1839,7 +1858,7 @@ impl PdfCraftApp {
     /// click-away. Save does that first, so the typed text is in the file instead of being left
     /// open on the screen (#3496).
     fn commit_open_text_edits(&mut self, ctx: &egui::Context, i: usize, id: pdfcraft_engine::DocId) -> bool {
-        if !self.follow_text_box(i, id) {
+        if !self.follow_text_box(i, id, true) {
             return false;
         }
         let Some(doc) = self.session.get(id) else { return true };

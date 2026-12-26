@@ -98,6 +98,9 @@ pub struct TextDraft {
     seen: AddedText,
     /// An alignment was picked in the box and is not on the page yet.
     align_picked: bool,
+    /// What another view did to the box's text and no attempt to apply the box has stopped for yet
+    /// ([`TextDraft::take_conflict`]), and the words the page had before.
+    conflict: Option<(ItemLost, String)>,
     /// Display space.
     pub rect: [f64; 4],
     pub text: String,
@@ -138,6 +141,7 @@ impl TextDraft {
             pages: Vec::new(),
             seen: style.clone(),
             align_picked: false,
+            conflict: None,
             rect,
             text,
             style,
@@ -197,9 +201,15 @@ impl TextDraft {
         let picked = now.align != seen.align || now.aligns != carried_aligns(&seen, &now.text);
         if picked && !self.align_picked {
             (self.style.align, self.style.aligns) = (now.align, carried_aligns(now, &self.text));
-            self.history.pick_align();
+            self.history.pick_align(&self.style.aligns);
         }
+        self.align_picked &= !self.has_alignment_of(now);
         self.follow_rect(now.rect);
+    }
+
+    /// Whether the box's rows are aligned as those of its item, `now`.
+    fn has_alignment_of(&self, now: &AddedText) -> bool {
+        self.style.align == now.align && self.style.aligns == carried_aligns(now, &self.text)
     }
 
     /// Puts the box where its item is now, `now`. A box that grew with its typing stays as wide.
@@ -228,11 +238,13 @@ impl TextDraft {
     pub(crate) fn restyle(&mut self, style: AddedText) {
         self.align_picked |= style.align != self.style.align || style.aligns != self.style.aligns;
         self.style = AddedText { text: std::mem::take(&mut self.style.text), rect: self.style.rect, ..style };
+        self.align_picked &= !self.has_alignment_of(&self.seen);
     }
 
     /// The page has `now`, which the open box wrote there itself. The aligns stay those of the text in the box.
     pub(crate) fn written(&mut self, now: AddedText) {
         self.align_picked = false;
+        self.conflict = None;
         self.seen = now.clone();
         self.style = AddedText { aligns: std::mem::take(&mut self.style.aligns), ..now };
     }
@@ -240,6 +252,12 @@ impl TextDraft {
     /// Typing the page doesn't have yet: Undo takes it back in the box before touching the document.
     pub(crate) fn has_unapplied_typing(&self) -> bool {
         self.text != self.style.text
+    }
+
+    /// What another view did to the box's text, for the first attempt to apply the box since: it stops and says so,
+    /// and the next one goes through. `None` when nothing typed is left to apply.
+    pub(crate) fn take_conflict(&mut self) -> Option<ItemLost> {
+        self.conflict.take().map(|(lost, _)| lost).filter(|_| self.has_unapplied_typing())
     }
 
     /// The box as the history records it.
@@ -338,6 +356,23 @@ impl QueuedText {
         *edit == self.edit || matches!(edit, Edit::Batch { edits, .. } if edits.iter().any(|e| self.included_in(e)))
     }
 
+    /// `edit` without the box's own; `None` when nothing is left.
+    pub(crate) fn taken_out_of(&self, edit: Edit) -> Option<Edit> {
+        match edit {
+            edit if edit == self.edit => None,
+            Edit::Batch { label, edits } => {
+                let edits: Vec<Edit> = edits.into_iter().filter_map(|edit| self.taken_out_of(edit)).collect();
+                (!edits.is_empty()).then_some(Edit::Batch { label, edits })
+            }
+            edit => Some(edit),
+        }
+    }
+
+    /// [`TextDraft::take_conflict`] of the closed box.
+    pub(crate) fn take_conflict(&mut self) -> Option<ItemLost> {
+        self.draft.take_conflict()
+    }
+
     pub(crate) fn restore(mut self, cv: &mut ContentView) {
         self.draft.focus = true;
         cv.selected = self.draft.index.map(|index| (self.draft.page, index));
@@ -380,9 +415,9 @@ impl ContentView {
     /// the page: a deletion moves the items after it, and the old index names another one (#10971).
     /// Pages that move take their boxes along, and the box takes over the item's new place and look.
     ///
-    /// `Some` when what was typed no longer belongs where it was going, for the caller to stop and
-    /// say so. The text stays in its box, which is then ready to be applied again. A box with
-    /// nothing typed in it closes instead, so the page stays as the other view left it.
+    /// `Some` when what was typed no longer belongs where it was going, for the caller to say so. The
+    /// text stays in its box, and the next attempt to apply it stops once ([`TextDraft::take_conflict`]).
+    /// A box with nothing typed in it closes instead, so the page stays as the other view left it.
     pub(crate) fn follow_item(&mut self, doc: &Document) -> Option<ItemLost> {
         let d = self.draft.as_mut()?;
         let typed = d.has_unapplied_typing();
@@ -396,7 +431,7 @@ impl ContentView {
         if was.is_some() && self.selected == was {
             self.selected = found.map(|(index, _)| (d.page, index));
         }
-        let lost = match found {
+        let (lost, before) = match found {
             Some((index, now)) => {
                 d.index = Some(index);
                 d.follow_look(now);
@@ -405,25 +440,40 @@ impl ContentView {
                 }
                 if now.text.trim_end() == d.text.trim_end() {
                     // The page has what was typed: only spaces at the end differ, which are not saved.
+                    d.conflict = None;
                     if d.look_is_on_page(now) {
                         (d.style.text, d.rect) = (d.text.clone(), now.rect);
                     }
                     return None;
                 }
-                d.style.text.clone_from(&now.text);
-                ItemLost::Retyped
+                let before = std::mem::replace(&mut d.style.text, now.text.clone());
+                let before = d.conflict.take().map_or(before, |(_, text)| text);
+                if before == now.text {
+                    // The other view took its words back before the box was applied.
+                    return None;
+                }
+                (ItemLost::Retyped, before)
             }
             None => {
                 (d.index, d.item) = (None, None);
                 d.style.text.clear();
-                if page_kept { ItemLost::Deleted } else { ItemLost::PageRemoved }
+                (if page_kept { ItemLost::Deleted } else { ItemLost::PageRemoved }, String::new())
             }
         };
         if !typed || (lost != ItemLost::Retyped && d.text.trim().is_empty()) {
             self.draft = None;
             return None;
         }
+        d.conflict = Some((lost, before));
         Some(lost)
+    }
+
+    /// The document was written in full, which can give its pages and items other object numbers: the open box, which
+    /// [`Self::follow_item`] pointed at its place just before, takes the new ones.
+    pub(crate) fn renumbered(&mut self, doc: &Document) {
+        let Some(d) = self.draft.as_mut() else { return };
+        d.pages = doc.page_objects().unwrap_or_default();
+        d.item = d.index.and_then(|index| on_page(doc.added(), d.page).get(index).map(|(_, added)| added.obj));
     }
 
     /// Whether Done ended the box since the last call; the page body goes back to Select then.
