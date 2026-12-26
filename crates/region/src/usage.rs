@@ -142,10 +142,27 @@ impl Walk<'_> {
     /// A form or a tiling pattern is content; a picture or a gradient is not.
     fn stream(&mut self, entry: &Object, holder: Holder) {
         let Some(r) = entry.as_ref() else { return };
-        if let Object::Stream(s) = &*self.doc.get(r)
-            && is_content(self.doc, s)
-        {
-            self.work.push((r, holder));
+        if let Object::Stream(s) = &*self.doc.get(r) {
+            if is_content(self.doc, s) {
+                self.work.push((r, holder));
+            } else {
+                self.image_colour(&s.dict, holder);
+            }
+        }
+    }
+
+    /// A picture names its colour space in the resources of what draws it: a name there, or one
+    /// inside an array (the base of an indexed space).
+    fn image_colour(&mut self, image: &Dict, holder: Holder) {
+        let Some(space) = image.get(b"ColorSpace").map(|c| self.doc.resolve(c)) else { return };
+        let mut wanted: Vec<Vec<u8>> = Vec::new();
+        match &*space {
+            Object::Name(n) => wanted.push(n.to_vec()),
+            Object::Array(items) => wanted.extend(items.iter().filter_map(|i| self.doc.resolve(i).as_name().map(<[u8]>::to_vec))),
+            _ => {}
+        }
+        if let Some((_, known)) = self.found.get_mut(&holder) {
+            known.used.extend(wanted.into_iter().map(|n| (b"ColorSpace".as_slice(), n)));
         }
     }
 

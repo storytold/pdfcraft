@@ -61,8 +61,13 @@ fn holds_text(operand: &Object) -> bool {
 /// that is never closed counts as one unless something is painted after it.
 pub(super) fn undrawn_blocks(ops: &[Op]) -> HashSet<usize> {
     let (mut open, mut undrawn) = (Vec::new(), HashSet::new());
+    // Whether a path is under construction: painting none paints nothing.
+    let mut path = false;
     for op in ops {
         match op.op.as_slice() {
+            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" => path = true,
+            b"n" => path = false,
+            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if !std::mem::take(&mut path) => {}
             b"BDC" | b"BMC" => {
                 open.push(op.span.start);
                 undrawn.insert(op.span.start);
@@ -231,6 +236,7 @@ fn mask_problem(doc: &Document, scope: &mut Scope<'_>, resources: &Dict, group: 
     if out.error.is_some() || out.vertical || out.dropped_codes || out.ambiguous || out.unparsed {
         return UNREADABLE;
     }
-    let cut = report.glyphs + report.images_removed + report.images_cleared + report.forms_removed;
-    (cut > 0).then_some("a soft mask draws text or pictures outside the area, which can't be cut out of it")
+    // Text standing in for what is drawn stays in the group as it is, so it can't be left unplaced.
+    let cut = report.glyphs + report.images_removed + report.images_cleared + report.forms_removed + report.replacement_text;
+    (cut > 0).then_some("a soft mask draws text or pictures outside the area, or holds text standing in for them, which can't be cut out of it")
 }

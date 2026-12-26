@@ -448,3 +448,52 @@ fn resources_inherited_from_the_page_tree_stay_with_what_draws_with_them() {
     assert!(contains(&saved, "INSIDEWORD") && contains(&saved, "Helvetica"));
     assert!(!contains(&saved, "FARSECRET"));
 }
+
+#[test]
+fn replacement_text_around_a_paint_with_no_path_does_not_stay() {
+    let span = "/Span << /ActualText (EMPTYSECRET) >> BDC";
+    let words = "BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET";
+    for paint in ["f", "S", "B", "b*", "n f"] {
+        let saved = cut(page_with(&format!("{words} {span} {paint} EMC"), "", &[]));
+        assert!(!contains(&saved, "EMPTYSECRET"), "`{paint}` with no path paints nothing, so its words have nothing to stand for");
+        assert!(contains(&saved, "INSIDEWORD"), "{paint}");
+    }
+    let kept = cut(page_with(&format!("{span} 30 280 20 20 re f EMC"), "", &[]));
+    assert!(contains(&kept, "EMPTYSECRET"), "a path that is painted keeps its words");
+}
+
+#[test]
+fn replacement_text_in_a_soft_mask_that_cannot_be_cleaned_refuses_the_export() {
+    let group = "/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Group << /S /Transparency /CS /DeviceGray >>";
+    let state = ("<< /SMask << /S /Luminosity /G 8 0 R >> >>", "");
+    let mask = "/Span << /ActualText (MASKSECRET) >> BDC EMC 30 280 50 50 re f";
+    let page = open(page_with("/G gs 30 280 100 60 re f", "/ExtGState << /G 7 0 R >>", &[state, (group, mask)]));
+    assert!(extract_region(&page, 0, AREA).is_err());
+}
+
+#[test]
+fn a_form_field_drawn_by_the_cleanup_is_counted_as_flattened() {
+    let src = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] /DA (0 g /Helv 12 Tf) >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>")
+        .stream("", "0 0 1 rg 30 100 40 40 re f")
+        .obj("<< /Type /Annot /Subtype /FreeText /Rect [10 10 150 40] /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F 4 >>")
+        .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
+        .build();
+    let (_, report) = extract_region(&open(src), 0, AREA).unwrap();
+    assert!(report.flatten_error.is_some(), "{report:?}");
+    assert_eq!((report.flattened, report.annotations_dropped), (1, 1), "{report:?}");
+}
+
+#[test]
+fn a_picture_that_stays_keeps_the_colour_space_it_names() {
+    let image = ("/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /CS1 /BitsPerComponent 8", "AB");
+    let resources = "/XObject << /Im 7 0 R >> /ColorSpace << /CS1 /DeviceGray /CS2 /DeviceRGB >>";
+    let (out, _) = extract_region(&open(page_with("q 80 0 0 80 30 280 cm /Im Do Q", resources, &[image])), 0, AREA).unwrap();
+    let page = pdfcraft_model::page_at(&out, 0).unwrap();
+    let res = out.resolve(page.dict.get(b"Resources").unwrap());
+    let spaces = res.as_dict().and_then(|d| d.get(b"ColorSpace")).map(|c| out.resolve(c));
+    let spaces = spaces.as_deref().and_then(Object::as_dict).expect("the colour spaces stay");
+    assert!(spaces.contains(b"CS1") && !spaces.contains(b"CS2"), "only the one a picture names stays");
+}
