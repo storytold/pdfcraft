@@ -429,18 +429,18 @@ fn simple_glyph(
     remap_mac: bool,
 ) -> Option<skrifa::GlyphId> {
     let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
-    let character = unicode.encoding.get(&code).and_then(|t| only_char(t));
+    // WinAnsi 0xA0 and MacRoman 0xCA read as spaces (ISO 32000-1 Annex D.2), but the renderer
+    // looks up `nbspace` in both cmaps. A `/Differences` entry names its own glyph.
+    let character = match unicode.encoding.get(&code).and_then(|t| only_char(t)) {
+        Some(' ') if remap_mac && matches!(code, 0xA0 | 0xCA) && !unicode.differences.contains(&code) => Some('\u{a0}'),
+        other => other,
+    };
     if let Some(glyph) = found(character.and_then(|c| charmap.map(c))) {
         return Some(glyph);
     }
     let cmap = cmap?;
     let offsets = [0, 0xF000, 0xF100, 0xF200];
     if remap_mac && let Some(c) = character {
-        // ISO 32000 Annex D also encodes the space as WinAnsi 0xA0 and MacRoman 0xCA, and that code
-        // "shall signify a nonbreaking space", which Mac OS Roman keeps at 0xCA. A `/Differences`
-        // name there says itself which glyph it means.
-        let base_second_space = matches!(code, 0xA0 | 0xCA) && !unicode.differences.contains(&code);
-        let c = if c == ' ' && base_second_space { '\u{a0}' } else { c };
         return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o)));
     }
     offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))

@@ -2434,6 +2434,31 @@ fn mac_roman_only_subset_looks_each_space_code_up_at_its_own_position() {
     }
 }
 
+/// Only the Unicode subtable has a space glyph. Neither Mac Roman 0xCA nor a `post` name can supply it.
+fn mixed_space_subset(base: &str, space: u16) -> Metrics {
+    let program = sfnt_with_cmaps(&[(1, 0, mac_format6(&[(0x41, 1)])), (3, 1, format4_cmap(&[(space, 2)]))]);
+    simple_with_program(program, 32, Some(Object::name(base)))
+}
+
+#[test]
+fn mixed_cmap_subset_does_not_credit_the_second_space_for_u0020() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0x20);
+        assert_eq!(m.encode(" "), Some(vec![0x20]));
+        assert_eq!(m.text_of(second).as_deref(), Some(" "));
+        assert!(!m.has_glyph(second), "{base} {second:#04x} needs nbspace, not space");
+    }
+}
+
+#[test]
+fn mixed_cmap_subset_finds_the_second_space_at_u00a0() {
+    for (base, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let m = mixed_space_subset(base, 0xA0);
+        assert!(!m.has_glyph(0x20));
+        assert_eq!(m.encode(" "), Some(vec![second]), "{base} keeps nbspace");
+    }
+}
+
 #[test]
 fn mac_roman_only_lookup_keeps_unicode_and_symbol_controls() {
     let full = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();

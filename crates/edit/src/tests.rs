@@ -18982,8 +18982,8 @@ fn census_retains_images_drawn_by_tiling_patterns_with_indirect_types() {
     assert!(payload_after_delete(&mut doc, PRIVATE), "an indirect pattern type still draws its image");
 }
 
-/// A Macintosh Roman (1, 0) format 6 cmap over codes 0..=255.
-fn mac_format6_cmap(entries: &[(u8, u16)]) -> Vec<u8> {
+/// A Macintosh Roman (1, 0) format 6 subtable over codes 0..=255.
+fn mac_format6(entries: &[(u8, u16)]) -> Vec<u8> {
     let be16 = |out: &mut Vec<u8>, n: u16| out.extend_from_slice(&n.to_be_bytes());
     let mut ids = [0u16; 256];
     for &(code, gid) in entries {
@@ -18996,22 +18996,21 @@ fn mac_format6_cmap(entries: &[(u8, u16)]) -> Vec<u8> {
     for id in ids {
         be16(&mut sub, id);
     }
-    let mut cmap = Vec::new();
-    be16(&mut cmap, 0);
-    be16(&mut cmap, 1);
-    be16(&mut cmap, 1);
-    be16(&mut cmap, 0);
-    cmap.extend_from_slice(&12u32.to_be_bytes());
-    cmap.extend(sub);
-    cmap
+    sub
 }
 
-/// The bundled JetBrains Mono program with its Unicode cmap replaced by a Mac-only one.
 fn mac_only_mono_program(entries: &[(u8, u16)]) -> Vec<u8> {
+    let mut cmap: Vec<u8> = [0u16, 1, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+    cmap.extend_from_slice(&12u32.to_be_bytes());
+    cmap.extend(mac_format6(entries));
+    mono_program(cmap)
+}
+
+/// The bundled JetBrains Mono program with its cmap replaced.
+fn mono_program(cmap: Vec<u8>) -> Vec<u8> {
     let mut bytes = include_bytes!("../../../assets/fonts/JetBrainsMono-Regular.ttf").to_vec();
     let count = u16::from_be_bytes(bytes[4..6].try_into().unwrap()) as usize;
     let entry = (0..count).map(|i| 12 + i * 16).find(|i| &bytes[*i..*i + 4] == b"cmap").unwrap();
-    let cmap = mac_format6_cmap(entries);
     let offset = bytes.len() as u32;
     bytes[entry + 8..entry + 12].copy_from_slice(&offset.to_be_bytes());
     bytes[entry + 12..entry + 16].copy_from_slice(&(cmap.len() as u32).to_be_bytes());
@@ -19028,6 +19027,10 @@ fn mac_only_mono_page(entries: &[(u8, u16)], content: &str) -> Document {
 
 /// A synthetic one-line page whose `/F1` is the non-symbolic WinAnsi TrueType subset `program`.
 fn mono_subset_page(program: Vec<u8>, content: &str) -> Document {
+    mono_subset_page_with_encoding(program, content, Object::name("WinAnsiEncoding"))
+}
+
+fn mono_subset_page_with_encoding(program: Vec<u8>, content: &str, encoding: Object) -> Document {
     let mut doc = text_page(content);
     let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &program)));
     let descriptor = Dict::from_iter([
@@ -19043,7 +19046,7 @@ fn mono_subset_page(program: Vec<u8>, content: &str) -> Document {
         (b"FirstChar".to_vec(), Object::Int(0)),
         (b"LastChar".to_vec(), Object::Int(255)),
         (b"Widths".to_vec(), Object::Array(vec![Object::Int(600); 256])),
-        (b"Encoding".to_vec(), Object::name("WinAnsiEncoding")),
+        (b"Encoding".to_vec(), encoding),
         (b"FontDescriptor".to_vec(), Object::Dict(descriptor)),
     ]);
     let p = pdfcraft_model::pages(&doc)[0].obj;
@@ -19121,4 +19124,32 @@ fn typing_a_space_uses_a_space_glyph_kept_only_at_mac_roman_0xca() {
     let (space, second) = ([101.0, 585.0, 129.0, 650.0], [130.0, 585.0, 158.0, 650.0]);
     assert_eq!(ink_in(&doc, space), 0, "no .notdef box, and no letter pulled into the space");
     assert_eq!(ink_in(&doc, second), ink_in(&kept_at_0x20, second));
+}
+
+#[test]
+fn typing_a_space_in_a_mixed_cmap_subset_with_code_32_reassigned() {
+    // JetBrains Mono: Mac Roman keeps only A. The (3, 1) format 4 subtable has just one
+    // mapping to the space glyph, and there are no `post` names to rescue the other space.
+    for (space, expected) in [(0x20u16, &b"AA"[..]), (0xA0, &b"A\xA0A"[..])] {
+        let mac = mac_format6(&[(0x41, 1)]);
+        let mut cmap: Vec<u8> = [0u16, 2, 1, 0].into_iter().flat_map(u16::to_be_bytes).collect();
+        cmap.extend(20u32.to_be_bytes());
+        cmap.extend([0, 3, 0, 1]);
+        cmap.extend((20 + mac.len() as u32).to_be_bytes());
+        cmap.extend(mac);
+        let unicode = [4, 32, 0, 4, 4, 1, 0, space, 0xFFFF, 0, space, 0xFFFF, 821 - space, 1, 0, 0];
+        cmap.extend(unicode.into_iter().flat_map(u16::to_be_bytes));
+        let encoding = Dict::from_iter([
+            (b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding")),
+            (b"Differences".to_vec(), Object::Array(vec![Object::Int(32), Object::name("B")])),
+        ]);
+        let program = without_glyph_names(mono_program(cmap));
+        let mut doc = mono_subset_page_with_encoding(program, "BT /F1 48 Tf 72 600 Td (AA) Tj ET", Object::Dict(encoding));
+        assert_eq!(text::replace_line(&mut doc, 0, 0, "A A").unwrap().substituted, None);
+        let doc = reopen(&doc);
+        let lines = text::text_lines(&doc, 0).unwrap();
+        assert_eq!((lines[0].text.as_str(), lines[0].font.as_str()), ("A A", "F1"));
+        let shown: Vec<_> = shown_codes(&doc).into_iter().flat_map(|(_, bytes)| bytes).collect();
+        assert_eq!(shown, expected, "U+{space:04X}: use a positioning gap unless the subset keeps nbspace");
+    }
 }
