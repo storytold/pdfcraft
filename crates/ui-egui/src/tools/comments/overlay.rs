@@ -48,6 +48,8 @@ pub(crate) fn show(
     let all = bridge::annotations(info, &map, QuickTool::Select, hover.allowed);
     let reached = bridge::annotations(info, &map, tool, hover.allowed);
     let markers = bridge::markers(info, &map, hover.pick.1);
+    // The gesture in flight, or in the frame of its release the move it made, not yet applied.
+    let live = session.comments.tool.in_flight().or_else(|| session.pending_edit.as_ref().and_then(|e| bridge::pending_move(e, &map)));
     let in_flight = session.comments.tool.in_flight();
     let selected: Vec<AnnotationId> = session
         .comments
@@ -57,7 +59,7 @@ pub(crate) fn show(
         .copied()
         .filter(|id| {
             let (page, index) = bridge::key_of(*id);
-            !(session.signature_drag.contains(page, index) && matches!(&in_flight, Some(AnnotationEdit::Move { ids, .. }) if ids.contains(id)))
+            !(session.signature_drag.contains(page, index) && matches!(&live, Some(AnnotationEdit::Move { ids, .. }) if ids.contains(id)))
         })
         .collect();
     let idle = in_flight.is_none() && session.comments.tool.drawing().is_empty() && !body.pass.is_some_and(|p| p.press.phase.is_press());
@@ -66,15 +68,25 @@ pub(crate) fn show(
         // The settling strokes are drawn by the overlay until their page is drawn again; their ids sit at the top of
         // the id space, which `id_of(page, index)` never reaches.
         let mut settling_ids = Vec::new();
-        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page).enumerate() {
+        // One moved before its page is drawn is shown by its drag layer once that is drawn, where it goes. Until then
+        // its body is painted from its points where the move takes it; its comment keeps its own frame and handles.
+        let layered = |s: &Settling| s.made.is_some_and(|made| session.signature_drag.shows_move(made));
+        let moving = live.as_ref().filter(|e| matches!(e, AnnotationEdit::Move { .. }));
+        for (n, s) in session.comments.settling.iter().filter(|s| s.page == page.page && !layered(s)).enumerate() {
             let id = bridge::id_of(page.page, u32::MAX as usize - n);
-            if let Some(a) = settling_annotation(s, prefs, id, &map) {
+            let moved = s.made.zip(moving).and_then(|((p, i), edit)| {
+                let own = settling_annotation(s, prefs, bridge::id_of(p, i), &map)?;
+                let mut a = own.edited(edit)?;
+                a.id = id;
+                Some(a)
+            });
+            if let Some(a) = moved.or_else(|| settling_annotation(s, prefs, id, &map)) {
                 settling_ids.push(id);
                 on_page.push(a);
             }
         }
         let mut overlay = AnnotationOverlay::new(tl!("Comments"), &on_page, &selected).bodies(BodyPaint::Only(&settling_ids));
-        if let Some(edit) = &in_flight {
+        if let Some(edit) = &live {
             overlay = overlay.live(edit);
         }
         overlay.show_at(ui, body.rect);

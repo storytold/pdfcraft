@@ -99,6 +99,7 @@ mod scan_clean;
 mod script_noop;
 mod scrollbars;
 mod search_position;
+mod shape_hand_back;
 mod show_boxes;
 mod side_panels;
 mod signing;

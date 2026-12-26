@@ -461,6 +461,14 @@ fn engine(info: &DocInfo, page: usize, index: usize) -> Option<&Annotation> {
     info.annotations.iter().find(|a| a.page == page && a.index == index)
 }
 
+/// The move of one comment a released gesture made, not yet applied, as the framework's in-flight move. The overlay
+/// paints it as it paints a move in flight, so in the frame of a release the comment is where it went, frame and
+/// handles included.
+pub(super) fn pending_move(edit: &Edit, map: &PageMap<'_>) -> Option<AnnotationEdit> {
+    let Edit::MoveAnnotation { page, index, dx, dy } = edit else { return None };
+    Some(AnnotationEdit::Move { ids: vec![id_of(*page, *index)], delta: map.to_doc(*page, [*dx, *dy]) - map.to_doc(*page, [0.0, 0.0]) })
+}
+
 /// Whether the in-flight `edit` moves, resizes or reshapes the annotation `id`.
 fn targets(edit: &AnnotationEdit, id: AnnotationId) -> bool {
     match edit {

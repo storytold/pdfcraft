@@ -6,7 +6,7 @@ use craft::review::ui::{AnnotateTool, CommentsPanelState, NoteDrafts};
 use super::bridge::{self, PageMap};
 use super::geometry::{frame, is_markup};
 use super::tool::PastePlacement;
-use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect};
+use super::{Annotation, CommentPrefs, CommentTool, DocInfo, Edit, PageXform, Pos2, Rect, Shape};
 
 /// The user's login name, which Acrobat uses as the default comment author.
 pub(super) fn login_name() -> String {
@@ -71,6 +71,23 @@ pub(crate) struct Settling {
     /// then a raster is of the document without it (in full screen the edit is applied the frame
     /// after the release, and a raster already on its way can arrive in between).
     pub committed: bool,
+    /// The comment it became, once its annotation is in the document.
+    pub made: Option<(usize, usize)>,
+}
+
+/// Whether `tool` draws comments of `shape`'s kind.
+fn drawn_by(shape: &Shape, tool: CommentTool) -> bool {
+    use CommentTool as T;
+    matches!(
+        (shape, tool),
+        (Shape::Rectangle { .. }, T::Rectangle)
+            | (Shape::Oval { .. }, T::Oval)
+            | (Shape::Line { .. }, T::Line | T::Arrow)
+            | (Shape::Polygon { .. }, T::Polygon | T::Cloud)
+            | (Shape::PolyLine { .. }, T::PolyLine)
+            | (Shape::Ink { .. }, T::Ink)
+            | (Shape::FreehandHighlight { .. }, T::FreehandHighlight)
+    )
 }
 
 /// Longest a released drawing stays painted without its page raster, and how many are kept.
@@ -91,7 +108,7 @@ impl CommentView {
         if self.settling.len() >= SETTLE_MAX {
             self.settling.remove(0);
         }
-        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false });
+        self.settling.push(Settling { page, tool, points: points.to_vec(), since: now, committed: false, made: None });
     }
 
     /// How many released drawings are still painted from their points (waiting for a raster).
@@ -105,10 +122,26 @@ impl CommentView {
         self.settling.retain(|s| s.page != page || !s.committed);
     }
 
-    /// The edit adding the released drawings was applied: rasters from now on draw them.
-    pub(crate) fn drawings_committed(&mut self) {
-        for s in &mut self.settling {
-            s.committed = true;
+    /// `edit` was applied. The one adding a released drawing: rasters from now on draw it. A move of the comment it
+    /// became takes it along until its page is drawn, and a move of another comment leaves it; any other edit may
+    /// remove or change it, so it goes.
+    pub(crate) fn drawings_after(&mut self, edit: &Edit, info: &DocInfo) {
+        match edit {
+            Edit::AddAnnotation(new) => {
+                let made =
+                    info.annotations.iter().filter(|a| a.page == new.page && a.subtype != "Popup").map(|a| a.index).max().map(|i| (new.page, i));
+                // Only a drawing its tool could have made: a note posted from a panel in the same pass is not it.
+                for s in self.settling.iter_mut().filter(|s| !s.committed && s.page == new.page && drawn_by(&new.shape, s.tool)) {
+                    s.committed = true;
+                    s.made = made;
+                }
+            }
+            Edit::MoveAnnotation { page, index, dx, dy } => {
+                for s in self.settling.iter_mut().filter(|s| s.made == Some((*page, *index))) {
+                    s.points.iter_mut().for_each(|p| *p = [p[0] + dx, p[1] + dy]);
+                }
+            }
+            _ => self.settling.clear(),
         }
     }
 
