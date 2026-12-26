@@ -296,6 +296,17 @@ fn sheet_roles_are_read_from_formcalc_and_from_any_ready_script() {
     );
 }
 
+/// A page-number field in a prototype a leader or trailer names is found like any other.
+#[test]
+fn sheet_roles_are_read_from_prototypes() {
+    let tpl = r#"<template><subform name="form" layout="tb">
+<proto><subform name="head" w="2in" h="0.3in"><field id="protoSheet" w="1in" h="0.2in"><ui><textEdit/></ui><event activity="ready" ref="$layout"><script contentType="application/x-javascript">this.rawValue = xfa.layout.sheet(this)+1</script></event></field></subform></proto>
+<subform name="body" layout="tb" w="7in"><overflow leader="head"/></subform>
+</subform></template>"#;
+    let (tpl, _) = parse(tpl).unwrap();
+    assert_eq!(tpl.page_roles, vec![("protoSheet".to_string(), PageRole::Number)]);
+}
+
 /// The data paths of embedded fields are the ones scripts write: a page area's field under the
 /// area, as master pages lay it out; a field in a repeating row by name, whatever its instance.
 #[test]
