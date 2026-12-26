@@ -614,6 +614,11 @@ impl Document {
         self.editor.as_ref().map(|e| pdfcraft_organize::initial_view(&e.cos)).unwrap_or_default()
     }
 
+    /// The document asks to be printed at actual size (`/PrintScaling /None`).
+    pub fn prints_without_scaling(&self) -> bool {
+        self.editor.as_ref().is_some_and(|e| pdfcraft_organize::prints_without_scaling(&e.cos))
+    }
+
     /// Refuses when the pages shown are not the pages the editor's page-tree walk finds
     /// (`pdfcraft_model::pages`): a damaged page tree that the viewer reads one way and the
     /// object model another. A page edit, Extract or Split names pages as they are shown and acts

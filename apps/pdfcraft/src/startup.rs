@@ -17,6 +17,8 @@ pub(super) struct Arguments {
     pub combine: bool,
     pub new_window: bool,
     pub two_paged: bool,
+    /// `--print`: File Explorer's Print verb (#1695).
+    pub print: bool,
     pub version: bool,
     pub help: bool,
     /// Arguments that weren't UTF-8 and were left out, as far as their names can be shown.
@@ -46,9 +48,17 @@ impl Argument for Result<String, String> {
 
 impl Arguments {
     /// Whether the files may go to a running PdfCraft. A launch with a control port keeps its own
-    /// window: the channel it was asked to open belongs to this process.
+    /// window: the channel it was asked to open belongs to this process. A print launch never
+    /// hands off: it prints and exits, or opens the files it couldn't print with the Print dialog
+    /// in its own window.
     pub fn may_hand_off(&self) -> bool {
-        !self.new_window && !self.files.is_empty() && self.options.is_empty() && self.control_port.is_none() && !self.create_images && !self.two_paged
+        !self.new_window
+            && !self.files.is_empty()
+            && self.options.is_empty()
+            && self.control_port.is_none()
+            && !self.create_images
+            && !self.two_paged
+            && !self.print
     }
 
     /// Launcher-provided filenames follow a delimiter, not the ordinary option parser. Direct
@@ -108,6 +118,7 @@ impl Arguments {
                     }
                 }
                 "--new-window" => parsed.new_window = true,
+                "--print" => parsed.print = true,
                 "--two-paged" => parsed.two_paged = true,
                 flag if flag.starts_with("--two-paged=") => {
                     // It has no value: do not consume the following filename on malformed use.
@@ -237,9 +248,13 @@ mod tests {
             &["--layout", "two-page", "first.pdf"],
             &["--control", "0", "first.pdf"],
             &["--create-images", "first.png"],
+            &["--print", "first.pdf"],
         ] {
             assert!(!parse(args).may_hand_off());
         }
+        let print = parse(&["--print", "first.pdf", "second.pdf"]);
+        assert!(print.print && print.options.is_empty());
+        assert_eq!(print.files, ["first.pdf", "second.pdf"]);
     }
 
     #[test]
