@@ -1702,7 +1702,10 @@ fn advanced_search_recalls_only_followed_results_and_can_forget_them() {
     h.get_by_role_and_label(Role::Button, "Recent searches").click();
     h.run_steps(3);
     h.get_by_role_and_label(Role::MenuItem, "pages").click();
-    h.run_steps(3);
+    assert!(
+        crate::support::step_until(&mut h, |h| { h.state().views[i].find.as_ref().is_some_and(|f| f.query == "pages" && f.matches.len() == 2) }),
+        "the recalled query finishes after text extraction"
+    );
     assert_eq!(h.state().views[i].find.as_ref().unwrap().query, "pages");
     h.get_by_label("2 instances");
     h.get_by_role_and_label(Role::Button, "Recent searches").click();
