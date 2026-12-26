@@ -438,8 +438,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
             // would otherwise take for a new paragraph.
             // Only PdfCraft's own rewrite markers relax the row-style and horizontal-scale checks;
             // a PDF-supplied marked-content region must not merge rows that were separate targets
-            // before. The vertical gap check still applies: a rewrite's rows are separated by a
-            // real row step, so tight overlapping rows do not join through the markers alone.
+            // before. Any file can carry the markers, so they do not prove the rows are a rewrite's:
+            // the vertical gap keeps both its bounds, with a lower floor for such a region.
             let rewritten_region = same_region && (prev.soft_break || first.soft_break || prev.hard_break || first.hard_break);
             let heading_above = heading_over_body(prev_row, row, rows.get(row_at.saturating_add(1)), gap, lines);
             // A marked rewrite region keeps its rows even when reflow isolates a larger run
@@ -453,9 +453,11 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
                 && (rewritten_region || (prev.origin.state.scale - first.origin.state.scale).abs() < 1e-6)
                 && aligned
                 && (rewritten_region || super::super::row_style::compatible(prev_row, row, lines))
-                // A rewritten row can start with a smaller run after a reflow; keep it in its
-                // marked paragraph instead of reading that size step as a new paragraph.
-                && (rewritten_region || gap > first.size.min(prev.size) * 0.8)
+                // Rows must be a real step apart, or an edit of one deletes the other. A rewritten
+                // row can start with a smaller run after a reflow, and the writer's tightest line
+                // spacing is half the size, so a marked region's floor is lower. The step is the
+                // drawn one: a file's `Ts` must not stand in for it.
+                && gap > first.size.min(prev.size) * if rewritten_region { 0.4 } else { 0.8 }
                 && gap < max_gap
         });
         if !joins {

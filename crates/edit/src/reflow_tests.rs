@@ -191,3 +191,64 @@ fn a_marked_rewrite_row_starting_with_a_smaller_run_stays_one_paragraph() {
     assert_eq!(blocks.len(), 1, "the marked rewrite rows stay one paragraph: {blocks:?}");
     assert_eq!(blocks[0].rows.len(), 2, "both rows are kept: {blocks:?}");
 }
+
+/// Markers can come from any file, so they alone must not join rows with no real step between
+/// them: an edit of one paragraph would delete the other row's text.
+#[test]
+fn marked_rows_without_a_real_step_stay_separate_and_keep_their_text() {
+    let mut failures = Vec::new();
+    for marker in ["/PCHard BMC", "/PCSoft << /N 1 >> BDC"] {
+        // The last case is drawn on Alpha's baseline by a text rise from 5 pt below it.
+        for (beta_y, rise) in [(701, 0), (700, 0), (699, 0), (697, 0), (695, 5)] {
+            let content = format!(
+                "/P BMC BT /F1 10 Tf 1 0 0 1 72 700 Tm (Alpha row) Tj ET {marker} EMC \
+                 BT /F1 10 Tf {rise} Ts 1 0 0 1 72 {beta_y} Tm (Beta words) Tj ET EMC"
+            );
+            let blocks = text::text_blocks(&text_page(&content), 0).unwrap();
+            if blocks.len() != 2 {
+                failures.push(format!("{marker} at {beta_y} rise {rise}: {} blocks, not 2", blocks.len()));
+            }
+            for (edited, kept) in [("Alpha row", "Beta words"), ("Beta words", "Alpha row")] {
+                let mut doc = text_page(&content);
+                let index = text::text_blocks(&doc, 0).unwrap().iter().position(|b| b.text.contains(edited)).unwrap();
+                text::rewrite_block(&mut doc, 0, index, Some("Gamma"), &text::BlockStyle::default()).unwrap();
+                let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+                let texts: Vec<&str> = lines.iter().map(|l| l.text.as_str()).collect();
+                if !texts.iter().any(|t| t.contains("Gamma")) || !texts.iter().any(|t| t.contains(kept)) {
+                    failures.push(format!("{marker} at {beta_y} rise {rise}, editing {edited:?}: {texts:?}"));
+                }
+            }
+        }
+    }
+    assert!(failures.is_empty(), "{failures:#?}");
+}
+
+/// The tightest line spacing the writer sets, half the size, still reads back as one marked
+/// paragraph, with one style for the block, a chosen family and a range style.
+#[test]
+fn rows_rewritten_at_the_tightest_line_spacing_regroup() {
+    let source = "/P BMC BT /F1 10 Tf 12 TL 1 0 0 1 72 700 Tm (One) Tj T* (Two) Tj T* (Three) Tj ET EMC";
+    let range = text::RangeStyle {
+        range: 0..3,
+        family: None,
+        bold: None,
+        italic: None,
+        resource: None,
+        size: None,
+        color: None,
+        underline: None,
+        char_spacing: None,
+        scale: None,
+        rise: None,
+    };
+    let base = text::BlockStyle { line_spacing: Some(0.5), ..Default::default() };
+    let family = text::BlockStyle { family: Some((crate::Family::Times, false, false)), ..base.clone() };
+    let ranged = text::BlockStyle { ranges: vec![range], ..base.clone() };
+    for style in [base, family, ranged] {
+        let mut doc = text_page(source);
+        text::rewrite_block(&mut doc, 0, 0, Some("Uno\nTwo\nThree"), &style).unwrap();
+        let blocks = text::text_blocks(&reopen(&doc), 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{style:?}: {blocks:?}");
+        assert_eq!(blocks[0].rows.len(), 3, "{style:?}: {blocks:?}");
+    }
+}
