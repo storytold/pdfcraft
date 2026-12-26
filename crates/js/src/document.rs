@@ -197,6 +197,22 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let highlight_get = getter!(ctx, n, |f, _c| if f.kind == FieldType::Button { s(f.highlight) } else { JsValue::undefined() });
+    let highlight_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            if kind_of(c, name)? != FieldType::Button {
+                return Err(error("highlight requires a push button"));
+            }
+            let value = text(&arg(args, 0), c)?;
+            let mode = ["none", "invert", "push", "outline"].into_iter().find(|&m| m == value).ok_or_else(|| error("unknown highlight mode"))?;
+            write(c, name, |f| {
+                f.highlight = mode;
+                f.highlight_mixed = false;
+            })?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let rect_get = getter!(ctx, n, |f, c| f.rect.map_or_else(JsValue::undefined, |r| JsArray::from_iter(r.map(JsValue::from), c).into()));
     let rect_set = {
         /// Validate finite ordered rectangle coordinates while permitting zero-sized script overlays.
@@ -395,6 +411,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
+        .accessor(js_string!("highlight"), Some(highlight_get), Some(highlight_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
         .function(is_box_checked, js_string!("isBoxChecked"), 1)

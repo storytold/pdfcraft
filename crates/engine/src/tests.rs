@@ -7592,6 +7592,32 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn scripted_highlight_updates_even_a_button_with_mixed_widget_modes() {
+    use pdfcraft_cos::{Document, Object};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(id, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+    s.apply(id, Edit::DuplicateField { name: "go".into(), pages: vec![1] }).unwrap();
+    let mut doc = Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let modes = |doc: &Document| {
+        let button = pdfcraft_forms::fields(doc).into_iter().find(|f| f.name == "go").unwrap();
+        button.widgets.iter().map(|w| doc.get(w.obj).as_dict().unwrap().name(b"H").unwrap_or(b"I").to_vec()).collect::<Vec<_>>()
+    };
+    let button = pdfcraft_forms::fields(&doc).into_iter().find(|f| f.name == "go").unwrap();
+    doc.update_dict(button.widgets[1].obj, |d| d.set(b"H".to_vec(), Object::Name(b"T".to_vec()))).unwrap();
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).unwrap();
+    let id = s.open("mixed.pdf", None, Arc::new(bytes), None).unwrap();
+    let read = "event.value = getField('go').highlight;";
+    assert_eq!(s.run_javascript(id, read, Some("go")).unwrap().result.as_deref(), Some("invert"));
+    s.run_javascript(id, "getField('go').highlight = 'invert';", Some("go")).unwrap();
+    assert_eq!(modes(&Document::open(s.save_bytes(id).unwrap()).unwrap()), [b"I".to_vec(), b"I".to_vec()]);
+    s.undo(id).unwrap();
+    assert_eq!(modes(&Document::open(s.save_bytes(id).unwrap()).unwrap()), [b"I".to_vec(), b"T".to_vec()]);
+    s.run_javascript(id, "getField('go').highlight = 'outline';", Some("go")).unwrap();
+    assert_eq!(modes(&Document::open(s.save_bytes(id).unwrap()).unwrap()), [b"O".to_vec(), b"O".to_vec()]);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]
@@ -16416,6 +16442,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('go').highlight = 'none';", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

@@ -212,6 +212,21 @@ fn scripts_change_other_fields_and_their_properties() {
 }
 
 #[test]
+fn scripted_highlight_accepts_only_button_modes() {
+    let fields = [FieldState::new("go", FieldType::Button, vec![]), FieldState::new("text", FieldType::Text, vec![])];
+    let run = |script: &str| run(script, &Event::field("Mouse Up", "go", ""), &doc(), &fields, &[], Limits::default());
+    for mode in ["none", "invert", "push", "outline"] {
+        let out = run(&format!("var f = getField('go'); f.highlight = '{mode}'; event.value = f.highlight;"));
+        assert_eq!(out.error, None);
+        assert_eq!(out.value, mode);
+    }
+    for script in ["getField('go').highlight = 'bad';", "getField('text').highlight = 'push';"] {
+        let out = run(script);
+        assert!(out.error.is_some() && out.changed.is_empty(), "{script}");
+    }
+}
+
+#[test]
 /// Normal captions read/write correctly; unsupported faces cannot partially mutate a button.
 fn push_button_caption_methods_read_write_and_reject_other_faces() {
     let mut button = FieldState::new("go", FieldType::Button, vec![]);
