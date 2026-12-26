@@ -434,6 +434,10 @@ impl Interp<'_> {
                             return Err(format!("{} is not a field", if som.is_empty() { "the form" } else { som.as_str() }));
                         }
                     }
+                    "h" | "w" if n.kind == crate::xfa::XfaKind::Field => {
+                        let text = self.to_str(&v);
+                        self.h.set_size(i, som, prop == "w", text);
+                    }
                     "presence" => {
                         let p = self.to_str(&v);
                         if matches!(p.as_str(), "visible" | "invisible" | "hidden" | "inactive") {

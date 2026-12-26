@@ -327,6 +327,7 @@ impl Interp<'_> {
             "somExpression" => Val::Str(n.som.to_string()),
             "className" => Val::Str(n.kind.class_name().into()),
             "index" | "instanceIndex" => Val::Num(n.index as f64),
+            "h" | "w" if n.kind == crate::xfa::XfaKind::Field => Val::Str(n.dimension(name).into()),
             "presence" => Val::Str(n.presence.to_string()),
             "access" => Val::Str(n.access.to_string()),
             "isNull" => Val::Num(if n.value.is_empty() { 1.0 } else { 0.0 }),

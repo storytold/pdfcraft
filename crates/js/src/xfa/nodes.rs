@@ -225,6 +225,9 @@ fn node_get(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
     let snapshot = {
         let h = host(ctx)?.borrow();
         let Some(n) = h.nodes.get(idx) else { return Ok(JsValue::undefined()) };
+        if n.kind == super::XfaKind::Field && matches!(key.as_str(), "h" | "w") {
+            return Ok(s(n.dimension(&key)));
+        }
         (n.name.clone(), n.som.clone(), n.kind, n.value.clone(), n.presence.clone(), n.access.clone(), n.index, n.parent, n.children.clone())
     };
     let (name, som, kind, value, presence, access, index, parent, children) = snapshot;
@@ -330,6 +333,7 @@ fn node_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValu
             // Not a field: the property doesn't exist, as in Acrobat, and nothing is recorded.
             h.set_value(idx, value);
         }
+        "h" | "w" if n.kind == super::XfaKind::Field => h.set_size(idx, som, key == "w", value),
         "presence" => {
             let p = match value.as_str() {
                 "hidden" | "invisible" | "inactive" | "visible" => value.clone(),

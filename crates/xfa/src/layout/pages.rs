@@ -311,14 +311,13 @@ impl Layouter<'_> {
         // What scripts set on this page's master content (a button hidden on this page only) goes
         // on a copy of it for this page; other pages keep the template's.
         let prefix = format!("{}.", ctx.som);
-        let copy =
-            self.overrides.filter(|ov| !ctx.som.is_empty() && ov.presence.keys().chain(ov.access.keys()).any(|k| k.starts_with(&prefix))).map(|ov| {
-                let mut copy = area.items.clone();
-                crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
-                let copy = Rc::new(copy);
-                self.master_copies.push(Rc::clone(&copy));
-                copy
-            });
+        let copy = self.overrides.filter(|ov| !ctx.som.is_empty() && ov.has_prefix(&prefix)).map(|ov| {
+            let mut copy = area.items.clone();
+            crate::script::apply_overrides_to(&mut copy, &ctx.som, ov, 1);
+            let copy = Rc::new(copy);
+            self.master_copies.push(Rc::clone(&copy));
+            copy
+        });
         let items: &[Node] = copy.as_deref().map_or(&area.items, Vec::as_slice);
         let sibs = SomIndices::of(items);
         // The master page's own objects: shown where they say, whatever the body was drawing

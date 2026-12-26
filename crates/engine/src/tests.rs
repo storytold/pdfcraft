@@ -18568,3 +18568,39 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+#[test]
+fn xfa_script_field_size_reflows_and_survives_reopen() {
+    for (language, script) in [
+        ("application/x-javascript", r#"details.h = "1in"; details.w = "3in";"#),
+        ("application/x-formcalc", "details.h = \"1in\"\ndetails.w = \"3in\""),
+    ] {
+        let template = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="master"><contentArea w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+ <field name="details" w="2in" h="20pt"><ui><textEdit/></ui></field>
+ <field name="grow" w="1in" h="20pt"><ui><button/></ui>
+  <event activity="click"><script contentType="{language}">{script}</script></event>
+ </field>
+</subform></template></xdp:xdp>"#
+        );
+        let mut s = Session::new();
+        let id = s.open("resize.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let rect = |s: &Session, id, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().widgets[0].rect;
+        let before = rect(&s, id, "details");
+        let button = rect(&s, id, "grow");
+        let out = s.run_javascript(id, "", Some("grow")).unwrap();
+        assert_eq!(out.error, None);
+        let after = rect(&s, id, "details");
+        assert!(after[2] - after[0] > before[2] - before[0], "{language}");
+        assert!(after[3] - after[1] > before[3] - before[1]);
+        assert!(rect(&s, id, "grow")[1] < button[1]);
+        s.undo(id).unwrap();
+        assert_eq!(rect(&s, id, "details"), before);
+        s.redo(id).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(rect(&s, again, "details"), after);
+    }
+}

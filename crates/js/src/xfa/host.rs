@@ -16,6 +16,8 @@ pub(crate) struct HNode {
     pub(crate) kind: XfaKind,
     pub(crate) value: String,
     pub(crate) numeric: bool,
+    pub(crate) width: Option<Arc<str>>,
+    pub(crate) height: Option<Arc<str>>,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
     pub(crate) repeatable: bool,
@@ -36,6 +38,13 @@ pub(crate) struct HNode {
     /// that the `items` property reads (see [`super::props::list_entries`]) agree with them.
     /// Nothing sets it yet, so reads follow the template.
     pub(crate) items: Option<Vec<super::props::ItemList>>,
+}
+
+impl HNode {
+    pub(crate) fn dimension(&self, name: &str) -> &str {
+        let changed = if name == "w" { &self.width } else { &self.height };
+        changed.as_deref().or_else(|| self.props.attrs.iter().find(|(k, _)| k == name).map(|(_, v)| v.as_str())).unwrap_or("")
+    }
 }
 
 thread_local! {
@@ -59,6 +68,8 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         value: String::new(),
         numeric: false,
         presence: "visible".into(),
+        width: None,
+        height: None,
         access: "open".into(),
         repeatable: false,
         occur_min: 0,
@@ -227,14 +238,31 @@ impl XHost {
         self.room(bytes)
     }
 
-    /// Set the presence or access of node `i` to what `e` (a [`XfaEffect::SetPresence`] or
-    /// [`XfaEffect::SetAccess`]) says, in the snapshot only when the effect is kept.
+    /// Reject malformed dimensions before they can replace a valid earlier assignment.
+    /// The layout engine converts these template measurements to points.
+    pub(crate) fn set_size(&mut self, i: usize, som: String, width: bool, value: String) {
+        if value.len() > 64 {
+            return;
+        }
+        let text = value.trim();
+        let split = text.find(|c: char| c.is_ascii_alphabetic() || c == '%').unwrap_or(text.len());
+        let (number, unit) = text.split_at(split);
+        if matches!(unit, "" | "in" | "cm" | "mm" | "pt" | "pc" | "px") && number.trim().parse::<f64>().is_ok_and(|v| v.is_finite() && v >= 0.0) {
+            self.set_state(i, XfaEffect::SetSize { som, width, value });
+        }
+    }
+
+    /// Update the snapshot only when the corresponding effect is kept.
     pub(crate) fn set_state(&mut self, i: usize, e: XfaEffect) {
         if !self.reserve(&e, payload(&e)) {
             return;
         }
         if let Some(n) = self.nodes.get_mut(i) {
             match &e {
+                XfaEffect::SetSize { width, value, .. } => {
+                    let slot = if *width { &mut n.width } else { &mut n.height };
+                    *slot = Some(value.as_str().into());
+                }
                 XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
                 XfaEffect::SetAccess { access, .. } => n.access = access.as_str().into(),
                 _ => {}
@@ -393,6 +421,8 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         kind: n.kind.unwrap_or(XfaKind::Subform),
         value: n.value.clone(),
         numeric: n.numeric,
+        width: n.width.clone(),
+        height: n.height.clone(),
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
         repeatable: n.repeatable,

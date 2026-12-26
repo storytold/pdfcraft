@@ -109,11 +109,12 @@ pub(crate) struct Changes {
     pub values: usize,
     pub rows: usize,
     pub visibility: usize,
+    pub sizes: usize,
 }
 
 impl Changes {
     pub fn is_empty(&self) -> bool {
-        self.values == 0 && self.rows == 0 && self.visibility == 0
+        self.values == 0 && self.rows == 0 && self.visibility == 0 && self.sizes == 0
     }
 
     /// "3 values, 1 row" — what changed, for a note.
@@ -125,6 +126,9 @@ impl Changes {
         }
         if self.rows > 0 {
             parts.push(n(self.rows, "added or removed row", "added or removed rows"));
+        }
+        if self.sizes > 0 {
+            parts.push(n(self.sizes, "field dimension", "field dimensions"));
         }
         if self.visibility > 0 {
             parts.push(n(self.visibility, "shown, hidden or locked object", "shown, hidden or locked objects"));
@@ -276,6 +280,8 @@ fn to_js_with(n: &FormNode, copies: &HashMap<usize, Arc<XfaProps>>, depth: usize
         }),
         value: n.value.clone(),
         numeric: n.numeric,
+        width: n.width.clone(),
+        height: n.height.clone(),
         presence: n.presence.clone(),
         access: n.access.clone(),
         repeatable: n.repeatable,
@@ -1056,6 +1062,15 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::SetValue { som, value } => {
                     if !self.numbered.contains(som) {
                         self.set_value(som, value);
+                    }
+                }
+                XfaEffect::SetSize { som, width, value } => {
+                    let map = if *width { &mut self.ov.width } else { &mut self.ov.height };
+                    if map.insert(som.clone(), value.clone()).as_ref() != Some(value) {
+                        self.ov_dirty = true;
+                        self.changes.sizes += 1;
+                        self.invalidate();
+                        relayout = true;
                     }
                 }
                 XfaEffect::SetPresence { som, presence } => {

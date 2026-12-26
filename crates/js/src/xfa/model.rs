@@ -36,6 +36,9 @@ pub struct XfaNode {
     pub value: String,
     /// Numeric fields give numbers to scripts.
     pub numeric: bool,
+    /// Script overrides for the field's explicit dimensions. Otherwise read the template.
+    pub width: Option<std::sync::Arc<str>>,
+    pub height: Option<std::sync::Arc<str>>,
     /// `visible`, `invisible`, `hidden` or `inactive`.
     pub presence: String,
     /// `open`, `readOnly`, `protected` or `nonInteractive`.
@@ -96,6 +99,11 @@ pub struct XfaDoc {
 pub enum XfaEffect {
     SetValue {
         som: String,
+        value: String,
+    },
+    SetSize {
+        som: String,
+        width: bool,
         value: String,
     },
     SetPresence {
@@ -231,6 +239,7 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
         XfaEffect::SetValue { som, .. } => Some((0, som.clone())),
         XfaEffect::SetPresence { som, .. } => Some((1, som.clone())),
         XfaEffect::SetAccess { som, .. } => Some((2, som.clone())),
+        XfaEffect::SetSize { som, width, .. } => Some((if *width { 3 } else { 4 }, som.clone())),
         _ => None,
     }
 }
@@ -238,9 +247,10 @@ pub(super) fn effect_key(e: &XfaEffect) -> Option<(u8, String)> {
 /// Bytes of text `e` holds.
 pub(super) fn payload(e: &XfaEffect) -> usize {
     match e {
-        XfaEffect::SetValue { som, value: s } | XfaEffect::SetPresence { som, presence: s } | XfaEffect::SetAccess { som, access: s } => {
-            som.len().saturating_add(s.len())
-        }
+        XfaEffect::SetSize { som, value: s, .. }
+        | XfaEffect::SetValue { som, value: s }
+        | XfaEffect::SetPresence { som, presence: s }
+        | XfaEffect::SetAccess { som, access: s } => som.len().saturating_add(s.len()),
         XfaEffect::AddInstance { som } | XfaEffect::RemoveInstance { som } => som.len(),
         XfaEffect::OpenAttachment { name, .. } => name.len(),
         XfaEffect::MessageBox(m) => m.bytes(),
