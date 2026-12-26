@@ -107,9 +107,9 @@ pub(super) struct Painted {
 /// What became of a path met while keeping an area.
 pub(super) enum Cut {
     /// Nothing of it is outside: it stays as it is.
-    Intact(Painted),
-    /// The part inside was written in its place.
-    Rewritten,
+    Intact(Box<Painted>),
+    /// The part inside was written in its place, with a fill and a stroke where those survive.
+    Rewritten { fills: bool, strokes: bool },
     /// It could not be cut safely, so its paint was removed whole.
     Removed,
 }
@@ -117,49 +117,31 @@ pub(super) enum Cut {
 /// Writes what is left of a path that isn't wholly inside `keep`: the part of each fill and
 /// stroke inside, and a clip cut to the area. A path that can't be cut safely loses its paint,
 /// and a clip it sets becomes an empty clip.
-pub(super) fn cut_path(keep: [f64; 4], ctm: &Matrix, path: Painted, report: &mut Report, piece: &mut Piece) -> Cut {
+pub(super) fn cut_path(keep: [f64; 4], ctm: &Matrix, path: Painted, report: &mut Report, piece: &mut Piece, points: &mut usize) -> Cut {
     if !path.reach.is_some_and(|b| leaves(keep, b)) {
-        return Cut::Intact(path);
+        return Cut::Intact(Box::new(path));
     }
-    let cut = cutpath::cut(keep, ctm, &path.body, &path.op, path.clips);
+    let cut = cutpath::cut(keep, ctm, &path.body, &path.op, path.clips, points);
     if let Some(cut) = cut {
         if !cut.changed {
-            return Cut::Intact(path);
+            return Cut::Intact(Box::new(path));
         }
         piece.changed = true;
         report.paths_clipped += 1;
         piece.ops.extend(path.pending);
         piece.ops.extend(cut.ops);
-        return Cut::Rewritten;
+        return Cut::Rewritten { fills: cut.fills, strokes: cut.strokes };
     }
     piece.changed = true;
     report.paths_removed += 1;
     piece.ops.extend(path.pending);
     if path.clips {
         // Moving without drawing gives the clip no area, so nothing it limited is drawn.
-        piece.ops.push(Op::new("m", vec![num(0.0); 2]));
+        piece.ops.push(cutpath::anchor(keep, ctm).unwrap_or_else(|| Op::new("m", vec![num(0.0); 2])));
         piece.ops.push(Op::new("W", vec![]));
         piece.ops.push(Op::new("n", vec![]));
     }
     Cut::Removed
-}
-
-/// The clip to `keep`, in the user space of `ctm`; `None` when the space has no inverse, so
-/// nothing is painted in it.
-fn clip_to(keep: [f64; 4], ctm: &Matrix) -> Option<Vec<Op>> {
-    let inverse = ctm.invert()?;
-    let corners = [(keep[0], keep[1]), (keep[2], keep[1]), (keep[2], keep[3]), (keep[0], keep[3])];
-    let mut ops: Vec<Op> = corners
-        .iter()
-        .enumerate()
-        .map(|(i, (x, y))| {
-            // Not rounded: a page matrix would scale the rounding past what the proof allows.
-            let (u, v) = inverse.apply(*x, *y);
-            Op::new(if i == 0 { "m" } else { "l" }, vec![Object::Real(u), Object::Real(v)])
-        })
-        .collect();
-    ops.extend(["h", "W", "n"].map(|o| Op::new(o, vec![])));
-    Some(ops)
 }
 
 /// Whether the shading `op` names is a mesh (types 4 to 7) with a corner outside `keep`: its data
@@ -184,7 +166,7 @@ fn mesh_leaves(doc: &Document, resources: &Dict, op: &Op, ctm: &Matrix, keep: [f
 /// `sh` when keeping an area: painted through a clip to it, or removed when a clip isn't enough.
 pub(super) fn cut_shading(doc: &Document, resources: &Dict, ctm: &Matrix, keep: [f64; 4], op: Op, report: &mut Report, piece: &mut Piece) {
     piece.changed = true;
-    let clip = if mesh_leaves(doc, resources, &op, ctm, keep) { None } else { clip_to(keep, ctm) };
+    let clip = if mesh_leaves(doc, resources, &op, ctm, keep) { None } else { cutpath::clip_ops(keep, ctm) };
     let Some(clip) = clip else {
         report.paths_removed += 1;
         return;

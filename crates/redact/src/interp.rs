@@ -175,6 +175,8 @@ pub(crate) struct Scope<'a> {
     /// Keep only this area: anything not wholly inside it is under the cut, whose strips `rects`
     /// are. `None` for ordinary redaction.
     keep: Option<[f64; 4]>,
+    /// Flattened points the cuts of this page have spent, across its paths and forms.
+    keep_points: usize,
     masks: keep::CheckedMasks,
     pub mode: Mode,
     pub report: &'a mut Report,
@@ -238,6 +240,7 @@ impl<'a> Scope<'a> {
         Scope {
             rects,
             keep: None,
+            keep_points: 0,
             masks: keep::CheckedMasks::new(),
             mode,
             report,
@@ -855,13 +858,11 @@ impl Walk {
         let pending = std::mem::take(&mut self.pending);
         let (body, op, pending) = match scope.keep.filter(|_| scope.mode == Mode::Apply) {
             Some(keep) => {
-                let painter = op.clone();
                 let path = keep::Painted { op, body, pending, reach: bbox, clips };
-                match keep::cut_path(keep, &self.gs.ctm, path, scope.report, piece) {
+                match keep::cut_path(keep, &self.gs.ctm, path, scope.report, piece, &mut scope.keep_points) {
                     keep::Cut::Intact(kept) => (kept.body, kept.op, kept.pending),
-                    keep::Cut::Rewritten => {
-                        // The paint survives in pieces, so the patterns it draws with are in use.
-                        let (fills, strokes) = paint_kinds(&painter);
+                    keep::Cut::Rewritten { fills, strokes } => {
+                        // Only paint that survives uses its pattern.
                         uses_patterns(&mut self.out, &self.gs, fills, strokes);
                         return;
                     }

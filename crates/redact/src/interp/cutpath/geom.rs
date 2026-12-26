@@ -1,7 +1,7 @@
 // Copyright (c) 2026 Ken Mantle (KenM76)
 // SPDX-License-Identifier: MIT
 //
-// Adapted from pdfcer `crates/pdfcer-core/src/redact_vector.rs` (commit
+// Adapted from pdfcer `crates/pdfce-core/src/redact_vector.rs` (commit
 // 194b3a1fc7f1ecb1501e48c8adcadb72a7e0efa7, MIT, same author): Liang-Barsky intervals,
 // de Casteljau splitting and Sutherland-Hodgman clipping, here against one convex window.
 
@@ -92,6 +92,11 @@ impl Quad {
             return Some(p);
         }
         NUDGES.iter().map(|k| (p.0 + (self.centre.0 - p.0) * k, p.1 + (self.centre.1 - p.1) * k)).find(|q| self.holds(*q))
+    }
+
+    /// A point inside, near the centre.
+    pub(super) fn anchor(&self) -> Option<P> {
+        self.settle(self.centre)
     }
 
     /// Whether all of `pts` are inside, so a path through them needs no cutting.

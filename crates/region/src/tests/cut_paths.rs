@@ -3,15 +3,22 @@
 
 //! Paths that cross the edge of the saved area keep the part inside and nothing else.
 
-use pdfcraft_cos::{Document, Object};
+use pdfcraft_cos::{Document, Object, SaveOptions, write_full};
 
 use super::{AREA, extract_region, open, page_with};
 
 const MARK: &str = "BT /F1 10 Tf 30 300 Td (PAGEMARK) Tj ET";
 
+/// Where the cut really is: the area, past which the export lets content reach by its tolerance
+/// (`crate::TOLERANCE`), and nothing a path keeps may be outside it.
+const CUT: [f64; 4] = [AREA[0] - 0.001, AREA[1] - 0.001, AREA[2] + 0.001, AREA[3] + 0.001];
+
 /// The saved page's content stream, found by its marker word.
 fn stream_with(out: &Document, word: &str) -> String {
-    for (_, obj) in out.scan_objects() {
+    // Written out and read back, so what the new page no longer reaches is not looked at.
+    let bytes = write_full(out, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    let again = open(bytes);
+    for (_, obj) in again.scan_objects() {
         if let Object::Stream(s) = &*obj
             && let Ok(d) = s.decoded()
             && String::from_utf8_lossy(&d).contains(word)
@@ -55,13 +62,13 @@ fn saved(content: &str, extra: &[(&str, &str)], resources: &str) -> (Document, S
     (out, page)
 }
 
-/// Every point is inside the area (the export's own proof, which allows no tolerance, has run
-/// by then; this one only absorbs the arithmetic of mapping a point back by hand).
+/// Every point is inside the cut (the export's own proof has run by then; this one only absorbs
+/// the arithmetic of mapping a point back by hand).
 fn assert_inside(pts: &[(f64, f64)], what: &str) {
     const EPS: f64 = 1e-9;
     assert!(!pts.is_empty(), "{what}: nothing was kept");
     for (x, y) in pts {
-        assert!(*x >= AREA[0] - EPS && *x <= AREA[2] + EPS && *y >= AREA[1] - EPS && *y <= AREA[3] + EPS, "{what}: ({x}, {y}) is outside");
+        assert!(*x >= CUT[0] - EPS && *x <= CUT[2] + EPS && *y >= CUT[1] - EPS && *y <= CUT[3] + EPS, "{what}: ({x}, {y}) is outside");
     }
 }
 
@@ -70,12 +77,12 @@ fn span(pts: &[(f64, f64)]) -> [f64; 4] {
 }
 
 #[test]
-fn a_page_sized_fill_survives_as_the_area() {
+fn a_page_sized_fill_survives_as_the_cut() {
     let (_, page) = saved("0.9 g 0 0 400 400 re f", &[], "");
     let pts = points(&page);
     assert_inside(&pts, "the background");
     let b = span(&pts);
-    assert!((0..4).all(|i| (b[i] - AREA[i]).abs() < 1e-9), "it covers the area: {b:?}");
+    assert!((0..4).all(|i| (b[i] - CUT[i]).abs() < 1e-9), "it covers the cut, no more and no less: {b:?}");
     assert_eq!(tokens(&page, "f"), 1);
 }
 
@@ -162,14 +169,108 @@ fn a_path_that_cannot_be_cut_safely_is_removed_whole() {
 
 #[test]
 fn a_segment_after_a_close_starts_where_the_close_returned_to() {
-    let (_, page) = saved("100 100 m 150 100 l h 150 150 l S", &[], "");
-    assert!(!page.contains("150 150 m"), "the new subpath began at its own end: {page}");
-    assert!(page.contains("150 150 l"));
+    // The second subpath crosses the edge, so the path is cut and written again.
+    let (_, page) = saved("100 100 m 150 100 l h 150 150 l 333.5 150 l S", &[], "");
+    assert!(!page.contains("150 100 m"), "the new subpath began where the close left off: {page}");
+    assert_eq!(page.matches("100 100 m").count(), 2, "both subpaths begin at the start: {page}");
+    assert!(!page.contains("333.5"), "{page}");
 }
 
 #[test]
 fn a_path_with_a_great_many_curves_is_removed_whole_not_written_out() {
-    let curves = "0 0 m ".to_string() + &"-9000 200 9000 300 20 20 c ".repeat(60_000) + "S";
+    // Fewer than the operator cap, but each flattens to a thousand points.
+    let curves = "0 0 m ".to_string() + &"-9000 200 9000 300 20 20 c ".repeat(2_000) + "S";
     let (_, page) = saved(&curves, &[], "");
-    assert_eq!(tokens(&page, "c"), 0, "the output was not bounded");
+    assert_eq!(tokens(&page, "c") + tokens(&page, "l"), 0, "the output was not bounded");
+    let ops = "0 0 m ".to_string() + &"20 20 l ".repeat(60_000) + "S";
+    let (_, page) = saved(&ops, &[], "");
+    assert_eq!(tokens(&page, "l"), 0, "a path past the operator cap was written out");
+}
+
+/// The first path of each test takes the saved page's own marker; these hold what must not be in it.
+fn nowhere(page: &str, what: &str) {
+    assert!(!page.contains("333.5") && !page.contains("377.25"), "{what}: a number from outside is left: {page}");
+}
+
+#[test]
+fn a_lone_move_outside_goes_from_a_path_that_stays_inside() {
+    for (what, content, painted) in [
+        ("a fill", "333.5 377.25 m 30 90 40 40 re f", "f"),
+        ("a stroke", "333.5 377.25 m 30 90 m 90 90 l S", "S"),
+        ("a path that paints nothing", "0 g 333.5 377.25 m 30 90 40 40 re n 30 30 5 5 re f", "f"),
+        ("a move that is closed at once", "30 90 40 40 re 333.5 377.25 m h f", "f"),
+    ] {
+        let (_, page) = saved(content, &[], "");
+        nowhere(&page, what);
+        assert!(tokens(&page, painted) >= 1, "{what}: what was inside is gone: {page}");
+    }
+}
+
+#[test]
+fn a_clip_or_a_path_that_paints_nothing_keeps_no_point_from_outside() {
+    for (what, content) in [
+        ("a clip with a lone move", "q 333.5 377.25 m 30 30 100 100 re W n 0 g 40 40 5 5 re f Q"),
+        ("a clip of only a lone move", "q 333.5 377.25 m W n 0 g 40 40 5 5 re f Q"),
+        ("a path that is not painted", "333.5 377.25 m 333.5 100 l n 0 g 40 40 5 5 re f"),
+        ("a path that crosses the edge and is not painted", "30 30 m 333.5 377.25 l 30 90 l h n 0 g 40 40 5 5 re f"),
+    ] {
+        let (_, page) = saved(content, &[], "");
+        nowhere(&page, what);
+    }
+}
+
+#[test]
+fn a_segment_with_no_current_point_adds_no_ink() {
+    let (_, page) = saved("333.5 100 l 40 40 l S", &[], "");
+    nowhere(&page, "a stroke with no start");
+    assert_eq!(tokens(&page, "S"), 0, "ink was drawn from the origin: {page}");
+    let (_, page) = saved("333.5 100 l 30 90 40 40 re f", &[], "");
+    nowhere(&page, "a fill after a stray line");
+    assert_eq!(tokens(&page, "f"), 1, "{page}");
+}
+
+#[test]
+fn a_page_spends_one_allowance_of_points_across_all_its_paths() {
+    // 30,000 segments is far under the cap for one path; ten of them are not under it for a page.
+    let zigzag = |y: usize| {
+        let mut path = format!("20 {y} m ");
+        for i in 0..30_000 {
+            path += &format!("{} {y} l ", if i % 2 == 0 { 300 } else { 40 });
+        }
+        path + "S "
+    };
+    let content: String = (0..10).map(|i| zigzag(30 + i * 20)).collect();
+    let (_, page) = saved(&content, &[], "");
+    let kept = tokens(&page, "S");
+    assert!((1..10).contains(&kept), "the allowance was per path, or nothing was kept: {kept} strokes");
+}
+
+#[test]
+fn a_wide_stroke_whose_centre_is_outside_is_dropped_whole() {
+    // Its ink, 80 across, reaches 30 points in; the cut works on the centreline and says so.
+    let (_, page) = saved("80 w 230 100 m 230 300 l S 30 90 40 40 re f", &[], "");
+    assert_eq!(tokens(&page, "S"), 0, "{page}");
+    assert!(!page.contains("230"), "{page}");
+}
+
+/// Whether the saved page's resources list `name` under `kind`.
+fn lists(out: &Document, kind: &[u8], name: &str) -> bool {
+    let page = pdfcraft_model::page_at(out, 0).unwrap();
+    let res = out.resolve(page.dict.get(b"Resources").unwrap()).as_dict().cloned().unwrap();
+    res.get(kind).map(|k| out.resolve(k)).and_then(|k| k.as_dict().map(|d| d.contains(name.as_bytes()))).unwrap_or(false)
+}
+
+#[test]
+fn what_only_outside_paint_used_leaves_the_file() {
+    let res = "/ColorSpace << /CSOUT [/Indexed /DeviceRGB 1 <000000ffffff>] /CSIN [/Indexed /DeviceRGB 1 <000000ffffff>] >> /Pattern << /POUT 7 0 R /PIN 7 0 R >>";
+    let cell = ("/PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 8 8] /XStep 8 /YStep 8 /Resources << >>", "0 0 4 4 re f");
+    let content = "/CSOUT cs 0 sc 300 300 50 50 re f /Pattern cs /POUT scn 300 100 50 50 re f \
+                   /CSIN cs 1 sc 30 30 20 20 re f /Pattern cs /PIN scn 60 30 20 20 re f";
+    let (out, _) = saved(content, &[cell], res);
+    for (kind, name) in [(b"ColorSpace".as_slice(), "CSOUT"), (b"Pattern", "POUT")] {
+        assert!(!lists(&out, kind, name), "{name} is still listed in the saved page's resources");
+    }
+    for (kind, name) in [(b"ColorSpace".as_slice(), "CSIN"), (b"Pattern", "PIN")] {
+        assert!(lists(&out, kind, name), "{name} was lost though paint inside uses it");
+    }
 }

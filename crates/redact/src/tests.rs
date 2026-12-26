@@ -7193,6 +7193,7 @@ mod hidden_scope;
 mod identification;
 mod image_xmp;
 mod inline_images;
+mod keep_proof;
 mod limits;
 mod metadata_fail_closed;
 mod metadata_matching;

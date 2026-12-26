@@ -279,13 +279,84 @@ struct Block {
     drawn: bool,
 }
 
+/// The colour space and pattern one side (fill or stroke) of the graphics state selects.
+#[derive(Clone, Default)]
+struct Selected {
+    space: Option<Vec<u8>>,
+    pattern: Option<Vec<u8>>,
+}
+
+/// What the graphics state would draw with, by name. Setting one is not using it: it is used when
+/// something is drawn while it is set.
+#[derive(Clone, Default)]
+struct State {
+    gs: Vec<Vec<u8>>,
+    font: Option<Vec<u8>>,
+    fill: Selected,
+    stroke: Selected,
+}
+
+impl State {
+    fn set(&mut self, op: &Op) {
+        let name = op.name_back(usize::from(op.is("Tf"))).map(<[u8]>::to_vec);
+        match op.op.as_slice() {
+            b"gs" => {
+                if let Some(n) = name.filter(|n| !self.gs.contains(n)) {
+                    self.gs.push(n);
+                }
+            }
+            b"Tf" => self.font = name,
+            b"cs" => self.fill = Selected { space: name, pattern: None },
+            b"CS" => self.stroke = Selected { space: name, pattern: None },
+            b"scn" => self.fill.pattern = name,
+            b"SCN" => self.stroke.pattern = name,
+            b"g" | b"rg" | b"k" => self.fill = Selected::default(),
+            b"G" | b"RG" | b"K" => self.stroke = Selected::default(),
+            _ => {}
+        }
+    }
+
+    /// The names drawing with `op` uses. Text and forms take both sides, as the render mode and
+    /// what a form paints are not told here.
+    fn drawn_by(&self, op: &Op, used: &mut HashSet<(&'static [u8], Vec<u8>)>) {
+        let (fill, stroke) = match op.op.as_slice() {
+            b"f" | b"F" | b"f*" => (true, false),
+            b"S" | b"s" => (false, true),
+            b"sh" => (false, false),
+            _ => (true, true),
+        };
+        used.extend(self.gs.iter().map(|n| (b"ExtGState".as_slice(), n.clone())));
+        let text = matches!(op.op.as_slice(), b"Tj" | b"'" | b"\"" | b"TJ" | b"Do");
+        if text {
+            used.extend(self.font.iter().map(|n| (b"Font".as_slice(), n.clone())));
+        }
+        for (on, side) in [(fill, &self.fill), (stroke, &self.stroke)] {
+            if on {
+                used.extend(side.space.iter().map(|n| (b"ColorSpace".as_slice(), n.clone())));
+                used.extend(side.pattern.iter().map(|n| (b"Pattern".as_slice(), n.clone())));
+            }
+        }
+        let own = match op.op.as_slice() {
+            b"Do" => Some(b"XObject".as_slice()),
+            b"sh" => Some(b"Shading".as_slice()),
+            _ => None,
+        };
+        if let (Some(kind), Some(name)) = (own, op.name_back(0)) {
+            used.insert((kind, name.to_vec()));
+        }
+    }
+}
+
 /// The names `content` draws with. A property list is drawn with when something is drawn in a
-/// block it marks; content whose blocks don't balance keeps every one it names.
+/// block it marks; content whose blocks don't balance keeps every one it names. A font, colour
+/// space, pattern or graphics state is drawn with when something is drawn while it is set.
 fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Result<Names, String> {
     let mut names = Names::default();
     let mut blocks: Vec<Block> = Vec::new();
     let mut every: Vec<Vec<u8>> = Vec::new();
     let mut balanced = true;
+    let mut state = State::default();
+    let mut saved: Vec<State> = Vec::new();
     let mut ops = pdfcraft_content::ops(content);
     for op in ops.by_ref() {
         match op.op.as_slice() {
@@ -296,15 +367,16 @@ fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Resul
             }
             b"EMC" => balanced &= blocks.pop().is_some(),
             _ => {
-                if let Some(kind) = kind_named(&op)
-                    && let Some(name) = op.name_back(usize::from(op.is("Tf")))
-                {
-                    names.used.insert((kind, name.to_vec()));
+                match op.op.as_slice() {
+                    b"q" => saved.push(state.clone()),
+                    b"Q" => state = saved.pop().unwrap_or(state),
+                    _ => state.set(&op),
                 }
                 names.inline_image |= op.is("BI");
                 // A form is drawn only when it paints something, which cutting may have ended.
-                let paints = !op.is("Do") || op.last_name().is_none_or(|n| form_paints(n));
+                let paints = !op.is("Do") || op.last_name().is_none_or(&mut *form_paints);
                 if draws(&op) && paints {
+                    state.drawn_by(&op, &mut names.used);
                     // A block already drawn in has its outer blocks marked too.
                     for block in blocks.iter_mut().rev().take_while(|b| !b.drawn) {
                         block.drawn = true;
@@ -321,19 +393,6 @@ fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Resul
         names.used.extend(every.into_iter().map(|p| (b"Properties".as_slice(), p)));
     }
     Ok(names)
-}
-
-/// The kind of resource an operator names.
-fn kind_named(op: &Op) -> Option<&'static [u8]> {
-    Some(match op.op.as_slice() {
-        b"Do" => b"XObject",
-        b"gs" => b"ExtGState",
-        b"scn" | b"SCN" => b"Pattern",
-        b"sh" => b"Shading",
-        b"Tf" => b"Font",
-        b"cs" | b"CS" => b"ColorSpace",
-        _ => return None,
-    })
 }
 
 /// Whether an operator paints: text with something in it, an XObject, a shading, an inline image

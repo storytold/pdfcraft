@@ -1972,6 +1972,38 @@ fn layers_are_registered_with_their_default_state() {
     assert!(!catalog(&out).contains(b"OCProperties"));
 }
 
+/// A layer a View usage rule would hide on screen, but that is not off by default: it is shown
+/// when printing, and a copy made by combining or inserting pages must leave it as it was.
+fn doc_view_rule() -> Document {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /AS [<< /Event /View /Category [/View] /OCGs [5 0 R] >>] >> >> >>"
+            .into(), // 1
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".into(), // 2
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> /Properties << /L1 5 0 R >> >> >>".into(), // 3
+        body("V1"),                                                                 // 4
+        "<< /Type /OCG /Name (Print only) /Usage << /View << /ViewState /OFF >> /Print << /PrintState /ON >> >> >>".into(), // 5
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),            // 6
+    ];
+    open(build(&b, "/Root 1 0 R"))
+}
+
+/// The layers the document's default configuration lists as off.
+fn layers_off(doc: &Document) -> usize {
+    let props = doc.resolve(catalog(doc).get(b"OCProperties").unwrap()).as_dict().cloned().unwrap();
+    let config = props.get(b"D").and_then(|d| doc.resolve(d).as_dict().cloned());
+    config.and_then(|d| d.get(b"OFF").and_then(|o| doc.resolve(o).as_array().map(Vec::len))).unwrap_or(0)
+}
+
+#[test]
+fn combining_pages_leaves_a_print_only_layers_state_alone() {
+    let src = doc_view_rule();
+    let mut dst = doc_b();
+    import_pages(&mut dst, &src, &[0], 0).unwrap();
+    assert_eq!(layers_off(&dst), 0, "a layer the file does not turn off is not turned off in the copy");
+    let out = full_roundtrip(&extract_pages(&src, &[0]).unwrap());
+    assert_eq!(layers_off(&out), 0);
+}
+
 /// The top-level bookmarks' titles, in order.
 fn top_titles(doc: &Document) -> Vec<String> {
     let Some(outlines) = catalog(doc).reference(b"Outlines") else { return Vec::new() };
