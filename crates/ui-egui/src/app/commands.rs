@@ -123,7 +123,10 @@ impl PdfCraftApp {
             self.switch_mode(ctx, Mode::AllTools, true);
         }
         self.all_tools_full = true;
-        self.all_tools_place = Some(self.panes.drawing);
+        self.all_tools_place = Some(match self.panes.focused {
+            crate::panes::Place::Detached(id) => crate::panes::Place::Detached(id),
+            crate::panes::Place::Main | crate::panes::Place::Second => crate::panes::Place::Main,
+        });
         self.all_tools_tab = self.shown_tab();
     }
 

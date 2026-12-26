@@ -687,7 +687,17 @@ impl PdfCraftApp {
         // Full screen draws the page alone: not the palette, nor the OCR Verify screen it was
         // entered over. Dialogs and prompts show there too.
         let shown = !(self.screen_mode.body_only() && self.active.is_some());
-        self.modal_open() || self.prompts.full_screen.is_some() || (self.palette_open || self.ocr_verify.open) && shown
+        let ocr_covers = self.ocr_verify.open && self.ocr_verify.shown_in_place.is_some_and(|place| self.ocr_verify_owner_matches(place));
+        self.modal_open() || self.prompts.full_screen.is_some() || (self.palette_open || ocr_covers) && shown
+    }
+
+    pub(crate) fn ocr_verify_owner_matches(&self, owner: panes::Place) -> bool {
+        match owner {
+            panes::Place::Detached(_) => owner == self.panes.drawing,
+            panes::Place::Main | panes::Place::Second => {
+                matches!(self.panes.drawing, panes::Place::Main | panes::Place::Second)
+            }
+        }
     }
 
     /// A dialog or prompt is open over the window: the keyboard is its own, and nothing may act
@@ -1160,15 +1170,16 @@ impl PdfCraftApp {
         let place = self.panes.drawing;
         if self.ocr_verify.open {
             if self.ocr_verify.shown_in_place.is_none() {
-                let background_main =
-                    matches!(place, panes::Place::Main | panes::Place::Second) && matches!(self.panes.focused, panes::Place::Detached(_));
-                if !background_main {
+                let owns_current_window = match place {
+                    panes::Place::Detached(_) => self.panes.focused == place,
+                    panes::Place::Main | panes::Place::Second => !matches!(self.panes.focused, panes::Place::Detached(_)),
+                };
+                if owns_current_window {
                     self.ocr_verify.shown_in_place = Some(place);
                 }
             }
             if self.ocr_verify.shown_in_place == Some(place) && (self.active.is_none() || self.ocr_verify.shown_in.is_some_and(|m| m != self.mode)) {
-                self.ocr_verify.open = false;
-                self.ocr_verify.shown_in_place = None;
+                self.ocr_verify.close();
             }
         }
         if self.ocr_verify.open && self.ocr_verify.shown_in_place == Some(place) {

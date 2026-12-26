@@ -302,6 +302,18 @@ impl Default for OcrVerify {
 }
 
 impl OcrVerify {
+    pub(crate) fn open_in(&mut self, place: crate::panes::Place, mode: crate::state::Mode) {
+        self.open = true;
+        self.shown_in_place = Some(place);
+        self.shown_in = Some(mode);
+    }
+
+    pub(crate) fn close(&mut self) {
+        self.open = false;
+        self.shown_in = None;
+        self.shown_in_place = None;
+    }
+
     /// Begin a review of `found` for `doc`: ReviewReady even when nothing was found (the
     /// status then says so), with the guard remembered for Accept.
     pub fn load(&mut self, doc: DocId, guard: OcrGuard, found: Vec<OcrPage>) {
@@ -1304,7 +1316,7 @@ pub(crate) fn with_state(app: &mut PdfCraftApp, f: impl FnOnce(&mut OcrVerify, &
 fn apply(app: &mut PdfCraftApp, ctx: &egui::Context, n: Intents) {
     with_state(app, |v, app| {
         if n.exit {
-            v.open = false;
+            v.close();
         }
         if let Some(p) = n.select_page {
             v.current = p;

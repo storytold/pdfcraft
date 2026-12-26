@@ -863,8 +863,9 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
 
 /// A visible panel in the navigation rail anchors the fixed view controls. If all panels have
 /// moved away or are hidden, the shell keeps the controls available on its own rail.
-pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
-    if app.active.is_none() || app.full_screen_document() || app.hidden_interface().window_ui || (app.mode == Mode::AllTools && app.all_tools_full) {
+pub(crate) fn rail_anchor(app: &PdfCraftApp, place: crate::panes::Place) -> Option<PanelId> {
+    let expanded = app.mode == Mode::AllTools && app.all_tools_full && app.all_tools_place == Some(place);
+    if app.active.is_none() || app.full_screen_document() || app.hidden_interface().window_ui || expanded {
         return None;
     }
     let open = open_side(&app.dock);
@@ -883,17 +884,17 @@ pub(crate) fn rail_anchor(app: &PdfCraftApp) -> Option<PanelId> {
 ///
 /// The area gets the app's workspace `Arc` and reports every change of the pass; they are applied to `app.dock` here,
 /// the area's own actions first, then the ones the bodies requested. A pass applies only what it reported.
-pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
+pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui, place: crate::panes::Place) {
     let active = app.active.is_some();
     let read = app.mode == Mode::Read;
     // The expanded All tools view covers the panels but keeps the rail.
-    let expanded = app.mode == Mode::AllTools && app.all_tools_full;
+    let expanded = app.mode == Mode::AllTools && app.all_tools_full && app.all_tools_place == Some(place);
     // Full screen shows the document alone, and a document can hide the toolbars, the menu and the panels around it
     // in its tab (ISO 32000-2 Table 147); the tab strip stays, and F8 brings the rest back (`viewer_prefs`).
     let bare = app.full_screen_document() || app.hidden_interface().window_ui;
     let organizing = app.active_ids().and_then(|(index, _)| app.views.get(index)).is_some_and(|view| view.organize);
     let toolbar = active && !app.hotbar_hidden() && !organizing && !expanded;
-    let anchor = rail_anchor(app);
+    let anchor = rail_anchor(app, place);
     forget_a_placed_toolbar(app);
     keep_toolbar_in_the_margin(app);
     fit_tools_to_window(app, ui);

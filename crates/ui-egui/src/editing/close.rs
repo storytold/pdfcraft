@@ -67,7 +67,8 @@ impl PdfCraftApp {
             return false;
         }
         self.active = Some(index);
-        self.ocr_verify.open = true;
+        let place = self.place_of(index).unwrap_or(self.panes.focus);
+        self.ocr_verify.open_in(place, self.mode);
         self.notify_tr("Accept or reject the OCR review before closing this document");
         true
     }

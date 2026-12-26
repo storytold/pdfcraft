@@ -266,6 +266,13 @@ impl PdfCraftApp {
         if matches!(self.panes.focused, Place::Detached(id) if closed.contains(&id)) {
             self.panes.focused = Place::Main;
         }
+        if self.ocr_verify.shown_in_place.is_some_and(|place| matches!(place, Place::Detached(id) if closed.contains(&id))) {
+            self.ocr_verify.close();
+        }
+        if self.all_tools_place.is_some_and(|place| matches!(place, Place::Detached(id) if closed.contains(&id))) {
+            self.all_tools_full = false;
+            self.all_tools_place = None;
+        }
         if !closed.is_empty() && self.panes.detached.is_empty() {
             self.restore_main_focus();
         }
@@ -812,12 +819,19 @@ mod detached_tests {
         let detached_key = app.views[1].pane.key;
         app.activate_tab_key(main_key);
         let window = app.detach_tabs(&[detached_key], detached_key, egui::pos2(1200.0, 200.0)).unwrap();
+        app.ocr_verify.open_in(Place::Detached(window), app.mode);
+        app.all_tools_full = true;
+        app.all_tools_place = Some(Place::Detached(window));
         app.views.retain(|view| view.place() != Place::Detached(window));
 
         assert!(app.remove_empty_detached_windows().contains(&window));
         assert_eq!(app.panes.focus, Place::Main);
         assert_eq!(app.panes.focused, Place::Main);
         assert_eq!(app.active_key(), Some(main_key));
+        assert!(!app.ocr_verify.open);
+        assert_eq!(app.ocr_verify.shown_in_place, None);
+        assert!(!app.all_tools_full);
+        assert_eq!(app.all_tools_place, None);
     }
 
     #[test]

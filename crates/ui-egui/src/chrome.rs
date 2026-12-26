@@ -34,7 +34,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let hidden = app.hidden_interface();
     let modes_visible = !hidden.mode_bar(app.native_menu.is_some());
     let window_ui = !hidden.window_ui;
-    let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app).is_none();
+    let fallback_rail = window_ui && !app.rail_controls_top && side_panels::rail_anchor(app, place).is_none();
     // The view controls in a bar above the document (#5240): the bar is its own row, so it never covers the page.
     let controls_bar = window_ui && app.rail_controls_top && app.active_ids().is_some() && !app.full_screen_document();
     let window_key = match place {
@@ -72,7 +72,7 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
             |_| None,
             |ui, _, app: &mut PdfCraftApp| view_rail::show(app, ui, ui.available_height()),
         )
-        .body(|ui, _, app: &mut PdfCraftApp| window_body(app, ui))
+        .body(move |ui, _, app: &mut PdfCraftApp| window_body(app, ui, place))
         .show(ui, app);
     // PLAN: assumed `set_screen_mode(&mut self, ScreenMode)` (pdf-shell-w8)
     app.set_screen_mode(out.screen_mode);
@@ -80,14 +80,14 @@ pub(crate) fn shell(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
 
 /// The dock, under the veil that shows files held over the window. Files dropped on the window open as
 /// documents; the Combine files tab takes its own through its veil.
-fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
+fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
     let mut dropped = None;
     let pages = app.dock.layout().panel_state(&side_panels::PanelId::Pages) == craft::behavior::dock::PanelState::Front
         && !app.modal_open()
         && !app.palette_open
         && !app.full_screen_document()
         && !app.hidden_interface().window_ui
-        && !(app.mode == crate::Mode::AllTools && app.all_tools_full);
+        && !(app.mode == crate::Mode::AllTools && app.all_tools_full && app.all_tools_place == Some(place));
     let positional = app.active_ids().is_some_and(|(index, id)| {
         app.session.get(id).is_some_and(|doc| {
             doc.allows_assembly() && app.views.get(index).is_some_and(|view| view.organize || (pages && doc.read_only_reason.is_none()))
@@ -100,7 +100,7 @@ fn window_body(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         if let Some(files) = files {
             dropped = Some(files.files.clone());
         }
-        side_panels::dock(app, ui);
+        side_panels::dock(app, ui, place);
     });
     if let Some(files) = dropped
         && !app.combine_showing()
