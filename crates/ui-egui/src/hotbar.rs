@@ -352,6 +352,34 @@ fn set_fill_text_colour(app: &mut PdfCraftApp, ctx: &egui::Context, color: Rgb) 
     }
 }
 
+impl PdfCraftApp {
+    /// The primary colour shown by the active tool's toolbar swatch.
+    pub(crate) fn tool_colour(&self) -> Option<Rgb> {
+        if self.views.get(self.active?).is_none_or(|v| v.organize) {
+            return None;
+        }
+        match self.quick_tool {
+            QuickTool::Comment(tool) if !matches!(tool, comments::CommentTool::Eraser | comments::CommentTool::Attach) => {
+                Some(self.comment_prefs.style(tool).color)
+            }
+            QuickTool::Fill(FillTool::Text | FillTool::Date) => Some(self.fill_text_color),
+            _ => None,
+        }
+    }
+
+    /// Use the same defaults and selection rules as a colour picked on the toolbar.
+    pub(crate) fn change_tool_colour(&mut self, ctx: &egui::Context, colour: Rgb) {
+        match self.quick_tool {
+            QuickTool::Comment(tool) => {
+                self.comment_prefs.set_color(tool, colour);
+                self.colour_selection(ctx, colour, |a| comments::made_by(a, tool));
+            }
+            QuickTool::Fill(FillTool::Text | FillTool::Date) => set_fill_text_colour(self, ctx, colour),
+            _ => {}
+        }
+    }
+}
+
 /// Fill & Sign's text controls: its colour, font size and border, for the selected text, or for new text when none
 /// is selected. Each opens a popover from the bar, as the comment tools' controls do.
 fn fill_text_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {

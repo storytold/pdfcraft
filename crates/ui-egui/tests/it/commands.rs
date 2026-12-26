@@ -235,8 +235,40 @@ fn every_registered_command_is_implemented() {
                 assert!(app.views[0].view_history(false));
             }
         }
+        if spec.id.starts_with("colour.") {
+            assert!(app.execute(&egui::Context::default(), "comment.ink"));
+        }
         assert!(app.execute(&egui::Context::default(), spec.id), "{} is registered but not implemented (or wrongly disabled)", spec.id);
     }
+}
+
+#[test]
+fn tool_colours_follow_the_slot_across_tools_and_settings() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+    let (mut h, c) = harness_controlled();
+    let ink = [0.2, 0.3, 0.8];
+    let text = [0.7, 0.4, 0.3];
+    let choose = |h: &mut Harness<'static, PdfCraftApp>, id: &str| {
+        ok(h, &c, "ui.command", json!({"id": id}));
+    };
+    choose(&mut h, "comment.ink");
+    h.state_mut().comment_prefs.set_color(CommentTool::Ink, ink);
+    choose(&mut h, "colour.save.4");
+    choose(&mut h, "sign.fill.text");
+    h.state_mut().fill_text_color = text;
+    choose(&mut h, "colour.save.1");
+    choose(&mut h, "colour.use.4");
+    assert_eq!(h.state().fill_text_color, ink);
+    let saved = h.state().settings_snapshot();
+    let mut next = harness();
+    next.state_mut().apply_settings(&saved);
+    assert!(!next.execute("colour.use.1"), "Select has no colour");
+    assert!(next.execute("comment.underline"));
+    assert!(next.execute("colour.use.1"));
+    assert_eq!(next.state().comment_prefs.style(CommentTool::Underline).color, text);
+    assert!(next.execute("colour.use.4"));
+    assert_eq!(next.state().comment_prefs.style(CommentTool::Underline).color, ink);
+    assert_eq!(next.state().comment_prefs.style(CommentTool::Ink).color, ink);
 }
 
 /// A disabled command says why. The first two have a chord, which is pressed as a user would; the

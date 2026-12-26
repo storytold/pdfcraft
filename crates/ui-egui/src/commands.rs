@@ -373,6 +373,7 @@ impl PdfCraftApp {
             && match spec.id {
                 "comment.copy" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| v.session.comments.primary().is_some()),
                 "comment.paste" => self.comment_clipboard.is_some(),
+                id if id.starts_with("colour.") => self.tool_colour().is_some(),
                 "view.previous_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.back.is_empty()),
                 "view.next_view" => self.active.and_then(|i| self.views.get(i)).is_some_and(|v| !v.forward.is_empty()),
                 _ => true,
@@ -401,6 +402,9 @@ impl PdfCraftApp {
 
     /// Why the command can't run right now, for the user.
     pub(crate) fn disabled_reason(&self, spec: &CommandSpec) -> String {
+        if spec.id.starts_with("colour.") && self.active.is_some() && self.tool_colour().is_none() {
+            return tl!("Choose a comment tool or Fill & Sign text first").to_string();
+        }
         match spec.needs {
             commands::Needs::Undo => tl!("Nothing to undo").to_string(),
             commands::Needs::Redo => tl!("Nothing to redo").to_string(),
@@ -501,6 +505,16 @@ impl PdfCraftApp {
             let why = self.disabled_reason(spec);
             self.notify(why);
             return false;
+        }
+        if let Some(slot) = crate::menus::COLOURS.iter().position(|&command| command == id) {
+            self.change_tool_colour(ctx, self.comment_prefs.colour_slots[slot]);
+            return true;
+        }
+        if let Some(slot) = crate::menus::SAVE_COLOURS.iter().position(|&command| command == id)
+            && let Some(colour) = self.tool_colour()
+        {
+            self.comment_prefs.colour_slots[slot] = colour;
+            return true;
         }
         let active = self.active;
         let targets = active.map(|i| self.views[i].target_pages()).unwrap_or_default();
