@@ -977,12 +977,10 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         let dock = Arc::make_mut(&mut app.dock);
         for action in actions {
             // The area drops what the workspace refuses; one refused here is stale, not the user's mistake.
-            if let Action::Close { panel, .. } = &action
-                && SIDE.contains(panel)
-                && matches!(dock.layout().place(panel), Some(PanelPlace::Node(_)))
-            {
-                let _ = return_to_rail(dock, *panel, app.rail_side);
-            } else if let Some(action) = keep_rail_icons(action) {
+            if close_in_a_split(dock, &action, app.rail_side) {
+                continue;
+            }
+            if let Some(action) = keep_rail_icons(action) {
                 drop(dock.apply(action, false, permissions));
             }
         }
@@ -997,7 +995,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     }
 }
 
-/// A split tab has no column to collapse. Its close button returns it to the rail,
+/// A split tab has no column to collapse. Its close button and its group's Close Tab Group return it to the rail,
 /// keeping any other panel the user was reading in front.
 fn return_to_rail(dock: &mut Workspace<PanelId>, panel: PanelId, side: DockSide) -> Result<(), DockError> {
     let edge = rail_edge(side);
@@ -1013,6 +1011,22 @@ fn return_to_rail(dock: &mut Workspace<PanelId>, panel: PanelId, side: DockSide)
         (panel_edge_target(dock, panel, edge), Action::set_iconic(panel, true))
     };
     dock.apply_all([Action::move_panel(panel, target), finish], false, permissions).map(drop)
+}
+
+/// A close of a side panel in a split returns the panel to the rail: Close its own tab, Close Tab Group every side
+/// panel of the group. False for any other action, which the caller applies.
+fn close_in_a_split(dock: &mut Workspace<PanelId>, action: &Action<PanelId>, side: DockSide) -> bool {
+    let (Action::Close { panel, .. } | Action::CloseGroup { panel, .. }) = action else {
+        return false;
+    };
+    if !SIDE.contains(panel) || !matches!(dock.layout().place(panel), Some(PanelPlace::Node(_))) {
+        return false;
+    }
+    let closed = dock.layout().closed_by(action).unwrap_or_else(|_| vec![*panel]);
+    for panel in closed.into_iter().filter(|p| SIDE.contains(p)) {
+        let _ = return_to_rail(dock, panel, side);
+    }
+    true
 }
 
 /// A side panel's close collapses the rail to its icons instead of taking panels out of the layout, which would drop
@@ -1815,6 +1829,28 @@ mod tests {
         return_to_rail(&mut dock, PanelId::Bookmarks, DockSide::End).unwrap();
         let order: Vec<_> = dock_columns(&dock, DockEdge::End).iter().flat_map(|column| column.panels().copied()).collect();
         assert_eq!(order, [PanelId::Bookmarks, PanelId::Toolbar]);
+    }
+
+    #[test]
+    fn close_tab_group_on_a_split_returns_every_side_panel_to_the_rail() {
+        let mut workspace = default_workspace(DockSide::Start);
+        let above = Target::at(PanelId::Document, DockPlacement::Edge(DockSide::Bottom));
+        workspace.apply(Action::move_panel(PanelId::Bookmarks, above), false, permissions).unwrap();
+        let beside = Target::at(PanelId::Bookmarks, DockPlacement::tab(None));
+        workspace.apply(Action::move_panel(PanelId::Comments, beside), false, permissions).unwrap();
+        assert!(close_in_a_split(&mut workspace, &Action::close_group(PanelId::Bookmarks), DockSide::Start));
+        for panel in [PanelId::Bookmarks, PanelId::Comments] {
+            assert_eq!(edge_of(&workspace, panel), Some(DockEdge::Start), "{panel:?} stayed in the split");
+            assert_eq!(workspace.layout().panel_state(&panel), PanelState::Open, "{panel:?} stayed in front");
+        }
+    }
+
+    #[test]
+    fn closing_a_rail_panel_is_not_a_split_close() {
+        let mut workspace = default_workspace(DockSide::Start);
+        for action in [Action::close(PanelId::Bookmarks), Action::close_group(PanelId::Bookmarks)] {
+            assert!(!close_in_a_split(&mut workspace, &action, DockSide::Start));
+        }
     }
 
     /// A side panel closed from its tab, its group's menu or Close Others keeps every rail icon to reopen it by.
