@@ -1017,9 +1017,22 @@ pub fn tools() -> Vec<ToolDef> {
             .with(schema(json!({"doc":doc(),"group":{"type":"integer","minimum":0},"move_to":{"type":"integer","minimum":0}}), &["doc","group"])),
         t("measure_group_assign", "Move measurements to a group", "Move measurements (page and index from measure_list) into a measurement group; 0 puts them back in the default group. A member key other than page and index is refused, and so is anything that is not a measurement, or a measurement written inside its page's annotation list (it stays in the default group), or one the saved groups don't list yet whose shape can't be read (one already listed moves with its saved shape). One move adds at most 2^20 coordinates of new shapes to the saved groups; past that it is refused, so move fewer at once. Undoable.")
             .with(schema(json!({"doc":doc(),"group":{"type":"integer","minimum":0},"members":{"type":"array","minItems":1,"items":{"type":"object","properties":{"page":{"type":"integer","minimum":1},"index":{"type":"integer","minimum":1}},"required":["page","index"],"additionalProperties":false}}}), &["doc","group","members"])),
-        t("comment_list", "List comments", "Every comment (annotation other than links, form widgets and pop-ups) with its page, index, id, type, author, text, date, rectangle, colour, review status, checkmark and replies (each with its own status and checkmark); the points that shape a line, polygon or callout, and a callout's text box. Annotations grouped with a comment (/RT /Group) are listed once, as that comment with its attributes, and named in its `group`. comment_delete deletes just the member named, as Acrobat does (Replace Text's strikeout and caret go together).")
+        t("comment_list", "List comments", "Every comment (annotation other than links, form widgets and pop-ups) with its page, index, id, type, author, text, date, rectangle, colour, review status, checkmark and replies (each with its own status and checkmark); the points that shape a line, polygon or callout, and a callout's text box. Annotations grouped with a comment (/RT /Group) are listed once, as that comment with its attributes, and named in its `group`. comment_delete deletes just the member named, as Acrobat does (Replace Text's strikeout and caret go together). Optional author, type, status, color and text filters (all must match; a comment keeps its replies, as in the Comments panel) and sort/order narrow and order the list; with a filter, `total` counts comments in the `page` scope before the other filters. text and author match ignoring case by the renderer's case folding (ß does not equal ss); author is the whole name, accent-sensitive.")
             .ro()
-            .with(schema(json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1, "description": "Only this page." } }), &["doc"])),
+            .with(schema(
+                json!({
+                    "doc": doc(),
+                    "page": { "type": "integer", "minimum": 1, "description": "Only this page." },
+                    "author": { "type": "string", "description": "Only comments by this author: the whole name, as the comment's own author (not its replies'), ignoring case with the renderer's case folding (so ß does not equal ss) and accent-sensitive." },
+                    "type": { "type": "string", "description": "Only comments of this annotation type, as `type` reports it, ignoring case. Any type reported for this document is accepted. Common types are also accepted when absent (Text, FreeText, Highlight, Underline, StrikeOut, Squiggly, Square, Circle, Line, Ink, Polygon, PolyLine, Stamp, Caret, FileAttachment, Sound, Redact)." },
+                    "status": { "type": "string", "description": "Only comments a reviewer has given this review status, ignoring case: None (also when no status is set), Accepted, Rejected, Cancelled or Completed." },
+                    "color": { "type": "string", "description": "Only comments of this colour: #RRGGBB or a name (as comment_add takes it)." },
+                    "text": { "type": "string", "description": "Only comments whose text, a reply's text, or the review-status text on either contains this, ignoring case with the renderer's case folding (so ß does not equal ss) and accent-sensitive." },
+                    "sort": { "type": "string", "enum": ["page", "date", "author"], "description": "Order: page (default: by page, then top edge), date (the comment's own instant including its UTC offset; undated last) or author (ignoring case; no author last). Equal keys keep the page order." },
+                    "order": { "type": "string", "enum": ["asc", "desc"], "description": "asc (default) or desc. With desc, comments with no date or author still come last." }
+                }),
+                &["doc"],
+            )),
         t(
             "comment_add",
             "Add a comment",

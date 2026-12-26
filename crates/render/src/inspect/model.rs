@@ -737,6 +737,24 @@ impl<'a> ReviewStates<'a> {
         self.by_reviewer(target, false).into_iter().filter_map(|(who, mine)| Some((who, latest(&mine)?.state.as_deref()?))).collect()
     }
 
+    /// Each reviewer's latest status, in reverse order of the surviving replies. Index chain
+    /// links first because a replacement can appear before the reply it supersedes.
+    pub fn latest_statuses(&self, target: &Annotation) -> impl Iterator<Item = (&'a str, &'a str)> {
+        let target_key = (target.page, target.index);
+        let history = self.history(target);
+        let superseded: HashSet<_> = history
+            .iter()
+            .filter(|r| !r.is_mark())
+            .filter_map(|r| r.parent.filter(|&parent| parent != target_key).map(|parent| (reviewer(r), parent)))
+            .collect();
+        let mut seen = HashSet::new();
+        history.iter().rev().filter_map(move |&r| {
+            let state = r.state.as_deref()?;
+            let who = reviewer(r);
+            (!r.is_mark() && !superseded.contains(&(who, (r.page, r.index))) && seen.insert(who)).then_some((who, state))
+        })
+    }
+
     /// The latest review status set on `target` by anyone, for callers that show one.
     pub fn latest_status(&self, target: &Annotation) -> Option<&'a str> {
         self.history(target).iter().rev().filter(|r| !r.is_mark()).find_map(|r| r.state.as_deref())

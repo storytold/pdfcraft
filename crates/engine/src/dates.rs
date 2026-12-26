@@ -7,7 +7,42 @@
 //! Patterns use `util.printd`'s date letters: `yyyy` `yy`, `mmmm` `mmm` `mm` `m`, `dddd` `ddd`
 //! `dd` `d`. `\` shows the next character as is (`d \de mmmm` → `8 de October`).
 
+use chrono::NaiveDate;
+
 use crate::Session;
+
+/// A PDF date (`D:YYYYMMDDHHmmSS` with an optional `Z` or `±HH'mm'` zone) as Unix seconds. Missing parts take the PDF
+/// defaults (month and day 1, time 0, zone UTC); text that is not a date gives `None`.
+pub fn pdf_date_seconds(text: &str) -> Option<i64> {
+    let text = text.trim();
+    let body = text.strip_prefix("D:").unwrap_or(text);
+    let digits_len = body.bytes().take_while(u8::is_ascii_digit).count();
+    let (digits, zone) = body.split_at_checked(digits_len)?;
+    if digits_len < 4 || !digits_len.is_multiple_of(2) {
+        return None;
+    }
+    let part = |from: usize, len: usize, default: u32| -> Option<u32> {
+        if digits_len <= from { Some(default) } else { digits.get(from..from + len)?.parse().ok() }
+    };
+    let year: i32 = digits.get(..4)?.parse().ok()?;
+    let local = NaiveDate::from_ymd_opt(year, part(4, 2, 1)?, part(6, 2, 1)?)?.and_hms_opt(part(8, 2, 0)?, part(10, 2, 0)?, part(12, 2, 0)?)?;
+    local.and_utc().timestamp().checked_sub(zone_seconds(zone)?)
+}
+
+/// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
+fn zone_seconds(zone: &str) -> Option<i64> {
+    let mut chars = zone.chars();
+    let sign = match chars.next() {
+        None | Some('Z') => return Some(0),
+        Some('+') => 1,
+        Some('-') => -1,
+        Some(_) => return None,
+    };
+    let digits: String = chars.filter(char::is_ascii_digit).collect();
+    let part = |from: usize| -> Option<i64> { if digits.len() <= from { Some(0) } else { digits.get(from..from + 2)?.parse().ok() } };
+    let (hours, minutes) = (part(0)?, part(2)?);
+    (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
+}
 
 /// The format until the user picks one (Acrobat's: US month/day/year).
 pub const DEFAULT_DATE_FORMAT: &str = "m/d/yyyy";
@@ -787,6 +822,12 @@ mod tests {
 
     fn in_lang(fmt: &str, code: &str) -> String {
         format_day(fmt, DAY, date_language(code).unwrap())
+    }
+
+    #[test]
+    fn pdf_date_ignores_extra_digit_pairs() {
+        let expected = pdf_date_seconds("D:20240102030405").unwrap();
+        assert_eq!(pdf_date_seconds("D:2024010203040512"), Some(expected));
     }
 
     #[test]

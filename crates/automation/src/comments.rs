@@ -3,8 +3,10 @@
 //! Geometry follows the automation convention: points from the top-left of the displayed page,
 //! y down. It is converted to PDF user space (crop box, `/Rotate`) here.
 
+use std::cmp::Ordering;
 use std::collections::HashMap;
 
+use pdfcraft_engine::dates::pdf_date_seconds;
 use pdfcraft_engine::{
     BorderShape, Edit, LineEnding, Markup, NewAnnotation, NoteIcon, ReviewState, Rgb, Shape, StampGroup, StampKind, Style, SummarySort,
 };
@@ -132,6 +134,99 @@ impl Args<'_> {
     }
 }
 
+/// Common types accepted even when absent from the document.
+const COMMENT_TYPES: [&str; 17] = [
+    "Text",
+    "FreeText",
+    "Line",
+    "Square",
+    "Circle",
+    "Polygon",
+    "PolyLine",
+    "Highlight",
+    "Underline",
+    "Squiggly",
+    "StrikeOut",
+    "Stamp",
+    "Caret",
+    "Ink",
+    "FileAttachment",
+    "Sound",
+    "Redact",
+];
+const REVIEW_STATES: &str = "None, Accepted, Rejected, Cancelled, Completed";
+
+/// What `comment_list` keeps (`author`, `type`, `status`, `color`, `text`: every one given must match)
+/// and how it orders what is kept (`sort`, `order`).
+struct ListQuery<'a> {
+    author: Option<String>,
+    kind: Option<&'a str>,
+    status: Option<ReviewState>,
+    color: Option<String>,
+    text: Option<String>,
+    sort: ListSort,
+    descending: bool,
+}
+
+#[derive(Clone, Copy, PartialEq)]
+enum ListSort {
+    Page,
+    Date,
+    Author,
+}
+
+impl<'a> ListQuery<'a> {
+    fn parse(a: &'a Args) -> Result<Self> {
+        let fold = pdfcraft_render::text::fold_case;
+        let kind = a.opt_str("type")?;
+        let status = a
+            .opt_str("status")?
+            .map(|s| ReviewState::from_name(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown status {s:?} ({REVIEW_STATES})"))))
+            .transpose()?;
+        let sort = match a.opt_str("sort")? {
+            None | Some("page") => ListSort::Page,
+            Some("date") => ListSort::Date,
+            Some("author") => ListSort::Author,
+            Some(other) => return Err(ToolError::InvalidArgs(format!("unknown sort {other:?} (page, date, author)"))),
+        };
+        let descending = match a.opt_str("order")? {
+            None | Some("asc") => false,
+            Some("desc") => true,
+            Some(other) => return Err(ToolError::InvalidArgs(format!("unknown order {other:?} (asc, desc)"))),
+        };
+        Ok(Self {
+            author: a.opt_str("author")?.map(fold),
+            kind,
+            status,
+            color: a.color("color")?.map(|c| hex(c.map(|v| v as f32))),
+            text: a.opt_str("text")?.map(fold),
+            sort,
+            descending,
+        })
+    }
+
+    /// Whether a filter is set (`page` and the order are not filters).
+    fn filters(&self) -> bool {
+        self.author.is_some() || self.kind.is_some() || self.status.is_some() || self.color.is_some() || self.text.is_some()
+    }
+}
+
+fn author_sort_key(author: Option<&str>) -> Option<String> {
+    author.map(str::trim).filter(|n| !n.is_empty()).map(pdfcraft_render::text::fold_case)
+}
+
+fn sort_comments<K: Ord>(picked: Vec<&Annotation>, descending: bool, key: impl Fn(&Annotation) -> Option<K>) -> Vec<&Annotation> {
+    let mut keyed: Vec<_> = picked.into_iter().map(|c| (key(c), c)).collect();
+    keyed.sort_by(|(x, _), (y, _)| match (x, y) {
+        (Some(x), Some(y)) if descending => y.cmp(x),
+        (Some(x), Some(y)) => x.cmp(y),
+        (Some(_), None) => Ordering::Less,
+        (None, Some(_)) => Ordering::Greater,
+        (None, None) => Ordering::Equal,
+    });
+    keyed.into_iter().map(|(_, c)| c).collect()
+}
+
 impl Automation {
     /// One of the read-only layers the GUI uses to drag/resize an embedded image signature.
     pub(crate) fn comment_image_preview(&self, a: &Args) -> Result<Vec<Content>> {
@@ -198,7 +293,17 @@ impl Automation {
     pub(crate) fn comment_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let only = a.opt_int("page")?.map(|p| (p.max(1) - 1) as usize);
+        let query = ListQuery::parse(a)?;
         let all = self.comments(a)?;
+        if let Some(kind) = query.kind
+            && !COMMENT_TYPES.iter().any(|t| t.eq_ignore_ascii_case(kind))
+            && !all.iter().any(|c| c.subtype.eq_ignore_ascii_case(kind))
+        {
+            return Err(ToolError::InvalidArgs(format!(
+                "unknown type {kind:?} (use a type reported by comment_list or one of {})",
+                COMMENT_TYPES.join(", ")
+            )));
+        }
         // A group (`/RT /Group`, ISO 32000-2 §12.5.6.2) lists as its primary, with the primary's
         // attributes: the subordinates are neither comments nor replies, only its `group`.
         let mut members: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
@@ -288,9 +393,59 @@ impl Automation {
             v["marked"] = json!(!marked_by.is_empty());
             v["marked_by"] = json!(marked_by);
         };
-        let roots: Vec<Value> = all
-            .iter()
-            .filter(|c| c.is_comment() && only.is_none_or(|p| c.page == p))
+        let mut picked: Vec<&Annotation> = all.iter().filter(|c| c.is_comment() && only.is_none_or(|p| c.page == p)).collect();
+        let total = picked.len();
+        // The filters pick threads, as the Comments panel's do: the comment's own author, colour and
+        // type, a status any reviewer set on it, and text in it or in one of its replies; a kept
+        // comment keeps all its replies.
+        if query.filters() {
+            let fold = pdfcraft_render::text::fold_case;
+            let thread_of = |c: &Annotation| threads.get(&(c.page, c.index)).map(Vec::as_slice).unwrap_or(&[]);
+            picked.retain(|c| {
+                query.author.as_deref().is_none_or(|w| fold(c.author.as_deref().unwrap_or("")) == w)
+                    && query.kind.is_none_or(|k| c.subtype.eq_ignore_ascii_case(k))
+                    && query.status.is_none_or(|want| {
+                        let mut statuses =
+                            review.latest_statuses(c).filter_map(|(_, state)| ReviewState::from_name(state).filter(|k| k.name() == state)).peekable();
+                        if statuses.peek().is_none() { want == ReviewState::None } else { statuses.any(|state| state == want) }
+                    })
+                    && query.color.as_deref().is_none_or(|w| c.color.map(hex).as_deref() == Some(w))
+                    && query.text.as_deref().is_none_or(|w| {
+                        std::iter::once(*c).chain(thread_of(c).iter().copied()).any(|m| {
+                            if fold(m.contents.as_deref().unwrap_or("")).contains(w) {
+                                return true;
+                            }
+                            // The panel displays the last listed review text for each reviewer
+                            // whose latest review state it recognizes.
+                            let texts: HashMap<_, _> = review
+                                .history(m)
+                                .iter()
+                                .filter(|r| !r.is_mark())
+                                .map(|r| (r.author.as_deref().unwrap_or_default().trim(), r.contents.as_deref().unwrap_or_default()))
+                                .collect();
+                            !texts.is_empty()
+                                && review.latest_statuses(m).any(|(who, state)| {
+                                    ReviewState::from_name(state).is_some_and(|known| known.name() == state)
+                                        && texts.get(who).is_some_and(|text| fold(text).contains(w))
+                                })
+                        })
+                    })
+            });
+        }
+        // Equal keys keep the page order (the sort is stable); an annotation with no date or author is
+        // last whichever way the rest run.
+        match query.sort {
+            ListSort::Page if query.descending => picked.sort_by(|a, b| b.page.cmp(&a.page).then(a.rect[3].total_cmp(&b.rect[3]))),
+            ListSort::Page => {}
+            ListSort::Date => {
+                picked = sort_comments(picked, query.descending, |c| c.modified_pdf.as_deref().and_then(pdf_date_seconds));
+            }
+            ListSort::Author => {
+                picked = sort_comments(picked, query.descending, |c| author_sort_key(c.author.as_deref()));
+            }
+        }
+        let roots: Vec<Value> = picked
+            .into_iter()
             .map(|c| {
                 let mut v = view(c);
                 states(c, &mut v);
@@ -307,7 +462,11 @@ impl Automation {
                 v
             })
             .collect();
-        Ok(json!({ "count": roots.len(), "comments": roots }))
+        let mut out = json!({ "count": roots.len(), "comments": roots });
+        if query.filters() {
+            out["total"] = json!(total);
+        }
+        Ok(out)
     }
 
     /// The text area `find` (the first hit on the page, every one with `all`) or `quads` (page
@@ -994,5 +1153,10 @@ mod tests {
         assert!(before.iter().all(|v| v.is_finite()));
         let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
         assert_eq!([across[0], across[2]], [0.0, 612.0]);
+    }
+
+    #[test]
+    fn whitespace_only_author_has_no_sort_key() {
+        assert_eq!(author_sort_key(Some(" \t ")), None);
     }
 }
