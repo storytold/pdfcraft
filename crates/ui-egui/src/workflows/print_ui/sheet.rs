@@ -65,6 +65,25 @@ pub(super) fn build(
     (sheet, Some(pager))
 }
 
+/// Where the part of a page that `pl` puts on a sheet `height` points tall goes, as the corners on the paper (top-left,
+/// top-right, bottom-right and bottom-left of the picture, turned with the placement) and the part of the page's picture
+/// they show. A poster's edge tiles reach past the page: only what is on the page is drawn, as the picture's edge pixels
+/// would be repeated over the rest. `None` when nothing of the page is in the tile.
+fn shown_part(pl: &print::Placement, (dw, dh): (f64, f64), height: f64) -> Option<([Pos2; 4], Rect)> {
+    let [x0, y0, x1, y1] = pl.clip;
+    let (x0, y0, x1, y1) = (x0.max(0.0), y0.max(0.0), x1.min(dw), y1.min(dh));
+    if !(dw > 0.0 && dh > 0.0 && x1 > x0 && y1 > y0) {
+        return None;
+    }
+    let corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)].map(|(x, y)| {
+        let (sx, sy) = pl.matrix.apply(x, y);
+        pos2(sx as f32, (height - sy) as f32)
+    });
+    // Texture y runs down from the page top.
+    let uv = Rect::from_min_max(pos2((x0 / dw) as f32, (1.0 - y1 / dh) as f32), pos2((x1 / dw) as f32, (1.0 - y0 / dh) as f32));
+    Some((corners, uv))
+}
+
 fn shown_sheet(
     input: SheetInput<'_>,
     shown: &Sheet,
@@ -94,20 +113,9 @@ fn shown_sheet(
         .placed
         .iter()
         .filter_map(|pl| {
-            let &(dw, dh) = sizes.get(pl.page)?;
-            if !(dw > 0.0 && dh > 0.0) {
-                return None;
-            }
-            let [x0, y0, x1, y1] = pl.clip;
-            // The picture's top-left, top-right, bottom-right and bottom-left, turned with the placement.
-            let corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)].map(|(x, y)| {
-                let (sx, sy) = pl.matrix.apply(x, y);
-                to_paper(sx, sy)
-            });
+            let (corners, uv) = shown_part(pl, *sizes.get(pl.page)?, height)?;
             let mut page = SheetPage::new(corners, (pl.page + 1).to_string());
             if let Some(texture) = states.get(&pl.page).and_then(TextureState::shown) {
-                // Texture y runs down from the page top.
-                let uv = Rect::from_min_max(pos2((x0 / dw) as f32, (1.0 - y1 / dh) as f32), pos2((x1 / dw) as f32, (1.0 - y0 / dh) as f32));
                 page = page.picture(texture.id, uv);
             }
             Some(page)
@@ -131,4 +139,31 @@ fn shown_sheet(
         }
     }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// A 120 mm square page as a 200% poster on a roll 2.5 m long: the tiles reach far past the page, and the preview
+    /// drew the page's edge pixels down the rest of the paper as stripes.
+    #[test]
+    fn a_poster_tile_past_the_page_draws_only_the_page() {
+        let page = (340.16, 340.16);
+        let draft = PrintDraft { handling: Handling::Poster, poster_scale: 200.0, overlap: 18.0, ..Default::default() };
+        let mut settings = draft.settings(1, &[]).unwrap();
+        settings.paper = (1700.0, 7087.0);
+        let sheets = print::layout(&[page], &settings).unwrap();
+        assert!(!sheets.is_empty());
+        for sheet in &sheets {
+            for pl in &sheet.placed {
+                assert!(pl.clip[1] < 0.0 || pl.clip[2] > page.0, "the tile reaches past the page: {:?}", pl.clip);
+                let (corners, uv) = shown_part(pl, page, sheet.size.1).unwrap();
+                assert!(Rect::from_min_max(Pos2::ZERO, pos2(1.0, 1.0)).contains_rect(uv), "{uv:?}");
+                // The picture keeps its proportions: 200% of the part of the page shown.
+                let (w, h) = (corners[1].x - corners[0].x, corners[3].y - corners[0].y);
+                assert!((w - uv.width() * 680.32).abs() < 0.01 && (h - uv.height() * 680.32).abs() < 0.01, "{w} x {h} for {uv:?}");
+            }
+        }
+    }
 }
