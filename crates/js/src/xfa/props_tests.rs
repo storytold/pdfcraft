@@ -1060,3 +1060,32 @@ fn explicit_field_validation_checks_the_live_required_value_and_its_own_message(
     let script_test = go_on(&form(), "this.rawValue = 1; typeof this.execValidate()", "styled");
     assert_eq!(script_test.result.as_deref(), Some("undefined"), "do not certify an unevaluated script");
 }
+
+#[test]
+fn a_required_check_sees_the_selection_the_script_just_wrote_to_a_group_or_its_button() {
+    let required = || vec![p("validate", &[("nullTest", "error")], vec![])];
+    let button = |name: &str, on: &str| {
+        let mut items = required();
+        items.push(p("items", &[], vec![t("text", &[], on)]));
+        XfaNode { som: format!("form1[0].pick[0].{name}[0]"), ..node(name, XfaKind::Field, &[], items) }
+    };
+    let pick = XfaNode { children: vec![button("a", "A"), button("b", "B")], ..node("pick", XfaKind::ExclGroup, &[], required()) };
+    let root = XfaNode { children: vec![pick], ..node("form1", XfaKind::Subform, &[], vec![]) };
+    let script = r#"
+        function seen() {
+            return [this.rawValue, this.a.rawValue, this.b.rawValue, this.execValidate(), this.a.execValidate(), this.b.execValidate()].join();
+        }
+        var out = [];
+        this.a.rawValue = "A"; out.push(seen.call(this));
+        this.b.rawValue = "B"; out.push(seen.call(this));
+        this.a.rawValue = null; out.push(seen.call(this));
+        this.b.rawValue = "0"; out.push([this.rawValue, this.execValidate()].join());
+        this.rawValue = "A"; out.push(seen.call(this));
+        this.rawValue = null; out.push(seen.call(this));
+        out.join(";")
+    "#;
+    let o = go_on(&root, script, "pick");
+    assert_eq!(o.error, None);
+    let expected = ["A,A,,true,true,false", "B,,B,true,false,true", "B,,B,true,false,true", ",false", "A,A,,true,true,false", ",,,false,false,false"];
+    assert_eq!(o.result.as_deref(), Some(expected.join(";").as_str()));
+}

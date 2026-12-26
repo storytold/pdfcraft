@@ -447,6 +447,14 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
         .unwrap_or_default()
 }
 
+/// A check or radio button's on value, else empty: the first entry of the list it shows, the
+/// first `<items>` that is not the saved values (as the form model reads it).
+pub(crate) fn on_value(h: &XHost, node: usize) -> String {
+    let saved = |p: &XfaProp| p.attrs.iter().any(|(k, v)| (k == "save" && v == "1") || (k == "presence" && v == "hidden"));
+    let shown = template_children(h, node, "").iter().filter(|p| p.tag == "items").position(|p| !saved(p));
+    list_entries(h, node, shown.unwrap_or(0)).into_iter().next().map(|(_, text)| text).unwrap_or_default()
+}
+
 /// How many `<items>` lists the field has: the list state's, else the template's.
 fn list_count(h: &XHost, node: usize) -> usize {
     match h.nodes.get(node).and_then(|n| n.items.as_ref()) {
