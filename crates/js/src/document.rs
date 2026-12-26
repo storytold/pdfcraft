@@ -501,8 +501,7 @@ pub(crate) fn page_num_set(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> 
     let mut h = host(ctx)?.borrow_mut();
     let last = h.doc.num_pages.saturating_sub(1);
     let p = (n.max(0.0) as usize).min(last);
-    h.doc.page = p;
-    h.request(Request::GoToPage(p));
+    h.navigate_to_page(p);
     Ok(JsValue::undefined())
 }
 

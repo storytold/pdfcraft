@@ -3474,6 +3474,33 @@ mod menu_items {
         );
     }
 
+    #[test]
+    fn exec_menu_item_page_navigation_is_relative_and_bounded() {
+        let document = DocInfo { page: 1, ..doc() };
+        let script = "var pages = []; for (var name of ['NextPage', 'NextPage', 'PrevPage', 'FirstPage', 'PrevPage', 'LastPage']) { \
+            app.execMenuItem(name); pages.push(this.pageNum); } JSON.stringify(pages);";
+        let out = run(script, &Event::field("Mouse Up", "total", ""), &document, &fields(), &[], Limits::default());
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("[2,2,1,0,0,2]"));
+        assert_eq!(out.requests, [Request::GoToPage(2), Request::GoToPage(1), Request::GoToPage(0), Request::GoToPage(2)]);
+        let empty = DocInfo { num_pages: 0, page: 0, ..document };
+        let out = run(script, &Event::doc("Console"), &empty, &[], &[], Limits::default());
+        assert!(out.requests.is_empty(), "the document has no pages to navigate to");
+        assert_eq!(out.result.as_deref(), Some("[0,0,0,0,0,0]"));
+    }
+
+    #[test]
+    fn a_dropped_page_navigation_request_leaves_the_script_page_unchanged() {
+        let script = format!(
+            "for (var i = 0; i < {}; i++) app.execMenuItem('Print'); app.execMenuItem('NextPage'); this.pageNum = 2; this.pageNum;",
+            crate::xfa::MAX_EFFECTS
+        );
+        let out = go(&script, &Event::doc("Console"));
+        assert_eq!(out.error, None, "{out:?}");
+        assert_eq!(out.result.as_deref(), Some("0"));
+        assert!(!out.requests.iter().any(|r| matches!(r, Request::GoToPage(_))));
+    }
+
     /// `app.execMenuItem` works in XFA scripts too: a click shows the attachments panel.
     #[test]
     fn xfa_scripts_show_the_attachments_panel() {
