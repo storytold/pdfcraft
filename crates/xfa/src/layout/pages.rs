@@ -213,14 +213,26 @@ impl Layouter<'_> {
     }
 
     pub(super) fn new_page(&mut self) -> Result<(), XfaError> {
-        let idx = self
-            .preferred_area
-            .filter(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            .or_else(|| {
-                (0..self.areas.len())
-                    .find(|&i| self.areas.get(i).is_some_and(|a| a.occur_max.is_none_or(|m| self.uses.get(i).is_some_and(|u| *u < m))))
-            })
-            .unwrap_or(self.areas.len().saturating_sub(1));
+        // A duplex face follows the physical page, independently of printed numbering.
+        let eligible = |&i: &usize| {
+            self.area_left(i)
+                && self.areas.get(i).is_some_and(|a| {
+                    a.qualifiers.is_none_or(|q| match self.pages.len() {
+                        0 => q.first,
+                        n if n.is_multiple_of(2) => q.odd_rest,
+                        _ => q.even_rest,
+                    })
+                })
+        };
+        let idx = self.preferred_area.filter(eligible).or_else(|| (0..self.areas.len()).find(eligible)).unwrap_or_else(|| {
+            if self.areas.iter().any(|a| a.qualifiers.is_some()) {
+                self.warn_once("no page master matches the next content page, so a fallback master is used");
+                if let Some(i) = self.areas.iter().rposition(|a| a.qualifiers.is_some_and(|q| q.first || q.odd_rest || q.even_rest)) {
+                    return i;
+                }
+            }
+            self.areas.len().saturating_sub(1)
+        });
         self.new_page_of(idx)
     }
 

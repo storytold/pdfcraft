@@ -351,3 +351,32 @@ fn a_break_target_is_read_from_the_element_its_mode_is() {
     assert!((x - 0.5 * 72.0).abs() < 0.01, "fb starts the new page's first column: {x}");
     assert!(form.warnings.is_empty(), "{:?}", form.warnings);
 }
+
+#[test]
+fn qualified_pages_follow_position_and_duplex_faces_instead_of_occurrences() {
+    let masters = r#"<pageArea name="blank" blankOrNotBlank="blank"/>
+        <pageArea name="cover" pagePosition="first"><occur min="3" max="3"/></pageArea>
+        <pageArea name="back" pagePosition="rest" oddOrEven="even"><occur min="0" max="1"/></pageArea>
+        <pageArea name="front" pagePosition="rest" oddOrEven="odd"/>"#;
+    let body = format!(r#"<subform name="row" layout="tb"><occur min="4" max="4"/><breakBefore targetType="pageArea"/>{}</subform>"#, field("entry"));
+    let xml = form(&body, "");
+    let (prefix, rest) = xml.split_once("<pageSet>").unwrap();
+    let (_, suffix) = rest.split_once("</pageSet>").unwrap();
+    let pages = |relation| {
+        let doc = format!(r#"{prefix}<pageSet relation="{relation}">{masters}</pageSet>{suffix}"#);
+        layout_xml(&doc).unwrap().pages.into_iter().map(|p| p.area.unwrap()).collect::<Vec<_>>()
+    };
+    assert_eq!(pages("duplexPaginated"), ["cover", "back", "front", "back"]);
+    assert_eq!(pages("simplexPaginated"), ["cover", "back", "back", "back"]);
+}
+
+#[test]
+fn an_unmatched_duplex_face_reuses_a_content_page_and_reports_the_fallback() {
+    let xml = form(&field("entry"), "")
+        .replace("<pageSet>", r#"<pageSet relation="duplexPaginated">"#)
+        .replace(r#"name="Body""#, r#"name="Body" oddOrEven="even""#)
+        .replace(r#"name="Other""#, r#"name="Other" blankOrNotBlank="blank""#);
+    let laid = layout_xml(&xml).unwrap();
+    assert_eq!(laid.pages[0].area.as_deref(), Some("Body"));
+    assert!(laid.warnings.iter().any(|w| w.contains("no page master")), "{:?}", laid.warnings);
+}
