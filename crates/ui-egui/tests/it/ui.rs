@@ -67,6 +67,40 @@ fn floating_toolbar_keeps_its_rounded_lower_corners() {
     }
 }
 
+#[test]
+fn toolbar_rotates_the_current_page_in_the_document() {
+    use egui::accesskit::Role;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "rotation.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.views[0].go_to_page(1);
+    });
+    let rotation = |h: &Harness<'static, PdfCraftApp>| {
+        let doc = h.state().session.get(h.state().views[0].id).unwrap();
+        [doc.info.pages[0].rotation, doc.info.pages[1].rotation]
+    };
+    let before = rotation(&h);
+    let cw = "Rotate pages clockwise";
+    let ccw = "Rotate pages counterclockwise";
+    h.get_by_role_and_label(Role::Button, cw).click();
+    h.run_steps(3);
+    let turned = rotation(&h);
+    assert_eq!(turned[0], before[0]);
+    assert_ne!(turned[1], before[1]);
+    h.get_by_role_and_label(Role::Button, ccw).click();
+    h.run_steps(3);
+    assert_eq!(rotation(&h), before);
+    assert!(h.execute("edit.undo"));
+    h.run_steps(3);
+    assert_eq!(rotation(&h), turned);
+    h.set_option("hotbar-tools", "page.rotate_ccw,page.rotate").unwrap();
+    h.run_steps(3);
+    let toolbar = h.get_by_role_and_label(Role::Toolbar, "Toolbar").rect();
+    for label in [cw, ccw] {
+        assert_eq!(h.query_all_by_role_and_label(Role::Button, label).filter(|n| toolbar.contains_rect(n.rect())).count(), 1);
+    }
+}
+
 /// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
 #[test]
 fn toolbar_undo_redo_follow_document_history() {

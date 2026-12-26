@@ -2417,7 +2417,7 @@ fn the_pages_panel_tools_act_on_the_selected_pages() {
     let tool = |h: &mut Harness<'static, PdfCraftApp>, command: &str| {
         h.get_all_by_label("Panel Menu").find(|n| n.rect().left() > 1000.0).expect("Panel Menu in the Pages panel").click();
         h.run_steps(2);
-        h.get_by_label(pdfcraft_engine::commands::command(command).expect("a page command").label).click();
+        crate::support::menu_row(h, pdfcraft_engine::commands::command(command).expect("a page command").label).click();
         h.run_steps(3);
     };
     h.state_mut().views[0].select_pages(&[1, 2]);
@@ -2523,9 +2523,9 @@ fn the_pages_panel_tools_are_off_without_page_editing_permission() {
     h.run_steps(3);
     let label = |command: &str| pdfcraft_engine::commands::command(command).expect("a page command").label;
     for command in ["page.insert_blank", "page.insert", "page.rotate_ccw", "page.rotate", "page.delete"] {
-        assert!(h.get_by_label(label(command)).accesskit_node().is_disabled(), "{command} is greyed out");
+        assert!(crate::support::menu_row(&h, label(command)).accesskit_node().is_disabled(), "{command} is greyed out");
     }
-    h.get_by_label(label("page.delete")).click();
+    crate::support::menu_row(&h, label("page.delete")).click();
     h.run_steps(3);
     assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 3);
 }

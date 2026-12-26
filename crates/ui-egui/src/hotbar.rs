@@ -30,6 +30,8 @@ const SLOT_HAND: SlotId = 1;
 const SLOT_CROP: SlotId = 2;
 const SLOT_UNDO: SlotId = 3;
 const SLOT_REDO: SlotId = 4;
+const SLOT_ROTATE_CW: SlotId = 5;
+const SLOT_ROTATE_CCW: SlotId = 6;
 /// The first comment group's slot; group `g` is `SLOT_COMMENT + g`.
 const SLOT_COMMENT: SlotId = 10;
 const SLOT_EDIT_TEXT: SlotId = 20;
@@ -140,11 +142,12 @@ fn slots_with(app: &PdfCraftApp, user: &[String]) -> Vec<ToolSlot<String>> {
     ];
     // Older custom toolbars may already have these actions in their preferred positions.
     // Give each a default slot only when the user has not pinned it.
-    let history = [(SLOT_UNDO, "edit.undo"), (SLOT_REDO, "edit.redo")];
-    let mut defaults = history.into_iter().filter(|(_, id)| !user.iter().any(|tool| tool == id)).peekable();
-    while let Some((id, command)) = defaults.next() {
-        let tools = vec![rail_tool(command)];
-        slots.push(if defaults.peek().is_none() { ToolSlot::ending_group(id, tools) } else { ToolSlot::new(id, tools) });
+    for group in [[(SLOT_UNDO, "edit.undo"), (SLOT_REDO, "edit.redo")], [(SLOT_ROTATE_CW, "page.rotate"), (SLOT_ROTATE_CCW, "page.rotate_ccw")]] {
+        let mut defaults = group.into_iter().filter(|(_, id)| !user.iter().any(|tool| tool == id)).peekable();
+        while let Some((id, command)) = defaults.next() {
+            let tools = vec![rail_tool(command)];
+            slots.push(if defaults.peek().is_none() { ToolSlot::ending_group(id, tools) } else { ToolSlot::new(id, tools) });
+        }
     }
     let groups = comments::GROUPS.len();
     for (g, tools) in comments::GROUPS.iter().enumerate() {
