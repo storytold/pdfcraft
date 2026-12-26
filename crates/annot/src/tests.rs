@@ -6143,6 +6143,74 @@ fn thai_in_fill_sign_text_and_text_boxes_is_drawn_from_the_thai_face() {
     assert!(ys[0] + hi * 24.0 <= r[3] + 1e-3 && ys[ys.len() - 1] + lo * 24.0 >= r[1] - 1e-3, "{ys:?} in {r:?}");
 }
 
+/// #9538: Latin, Greek and Cyrillic letters the standard fonts lack (`Č`, `ć`, `Đ`, `Γ`, `ж`), typed
+/// into Fill & Sign text or a text box, are drawn from the bundled Inter face, as Add text and form
+/// fields draw them: Type 3 glyphs that copy as typed, never `?`, and the comment isn't marked
+/// undrawn. What WinAnsi holds stays in the box's standard font.
+#[test]
+fn central_european_greek_and_cyrillic_in_fill_sign_text_are_drawn_from_the_bundled_face() {
+    let mut doc = fixture();
+    let typed = "Čč Ćć Đđ\nΓειά Жж";
+    let item = |shape: Shape| NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: typed.into(), author: "Ada".into() };
+    let shapes = [
+        Shape::Typewriter { rect: [100.0, 700.0, 300.0, 716.0], font_size: 18.0 },
+        Shape::TextBox { rect: [100.0, 400.0, 400.0, 430.0], font_size: 14.0 },
+    ];
+    for shape in shapes {
+        let t = add_annotation(&mut doc, &item(shape), &meta("t")).unwrap();
+        let doc = reopen(&doc);
+        let d = &list(&doc, 0)[t];
+        assert_eq!((text(d, b"Contents").as_str(), pdfcraft_fonts::undrawn_mark(d)), (typed, None));
+        assert_eq!(crate::appearance::undrawable_text(d), None);
+        let content = ap_content(&doc, d);
+        assert!(!content.contains('?') && content.contains("/PCTh1 ") && content.contains("/Helv "), "{content}");
+        let n = d.get(b"AP").and_then(|a| a.as_dict()).and_then(|a| a.reference(b"N")).unwrap();
+        let ap = doc.get(n);
+        let fonts = ap.as_dict().and_then(|s| s.get(b"Resources")).and_then(|r| r.as_dict()).and_then(|r| r.get(b"Font")).and_then(|f| f.as_dict());
+        let font = fonts.and_then(|f| f.get(b"PCTh1")).and_then(|f| f.as_dict()).unwrap().clone();
+        assert_eq!(font.name(b"Subtype"), Some(&b"Type3"[..]));
+        let cmap = doc.get(font.reference(b"ToUnicode").unwrap());
+        let Object::Stream(cmap) = &*cmap else { panic!("ToUnicode is a stream object") };
+        let cmap = String::from_utf8_lossy(&cmap.decoded().unwrap()).into_owned();
+        assert!(["<010C>", "<0107>", "<0110>", "<0393>", "<0436>"].iter().all(|u| cmap.contains(u)), "Č ć Đ Γ ж copy as typed: {cmap}");
+    }
+    // A character neither face has still comes out as `?`, and is reported.
+    let mut boxed = item(Shape::TextBox { rect: [100.0, 200.0, 400.0, 230.0], font_size: 12.0 });
+    boxed.contents = "Č 签".into();
+    let t = add_annotation(&mut doc, &boxed, &meta("t")).unwrap();
+    assert_eq!(pdfcraft_fonts::undrawn_mark(&list(&doc, 0)[t]), Some('签'));
+}
+
+/// A letter of the bundled face that reaches out of its line (`Ắ`) stays inside a box sized for lines of text: the box
+/// grows by what it reaches further. Plain text keeps the box it was given.
+#[test]
+fn a_tall_letter_of_the_bundled_face_is_not_clipped() {
+    let [_, up] = pdfcraft_fonts::shaped_text::fallback_reach("Ắ", false, true).unwrap();
+    assert!(up > 0.9, "the letter reaches out of its line: {up}");
+    let mut doc = fixture();
+    let given = [100.0, 700.0, 300.0, 700.0 + 24.0 * 1.2 + 6.0];
+    let mut boxed = |contents: &str| {
+        let shape = Shape::Typewriter { rect: given, font_size: 24.0 };
+        let new = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: contents.into(), author: "Ada".into() };
+        let t = add_annotation(&mut doc, &new, &meta("t")).unwrap();
+        let d = list(&doc, 0)[t].clone();
+        (rect(&d), baselines(&ap_content(&doc, &d)))
+    };
+    let (r, ys) = boxed("Ắ");
+    assert!(ys[0] + up * 24.0 <= r[3] + 1e-3, "{ys:?} in {r:?}");
+    assert!(r[1] < given[1], "the box grows down: {r:?}");
+    assert_eq!(boxed("A").0, given);
+}
+
+/// A stamp's line is written in Helvetica alone, `?` for what that lacks, so it is measured that way too: the letters
+/// a text box draws from the bundled face don't widen the stamp.
+#[test]
+fn a_custom_stamp_line_is_measured_as_it_is_drawn() {
+    let size = |line: &str| crate::custom_stamp_size((10.0, 100.0), Some(line));
+    assert_eq!(size("ЖЖЖЖ"), size("????"));
+    assert_ne!(crate::appearance::text_width("ЖЖЖЖ", 10.0), crate::appearance::text_width("????", 10.0), "a text box draws them");
+}
+
 const QUAD: [f64; 8] = [20.0, 110.0, 40.0, 110.0, 20.0, 95.0, 40.0, 95.0];
 
 fn reals(v: &[f64]) -> Vec<Object> {
