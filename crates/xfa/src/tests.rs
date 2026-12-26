@@ -505,6 +505,19 @@ fn text_display_masks_skip_rich_defaults_and_trim_data() {
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
     assert_eq!(texts(&layout(&tpl, Some(&data)).unwrap().pages[0]), ["B2C 3D4", "B2C3D4", "B2C 3D4|B2C3D4"]);
+    // Scripts read the rich default unmasked too, and mask data that arrives for it.
+    let shown = |live: &crate::script::LiveForm, i: usize| {
+        let node = &live.root.children[i];
+        node.display_picture.as_deref().and_then(|p| formatted_value(p, &node.value))
+    };
+    let mut live = crate::script::form_tree(&tpl, Some(&data), &Default::default());
+    assert_eq!((shown(&live, 0).as_deref(), shown(&live, 1)), (Some("B2C 3D4"), None));
+    // The same text as data is masked, though the value does not change.
+    let bound = parse_datasets(&xml.replace("</a></form>", "</a><b>B2C3D4</b></form>")).unwrap();
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&bound), "form[0].b[0]"), None);
+    let mut live = crate::script::form_tree(&tpl, Some(&bound), &Default::default());
+    assert_eq!(shown(&live, 1).as_deref(), Some("B2C 3D4"));
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].b[0]"), None);
 }
 
 #[test]
