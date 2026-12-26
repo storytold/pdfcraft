@@ -301,6 +301,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 - **2026-11-18 (M7, #7687):** PDF-page watermarks clip the source CropBox to MediaBox before sizing and rotating the imported form. Synthetic geometry and save/reopen render regressions cover oversized and partially overlapping crops; estimates unchanged.
 
+- **2026-11-28 (M8, protect.permissions-matrix):** Protect Using Password offers with 40-bit RC4 only the restrictions revision 2 can keep (ISO 32000-2 Table 22) and asks before changing existing security. Kittest regressions; estimates unchanged.
 - **2026-11-23 (M12, #7459):** Tag listings read table Summary and header-cell Scope from direct attributes first, then from classes in their declared order. A headless regression covers both properties and direct-attribute precedence.
 - **2026-11-20 (M3, #7951):** Pinned folders update while Home is idle. Home schedules its next refresh at the existing rescan deadline, and scans still run on a worker thread.
 

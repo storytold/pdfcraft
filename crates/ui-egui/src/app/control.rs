@@ -559,7 +559,8 @@ impl PdfCraftApp {
     }
 
     /// `ui.set dialog <name>`: opens the dialog through the same opener its command uses. `none`
-    /// cancels every host dialog and both inline windows; an unknown name opens About.
+    /// cancels every host dialog and both inline windows; an unknown name opens About. `protect`
+    /// opens the settings themselves, without the command's question about existing security.
     // PLAN: assumed `cancel_dialogs(&mut self)` (pdf-hub-w2) and `prepare::dialog::open(&mut PdfCraftApp, &str, usize, FieldTab)` (L-105).
     fn open_dialog_named(&mut self, ctx: &egui::Context, value: &str) -> Result<(), String> {
         use pdfcraft_engine::MarkKind;
