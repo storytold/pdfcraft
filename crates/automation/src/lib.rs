@@ -24,6 +24,7 @@ pub mod file_access;
 mod forms;
 mod hairlines;
 mod layers;
+mod link_trust;
 mod links;
 #[cfg(feature = "mcp")]
 pub mod mcp;
@@ -111,6 +112,8 @@ pub struct Automation {
     header_footer_ids: HashMap<DocId, documents::HeaderFooterIds>,
     /// The last serial a header and footer id was given; none is given twice.
     last_header_footer: u64,
+    /// Which addresses from documents open, ask or are refused (`link_trust`).
+    link_trust: pdfcraft_engine::link_trust::LinkTrust,
 }
 
 impl Default for Automation {
@@ -134,6 +137,7 @@ impl Automation {
             objects_clipboard: None,
             header_footer_ids: HashMap::new(),
             last_header_footer: 0,
+            link_trust: pdfcraft_engine::link_trust::LinkTrust::default(),
         }
     }
 

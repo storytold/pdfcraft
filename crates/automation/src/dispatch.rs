@@ -787,6 +787,8 @@ impl Automation {
             "printer_papers" => self.printer_papers(&a)?,
             "link_list" => self.link_list(&a)?,
             "link_open" => self.link_open(&a)?,
+            "link_trust" => self.link_trust(&a)?,
+            "link_check" => self.link_check(&a)?,
             "link_add" => self.link_add(&a)?,
             "link_edit" => self.link_edit(&a)?,
             "link_delete" => self.link_delete(&a)?,

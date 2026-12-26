@@ -6214,11 +6214,11 @@ title = "Control internet access from PDFs"
 area = "G"
 tier = "P1"
 milestone = "M6"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["link_trust", "link_check"]
+evidence = ["crates/engine/src/link_trust/tests.rs::a_site_answer_decides_only_while_the_mode_is_ask", "crates/engine/src/link_trust/tests.rs::an_address_the_link_check_refuses_stays_refused_whatever_the_answers", "crates/automation/tests/it/link_trust.rs::an_address_asks_until_the_user_answers_for_its_site", "crates/automation/tests/it/link_trust.rs::the_mode_overrides_site_answers_and_never_lets_a_refused_address_through", "crates/engine/src/link_trust/tests.rs::an_answer_names_the_host_the_browser_connects_to"]
+notes = "The decision is in the engine and the tools: a mode (ask, allow or block every address) and per-site Allow/Block answers, which count only while the mode is ask. A site is the host the browser connects to, matched exactly (credentials, a backslash, a subdomain or a lookalike name do not borrow another site's answer). An address that is not a web or email address, or hides characters, is refused whatever is set (ISO 32000-2 12.6.4.7, URI actions). The settings last for the automation session; the viewer's confirmation dialog does not read these settings yet and still asks for every address, and there is no Security preferences page or saved list yet."
 
 [[feature]]
 id = "protect.protected-view"
