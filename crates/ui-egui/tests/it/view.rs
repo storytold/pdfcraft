@@ -55,8 +55,9 @@ fn rect(h: &Harness<'static, PdfCraftApp>, page: usize) -> Option<egui::Rect> {
     h.state().views[0].page_screen_rect(page)
 }
 
-/// Turns on the Preferences row `label` in the Documents and view card and applies it with OK, as a user does.
+/// Turns on the Preferences row `label` on the Documents and view page and applies it with OK, as a user does.
 fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
+    crate::support::preferences_page(h, "Documents and view");
     h.get_by_label(label).scroll_to_me();
     h.run_steps(4);
     h.get_by_label(label).click();
@@ -68,6 +69,7 @@ fn choose_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, label:
 /// Picks `option` in the Preferences choice row `row` on the Documents and view page and applies it with OK, as a
 /// user does: the row is a select, whose options show once it is opened.
 fn pick_in_documents_preferences(h: &mut Harness<'static, PdfCraftApp>, row: &str, option: &str) {
+    crate::support::preferences_page(h, "Documents and view");
     let group = egui::accesskit::Role::RadioGroup;
     if h.query_by_role_and_label(group, row).is_some() {
         // A short choice is a row of segments.
@@ -717,14 +719,16 @@ fn always_use_my_default_zoom_and_page_layout_survives_a_restart() {
     assert!(!legacy.always_default_view, "a legacy file without the key keeps it off");
 }
 
-/// Preferences names its Appearance card once: the theme settings in it have no second
-/// "Appearance" heading, and Show Page Edge Shadows is in that card, below its title.
+/// Preferences names its Appearance page once: the theme settings in it have no second
+/// "Appearance" heading, and Show Page Edge Shadows is on that page, below its title.
 #[test]
 fn preferences_name_the_appearance_card_once() {
     let label = egui::accesskit::Role::Label;
     let mut h = harness(&[]);
     assert!(h.execute("app.preferences"));
     h.run_steps(3);
+    // Preferences is paged: Appearance is a page of its own, shown from the page list.
+    crate::support::preferences_page(&mut h, "Appearance");
     assert_eq!(h.query_all_by_role_and_label(label, "Appearance").count(), 1, "one Appearance heading");
     let card = h.get_by_role_and_label(label, "Appearance").rect().top();
     assert!(h.get_by_label("Show Page Edge Shadows").rect().top() > card, "the shadows box is in the Appearance card");
