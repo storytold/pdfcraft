@@ -13054,6 +13054,27 @@ fn measurement_scale_ratio_takes_the_page_side_in_a_unit() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// Both sides of A0 (3370.39 x 2383.94 pt) round down as `f32`. A scale set for the whole page stopped at the rounded
+/// size, so a measurement that starts on the page's far edge read true size.
+#[test]
+fn a_whole_page_scale_holds_on_every_edge_of_an_a0_sheet() {
+    let dir = workdir("measurement-a0");
+    let sheet = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 3370.39 2383.94] >>",
+    ]);
+    std::fs::write(dir.join("a0.pdf"), sheet).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a0.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"page_distance":1,"page_unit":"mm","distance":50,"unit":"mm"}));
+    for corner in [[0.0, 0.0], [3370.39, 0.0], [0.0, 2383.94], [3370.39, 2383.94]] {
+        let read = ok(&mut a, "measure_scale", json!({"doc":doc,"page":1,"at":corner}));
+        assert_eq!(read["scale"]["unit"], "mm", "{corner:?}");
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #7680: on a `/UserUnit 2` page one display point is half a user-space unit, so the factor a
 /// scale stores per user-space unit is twice the factor per point. The ratio text printed the
 /// stored one after "1 pt =": a 72-point line read 144 in beside "1 pt = 4 in".

@@ -166,7 +166,7 @@ impl Automation {
             let [x, y] = self.doc(a)?.measurement_to_user(page, at).map_err(failed)?;
             return Ok(json!({"scale":self.doc(a)?.measurement_scale(page,[x,y]).map_err(failed)?}));
         };
-        let rect = a.nums::<4>("rect")?.unwrap_or([0.0, 0.0, f64::from(info.width), f64::from(info.height)]);
+        let rect = a.nums::<4>("rect")?.unwrap_or_else(|| measure::whole_page(info.width, info.height));
         if rect.iter().any(|v| v.abs() > 1e9) {
             return Err(failed("viewport coordinates must be within 1e9 points"));
         }

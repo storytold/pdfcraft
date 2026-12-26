@@ -871,9 +871,10 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 if !range_failed && state.error.as_deref() == Some(range_error_text()) {
                     state.error = None;
                 }
-                let [x, y, w, h] = if state.whole_page { [0.0, 0.0, f64::from(info.width), f64::from(info.height)] } else { state.rect };
-                let a = info.view_to_user(x as f32, y as f32);
-                let b = info.view_to_user((x + w) as f32, (y + h) as f32);
+                let [x, y, w, h] = state.rect;
+                let [x0, y0, x1, y1] = if state.whole_page { measure::whole_page(info.width, info.height) } else { [x, y, x + w, y + h] };
+                let a = info.view_to_user(x0 as f32, y0 as f32);
+                let b = info.view_to_user(x1 as f32, y1 as f32);
                 app.views[index].session.pending_edit = Some(Edit::SetMeasurementScale {
                     page,
                     bbox: [f64::from(a[0].min(b[0])), f64::from(a[1].min(b[1])), f64::from(a[0].max(b[0])), f64::from(a[1].max(b[1]))],
