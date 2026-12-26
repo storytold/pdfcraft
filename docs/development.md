@@ -166,10 +166,14 @@ Leave the default viewer and security settings unchanged.
 
 1. Before opening the download, check it in Terminal if you want to record whether it
    has a quarantine attribute. Replace the example path with the file’s absolute path.
-   This prints only the result, without the download source or file name.
+   Write it as it is, without adding quotes or backslashes: the shell takes that line
+   literally, including dollar signs and quotes. This prints only the result, without
+   the download source or file name.
 
    ```sh
-   pdf="$HOME/Downloads/sample.pdf"
+   IFS= read -r pdf <<'PATH_END'
+   /Users/yourname/Downloads/sample.pdf
+   PATH_END
    if attributes=$(xattr "$pdf" 2>/dev/null); then
        if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
            echo "Quarantine attribute present"
@@ -182,7 +186,10 @@ Leave the default viewer and security settings unchanged.
    ```
 
 2. Compare double-clicking the local original and the download in Finder. Record the
-   default PDF viewer, whether PdfCraft was already running, and whether a tab appeared.
+   app that opens each file (**Get Info → Open with** shows it; one file can differ from
+   another), whether PdfCraft was already running, and whether a tab appeared. If that
+   app is not PdfCraft, also try **Open With → PdfCraft** from the file’s context menu,
+   without changing its default.
 3. If the warning affected the download, cancel it. For the known test document, try a
    fresh download through **File → Open** in PdfCraft. Opening a file can change its
    quarantine state, so record the order of the checks.
