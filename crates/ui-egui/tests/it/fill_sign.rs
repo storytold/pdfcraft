@@ -3197,3 +3197,27 @@ fn fill_sign_enter_adds_lines_outside_click_commits_and_escape_cancels() {
     assert_eq!(unchanged(&h), before, "Escape cancels without writing");
     assert_eq!(items(&h), [("FreeText".to_owned(), Some(text.to_owned()))]);
 }
+
+#[test]
+fn dhivehi_fill_sign_preserves_editable_digits_and_right_edge() {
+    if !pdfcraft_fonts::thaana_available() {
+        return;
+    }
+    let mut h = harness();
+    assert!(h.execute("sign.fill.text"));
+    click(&mut h, 240.0, 250.0);
+    let anchor = at(&h, 240.0, 250.0);
+    let type_text = |h: &mut Harness<'static, PdfCraftApp>, text: &str| {
+        crate::support::input::native_input(h, [egui::Event::Text(text.into())]);
+    };
+    type_text(&mut h, "ދިވެހި 129");
+    fill_key(&mut h, egui::Key::Backspace);
+    type_text(&mut h, "3");
+    assert!(type_box_rect(&h).center().x < anchor.x);
+    commit_typed_text(&mut h);
+    let saved = h.state().session.save_bytes(h.state().views[0].id).unwrap();
+    let reopened = harness_bytes(&saved);
+    assert_eq!(items(&reopened), [("FreeText".to_owned(), Some("ދިވެހި 123".to_owned()))]);
+    let rect = reopened.state().session.get(reopened.state().views[0].id).unwrap().info.annotations[0].rect;
+    assert!(rect[0] < 240.0 && (rect[2] - 240.0).abs() < 1.0);
+}

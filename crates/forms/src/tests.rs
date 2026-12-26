@@ -1492,6 +1492,57 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
     assert!(need_appearances(&doc));
 }
 
+#[test]
+fn dhivehi_fields_keep_logical_values_and_draw_right_to_left_with_vowel_marks() {
+    let mut doc = fixture();
+    let text = "ދިވެހި 123";
+    let value = FieldValue::Text(text.into());
+    if !pdfcraft_fonts::thaana_available() {
+        let err = set_value(&mut doc, "name", &value).unwrap_err();
+        assert!(matches!(err, FormError::Invalid(m) if m.contains("Faruma")));
+        assert_eq!(field(&fields(&doc), "name").value, ["Ada"]);
+        return;
+    }
+    set_value(&mut doc, "name", &value).unwrap();
+    set_value(&mut doc, "address.city", &value).unwrap();
+    let notes = "ދިވެހި\nފޯމު";
+    set_value(&mut doc, "notes", &FieldValue::Text(notes.into())).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    assert_eq!(field(&all, "name").value, [text]);
+    assert_eq!(field(&all, "notes").value, [notes]);
+    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc));
+    let drawn = |name: &str| ap(&doc, &field(&all, name).widgets[0]);
+    let name = drawn("name");
+    let first_x = |content: &str| {
+        let ops = pdfcraft_content::parse(content.as_bytes()).ops;
+        ops.iter().find(|op| op.is("Tm")).unwrap().operands[4].as_f64().unwrap()
+    };
+    // The digits draw at the left of the RTL line. In equal-width boxes, the line with
+    // explicit centering starts further left than the right-aligned one.
+    assert!(name.contains("(123) Tj"), "{name}");
+    assert!(first_x(&name) > first_x(&drawn("address.city")));
+    let actual = |s: &str| {
+        let hex: String = s.encode_utf16().map(|u| format!("{u:04X}")).collect();
+        format!("<FEFF{hex}>")
+    };
+    assert!(name.contains("/ActualText") && name.contains(&actual(text)), "the vowel marks copy in logical order");
+    let lines = drawn("notes");
+    assert!(notes.lines().all(|line| lines.contains(&actual(line))), "both lines draw");
+    let ops = pdfcraft_content::parse(lines.as_bytes()).ops;
+    assert!(ops.iter().any(|op| op.is("m")) && ops.iter().any(|op| op.is("f")), "the appearance paints outlines");
+}
+
+#[test]
+fn dhivehi_input_does_not_split_comb_cells_or_expose_passwords() {
+    let mut doc = fixture();
+    let value = FieldValue::Text("ދި".into());
+    assert!(matches!(set_value(&mut doc, "zip", &value), Err(FormError::Invalid(_))));
+    assert!(field(&fields(&doc), "zip").value.is_empty());
+    set_value(&mut doc, "pin", &value).unwrap();
+    assert!(ap(&doc, &field(&fields(&doc), "pin").widgets[0]).contains("(**) Tj"));
+}
+
 /// Thai typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
 /// Thai face as Add text draws it: Type 3 glyphs (stream objects of their own, with a ToUnicode
 /// map) beside the field's font, which draws the rest, so every viewer shows the same glyphs. The
@@ -1816,6 +1867,25 @@ fn errors_are_specific_and_change_nothing() {
     assert!(matches!(set_value(&mut doc, "go", &FieldValue::Text("x".into())), Err(FormError::Invalid(_))));
     assert!(matches!(set_value(&mut doc, "agree", &FieldValue::Text("maybe".into())), Err(FormError::Invalid(_))));
     assert!(!doc.is_modified());
+}
+
+#[test]
+fn dhivehi_refusal_leaves_other_defaults_and_existing_artwork_untouched() {
+    let mut doc = fixture();
+    set_value(&mut doc, "name", &FieldValue::Text("Grace".into())).unwrap();
+    let zip = field(&fields(&doc), "zip").obj;
+    // A comb cannot split a letter from its vowel mark, even with Faruma.
+    doc.update_dict(zip, |d| d.set(b"DV".to_vec(), PdfString::text("ދި"))).unwrap();
+    assert!(matches!(reset(&mut doc, None), Err(FormError::Invalid(_))));
+    assert_eq!(field(&fields(&doc), "name").value, ["Grace"]);
+    assert_eq!(reset(&mut doc, Some(&["name".into()])).unwrap(), 1);
+    if !pdfcraft_fonts::thaana_available() {
+        let name = field(&fields(&doc), "name").obj;
+        doc.update_dict(name, |d| d.set(b"V".to_vec(), PdfString::text("ދި"))).unwrap();
+        let before = doc.get(name);
+        assert!(matches!(author::redraw_field(&mut doc, "name"), Err(FormError::Invalid(_))));
+        assert_eq!(doc.get(name), before);
+    }
 }
 
 #[test]

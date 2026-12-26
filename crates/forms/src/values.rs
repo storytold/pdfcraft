@@ -324,9 +324,8 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
             {
                 return invalid(format!("{:?} takes at most {max} characters", f.name));
             }
-            // Thai this build can't draw is refused (before any script runs), rather than stored
-            // and drawn as `?`.
-            if let Some(why) = appearance::thai_refusal(doc, f, t) {
+            // Check the required faces before a script can run or the value can change.
+            if !resetting && let Some(why) = appearance::thaana_refusal(f, t).or_else(|| appearance::thai_refusal(doc, f, t)) {
                 return invalid(format!("{:?} can't take this text: {why}", f.name));
             }
             // Keystroke (on commit) and Validate, as Acrobat runs them before accepting a value.
@@ -459,7 +458,12 @@ fn write_value_impl(doc: &mut Document, f: &Field, value: &FieldValue, scripts: 
                                     picked.push(i);
                                 }
                             }
-                            None if f.kind == FieldKind::Combo && f.has(flags::EDIT) => exports.push(v.clone()),
+                            None if f.kind == FieldKind::Combo && f.has(flags::EDIT) => {
+                                if !resetting && let Some(why) = appearance::thaana_refusal(f, v) {
+                                    return invalid(format!("{:?} can't take this text: {why}", f.name));
+                                }
+                                exports.push(v.clone());
+                            }
                             None if f.options.is_empty() => exports.push(v.clone()),
                             None => {
                                 let opts: Vec<&str> = f.options.iter().map(|(_, d)| d.as_str()).collect();
@@ -990,6 +994,9 @@ pub fn reset_with_formatting(
     let named: Option<std::collections::HashSet<&str>> = names.map(|n| n.iter().map(String::as_str).collect());
     let mut changed = 0;
     let mut redraw_fields = std::collections::HashSet::new();
+    // Check all selected defaults before writing any of them. A font refusal must
+    // leave earlier values and their (deferred) appearances in sync.
+    let mut pending = Vec::new();
     for f in all.iter().filter(|f| named.as_ref().is_none_or(|n| n.contains(f.name.as_str()))) {
         // A default the reading didn't decode (its budget spent) is unknown, not empty: clearing
         // the field to nothing would lose the value it should go back to. A value it didn't decode
@@ -998,6 +1005,19 @@ pub fn reset_with_formatting(
         if !default_value_known(doc, f) || (f.value == f.default && !unread(b"V", &f.value)) {
             continue;
         }
+        let refusal = match f.kind {
+            FieldKind::Text => f.default.first().and_then(|t| appearance::thaana_refusal(f, t).or_else(|| appearance::thai_refusal(doc, f, t))),
+            FieldKind::Combo if f.has(flags::EDIT) => {
+                f.default.iter().filter(|v| option_named(f, v).is_none()).find_map(|v| appearance::thaana_refusal(f, v))
+            }
+            _ => None,
+        };
+        if let Some(why) = refusal {
+            return invalid(format!("{:?} can't take this text: {why}", f.name));
+        }
+        pending.push(f);
+    }
+    for f in pending {
         let v = match f.kind {
             FieldKind::Text => FieldValue::Text(f.default.first().cloned().unwrap_or_default()),
             FieldKind::CheckBox => f.check_box_value(f.default.first().map(String::as_str)),

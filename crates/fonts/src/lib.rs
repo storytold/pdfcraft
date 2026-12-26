@@ -17,6 +17,8 @@ pub mod plan;
 mod script;
 pub mod shaped_text;
 mod shaping;
+mod thaana;
+pub use thaana::{has_thaana, is_thaana, thaana_available, thaana_bytes, thaana_family, thaana_rtl};
 pub mod source_shaping;
 pub use craft::{
     CRAFT_FONTS, EmbeddedFace, SHIPPORI_MINCHO, document_arabic_font, document_devanagari_font, document_hebrew_font, document_japanese_font,
@@ -32,8 +34,8 @@ pub use script::{
     script_missing, script_outline,
 };
 pub use shaping::{
-    ShapedCluster, ShapedScript, arabic_glyph, arabic_has, face_glyph, hebrew_has, latin_has, shape_arabic, shape_hebrew, shape_latin, shape_thai,
-    shaped_glyph, thai_has,
+    ShapedCluster, ShapedScript, arabic_glyph, arabic_has, face_glyph, hebrew_has, latin_has, shape_arabic, shape_hebrew, shape_latin, shape_thaana,
+    shape_thai, shaped_glyph, thaana_has, thai_has,
 };
 
 /// Advance of `s` in Helvetica at `size` points, using the exact standard-14 metrics.

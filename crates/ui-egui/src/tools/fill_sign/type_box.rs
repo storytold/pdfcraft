@@ -4,9 +4,7 @@ use std::ops::Range;
 
 use craft::behavior::kurbo::Point;
 use craft::pages::ui::PageBody;
-use craft::text::ui::editor::{
-    CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, HostRun, TextEditor, TextEditorHost, TextReplacement, TextSelection,
-};
+use craft::text::ui::editor::{CaretAffinity, CaretLine, EditKind, EditorEnd, HostLine, TextEditor, TextEditorHost, TextReplacement, TextSelection};
 use craft::ui::contract::{Bind, Props as _, Show as _};
 use craft::ui::runtime::focus::FocusRequest;
 use egui::{Color32, FontId, Pos2, Rect, Stroke, vec2};
@@ -23,7 +21,7 @@ const MARGIN_X: f32 = 4.0;
 const MARGIN_Y: f32 = 2.0;
 
 /// The text of a type box laid out in the page's proportional face. Geometry is in the screen
-/// points of the pass, with the first line's top-left at `origin`.
+/// points of the pass, with the first line's leading corner at `origin`.
 struct TypeBoxHost<'a> {
     text: &'a mut String,
     ctx: &'a egui::Context,
@@ -32,9 +30,12 @@ struct TypeBoxHost<'a> {
 }
 
 impl TypeBoxHost<'_> {
-    fn width_of(&self, s: &str) -> f32 {
-        let font = FontId::proportional(self.size);
-        self.ctx.fonts_mut(|f| f.layout_no_wrap(s.to_string(), font, Color32::BLACK).size().x)
+    fn galley(&self, line: &str) -> std::sync::Arc<egui::Galley> {
+        self.ctx.fonts_mut(|f| f.layout_no_wrap(line.to_owned(), FontId::proportional(self.size), Color32::PLACEHOLDER))
+    }
+
+    fn offset(&self, galley: &egui::Galley) -> f32 {
+        if pdfcraft_fonts::thaana_rtl(self.text) { -galley.size().x } else { 0.0 }
     }
 
     fn line_height(&self) -> f32 {
@@ -66,14 +67,6 @@ impl TypeBoxHost<'_> {
         self.text.get(a..b).unwrap_or("")
     }
 
-    /// Each char's start along its line, and the line's end: one more entry than chars.
-    fn columns(&self, chars: Range<usize>) -> Vec<f32> {
-        let line = self.slice(chars);
-        let mut ends: Vec<usize> = line.char_indices().map(|(b, _)| b).collect();
-        ends.push(line.len());
-        ends.iter().map(|b| self.width_of(line.get(..*b).unwrap_or(""))).collect()
-    }
-
     fn line_of(&self, offset: usize) -> usize {
         let ranges = self.line_ranges();
         ranges.iter().position(|r| offset <= r.end).unwrap_or(ranges.len().saturating_sub(1))
@@ -83,29 +76,34 @@ impl TypeBoxHost<'_> {
     fn nearest(&self, line: usize, x: f32) -> usize {
         let ranges = self.line_ranges();
         let Some(range) = ranges.get(line.min(ranges.len().saturating_sub(1))).cloned() else { return 0 };
-        let columns = self.columns(range.clone());
-        let at = columns.iter().enumerate().min_by(|a, b| (a.1 - x).abs().total_cmp(&(b.1 - x).abs())).map_or(0, |(i, _)| i);
-        range.start + at
+        let galley = self.galley(self.slice(range.clone()));
+        range.start + galley.cursor_from_pos(vec2(x - self.offset(&galley), 0.0)).index.0
     }
 
     fn x_of(&self, offset: usize, line: usize) -> f32 {
         let ranges = self.line_ranges();
         let Some(range) = ranges.get(line).cloned() else { return 0.0 };
-        let columns = self.columns(range.clone());
-        columns.get(offset.saturating_sub(range.start)).copied().unwrap_or(0.0)
+        let cursor = egui::text::CCursor::new(offset.saturating_sub(range.start));
+        let galley = self.galley(self.slice(range));
+        self.offset(&galley) + galley.pos_from_cursor(cursor).min.x
     }
 
     fn point(&self, x: f32, line: usize) -> Point {
         Point::new(f64::from(self.origin.x + x), f64::from(self.origin.y + line as f32 * self.line_height()))
     }
 
-    /// The pieces of `range`, one per line it touches: (line, from x, to x).
+    /// A logical selection spanning Thaana and digits can cover separate visual ranges.
     fn pieces(&self, range: Range<usize>) -> Vec<(usize, f32, f32)> {
         let mut out = Vec::new();
         for (line, r) in self.line_ranges().into_iter().enumerate() {
             let (from, to) = (range.start.max(r.start), range.end.min(r.end));
             if from <= to && (from < to || r.is_empty() && range.start <= r.start && range.end > r.start) {
-                out.push((line, self.x_of(from, line), self.x_of(to, line)));
+                let index = |at| egui::text::CCursor::new(at - r.start).index;
+                let galley = self.galley(self.slice(r.clone()));
+                if let Some(row) = galley.rows.first() {
+                    let dx = self.offset(&galley) + row.pos.x;
+                    out.extend(row.x_ranges(index(from)..index(to)).into_iter().map(|span| (line, dx + span.min, dx + span.max)));
+                }
             }
         }
         out
@@ -170,14 +168,11 @@ impl TextEditorHost for TypeBoxHost<'_> {
             .into_iter()
             .enumerate()
             .map(|(i, chars)| {
-                let columns = self.columns(chars.clone());
-                let widths: Vec<f32> = columns.windows(2).map(|w| w[1] - w[0]).collect();
-                let positions: Vec<f32> = columns.iter().take(widths.len()).copied().collect();
                 let text = self.slice(chars.clone()).to_string();
-                let width = columns.last().copied().unwrap_or(0.0);
+                let galley = self.galley(&text);
                 let top = self.origin.y + i as f32 * h;
-                let rect = Rect::from_min_size(Pos2::new(self.origin.x, top), vec2(width, h));
-                let runs = vec![HostRun::new(0..text.len(), false, positions, widths)];
+                let rect = Rect::from_min_size(Pos2::new(self.origin.x + self.offset(&galley), top), vec2(galley.size().x, h));
+                let runs = galley.rows.first().map(|row| crate::tools::caret_rows::host_runs(&text, row, 1.0)).unwrap_or_default();
                 HostLine::new(text, chars, rect, top + size, runs)
             })
             .collect()
@@ -222,12 +217,15 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     let zoom = placed.scale as f32 * unit;
     let size = (tb.size as f32 * zoom).max(8.0);
     let ctx = ui.ctx().clone();
-    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin: corner + vec2(MARGIN_X, MARGIN_Y), size };
-    let natural = host.line_ranges().into_iter().map(|r| host.columns(r).last().copied().unwrap_or(0.0)).fold(0.0, f32::max);
+    let rtl = pdfcraft_fonts::thaana_rtl(&tb.text);
+    let origin = corner + vec2(if rtl { -2.0 * zoom } else { MARGIN_X }, MARGIN_Y);
+    let mut host = TypeBoxHost { text: &mut tb.text, ctx: &ctx, origin, size };
+    let natural = host.line_ranges().into_iter().map(|r| host.galley(host.slice(r)).size().x).fold(0.0, f32::max);
     // Include the field padding and a pixel for layout rounding in the measured width.
     let width = (natural + 2.0 * MARGIN_X + 1.0).max(8.0 * tb.size as f32 * 0.6 * zoom).min(600.0 * unit).max(60.0);
     let height = host.line_ranges().len() as f32 * host.line_height() + 2.0 * MARGIN_Y;
-    let rect = Rect::from_min_size(corner, vec2(width, height));
+    let top_left = if rtl { corner - vec2(width, 0.0) } else { corner };
+    let rect = Rect::from_min_size(top_left, vec2(width, height));
     // A scrolled editor belongs to the page viewport, including its pointer hit area.
     let clip = ui.clip_rect();
     ui.set_clip_rect(clip.intersect(body.rect));
@@ -236,8 +234,8 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
     painter.rect_filled(rect, 0.0, Color32::from_rgba_unmultiplied(255, 255, 255, 230));
     let ink = crate::comments::color32(tb.color);
     for (i, r) in host.line_ranges().into_iter().enumerate() {
-        let line = host.slice(r).to_string();
-        painter.text(host.origin + vec2(0.0, i as f32 * host.line_height()), egui::Align2::LEFT_TOP, line, FontId::proportional(size), ink);
+        let galley = host.galley(host.slice(r));
+        painter.galley(host.origin + vec2(host.offset(&galley), i as f32 * host.line_height()), galley, ink);
     }
     if host.text.is_empty() {
         painter.text(host.origin, egui::Align2::LEFT_TOP, tl!("Type text"), FontId::proportional(size), Color32::from_gray(150));
@@ -256,7 +254,8 @@ pub(crate) fn show(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSes
                 let longest = pdfcraft_engine::annot_text::text_width(host.text.trim(), size);
                 let (tw, th) = (longest + 8.0 + 2.0 * bw, size * 1.2 + 6.0 + 2.0 * bw);
                 let o = BorderShape::Circle.around([0.0, 0.0, tw, th], bw, Some([longest, size * 1.2]));
-                let centre = corner + vec2((tw / 2.0 - bw) as f32, (th / 2.0 - bw) as f32) * zoom;
+                let dx = (tw / 2.0 - bw) as f32;
+                let centre = corner + vec2(if rtl { -dx } else { dx }, (th / 2.0 - bw) as f32) * zoom;
                 let radius = (o[2] - o[0]) as f32 / 2.0 * zoom - w / 2.0;
                 painter.add(egui::Shape::circle_stroke(centre, radius, Stroke::new(w, color)));
             }

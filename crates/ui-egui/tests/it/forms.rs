@@ -3033,3 +3033,45 @@ fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
     assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
     assert_eq!(focused(&h), Some(("due".into(), 0)), "the draft is still open");
 }
+
+/// The default field starts at the right for Dhivehi, in both single-line and multiline fields.
+/// Numbers keep their reading order, alongside right-to-left letters.
+#[test]
+fn dhivehi_preview_keeps_the_right_edge_and_digit_order() {
+    let mut h = auto_size_harness();
+    let text = "ދިވެހި 123";
+    if !pdfcraft_fonts::thaana_available() {
+        // A machine without the face must reject the edit without replacing the field's value.
+        let before = value(&h, "short");
+        let id = h.state().views[0].id;
+        let edit = pdfcraft_engine::Edit::SetFieldValue { name: "short".into(), value: pdfcraft_engine::FieldValue::Text(text.into()) };
+        let err = h.state_mut().session.apply(id, edit).unwrap_err();
+        assert!(err.to_string().contains("Faruma"), "{err}");
+        assert_eq!(value(&h, "short"), before);
+        return;
+    }
+    for name in ["short", "notes"] {
+        click_field(&mut h, name, 0);
+        h.event(egui::Event::Text(text.into()));
+        h.run_steps(3);
+        let rect = field_rect(&h, name);
+        let shape = h
+            .output()
+            .shapes
+            .iter()
+            .find_map(|s| match &s.shape {
+                egui::Shape::Text(t) if t.galley.text() == text => Some(t),
+                _ => None,
+            })
+            .expect("the field shows its draft");
+        let row = &shape.galley.rows[0];
+        let left = shape.pos.x + row.pos.x;
+        let right = left + row.size.x;
+        assert!(left - rect.left() > rect.right() - right && right <= rect.right(), "{name} starts on the right");
+        assert!(shape.pos.x + shape.galley.mesh_bounds.right() <= rect.right(), "the first letter fits inside {name}");
+        let x = |c| row.glyphs.iter().find(|g| g.chr == c).unwrap().pos.x;
+        assert!(x('1') < x('2') && x('2') < x('3') && x('3') < x('ހ') && x('ހ') < x('ދ'));
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+}

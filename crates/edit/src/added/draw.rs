@@ -1,5 +1,5 @@
 use super::layout::{
-    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thai_error, wrapped,
+    Piece, arabic_error, hebrew_error, is_arabic, is_hebrew, is_thai, latin_width, norm, shaped_layout, text_rect, thaana_error, thai_error, wrapped,
 };
 use super::types::{AddedText, Align, Family, Ink};
 use super::{
@@ -61,13 +61,13 @@ fn placed(t: &AddedText, r: [f64; 4], paragraphs: &[usize], i: usize, w: f64, sp
     (x, tw)
 }
 
-/// Draw a text item that has Arabic, Hebrew or Thai in it. Each line is laid out in display order; their glyphs
-/// come from Type 3 fonts drawn from the craft-fonts face's outlines (no font file is embedded),
-/// with a ToUnicode map for copy and search. Other text uses the item's standard font.
+/// Draw an item containing Arabic, Hebrew, Thai or Thaana. Each line is laid out in display order.
+/// Thaana glyphs are painted as paths. Other shaped scripts use Type 3 fonts and ToUnicode maps.
+/// The original logical text is recorded for each line in ActualText.
 fn draw_shaped(doc: &mut Document, t: &AddedText, taken: &Dict, fonts: &mut Dict, out: &mut Vec<u8>) -> Result<(), EditError> {
     let laid = wrapped(t)
         .into_iter()
-        .map(|(line, rtl, paragraph)| shaped_layout(t, &line, rtl).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
+        .map(|(line, rtl, paragraph, dhivehi)| shaped_layout(t, &line, rtl, dhivehi).map(|(pieces, w)| (line, rtl, paragraph, pieces, w)))
         .collect::<Result<Vec<_>, _>>()?;
     draw_laid_shaped(doc, t, &laid, taken, fonts, out, shaped_glyph)
 }
@@ -93,6 +93,7 @@ pub(super) fn draw_laid_shaped(
             ShapedScript::Arabic => arabic_error(e, &c.text),
             ShapedScript::Hebrew => hebrew_error(e, &c.text),
             ShapedScript::Thai => thai_error(e, &c.text),
+            ShapedScript::Thaana => thaana_error(e, &c.text),
             ShapedScript::Latin => EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &c.text)),
         })?;
     // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or
@@ -115,9 +116,17 @@ pub(super) fn draw_laid_shaped(
     } else {
         None
     };
-    out.extend(format!("BT {}\n", t.fill_op()).bytes());
-    if t.char_spacing != 0.0 {
-        out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
+    // A line that mixes paths and text must keep ActualText around the text objects, never
+    // straddle their boundaries. Preserve the single text object for ordinary shaped text.
+    let with_paths = pdfcraft_fonts::has_thaana(&t.text);
+    let begin = |out: &mut Vec<u8>| {
+        out.extend(format!("BT {}\n", t.fill_op()).bytes());
+        if t.char_spacing != 0.0 {
+            out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
+        }
+    };
+    if !with_paths {
+        begin(out);
     }
     let paragraphs: Vec<usize> = laid.iter().map(|(_, _, p, ..)| *p).collect();
     for (i, (line, rtl, _, pieces, w)) in laid.iter().enumerate() {
@@ -125,6 +134,9 @@ pub(super) fn draw_laid_shaped(
         // explicitly, including marks, ligatures, digits and mixed-script punctuation.
         let logical: String = line.encode_utf16().map(|u| format!("{u:04X}")).collect();
         out.extend(format!("/Span <</ActualText <FEFF{logical}>>> BDC\n").bytes());
+        if with_paths {
+            begin(out);
+        }
         let spaces = line.matches(' ').count();
         let (x, tw) = placed(t, r, &paragraphs, i, *w, spaces, *rtl);
         let y = r[3] - (i as f64 * 1.2 + 0.95) * t.size;
@@ -159,9 +171,14 @@ pub(super) fn draw_laid_shaped(
                 Piece::Shaped(clusters) => pen = shaped.show(out, clusters, pen, y, t.size, t.char_spacing, tw, &mut current),
             }
         }
+        if with_paths {
+            out.extend_from_slice(b"ET\n");
+        }
         out.extend_from_slice(b"EMC\n");
     }
-    out.extend_from_slice(b"ET\n");
+    if !with_paths {
+        out.extend_from_slice(b"ET\n");
+    }
     Ok(())
 }
 
@@ -251,17 +268,23 @@ pub(super) struct DrawnItem {
 }
 
 /// Whether `t` has a character the standard font (WinAnsi) can't draw, which the bundled Inter
-/// face draws: the text is set in the embedded face, as `doc_create` does. Arabic, Hebrew and
-/// Thai go to their own shaped face (or are drawn as `?` when it's missing), not the Inter face.
+/// face draws: the text is set in the embedded face, as `doc_create` does.
 fn needs_inter_face(t: &AddedText) -> bool {
-    t.text.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    piece_needs_inter_face(&t.text)
 }
 
 /// Whether a run the shaped layout leaves as a `Piece::Latin` must be drawn with the bundled Inter
 /// face instead of WinAnsi: it holds a character WinAnsi cannot encode that the shaped face does
 /// not shape (Greek or Cyrillic). WinAnsi-encodable and shaped-script runs stay on WinAnsi.
 fn piece_needs_inter_face(s: &str) -> bool {
-    s.chars().any(|c| !matches!(c, '\n' | '\r') && !pdfcraft_fonts::win_ansi_encodable(c) && !is_arabic(c) && !is_hebrew(c) && !is_thai(c))
+    s.chars().any(|c| {
+        !matches!(c, '\n' | '\r')
+            && !pdfcraft_fonts::win_ansi_encodable(c)
+            && !is_arabic(c)
+            && !is_hebrew(c)
+            && !is_thai(c)
+            && !pdfcraft_fonts::is_thaana(c)
+    })
 }
 
 /// Copy the page's own `PCFull*` fonts into `fonts` before the bundled face is embedded. `embed`
@@ -425,6 +448,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
             }
             let face_or_new = |has: fn(char) -> bool, face: bool| t.text.chars().any(has) && (face || !existing);
             if t.text.chars().any(is_thai)
+                || pdfcraft_fonts::has_thaana(&t.text)
                 || face_or_new(is_arabic, pdfcraft_fonts::document_arabic_font().is_some())
                 || face_or_new(is_hebrew, pdfcraft_fonts::document_hebrew_font(false).is_some())
             {
@@ -443,7 +467,7 @@ pub(super) fn draw(doc: &mut Document, c: &Content, view: [f64; 6], taken: &Dict
                 out.extend(format!("{} Tc\n", n(t.char_spacing)).bytes());
             }
             let all = wrapped(t);
-            let paragraphs: Vec<usize> = all.iter().map(|(_, _, p)| *p).collect();
+            let paragraphs: Vec<usize> = all.iter().map(|(_, _, p, _)| *p).collect();
             for (i, (line, ..)) in all.iter().enumerate() {
                 let w = latin_width(t, line);
                 // Baseline: 0.8 em below the line top.

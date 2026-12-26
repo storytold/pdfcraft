@@ -72,12 +72,18 @@ pub fn ui_fonts(lang: Lang) -> UiFonts<'static> {
         // As production's default fonts, with no system face: Hack draws the triangles and arrows (▸, ⇧) that
         // Inter and JetBrains Mono lack in every family, the weighted ones included, and Noto Emoji the check mark
         // and other text symbols.
-        .egui_face("Hack", &[proportional, monospace, medium, semibold])
+        .egui_face("Hack", &[proportional.clone(), monospace.clone(), medium.clone(), semibold.clone()])
         .emoji(emoji)
         .craft_faces(pdfcraft_fonts::CRAFT_FONTS)
         .languages(&codes)
         .ui_language(lang.code())
         .cjk_rows(CjkRows::Grow);
+    // Use the same local face for the typing preview and the saved appearance.
+    let fonts = if let Some(bytes) = pdfcraft_fonts::thaana_bytes() {
+        fonts.app_face("PdfCraft-Thaana", on_interface_baseline(FontData::from_static(bytes)), &[proportional, monospace, medium, semibold])
+    } else {
+        fonts
+    };
     let fonts = match os_locale() {
         Some(locale) => fonts.os_locale(&locale),
         None => fonts,

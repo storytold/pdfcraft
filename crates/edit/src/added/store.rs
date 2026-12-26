@@ -1,7 +1,7 @@
 use pdfcraft_content::Matrix;
 
 use super::draw::{draw, params};
-use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thai_error};
+use super::layout::{first_undrawable, is_thai, nums, shaped_arabic, thaana_error, thai_error, uses_thaana};
 use super::types::{Added, AddedImage, AddedText, CHAR_SPACING_LIMIT, Family, Ink, MarkerScan, TAG};
 use super::{Content, Dict, Document, EditError, GlyphError, MarkKind, ObjRef, Object, Stream, align_from, check, contents, page_list, place_tagged};
 
@@ -240,16 +240,27 @@ fn validate(c: &Content) -> Result<(), EditError> {
                 return Err(EditError::Invalid("the text box is too narrow".into()));
             }
             if t.font_resource.is_none() {
+                if pdfcraft_fonts::has_thaana(&t.text) && !pdfcraft_fonts::thaana_available() {
+                    return Err(thaana_error(GlyphError::NoFont, &t.text));
+                }
                 if t.text.chars().any(is_thai) && pdfcraft_fonts::document_thai_font().is_none() {
                     return Err(thai_error(GlyphError::NoFont, &t.text));
                 }
                 // Without the Arabic face, `draw` decides for the Arabic letters themselves (#403): a new
                 // item is refused with what's missing, and one that already holds Arabic stays movable.
                 // Everything else in it is drawn in the standard font, so it still has to fit.
-                let undrawable = if t.text.chars().any(shaped_arabic) && pdfcraft_fonts::document_arabic_font().is_none() {
+                let needs_arabic = t.text.split('\n').any(|line| {
+                    let dhivehi = pdfcraft_fonts::has_thaana(line);
+                    line.chars().any(|c| shaped_arabic(c) && !uses_thaana(c, dhivehi))
+                });
+                let undrawable = if needs_arabic && pdfcraft_fonts::document_arabic_font().is_none() {
                     t.text.split('\n').find_map(|line| {
-                        line.chars()
-                            .find(|c| !(shaped_arabic(*c) || is_thai(*c) && pdfcraft_fonts::thai_has(*c) || pdfcraft_fonts::win_ansi_encodable(*c)))
+                        line.chars().find(|c| {
+                            !(shaped_arabic(*c)
+                                || is_thai(*c) && pdfcraft_fonts::thai_has(*c)
+                                || pdfcraft_fonts::is_thaana(*c) && pdfcraft_fonts::thaana_has(*c)
+                                || pdfcraft_fonts::win_ansi_encodable(*c))
+                        })
                     })
                 } else {
                     first_undrawable(t)

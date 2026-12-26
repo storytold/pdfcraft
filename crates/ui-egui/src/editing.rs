@@ -468,14 +468,14 @@ impl PdfCraftApp {
     fn undo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
-            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
+            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, None, Step::Undo);
             if stepped {
                 ed.drop_pending_rise();
             }
             return stepped;
         }
         if let Some(d) = view.session.content.draft.as_mut().filter(|d| d.has_unapplied_typing()) {
-            return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Undo);
+            return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Some(&mut d.style.align), Step::Undo);
         }
         false
     }
@@ -500,14 +500,15 @@ impl PdfCraftApp {
     fn redo_in_page_box(&mut self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
         if let Some(ed) = view.session.line_editor.as_mut() {
-            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
+            let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, None, Step::Redo);
             if stepped {
                 ed.drop_pending_rise();
             }
             return stepped || ed.has_unsaved_text();
         }
         if let Some(d) = view.session.content.draft.as_mut() {
-            return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Step::Redo) || d.has_unapplied_typing();
+            return step_typing(&mut d.history, &mut d.text, &mut d.selection, &mut d.style.aligns, Some(&mut d.style.align), Step::Redo)
+                || d.has_unapplied_typing();
         }
         false
     }
@@ -2244,10 +2245,15 @@ fn step_typing(
     text: &mut String,
     selection: &mut Option<craft::text::ui::editor::TextSelection>,
     aligns: &mut Vec<Option<pdfcraft_engine::TextAlign>>,
+    base_align: Option<&mut pdfcraft_engine::TextAlign>,
     step: Step,
 ) -> bool {
     let mut now = crate::edit_text_ui::Typed::of(std::mem::take(text), selection.take(), std::mem::take(aligns));
+    now.base_align = base_align.as_deref().copied();
     let stepped = history.step(&mut now, step);
+    if let (Some(align), Some(restored)) = (base_align, now.base_align) {
+        *align = restored;
+    }
     *text = now.text;
     // A restored byte range belonged to the old text; the editor will place a fresh caret.
     *selection = if stepped { None } else { now.selection };

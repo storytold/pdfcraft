@@ -1,6 +1,6 @@
 use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
-use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
+use super::modify::{circle_text_style, free_text_da, n, refuse_undrawable_shaped_text, rich_text, set_part_keys, shape_text_box};
 use super::types::{
     FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
 };
@@ -482,7 +482,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             }
             let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
             d.set(b"DA".to_vec(), free_text_da(style.color, style.border_color, size));
-            d.set(b"Q".to_vec(), Object::Int(0));
+            d.set(b"Q".to_vec(), Object::Int(super::modify::default_quadding(&new.contents)));
             if let Some(f) = style.fill {
                 d.set(b"C".to_vec(), rgb(f));
             }
@@ -494,7 +494,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 if matches!(turn, 90 | 180 | 270) {
                     d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
                 }
-                let rect = fit_thai_ink(rect, turn, &new.contents, size, 2.0 + appearance::border_width(&d));
+                let rect = fit_shaped_ink(rect, turn, &new.contents, size, 2.0 + appearance::border_width(&d));
                 // An oval or a circle goes around the text box, its text wrapped as displayed:
                 // after `/PCTextRotate`, which swaps the box's sides on a quarter-turned page.
                 let text_style = circle_text_style(doc, &d, style.border_shape);
@@ -515,7 +515,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     {
         return Err(AnnotError::Undrawable(pdfcraft_fonts::undrawable_message(what, c)));
     }
-    refuse_undrawable_thai(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
+    refuse_undrawable_shaped_text(d.name(b"Subtype") == Some(b"FreeText"), &new.contents)?;
     let r = doc.add(Object::Dict(d.clone()));
     draw_appearance(doc, r)?;
     let mut list = annots(doc, page);
@@ -553,11 +553,11 @@ fn attached_file(doc: &mut Document, name: &str, data: &[u8], meta: &Meta) -> Ob
 }
 
 /// Text box `tb` (user space; its text upright on a page turned by `turn`), grown down as displayed
-/// until the ink of `text`'s Thai (stacked marks above its first line, descenders below its last)
+/// until the shaped ink (vowels above the first line and marks below the last)
 /// fits inside the padding `pad`, as the appearance lays it out at `size`. Other text, and a box
 /// tall enough already, keep the box they were given.
-fn fit_thai_ink(tb: [f64; 4], turn: i64, text: &str, size: f64, pad: f64) -> [f64; 4] {
-    if !text.chars().any(pdfcraft_fonts::shaped_text::is_thai) {
+fn fit_shaped_ink(tb: [f64; 4], turn: i64, text: &str, size: f64, pad: f64) -> [f64; 4] {
+    if !pdfcraft_fonts::has_thaana(text) && !text.chars().any(pdfcraft_fonts::shaped_text::is_thai) {
         return tb;
     }
     let [x0, y0, x1, y1] = normalize(tb);

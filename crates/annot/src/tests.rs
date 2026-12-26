@@ -6085,6 +6085,50 @@ fn baselines(content: &str) -> Vec<f64> {
     content.split(" Tm").filter_map(|s| s.rsplit(' ').next()?.parse().ok()).collect()
 }
 
+/// Fill & Sign and an edited text box retain the logical value and align Dhivehi on the right.
+/// A missing local face must leave the old text and appearance intact.
+#[test]
+fn dhivehi_fill_sign_and_text_box_edits_survive_saving() {
+    let mut doc = fixture();
+    let mut typed = new(0, Shape::Typewriter { rect: [100.0, 600.0, 350.0, 610.0], font_size: 18.0 });
+    let value = "ދިވެހި 123";
+    typed.contents = value.into();
+    let existing = add_annotation(&mut doc, &new(0, Shape::TextBox { rect: [100.0, 400.0, 350.0, 440.0], font_size: 18.0 }), &meta("b")).unwrap();
+    let old = ap_content(&doc, &list(&doc, 0)[existing]);
+    let added = add_annotation(&mut doc, &typed, &meta("t"));
+    let changed = set_contents(&mut doc, 0, existing, value, &meta(""));
+    if !pdfcraft_fonts::thaana_available() {
+        assert!(matches!(added, Err(AnnotError::Undrawable(m)) if m.contains("Faruma")));
+        assert!(matches!(changed, Err(AnnotError::Undrawable(_))));
+        let boxes = list(&doc, 0);
+        assert_eq!(boxes.len(), existing + 1);
+        assert_eq!(text(&boxes[existing], b"Contents"), "hello");
+        assert_eq!(ap_content(&doc, &boxes[existing]), old);
+        let page = page_refs(&doc).unwrap()[0];
+        let mut entries = annots(&doc, page);
+        entries[existing] = Object::Dict(boxes[existing].clone());
+        set_annots(&mut doc, page, entries.clone()).unwrap();
+        assert!(matches!(set_contents(&mut doc, 0, existing, value, &meta("")), Err(AnnotError::Undrawable(_))));
+        assert_eq!(annots(&doc, page), entries, "refusal must not promote the inline dictionary");
+        return;
+    }
+    changed.unwrap();
+    let saved = reopen(&doc);
+    for index in [existing, added.unwrap()] {
+        let d = &list(&saved, 0)[index];
+        assert_eq!(text(d, b"Contents"), value);
+        assert_eq!(pdfcraft_fonts::undrawn_mark(d), None);
+        assert_eq!(d.int(b"Q"), Some(2));
+        let rich = text(d, b"RC");
+        assert!(rich.contains("dir=\"rtl\"") && pdfcraft_fonts::thaana_family().is_none_or(|name| rich.contains(name)), "{rich}");
+        let content = ap_content(&saved, d);
+        assert!(content.contains("/ActualText") && !content.contains('?'), "{content}");
+        assert!(rect(d)[3] - rect(d)[1] >= appearance::text_lines_height(&[value.to_owned()], 18.0));
+    }
+    set_contents(&mut doc, 0, existing, "Hello", &meta("")).unwrap();
+    assert_eq!(list(&doc, 0)[existing].int(b"Q"), Some(0));
+}
+
 /// Thai typed into Fill & Sign text or a text box is shaped and drawn from the Thai face, as Add
 /// text draws it: Type 3 glyphs (their streams objects of their own) with a ToUnicode map, never
 /// `?`. The box grows to hold the ink of its stacked marks and descenders, which reach past the

@@ -1,4 +1,4 @@
-//! Arabic, Hebrew and Thai text shaping with the matching craft-fonts face and bounded glyph outlines.
+//! Arabic, Hebrew, Thaana and Thai shaping with the matching document face and bounded glyph outlines.
 
 use std::sync::OnceLock;
 
@@ -27,6 +27,7 @@ pub struct ShapedCluster {
 pub enum ShapedScript {
     Arabic,
     Hebrew,
+    Thaana,
     Thai,
     /// Latin, Greek and Cyrillic letters in the bundled Inter face
     /// ([`crate::document_latin_fonts`]), which every build has: for the ones WinAnsiEncoding
@@ -35,10 +36,18 @@ pub enum ShapedScript {
 }
 
 impl ShapedScript {
+    pub fn bytes(self) -> Option<&'static [u8]> {
+        match self {
+            Self::Thaana => crate::thaana_bytes(),
+            _ => Some(self.font()?.bytes),
+        }
+    }
+
     pub fn font(self) -> Option<&'static crate::EmbeddedFace> {
         match self {
             Self::Arabic => crate::document_arabic_font(),
             Self::Hebrew => crate::document_hebrew_font(false),
+            Self::Thaana => None,
             Self::Thai => crate::document_thai_font(),
             Self::Latin => crate::document_latin_fonts(false).into_iter().next(),
         }
@@ -48,17 +57,19 @@ impl ShapedScript {
 fn face(script: ShapedScript) -> Option<&'static (FontRef<'static>, ShaperData)> {
     static FACE: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static HEBREW: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
+    static THAANA: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static THAI: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     static LATIN: OnceLock<Option<(FontRef<'static>, ShaperData)>> = OnceLock::new();
     let cache = match script {
         ShapedScript::Arabic => &FACE,
         ShapedScript::Hebrew => &HEBREW,
+        ShapedScript::Thaana => &THAANA,
         ShapedScript::Thai => &THAI,
         ShapedScript::Latin => &LATIN,
     };
     cache
         .get_or_init(|| {
-            let font = FontRef::new(script.font()?.bytes).ok()?;
+            let font = FontRef::new(script.bytes()?).ok()?;
             let data = ShaperData::new(&font);
             Some((font, data))
         })
@@ -86,6 +97,15 @@ pub fn hebrew_has(c: char) -> bool {
 /// Points (niqqud) and cantillation marks stay in their letter's cluster, positioned by the face.
 pub fn shape_hebrew(text: &str, rtl: bool) -> Result<Vec<ShapedCluster>, GlyphError> {
     shape_script(text, rtl, ShapedScript::Hebrew)
+}
+
+pub fn thaana_has(c: char) -> bool {
+    face(ShapedScript::Thaana).is_some_and(|(font, _)| font.charmap().map(c).is_some_and(|g| g.to_u32() != 0))
+}
+
+/// Shape a directional run in logical order. Fili stay in their base's cluster.
+pub fn shape_thaana(text: &str, rtl: bool) -> Result<Vec<ShapedCluster>, GlyphError> {
+    shape_script(text, rtl, ShapedScript::Thaana)
 }
 
 pub fn thai_has(c: char) -> bool {
@@ -140,6 +160,7 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
     buffer.set_script(match kind {
         ShapedScript::Arabic => script::ARABIC,
         ShapedScript::Hebrew => script::HEBREW,
+        ShapedScript::Thaana => script::THAANA,
         ShapedScript::Thai => script::THAI,
         ShapedScript::Latin => match latin_run(text) {
             LatinRun::Greek => script::GREEK,
@@ -150,7 +171,7 @@ fn shape_script(text: &str, rtl: bool, kind: ShapedScript) -> Result<Vec<ShapedC
     // Preserve the historical Arabic per-character mapping; Hebrew, Thai and Latin marks stay with their base.
     buffer.set_cluster_level(match kind {
         ShapedScript::Arabic => BufferClusterLevel::Characters,
-        ShapedScript::Hebrew | ShapedScript::Thai | ShapedScript::Latin => BufferClusterLevel::MonotoneGraphemes,
+        ShapedScript::Hebrew | ShapedScript::Thaana | ShapedScript::Thai | ShapedScript::Latin => BufferClusterLevel::MonotoneGraphemes,
     });
     let shaped = shaper.shape(buffer, ShapeOptions::new());
     // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
