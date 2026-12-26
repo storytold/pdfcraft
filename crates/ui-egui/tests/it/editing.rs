@@ -431,9 +431,12 @@ fn organize_repeated_control_arrows_move_and_reveal_the_selected_page() {
     h.get_by_label("Page 1").click();
     h.run_steps(2);
     let modifiers = Modifiers { ctrl: true, command: true, ..Modifiers::NONE };
-    for _ in 0..39 {
-        h.key_press_modifiers(modifiers, Key::ArrowDown);
+    // The harness runs queued key presses in separate frames. Supply all repeats
+    // in the same raw input so they must produce a single undoable move.
+    for i in 0..39 {
+        h.input_mut().events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: true, repeat: i != 0, modifiers });
     }
+    h.input_mut().events.push(egui::Event::Key { key: Key::ArrowDown, physical_key: None, pressed: false, repeat: false, modifiers });
     h.run_steps(5);
     assert_eq!(h.state().views[0].selected.items.to_vec(), [39]);
     assert_eq!(page_texts(h.state()).last().unwrap(), "Page 1");
