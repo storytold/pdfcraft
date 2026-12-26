@@ -258,12 +258,12 @@ fn a_saved_tooltip_keeps_the_property_limits() {
             .elements
             .iter()
             .find(|p| p.tag == "assist")
-            .and_then(|a| a.children.iter().find(|c| c.tag == "toolTip"))
-            .and_then(|t| t.text.as_deref().map(str::to_string));
+            // `None` only without any assist element, so a half-added one is not taken for none.
+            .map(|a| a.children.iter().find(|c| c.tag == "toolTip").and_then(|t| t.text.as_deref().map(str::to_string)));
         (f.tooltip, scripts)
     };
     // The border, its edges, then the two elements the tooltip adds.
-    assert_eq!(restored(MAX_OBJECT_PROPS - 3, "Tip"), (Some("Tip".to_string()), Some("Tip".to_string())));
+    assert_eq!(restored(MAX_OBJECT_PROPS - 3, "Tip"), (Some("Tip".to_string()), Some(Some("Tip".to_string()))));
     assert_eq!(restored(MAX_OBJECT_PROPS - 2, "Tip"), (None, None));
     // Within the text limit by itself, past it with the tags beside it.
     assert_eq!(restored(0, &"x".repeat(MAX_OBJECT_PROP_BYTES)), (None, None));
