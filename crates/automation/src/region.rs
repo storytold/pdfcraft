@@ -14,8 +14,7 @@ impl Automation {
         let doc = self.doc_to_copy(a)?;
         let id = doc.id;
         let page = self.page(a)?;
-        let r: Vec<f64> = a.get("rect").and_then(Value::as_array).map(|x| x.iter().filter_map(Value::as_f64).collect()).unwrap_or_default();
-        let rect = <[f64; 4]>::try_from(r).map_err(|_| ToolError::InvalidArgs("rect must be 4 numbers".into()))?;
+        let rect = rect_arg(a)?;
         let path = self.resolve(a.str("path")?, true)?;
         let (bytes, report) = self.session.region_pdf(id, page, rect).map_err(failed)?;
         write_atomic(&path, &bytes)?;
@@ -36,4 +35,12 @@ impl Automation {
             "unverifiable": report.unverifiable,
         }))
     }
+}
+
+/// `rect` as four numbers; anything else, such as a null or a string among them, is refused.
+fn rect_arg(a: &Args) -> Result<[f64; 4]> {
+    let bad = || ToolError::InvalidArgs("rect must be 4 numbers".into());
+    let items = a.get("rect").and_then(Value::as_array).ok_or_else(bad)?;
+    let r: Vec<f64> = items.iter().map(|v| v.as_f64().ok_or_else(bad)).collect::<Result<_>>()?;
+    <[f64; 4]>::try_from(r).map_err(|_| bad())
 }

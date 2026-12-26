@@ -203,3 +203,34 @@ fn a_comment_that_could_not_be_flattened_is_named_in_the_result() {
     assert_eq!(r["comments_flattened"], 0, "{r}");
     let _ = std::fs::remove_dir_all(&dir);
 }
+
+#[test]
+fn a_rectangle_with_an_element_that_is_not_a_number_is_refused_not_trimmed() {
+    let dir = workdir("rect-types");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    // The first would be [20, 20, 200, 380] with the null dropped.
+    for rect in [json!([20, 20, null, 200, 380]), json!([20, 20, "x", 200, 380]), json!([20, 20, 200, "380"]), json!("20 20 200 380")] {
+        let e = a.call("doc_export_area_pdf", &json!({ "doc": doc, "page": 1, "rect": rect, "path": "bad.pdf" }));
+        assert!(matches!(e, Err(pdfcraft_automation::ToolError::InvalidArgs(_))), "{rect}: {e:?}");
+    }
+    assert!(!dir.join("bad.pdf").exists(), "a refused rectangle writes nothing");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn the_export_is_reached_as_the_command_and_published_as_destructive() {
+    let dir = workdir("command");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({ "path": "in.pdf" }))["doc"].as_u64().unwrap();
+    let list = ok(&mut a, "command_list", json!({ "doc": doc }));
+    let cmd = list["commands"].as_array().unwrap().iter().find(|c| c["id"] == "edit.snapshot_area_pdf").unwrap().clone();
+    assert_eq!(cmd["tool"], "doc_export_area_pdf", "{cmd}");
+    let run = json!({ "id": "edit.snapshot_area_pdf", "params": { "doc": doc, "page": 1, "rect": [20, 20, 200, 380], "path": "viacmd.pdf" } });
+    ok(&mut a, "command_run", run);
+    assert!(dir.join("viacmd.pdf").exists(), "the command wrote the area");
+    let tools = pdfcraft_automation::tools();
+    let t = tools.iter().find(|t| t.name == "doc_export_area_pdf").unwrap();
+    assert!(t.destructive, "it replaces an existing file");
+    let _ = std::fs::remove_dir_all(&dir);
+}

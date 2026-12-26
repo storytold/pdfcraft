@@ -138,3 +138,14 @@ fn a_comment_that_could_not_be_drawn_in_is_named_in_the_message() {
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
     assert!(notice.contains("left out") && notice.contains("U+6B22"), "{notice}");
 }
+
+#[test]
+fn in_the_browser_the_area_goes_through_the_save_service_not_the_save_picker() {
+    let files = Arc::new(ScriptedFiles::answering([Picked::Downloaded("a area.pdf".into())]).in_browser());
+    let mut h = harness(files.clone(), crate::support::fixtures::pdf_pages(1), None);
+    mark(&mut h, [0.0, 0.0, 100.0, 40.0]);
+    h.get_by_label("Save as PDF…").click();
+    let said = crate::support::step_until(&mut h, |h| crate::support::shown_notice(h).is_some_and(|n| n.starts_with("Saved the area to a area.pdf")));
+    assert!(said, "{:?}", crate::support::shown_notice(&h));
+    assert!(files.requests().iter().all(|r| r.file_name.as_deref() == Some("a area.pdf")), "one save, named for the document");
+}

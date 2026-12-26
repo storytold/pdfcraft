@@ -1418,6 +1418,8 @@ pub fn tools() -> Vec<ToolDef> {
             .destructive()
             .with(schema(json!({ "doc": doc(), "kind": { "type": "string", "enum": ["header_footer", "bates", "watermark", "background", "printer_marks"] } }), &["doc", "kind"])),
         t("doc_export_area_pdf", "Save an area of a page as a PDF", "Write an area of one page as a new one-page PDF at `path`. rect is [x0, y0, x1, y1] in points from the top-left of the page as displayed (after rotation and UserUnit), as redact_mark's. The text, vector art and images inside keep their form; everything outside is removed from the file, not hidden by a crop box: glyphs crossing the edge are removed whole, paths and images are cut to the area (the pixels outside are destroyed), and the page's other content, other pages, bookmarks, links, form fields, comments (drawn ones are flattened into the page), layers that are off, metadata, attachments and names do not travel. Text drawn invisibly inside the area stays; outside it goes. The result is proven free of what was cut before it is written; if that cannot be shown, or the page uses coordinates too large to cut, nothing is written and the reason is returned. Refused where the document does not allow extracting pages or copying. Includes unsaved edits; the open document is not changed. Returns what was cut.")
+            .cmd("edit.snapshot_area_pdf")
+            .destructive()
             .with(schema(
                 json!({
                     "doc": doc(),
