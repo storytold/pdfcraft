@@ -5804,7 +5804,8 @@ fn an_inserted_emf_page_stays_within_the_page_sizes_viewers_accept() {
     assert!(h > 3.0 && h < 14400.0, "{h}");
 
     let tiny = Edit::InsertEmfPage { at: 0, name: "tiny.emf".into(), bytes: framed_red_emf(30, 30) };
-    assert!(s.apply(id, tiny).is_err(), "a drawing under 3 points is refused");
+    let refused = s.apply(id, tiny).unwrap_err().to_string();
+    assert!(refused.contains("at least 3 points"), "a drawing under 3 points is refused for its size: {refused}");
     assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
 }
 
