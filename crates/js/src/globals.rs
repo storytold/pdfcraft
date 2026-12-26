@@ -565,6 +565,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
+    crate::af::install(ctx)?;
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 

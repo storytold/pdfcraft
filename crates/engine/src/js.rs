@@ -310,6 +310,22 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Run script format calls with the same presets, masks and locale as native actions.
+fn af_format(rule: pdfcraft_js::AfFormat, value: &str) -> Option<String> {
+    use pdfcraft_forms::af::{DATE_PRESETS, Format, TIME_PRESETS, format_value};
+    use pdfcraft_js::AfFormat;
+    let format = match rule {
+        AfFormat::Number { decimals, sep, neg, currency, prepend } => Format::Number { decimals, sep, neg, currency, prepend },
+        AfFormat::Percent { decimals, sep } => Format::Percent { decimals, sep },
+        AfFormat::DatePreset(i) => Format::Date(DATE_PRESETS.get(usize::from(i))?.to_string()),
+        AfFormat::TimePreset(i) => Format::Time(TIME_PRESETS.get(usize::from(i))?.to_string()),
+        AfFormat::Date(picture) => Format::Date(picture),
+        AfFormat::Time(picture) => Format::Time(picture),
+        AfFormat::Special(i) => Format::Special(i),
+    };
+    Some(format_value(&format, value))
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -574,6 +590,7 @@ impl JsRunner {
         // The page templates a script can show or add a page from (#1429).
         let templates = pdfcraft_organize::templates(cos).into_iter().map(|t| (t.name, t.hidden)).collect();
         let doc = pdfcraft_js::DocInfo {
+            af_formatter: Some(pdfcraft_js::AfFormatter(af_format)),
             file_name: file_name.to_string(),
             num_pages: pages.len(),
             page: 0,

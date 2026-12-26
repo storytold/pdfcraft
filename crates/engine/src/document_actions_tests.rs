@@ -377,3 +377,31 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }
+
+#[test]
+fn script_af_formatters_apply_the_native_rules_to_the_live_event() {
+    use pdfcraft_forms::af::{format_value, parse_format};
+    let mut s = Session::new();
+    let id = s.open("format.pdf", None, Arc::new(form("", &[])), None).unwrap();
+    for (call, input) in [
+        ("AFNumber_Format(2, 0, 2, 0, '$', true)", "-1234.5"),
+        ("AFPercent_Format(1, 2)", "0.125"),
+        ("AFDate_Format(2)", "1/2/24"),
+        ("AFDate_FormatEx('mm/dd/yyyy')", "1/2/2024"),
+        ("AFTime_Format(0)", "9:05"),
+        ("AFTime_FormatEx('HH:MM:ss')", "9:05:01"),
+        ("AFSpecial_Format(2)", "1234567890"),
+    ] {
+        let expected = format_value(&parse_format(call).unwrap(), input);
+        assert_ne!(expected, input, "{call} should exercise a conversion");
+        let script = format!("event.value = '{input}'; {call}; 'seen:' + event.value");
+        let out = s.run_javascript(id, &script, None).unwrap();
+        assert_eq!(out.result, Some(format!("seen:{expected}")), "{call}: {:?}", out.error);
+    }
+    let out = s.run_javascript(id, "event.value = 42; AFNumber_Format(1, 0, 0, 0, ' EUR', false); event.value", None).unwrap();
+    assert_eq!(out.result.as_deref(), Some("42.0 EUR"));
+    for code in ["AFDate_Format(99)", "AFTime_FormatEx('H'.repeat(5000))", "AFNumber_Format(Infinity, 0)"] {
+        assert!(s.run_javascript(id, code, None).unwrap().error.is_some(), "{code}");
+    }
+    assert!(!s.get(id).unwrap().dirty);
+}
