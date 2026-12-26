@@ -90,6 +90,8 @@ pub struct Behavior {
     pub full_screen_escape_exits: Option<bool>,
     pub units: Option<crate::units::Unit>,
     pub show_page_boxes: Option<bool>,
+    /// Show the file name instead of the PDF metadata title on document tabs (Preferences ▸ Documents and view).
+    pub use_filename_in_tabs: Option<bool>,
     pub always_default_view: Option<bool>,
     pub show_form_field_reminder: Option<bool>,
     pub highlight_fields: Option<bool>,
@@ -692,6 +694,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             full_screen_escape_exits: r.bool("full_screen_escape_exits"),
             units: r.typed("units"),
             show_page_boxes: r.bool("show_page_boxes"),
+            use_filename_in_tabs: r.bool("use_filename_in_tabs"),
             always_default_view: r.bool("always_default_view"),
             show_form_field_reminder: r.bool("show_form_field_reminder"),
             highlight_fields: r.bool("highlight_fields"),

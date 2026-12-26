@@ -1,4 +1,4 @@
-use std::collections::BTreeSet;
+use std::collections::{BTreeSet, HashMap};
 
 use craft::behavior::IconId;
 use craft::theme::variant::{Tone, Variant};
@@ -249,18 +249,61 @@ fn add_files(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
 
 /// The open documents as files to combine: the main part adds every one, the menu one document.
 fn add_open_documents(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
-    let open: Vec<(usize, String)> =
-        app.views.iter().enumerate().filter_map(|(i, _)| crate::canvas::tab_label(app, i).map(|name| (i, name))).collect();
-    // `None` is every open document.
+    // Collect open documents with their tab label and full path for collision detection.
+    let open: Vec<(usize, String, Option<String>)> = app
+        .views
+        .iter()
+        .enumerate()
+        .filter_map(|(i, view)| {
+            let doc = app.session.get(view.id)?;
+            let label = crate::canvas::tab_label(app, i)?;
+            Some((i, label, doc.path.clone()))
+        })
+        .collect();
+
     let mut entries: Vec<Entry<Option<usize>>> = vec![Entry::new(None, tl!("All open documents"))];
-    entries.extend(open.iter().map(|(i, name)| Entry::new(Some(*i), name.clone())));
-    let opener = Button::new(tl!("Add open documents")).icon(IconId::new("new_file")).enabled(!open.is_empty()).show(ui);
+    entries.extend(combine_labels(&open).into_iter().map(|(i, display)| Entry::new(Some(i), display)));
+
+    let opener = Button::new(tl!("Add open documents")).icon(IconId::new("new_file")).enabled(!entries.is_empty()).show(ui);
     let picked = Menu::new(tl!("Add open documents")).opened_by(&opener, Trigger::Click).pick(ui, &entries).picked;
     match picked {
         Some(Some(i)) => app.add_open_documents(&[i]),
-        Some(None) => app.add_open_documents(&open.iter().map(|(i, _)| *i).collect::<Vec<_>>()),
+        Some(None) => app.add_open_documents(&open.iter().map(|(i, _label, _path)| *i).collect::<Vec<_>>()),
         None => {}
     }
+}
+
+/// The tab index and menu label of each open document for the Combine picker. A document that
+/// shares its label with another one gets its parent folder as a qualifier, so two files called
+/// `report.pdf` from different folders stay distinct whichever tab-label preference is on; when
+/// the path cannot help, a numeric suffix tells them apart.
+pub(crate) fn combine_labels(open: &[(usize, String, Option<String>)]) -> Vec<(usize, String)> {
+    let mut counts: HashMap<&str, usize> = HashMap::new();
+    for (_, label, _) in open {
+        *counts.entry(label.as_str()).or_insert(0) += 1;
+    }
+    let mut used: BTreeSet<String> = open.iter().map(|(_, label, _)| label.clone()).collect();
+    open.iter()
+        .map(|(i, label, path)| {
+            let mut display = label.clone();
+            if counts.get(label.as_str()).copied().unwrap_or(0) > 1 {
+                if let Some(folder) =
+                    path.as_deref().and_then(|p| std::path::Path::new(p).parent()).and_then(|p| p.file_name()).and_then(|f| f.to_str())
+                {
+                    display = format!("{label} ({folder})");
+                }
+                if !used.insert(display.clone()) {
+                    let base = display.clone();
+                    let mut n = 1;
+                    while !used.insert(format!("{base} ({n})")) {
+                        n += 1;
+                    }
+                    display = format!("{base} ({n})");
+                }
+            }
+            (*i, display)
+        })
+        .collect()
 }
 
 /// Most files the prompt names; the rest are counted.

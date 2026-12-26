@@ -129,6 +129,10 @@ pub struct Snapshot {
 pub(crate) fn tab_label(app: &PdfCraftApp, index: usize) -> Option<String> {
     let view = app.views.get(index)?;
     let doc = app.session.get(view.id)?;
+    if app.use_filename_in_tabs {
+        let Some(snap) = view.snapshot.as_ref() else { return Some(doc.name.clone()) };
+        return Some(snapshot_tab_name(&doc.name, &doc.name, snap));
+    }
     let Some(snap) = view.snapshot.as_ref() else { return Some(doc.display_name()) };
     Some(snapshot_tab_name(&doc.display_name(), &doc.name, snap))
 }

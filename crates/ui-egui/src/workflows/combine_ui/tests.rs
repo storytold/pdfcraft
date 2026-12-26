@@ -1,7 +1,48 @@
 use std::time::{Duration, SystemTime};
 
+use super::view::combine_labels;
 use super::*;
 use crate::PdfCraftApp;
+
+/// #10416: two open files with the same tab label stay distinct in the Combine menu. A parent
+/// folder qualifier keeps them readable; without a usable path a numeric suffix does.
+#[test]
+fn the_combine_menu_tells_same_named_open_files_apart() {
+    let open = vec![
+        (0, "report.pdf".to_string(), Some("/docs/tax/report.pdf".to_string())),
+        (1, "report.pdf".to_string(), Some("/docs/old/report.pdf".to_string())),
+        (2, "notes.txt".to_string(), None),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(labels, ["report.pdf (tax)", "report.pdf (old)", "notes.txt"]);
+    let open = vec![(0, "report.pdf".to_string(), None), (1, "report.pdf".to_string(), Some("/x/report.pdf".to_string()))];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, display)| display).collect();
+    assert_eq!(labels, ["report.pdf (1)", "report.pdf (x)"]);
+}
+
+/// A generated qualifier must not collide with an original label or another generated one, and two
+/// files from same-named parent folders must still be told apart.
+#[test]
+fn the_combine_menu_keeps_every_label_unique_after_qualifying() {
+    let open = vec![
+        (0, "Report".to_string(), Some("/docs/tax/Report".to_string())),
+        (1, "Report".to_string(), Some("/docs/old/Report".to_string())),
+        (2, "Report (tax)".to_string(), None),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, d)| d).collect();
+    let mut unique = labels.clone();
+    unique.sort();
+    unique.dedup();
+    assert_eq!(unique.len(), labels.len(), "{labels:?}");
+    assert_eq!(labels[2], "Report (tax)");
+
+    let open = vec![
+        (0, "report.pdf".to_string(), Some("/work/2025/tax/report.pdf".to_string())),
+        (1, "report.pdf".to_string(), Some("/work/2026/tax/report.pdf".to_string())),
+    ];
+    let labels: Vec<String> = combine_labels(&open).into_iter().map(|(_, d)| d).collect();
+    assert_ne!(labels[0], labels[1], "{labels:?}");
+}
 
 #[test]
 fn utc_stamp_is_utc_minutes_and_clamps_pre_epoch() {

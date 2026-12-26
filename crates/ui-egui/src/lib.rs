@@ -307,6 +307,8 @@ pub struct PdfCraftApp {
     pub units: units::Unit,
     /// Whether page-defined art, trim and bleed boxes are shown.
     pub show_page_boxes: bool,
+    /// Show the file name instead of the PDF metadata title on document tabs (Preferences ▸ Documents and view).
+    pub use_filename_in_tabs: bool,
     /// The paper Create ▸ Blank page makes (#5644): the system region's.
     pub blank_paper: paper::Paper,
     /// Explicit CLI/control mode lasts for this session and is never persisted.

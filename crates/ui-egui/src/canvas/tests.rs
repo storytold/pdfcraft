@@ -321,6 +321,48 @@ fn snapshot_tabs_read_like_their_source_plus_the_suffix() {
     assert_eq!(snapshot_tab_name("report (revision 2).pdf", "report (revision 2).pdf", &rev), "report (revision 2).pdf");
 }
 
+/// A one-page PDF whose document title ("Income Tax Return") differs from the file name, and
+/// whose viewer preferences ask the tab to show the document title rather than the file name.
+fn titled_pdf_pdf() -> Vec<u8> {
+    let body = "BT /F1 14 Tf 20 150 Td (needle) Tj ET";
+    let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+    let page = "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents 6 0 R /Resources << /Font << /F1 7 0 R >> >> >>".to_string();
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R /ViewerPreferences << /DisplayDocTitle true >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        page,
+        content,
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+        "<< /Title (Income Tax Return) >>".to_string(),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, object) in objects.iter().enumerate() {
+        offsets.push(bytes.len());
+        bytes.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = bytes.len();
+    bytes.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1).as_bytes());
+    for offset in offsets {
+        bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+    }
+    bytes.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n", objects.len() + 1).as_bytes());
+    bytes
+}
+
+/// #10116: with the "Use file names in tabs" preference off the tab shows the document title from
+/// the metadata, and with it on the tab shows the file name instead.
+#[test]
+fn use_filename_in_tabs_preference_switches_the_tab_from_the_title_to_the_file_name() {
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(&egui::Context::default(), "Form-1040.pdf", None, titled_pdf_pdf()).unwrap();
+    let doc = app.session.get(app.views[0].id).unwrap();
+    assert_ne!(doc.display_name(), doc.name, "the fixture needs a title that differs from the file name");
+    assert_eq!(super::tab_label(&app, 0).as_deref(), Some(doc.display_name().as_str()), "without the preference the metadata title shows");
+    app.use_filename_in_tabs = true;
+    assert_eq!(super::tab_label(&app, 0).as_deref(), Some(doc.name.as_str()), "with the preference the file name shows");
+}
+
 #[test]
 fn grayscale_converts_colours_to_their_luminance() {
     let img = egui::ColorImage::new([2, 1], vec![Color32::from_rgb(255, 0, 0), Color32::from_rgba_premultiplied(0, 51, 102, 128)]);
