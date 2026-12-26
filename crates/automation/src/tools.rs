@@ -1108,6 +1108,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "reason": { "type": "string" },
                     "location": { "type": "string" },
                     "contact": { "type": "string" },
+                    "visible_name": { "type": "string", "description": "Show just this part of the certificate name in the visible signature. Requires appearance.name. The full name remains in the certificate and signature data." },
                     "certify": { "type": "string", "enum": ["no_changes", "form_fill", "comments"] },
                     "graphic": {
                         "type": "object",

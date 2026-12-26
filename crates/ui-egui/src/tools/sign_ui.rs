@@ -143,6 +143,7 @@ pub struct SignDraft {
     pub reason: String,
     pub location: String,
     pub appearance: Appearance,
+    pub visible_name: Option<String>,
     pub graphic: SignGraphic,
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
     pub image: Option<SignatureImage>,
@@ -167,6 +168,7 @@ impl SignDraft {
             reason: String::new(),
             location: String::new(),
             appearance: Appearance::default(),
+            visible_name: None,
             graphic: SignGraphic::Name,
             image: None,
             new_id: NewIdDraft::default(),
@@ -544,11 +546,13 @@ impl PdfCraftApp {
             location: some(&d.location),
             certify: d.certify,
             appearance: d.appearance.clone(),
+            visible_name: d.visible_name.clone().filter(|_| d.appearance.name),
             // The labels the preview shows: in the interface language, or all in English.
             appearance_labels: appearance_labels(crate::i18n::current()).0,
             graphic,
             ..SignOptions::default()
         };
+        opts.appearance_name(&id.certificate.display_name()).map_err(|e| e.to_string())?;
         // Signing saves, as in Acrobat: choose where (a cancelled save cancels signing). The
         // document is signed once the user has chosen.
         let name = self.session.get(doc_id).map(|d| d.name.clone()).unwrap_or_default();
@@ -1192,7 +1196,11 @@ mod tests {
         let mut sign_draft = SignDraft::new(0, None, None, None, &import_app.digital_ids);
         sign_draft.step = SignStep::SignAs;
         sign_draft.password = "secret12".into();
+        sign_draft.visible_name = Some("Unrelated".into());
         import_app.sign_draft = Some(sign_draft);
+        assert!(import_app.finish_signing(&egui::Context::default()).is_err());
+        assert!(!import_app.picks_pending());
+        import_app.sign_draft.as_mut().unwrap().visible_name = None;
         assert_eq!(import_app.finish_signing(&egui::Context::default()), Ok(()));
         import_app.process_picks(&egui::Context::default());
         assert!(out_pdf.exists());
@@ -1387,5 +1395,15 @@ mod tests {
             .collect();
         assert!(drawn.iter().any(|t| t.contains("PostSignum")), "the saved signature's name: {drawn:?}");
         assert!(drawn.iter().all(|t| !t.contains("Company A")), "the picker's label stayed out: {drawn:?}");
+
+        h.get_by_label("Show only part of the certificate name").click();
+        h.run_steps(2);
+        h.get_by_label("Visible name");
+        h.state_mut().sign_draft.as_mut().unwrap().visible_name = Some("Signum".into());
+        h.run_steps(2);
+        assert!(h.output().shapes.iter().any(|s| matches!(&s.shape, egui::Shape::Text(t) if t.galley.job.text == "Signum")));
+        h.get_by_label("Show only part of the certificate name").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().visible_name.is_none());
     }
 }

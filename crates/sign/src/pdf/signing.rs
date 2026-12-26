@@ -84,10 +84,27 @@ pub struct SignOptions {
     /// Refused when the document already holds a signature (see [`has_signatures`]).
     pub certify: Option<u8>,
     pub appearance: Appearance,
+    /// An exact part of the certificate's display name to show in the visible appearance.
+    pub visible_name: Option<String>,
     /// The words of the labels the visible signature shows.
     pub appearance_labels: AppearanceLabels,
     /// A drawing, typed signature or image shown where the large name would be.
     pub graphic: Option<crate::graphic::Graphic>,
+}
+
+impl SignOptions {
+    /// A shorter name can omit a number, but cannot substitute a different identity.
+    pub fn appearance_name<'a>(&'a self, full: &'a str) -> Result<&'a str, SignError> {
+        let Some(part) = self.visible_name.as_deref() else { return Ok(full) };
+        let part = part.trim();
+        if !self.appearance.name || (self.field.is_none() && self.rect.is_none()) {
+            return Err(SignError::Unsupported("A shorter name needs a visible signature with Name enabled.".into()));
+        }
+        if part.is_empty() || part.chars().any(char::is_control) || !full.contains(part) {
+            return Err(SignError::Unsupported("Choose a nonempty part of the certificate name for the visible signature.".into()));
+        }
+        Ok(part)
+    }
 }
 
 /// A document certified "no changes" (DocMDP `/P 1`, ISO 32000-2 §12.8.2.2, Table 257) permits no
@@ -259,6 +276,7 @@ fn sign_inner(
     let reserve =
         8192 + id.certificate.raw.len() + id.chain.iter().map(|c| c.raw.len()).sum::<usize>() + if tsa.is_some() { TOKEN_RESERVE } else { 0 };
     let name = id.certificate.display_name();
+    let visible_name = opts.appearance_name(&name)?;
     // The signature dictionary.
     let mut v = Dict::new();
     v.set(b"Type".to_vec(), Object::name("Sig"));
@@ -467,7 +485,7 @@ fn sign_inner(
         let ap_ref = match drawn.iter().find(|&&(k, t, _)| k == key && t == turn) {
             Some(&(_, _, r)) => r,
             None => {
-                let ap = appearance(&mut doc, rect, turn, &name, &id.certificate, opts, &mut shared)?;
+                let ap = appearance(&mut doc, rect, turn, visible_name, &id.certificate, opts, &mut shared)?;
                 let r = doc.add(Object::Stream(ap));
                 drawn.push((key, turn, r));
                 r

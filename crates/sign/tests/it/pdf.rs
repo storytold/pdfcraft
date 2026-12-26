@@ -772,6 +772,26 @@ fn a_no_changes_certification_refuses_another_signature() {
 }
 
 #[test]
+fn shortening_the_visible_name_preserves_the_certificate_identity_and_date() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let full = id.certificate.display_name();
+    let part = full.split_whitespace().next().unwrap();
+    let options = SignOptions { visible_name: Some(part.into()), ..opts() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &options).unwrap();
+    let (content, _) = appearance_of(&signed, "Signature1");
+    assert!(content.contains(&format!("({part})")) && content.contains("Date:"), "{content}");
+    assert!(!content.contains(&full), "{content}");
+    let doc = open(&signed);
+    let (widget, _, _) = widget_and_appearance(&signed, "Signature1");
+    let value = doc.resolve(widget.get(b"V").unwrap());
+    assert_eq!(value.as_dict().unwrap().get(b"Name").unwrap().as_string().unwrap().to_text(), full);
+    for invalid in ["", "Another identity"] {
+        let opts = SignOptions { visible_name: Some(invalid.into()), ..options.clone() };
+        assert!(pdfcraft_sign::sign(&open(&fixture()), &id, &opts).is_err());
+    }
+}
+
+#[test]
 fn invisible_signatures_and_refusals() {
     let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
     let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &SignOptions { rect: None, ..opts() }).unwrap();
