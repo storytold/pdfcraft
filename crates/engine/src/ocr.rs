@@ -138,7 +138,7 @@ pub struct OcrSettings {
     pub auto_rotate: bool,
     /// Preprocessing: straighten skewed text lines.
     pub deskew: bool,
-    /// Preprocessing: 3×3 median filter.
+    /// Preprocessing: remove scan noise (a median filter on a noisy page, isolated specks on a clean one).
     pub denoise: bool,
     /// Preprocessing: Sauvola binarization.
     pub binarize: bool,
