@@ -119,7 +119,8 @@ impl PdfCraftApp {
             return;
         }
         if let Some(panel) = crate::menus::panel(&fired.command) {
-            self.choose_right_panel(Some(panel));
+            let close = panel == RightPanel::Tabs && self.right() == Some(panel);
+            self.choose_right_panel((!close).then_some(panel));
             return;
         }
         if self.run_catalog_command(ctx, fired) {

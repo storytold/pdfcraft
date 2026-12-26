@@ -51,6 +51,10 @@ struct StripEntry {
 
 /// The strip of `place`: its tabs (with group pills) in pane order, then (main strip only) Combine files.
 pub(crate) fn strip(app: &mut PdfCraftApp, ui: &mut egui::Ui, place: Place) {
+    if place == Place::Main && vertical_only(app) {
+        Button::command("file.open").label(open_button_label()).variant(craft::theme::Variant::GHOST).icon(IconId::new("plus")).show(ui);
+        return;
+    }
     let (entries, seen_groups, has_combine) = build_strip_entries(app, ui, place);
     let selected = if place == Place::Main && app.combine_showing() {
         Some(StripTab::Combine)
@@ -177,6 +181,42 @@ fn build_strip_entries(app: &mut PdfCraftApp, ui: &egui::Ui, place: Place) -> (V
     }
 
     (entries, seen_groups, has_combine)
+}
+
+/// Keep the strip when it carries controls the document list cannot replace.
+fn vertical_only(app: &PdfCraftApp) -> bool {
+    app.dock.layout().panel_state(&crate::side_panels::PanelId::Tabs) == craft::behavior::dock::PanelState::Front
+        && app.active.is_some()
+        && !app.hidden_interface().window_ui
+        && !app.full_screen_document()
+        && !(app.mode == crate::Mode::AllTools && app.all_tools_full)
+        && app.panes.split.is_none()
+        && !app.combine_tab.open
+        && app.tab_groups.is_empty()
+}
+
+/// The dock supplies the width and scrolling. Each row runs the same command as the Window menu.
+pub(crate) fn vertical(app: &PdfCraftApp, ui: &mut egui::Ui) {
+    use craft::ui::primitives::HAlign;
+    use craft::ui::runtime::commands::CommandRef;
+    for (index, view) in app.views.iter().enumerate() {
+        let Some(label) = crate::canvas::tab_label(app, index) else { continue };
+        let label = if app.has_unsaved_work(index) {
+            crate::i18n::fmt(tl!("{name} (unsaved changes)"), &[("name", &label)])
+        } else {
+            label
+        };
+        let command = CommandRef::with_params(crate::menus::DOCUMENT, serde_json::json!({ "index": index }));
+        ui.push_id(view.pane.key, |ui| {
+            Button::command(command)
+                .label(label)
+                .variant(craft::theme::Variant::GHOST)
+                .sizing(Sizing::FillWidth)
+                .align(HAlign::Start)
+                .selected(app.active == Some(index))
+                .show(ui);
+        });
+    }
 }
 
 /// The strip's Open button shares the menu item's translation and drops its trailing ellipsis (#9220).

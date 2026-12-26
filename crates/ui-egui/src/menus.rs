@@ -54,6 +54,7 @@ pub(crate) const EXTRA: &[(&str, &str, Option<Shortcut>)] = &[
 
 /// View ▸ Side panels: the panel, its id in [`PANEL`] commands and its English label.
 pub(crate) const PANELS: &[(RightPanel, &str, &str)] = &[
+    (RightPanel::Tabs, "tabs", "Document tabs"),
     (RightPanel::Comments, "comments", "Comments"),
     (RightPanel::Bookmarks, "bookmarks", "Bookmarks"),
     (RightPanel::Pages, "pages", "Pages"),
