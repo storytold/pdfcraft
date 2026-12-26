@@ -150,3 +150,35 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A header and footer the engine would refuse (here a font size past its largest) fails the
+/// print before Will Print runs, so its field change isn't left behind by a print that fails.
+#[test]
+fn a_header_footer_the_engine_refuses_fails_before_will_print() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-footer-will-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("form.pdf"), form()).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let before = log(&mut a, doc);
+    let refused = a.call("doc_print", &json!({ "doc": doc, "header_footer": { "footer_center": "Proof", "font_size": 201 }, "path": "big.pdf" }));
+    assert!(refused.is_err(), "{refused:?}");
+    assert_eq!(log(&mut a, doc), before, "Will Print didn't run");
+    assert!(!dir.join("big.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+/// A footer that would print below a short page fails the print before Will Print runs.
+#[test]
+fn a_footer_off_a_short_page_fails_before_will_print() {
+    let pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF";
+    let dir = std::env::temp_dir().join(format!("pdfcraft-footer-off-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("short.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "short.pdf" }))["doc"].as_u64().unwrap();
+    let refused = a.call("doc_print", &json!({ "doc": doc, "header_footer": { "footer_center": "Proof" }, "path": "short-out.pdf" }));
+    assert!(refused.as_ref().is_err_and(|e| e.to_string().contains("above or below")), "{refused:?}");
+    assert!(!dir.join("short-out.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

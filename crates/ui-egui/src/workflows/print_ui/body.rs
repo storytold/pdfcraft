@@ -63,12 +63,12 @@ pub(super) fn handling_from_id(id: &str) -> Option<Handling> {
     value_of(&HANDLING, id)
 }
 
-fn lbl(text: impl AsRef<str>) -> Label {
+pub(super) fn lbl(text: impl AsRef<str>) -> Label {
     Label::from(text.as_ref().to_owned())
 }
 
 /// A row label: the dialog's captions end in a colon, a row's label does not.
-fn row_label(text: impl AsRef<str>) -> Label {
+pub(super) fn row_label(text: impl AsRef<str>) -> Label {
     lbl(text.as_ref().trim_end_matches(':'))
 }
 
@@ -93,7 +93,7 @@ fn number(key: &str, label: Label, (lo, hi): (f64, f64), value: f64, step: f64, 
     Param::new(key, label, ParamKind::number(Some(lo), Some(hi), value, step, decimals)).unit(unit)
 }
 
-fn note(key: &str, text: impl AsRef<str>) -> Param {
+pub(super) fn note(key: &str, text: impl AsRef<str>) -> Param {
     Param::read_only_text(key, Label::default(), lbl(text))
 }
 
@@ -168,6 +168,7 @@ pub(super) fn build(d: &PrintDraft, sizes: &[(f64, f64)], units: Unit, has_area:
     sections.push(pages_section(d, sizes.len(), units, has_area));
     sections.push(sizing_section(d));
     sections.push(PrintSection::new(lbl(tl!("Comments & Forms")), vec![content_row(d)]));
+    sections.push(super::running::section(d));
     sections.push(advanced_section(d));
     sections
 }
@@ -458,6 +459,7 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     f.set("handling", id_of(&HANDLING, d.handling));
     f.set("size", print::names::size_mode(d.size));
     f.set("custom_scale", d.custom_scale);
+    super::running::fields(d, &mut f);
     f.set("per_sheet", if d.custom_grid { CUSTOM_GRID.to_owned() } else { d.per_sheet.to_string() });
     f.set("cols", d.cols as f64);
     f.set("rows", d.rows as f64);
@@ -500,6 +502,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     let on = |key: &str| edited.iter().any(|e| e == key);
     let text = |key: &str| f.text(key);
     let num = |key: &str| f.number(key).filter(|n| n.is_finite());
+    super::running::apply(d, f, edited);
     if on("which")
         && let Some(which) = text("which").and_then(|t| value_of(&WHICH, t))
     {

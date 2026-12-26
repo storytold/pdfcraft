@@ -2247,3 +2247,254 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+fn texts_of(bytes: Arc<Vec<u8>>) -> Vec<String> {
+    let mut r = pdfcraft_render::PageRenderer::new(bytes, Default::default());
+    (0..r.page_count())
+        .map(|p| {
+            let ask = pdfcraft_render::RenderRequest { page: p, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
+            r.render(ask).text.map(|t| t.plain_text()).unwrap_or_default()
+        })
+        .collect()
+}
+
+/// The header and footer typed in the Print dialog are on the printed copy, with each page's
+/// number, and never on the document; they start empty when the dialog opens again.
+#[test]
+fn header_and_footer_print_on_the_copy_only() {
+    let mut h = harness_saving(None, 2);
+    h.open();
+    h.settle();
+    h.set("running_header", json!("Copy for review"));
+    h.set("running_footer", json!("Sheet <<1>> of <<n>>"));
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    let printed = texts_of(h.saved(0)).concat();
+    assert!(printed.contains("Copy for review") && printed.contains("Sheet 1 of 1"), "the lines are on the print: {printed}");
+    let id = h.state().views[0].id;
+    let document = texts_of(h.state().session.get(id).unwrap().bytes.clone()).concat();
+    assert!(!document.contains("Copy for review") && !document.contains("Sheet"), "the document is unchanged: {document}");
+
+    h.open();
+    h.settle();
+    assert!(h.state().print_draft.running_footer.is_empty(), "a reopened dialog starts without a footer");
+    h.set("running_footer", json!("x"));
+    h.set("as_image", json!(true));
+    assert!(h.has_note("note.running_refused"), "a footer can't print as a picture, and the dialog says so");
+    h.ok();
+    assert!(h.is_open(), "Print stays held while the footer can't print");
+    h.set("as_image", json!(false));
+    assert!(!h.has_note("note.running_refused"));
+    h.set("black_only", json!(true));
+    assert!(h.has_note("note.running_refused"), "nor with colours printed as black");
+    h.set("black_only", json!(false));
+    h.set("running_footer", json!("\u{E000}"));
+    assert!(h.has_note("note.running_refused"), "nor with a character the print fonts can't draw");
+    h.set("running_footer", json!("x"));
+    assert!(!h.has_note("note.running_refused"));
+    h.state_mut().print_draft.set_handling(pdfcraft_ui_egui::PrintHandling::Label);
+    h.run_steps(2);
+    assert!(h.has_note("note.running_refused"), "nor with Label, whose crop can leave both lines out");
+}
+
+/// A footer on a document that allows only low-resolution printing (which prints as pictures)
+/// is refused before the form's Will Print script runs, so the script's change isn't left
+/// behind by a print that fails.
+#[test]
+fn a_footer_on_a_low_resolution_document_is_refused_before_will_print() {
+    let plain = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value += 'print;';) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(plain.to_vec())).expect("fixture parses");
+    // Print (bit 3) and fill forms (bit 9), without high-quality print (bit 12).
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: 0b1_0000_0100,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .expect("encrypts");
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "low-res.pdf", None, bytes).expect("opens");
+    });
+    let id = h.state().active_ids().expect("active document").1;
+    let log = |h: &Rig| h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",");
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof"));
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "the footer is refused");
+    assert_eq!(log(&h), "", "Will Print didn't run");
+    // Without the footer the pages print as pictures, and Will Print runs.
+    h.set("running_footer", json!(""));
+    h.ok();
+    assert!(!h.is_open());
+    assert_eq!(log(&h), "print;");
+}
+
+/// A footer line wider than the narrow page it prints on is refused with the reason before Will
+/// Print runs, and the document is left as it was; a line that fits prints.
+#[test]
+fn a_footer_wider_than_its_page_is_refused_before_will_print() {
+    let plain = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj
+4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj
+5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj
+6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value += 'print;';) >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "narrow.pdf", None, plain.to_vec()).expect("opens");
+    });
+    let id = h.state().active_ids().expect("active document").1;
+    let log = |h: &Rig| h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.join(",");
+    let before = h.state().session.get(id).unwrap().export_source().bytes.clone();
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Confidential proof copy for review, printed <<mmmm d, yyyy>>, page <<Page 1 of n>>"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the footer is refused");
+    assert!(why.contains("wide") && why.contains("page 1"), "{why}");
+    assert!(why.ends_with("shorten it") && !why.contains("margins"), "the dialog has no margins control to send the person to: {why}");
+    h.ok();
+    assert!(h.is_open(), "the dialog stays open");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"), "the reason shows under the lines, not only below the settings");
+    assert!(h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "Save waits while the reason stands");
+    assert_eq!(log(&h), "", "Will Print didn't run");
+    assert_eq!(h.state().session.get(id).unwrap().export_source().bytes, before, "the document is unchanged");
+    h.set("running_footer", json!("<<Page 1 of n>>"));
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "a changed footer drops the old reason");
+    assert!(!h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "and Save is back");
+    h.ok();
+    assert!(!h.is_open());
+    assert_eq!(log(&h), "print;");
+}
+
+/// A width refusal for page 2 is kept while page 2 prints: Odd pages leaves it out, so the
+/// reason goes and the footer prints on page 1, which is wide enough.
+#[test]
+fn odd_pages_drop_a_width_refusal_for_page_two() {
+    let pdf = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 120 300] >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "two.pdf", None, pdf.to_vec()).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Confidential proof copy for review, page <<Page 1 of n>>"));
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "page 2 is too narrow for the footer");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"), "the reason shows under the lines");
+    h.set("subset", json!("odd"));
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "odd pages leave page 2 out, so its reason goes");
+    h.ok();
+    assert!(!h.is_open(), "page 1 alone prints");
+}
+
+/// A width refusal belongs to the Print dialog it was given in: Print opened again on another
+/// document, wide enough for the same footer, shows no old reason.
+#[test]
+fn a_width_refusal_does_not_follow_print_to_another_document() {
+    let page = |size: &str| {
+        format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 {size}] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF"
+        )
+        .into_bytes()
+    };
+    let narrow = page("120 300");
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "narrow.pdf", None, narrow).expect("opens");
+    });
+    let footer = json!("Confidential proof copy for review, page <<Page 1 of n>>");
+    h.open();
+    h.settle();
+    h.set("running_footer", footer.clone());
+    h.pick(None);
+    h.ok();
+    assert!(h.is_open(), "the narrow page refuses the footer");
+    h.settle();
+    assert!(h.has_note("note.running_too_wide"));
+    h.close();
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "wide.pdf", None, page("612 792")).unwrap();
+    h.open();
+    h.settle();
+    h.set("running_footer", footer);
+    h.pick(None);
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "the narrow document's reason is not shown for the wide one");
+}
+
+/// A refusal that isn't about width, such as page content marked too deeply to stamp over, is
+/// returned by Print but not kept under Header & Footer as a width reason.
+#[test]
+fn a_refusal_other_than_width_isnt_kept_under_header_and_footer() {
+    // One deeper than the marked-content depth the engine stamps over (10,000).
+    let deep = format!("{}{}", "/Span BMC\n".repeat(10_001), "EMC\n".repeat(10_001));
+    let pdf = format!(
+        "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R >> endobj\n4 0 obj << /Length {} >> stream\n{deep}endstream endobj\ntrailer << /Root 1 0 R >>\n%%EOF",
+        deep.len()
+    );
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "deep.pdf", None, pdf.into_bytes()).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof copy"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the page content is refused");
+    assert!(!why.contains("wide"), "{why}");
+    h.settle();
+    assert!(!h.has_note("note.running_too_wide"), "a refusal not about width isn't kept as one");
+}
+
+/// A line that would print above or below a short page is kept under the lines too, in the dialog's
+/// words: it names no margins to choose, and Print waits.
+#[test]
+fn an_off_page_line_is_kept_under_header_and_footer() {
+    let pdf = b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 200 20] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF".to_vec();
+    let mut h = rig_on(saves(1), move |app| {
+        app.open_bytes(&egui::Context::default(), "short.pdf", None, pdf).expect("opens");
+    });
+    h.open();
+    h.settle();
+    h.set("running_footer", json!("Proof"));
+    h.pick(None);
+    let ctx_h = h.ctx.clone();
+    let why = h.state_mut().print_now(&ctx_h).expect_err("the footer is off the page");
+    assert!(why.contains("above or below") && why.ends_with("clear the line") && !why.contains("margins"), "{why}");
+    h.ok();
+    assert!(h.is_open(), "the dialog stays open");
+    h.settle();
+    assert!(h.has_note("note.running_off_page"), "the reason shows under the lines");
+    assert!(!h.has_note("note.running_too_wide"));
+    assert!(h.get_by_role_and_label(Role::Button, "Save as PDF").accesskit_node().is_disabled(), "Save waits while the reason stands");
+    h.set("running_footer", json!(""));
+    h.settle();
+    assert!(!h.has_note("note.running_off_page"), "a changed footer drops the reason");
+}

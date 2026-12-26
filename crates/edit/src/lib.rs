@@ -88,8 +88,11 @@ pub use added::{
 };
 
 mod apply;
+mod header_footer_fit;
 mod marks;
 mod place;
+
+pub use header_footer_fit::{OffPage, TooWide, header_footer_off_page, header_footer_too_wide};
 
 pub use apply::{
     add_background, add_header_footer, add_watermark, header_footers, marks_present, newest_header_footer, over_header_footer, remove_bates,

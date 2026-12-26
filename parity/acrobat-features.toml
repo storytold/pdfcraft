@@ -8383,6 +8383,18 @@ evidence = ["crates/print/src/tests.rs::a_selected_area_prints_alone_fitted_or_a
 notes = "Requested in #2051. The area Take a Snapshot copies stays outlined with a small menu under it, Print area… and Save as image…; Print then offers Selected area (page N, size), printed alone as a page of that size with Fit, Actual size, Shrink or a custom scale, clipped to the area. Multiple, Booklet, Poster and Label are for pages: the dialog offers only Size while the area is chosen and the print crate refuses the others. Print as image, the paper and the printer's options apply as usual. doc_print takes area [x0, y0, x1, y1] in points from the top-left of the displayed page, with one page in pages. Missing: an area spanning two pages, drawing the area from inside the Print dialog, and adjusting it after it is drawn."
 
 [[feature]]
+id = "print.running-text"
+title = "Header and footer on the printed copy only"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "partial"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/engine/src/tests/print_running.rs::a_footer_goes_on_the_printed_sheets_and_not_the_document", "crates/automation/tests/it/automation.rs::doc_print_puts_a_footer_on_the_paper_only", "crates/ui-egui/tests/it/print.rs::header_and_footer_print_on_the_copy_only", "crates/engine/src/tests/print_running.rs::a_header_or_footer_line_off_a_short_page_is_refused"]
+notes = "Part of #8580. doc_print takes header_footer, an object with doc_header_footer's text boxes, tokens and settings, and draws it on each printed page of the print copy only: the document is not changed and keeps any header or footer it has. Page numbers count from start_number across the printed pages in document order. A header_footer with no text prints nothing. A line that would run off the side of its page, or print above or below it, is refused before Will Print. Refused with as_image, app-managed colour, a document that allows only low-resolution printing, and area. The Print dialog's Header & Footer section takes one header line and one footer line, aligned left, centre or right, with the page-number tokens; they start empty each time the dialog opens, and Print stays off, with the reason, while the text can't be drawn or a picture route is chosen. Missing: the dialog's font, size, colour, margins and start number (doc_print has them), and showing the lines in the preview."
+
+[[feature]]
 id = "print.odd-even-reverse"
 title = "Odd/even pages and reverse order"
 area = "L"
