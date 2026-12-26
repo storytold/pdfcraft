@@ -79,6 +79,7 @@ const MAX_IMAGE_BYTES: usize = 256 << 20;
 const MAX_WIDGET_TEXT_BYTES: usize = 256 << 20;
 /// Placeholder for the page count in text laid out before the count is known.
 const PAGE_COUNT_MARK: char = '\u{E000}';
+const SHEET_COUNT_MARK: char = '\u{E001}';
 
 /// Inherited text defaults and the SOM path of the enclosing containers.
 #[derive(Clone)]
@@ -342,10 +343,10 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
     }
     l.satisfy_page_area_minimums()?;
     l.check_measures()?;
-    let total = l.pages.len();
-    let count = total.to_string();
+    let count = l.numbered_pages.to_string();
+    let sheets = l.pages.len().to_string();
     for p in &mut l.pages {
-        fill_page_count(&mut p.items, &count);
+        fill_page_count(&mut p.items, &count, &sheets);
     }
     // Tab goes the way the template's traversal says.
     crate::traverse::order_widgets(&root_node, tpl, data, &mut l.pages);
@@ -355,12 +356,19 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
 }
 
 /// Puts the page count, known once every page is, where `items` left room for it.
-fn fill_page_count(items: &mut [Item], count: &str) {
+fn fill_page_count(items: &mut [Item], count: &str, sheets: &str) {
     for it in items {
         match it {
-            Item::Text(s) if s.text.contains(PAGE_COUNT_MARK) => s.text = s.text.replace(PAGE_COUNT_MARK, count),
-            Item::Turned(t) => fill_page_count(&mut t.items, count),
-            Item::Only { item, .. } => fill_page_count(std::slice::from_mut(item.as_mut()), count),
+            Item::Text(s) => {
+                if s.text.contains(PAGE_COUNT_MARK) {
+                    s.text = s.text.replace(PAGE_COUNT_MARK, count);
+                }
+                if s.text.contains(SHEET_COUNT_MARK) {
+                    s.text = s.text.replace(SHEET_COUNT_MARK, sheets);
+                }
+            }
+            Item::Turned(t) => fill_page_count(&mut t.items, count, sheets),
+            Item::Only { item, .. } => fill_page_count(std::slice::from_mut(item.as_mut()), count, sheets),
             _ => {}
         }
     }

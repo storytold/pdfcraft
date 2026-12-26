@@ -107,6 +107,7 @@ impl Layouter<'_> {
             Some(PageRole::Number) => self.page_no().to_string(),
             Some(PageRole::PhysicalNumber) => self.pages.len().to_string(),
             Some(PageRole::Count) => PAGE_COUNT_MARK.to_string(),
+            Some(PageRole::PhysicalCount) => super::SHEET_COUNT_MARK.to_string(),
             None => match self.values.get(id) {
                 None => String::new(),
                 Some(src) => {
@@ -300,6 +301,11 @@ impl Layouter<'_> {
             self.initial_number = i64::from(area.initial_number.unwrap_or(1));
         }
         self.numbered_pages += usize::from(!area.unnumbered);
+        // A master can embed a page or sheet number in an auto-sized container. Its
+        // measurements may change when the displayed number gains a digit.
+        if self.tpl.page_roles.iter().any(|(_, role)| matches!(role, PageRole::Number | PageRole::PhysicalNumber)) {
+            self.measured.get_mut().clear();
+        }
         self.pages.push(Page { width: area.width, height: area.height, items: Vec::new(), area: area.name.clone() });
         let content = area.content.first().copied().unwrap_or(Rect::new(0.0, 0.0, area.width, area.height));
         self.cur = Some(Cursor { area: idx, content: 0, rect: content, y: content.y, placed: false });

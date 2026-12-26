@@ -969,4 +969,5 @@ pub enum PageRole {
     Number,
     PhysicalNumber,
     Count,
+    PhysicalCount,
 }

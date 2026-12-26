@@ -1138,7 +1138,9 @@ fn own_page_role(script: &str, formcalc: bool) -> Option<PageRole> {
         let compact: String = rhs.chars().filter(|c| !c.is_whitespace()).collect();
         compact.contains("layout.sheet(this)+1") || compact.contains("layout.sheet($)+1")
     };
-    if own.iter().any(|rhs| calls_layout(rhs, &name("pageCount")) || calls_layout(rhs, &name("sheetCount"))) {
+    if own.iter().any(|rhs| calls_layout(rhs, &name("sheetCount"))) {
+        Some(PageRole::PhysicalCount)
+    } else if own.iter().any(|rhs| calls_layout(rhs, &name("pageCount"))) {
         Some(PageRole::Count)
     } else if own.iter().any(|rhs| calls_layout(rhs, &name("page"))) {
         Some(PageRole::Number)
