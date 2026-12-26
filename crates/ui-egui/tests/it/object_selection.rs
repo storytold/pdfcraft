@@ -892,3 +892,69 @@ fn a_picture_for_a_native_edit_paste_with_a_context_menu_open_lands_on_the_page(
     assert_ne!(can_undo(&h, 0), before, "the picture was dropped");
     assert_eq!(can_undo(&h, 0).as_deref(), Some("Add image"), "the picture landed on the page");
 }
+
+/// The widest closed outline round `r` in the last frame, and its colour.
+fn box_round(h: &Harness<'static, PdfCraftApp>, r: egui::Rect) -> Option<(f32, egui::epaint::ColorMode)> {
+    h.output()
+        .shapes
+        .iter()
+        .filter_map(|shape| match &shape.shape {
+            egui::Shape::Path(path) if path.closed && path.stroke.width > 0.0 => {
+                let b = egui::Rect::from_points(&path.points);
+                ((b.min - r.min).length() < 3.0 && (b.max - r.max).length() < 3.0).then(|| (path.stroke.width, path.stroke.color.clone()))
+            }
+            _ => None,
+        })
+        .max_by(|a, b| a.0.total_cmp(&b.0))
+}
+
+/// A selected object's box is heavier than, and coloured unlike, the box of one that is not selected: for
+/// one paragraph held by its frame here, and for several objects below.
+#[test]
+fn a_selected_object_is_boxed_unlike_the_others() {
+    let _gpu = crate::gpu();
+    let mut h = harness();
+    let screen = |h: &Harness<'static, PdfCraftApp>, text: &str| {
+        let r = objects(h).into_iter().find(|o| o.text.as_deref() == Some(text)).expect("listed").rect;
+        let page = h.state().views[0].page_screen_rect(0).unwrap();
+        let k = page.width() / 400.0;
+        let p = |x: f64, y: f64| page.min + egui::vec2(x as f32 * k, (500.0 - y as f32) * k);
+        egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
+    };
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    h.get_by_label("1 object selected");
+    h.hover_at(at(&h, 390.0, 490.0));
+    h.run_steps(2);
+    let picked = box_round(&h, screen(&h, "Group headline")).expect("the selected paragraph is boxed");
+    let idle = box_round(&h, screen(&h, "Keep here")).expect("an unselected paragraph is boxed");
+    assert!(picked.0 > idle.0 * 1.5, "{picked:?} {idle:?}");
+    assert_ne!(picked.1, idle.1);
+}
+
+#[test]
+fn several_selected_objects_each_get_the_selected_box() {
+    let _gpu = crate::gpu();
+    let mut h = harness();
+    marquee(&mut h);
+    h.hover_at(at(&h, 390.0, 490.0));
+    h.run_steps(2);
+    let app = h.state();
+    let page = app.views[0].page_screen_rect(0).unwrap();
+    let k = page.width() / 400.0;
+    let screen = |r: [f64; 4]| {
+        let p = |x: f64, y: f64| page.min + egui::vec2(x as f32 * k, (500.0 - y as f32) * k);
+        egui::Rect::from_two_pos(p(r[0], r[1]), p(r[2], r[3]))
+    };
+    let (mut selected, mut idle) = (Vec::new(), Vec::new());
+    for object in objects(&h) {
+        let Some(found) = box_round(&h, screen(object.rect)) else { continue };
+        let inside = screen(object.rect).intersects(egui::Rect::from_two_pos(at(&h, 25.0, 45.0), at(&h, 235.0, 175.0)));
+        if inside { &mut selected } else { &mut idle }.push(found);
+    }
+    assert_eq!(selected.len(), 3, "{selected:?}");
+    let widest_idle = idle.iter().map(|b| b.0).fold(0.0, f32::max);
+    assert!(!idle.is_empty() && selected.iter().all(|b| b.0 > widest_idle * 1.5), "{selected:?} {idle:?}");
+}

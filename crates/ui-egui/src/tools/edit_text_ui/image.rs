@@ -254,11 +254,15 @@ pub(crate) fn picture_controls(
             .map(|(_, image)| path_of(&picture_quad(&xf, info, placed.page, image).map(|p| body.view.to_doc(p))))
             .collect();
         if !paths.is_empty() {
-            let _ = SelectionOutline::faint(tl!("Pictures"), &paths).show(ui);
+            let _ = SelectionOutline::faint(tl!("Pictures"), &paths).color(crate::object_ui::neutral_ink(ui)).show_at(ui, body.rect);
         }
         let Some(index) = selected else { continue };
         let Some(image) = images.get(index) else { continue };
         let cropping = session.image_selection.as_ref().is_some_and(|s| s.crop.is_some());
+        if !cropping && !moving {
+            let outline = path_of(&picture_quad(&xf, info, placed.page, image).map(|p| body.view.to_doc(p)));
+            crate::object_ui::selected_outline(ui, body.rect, tl!("Selected object"), &[outline]);
+        }
         let pic = PagePicture { placed, xf: &xf, info, index, image };
         let made = if cropping { crop_controls(ui, body, session, &pic, &images) } else { box_controls(ui, body, session, doc, &pic) };
         edit = edit.or(made);
