@@ -321,8 +321,10 @@ fn an_enter_script_that_changes_its_field_shows_in_the_editor() {
     h.run_steps(4);
     assert_eq!(value(&h), "", "leaving it doesn't write \"Type here\" back");
     click_field(&mut h, "hint");
-    h.event(egui::Event::Text("Ann".into()));
-    h.run_steps(2);
+    for c in "Ann".chars() {
+        crate::support::input::native_input(&mut h, [egui::Event::Text(c.to_string())]);
+    }
+    assert_eq!(h.state().views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Ann"), "native typing reaches the active field");
     h.key_press_modifiers(Modifiers::NONE, Key::Tab);
     h.run_steps(4);
     assert_eq!(value(&h), "Ann");

@@ -11,7 +11,8 @@ use std::sync::Arc;
 use craft::behavior::{CanvasView, PointerButton, PressPhase, Selection};
 use craft::host::queue::{JobQueue, QueueOptions};
 use craft::pages::ui::{
-    GoToPlace, PageBody, PageView, PageViewOutput, PageViewState, PlacedPage, TextMark, TextMarks, TextSelectState, TextSelection,
+    GoToPlace, MarkArea, MarkKind, PageBody, PageTexts as _, PageView, PageViewOutput, PageViewState, PlacedPage, TextMark, TextMarks,
+    TextSelectState, TextSelection,
 };
 use craft::review::ui::annotate::AnnotateWords;
 use craft::ui::canvas::{ContextRequest, Momentary, NavigationOptions, PageBorder, PasteboardColor, ToolHost};
@@ -67,7 +68,7 @@ use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts}
 use page_parts::{Owner, PagePart, PageParts, PagePress};
 use page_tools::{PageToolCx, page_tool};
 use pictures::{DocPages, PageRevisions, RenderReports};
-pub(crate) use selection::{TextSpan, ToolMarks};
+pub(crate) use selection::{TextSpan, ToolMarks, selection_bottom};
 pub(crate) use xform::PageGeometry;
 pub use xform::PageXform;
 
@@ -211,9 +212,20 @@ pub struct DocView {
     pub close_requested: bool,
     /// A historical snapshot of another document (see [`Snapshot`]): `None` for real documents.
     pub snapshot: Option<Snapshot>,
+    /// Baseline bytes of an imported image document used to detect user edits independently of undo history (#4942).
+    pub(crate) imported_image_baseline: Option<std::sync::Arc<Vec<u8>>>,
+    /// Cached dirty state for an imported image baseline: `(generation, dirty)`.
+    pub(crate) imported_image_dirty: std::cell::Cell<Option<(u64, bool)>>,
     /// Previous view / Next view: pages visited before (and after, once going back).
     pub back: Vec<usize>,
     pub forward: Vec<usize>,
+    /// When (pass time) a field last refused the typing committed in this tab: a link clicked by
+    /// a press that began before then is not followed, as the click went to the field (#166).
+    pub(crate) typing_refused_at: Option<f64>,
+    /// Target place (`GoTo` destination, point, or scrolled page fraction) aligned 1:1 with
+    /// `back` and `forward` (`None` when a stack entry was pushed externally without a place, #6848).
+    pub(crate) back_places: Vec<Option<craft::pages::ui::view::GoTo>>,
+    pub(crate) forward_places: Vec<Option<craft::pages::ui::view::GoTo>>,
     /// The interface the document hid in this tab, and what is hidden now (ISO 32000-2 Table 147
     /// `HideToolbar`, `HideMenubar`, `HideWindowUI`). Never saved.
     pub interface: crate::viewer_prefs::TabInterface,
@@ -252,8 +264,10 @@ pub struct DocView {
     /// take pages.
     pub grid_gap: Option<usize>,
     /// The visible part of the Pages panel as last drawn, when it can take dropped files
-    /// (cleared each frame before the panels draw).
+    /// (the last place it had, when it has closed since).
     pub pages_panel: Option<Rect>,
+    /// The pass that last drew the Pages panel for this view: its place counts only while it is still drawn.
+    pub pages_panel_pass: u64,
     /// The Pages-panel gap under the pointer (where dropped files go), when it can take pages.
     pub panel_gap: Option<usize>,
     /// Files dropped on a gap of the page grid or the Pages panel, with the gap, until the app
@@ -267,6 +281,8 @@ pub struct DocView {
     pub(crate) panel_followed: Option<usize>,
     /// The thumbnail zoom the Pages panel last scrolled for.
     pub(crate) panel_zoom_followed: f32,
+    /// The view rotation the Pages panel last scrolled for.
+    pub(crate) panel_rotation_followed: u16,
     /// The page the grid scrolls into view on its next pass (Organize just opened on it).
     grid_reveal: Option<usize>,
     /// The bookmarks open in the Bookmarks panel, by their path in the outline.
@@ -275,20 +291,27 @@ pub struct DocView {
     /// proposes the name with `_Redacted` ([`pdfcraft_engine::redacted_file_name`]), and while it is
     /// above `redactions_downloaded`, Save asks where.
     /// Undo of an Apply redactions step takes one off and Redo adds it back. Reload and a desktop
-    /// save set it to 0, and Revert sets it to `redactions_downloaded`; after a desktop save the document has the name it was saved
-    /// under. A web download keeps it, so later downloads carry the `_Redacted` name.
+    /// save set it to 0; after a desktop save the document has the name it was saved under. Revert
+    /// sets it to `redactions_downloaded` when the document's redaction lineage still starts with
+    /// the delivered one, and to 0 otherwise. A web download keeps it, so later downloads carry the
+    /// `_Redacted` name.
     pub redactions_applied: usize,
     /// How many Apply redactions steps saved into the document's file are undone in this view.
     /// While it is above 0, Save asks where, so the restored content is not written over the
-    /// redacted file. Redo takes one off. Revert, Reload and a desktop save set it to 0.
+    /// redacted file. Redo takes one off. Revert, Reload, a desktop save and a web delivery set it
+    /// to 0.
     pub redactions_undone_after_save: usize,
     /// Set when Apply redactions runs while saved Apply redactions steps are undone: Redo can no
-    /// longer bring those steps back, so Save asks where until a desktop save or Revert clears it.
+    /// longer bring those steps back, so Save asks where until a desktop save, a web delivery or
+    /// Reload clears it. Revert sets it when the delivered redactions are no longer in the
+    /// document's lineage, and clears it otherwise.
     pub saved_redactions_cut_off: bool,
     /// `redactions_applied` at the last web download, which Revert restores. While
     /// `redactions_applied` is below it, a delivered step is undone and Save asks where. A desktop
     /// save leaves it at 0.
     pub redactions_downloaded: usize,
+    /// Redaction identities present in the last browser delivery of this document.
+    pub(crate) redactions_delivered_lineage: Arc<Vec<u64>>,
     /// The "Signature added … Lock now" notice was dismissed; placing another signature shows it
     /// again (#2149).
     pub(crate) lock_offer_dismissed: bool,
@@ -298,6 +321,7 @@ pub struct DocView {
 /// editor and overlay drawn over the pages. The page body's functions take `&mut PageSession`, never the whole
 /// [`DocView`], so the page view can hold the view state while they run.
 pub struct PageSession {
+    pub(crate) selection_footer_percent: u8,
     /// The pages placed in the last run of the page body (this pass's while the body runs), with their pictures.
     pub placed: Vec<PlacedPage>,
     /// The text selection, and the selection gesture in progress.
@@ -322,6 +346,8 @@ pub struct PageSession {
     // PLAN: pdf-canvas-w10's `want_text` and `cache.rs` read `text_queue` as a `JobQueue`; they take this `Option`
     // (`as_mut()`), since a `JobQueue` needs the host's jobs and `DocView::new` has none.
     pub(crate) text_queue: Option<JobQueue<usize, cache::TextOutcome>>,
+    /// The renderer the text layers read on the UI thread share (the web).
+    pub(crate) text_renderer: cache::InlineTextRenderer,
     /// Highlight existing fields: the app's preference when the view was opened.
     pub highlight_fields: bool,
     /// Briefly outline an annotation after navigating to it from a panel.
@@ -376,8 +402,8 @@ pub struct PageSession {
     pub(crate) image_serials: craft::ui::primitives::Serials,
     /// Select tool: the picture clicked, to copy in its original format.
     pub picked_image: Option<crate::image_pick::PickedImage>,
-    /// A click (page, user-space point, document generation) whose picture is still being looked for.
-    pub(crate) pending_pick: Option<(usize, [f64; 2], u64)>,
+    /// A click whose picture is still being looked for.
+    pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
     /// Commenting state: selected comment, the comments tool, composer.
@@ -405,6 +431,8 @@ pub struct PageSession {
     pub area_pick: Option<(usize, [f32; 4])>,
     /// Fill & Sign text being typed.
     pub fill_text: Option<crate::fill_sign::TypeBox>,
+    /// Complete the Fill & Sign draft only after its queued edit applies.
+    pub(crate) fill_text_placement: Option<crate::fill_sign::TextPlacement>,
     /// The caret and selection in the Fill & Sign text being typed.
     pub fill_selection: craft::text::ui::editor::TextSelection,
     pub(crate) signature_drag: crate::signature_drag::SignatureDrag,
@@ -442,9 +470,11 @@ impl PageSession {
             actions_dismissed: None,
             marks_waiting: None,
             texts: HashMap::new(),
+            selection_footer_percent: 0,
             text_links: HashMap::new(),
             text_failed: HashSet::new(),
             text_queue: None,
+            text_renderer: Default::default(),
             highlight_fields,
             flash: None,
             compare_marks: Vec::new(),
@@ -480,6 +510,7 @@ impl PageSession {
             sign: Default::default(),
             area_pick: None,
             fill_text: None,
+            fill_text_placement: None,
             fill_selection: Default::default(),
             signature_drag: Default::default(),
             box_drag: PageBoxDrag::default(),
@@ -540,6 +571,28 @@ pub enum ViewAction {
 }
 
 impl DocView {
+    /// The Apply redactions fields Save reads, which every view of a document shares.
+    pub(crate) fn redaction_state(&self) -> (usize, usize, bool, usize, Arc<Vec<u64>>) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage.clone(),
+        )
+    }
+
+    /// Sets the fields [`Self::redaction_state`] returns.
+    pub(crate) fn set_redaction_state(&mut self, state: (usize, usize, bool, usize, Arc<Vec<u64>>)) {
+        (
+            self.redactions_applied,
+            self.redactions_undone_after_save,
+            self.saved_redactions_cut_off,
+            self.redactions_downloaded,
+            self.redactions_delivered_lineage,
+        ) = state;
+    }
+
     /// Whether a middle-button scrolling gesture is active (tests and automation).
     pub fn auto_scrolling(&self) -> bool {
         self.middle_scrolling
@@ -629,8 +682,13 @@ impl DocView {
             disk_changed: false,
             close_requested: false,
             snapshot: None,
+            imported_image_baseline: None,
+            imported_image_dirty: std::cell::Cell::new(None),
             back: Vec::new(),
             forward: Vec::new(),
+            typing_refused_at: None,
+            back_places: Vec::new(),
+            forward_places: Vec::new(),
             interface: Default::default(),
             presentation: None,
             full_screen_fill: true,
@@ -647,18 +705,21 @@ impl DocView {
             insert_at: None,
             grid_gap: None,
             pages_panel: None,
+            pages_panel_pass: 0,
             panel_gap: None,
             dropped_files: None,
             pages_focus_id: None,
             thumbnail_zoom: 1.0,
             panel_followed: None,
             panel_zoom_followed: 1.0,
+            panel_rotation_followed: 0,
             grid_reveal: None,
             bookmarks_open: crate::panels::bookmarks::opened_as_filed(&info.outline),
             redactions_applied: 0,
             redactions_undone_after_save: 0,
             saved_redactions_cut_off: false,
             redactions_downloaded: 0,
+            redactions_delivered_lineage: Arc::new(Vec::new()),
             lock_offer_dismissed: false,
         }
     }
@@ -701,6 +762,7 @@ impl DocView {
     /// afresh, so no stale index reaches the new one.
     pub fn document_replaced(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let mut fresh = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        fresh.session.selection_footer_percent = self.session.selection_footer_percent;
         // Display, page and scroll offset: the reader's place.
         fresh.view = self.view.clone();
         fresh.organize = self.organize;
@@ -718,6 +780,8 @@ impl DocView {
         fresh.full_screen_fill = self.full_screen_fill;
         fresh.back = std::mem::take(&mut self.back);
         fresh.forward = std::mem::take(&mut self.forward);
+        fresh.back_places = std::mem::take(&mut self.back_places);
+        fresh.forward_places = std::mem::take(&mut self.forward_places);
         fresh.find = self.find.take();
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);
@@ -738,13 +802,19 @@ impl DocView {
     /// points into the old version.
     pub(crate) fn follow_document(&mut self, ctx: &egui::Context, info: &DocInfo) {
         let continuous = self.view.continuous;
+        let baseline = self.imported_image_baseline.clone();
+        let redactions = self.redaction_state();
         self.document_replaced(ctx, info);
         self.view.continuous = continuous;
+        self.imported_image_baseline = baseline;
+        self.set_redaction_state(redactions);
     }
 
     /// A second view of this document (split view), showing what this one shows.
     pub(crate) fn twin(&self, info: &DocInfo) -> Self {
         let mut v = Self::new(self.id, info, ViewDefaults::default(), self.session.highlight_fields);
+        v.set_redaction_state(self.redaction_state());
+        v.session.selection_footer_percent = self.session.selection_footer_percent;
         v.view = self.view.clone();
         v.view.go_to(self.view.current);
         v.group = self.group;
@@ -753,6 +823,7 @@ impl DocView {
         v.notice_dismissed = self.notice_dismissed;
         v.scripts_off_noted = self.scripts_off_noted;
         v.full_screen_fill = self.full_screen_fill;
+        v.imported_image_baseline = self.imported_image_baseline.clone();
         v
     }
 
@@ -822,27 +893,212 @@ fn close_requested_tab(ctx: &egui::Context, app: &mut PdfCraftApp, index: usize)
     true
 }
 
-/// Follows the link, or the bookmark's action, that was clicked. A link to another file, or to a
-/// PDF attached to this one, comes back, to be opened once the document is no longer borrowed
-/// ([`open_link`]).
-pub(crate) fn follow_link(app: &mut PdfCraftApp, index: usize, target: Option<LinkTarget>) -> Option<LinkOpen> {
-    let view_id = app.views[index].id;
-    match target? {
+/// A link clicked: its action, the actions its `/Next` entries chain, the page and index of a link
+/// whose action is JavaScript, and the pass time its press began.
+type ClickedLink = (LinkTarget, Vec<LinkTarget>, Option<(usize, usize)>, f64);
+
+/// Follows the link that was clicked: its action, then each one its `/Next` entries chain after
+/// it (ISO 32000-2 §12.6.2), in order. `script` is the page and index of a link whose own action
+/// is JavaScript: the chained actions wait until that script has ended ([`HeldChain`]). A link to
+/// another file, or to a PDF attached to this one, comes back, to be opened once the document is
+/// no longer borrowed ([`open_link`]). A click whose press committed typing the field refused is
+/// the field's (#166): the link is not followed, and its script does not run.
+fn follow_link(
+    app: &mut PdfCraftApp,
+    ctx: &egui::Context,
+    index: usize,
+    link: Option<(LinkTarget, Vec<LinkTarget>, f64)>,
+    script: Option<(usize, usize)>,
+) -> Option<LinkOpen> {
+    let (target, next, pressed_at) = link?;
+    if app.views.get(index)?.typing_refused_at.is_some_and(|refused| refused >= pressed_at) {
+        return None;
+    }
+    follow_actions(app, ctx, index, std::iter::once(target).chain(next), script)
+}
+
+/// Runs the action of the bookmark that was clicked, as a link runs it ([`follow_link`]).
+pub(crate) fn follow_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget) -> Option<LinkOpen> {
+    follow_actions(app, ctx, index, std::iter::once(target), None)
+}
+
+/// The actions chained after a link's own JavaScript, held while that script runs: they come
+/// after the action that chains them (ISO 32000-2 §12.6.2), so none starts until the script has
+/// completed, failed or been cancelled ([`PdfCraftApp::poll_script_dialog`]). The view is found
+/// again by its key, as indices shift.
+pub(crate) struct HeldChain {
+    view_key: u64,
+    targets: Vec<LinkTarget>,
+}
+
+/// Runs a chain held by a script that has ended: its actions, then the edits they queued, applied
+/// together as one undoable step. Nothing runs when the view is gone. A link to another file is
+/// opened.
+pub(crate) fn run_held_chain(app: &mut PdfCraftApp, ctx: &egui::Context, chain: HeldChain) {
+    let Some(index) = app.tab_with_key(chain.view_key) else { return };
+    let open = run_chain(app, ctx, index, chain.targets, Vec::new());
+    let _ = app.apply_queued_edit(ctx, index);
+    if let Some(open) = open {
+        open_link(app, ctx, open);
+    }
+}
+
+/// Runs `targets` in order. The document edits among them (a hide, a form reset) are applied
+/// together as one undoable step. `script`, the page and index of the link whose JavaScript is
+/// the first of `targets`, is started first: the actions chained after it are held until it has
+/// ended ([`HeldChain`]), so a page turn or a reset comes after the script, not before it. An
+/// edit already waiting lands before the script starts. When no script starts (none given, or the
+/// platform runs it at once), the actions run now; a click refused because another script is
+/// running runs none of them.
+fn follow_actions(
+    app: &mut PdfCraftApp,
+    ctx: &egui::Context,
+    index: usize,
+    targets: impl IntoIterator<Item = LinkTarget>,
+    script: Option<(usize, usize)>,
+) -> Option<LinkOpen> {
+    // A field's typed value, committed by this click, goes first and on its own: a value the
+    // field refuses reopens its editor with the typing (#166), and the link is not followed.
+    // Inside the link's batch its refusal would refuse the batch, and the typing would be lost.
+    if app.views.get(index)?.session.forms.committed.is_some() {
+        let (applied, _, scroll_refused) = app.apply_queued_edit(ctx, index);
+        if !applied || scroll_refused {
+            return None;
+        }
+    }
+    let view = app.views.get_mut(index)?;
+    let (doc_id, view_key) = (view.id, view.view_key());
+    let targets: Vec<LinkTarget> = targets.into_iter().collect();
+    let Some((page, link)) = script else {
+        // Another edit already waiting is applied first, in the same step.
+        let edits: Vec<Edit> = view.session.pending_edit.take().into_iter().collect();
+        return run_chain(app, ctx, index, targets, edits);
+    };
+    // A script already running is another click's: this click is refused (with its notice) and
+    // so are the actions chained after it, which would otherwise run without their predecessor
+    // and change the page or the document under the running script. An edit already waiting
+    // stays queued, to land with the pass's other edits.
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.script_pending.is_some() {
+        app.run_link_script(ctx, doc_id, page, link);
+        return None;
+    }
+    // An edit already waiting (a pop-up's text committed by this click) lands before the script
+    // starts, as the script's own click would have it: held out of the document, it could be lost
+    // while the script runs, and applied while the script runs it would change the document under
+    // it. One the document refuses is the click's to report, and the link is not followed.
+    if app.views.get(index)?.session.pending_edit.is_some() {
+        let (applied, _, scroll_refused) = app.apply_queued_edit(ctx, index);
+        if !applied || scroll_refused {
+            return None;
+        }
+    }
+    app.run_link_script(ctx, doc_id, page, link);
+    #[cfg(not(target_arch = "wasm32"))]
+    if app.script_pending.is_some() {
+        app.hold_link_chain(HeldChain { view_key, targets });
+        // The view as the click left it is the one the script is checked against.
+        app.script_follows_view(doc_id);
+        return None;
+    }
+    // The web build runs the script at once, and one that did not start leaves the chain to
+    // run: the chain follows the script either way.
+    #[cfg(target_arch = "wasm32")]
+    let _ = view_key;
+    run_chain(app, ctx, index, targets, Vec::new())
+}
+
+/// Runs `targets` in order and queues the edits they made, after `edits`, as one step.
+fn run_chain(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, targets: Vec<LinkTarget>, mut edits: Vec<Edit>) -> Option<LinkOpen> {
+    let mut link_open = None;
+    for target in targets {
+        follow_link_action(app, ctx, index, target, &mut link_open);
+        if let Some(e) = app.views.get_mut(index).and_then(|v| v.session.pending_edit.take()) {
+            edits.push(e);
+        }
+    }
+    let edit = match edits.len() {
+        0 | 1 => edits.pop(),
+        _ => Some(Edit::Batch { label: "Link actions".into(), edits }),
+    };
+    if let Some(view) = app.views.get_mut(index) {
+        view.session.pending_edit = edit;
+    }
+    link_open
+}
+
+/// One action of a link. Hide and reset-form actions, and the named actions, run as a push
+/// button's do.
+fn follow_link_action(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize, target: LinkTarget, link_open: &mut Option<LinkOpen>) {
+    use pdfcraft_engine::form_scripts::ButtonAction as B;
+    // A link is no widget. `run_button` reads the widget's identity only for an icon import or
+    // a script, which links never run.
+    const NO_WIDGET: u64 = 0;
+    let Some(id) = app.views.get(index).map(|v| v.id) else { return };
+    match target {
         LinkTarget::Page(p, dest) => {
-            let view = &mut app.views[index];
-            if let Some(doc) = app.session.get(view.id) {
+            if let (Some(doc), Some(view)) = (app.session.get(id), app.views.get_mut(index)) {
                 view.go_to_dest(p, dest, &doc.info);
             }
         }
         LinkTarget::Uri(u) => app.request_document_url(&u, crate::LinkOrigin::Link),
         LinkTarget::SetLayers { changes, preserve_rb } => set_layers(app, index, &changes, preserve_rb),
-        LinkTarget::RemoteGoTo { file, destination, .. } => return Some(LinkOpen::Remote(view_id, file, destination)),
-        LinkTarget::EmbeddedGoTo { source, destination, .. } => return Some(LinkOpen::Embedded(view_id, source, destination)),
+        // The first other PDF a click names, local or attached, is the one opened.
+        LinkTarget::RemoteGoTo { file, destination, .. } => {
+            if link_open.is_none() {
+                *link_open = Some(LinkOpen::Remote(id, file, destination));
+            }
+        }
+        LinkTarget::EmbeddedGoTo { source, destination, .. } => {
+            if link_open.is_none() {
+                *link_open = Some(LinkOpen::Embedded(id, source, destination));
+            }
+        }
+        LinkTarget::Named(name) => match name.as_str() {
+            // §12.6.4.12, Table 215: the named actions every processor supports. Past either end
+            // of the document, NextPage and PrevPage stay put. These two turn at once, not in the
+            // page view's next pass as a button's do, so a GoTo or another turn chained after
+            // them starts from the page they reached.
+            "NextPage" | "PrevPage" => {
+                if let Some(view) = app.views.get_mut(index) {
+                    view.turn_page_now(name == "NextPage");
+                }
+            }
+            "FirstPage" | "LastPage" => run_button(app, ctx, index, "", NO_WIDGET, B::Named(name)),
+            // Nonstandard names (the Table 215 NOTE allows them) that documents widely use:
+            // back to the previous view, as View ▸ Previous view does (nothing without one), and
+            // the Print dialog, never printing without it.
+            "GoBack" => {
+                if let Some(view) = app.views.get_mut(index) {
+                    view.view_history(false);
+                }
+            }
+            // The dialog prints the active tab, so a link in a pane that isn't active (the old
+            // file in side-by-side compare) prints nothing rather than the other document. The
+            // command checks the print permission and says why when it is refused.
+            "Print" => {
+                if app.active == Some(index) {
+                    app.execute(ctx, "print.dialog");
+                } else {
+                    log::info!("link: Print in a tab that isn't active; no action taken");
+                    app.notify_tr("This PDF's Print action only works in the document you are working in; open its tab first.");
+                }
+            }
+            // "If the PDF processor encounters a named action that is inappropriate for a
+            // viewing platform, or if the viewer does not recognise the name, it shall take no
+            // action." The reader is told it was skipped.
+            other => {
+                log::info!("link: named action {other:?} not recognised; no action taken");
+                let shown = if other.is_empty() { "Named" } else { other };
+                app.notify_fmt("This PDF uses the unsupported {s} action.", &[("s", shown)]);
+            }
+        },
+        LinkTarget::Hide { fields, hide } => run_button(app, ctx, index, "", NO_WIDGET, B::ShowHide { fields, hide }),
+        LinkTarget::ResetForm { fields, exclude } => run_button(app, ctx, index, "", NO_WIDGET, B::Reset { fields, exclude }),
         // Run by `PdfCraftApp::run_link_script`, which needs the link's page and index.
         LinkTarget::JavaScript(_) => {}
         LinkTarget::Other(s) => app.notify_fmt("This PDF uses the unsupported {s} action.", &[("s", &s)]),
     }
-    None
 }
 
 /// A Snapshot area's bar choice, a signature rectangle drawn, or an empty signature field clicked.
@@ -877,8 +1133,11 @@ fn finish_sign_requests(
         app.start_signing(ctx, page, Some(rect), None, certify.then_some(2));
     }
     if let Some(field) = app.views[index].session.sign.field.take() {
-        let signed = app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && s.signed));
-        if signed {
+        // A signed field, or a read-only one the signer would refuse, opens its entry in the
+        // Signatures panel instead of asking for a Digital ID first.
+        let show_entry =
+            app.session.get(app.views[index].id).is_some_and(|d| d.signatures.iter().any(|s| s.field == field && (s.signed || s.read_only)));
+        if show_entry {
             app.sig_open.set(&field, true);
             crate::side_panels::set_panel_visible(app, RightPanel::Signatures.into(), true);
         } else {
@@ -918,6 +1177,8 @@ struct PageBodyCx<'a> {
     can_copy: bool,
     comments_hidden: bool,
     text_links: bool,
+    /// Preferences: the validation marks over signed signatures (#4221).
+    signature_badges: bool,
     /// No dialog, close prompt or palette over the pages.
     unobstructed: bool,
     /// Every page's size in view space, unturned by the view (`DocView::page_sizes`).
@@ -936,7 +1197,18 @@ struct PageBodyCx<'a> {
     units: crate::units::Unit,
     shown_boxes: &'a [[Option<[f64; 4]>; 3]],
     find_marks: &'a [TextMark],
+    /// Select All of the document applies ([`DocView::all_text_active`]): every placed page's text is painted selected.
+    all_text: bool,
     table_preview: Option<&'a crate::field_table_ui::Preview>,
+}
+
+/// Select All of the document's marks: the lines of every placed page's text read so far, in page points.
+fn all_text_areas(pages: &[PlacedPage], texts: &selection::DocTexts<'_>) -> Vec<MarkArea> {
+    pages
+        .iter()
+        .filter_map(|placed| texts.page(placed.page).map(|text| (placed.page, text)))
+        .flat_map(|(page, text)| text.line_rects(0..text.glyph_count()).into_iter().map(move |rect| MarkArea::new(page, rect, MarkKind::Selection)))
+        .collect()
 }
 
 impl PageBodyCx<'_> {
@@ -960,8 +1232,9 @@ struct BodyOut {
     open_signature: Option<bool>,
     /// Where the canvas menu opens: a secondary press the tool did not take, or the Menu key.
     context: Option<ContextRequest>,
-    /// The link clicked, and the JavaScript link by page and annotation index (0-based).
-    link: Option<(LinkTarget, Option<(usize, usize)>)>,
+    /// The link clicked with the actions its `/Next` entries chain, and the JavaScript link by page
+    /// and annotation index (0-based).
+    link: Option<ClickedLink>,
     /// The running tool finished and the app goes back to the Select tool (a stamp placed, a crop committed, Add
     /// text done, a field placed).
     back_to_select: bool,
@@ -984,6 +1257,8 @@ struct BodyOut {
     over_part: bool,
     /// The page a primary press started on in this pass, so clicking a page in continuous view makes it current.
     pressed_page: Option<usize>,
+    /// An arrow a focused link was given, for the page to scroll or turn by.
+    link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
 }
 
 /// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
@@ -1037,7 +1312,8 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
     }
     // Fields take the page's presses under Select only: another tool's press over a field is the tool's (a new
     // text box, a mark, a stamp).
-    let badge_tips = cx.unobstructed
+    let badge_tips = cx.signature_badges
+        && cx.unobstructed
         && !matches!(
             cx.tool,
             QuickTool::Fill(_)
@@ -1199,7 +1475,10 @@ fn route_press(
             let event = links_of(session, cx, body).read(press);
             if let Some(event) = event {
                 match event {
-                    LinkEvent::Follow { target, javascript } => out.link = Some((target, javascript)),
+                    LinkEvent::Follow { target, next, javascript } => {
+                        let pressed_at = if let PressPhase::Release { start, .. } = &press.phase { start.time } else { f64::INFINITY };
+                        out.link = Some((target, next, javascript, pressed_at));
+                    }
                     LinkEvent::Select { .. } | LinkEvent::Context { .. } => crate::link_ui::link_edit_press(&mut session.links, &event),
                 }
             }
@@ -1301,14 +1580,26 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     // 2-3. Every part on the pages, in one control: hit priority ranks parts inside one control only.
     let parts = page_parts_of(ui, body, session, cx);
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
-    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it.
-    if !session.forms.refocus
-        && session.pending_page.is_none()
-        && let Some(Owner::Field { field, widget }) = focus
-        && let Some(page) = cx.form.get(field).and_then(|f| f.widgets.get(widget)).and_then(|w| w.page)
-        && !body.pages.iter().any(|p| p.page == page)
+    // A focused field whose page has scrolled out of view lets go, unless Tab is scrolling to it;
+    // what was typed is committed, as clicking elsewhere would, never discarded. The edit has its own slot
+    // (`forms.scroll_commit`) and undo step. A position-dependent edit in the same pass can run first. A draft the field's format refused comes back as the focus, and its widget is shown once; it is not
+    // committed again (each try would say the refusal again) until its text changes or the focus moves elsewhere,
+    // however the user scrolls meanwhile.
+    if let Some((name, obj, widget, text)) = &session.forms.refused_off_screen
+        && !session.forms.focus.as_ref().is_some_and(|f| f.name == *name && f.obj == *obj && f.widget == *widget && f.text == *text)
     {
-        session.forms.focus = None;
+        session.forms.refused_off_screen = None;
+    }
+    if let Some(Owner::Field { field, widget }) = focus
+        && let Some(f) = cx.form.get(field)
+        && let Some(page) = f.widgets.get(widget).and_then(|w| w.page)
+        && !body.pages.iter().any(|p| p.page == page)
+        && !session.forms.refocus
+        && session.pending_page.is_none()
+        && session.forms.scroll_commit.is_none()
+        && session.forms.refused_off_screen.is_none()
+    {
+        crate::forms_ui::commit_off_screen(session, cx.form);
     }
     let focus = crate::forms_ui::focus_owner(&session.forms, cx.form);
     let parts_out = PageParts::new(&parts).id(page_parts::control_id(cx.view_key)).focus(focus).show_at(ui, body.rect);
@@ -1323,6 +1614,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         Some((Owner::Comment { index }, page)) => Some((page, index)),
         _ => None,
     };
+    out.link_arrow = parts_out.arrow;
     out.over_part = parts_out.hovered.is_some_and(|(owner, _)| !matches!(owner, Owner::Badge { .. }));
     // The pointer entering or leaving a form widget runs its Mouse Enter and Exit scripts, once per real run.
     if body.pass.is_some() {
@@ -1345,8 +1637,29 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             crate::forms_ui::field_focused(session, cx.form, owner);
             true
         }
+        // Focus arrived on a link: the open field closes, as it does when focus moves to another field. Under the Link
+        // tool a link the keyboard or a focus request moved the focus to is the selected one, so Delete removes it. A
+        // press on a link selects it by its own path, and a drag that starts on one selects nothing.
+        Some((Owner::Link { .. } | Owner::TextLink { .. }, _)) => {
+            crate::forms_ui::commit(session, cx.form);
+            if let (Some((Owner::Link { index }, page)), QuickTool::Link) = (&parts_out.focused_by_key, cx.tool) {
+                crate::link_ui::link_edit_press(&mut session.links, &LinkEvent::Select { page: *page, index: *index, clicks: 1 });
+            }
+            false
+        }
         _ => false,
     };
+    // Enter on a focused link does what a click does under Select (follows it), and a double click under the Link tool
+    // (edits it).
+    if let Some((owner, page)) = parts_out.activated
+        && let Some(event) = links_of(session, cx, body).activate(owner, page)
+    {
+        match event {
+            // A key is not a press that committed a field's typing (`follow_link`), so it is always followed.
+            LinkEvent::Follow { target, next, javascript } => out.link = Some((target, next, javascript, f64::INFINITY)),
+            LinkEvent::Select { .. } | LinkEvent::Context { .. } => crate::link_ui::link_edit_press(&mut session.links, &event),
+        }
+    }
     if let Some((Owner::Field { .. }, forward)) = &parts_out.tab {
         if let Some(edit) = crate::forms_ui::field_tab(session, cx.info, cx.form, *forward, cx.geometry(body)) {
             session.pending_edit = Some(edit);
@@ -1368,7 +1681,8 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
             }
         }
         let button_held = ui.input(|i| i.pointer.any_down());
-        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, ..cx.tools };
+        let over_pages_panel = cx.tools.pages_panel.zip(ui.input(|i| i.pointer.hover_pos())).is_some_and(|(panel, at)| panel.contains(at));
+        let tool_cx = PageToolCx { pages: body.pages, viewport: body.rect, view: body.view, button_held, over_pages_panel, ..cx.tools };
         let mut bench = page_tools::ToolBench::default();
         let mut fill = None;
         let mut area_mark = None;
@@ -1452,8 +1766,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
     let view_picked = session.picked_image;
     let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
     for (page, xf, page_tabs) in &tabs {
-        let mut overlays =
-            PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash).highlight_fields(session.highlight_fields);
+        let mut overlays = PageOverlays::new(*page, *xf, cx.doc, page_tabs, &session.compare_marks, &mut session.flash)
+            .highlight_fields(session.highlight_fields)
+            .signature_badges(cx.signature_badges);
         if let Some(picked) = view_picked.filter(|p| p.page == *page) {
             overlays = overlays.picked(picked.rect);
         }
@@ -1482,10 +1797,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         if let Some(edit) = edits.into_iter().flatten().next() {
             session.pending_edit = Some(edit);
         }
-        // Done on the open box keeps its text and goes back to Select, the new text selected; read in the real run,
-        // whose report is the one kept.
+        // Consume Done in the real pass, even when the pin keeps Add text active (#4863).
         if body.pass.is_some() {
-            out.back_to_select |= session.content.take_done();
+            out.back_to_select |= session.content.take_done() && !(cx.tool == QuickTool::AddText && cx.prefs.pinned);
         }
     }
     // The focused field's editor, and the Fill & Sign text being typed, over their pages.
@@ -1580,14 +1894,25 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         crate::field_table_ui::TablePreview::new(tl!("Table cells"), preview, xf).show_at(ui, body.rect);
     }
     // The find marks under any tool, and the text selection where the Select tool is not the one painting it.
-    let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes);
+    if !cx.find_marks.is_empty() {
+        let texts = selection::DocTexts::new(&session.texts, &session.text_failed, cx.rotation, cx.sizes, 0);
+        TextMarks::new(body.pages, &texts, cx.find_marks).show_at(ui, body.rect);
+    }
     let paints_selection = !page_tools::tool_selects_text(cx.tool, cx.preparing);
-    let marks = TextMarks::new(body.pages, &texts, cx.find_marks);
-    let marks = match session.text.selection.filter(|_| paints_selection) {
-        Some(selection) => marks.selection(selection),
-        None => marks,
-    };
-    marks.show_at(ui, body.rect);
+    // Select All of the document holds no page selection: each placed page's text is painted as selected (#9397).
+    // `session.all_text` is read too, since a press this pass may already have ended it.
+    let all_text_held = cx.all_text && session.all_text;
+    let selected = session.text.selection.filter(|_| paints_selection);
+    if all_text_held || selected.is_some() {
+        let texts = session.doc_texts(cx.rotation, cx.sizes);
+        let all_text: Vec<MarkArea> = if all_text_held { all_text_areas(body.pages, &texts) } else { Vec::new() };
+        let marks = TextMarks::new(body.pages, &texts, &[]).areas(&all_text);
+        let marks = match selected {
+            Some(selection) => marks.selection(selection),
+            None => marks,
+        };
+        marks.show_at(ui, body.rect);
+    }
     image_pick::drop_stale(cx.doc, session);
     // Until release the press may become a text drag. Picking the scan underneath now would erase
     // the text selection's anchor before the first drag event can extend it.
@@ -1643,7 +1968,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
 /// selection covers, and while a search runs every page from the current one on, so a match far off is found.
 fn text_demand(view: &DocView, visible: std::ops::Range<usize>, hand: bool) -> (Vec<usize>, Vec<usize>) {
     let count = view.page_count;
-    let visible: Vec<usize> = if hand { Vec::new() } else { visible.collect() };
+    // Select All of the document paints the visible pages' text under the Hand tool too (#9397), so it reads it.
+    let visible: Vec<usize> = if hand && !view.all_text_active() { Vec::new() } else { visible.collect() };
     let mut rest: Vec<usize> = view.session.text.selection.iter().flat_map(|s| s.pages()).collect();
     if count > 0 && view.find.as_ref().is_some_and(|f| !f.case_query.trim().is_empty()) {
         let current = view.view.current;
@@ -1696,7 +2022,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     // the user turned it off (#4035): the restrictions themselves, and Document Properties ▸
     // Security, stay as they are.
     let secured = show_secured_notice && doc.security_summary().is_some_and(|s| !(s.owner || (s.permissions.modify() && s.permissions.assemble())));
-    let repaired = !doc.repair_log().is_empty();
+    let repaired = doc.structure_repaired();
     // PLAN: assumed `notices(view, doc, secured, repaired, lock_offer, banner, ui)`: pdf-canvas-w16 drops the tokens
     // argument and gives no other change.
     let bars_top = ui.available_rect_before_wrap().top();
@@ -1807,7 +2133,12 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         QuickTool::CustomStamp(i) => app.custom_stamps.get(i).map(|stamp| (stamp, custom_line.as_deref())),
         _ => None,
     };
+    // Only while the panel shows: it leaves its place behind when it closes or hides, which would go on keeping Delete
+    // from the tools there. Whether it was drawn in this pass or the last says so for every way it can show (docked,
+    // floating, a collapsed window's flyout) or be hidden (F8, full screen); the dock's layout alone does not.
+    let pages_panel = view.pages_panel.filter(|_| ui.ctx().cumulative_pass_nr().saturating_sub(view.pages_panel_pass) <= 1);
     let view_key = view.view_key();
+    let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
@@ -1820,6 +2151,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         viewport: Rect::NOTHING,
         view: CanvasView::new(Rect::NOTHING, craft::behavior::kurbo::Point::ORIGIN, 1.0),
         button_held: false,
+        pages_panel,
+        over_pages_panel: false,
         text_style: &app.text_style,
         text_font_page: app.text_font_page,
         allowed,
@@ -1871,6 +2204,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         can_copy: doc.allows_copying(),
         comments_hidden: doc.comments_hidden(),
         text_links: app.text_links,
+        signature_badges: app.show_signature_badges,
         unobstructed,
         prefs: &app.comment_prefs,
         redact_hover: (app.redact_prefs.hover_fill, app.redact_prefs.opacity),
@@ -1879,6 +2213,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         units: app.units,
         shown_boxes: &shown_boxes,
         find_marks: &find_marks,
+        all_text,
         table_preview: table_preview.as_ref(),
     };
     let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
@@ -1888,7 +2223,6 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let out = ui
         .push_id(view_key, |ui| {
             PageView::new(tl!("Pages"), &source, state, DataColor::new(paper))
-                .floating_scrollbars()
                 .navigation(navigation)
                 .border(border)
                 .pasteboard(surround)
@@ -1969,6 +2303,9 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some(forward) = body_out.turn.or(click_turn) {
         view.view.step(forward);
     }
+    if let Some((step, mods)) = body_out.link_arrow {
+        view.link_arrow(step, mods, navigation.key_line);
+    }
     // The records readers between frames take; no pass reads them back.
     view.textures = out.textures;
     view.spacing = Some(out.spacing);
@@ -2006,7 +2343,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
             Some(JobQueue::new(app.host.jobs_shared().clone(), wake, QueueOptions { name: "text-layers", ..QueueOptions::default() }));
     }
     let (visible_pages, rest_pages) = text_demand(view, out.visible.clone(), chosen == QuickTool::Hand);
-    view.want_text(&app.session, &visible_pages, &rest_pages);
+    view.want_text(&app.session, &visible_pages, &rest_pages, cfg!(target_arch = "wasm32"));
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read when Paste is invoked, so its menu stays enabled while the document is open.
@@ -2047,7 +2384,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     }
     let prepare = body_out.prepare.take().unwrap_or_default();
     let field_props = prepare.properties.then(|| view.session.prepare.selected.clone()).flatten();
-    let (clicked_link, javascript_link) = body_out.link.take().map_or((None, None), |(target, js)| (Some(target), js));
+    let (clicked_link, javascript_link) =
+        body_out.link.take().map_or((None, None), |(target, next, js, pressed_at)| (Some((target, next, pressed_at)), js));
     // In full screen a secondary click turns the page, so the page menu must not open on it.
     let menu_for = view.session.menu_for.as_ref().map(|(_, owner)| *owner);
     let pick = if presenting {
@@ -2110,10 +2448,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     if let Some((page, area)) = body_out.snapshot {
         app.finish_marquee(ui.ctx(), index, (page, area));
     }
-    let link_open = follow_link(app, index, clicked_link);
-    if let Some((page, link)) = javascript_link {
-        app.run_link_script(ui.ctx(), doc_id, page, link);
-    }
+    let link_open = follow_link(app, ui.ctx(), index, clicked_link, javascript_link);
     let tool = finish_sign_requests(app, ui.ctx(), index, tool, body_out.area_choice);
     app.quick_tool = tool;
     let requests = FrameRequests {
@@ -2261,6 +2596,7 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     match image_action {
         Some(crate::edit_text_ui::ImageAction::Replace(page, index)) => app.replace_page_image_dialog(page, index),
         Some(crate::edit_text_ui::ImageAction::Save(page, index)) => app.save_page_image(page, index),
+        Some(crate::edit_text_ui::ImageAction::Properties) => app.choose_right_panel(Some(crate::RightPanel::Properties)),
         Some(crate::edit_text_ui::ImageAction::Copy(page, index)) => {
             app.copy_page_image(page, index);
         }

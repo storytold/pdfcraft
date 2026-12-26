@@ -54,6 +54,8 @@ pub enum RightPanel {
     Search,
     /// Compare files: the differences.
     Compare,
+    /// Properties of the selected object.
+    Properties,
 }
 
 /// Quick-action bar tools (the vertical floating strip).
@@ -126,13 +128,49 @@ pub struct CommentClip {
 }
 
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
-#[derive(Clone, Debug)]
+#[derive(Clone)]
 pub struct PageClip {
     /// The document the pages were copied from: pasting back into it keeps field names.
     pub from: DocId,
     pub name: String,
     pub bytes: std::sync::Arc<Vec<u8>>,
+    /// The password the bytes are read with. The clip outlives its tab, so the password is
+    /// overwritten when the clip is dropped, and `Debug` leaves it out.
+    pub password: Option<zeroize::Zeroizing<String>>,
     pub pages: Vec<usize>,
+    /// Snapshot of the system clipboard as the page copy left it, so Create ▸ Clipboard can
+    /// detect when newer text, image content or files were copied afterwards.
+    pub(crate) system_clip_at_copy: Option<crate::create_ui::Clip>,
+    /// System-clipboard marker line naming the copied pages (e.g. `"1 page from b.pdf"`), so
+    /// Create ▸ Clipboard treats a page-copy marker on the system clipboard as the page copy
+    /// rather than newer text.
+    pub(crate) clipboard_marker: String,
+    /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
+    pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+}
+
+impl std::fmt::Debug for PageClip {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        f.debug_struct("PageClip")
+            .field("from", &self.from)
+            .field("name", &self.name)
+            .field("bytes", &self.bytes.len())
+            .field("password", &self.password.as_ref().map(|_| "<redacted>"))
+            .field("pages", &self.pages)
+            .field("system_clip_at_copy", &self.system_clip_at_copy)
+            .field("clipboard_marker", &self.clipboard_marker)
+            .field("superseded_by_clip", &self.superseded_by_clip)
+            .finish()
+    }
+}
+
+impl PageClip {
+    /// Whether `clip` matches the system-clipboard state from when these pages were copied
+    /// (the clipboard as the page copy left it, an empty or unreadable clipboard read, or the
+    /// page-copy marker line).
+    pub(crate) fn matches_system_clip(&self, clip: &Option<crate::create_ui::Clip>) -> bool {
+        clip.is_none() || clip == &self.system_clip_at_copy || matches!(clip, Some(crate::create_ui::Clip::Text(t)) if t == &self.clipboard_marker)
+    }
 }
 
 /// One page of a whole-document copy: its text as read for display, to read, or not to try
@@ -149,8 +187,20 @@ pub(crate) enum CopyPage {
 pub(crate) struct DocumentCopyJob {
     pub(crate) pages: Vec<CopyPage>,
     span: Option<crate::canvas::TextSpan>,
+    bottoms: Vec<f32>,
     bytes: std::sync::Arc<Vec<u8>>,
     password: Option<std::sync::Arc<str>>,
+    /// Where a job run a few pages at a time ([`Self::run`]) goes on: the next page to take, the
+    /// text taken so far, and the renderer the pages so far were read with.
+    next: usize,
+    out: String,
+    renderer: Option<pdfcraft_render::PageRenderer>,
+}
+
+/// What a run of a [`DocumentCopyJob`] left: the copy's text, or the job to go on with.
+pub(crate) enum CopyStep {
+    Done(String),
+    More(Box<DocumentCopyJob>),
 }
 
 impl DocumentCopyJob {
@@ -162,7 +212,17 @@ impl DocumentCopyJob {
                 None => CopyPage::ToRead,
             })
             .collect();
-        DocumentCopyJob { pages, span: None, bytes: doc.bytes.clone(), password: doc.password.as_deref().map(std::sync::Arc::from) }
+        let bottoms = doc.info.pages.iter().map(|p| crate::canvas::selection_bottom(p.height, v.session.selection_footer_percent)).collect();
+        DocumentCopyJob {
+            pages,
+            span: None,
+            bottoms,
+            bytes: doc.bytes.clone(),
+            password: doc.password.as_deref().map(std::sync::Arc::from),
+            next: 0,
+            out: String::new(),
+            renderer: None,
+        }
     }
 
     /// A copy of the reading-order text `span` covers: its pages as [`Self::of`] takes them, every
@@ -178,36 +238,30 @@ impl DocumentCopyJob {
         job
     }
 
-    /// The document's text in page order, a page per line run. Each page read here is let go
-    /// once its text is taken, so a large document never holds every page's text layer at once.
-    /// `None` when `cancel` was set.
-    pub(crate) fn text(self, cancel: &craft::host::queue::Cancel) -> Option<String> {
-        let mut renderer: Option<pdfcraft_render::PageRenderer> = None;
-        let mut out = String::new();
-        let mut push = |text: String| {
-            if !text.is_empty() {
-                if !out.is_empty() {
-                    out.push('\n');
-                }
-                out.push_str(&text);
-            }
-        };
-        // The glyphs taken from `page`: all of them, or the part a selection covers.
-        let span = self.span;
-        let part = |page: usize, t: &pdfcraft_render::PageText| match span {
-            Some(span) => span.on(page, t.glyphs.len()).map(|r| t.text_of(r)).unwrap_or_default(),
-            None => t.text_of(0..t.glyphs.len()),
-        };
-        for (page, p) in self.pages.into_iter().enumerate() {
+    /// The document's text in page order, a page per line run, taking the pages in order until
+    /// `reads` of them had to be read from the document: the text once every page is taken, else
+    /// the job to run again for the rest (the web runs a copy on the UI thread, a page read per
+    /// pass). Each page read here is let go once its text is taken, so a large document never
+    /// holds every page's text layer at once. `None` when `cancel` was set.
+    pub(crate) fn run(mut self, cancel: &craft::host::queue::Cancel, reads: usize) -> Option<CopyStep> {
+        let mut read = 0;
+        while self.next < self.pages.len() {
             if cancel.is_cancelled() {
                 return None;
             }
-            match p {
-                CopyPage::Read(t) => push(part(page, &t)),
+            if read == reads && matches!(self.pages[self.next], CopyPage::ToRead) {
+                return Some(CopyStep::More(Box::new(self)));
+            }
+            let page = self.next;
+            self.next += 1;
+            let text = match std::mem::replace(&mut self.pages[page], CopyPage::Skip) {
+                CopyPage::Read(t) => self.part(page, &t),
                 CopyPage::ToRead => {
-                    let r = renderer.get_or_insert_with(|| {
-                        let config = pdfcraft_render::RenderConfig { password: self.password.clone(), ..Default::default() };
-                        pdfcraft_render::PageRenderer::new(self.bytes.clone(), config)
+                    read += 1;
+                    let (bytes, password) = (&self.bytes, &self.password);
+                    let r = self.renderer.get_or_insert_with(|| {
+                        let config = pdfcraft_render::RenderConfig { password: password.clone(), ..Default::default() };
+                        pdfcraft_render::PageRenderer::new(bytes.clone(), config)
                     });
                     let req = pdfcraft_render::RenderRequest {
                         page,
@@ -218,14 +272,27 @@ impl DocumentCopyJob {
                         preview: false,
                         magnification: None,
                     };
-                    if let Some(t) = r.render(req).text {
-                        push(part(page, &t));
-                    }
+                    r.render(req).text.map(|t| self.part(page, &t)).unwrap_or_default()
                 }
-                CopyPage::Skip => {}
+                CopyPage::Skip => String::new(),
+            };
+            if !text.is_empty() {
+                if !self.out.is_empty() {
+                    self.out.push('\n');
+                }
+                self.out.push_str(&text);
             }
         }
-        Some(out)
+        Some(CopyStep::Done(self.out))
+    }
+
+    /// The glyphs taken from `page`: all of them, or the part a selection covers.
+    fn part(&self, page: usize, t: &pdfcraft_render::PageText) -> String {
+        let range = match self.span {
+            Some(span) => span.on(page, t.glyphs.len()).unwrap_or_default(),
+            None => 0..t.glyphs.len(),
+        };
+        t.text_above(range, self.bottoms.get(page).copied().unwrap_or(f32::INFINITY))
     }
 }
 
@@ -249,7 +316,10 @@ pub struct PasswordPrompt {
     /// A launch-time display override, applied only after this PDF is unlocked.
     pub(crate) display_override: Option<(craft::pages::PageDisplay, bool)>,
     /// Optional tab group and originating pane to join once unlocked ("New tab in group").
-    pub(crate) target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
+    /// The bytes are a PDF attachment: once unlocked, its tab is recorded as one.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) attachment: bool,
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -267,7 +337,7 @@ pub(crate) struct OpenRequest {
     /// reopened from the last session.
     pub(crate) priority: craft::host::queue::Priority,
     /// Optional tab group and originating pane to join once opened ("New tab in group").
-    pub(crate) target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+    pub(crate) target_group: Option<crate::last_session::OpenGroup>,
 }
 
 /// Asks for the permissions password of an open document whose security restricts it, which

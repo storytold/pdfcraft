@@ -52,11 +52,19 @@ pub(super) struct LinkScripts {
     decoded: HashMap<*const lopdf::Stream, String>,
     /// Whether the warning that the budget ran out has been given.
     limit_reported: bool,
+    /// Whether the warning that the link actions' work allowance ran out has been given.
+    work_limit_reported: bool,
 }
 
 impl Default for LinkScripts {
     fn default() -> Self {
-        Self { remaining: 4 << 20, rejected: RejectedJavaScript::default(), decoded: HashMap::new(), limit_reported: false }
+        Self {
+            remaining: 4 << 20,
+            rejected: RejectedJavaScript::default(),
+            decoded: HashMap::new(),
+            limit_reported: false,
+            work_limit_reported: false,
+        }
     }
 }
 
@@ -71,17 +79,41 @@ pub(super) const MAX_REMOTE_FILE_SPEC_BYTES: usize = 4096;
 
 const MAX_REMOTE_DESTINATION_NAME_BYTES: usize = 1024;
 
+/// Actions one link runs at most: its own and those its `/Next` entries chain.
+pub(super) const MAX_LINK_ACTIONS: usize = 256;
+
+/// Chained actions (`/Next`) all the links of one document read in all. [`MAX_LINK_ACTIONS`] caps
+/// one link, but many links can share one long chain, each walking it again and keeping its own
+/// copy; past this a link keeps the actions it has read so far, and no more.
+pub(super) const MAX_DOCUMENT_CHAIN_ACTIONS: usize = 1 << 16;
+
+/// Dictionaries all the hide and reset-form actions of one document visit in all to name the
+/// fields they reference: each reference visits its field and every `/Parent` above it. Fields
+/// one action names are capped ([`MAX_ACTION_FIELDS`]) and each walk is bounded, but a chain with
+/// no `/T` text spends none of the text budget, so many links could repeat the walks at will.
+/// Past this a reference names no field.
+pub(super) const MAX_FIELD_REFERENCE_STEPS: usize = 1 << 20;
+
+/// Fields one hide or reset-form action names at most.
+const MAX_ACTION_FIELDS: usize = 1024;
+
+/// Levels of `/Parent` a field reference is followed up to name its field; a deeper field is
+/// unreadable rather than named by part of its name.
+const MAX_FIELD_NAME_DEPTH: usize = 64;
+
 /// Text and geometry `DocInfo::annotations` keeps, as counted by [`retained`]. Past it the rest
 /// are not listed: real comments stay far below, many small ones sharing one long string do not.
 pub(super) const MAX_ANNOTATION_BYTES: usize = 64 << 20;
 
-/// Web-address text and `/QuadPoints` geometry the bookmark and link listings, and name,
-/// description and embedded-file key text the attachment listing, keep together. Many bookmarks,
-/// links or attachments can share one long string or array, which each would otherwise copy. Past
-/// it, a bookmark or link to a web address lists as a URI action without its address (or a link
-/// keeps a relative address unresolved against the document's base), a link is active over its
-/// whole `/Rect`, an attachment is listed under its generic name without a description, and an
-/// embedded file whose key does not fit is not listed.
+/// Web-address text, action operands and `/QuadPoints` geometry the bookmark and link listings,
+/// and name, description and embedded-file key text the attachment listing, keep together. Many
+/// bookmarks, links or attachments can share one long string or array, which each would otherwise
+/// copy. Past it, a bookmark or link to a web address lists as a URI action without its address
+/// (or a link keeps a relative address unresolved against the document's base), a set-layer action
+/// whose changes don't fit lists as one PdfCraft doesn't run, a field name that doesn't fit is
+/// unreadable ([`Inspector::field_name`]), a link is active over its whole `/Rect`, an attachment
+/// is listed under its generic name without a description, and an embedded file whose key does not
+/// fit is not listed.
 pub(super) const MAX_LINK_ATTACHMENT_TEXT_BYTES: usize = 16 << 20;
 
 /// `/NM` bytes, with a slot per entry, that the per-page annotation-name indexes for GoToE targets
@@ -129,6 +161,15 @@ pub(super) fn retained(a: &Annotation) -> usize {
             std::mem::size_of::<Annotation>(),
         ])
         .fold(0, usize::saturating_add)
+}
+
+/// A remote Go-To or Launch target, its file and named destination spent from `budget`; `None`,
+/// spending nothing, when the budget can't cover them.
+fn spend_remote(target: LinkTarget, budget: &mut usize) -> Option<LinkTarget> {
+    let LinkTarget::RemoteGoTo { file, destination, .. } = &target else { return Some(target) };
+    let bytes = file.len().saturating_add(if let RemoteDestination::Named(name) = destination { name.len() } else { 0 });
+    *budget = budget.checked_sub(bytes)?;
+    Some(target)
 }
 
 impl<'a> Inspector<'a> {
@@ -375,11 +416,12 @@ impl<'a> Inspector<'a> {
     }
 
     /// The link annotation `d`, at position `index` of page `page`'s `/Annots`: where its `/Dest`
-    /// goes, else what its action `/A` does ([`Self::action_target`]). `None` when it has no
-    /// rectangle, or a destination or action that leads nowhere. `base` is the catalog's
-    /// `/URI /Base`, which a relative URI action is resolved against. `unfit_quads` holds the
-    /// indirect `/QuadPoints` arrays already found too large for the budget. A JavaScript
-    /// action's source is kept as data, never run here, within `scripts` ([`Self::link_script`]).
+    /// goes, else what its action `/A` does ([`Self::action_target`]) and the actions its `/Next`
+    /// chains after it ([`Self::next_actions`]). `None` when it has no rectangle, or a
+    /// destination or actions that lead nowhere. `base` is the catalog's `/URI /Base`, which a
+    /// relative URI action is resolved against. `unfit_quads` holds the indirect `/QuadPoints`
+    /// arrays already found too large for the budget. A JavaScript action's source is kept as
+    /// data, never run here, within `scripts` ([`Self::link_script`]).
     #[allow(clippy::too_many_arguments)]
     fn link(
         &self,
@@ -392,25 +434,29 @@ impl<'a> Inspector<'a> {
         scripts: &mut LinkScripts,
     ) -> Option<Link> {
         let rect = rect4(self.resolve(d.get(b"Rect").ok()?));
-        let action = d.get(b"A").ok().and_then(|a| self.dict(a));
-        let target = if let Ok(dest) = d.get(b"Dest") {
-            let (page, view) = self.dest(dest, 0)?;
-            LinkTarget::Page(page, view)
-        } else if let Some(a) = action.filter(|a| self.name(a, b"S").as_deref() == Some("JavaScript")) {
-            self.link_script(a, scripts).map_or_else(|| LinkTarget::Other("JavaScript".into()), LinkTarget::JavaScript)
+        let (target, next) = if let Ok(dest) = d.get(b"Dest") {
+            let (to, view) = self.dest(dest, 0)?;
+            (LinkTarget::Page(to, view), Vec::new())
         } else {
-            match self.action_target(action?, text_budget)? {
-                LinkTarget::Uri(uri) => match crate::resolve_uri(base, &uri) {
-                    // The raw address is spent already. What the base adds is spent too, or the
-                    // link keeps the raw address.
-                    Some(resolved) if resolved.len().saturating_sub(uri.len()) <= *text_budget => {
-                        *text_budget = text_budget.saturating_sub(resolved.len().saturating_sub(uri.len()));
-                        LinkTarget::Uri(resolved)
-                    }
-                    _ => LinkTarget::Uri(uri),
-                },
-                other => other,
-            }
+            let action = d.get(b"A").ok()?;
+            let a = self.dict(action)?;
+            // Not an action (no `/S`): no link. An action whose operands are unusable does nothing
+            // itself, but the actions chained after it still run ("shall be performed after", §12.6.2,
+            // Table 196): the first of those is then the link's own.
+            let target = if self.name(a, b"S")?.as_str() == "JavaScript" {
+                Some(self.link_script(a, scripts).map_or_else(|| LinkTarget::Other("JavaScript".into()), LinkTarget::JavaScript))
+            } else {
+                self.action_target(a, text_budget)
+            };
+            let next = self.next_actions(action, a, text_budget);
+            // Every URI action of the chain is resolved against the base, not only the first.
+            let mut next: Vec<LinkTarget> = next.into_iter().map(|t| with_uri_base(t, base, text_budget)).collect();
+            let target = match target {
+                Some(target) => with_uri_base(target, base, text_budget),
+                None if next.is_empty() => return None,
+                None => next.remove(0),
+            };
+            (target, next)
         };
         // Not read at all once no quadrilateral would fit what is left of the budget, or when this
         // shared array already did not fit: many links can share one long array, and reading it
@@ -439,7 +485,7 @@ impl<'a> Inspector<'a> {
             }
             _ => Vec::new(),
         };
-        Some(Link { page, index, rect, quads, target })
+        Some(Link { page, index, rect, quads, target, next })
     }
 
     /// Lists the link annotation `d`, and notes the JavaScript it runs. JavaScript is read from the
@@ -455,7 +501,16 @@ impl<'a> Inspector<'a> {
         scripts: &mut LinkScripts,
     ) {
         info.has_javascript |= self.runs_javascript(d);
-        let Some(link) = self.link(at.0, at.1, d, info.uri_base.as_deref(), text_budget, unfit_quads, scripts) else { return };
+        let link = self.link(at.0, at.1, d, info.uri_base.as_deref(), text_budget, unfit_quads, scripts);
+        // Never silent: a link past the work allowance lost chained actions or field names.
+        if self.link_work_limit_hit.get() && !scripts.work_limit_reported {
+            info.warnings.push(
+                "Link actions reached the document inspection limit; some links' chained actions, or the fields their hide and reset-form actions name, are unavailable."
+                    .into(),
+            );
+            scripts.work_limit_reported = true;
+        }
+        let Some(link) = link else { return };
         let refused = matches!(&link.target, LinkTarget::Other(s) if s == "JavaScript");
         if refused && scripts.remaining == 0 && !scripts.limit_reported {
             info.warnings
@@ -517,10 +572,15 @@ impl<'a> Inspector<'a> {
         Some(source)
     }
 
-    /// What an action does when a link or a bookmark runs it. Only a go-to's `/D` is a place in
-    /// this document; a remote go-to's names a page or destination of another file (ISO 32000-2
-    /// §12.6.4.3). `None` for an action without a type, or a go-to whose destination is not here.
-    /// A web address is spent from `text_budget` (see [`MAX_LINK_ATTACHMENT_TEXT_BYTES`]).
+    /// What one action dictionary does when a link or a bookmark runs it; `None` when it has no
+    /// type, or when a Go-To's destination or a URI action's address is unusable. Only a go-to's
+    /// `/D` is a place in this document; a remote go-to's names a page or destination of another
+    /// file (ISO 32000-2 §12.6.4.3). What it keeps from the file (an address, a remote file and
+    /// destination, an embedded file's key and destination, a named action's name, field names, a
+    /// set-layer action's changes, an unknown type) is spent from `text_budget`, as each link
+    /// sharing one action keeps it again: past the budget a URI, Go-To-remote, Go-To-embedded,
+    /// Launch or set-layer action lists as one PdfCraft doesn't run, a named action's name or an
+    /// unknown type is kept empty, and a field name is unreadable ([`Self::field_name`]).
     pub(super) fn action_target(&self, a: &Dictionary, text_budget: &mut usize) -> Option<LinkTarget> {
         Some(match self.name(a, b"S").as_deref()? {
             "GoTo" => {
@@ -534,15 +594,196 @@ impl<'a> Inspector<'a> {
                     None => LinkTarget::Other("URI".into()),
                 }
             }
-            "SetOCGState" => self.layer_state(a),
-            "GoToR" => self.remote_go_to(a).unwrap_or_else(|| LinkTarget::Other("GoToR".into())),
-            "Launch" => self.launch_pdf(a).unwrap_or_else(|| LinkTarget::Other("Launch".into())),
+            "SetOCGState" => self.layer_state(a, text_budget),
+            "GoToR" => self.remote_go_to(a).and_then(|t| spend_remote(t, text_budget)).unwrap_or_else(|| LinkTarget::Other("GoToR".into())),
+            "Launch" => self.launch_pdf(a).and_then(|t| spend_remote(t, text_budget)).unwrap_or_else(|| LinkTarget::Other("Launch".into())),
             "GoToE" => self.embedded_go_to(a, text_budget).unwrap_or_else(|| LinkTarget::Other("GoToE".into())),
+            "Named" => LinkTarget::Named(match a.get(b"N").map(|n| self.resolve(n)) {
+                Ok(Object::Name(n)) if n.len() <= MAX_REMOTE_DESTINATION_NAME_BYTES => {
+                    spend(n, text_budget, |b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()
+                }
+                _ => String::new(),
+            }),
+            "Hide" => self.hide(a, text_budget),
+            "ResetForm" => self.reset_form(a, text_budget),
+            // Kept whatever the budget: it marks the document as one with scripts.
+            "JavaScript" => LinkTarget::Other("JavaScript".into()),
             other => LinkTarget::Other(spend(other.as_bytes(), text_budget, |b| String::from_utf8_lossy(b).into_owned()).unwrap_or_default()),
         })
     }
 
-    fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
+    /// The actions `/Next` chains after `first` (whose own object is `first_ref`), depth first:
+    /// each action, then its own `/Next`, before the action after it (§12.6.2, Table 196 Note 1).
+    /// An action object is run once however often it is chained, so a cycle ends, and at most
+    /// [`MAX_LINK_ACTIONS`] run in all. An entry that isn't an action (no `/S`) is skipped and its
+    /// own chain with it; an action whose operands are unusable is skipped, but its chain still
+    /// runs. Each action spends what it keeps from `text_budget` ([`Self::action_target`]), so
+    /// links sharing one long chain keep no more than [`MAX_LINK_ATTACHMENT_TEXT_BYTES`] of it in all.
+    /// The actions all links read are bounded by [`MAX_DOCUMENT_CHAIN_ACTIONS`] too, which the
+    /// budget does not bound (an action with no name keeps none of it): once it is spent, a chain ends
+    /// where it is.
+    fn next_actions(&self, first_ref: &'a Object, first: &'a Dictionary, text_budget: &mut usize) -> Vec<LinkTarget> {
+        let mut seen: HashSet<ObjectId> = self.resolved_id(first_ref).into_iter().collect();
+        let mut out = Vec::new();
+        // The entries still to run, the next one last.
+        let mut todo: Vec<&'a Object> = Vec::new();
+        let push_next = |d: &'a Dictionary, todo: &mut Vec<&'a Object>, left: usize| {
+            let Ok(next) = d.get(b"Next") else { return };
+            match self.resolve(next) {
+                Object::Array(items) => todo.extend(items.iter().take(left).rev()),
+                _ => todo.push(next),
+            }
+            // Only the top `left` entries can still be reached: each step takes one.
+            if let Some(extra) = todo.len().checked_sub(left)
+                && extra > 0
+            {
+                todo.drain(..extra);
+            }
+        };
+        let mut steps = 1usize;
+        push_next(first, &mut todo, MAX_LINK_ACTIONS - steps);
+        while let Some(o) = todo.pop() {
+            if steps >= MAX_LINK_ACTIONS {
+                break;
+            }
+            // Every link sharing a chain walks it again: the document's allowance bounds all of
+            // them together, entries that name no action included.
+            let Some(left) = self.chain_budget.get().checked_sub(1) else {
+                self.link_work_limit_hit.set(true);
+                break;
+            };
+            self.chain_budget.set(left);
+            steps += 1;
+            if let Some(id) = self.resolved_id(o)
+                && !seen.insert(id)
+            {
+                continue;
+            }
+            let Some(d) = self.dict(o) else { continue };
+            if self.name(d, b"S").is_none() {
+                continue;
+            }
+            out.extend(self.action_target(d, text_budget));
+            push_next(d, &mut todo, MAX_LINK_ACTIONS.saturating_sub(steps));
+        }
+        out
+    }
+
+    /// A text-string operand, spent from `text_budget`; `None` past it or when not a string.
+    fn budgeted_string(&self, o: &Object, text_budget: &mut usize) -> Option<String> {
+        let Object::String(bytes, _) = self.resolve(o) else { return None };
+        spend(bytes, text_budget, text_string).filter(|s| !s.is_empty())
+    }
+
+    /// The fully qualified name of the field `id` (a field or one of its widgets) belongs to,
+    /// from the partial names (`/T`) up its `/Parent` chain (§12.7.4.2). `None` for an
+    /// annotation that belongs to no field: one that isn't a widget (a markup annotation's `/T` is
+    /// its author), or that has no name. A name that can't be built whole is no name, not a
+    /// shorter one: a part that doesn't fit what is left of `text_budget`, a chain past
+    /// [`MAX_FIELD_NAME_DEPTH`] levels or one that loops, and a walk past what is left of
+    /// [`MAX_FIELD_REFERENCE_STEPS`] all make it `None`, as the shorter name would match another
+    /// field, or a whole group, by prefix.
+    fn qualified_field_name(&self, id: ObjectId, text_budget: &mut usize) -> Option<String> {
+        let mut parts = Vec::new();
+        let mut seen = HashSet::new();
+        let mut cur = Some(id);
+        while let Some(c) = cur {
+            if seen.len() > MAX_FIELD_NAME_DEPTH || !seen.insert(c) {
+                return None;
+            }
+            let Some(left) = self.field_walk_budget.get().checked_sub(1) else {
+                self.link_work_limit_hit.set(true);
+                return None;
+            };
+            self.field_walk_budget.set(left);
+            let Ok(d) = self.doc.get_dictionary(c) else { break };
+            // A field has no `/Subtype`; its widget has `/Widget`.
+            if self.name(d, b"Subtype").is_some_and(|s| s != "Widget") {
+                return None;
+            }
+            if let Ok(t) = d.get(b"T")
+                && let Object::String(bytes, _) = self.resolve(t)
+            {
+                let part = spend(bytes, text_budget, text_string)?;
+                if !part.is_empty() {
+                    parts.push(part);
+                }
+            }
+            cur = d.get(b"Parent").ok().and_then(|p| self.resolved_id(p));
+        }
+        parts.reverse();
+        // The dots that join the parts are kept too.
+        *text_budget = text_budget.checked_sub(parts.len().saturating_sub(1))?;
+        (!parts.is_empty()).then(|| parts.join("."))
+    }
+
+    /// The field name an entry of a hide or reset-form action gives, as push buttons read one
+    /// (`pdfcraft_forms`): a reference to a field or widget by its fully qualified name, else a
+    /// string, direct or the one a reference points at, as written. The name's place in the
+    /// action's list is spent from `text_budget` as its text is, or many short names would keep far
+    /// more than the budget; a name that doesn't fit is `None`.
+    fn field_name(&self, o: &Object, text_budget: &mut usize) -> Option<String> {
+        let name = self.resolved_id(o).and_then(|id| self.qualified_field_name(id, text_budget)).or_else(|| self.budgeted_string(o, text_budget))?;
+        *text_budget = text_budget.checked_sub(std::mem::size_of::<String>())?;
+        Some(name)
+    }
+
+    /// A hide action (§12.6.4.11). An annotation reference that belongs to no form field is not
+    /// run (only fields can be hidden yet); when nothing is left, the action reads as one
+    /// PdfCraft doesn't run. So does a `/T` array longer than [`MAX_ACTION_FIELDS`], rather than
+    /// hiding only its first fields.
+    fn hide(&self, a: &Dictionary, text_budget: &mut usize) -> LinkTarget {
+        let mut fields = Vec::new();
+        if let Ok(t) = a.get(b"T") {
+            match self.resolve(t) {
+                Object::Array(items) if items.len() <= MAX_ACTION_FIELDS => {
+                    fields.extend(items.iter().filter_map(|o| self.field_name(o, text_budget)))
+                }
+                // Past the cap the action is not run, as an oversized reset-form one isn't:
+                // hiding only the first fields would leave the rest showing.
+                Object::Array(_) => return LinkTarget::Other("Hide".into()),
+                _ => fields.extend(self.field_name(t, text_budget)),
+            }
+        }
+        if fields.is_empty() {
+            return LinkTarget::Other("Hide".into());
+        }
+        // Keep no room beyond the names paid for.
+        fields.shrink_to_fit();
+        let hide = !matches!(a.get(b"H").map(|h| self.resolve(h)), Ok(Object::Boolean(false)));
+        LinkTarget::Hide { fields, hide }
+    }
+
+    /// A reset-form action (§12.7.6.3), read as a push button's is (`pdfcraft_forms`): a field
+    /// reference names the field by its fully qualified name, as [`Self::hide`] reads one. An
+    /// entry that names no field, or one past [`MAX_ACTION_FIELDS`], leaves the action unrun
+    /// rather than resetting fields it didn't name: with the Include flag, dropping it could
+    /// leave an empty list, which resets them all. So does a `/Fields` that is present but not an
+    /// array (Table 241 makes it one); only a missing or null one means the whole form. An empty
+    /// array with the Include flag names no field to reset, so it is unrun too, rather than read as
+    /// the whole form.
+    fn reset_form(&self, a: &Dictionary, text_budget: &mut usize) -> LinkTarget {
+        let (mut fields, listed) = match a.get(b"Fields").map(|f| self.resolve(f)) {
+            Ok(Object::Array(items)) if items.len() <= MAX_ACTION_FIELDS => {
+                let read: Option<Vec<String>> = items.iter().map(|o| self.field_name(o, text_budget)).collect();
+                match read {
+                    Some(fields) => (fields, true),
+                    None => return LinkTarget::Other("ResetForm".into()),
+                }
+            }
+            Err(_) | Ok(Object::Null) => (Vec::new(), false),
+            Ok(_) => return LinkTarget::Other("ResetForm".into()),
+        };
+        let flags = a.get(b"Flags").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0);
+        let exclude = flags & 1 != 0;
+        if listed && fields.is_empty() && !exclude {
+            return LinkTarget::Other("ResetForm".into());
+        }
+        fields.shrink_to_fit();
+        LinkTarget::ResetForm { fields, exclude }
+    }
+
+    pub(super) fn remote_go_to(&self, action: &Dictionary) -> Option<LinkTarget> {
         let file = self.action_file(action)?;
         let destination = self.remote_destination(action)?;
         Some(LinkTarget::RemoteGoTo { launch: false, file, destination, new_window: self.new_window(action) })
@@ -614,7 +855,11 @@ impl<'a> Inspector<'a> {
                 AttachmentSource::Annotation { page, index }
             }
         };
-        Some(LinkTarget::EmbeddedGoTo { source, destination: self.remote_destination(action)?, new_window: self.new_window(action) })
+        let destination = self.remote_destination(action)?;
+        if let RemoteDestination::Named(name) = &destination {
+            *text_budget = text_budget.checked_sub(name.len())?;
+        }
+        Some(LinkTarget::EmbeddedGoTo { source, destination, new_window: self.new_window(action) })
     }
 
     /// The position in page `page`'s `/Annots` of the first annotation whose `/NM` is `nm`.
@@ -673,7 +918,7 @@ impl<'a> Inspector<'a> {
 
     /// The non-empty local file an action's `/F` names (a string or a file specification), shared
     /// by GoToR and Launch. A URL file system (`/FS /URL`) names no local file.
-    fn action_file(&self, action: &Dictionary) -> Option<String> {
+    pub(super) fn action_file(&self, action: &Dictionary) -> Option<String> {
         if self.name(action, b"FS").as_deref() == Some("URL") {
             return None;
         }
@@ -726,28 +971,41 @@ impl<'a> Inspector<'a> {
     }
 
     /// A set-OCG-state action: `/State` is `ON`, `OFF` or `Toggle`, each followed by the groups
-    /// it applies to; `/PreserveRB` is true unless it is `false`.
-    fn layer_state(&self, a: &Dictionary) -> LinkTarget {
-        let mut changes = Vec::new();
-        if let Ok(Object::Array(items)) = a.get(b"State").map(|o| self.resolve(o)) {
+    /// it applies to; `/PreserveRB` is true unless it is `false`. The list of changes is spent
+    /// from `text_budget`, as each link sharing the action keeps it again. One that doesn't fit
+    /// leaves the action unrun, spending nothing, rather than running part of it.
+    fn layer_state(&self, a: &Dictionary, text_budget: &mut usize) -> LinkTarget {
+        let state = match a.get(b"State").map(|o| self.resolve(o)) {
+            Ok(Object::Array(items)) => items.as_slice(),
+            _ => &[],
+        };
+        let changes = || {
             let mut op = None;
-            for item in items.iter().take(MAX_LAYER_STATE) {
-                match item {
-                    Object::Name(n) => {
-                        op = match n.as_slice() {
-                            b"ON" => Some(LayerOp::On),
-                            b"OFF" => Some(LayerOp::Off),
-                            b"Toggle" => Some(LayerOp::Toggle),
-                            _ => None,
-                        }
-                    }
-                    Object::Reference(id) => changes.extend(op.map(|op| (op, *id))),
-                    _ => {}
+            state.iter().take(MAX_LAYER_STATE).filter_map(move |item| match item {
+                Object::Name(n) => {
+                    op = match n.as_slice() {
+                        b"ON" => Some(LayerOp::On),
+                        b"OFF" => Some(LayerOp::Off),
+                        b"Toggle" => Some(LayerOp::Toggle),
+                        _ => None,
+                    };
+                    None
                 }
-            }
-        }
+                Object::Reference(id) => op.map(|op| (op, *id)),
+                _ => None,
+            })
+        };
+        // Counted first, so a list that doesn't fit is never built.
+        let count = changes().count();
+        let bytes = count.saturating_mul(std::mem::size_of::<(LayerOp, ObjectId)>());
+        let Some(left) = text_budget.checked_sub(bytes) else {
+            return LinkTarget::Other("SetOCGState".into());
+        };
+        *text_budget = left;
+        let mut list = Vec::with_capacity(count);
+        list.extend(changes());
         let preserve_rb = !matches!(a.get(b"PreserveRB").map(|o| self.resolve(o)), Ok(Object::Boolean(false)));
-        LinkTarget::SetLayers { changes, preserve_rb }
+        LinkTarget::SetLayers { changes: list, preserve_rb }
     }
 
     // ── form fields ─────────────────────────────────────────────────────────────────────────
@@ -1105,6 +1363,22 @@ fn rect4(o: &Object) -> [f32; 4] {
             [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])]
         }
         _ => [0.0; 4],
+    }
+}
+
+/// `target` with a URI action's address resolved against the catalog's `/URI /Base`. The raw
+/// address is spent from `text_budget` already; what the base adds is spent too, or the link
+/// keeps the raw address.
+fn with_uri_base(target: LinkTarget, base: Option<&str>, text_budget: &mut usize) -> LinkTarget {
+    match target {
+        LinkTarget::Uri(uri) => match crate::resolve_uri(base, &uri) {
+            Some(resolved) if resolved.len().saturating_sub(uri.len()) <= *text_budget => {
+                *text_budget = text_budget.saturating_sub(resolved.len().saturating_sub(uri.len()));
+                LinkTarget::Uri(resolved)
+            }
+            _ => LinkTarget::Uri(uri),
+        },
+        other => other,
     }
 }
 

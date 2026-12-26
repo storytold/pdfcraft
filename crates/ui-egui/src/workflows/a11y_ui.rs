@@ -11,13 +11,16 @@ use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
 use craft::pages::{PageRange, PageScope};
 use craft::theme::variant::Tone;
 use craft::ui::buttons::{Button, IconButton};
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Outcome as _, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, Outcome as _, Politeness, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
+    Sizing,
+};
 use craft::ui::dialog::{Alert, DialogId, DialogResult, DialogStack, HostedAlert, StackDialog, dialog_id};
 use craft::ui::display::{Picture, PictureSize, Shade, Text};
 use craft::ui::layout_components::Stack;
 use craft::ui::list::{List, ListRow, RowInk, ThumbAspect, ThumbSize};
 use craft::ui::menu::Menu;
-use craft::ui::notices::{Notice, NoticeAction, NoticeIcon};
+use craft::ui::notices::{Notice, NoticeAction, NoticeIcon, NoticeLayout};
 use craft::ui::patterns::form_dialogs::{DialogFields, FormDialog, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::primitives::{IconSpec, has_icon};
 use craft::ui::sections::Section;
@@ -25,7 +28,7 @@ use craft::ui::text::{AltText, AltTextField};
 use egui::Ui;
 use pdfcraft_cos::ObjRef;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::a11y::{Category, Figure, Options, Report, Rule, Status};
+use pdfcraft_engine::a11y::{Category, Figure, Listing, MAX_STRUCTURE_ELEMENTS, Options, Report, Rule, Status};
 
 use crate::{PdfCraftApp, PropsTab, RightPanel};
 
@@ -334,6 +337,11 @@ fn summary(report: &Report) -> String {
 
 /// The Accessibility Checker panel.
 pub(crate) fn panel(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<PanelAction> {
+    // The summary and comparison can grow too. Scroll them and the results tree together (#9686).
+    Stack::new().fill().scroll(Scroll::vertical()).show(ui, |ui, _| panel_contents(ui, state, doc)).inner.flatten()
+}
+
+fn panel_contents(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<PanelAction> {
     let A11yState { report, previous, collapsed, expanded, explain, menu, .. } = state;
     let mut action = None;
     let Some((_, report)) = report.as_ref().filter(|(d, _)| *d == doc) else {
@@ -389,6 +397,7 @@ pub(crate) fn panel(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<Pa
     let mut picked = Selection::new(Vec::new(), None, None);
     let out = List::<u64>::new(tl!("Accessibility results"))
         .tree(true)
+        .sizing(Sizing::Content)
         .natural_height(true)
         .select(SelectMode::Single)
         .selection(Bind::bound(&mut picked))
@@ -442,7 +451,7 @@ pub(crate) fn panel(ui: &mut Ui, state: &mut A11yState, doc: DocId) -> Option<Pa
                 }
                 _ => {}
             },
-            CollectionEvent::Selection(SelectionChange::Set(keys)) => {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => {
                 if let Some(LineKind::Finding { rule, index }) = keys.last().and_then(|k| lines.0.iter().find(|l| l.key == *k)).map(|l| &l.kind) {
                     action = finding_action(report, *rule, *index).or(action);
                 }
@@ -605,13 +614,13 @@ impl PdfCraftApp {
             PanelAction::GoToTag(object, page, bbox) => {
                 let Some((_, id)) = self.active_ids() else { return };
                 let Some(tags) = self.session.get(id).map(|doc| self.tags_state.tags(doc)) else { return };
-                if !tags.iter().any(|tag| tag.object == object) {
+                if !tags.items.iter().any(|tag| tag.object == object) {
                     if let Some(page) = page {
                         self.a11y_show_on_page(index, page, bbox);
                     }
                     return;
                 }
-                if self.tags_state.select(id, &tags, object) {
+                if self.tags_state.select(id, &tags.items, object) {
                     self.set_right(Some(RightPanel::Tags));
                     if let Some(page) = page {
                         self.a11y_show_on_page(index, page, bbox);
@@ -723,6 +732,8 @@ pub struct AltTextAnswer {
 pub struct AltTextDialog {
     id: DialogId,
     figures: Vec<Figure>,
+    /// The structure tree has more tags than PdfCraft reads, so figures past them are left out.
+    truncated: bool,
     shots: Vec<Option<FigureShot>>,
     /// The document's bytes and password, which draw the previews.
     bytes: Arc<Vec<u8>>,
@@ -746,7 +757,7 @@ impl StackDialog for AltTextDialog {
     }
 
     fn show(&mut self, ui: &mut Ui, _: &DialogStack) -> Option<DialogResult<AltTextAnswer>> {
-        let AltTextDialog { figures, shots, bytes, password, doc, generation, value, open, .. } = self;
+        let AltTextDialog { figures, truncated, shots, bytes, password, doc, generation, value, open, .. } = self;
         let ppp = ui.ctx().pixels_per_point();
         let n = figures.len();
         let shown = FormDialog::new(tl!("Set Alternate Text"), Bind::bound(&mut *value))
@@ -759,6 +770,18 @@ impl StackDialog for AltTextDialog {
                     return true;
                 };
                 Stack::new().show(ui, |ui, _| {
+                    if *truncated {
+                        Notice::new(
+                            Tone::Warn,
+                            crate::i18n::fmt(
+                                tl!("This document has more than {n} tags, the most PdfCraft reads. Figures in later tags are not listed."),
+                                &[("n", &MAX_STRUCTURE_ELEMENTS.to_string())],
+                            ),
+                        )
+                        .layout(NoticeLayout::Inline)
+                        .announce(Politeness::Polite)
+                        .show(ui);
+                    }
                     let page = figure.page.map(|p| crate::i18n::fmt(tl!(" on page {p}"), &[("p", &(p + 1).to_string())])).unwrap_or_default();
                     Text::new(crate::i18n::fmt(
                         tl!("Figure {i} of {n}{page}"),
@@ -806,9 +829,27 @@ impl StackDialog for AltTextDialog {
 pub(crate) fn open_alt_text(app: &mut PdfCraftApp, ctx: &egui::Context) {
     let Some((_, id)) = app.active_ids() else { return };
     let Some(doc) = app.session.get(id) else { return };
-    let figures = doc.figures();
+    let listing = doc.figure_listing();
+    open_alt_text_over(app, ctx, id, listing);
+}
+
+/// Opens Set Alternate Text over `listing`, the figures of document `id`, or says there are none.
+fn open_alt_text_over(app: &mut PdfCraftApp, ctx: &egui::Context, id: DocId, listing: Listing<Figure>) {
+    let Some(doc) = app.session.get(id) else { return };
+    let Listing { items: figures, truncated } = listing;
     if figures.is_empty() {
-        app.dialogs.open(HostedAlert::new(Alert::new(tl!("Set Alternate Text"), tl!("This document has no tagged figures.")).ok_label(tl!("Close"))));
+        // Figures may still be past the tags the walk read: don't say there are none.
+        let message = if truncated {
+            crate::i18n::fmt(
+                tl!(
+                    "No tagged figures were found in the first {n} tags. This document has more tags than PdfCraft reads, so later figures are not listed."
+                ),
+                &[("n", &MAX_STRUCTURE_ELEMENTS.to_string())],
+            )
+        } else {
+            tl!("This document has no tagged figures.").to_owned()
+        };
+        app.dialogs.open(HostedAlert::new(Alert::new(tl!("Set Alternate Text"), message).ok_label(tl!("Close"))));
         return;
     }
     let dialog = AltTextDialog {
@@ -824,6 +865,7 @@ pub(crate) fn open_alt_text(app: &mut PdfCraftApp, ctx: &egui::Context) {
             decorative: vec![false; figures.len()],
         },
         figures,
+        truncated,
         open: true,
     };
     // A second request while the dialog is open leaves it as it is.
@@ -852,5 +894,62 @@ impl PdfCraftApp {
         if !edits.is_empty() {
             self.apply_edit(ctx, pdfcraft_engine::Edit::Batch { label: "Set alternate text".into(), edits });
         }
+    }
+}
+
+#[cfg(test)]
+#[cfg(not(target_arch = "wasm32"))]
+mod tests {
+    use super::open_alt_text_over;
+    use crate::tags_ui::tests::{figures_app, limit_notices};
+    use egui::accesskit::Role;
+    use egui_kittest::kittest::Queryable;
+    use pdfcraft_engine::a11y::Listing;
+
+    use crate::PdfCraftApp;
+
+    fn close_dialogs(h: &mut egui_kittest::Harness<'static, PdfCraftApp>) {
+        let dialogs = &mut h.state_mut().dialogs;
+        for open in dialogs.open_dialogs() {
+            dialogs.close_by_id(open.id);
+        }
+        h.run_steps(2);
+        assert!(h.state().dialogs.is_empty());
+    }
+
+    #[test]
+    fn set_alternate_text_says_when_figures_are_cut_short() {
+        let mut h = figures_app();
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().execute(&ctx, "a11y.alt_text"));
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Dialog, "Set Alternate Text");
+        assert_eq!(limit_notices(&h), 0, "a tree read whole shows no notice");
+        close_dialogs(&mut h);
+        // The same figures, as a walk that stopped at its limit lists them.
+        let id = h.state().views[0].id;
+        let mut listing = h.state().session.get(id).unwrap().figure_listing();
+        assert!(!listing.items.is_empty());
+        listing.truncated = true;
+        open_alt_text_over(h.state_mut(), &ctx, id, listing);
+        h.run_steps(3);
+        h.get_by_role_and_label(Role::Dialog, "Set Alternate Text");
+        assert_eq!(limit_notices(&h), 1, "the dialog says later figures are left out");
+    }
+
+    #[test]
+    fn set_alternate_text_does_not_say_none_when_every_figure_is_past_the_limit() {
+        let mut h = figures_app();
+        let ctx = h.ctx.clone();
+        let id = h.state().views[0].id;
+        open_alt_text_over(h.state_mut(), &ctx, id, Listing { items: Vec::new(), truncated: true });
+        h.run_steps(3);
+        assert!(h.query_by_label_contains("has no tagged figures").is_none(), "figures may be past the limit");
+        h.get_by_label_contains("later figures are not listed");
+        close_dialogs(&mut h);
+        // Control: a tree read whole with no figures says so.
+        open_alt_text_over(h.state_mut(), &ctx, id, Listing { items: Vec::new(), truncated: false });
+        h.run_steps(3);
+        h.get_by_label_contains("has no tagged figures");
     }
 }
