@@ -34,6 +34,7 @@ pub use dates::{iso_to_pattern, pattern_to_iso};
 #[cfg(test)]
 pub(crate) use import::MAX_IMPORT_BYTES;
 pub use import::{DataImport, ImportNode, export_data, import_data, parse_data_file, write_data_image};
+pub use merge::MAX_MERGE_WORK;
 pub use passwords::{clear_password_values, has_password_values};
 pub use path::{data_path, parse_datasets, som_to_path};
 pub(crate) use path::{fields_with_ids, fields_with_som, template_field, template_object};
@@ -44,8 +45,8 @@ pub use values::{FieldData, FieldDatum, is_on, name_text, radio_dataset_value, r
 #[cfg(test)]
 pub(crate) use write::ENSURED;
 pub use write::{
-    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_value, write_datasets, write_datasets_reusing,
-    write_datasets_with,
+    DatasetsWrite, add_data_instances, remove_data_instance, write_data_ops, write_data_ops_within, write_data_value, write_datasets,
+    write_datasets_reusing, write_datasets_with,
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";

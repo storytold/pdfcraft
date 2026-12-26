@@ -444,32 +444,35 @@ fn merge_values(src: &str, data: crate::xml::Node, wants: &[Want], edits: &mut V
     }
 }
 
-/// Merge `ops` into `text` in order. `None`: nothing changed (or nothing could be merged).
-pub(super) fn merge_all(text: &str, within: Within, ops: &[Op], warnings: &mut Vec<String>, removed: &mut Vec<DataPath>) -> Option<String> {
-    merge_all_within(text, within, ops, warnings, removed, MAX_MERGE_WORK)
+/// Bytes of packet all the merges of one [`merge_all_within`] may read in all: each op parses and
+/// copies the whole packet, so many ops over a large one cost their number times its size.
+pub const MAX_MERGE_WORK: usize = 1 << 30;
+
+/// What [`merge_all_within`] made of its ops.
+pub(super) struct MergedAll {
+    /// The merged packet. `None`: nothing changed (or nothing could be merged).
+    pub text: Option<String>,
+    /// The work ran out before the last op: `text` holds only the ones before it.
+    pub cut_short: bool,
 }
 
-/// Bytes of packet all the merges of one [`merge_all`] may read in all: each op parses and copies
-/// the whole packet, so many ops over a large one cost their number times its size.
-const MAX_MERGE_WORK: usize = 1 << 30;
-
-fn merge_all_within(
+/// Merge `ops` into `text` in order, reading at most `work` bytes of packet in all.
+pub(super) fn merge_all_within(
     text: &str,
     within: Within,
     ops: &[Op],
     warnings: &mut Vec<String>,
     removed: &mut Vec<DataPath>,
     mut work: usize,
-) -> Option<String> {
+) -> MergedAll {
     let mut current: Option<String> = None;
     for op in ops {
         let size = current.as_deref().unwrap_or(text).len();
         match work.checked_sub(size) {
             Some(left) => work = left,
             None => {
-                // What merged so far stays, as for a merge that fails; the rest is not tried.
-                warnings.push("Some XFA data changes were not written: the datasets are too large for this many edits".into());
-                break;
+                warnings.push("The XFA data changes were not written: the datasets are too large for this many edits".into());
+                return MergedAll { text: current, cut_short: true };
             }
         }
         match merge(current.as_deref().unwrap_or(text), within, *op, warnings) {
@@ -484,7 +487,7 @@ fn merge_all_within(
             Merged::Failed => {}
         }
     }
-    current
+    MergedAll { text: current, cut_short: false }
 }
 
 /// Is `text` a packet the reader will take back (well-formed, within size)? A rewrite that
@@ -508,7 +511,7 @@ mod work_tests {
     use super::*;
 
     /// Each op reads the whole packet, so the ops of one call are bounded by the bytes they read in
-    /// all: past it the earlier ones stay applied and a warning says the rest were not written.
+    /// all: past it the merge stops, and says that it did and in a warning why.
     #[test]
     fn many_ops_over_a_packet_stop_at_the_work_budget() {
         let text = fresh_datasets("<a>1</a><b>2</b><c>3</c>");
@@ -518,12 +521,14 @@ mod work_tests {
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
         let all = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 10 * text.len());
         assert_eq!(removed.len(), 3, "{warnings:?}");
-        assert!(all.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
+        assert!(!all.cut_short);
+        assert!(all.text.is_some_and(|t| !t.contains("<a>") && !t.contains("<c>")));
         let (mut warnings, mut removed) = (Vec::new(), Vec::new());
         let cut = merge_all_within(text, Within::Packet, &ops, &mut warnings, &mut removed, 2 * text.len());
         assert_eq!(removed.len(), 2, "the first two removals stay applied: {warnings:?}");
+        assert!(cut.cut_short, "the last removal was not tried");
         assert!(
-            cut.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),
+            cut.text.is_some_and(|t| !t.contains("<a>") && !t.contains("<b>") && t.contains("<c>3</c>")),
             "the packet keeps what the last op would have removed"
         );
         assert!(warnings.iter().any(|w| w.contains("too large for this many edits")), "{warnings:?}");

@@ -1,5 +1,5 @@
 use super::build::{MAX_INDEX, build_children, fresh_datasets};
-use super::merge::{Op, Within, merge_all, readable};
+use super::merge::{MAX_MERGE_WORK, Op, Within, merge_all_within, readable};
 use super::path::path_som;
 use super::values::{FieldDatum, Want, wanted, with_template};
 use super::{DataOp, DataPath, Dict, Document, Encoding, HashMap, ObjRef, Object, PdfString, Stream, Template, XfaError, encode};
@@ -15,6 +15,9 @@ pub struct DatasetsWrite {
     pub warnings: Vec<String>,
     /// The datasets stream written, when one was.
     pub stream: Option<ObjRef>,
+    /// The changes needed more merge work than one write may take, so none of them were written:
+    /// the packet is as it was, and the caller must not treat them as applied.
+    pub over_budget: bool,
 }
 
 /// A packet stream's text and encoding; `None` (with a warning) when it can't be read exactly.
@@ -98,8 +101,15 @@ thread_local! {
 /// Apply `ops` to the datasets packet, in order, as one rewrite of it: everything one script
 /// event changed becomes a single new datasets stream. When the packet is already the stream
 /// `reuse` (written earlier for the same event), that stream is replaced in place instead of
-/// a new one being added. The stream written is in the report.
+/// a new one being added. The stream written is in the report. The ops are written all together
+/// or, past the work one write may take ([`MAX_MERGE_WORK`]), not at all
+/// ([`DatasetsWrite::over_budget`]).
 pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
+    write_data_ops_within(doc, ops, reuse, MAX_MERGE_WORK)
+}
+
+/// [`write_data_ops`], reading at most `work` bytes of packet in all.
+pub fn write_data_ops_within(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>, work: usize) -> Result<DatasetsWrite, XfaError> {
     // Runs of values (and instances) merge in one pass; a value set twice keeps the last.
     let mut steps: Vec<Vec<Want>> = Vec::new();
     let mut removes: Vec<Option<DataPath>> = Vec::new();
@@ -169,7 +179,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             None => Op::Values(w),
         })
         .collect();
-    let mut written = rewrite(doc, &plan, reuse)?;
+    let mut written = rewrite_within(doc, &plan, reuse, work)?;
     if capped {
         written.warnings.push(format!("XFA data instances not written past {MAX_ENSURED}: the rows were added and removed too often"));
     }
@@ -194,10 +204,22 @@ fn put_stream(doc: &mut Document, old: Option<&Object>, reuse: Option<ObjRef>, b
     }
 }
 
+/// The report of a write that ran out of merge work. What merged before that is dropped rather
+/// than written: the ops depend on each other (a value's path counts the rows as the removals
+/// before it left them), so the first part of them can leave data no script meant.
+fn over_budget(mut report: DatasetsWrite) -> DatasetsWrite {
+    report.over_budget = true;
+    report
+}
+
 /// Longest packet text written (the packets together are read up to 64 MB).
 pub(super) const MAX_PACKET_WRITE: usize = 48 << 20;
 
 pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> Result<DatasetsWrite, XfaError> {
+    rewrite_within(doc, ops, reuse, MAX_MERGE_WORK)
+}
+
+fn rewrite_within(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>, work: usize) -> Result<DatasetsWrite, XfaError> {
     let mut report = DatasetsWrite::default();
     if ops.is_empty() {
         return Ok(report);
@@ -220,7 +242,11 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                 Some(i) => {
                     let Some(existing) = items.get(i + 1).cloned() else { return Ok(report) };
                     let Some((text, encoding)) = packet_text(doc, &existing, warnings) else { return Ok(report) };
-                    let Some(t) = merge_all(&text, Within::Packet, ops, warnings, &mut removed) else { return Ok(report) };
+                    let merged = merge_all_within(&text, Within::Packet, ops, warnings, &mut removed, work);
+                    if merged.cut_short {
+                        return Ok(over_budget(report));
+                    }
+                    let Some(t) = merged.text else { return Ok(report) };
                     if !readable(&t, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -236,7 +262,12 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
                     let Some(first) = ops.iter().position(|op| matches!(op, Op::Values(_))) else { return Ok(report) };
                     let Some(Op::Values(wants)) = ops.get(first) else { return Ok(report) };
                     let fresh = fresh_datasets(&build_children(wants, warnings));
-                    let text = merge_all(&fresh, Within::Packet, ops.get(first + 1..).unwrap_or_default(), warnings, &mut removed).unwrap_or(fresh);
+                    let rest = ops.get(first + 1..).unwrap_or_default();
+                    let merged = merge_all_within(&fresh, Within::Packet, rest, warnings, &mut removed, work);
+                    if merged.cut_short {
+                        return Ok(over_budget(report));
+                    }
+                    let text = merged.text.unwrap_or(fresh);
                     if !readable(&text, Within::Packet, warnings) {
                         return Ok(report);
                     }
@@ -251,7 +282,11 @@ pub(super) fn rewrite(doc: &mut Document, ops: &[Op], reuse: Option<ObjRef>) -> 
         }
         Object::Stream(_) => {
             let Some((text, encoding)) = packet_text(doc, &xfa, warnings) else { return Ok(report) };
-            let Some(new) = merge_all(&text, Within::Xdp, ops, warnings, &mut removed) else { return Ok(report) };
+            let merged = merge_all_within(&text, Within::Xdp, ops, warnings, &mut removed, work);
+            if merged.cut_short {
+                return Ok(over_budget(report));
+            }
+            let Some(new) = merged.text else { return Ok(report) };
             if !readable(&new, Within::Xdp, warnings) {
                 return Ok(report);
             }
@@ -286,5 +321,49 @@ pub(super) fn datasets_stream_ref(doc: &Document) -> Option<ObjRef> {
         }
         Object::Stream(_) => xfa.as_ref(),
         _ => None,
+    }
+}
+
+#[cfg(test)]
+mod work_tests {
+    use super::*;
+
+    /// A batch past the merge work one write may take is refused whole and says so, whichever way
+    /// the packets are kept: the document holds the data it held, not what the first ops made of it.
+    #[test]
+    fn a_batch_past_the_work_budget_leaves_the_data_as_it_was_and_says_so() {
+        let row = |i: usize| -> DataPath { vec![("form".into(), 0), ("row".into(), i)] };
+        let ops =
+            [DataOp::Remove(row(0)), DataOp::Remove(row(0)), DataOp::Value { path: vec![("form".into(), 0), ("total".into(), 0)], text: "1".into() }];
+        let datasets = fresh_datasets("<form><row>a</row><row>b</row><row>c</row></form>");
+        let (open, template, close) =
+            (r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">"#, r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"/>"#, "</xdp:xdp>");
+        let xdp = format!("{open}{template}{datasets}{close}");
+        for (packet, in_array) in [(&datasets, true), (&xdp, false)] {
+            let mut doc = Document::new_empty();
+            let mut stream = |text: &str| Object::Ref(doc.add(Object::Stream(Stream::flate(Dict::new(), text.as_bytes()))));
+            let xfa = if in_array {
+                let packets = [("preamble", open), ("template", template), ("datasets", datasets.as_str()), ("postamble", close)];
+                Object::Array(packets.into_iter().flat_map(|(name, text)| [Object::String(PdfString::text(name)), stream(text)]).collect())
+            } else {
+                stream(&xdp)
+            };
+            let root = doc.root().unwrap();
+            let mut acro = Dict::new();
+            acro.set(b"XFA".to_vec(), xfa);
+            doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+
+            let before = crate::data_of(&doc);
+            assert!(before.is_some());
+            let refused = write_data_ops_within(&mut doc, &ops, None, packet.len() * 5 / 2).unwrap();
+            assert!(refused.over_budget && !refused.written && refused.removed.is_empty(), "{refused:?}");
+            assert_eq!(crate::data_of(&doc), before);
+
+            let whole = write_data_ops_within(&mut doc, &ops, None, packet.len() * 10).unwrap();
+            assert!(whole.written && !whole.over_budget, "{whole:?}");
+            assert_eq!(whole.removed.len(), 2);
+            let data = crate::data_of(&doc).unwrap();
+            assert_eq!((data.text_at(&row(0)), data.text_at(&row(1))), (Some("c"), None));
+        }
     }
 }
