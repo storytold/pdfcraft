@@ -1,5 +1,7 @@
 use super::ast::Expr;
-use super::dates::{MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_iso_date};
+use super::dates::{
+    MAX_DAYS, civil_from_days, current_local_day, days_from_civil, format_date, parse_date, parse_date_to_last_digit, parse_iso_date,
+};
 use super::parser::parse;
 use super::value::{Val, fixed, is_numeric_text, parse_num};
 use super::words::{WordStyle, decode_entities, word_num};
@@ -375,6 +377,9 @@ impl Interp<'_> {
     }
 
     fn date_builtin(&mut self, lower: &str, args: &[Expr]) -> R<Option<Val>> {
+        // Date2Num must read the same default picture that Num2Date and DateFmt supply.
+        const DEFAULT_DATE_PICTURE: &str = "MMM D, YYYY";
+
         // The conversion functions have a required input, with optional picture and locale
         // arguments. Omission selects defaults; an explicitly supplied null stays null. Read
         // each supported argument exactly once, in order, even if an earlier one was null.
@@ -416,14 +421,17 @@ impl Interp<'_> {
                     // Picture parsing accepts a matching prefix and would skip the ISO time check.
                     parse_iso_date(&s)
                 } else {
-                    let pic = string(1).unwrap_or_else(|| "YYYY-MM-DD".into());
-                    parse_date(&s, &pic).or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
+                    let pictured = match string(1) {
+                        Some(pic) => parse_date(&s, &pic),
+                        None => parse_date_to_last_digit(&s, DEFAULT_DATE_PICTURE),
+                    };
+                    pictured.or_else(|| parse_date(&s, "YYYYMMDD")).or_else(|| parse_date(&s, "YYYY-MM-DD"))
                 };
                 parsed.map_or(Val::Num(0.0), |(y, m, d)| Val::Num(days_from_civil(y, m, d) as f64))
             }
             "num2date" => {
                 let days = number(0);
-                let pic = string(1).unwrap_or_else(|| "MMM D, YYYY".into());
+                let pic = string(1).unwrap_or_else(|| DEFAULT_DATE_PICTURE.into());
                 if !days.is_finite() || days.abs() >= MAX_DAYS {
                     return Ok(Some(Val::Null));
                 }
@@ -435,10 +443,9 @@ impl Interp<'_> {
                 Val::Str(
                     match style as i32 {
                         1 => "M/D/YY",
-                        2 => "MMM D, YYYY",
                         3 => "MMMM D, YYYY",
                         4 => "EEEE, MMMM D, YYYY",
-                        _ => "MMM D, YYYY",
+                        _ => DEFAULT_DATE_PICTURE,
                     }
                     .into(),
                 )

@@ -2177,6 +2177,19 @@ mod formcalc {
     }
 
     #[test]
+    fn date2num_reads_the_default_picture_and_keeps_iso_input() {
+        let march = calc(r#"IsoDate2Num("1996-03-15")"#);
+        assert_eq!(calc(r#"Date2Num("Mar 15, 1996")"#), march);
+        assert_eq!(calc(r#"Date2Num("19960315")"#), march);
+        assert_eq!(calc(r#"Date2Num("1996-03-15")"#), march);
+        assert_eq!(calc(r#"Date2Num("Feb 29, 2023")"#), "0");
+        assert_eq!(calc(r#"Date2Num("Mar 15, 1996", "DD/MM/YYYY")"#), "0");
+        for day in [1, 35138, 45350, 2_958_465] {
+            assert_eq!(calc(&format!("Date2Num(Num2Date({day}))")), day.to_string());
+        }
+    }
+
+    #[test]
     fn isodate2num_keeps_the_date_for_leap_seconds() {
         let day = calc(r#"Date2Num("2016-12-31", "YYYY-MM-DD")"#);
         assert_ne!(day, "0");
