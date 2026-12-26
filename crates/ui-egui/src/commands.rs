@@ -780,6 +780,7 @@ impl PdfCraftApp {
             }
             "page.insert" => self.insert_from_file_dialog(),
             "page.replace" => self.replace_pages_dialog(),
+            "page.insert_emf" => self.insert_emf_page_dialog(),
             "page.copy" => self.copy_pages(ctx, false),
             "page.cut" => self.copy_pages(ctx, true),
             "page.paste" => self.paste_pages(ctx),
@@ -923,6 +924,7 @@ impl PdfCraftApp {
                 self.left = crate::LeftPanel::Tool("edit");
                 self.reveal_tools();
             }
+            "edit.emf" => self.add_emf_dialog(),
             "edit.image" => self.add_image_dialog(),
             "edit.link" => {
                 self.quick_tool = crate::QuickTool::Link;

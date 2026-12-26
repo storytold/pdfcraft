@@ -15,6 +15,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::MovePages { .. }
         | Edit::ReversePages { .. }
         | Edit::InsertBlankPage { .. }
+        | Edit::InsertEmfPage { .. }
         | Edit::DuplicatePages { .. }
         | Edit::SpawnTemplate { .. }
         | Edit::SetTemplateHidden { .. }
@@ -141,6 +142,7 @@ pub(crate) fn check_permission(edit: &Edit, p: &pdfcraft_cos::Permissions) -> Re
         | Edit::ApplyRedactions { .. }
         | Edit::AddText { .. }
         | Edit::AddImage { .. }
+        | Edit::PlaceEmf { .. }
         | Edit::UpdateContent { .. }
         | Edit::MoveObjects { .. }
         | Edit::DeleteObjects { .. }
@@ -673,6 +675,20 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
     }
 }
 
+/// Add a blank page the size of `emf` at `at`, then `place` the drawing on it in the page's own box.
+/// A failure of `place` leaves the new page in `doc`: the caller's working copy is discarded on error.
+pub(crate) fn insert_emf_page(
+    doc: &mut pdfcraft_cos::Document,
+    at: usize,
+    emf: &pdfcraft_emf_import::ImportedEmf,
+    place: impl FnOnce(&mut pdfcraft_cos::Document, usize, [f64; 4]) -> Result<(), EditError>,
+) -> Result<(), EditError> {
+    let (w, h) = emf.size_pt();
+    let at = at.min(pdfcraft_model::pages(doc).len());
+    pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
+    place(doc, at, [0.0, 0.0, w, h])
+}
+
 /// Perform an edit on a working copy (the caller discards it on error).
 pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> Result<(), EditError> {
     match edit {
@@ -682,6 +698,12 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::ReversePages { pages } => pdfcraft_organize::reverse_pages(doc, pages)?,
         Edit::InsertBlankPage { at, width, height } => {
             pdfcraft_organize::insert_blank_page(doc, *at, *width, *height)?;
+        }
+        Edit::InsertEmfPage { at, name, bytes } => {
+            let emf = crate::pictures::import_emf(name, bytes)?;
+            insert_emf_page(doc, *at, &emf, |doc, at, rect| {
+                pdfcraft_emf_import::place_emf(doc, at, Some(rect), &emf).map(|_| ()).map_err(EditError::from)
+            })?;
         }
         Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
@@ -1200,6 +1222,10 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 }
             };
             pdfcraft_edit::add_content(doc, *page, &AddedContent::Image(pdfcraft_edit::AddedImage::new(rect, image)))?;
+        }
+        Edit::PlaceEmf { page, rect, name, bytes } => {
+            let emf = crate::pictures::import_emf(name, bytes)?;
+            pdfcraft_emf_import::place_emf(doc, *page, *rect, &emf)?;
         }
         Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
         Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,
