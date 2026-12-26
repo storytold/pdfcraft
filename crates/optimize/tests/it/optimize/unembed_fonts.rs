@@ -368,3 +368,50 @@ fn a_subset_tag_comes_off_a_name_that_is_not_utf8_without_damaging_the_rest() {
         assert_eq!(dict(&doc, r).name(key), Some(&raw[7..]), "the name's own bytes changed");
     }
 }
+
+/// A simple font whose `/BaseFont` and `/FontName` are `name`, bytes that need not be text.
+fn simple_named(doc: &mut Document, name: &[u8], len: usize) -> (ObjRef, ObjRef) {
+    let (f, fd) = simple(doc, "Placeholder", len);
+    doc.update_dict(f, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.to_vec()))).unwrap();
+    doc.update_dict(fd, |d| d.set(b"FontName".to_vec(), Object::Name(name.to_vec()))).unwrap();
+    (f, fd)
+}
+
+/// Two fonts whose names differ in one byte that is not UTF-8 read as the same text. Naming that
+/// text must not unembed either, however the request is made, and nothing is changed. A name that
+/// fits one font only still selects it.
+#[test]
+fn a_name_two_fonts_share_as_text_changes_neither_font() {
+    let mut doc = Document::new_empty();
+    let (a, fa) = simple_named(&mut doc, b"Foo\xFF", 2000);
+    let (b, fb) = simple_named(&mut doc, b"Foo\xFE", 2000);
+    let (c, fc) = simple_named(&mut doc, b"Bar\xFF", 2000);
+    text_page(&mut doc, &[("F1", a), ("F2", b), ("F3", c)]);
+    let before = saved(&doc);
+    let both = Request { fonts: Some(vec![String::from_utf8_lossy(b"Foo\xFF").into_owned()]), keep_subset_tag: false };
+    let preview = plan(&doc, &both);
+    assert_eq!(preview.ambiguous, vec!["Foo\u{FFFD}".to_string()]);
+    assert!(unembed(&mut doc, &both).is_err());
+    assert_eq!(saved(&doc), before, "a refused selection changed the document");
+    assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"));
+
+    let one = Request { fonts: Some(vec!["Bar\u{FFFD}".into()]), keep_subset_tag: false };
+    assert!(plan(&doc, &one).ambiguous.is_empty());
+    assert_eq!(unembed(&mut doc, &one).unwrap().unembedded(), 1);
+    assert!(!dict(&doc, fc).contains(b"FontFile2"));
+    assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"), "the unselected fonts lost their programs");
+    assert_eq!(dict(&doc, a).name(b"BaseFont"), Some(&b"Foo\xFF"[..]));
+    assert_eq!(dict(&doc, b).name(b"BaseFont"), Some(&b"Foo\xFE"[..]));
+}
+
+/// The same name on two subset copies of one font is one font, not an ambiguity.
+#[test]
+fn one_name_on_two_subsets_of_a_font_still_selects_both() {
+    let mut doc = Document::new_empty();
+    let (a, _) = simple_named(&mut doc, b"ABCDEF+Sansish", 2000);
+    let (b, _) = simple_named(&mut doc, b"GHIJKL+Sansish", 2000);
+    text_page(&mut doc, &[("F1", a), ("F2", b)]);
+    let request = Request { fonts: Some(vec!["Sansish".into()]), keep_subset_tag: false };
+    assert!(plan(&doc, &request).ambiguous.is_empty());
+    assert_eq!(unembed(&mut doc, &request).unwrap().unembedded(), 2);
+}

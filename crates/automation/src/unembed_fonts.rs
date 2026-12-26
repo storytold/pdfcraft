@@ -56,6 +56,7 @@ impl Automation {
             "unembedded": plan.unembedded(),
             "bytes_freed": plan.bytes_freed,
             "unmatched": plan.unmatched,
+            "ambiguous": plan.ambiguous,
             "fonts": fonts(&plan),
             "loses_conformance": loses,
         });

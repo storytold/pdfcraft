@@ -76,6 +76,8 @@ pub enum OptimizeError {
     ExternalRefLimit(ObjRef),
     #[error("the optimization was cancelled")]
     Cancelled,
+    #[error("the font name {0:?} fits fonts whose names differ in bytes that are not text; nothing was changed")]
+    AmbiguousFontName(String),
 }
 
 /// The target header version and object-stream policy for an optimized copy.

@@ -50,7 +50,8 @@ const NONSYMBOLIC: i64 = 1 << 5;
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
 pub struct Request {
     /// The fonts by `/BaseFont`, with or without its subset tag (case-sensitive); `None` for every
-    /// font that can be unembedded.
+    /// font that can be unembedded. A name that fits fonts whose names differ in bytes that are not
+    /// UTF-8 is refused (see [`Plan::ambiguous`]).
     pub fonts: Option<Vec<String>>,
     /// Leave subset tags on the names.
     pub keep_subset_tag: bool,
@@ -148,6 +149,9 @@ pub struct Plan {
     pub fonts: Vec<FontPlan>,
     /// Requested names no font has.
     pub unmatched: Vec<String>,
+    /// Requested names that, read as text, fit fonts whose names are different bytes (a name that
+    /// is not UTF-8 reads as `U+FFFD` in its place). [`unembed`] refuses them before it changes anything.
+    pub ambiguous: Vec<String>,
     /// The stored size of the programs a full save drops, each counted once.
     pub bytes_freed: u64,
 }
@@ -181,6 +185,9 @@ pub fn plan(doc: &Document, request: &Request) -> Plan {
 /// are reported, not an error.
 pub fn unembed(doc: &mut Document, request: &Request) -> Result<Plan, OptimizeError> {
     let (plan, edits) = build(doc, request);
+    if let Some(name) = plan.ambiguous.first() {
+        return Err(OptimizeError::AmbiguousFontName(name.clone()));
+    }
     for e in &edits {
         if let Some(name) = &e.rename {
             doc.update_dict(e.font, |d| d.set(b"BaseFont".to_vec(), Object::Name(name.clone())))?;
@@ -460,6 +467,22 @@ fn freed(doc: &Document, from: Option<&Referrers>, descriptors: &HashMap<u32, Ob
     from.is_some_and(|from| from.iter().all(|(h, n)| h.and_then(|h| descriptors.get(&h)).is_some_and(|d| program_edges(doc, *d, program) == *n)))
 }
 
+/// The requested names that fit fonts whose `/BaseFont` bytes differ once the subset tag is off:
+/// a name selects fonts by its text, and different bytes that are not UTF-8 read as the same text.
+fn ambiguous_names(doc: &Document, c: &Census, request: &Request) -> Vec<String> {
+    let mut raws: Vec<Vec<u8>> = c.fonts.iter().filter_map(|r| doc.get(*r).as_dict().and_then(|d| d.name(b"BaseFont").map(<[u8]>::to_vec))).collect();
+    raws.extend(c.direct.iter().filter_map(|d| d.name(b"BaseFont").map(<[u8]>::to_vec)));
+    let fits = |raw: &[u8], n: &str| selected(&String::from_utf8_lossy(raw), &Request { fonts: Some(vec![n.to_string()]), keep_subset_tag: false });
+    let mut out: Vec<String> = Vec::new();
+    for n in request.fonts.iter().flatten() {
+        let ids: HashSet<&[u8]> = raws.iter().filter(|raw| fits(raw, n)).map(|raw| strip_subset_tag_bytes(raw)).collect();
+        if ids.len() > 1 && !out.contains(n) {
+            out.push(n.clone());
+        }
+    }
+    out
+}
+
 fn build(doc: &Document, request: &Request) -> (Plan, Vec<Change>) {
     build_within(doc, request, MAX_DECODED)
 }
@@ -522,7 +545,8 @@ fn build_within(doc: &Document, request: &Request, budget: usize) -> (Plan, Vec<
     }));
     let all: Vec<&str> = fonts.iter().map(|f| f.name.as_str()).collect();
     let unmatched = request.fonts.iter().flatten().filter(|n| !all.iter().any(|a| a == n || strip_subset_tag(a) == n.as_str())).cloned().collect();
-    (Plan { fonts, unmatched, bytes_freed }, changes)
+    let ambiguous = ambiguous_names(doc, &c, request);
+    (Plan { fonts, unmatched, ambiguous, bytes_freed }, changes)
 }
 
 #[cfg(test)]

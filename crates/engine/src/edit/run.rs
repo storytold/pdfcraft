@@ -673,6 +673,12 @@ fn unembed_fonts(doc: &mut pdfcraft_cos::Document, fonts: &Option<Vec<String>>, 
     if !preview.unmatched.is_empty() {
         return Err(EditError::Invalid(format!("no font is named {}", preview.unmatched.join(", "))));
     }
+    if !preview.ambiguous.is_empty() {
+        return Err(EditError::Invalid(format!(
+            "the name {} fits more than one font whose name is not text; the document was not changed",
+            preview.ambiguous.join(", ")
+        )));
+    }
     if preview.unembedded() == 0 {
         return Err(EditError::Invalid("no font can be unembedded".into()));
     }
