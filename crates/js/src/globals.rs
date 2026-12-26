@@ -471,6 +471,16 @@ fn make_number(s: &str) -> Option<f64> {
     v.is_finite().then_some(if neg { -v } else { v })
 }
 
+/// The number reader used by native-style calculations, as a callable JavaScript helper.
+fn af_make_number(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let input = arg(args, 0);
+    if let Some(number) = input.as_number() {
+        return Ok(JsValue::from(if number.is_finite() { number } else { 0.0 }));
+    }
+    let value = crate::host::text_with_budget(&input, ctx, crate::xfa::MAX_PAYLOAD, "AFMakeNumber input exceeds its byte limit")?;
+    Ok(JsValue::from(make_number(&value).unwrap_or(0.0)))
+}
+
 /// A number as JavaScript prints it (integers without a fraction), as the native calculation
 /// writes it.
 fn js_number(v: f64) -> String {
@@ -545,7 +555,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -555,6 +565,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
+        ("AFMakeNumber", 1, NativeFunction::from_fn_ptr(af_make_number)),
         ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
