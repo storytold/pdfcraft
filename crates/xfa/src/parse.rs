@@ -1425,8 +1425,18 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     collect_page_roles(&root_node, &mut page_roles, 0);
     let mut embedded = std::collections::BTreeSet::new();
     collect_embedded(&root_node, &mut embedded, 0);
+    // Only the config packet beside the template can supply the form's ambient locale.
+    let ambient_locale = children(root, "config")
+        .find(|n| n.tag_name().namespace().is_none_or(|ns| ns.starts_with("http://www.xfa.org/schema/xci/")))
+        .and_then(|config| child(config, "common"))
+        .and_then(|common| child(common, "locale"))
+        .and_then(|locale| locale.text())
+        .map(str::trim)
+        .filter(|locale| !locale.is_empty() && locale.len() <= 128)
+        .map(str::to_string);
     let mut tpl = Template {
         root: root_sf,
+        ambient_locale,
         page_roles,
         embedded,
         embedded_paths: Default::default(),

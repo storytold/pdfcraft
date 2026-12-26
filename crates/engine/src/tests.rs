@@ -10768,6 +10768,34 @@ fn xfa_scripts_initialize_calculate_validate_toggle_and_add_rows() {
 }
 
 #[test]
+fn xfa_scripts_read_inherited_and_configured_locales() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<config xmlns="http://www.xfa.org/schema/xci/3.1/"><common><locale>fr_CA</locale></common></config>
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+  <pageSet><pageArea name="page"><contentArea x="36pt" y="36pt" w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+  <field name="configured" w="200pt" h="20pt"><ui><textEdit/></ui><event activity="initialize"><script contentType="application/x-javascript">this.rawValue = this.locale;</script></event></field>
+  <subform name="section" layout="tb" locale="de_CH">
+    <field name="inherited" w="200pt" h="20pt"><ui><textEdit/></ui><event activity="initialize"><script contentType="application/x-javascript">this.rawValue = this.locale;</script></event></field>
+    <field name="overridden" locale="it_IT" w="200pt" h="20pt"><ui><textEdit/></ui><event activity="initialize"><script>$.rawValue = $.locale</script></event></field>
+    <subform name="ambient" layout="tb" locale="ambient">
+      <field name="resetlocale" w="200pt" h="20pt"><ui><textEdit/></ui><event activity="initialize"><script>$.rawValue = $.locale</script></event></field>
+    </subform>
+  </subform>
+</subform></template></xdp:xdp>"#;
+    for (xml, fallback) in [(xdp.to_string(), "fr_CA"), (xdp.replace("fr_CA", ""), "en_US")] {
+        let mut session = Session::new().with_xfa_time_scale(100);
+        let id = session.open("locale.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+        let out = session.take_js_output(id);
+        assert!(out.errors.is_empty() && out.doc_errors.is_empty(), "{out:?}");
+        let form = &session.get(id).unwrap().form;
+        for (name, expected) in [("configured", fallback), ("inherited", "de_CH"), ("overridden", "it_IT"), ("resetlocale", fallback)] {
+            assert_eq!(form.iter().find(|f| f.name == name).unwrap().value, [expected], "{name}");
+        }
+    }
+}
+
+#[test]
 fn xfa_inactive_containers_skip_events_until_reactivated() {
     let template = pdfcraft_xfa::fixtures::scripted_template()
         .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)

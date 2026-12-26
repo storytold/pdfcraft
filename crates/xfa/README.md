@@ -144,6 +144,8 @@ let form = pdfcraft_xfa::layout_xml(template_xml)?;       // pages of items, for
   not locale-aware pictures beyond simple number and date ones, or `Get`/`Post`/`Put` (refused).
   The object model covers what forms commonly use (`xfa.form`
   navigation and SOM resolution, `rawValue`, `presence`, `access`, instance managers,
+  read-only `locale` in JavaScript and FormCalc (inherited template declarations, the
+  configured ambient locale and an `en_US` fallback),
   `xfa.host` messages, reset, print, focus and URLs, `xfa.layout` page and sheet numbers,
   `xfa.event`);
   property objects (`border`, `font`, `para`, `margin`, `ui` and its `oneOfChild`, `validate`,

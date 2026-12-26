@@ -913,6 +913,8 @@ pub struct PageArea {
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Template {
     pub root: Subform,
+    /// A locale declared in the XDP config packet, used when a form object requests the ambient locale.
+    pub ambient_locale: Option<String>,
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,

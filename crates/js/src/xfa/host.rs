@@ -18,6 +18,8 @@ pub(crate) struct HNode {
     pub(crate) numeric: bool,
     pub(crate) presence: Arc<str>,
     pub(crate) access: Arc<str>,
+    /// An explicit or inherited locale; None requests the document's ambient locale.
+    pub(crate) locale: Option<Arc<str>>,
     pub(crate) repeatable: bool,
     pub(crate) occur_min: usize,
     pub(crate) occur_max: Option<usize>,
@@ -60,6 +62,7 @@ fn flattened(root: &XfaNode) -> Vec<HNode> {
         numeric: false,
         presence: "visible".into(),
         access: "open".into(),
+        locale: None,
         repeatable: false,
         occur_min: 0,
         occur_max: None,
@@ -160,6 +163,11 @@ impl XHost {
             answers: Vec::new(),
             messages: 0,
         }
+    }
+
+    /// The locale exposed to scripts; an ambient declaration stops inheritance.
+    pub(crate) fn locale(&self, idx: usize) -> &str {
+        self.nodes.get(idx).and_then(|n| n.locale.as_deref()).or(self.doc.ambient_locale.as_deref().filter(|s| !s.is_empty())).unwrap_or("en_US")
     }
 
     /// Show message box `m` and return the button picked: the next of the event's answers
@@ -387,6 +395,12 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         return None;
     }
     let idx = out.len();
+    let declared = n.props.attrs.iter().find(|(k, _)| k == "locale").map(|(_, v)| v.trim()).filter(|v| !v.is_empty() && v.len() <= 128);
+    let locale = match declared {
+        Some("ambient") => None,
+        Some(name) => Some(Arc::from(name)),
+        None => parent.and_then(|p| out.get(p)).and_then(|n| n.locale.clone()),
+    };
     out.push(HNode {
         name: n.name.as_str().into(),
         som: n.som.as_str().into(),
@@ -395,6 +409,7 @@ fn flatten(n: &XfaNode, parent: Option<usize>, out: &mut Vec<HNode>, depth: usiz
         numeric: n.numeric,
         presence: if n.presence.is_empty() { "visible".into() } else { n.presence.as_str().into() },
         access: if n.access.is_empty() { "open".into() } else { n.access.as_str().into() },
+        locale,
         repeatable: n.repeatable,
         occur_min: n.occur_min,
         occur_max: n.occur_max,
