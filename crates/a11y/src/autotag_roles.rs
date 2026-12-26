@@ -21,7 +21,7 @@ const WEIGHT_SIZE_RATIO: f64 = 0.9;
 const MAX_LINES: usize = 3;
 const MAX_WEIGHT_LINES: usize = 2;
 const MAX_CHARS: usize = 200;
-/// Saved graphics states followed; deeper `q` nesting keeps the current state.
+/// Saved graphics states followed; a `cm` in deeper nesting makes text extents unknown.
 const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
@@ -45,7 +45,7 @@ pub(crate) struct Evidence {
     /// `[x0, y0, x1, y1]` in user space around each shown string's run from its origin to where
     /// it advances to, and from its baseline to one font size above. `None` when any of it is in
     /// glyphs whose widths the font does not declare ([`Metrics::width_declared`]) or that have no
-    /// Unicode mapping, or in a font that writes vertically.
+    /// Unicode mapping, in a font that writes vertically, or under a CTM we cannot restore.
     pub extent: Option<[f64; 4]>,
 }
 
@@ -105,6 +105,9 @@ fn body_style<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Option<(f6
 #[derive(Clone)]
 struct State {
     ctm: Matrix,
+    /// A `cm` in an unsaved state cannot be undone by its `Q`. Until a saved state is
+    /// restored the matrix is only an estimate for style, not evidence of position.
+    ctm_uncertain: bool,
     tm: Matrix,
     tlm: Matrix,
     size: f64,
@@ -182,6 +185,7 @@ impl Shown {
         if chars == 0 {
             return;
         }
+        self.unbounded |= state.ctm_uncertain;
         self.letters |= text.chars().any(char::is_alphabetic);
         if !self.shown {
             (self.shown, self.lines) = (true, 1);
@@ -380,6 +384,7 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
     let mut by_name: HashMap<Vec<u8>, (Option<Rc<Metrics>>, bool)> = HashMap::new();
     let mut state = State {
         ctm: Matrix::IDENTITY,
+        ctm_uncertain: false,
         tm: Matrix::IDENTITY,
         tlm: Matrix::IDENTITY,
         size: 0.0,
@@ -411,6 +416,7 @@ pub(crate) fn evidence(doc: &Document, fonts: &mut Fonts, resources: &Dict, ops:
             b"cm" => {
                 if let Some(m) = op.nums::<6>() {
                     state.ctm = Matrix(m).then(&state.ctm);
+                    state.ctm_uncertain |= unsaved > 0;
                 }
             }
             b"BT" => (state.tm, state.tlm) = (Matrix::IDENTITY, Matrix::IDENTITY),
@@ -537,6 +543,21 @@ mod tests {
         assert_eq!(found[1].text, "one two three");
         assert_eq!(found[2], Evidence::default());
         assert_eq!(found.len(), 3);
+    }
+
+    #[test]
+    fn text_extent_after_an_unsaved_transform_waits_for_a_saved_restore() {
+        let text = "BT /F1 10 Tf 10 20 Td (Body) Tj ET";
+        let saves = "q ".repeat(MAX_SAVED - 1);
+        let restores = "Q ".repeat(MAX_SAVED - 1);
+        let content = format!("q 1 0 0 1 40 60 cm {saves}q Q {text} q 8 0 0 8 0 0 cm Q {text} Q {text} {restores}{text}");
+        let found = walk(content.as_bytes());
+        let base = walk(text.as_bytes())[0].extent.unwrap();
+        let translated = Some([base[0] + 40.0, base[1] + 60.0, base[2] + 40.0, base[3] + 60.0]);
+        assert_eq!(found[0].extent, translated, "unsaved nesting alone does not lose the extent");
+        assert_eq!((found[1].text.as_str(), found[1].extent), ("Body", None), "the unsaved Q cannot undo the scale");
+        assert_eq!(found[2].extent, translated, "the first saved Q restores the translated state");
+        assert_eq!(found[3].extent, Some(base), "the outer Q restores the original state");
     }
 
     #[test]
