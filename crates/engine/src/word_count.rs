@@ -1,7 +1,10 @@
 //! Read-only document statistics, processing one page at a time without rasterizing it.
 
 use std::collections::{HashMap, HashSet};
+use std::sync::LazyLock;
 
+use icu_segmenter::options::LineBreakOptions;
+use icu_segmenter::{LineSegmenter, LineSegmenterBorrowed};
 use pdfcraft_cos::{Dict, ObjRef, Object};
 use pdfcraft_render::{PageRenderer, text::TextFilter};
 use unicode_segmentation::UnicodeSegmentation;
@@ -27,7 +30,7 @@ pub struct Counts {
 impl Counts {
     pub fn of(text: &str) -> Self {
         Self {
-            words: text.unicode_words().count(),
+            words: count_words(text),
             characters: text.chars().count(),
             characters_without_spaces: text.chars().filter(|c| !c.is_whitespace()).count(),
         }
@@ -38,6 +41,56 @@ impl Counts {
         self.characters = self.characters.saturating_add(other.characters);
         self.characters_without_spaces = self.characters_without_spaces.saturating_add(other.characters_without_spaces);
     }
+}
+
+/// The dictionary segmenter Edit text wraps Thai with. The word segmenter would also compile in a
+/// Chinese and Japanese dictionary, whose text is counted by character.
+static DICTIONARY: LazyLock<LineSegmenterBorrowed<'static>> = LazyLock::new(|| LineSegmenter::new_dictionary(LineBreakOptions::default()));
+
+/// Bytes after which a run of letters is cut: the segmenter's time grows with a run's square.
+const MAX_RUN: usize = 4096;
+
+/// The Unicode words of `text`; those of Thai, Lao, Khmer and Burmese, which are written without
+/// spaces between words, come from a dictionary.
+fn count_words(text: &str) -> usize {
+    let (mut words, mut run) = (0, 0..0);
+    for (at, word) in text.unicode_word_indices() {
+        if !word.starts_with(needs_dictionary) {
+            words += 1;
+            continue;
+        }
+        if at != run.end || run.len() + word.len() > MAX_RUN {
+            words += text.get(run).map_or(0, dictionary_words);
+            run = at..at;
+        }
+        run.end = at + word.len();
+    }
+    words + text.get(run).map_or(0, dictionary_words)
+}
+
+/// The words of a run of letters that [`needs_dictionary`]: one if it is too long even for a single letter's.
+fn dictionary_words(run: &str) -> usize {
+    if run.len() > MAX_RUN {
+        return 1;
+    }
+    #[cfg(test)]
+    tests::LONGEST_RUN.with(|longest| longest.set(longest.get().max(run.len())));
+    // The start of the run is among them, and so may be a place inside a letter and its marks.
+    let starts: Vec<usize> = DICTIONARY.segment_str(run).collect();
+    run.unicode_word_indices().filter(|(at, letter)| starts.binary_search(at).is_ok() && !letter.starts_with(follows_a_letter)).count()
+}
+
+/// Letters of the scripts the dictionary covers. Their digits are numbers, as in other scripts.
+fn needs_dictionary(c: char) -> bool {
+    matches!(c, '\u{e01}'..='\u{e4e}' | '\u{e81}'..='\u{ece}' | '\u{edc}'..='\u{edf}' // Thai, Lao
+        | '\u{1780}'..='\u{17dd}' // Khmer
+        | '\u{1000}'..='\u{103f}' | '\u{1050}'..='\u{108f}' | '\u{109a}'..='\u{109f}' // Burmese
+        | '\u{a9e0}'..='\u{a9ef}' | '\u{a9fa}'..='\u{a9fe}' | '\u{aa60}'..='\u{aa7f}')
+}
+
+/// Thai and Lao vowels written after their consonant, and the repetition signs: never a word.
+fn follows_a_letter(c: char) -> bool {
+    matches!(c, '\u{e30}' | '\u{e32}' | '\u{e33}' | '\u{e45}' | '\u{e46}' | '\u{eb0}' | '\u{eb2}' | '\u{eb3}' | '\u{ebd}' | '\u{ec6}' | '\u{17d7}')
 }
 
 #[derive(Clone, Debug, Default, PartialEq, Eq)]
@@ -203,6 +256,11 @@ fn exclusions(source: &ExportSource, options: Options) -> Result<(Exclusions, bo
 mod tests {
     use super::*;
 
+    thread_local! {
+        /// The longest run given to the segmenter, in bytes.
+        pub(super) static LONGEST_RUN: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+    }
+
     fn source(bodies: &[&str], structure: &str) -> ExportSource {
         let kids = (0..bodies.len()).map(|i| format!("{} 0 R", 4 + i * 2)).collect::<Vec<_>>().join(" ");
         let mut objects = vec![
@@ -330,6 +388,75 @@ mod tests {
         let report = count(src, &[0], Options { exclude_tables: true, ..Options::default() }, |_| true).unwrap();
         assert_eq!(report.total.words, 4, "the unrelated form's MCID must not be excluded");
         assert!(report.unclassified_structure);
+    }
+
+    /// Words of four languages written without spaces between words.
+    const UNSPACED: [&[&str]; 4] =
+        [&["ภาษา", "ไทย", "ไม่มี", "ช่อง", "ว่าง", "ระหว่าง", "คำ"], &["ພາສາ", "ລາວ", "ເປັນ", "ພາສາ"], &["ភាសាខ្មែរ", "ជា", "ភាសា"], &["မြန်မာဘာသာ", "စကား"]];
+
+    #[test]
+    fn languages_without_spaces_count_the_same_words_as_when_spaced() {
+        for list in UNSPACED {
+            assert_eq!(count_words(&list.join(" ")), list.len(), "{list:?}");
+            assert_eq!(count_words(&list.concat()), list.len(), "{list:?}");
+            let mixed = format!("PDF{}, 123 don't {}漢字", list.concat(), list.concat());
+            assert_eq!(count_words(&mixed), count_words("PDF, 123 don't 漢字") + 2 * list.len(), "{mixed}");
+        }
+        let thai: String = UNSPACED[0].concat().encode_utf16().map(|unit| format!("{unit:04X}")).collect();
+        let src = source(&[&format!("/Span << /ActualText <FEFF{thai}> >> BDC BT /F1 12 Tf 10 220 Td (xx) Tj ET EMC")], "");
+        assert_eq!(count(src, &[0], Options::default(), |_| true).unwrap().total.words, UNSPACED[0].len());
+    }
+
+    #[test]
+    fn signs_that_follow_a_thai_letter_are_not_words() {
+        // A repetition sign, and the vowel Am as the two characters some PDFs give for it.
+        assert_eq!(count_words("เด็กๆ"), count_words("เด็ก"));
+        assert_eq!(count_words("เด็ก ๆ"), count_words("เด็ก"));
+        assert_eq!(count_words("ท\u{e4d}\u{e32}งาน"), count_words("ทำ งาน"));
+        assert_eq!(count_words("๒๕๖๙"), 1);
+    }
+
+    #[test]
+    fn a_long_run_without_spaces_is_cut_and_still_counted() {
+        let (list, repeats) = (UNSPACED[0], 2_000);
+        let run = list.concat().repeat(repeats);
+        let (counted, cuts) = (count_words(&run), run.len() / MAX_RUN);
+        assert!(cuts > 10);
+        assert!(counted.abs_diff(list.len() * repeats) <= 2 * cuts, "{counted} words, {cuts} cuts");
+    }
+
+    /// A letter and its marks are never cut, so a letter with more of them than a run holds is not given to the segmenter.
+    #[test]
+    fn a_letter_with_any_number_of_marks_is_one_word_and_joins_no_long_run() {
+        let words = UNSPACED[0].concat();
+        let counted = count_words(&words);
+        LONGEST_RUN.set(0);
+        for marks in [1, MAX_RUN / 6, MAX_RUN, 10 * MAX_RUN] {
+            let letter = format!("ก{}", "\u{e48}".repeat(marks));
+            assert_eq!(count_words(&letter), 1, "{marks} marks");
+            let between = count_words(&format!("{words}{letter}{words}"));
+            assert!((2 * counted..=2 * counted + 2).contains(&between), "{marks} marks: {between} words, {counted} on each side");
+        }
+        assert!((1..=MAX_RUN).contains(&LONGEST_RUN.get()), "a run of {} bytes", LONGEST_RUN.get());
+    }
+
+    #[test]
+    fn other_text_is_counted_by_unicode_word_boundaries() {
+        for text in [
+            "Don't re-enter the co\u{ad}operative's e-mail: well-known, o'clock",
+            "a hyphen-\nated word, 3.14, 1,000 and 50% of 10km",
+            "https://example.com/a_b?c=d&e=1 mail@example.com C:\\dir\\file.txt",
+            "中文没有空格。日本語のテキスト、カタカナ １２３",
+            "한국어 문장은 띄어 씁니다",
+            "العربية لُغَة ١٢٣ עברית צה\"ל",
+            "हिन्दी में क्षेत्र और தமிழ்",
+            "👨\u{200d}👩 🇫🇷 1\u{fe0f}\u{20e3} e\u{301}te\u{301}",
+            "ᦀᦁᦂ ᨠᨡᨢ ꪀꪁ བོད་ཡིག",
+        ] {
+            let expected = text.unicode_words().count();
+            assert!(expected > 0);
+            assert_eq!(count_words(text), expected, "{text}");
+        }
     }
 
     #[test]

@@ -4,10 +4,13 @@ File ▸ Word count counts the current document, including unsaved edits. Select
 only** to count just the displayed page. On desktop, counting runs in the background, one page
 at a time. Closing the dialog or changing its options cancels the old count between pages.
 
-Words use Unicode word boundaries (UAX #29); punctuation alone is not a word. Characters are
-Unicode scalar values, not bytes or displayed glyphs. “Characters without spaces” removes all
-Unicode whitespace. Characters include the line breaks and spaces reconstructed by text
-extraction. The total is the sum of page counts, with no extra separator between pages.
+Words use Unicode word boundaries (UAX #29); punctuation alone is not a word. Thai, Lao, Khmer
+and Burmese are written without spaces between words, so their words come from a dictionary: a
+name or a new word it lacks can count as several. Chinese ideographs count one by one.
+
+Characters are Unicode scalar values, not bytes or displayed glyphs. “Characters without spaces”
+removes all Unicode whitespace. Characters include the line breaks and spaces reconstructed by
+text extraction. The total is the sum of page counts, with no extra separator between pages.
 
 The three independent exclusions are off by default:
 
