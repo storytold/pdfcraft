@@ -3518,6 +3518,152 @@ fn hovering_a_comment_shows_its_author_and_text() {
     assert!(h.query_by_label_contains("Check this figure").is_none(), "a dialog covers the page hover");
 }
 
+/// The text of the note editor when it is open on the note of comment (`page`, `index`), else `None`.
+fn note_on(h: &Harness<'static, PdfCraftApp>, page: usize, index: usize) -> Option<String> {
+    let thread = pdfcraft_ui_egui::comments::thread_id(page, index);
+    let editing = h.state().views[0].session.comments.panel.editing.as_ref()?;
+    (editing.0 == thread && editing.1 == 0).then(|| editing.2.clone())
+}
+
+/// Turns on Copy selected text into highlight comments (#2605).
+fn copy_into_highlight(app: &mut PdfCraftApp) {
+    app.set_option(&egui::Context::default(), "copy-selected-into-highlight", "true").unwrap();
+}
+
+#[test]
+fn copy_selected_into_highlight_preference_seeds_highlight_comment() {
+    let mut h = harness(copy_into_highlight);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert!(restored.comment_prefs.copy_selected_into_highlight, "the preference survives a restart");
+
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    let c = comments(&h);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].subtype.as_str(), "Highlight");
+    assert_eq!(c[0].contents.as_deref(), Some("quick"));
+    assert_eq!(note_on(&h, 0, 0).as_deref(), Some("quick"), "its note opens with the copied text");
+}
+
+#[test]
+fn copy_selected_into_highlight_copies_each_pages_part_of_a_selection_across_pages() {
+    let mut h = harness(|app| {
+        copy_into_highlight(app);
+        // Both pages on screen, so both are read.
+        app.set_option(&egui::Context::default(), "zoom", "50").unwrap();
+    });
+    support::wait_until(&mut h, "both pages' text", |app| app.views[0].has_page_text(0) && app.views[0].has_page_text(1));
+    // From "brown" on the first page to "second" on the second.
+    h.state_mut().views[0].session.text.selection = Some(craft::pages::ui::TextSelection::new(0, craft::pages::ui::TextSpan::run(10, 1, 7)));
+    assert!(h.execute("comment.highlight"));
+    support::wait_until(&mut h, "a highlight on each page", |app| {
+        app.session.get(app.views[0].id).is_some_and(|doc| doc.info.annotations.len() == 2)
+    });
+    let mut c = comments(&h);
+    c.sort_by_key(|a| a.page);
+    assert_eq!(c[0].contents.as_deref(), Some("brown fox"), "the first page's highlight copies the first page's part");
+    assert_eq!(c[1].contents.as_deref(), Some("A second"), "the second page's highlight copies the second page's part");
+}
+
+#[test]
+fn copy_selected_into_highlight_respects_a_no_copy_document() {
+    // Commenting allowed, copying (bit 5) not: the highlight is made, but the text stays out of it.
+    let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(TEXT_FIXTURE.to_vec())).expect("fixture parses");
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "",
+        owner_password: "owner",
+        permissions: -1 ^ 0b1_0000,
+        encrypt_metadata: true,
+        seed: [4; 32],
+    })
+    .expect("encrypts");
+    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
+    let mut h = harness_with_bytes(bytes, copy_into_highlight);
+
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    let c = comments(&h);
+    assert_eq!(c.len(), 1, "the highlight is still made");
+    assert_eq!(c[0].contents, None, "a document that forbids copying keeps its text out of the comment");
+}
+
+#[test]
+fn copied_text_left_in_a_note_does_not_block_the_next_highlights_note() {
+    let mut h = harness(copy_into_highlight);
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    assert_eq!(note_on(&h, 0, 0).as_deref(), Some("quick"));
+
+    // The first note is left as it opened; the second highlight's note opens in its place.
+    h.state_mut().views[0].select_text(0, 10, 14);
+    assert!(h.execute("comment.highlight"));
+    // With the tool already picked, the marks wait for the page's next pass.
+    support::wait_until(&mut h, "the second highlight", |app| app.session.get(app.views[0].id).is_some_and(|doc| doc.info.annotations.len() == 2));
+    h.run_steps(2);
+    let c = comments(&h);
+    assert_eq!(c[1].contents.as_deref(), Some("brown"));
+    assert_eq!(note_on(&h, 0, 1).as_deref(), Some("brown"), "the new highlight's note opens");
+}
+
+#[test]
+fn a_cleared_note_stays_open_when_the_next_highlight_is_added() {
+    // Clearing a note is an unsaved change like typing: the next highlight must not drop it (#2605).
+    let mut h = harness(copy_into_highlight);
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    assert_eq!(note_on(&h, 0, 0).as_deref(), Some("quick"));
+    if let Some(editing) = h.state_mut().views[0].session.comments.panel.editing.as_mut() {
+        editing.2.clear();
+    }
+
+    h.state_mut().views[0].select_text(0, 10, 14);
+    assert!(h.execute("comment.highlight"));
+    // With the tool already picked, the marks wait for the page's next pass.
+    support::wait_until(&mut h, "the second highlight", |app| app.session.get(app.views[0].id).is_some_and(|doc| doc.info.annotations.len() == 2));
+    h.run_steps(2);
+    let c = comments(&h);
+    assert_eq!(c[0].contents.as_deref(), Some("quick"), "the cleared note is not saved yet");
+    assert_eq!(note_on(&h, 0, 0).as_deref(), Some(""), "the cleared note stays open");
+}
+
+#[test]
+fn copy_selected_into_highlight_disabled_by_default() {
+    let mut h = harness(|_| {});
+    assert!(!h.state().comment_prefs.copy_selected_into_highlight);
+
+    h.state_mut().views[0].select_text(0, 4, 8);
+    assert!(h.execute("comment.highlight"));
+    h.run_steps(2);
+    let c = comments(&h);
+    assert_eq!(c.len(), 1);
+    assert_eq!(c[0].subtype.as_str(), "Highlight");
+    assert_eq!(c[0].contents, None);
+    assert_eq!(note_on(&h, 0, 0).as_deref(), Some(""), "its note opens empty");
+}
+
+/// Turning the copying off while Preferences is open holds when another row is changed there.
+#[test]
+fn copy_selected_into_highlight_change_survives_another_open_preference_edit() {
+    let mut h = harness(copy_into_highlight);
+    h.set_option("dialog", "preferences").unwrap();
+    h.run_steps(3);
+    h.set_option("copy-selected-into-highlight", "false").unwrap();
+    h.run_steps(2);
+    let other = "Hide hover previews for highlights without comment text";
+    h.get_by_role_and_label(Role::CheckBox, other).scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, other).click();
+    h.run_steps(2);
+    assert!(h.state().comment_prefs.hide_empty_highlight_hover, "the other row was applied");
+    assert!(!h.state().comment_prefs.copy_selected_into_highlight, "the copying stays off");
+}
+
 #[test]
 fn preference_hides_author_only_highlight_hover_previews() {
     // A highlight annotation with author Ada and empty contents over the first page.

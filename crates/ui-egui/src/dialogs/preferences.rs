@@ -262,6 +262,7 @@ struct PrefsDraft {
     invert_middle_drag: bool,
     author: String,
     hide_empty_highlight_hover: bool,
+    copy_selected_into_highlight: bool,
     flatten_fill_sign_on_save: bool,
     ask_to_lock_signatures: bool,
     date_format: String,
@@ -305,6 +306,7 @@ impl PrefsDraft {
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
             hide_empty_highlight_hover: app.comment_prefs.hide_empty_highlight_hover,
+            copy_selected_into_highlight: app.comment_prefs.copy_selected_into_highlight,
             flatten_fill_sign_on_save: app.flatten_fill_sign_on_save,
             ask_to_lock_signatures: app.ask_to_lock_signatures,
             date_format: app.session.date_format().to_string(),
@@ -353,6 +355,7 @@ impl PrefsDraft {
             invert_middle_drag: false,
             author: prefs.author,
             hide_empty_highlight_hover: prefs.hide_empty_highlight_hover,
+            copy_selected_into_highlight: prefs.copy_selected_into_highlight,
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             date_format: engine.date_format().to_string(),
@@ -396,6 +399,13 @@ impl PdfCraftApp {
     pub(crate) fn sync_open_show_page_boxes(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.show_page_boxes = self.show_page_boxes;
+        }
+    }
+
+    /// Keep a control-channel change of the highlight copying in an open Preferences draft.
+    pub(crate) fn sync_open_copy_selected_into_highlight(&mut self) {
+        if let Some(prefs) = self.preferences.as_mut() {
+            prefs.draft.copy_selected_into_highlight = self.comment_prefs.copy_selected_into_highlight;
         }
     }
 
@@ -749,6 +759,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
             ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
             ("comment.hide_hover", PrefValue::Bool(v)) => d.hide_empty_highlight_hover = v,
+            ("comment.copy_selected", PrefValue::Bool(v)) => d.copy_selected_into_highlight = v,
             ("fill.flatten", PrefValue::Bool(v)) => d.flatten_fill_sign_on_save = v,
             ("fill.ask_lock", PrefValue::Bool(v)) => d.ask_to_lock_signatures = v,
             ("fill.date_preset", PrefValue::Choice(id)) => {
@@ -862,6 +873,7 @@ impl PreferencesModel for Prefs<'_> {
             "comment" => {
                 d.author = fresh.author;
                 d.hide_empty_highlight_hover = fresh.hide_empty_highlight_hover;
+                d.copy_selected_into_highlight = fresh.copy_selected_into_highlight;
             }
             "fill" => {
                 d.flatten_fill_sign_on_save = fresh.flatten_fill_sign_on_save;
@@ -971,6 +983,7 @@ impl PreferencesDraft for Prefs<'_> {
         // A name of only spaces is no name, as it is when the settings are read back.
         self.app.comment_prefs.author = d.author.trim().to_string();
         self.app.comment_prefs.hide_empty_highlight_hover = d.hide_empty_highlight_hover;
+        self.app.comment_prefs.copy_selected_into_highlight = d.copy_selected_into_highlight;
         self.app.flatten_fill_sign_on_save = d.flatten_fill_sign_on_save;
         self.app.ask_to_lock_signatures = d.ask_to_lock_signatures;
 
@@ -1143,6 +1156,7 @@ impl Prefs<'_> {
                 tl!("Hide hover previews for highlights without comment text"),
                 RowKind::Bool(d.hide_empty_highlight_hover),
             ),
+            RowSpec::new("comment.copy_selected", tl!("Copy selected text into highlight comments"), RowKind::Bool(d.copy_selected_into_highlight)),
         ];
         PageSpec::new("comment", tl!("Comment"), rows)
     }
