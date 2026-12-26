@@ -51,6 +51,11 @@ pub(super) fn settle(units: Vec<Unit>, used: &mut BTreeSet<usize>, report: &mut 
             report.refuse(*at, b"", format!("{why}, so none of its page was converted"));
         }
     }
+    for u in units.iter().filter(|u| !u.changes()) {
+        for (at, why) in &u.doubts {
+            report.unfinished(*at, why.clone());
+        }
+    }
     if units.iter().any(|u| u.unbounded) {
         for (u, f) in units.iter().zip(failed.iter_mut()).filter(|(u, f)| u.changes() && !**f && !u.unbounded) {
             *f = true;

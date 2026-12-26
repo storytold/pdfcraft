@@ -236,14 +236,14 @@ fn a_signed_document_is_refused_for_every_choice() {
     assert_eq!(err, Err(EditError::Invalid(SIGNED_REASON.into())));
 }
 
-#[test]
-fn converting_needs_the_permission_to_change_comments_but_an_alias_does_not() {
+/// A session holding the one-ink document encrypted with the user-access `permissions` bits.
+fn open_permitted(permissions: i32) -> (Session, DocId) {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(pdf_with_spaces("/A [/Separation /Gold /DeviceCMYK 5 0 R]"))).expect("parses");
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
-        permissions: 0b1100,
+        permissions,
         encrypt_metadata: true,
         seed: [5; 32],
     })
@@ -251,8 +251,79 @@ fn converting_needs_the_permission_to_change_comments_but_an_alias_does_not() {
     let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("p.pdf", None, Arc::new(bytes), None).expect("opens");
+    (s, id)
+}
+
+#[test]
+fn a_document_that_forbids_changes_refuses_every_choice_though_it_has_an_editor() {
+    let (s, id) = open_permitted(0b0100);
+    assert!(s.get(id).is_some_and(|d| d.editor.is_some() && !d.allows_modification()), "an editor, but no permission to change");
+    let alias = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")]));
+    assert!(matches!(&alias, Err(EditError::Invalid(why)) if why.contains("permissions")), "{alias:?}");
+    let convert = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] });
+    assert!(matches!(&convert, Err(EditError::Invalid(why)) if why.contains("permissions")), "{convert:?}");
+}
+
+#[test]
+fn converting_needs_the_permission_to_change_comments_but_an_alias_does_not() {
+    let (s, id) = open_permitted(0b1100);
     assert!(s.get(id).is_some_and(|d| d.allows_modification() && !d.allows_annotation()), "modify without comments");
     let err = s.plan_ink_choices(id, &InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] });
     assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("permissions")), "{err:?}");
     assert!(s.plan_ink_choices(id, &aliases(&[("Gold", "Black")])).is_ok());
+}
+
+/// Two pages that paint with Gold; the second page's only content stream names a filter it can't decode when `broken`.
+fn two_gold_pages(broken: bool) -> Vec<u8> {
+    let space = "/ColorSpace << /A [/Separation /Gold /DeviceCMYK 5 0 R] >>";
+    let paint = "/A cs 1 scn 0 0 50 50 re f";
+    let second = if broken {
+        "<< /Length 7 /Filter /NoSuchFilter >>\nstream\ngarbage\nendstream".to_owned()
+    } else {
+        format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len())
+    };
+    let o = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 200] >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {space} >> >>"),
+        format!("<< /Length {} >>\nstream\n{paint}\nendstream", paint.len()),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
+        format!("<< /Type /Page /Parent 2 0 R /Contents 7 0 R /Resources << {space} >> >>"),
+        second,
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, body) in o.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{body}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", o.len() + 1).as_bytes());
+    for off in offsets {
+        out.extend_from_slice(format!("{off:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", o.len() + 1).as_bytes());
+    out
+}
+
+#[test]
+fn a_page_whose_content_cannot_be_read_refuses_a_conversion_the_other_pages_could_make() {
+    let convert = InkChoices { aliases: Vec::new(), convert: vec!["Gold".into()] };
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("whole.pdf", None, Arc::new(two_gold_pages(false)), None).expect("opens");
+    let plan = s.plan_ink_choices(id, &convert).expect("plans");
+    assert!(plan.converted.as_ref().is_some_and(|c| c.converted() >= 2), "both pages convert when both read: {plan:?}");
+    let id = s.open("broken.pdf", None, Arc::new(two_gold_pages(true)), None).expect("opens");
+    let err = s.plan_ink_choices(id, &convert);
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("read") && why.contains("nothing was changed")), "{err:?}");
+}
+
+#[test]
+fn a_page_whose_content_cannot_be_read_does_not_stop_an_ink_nothing_paints_with() {
+    // Silver is defined on the unreadable page, but converting it is still refused: what is on that page is unknown.
+    // An ink with no unreadable content at all is the no-op `a_step_that_changes_nothing_is_dropped_instead_of_failing_the_run` keeps.
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("broken.pdf", None, Arc::new(two_gold_pages(true)), None).expect("opens");
+    let alias = s.plan_ink_choices(id, &aliases(&[("Gold", "Black")]));
+    assert!(alias.is_ok(), "an alias reads no content: {alias:?}");
 }

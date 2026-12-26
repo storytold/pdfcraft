@@ -350,6 +350,8 @@ impl StackDialog for InkManagerDialog {
             *d = this.draft.clone();
             true
         });
+        // The footer's Reset restores the bound copy after the body ran, so it is read back here.
+        self.draft = draft;
         match (shown.accepted, shown.closed) {
             (Some(_), _) => self
                 .list

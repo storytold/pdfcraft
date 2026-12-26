@@ -334,3 +334,19 @@ fn dialog_screenshots_for_review() {
     h.run_steps(3);
     shot(&mut h, "5-no-spot-inks.png");
 }
+
+#[test]
+fn the_footers_reset_clears_the_choices_made_since_the_dialog_opened() {
+    let mut h = harness(pdf(&["Gold", "Navy"]));
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Print as Black");
+    assert!(!apply_is_off(&h), "a choice is made");
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::ALT));
+    h.run_steps(2);
+    h.get_by_label("Reset").click();
+    h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
+    h.run_steps(3);
+    assert!(!h.state().dialogs.is_empty(), "Reset keeps the dialog open");
+    assert!(apply_is_off(&h), "and takes the choice back, so there is nothing to apply");
+}

@@ -316,6 +316,23 @@ fn a_page_with_unreadable_content_converts_none_of_its_forms() {
     assert!(done.refused.iter().any(|f| f.reason.contains("none of its page")), "{done:?}");
 }
 
+#[test]
+fn a_page_whose_only_content_cannot_be_read_is_reported_as_incomplete() {
+    let page = |contents: &str| format!("<< /Type /Page /Parent 2 0 R /Resources << {GOLD_SPACE} >> /Contents {contents} >>");
+    // Object 6 is a second page whose only stream names a filter it can't be decoded with.
+    let pages = "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 200] >>";
+    let (first, second) = (page("4 0 R"), page("7 0 R"));
+    let broken = "<< /Filter /NoSuchFilter >>stream:garbage";
+    let mut doc = pdf(&[CATALOG, pages, &first, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f", GOLD_TINT, &second, broken]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(done.converted() > 0 && done.refused.is_empty(), "the readable page converts: {done:?}");
+    assert!(!done.incomplete.is_empty(), "and the page that could not be read is not forgotten: {done:?}");
+    let mut whole =
+        pdf(&[CATALOG, pages, &first, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f", GOLD_TINT, &second, "<< >>stream:/G cs 0.5 scn 0 0 10 10 re f"]);
+    let done = convert_spots_to_process(&mut whole, &["Gold".into()]).unwrap();
+    assert!(done.incomplete.is_empty(), "a document that reads through reports nothing: {done:?}");
+}
+
 const SILVER: &str = "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 0 0.3] /N 1 >>";
 
 #[test]

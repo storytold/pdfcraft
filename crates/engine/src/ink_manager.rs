@@ -159,7 +159,8 @@ impl Session {
     /// # Errors
     ///
     /// [`EditError::ReadOnly`] when the document can't be edited, [`EditError::Invalid`] with the
-    /// reason when the document is signed, a conversion isn't allowed by its permissions, the
+    /// reason when the document is signed, its permissions don't allow changing it (or, for a
+    /// conversion, its comments and form fields), the
     /// choices are refused, or a step can't be run completely or would leave a chosen ink alone.
     pub fn plan_ink_choices(&self, id: DocId, choices: &InkChoices) -> Result<InkPlan, EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
@@ -167,6 +168,9 @@ impl Session {
         let list = doc.inks().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         if doc.is_signed() {
             return Err(EditError::Invalid(SIGNED_REASON.into()));
+        }
+        if !doc.allows_modification() {
+            return Err(EditError::Invalid("the document's permissions don't allow changing it".into()));
         }
         check_choices(&list, choices).map_err(|e| EditError::Invalid(e.to_string()))?;
         if !choices.convert.is_empty() && !doc.allows_annotation() {
@@ -207,6 +211,14 @@ impl Session {
                 let and = if more > 0 { format!(" (and {more} more)") } else { String::new() };
                 let ink = if first.ink.is_empty() { String::new() } else { format!("{} ", first.ink) };
                 return Err(EditError::Invalid(format!("{ink}can't be converted: {}{and}; nothing was changed", first.reason)));
+            }
+            if let Some(first) = done.incomplete.first() {
+                let more = done.incomplete.len() - 1;
+                let and = if more > 0 { format!(" (and {more} more)") } else { String::new() };
+                return Err(EditError::Invalid(format!(
+                    "some content couldn't be read through, so a chosen ink might be left on it: {}{and}; nothing was changed",
+                    first.reason
+                )));
             }
             if done.converted() > 0 {
                 edits.push(Edit::ConvertSpotsToProcess { inks: choices.convert.clone() });

@@ -77,6 +77,9 @@ pub struct SpotsConverted {
     /// Objects rewritten.
     pub objects: usize,
     pub refused: Vec<SpotRefusal>,
+    /// Content that could not be walked or followed on a page that converts nothing, so a chosen
+    /// ink may be drawn there and left unconverted. Unlike `refused`, nothing was held back for it.
+    pub incomplete: Vec<SpotRefusal>,
     /// Streams that paint a converted colour with overprint on, whose result on the process
     /// plates is now different.
     pub overprint_changed: Vec<ObjRef>,
@@ -100,6 +103,13 @@ impl SpotsConverted {
             self.refused.push(r);
         } else if self.refused.len() == MAX_REFUSALS {
             self.disclose(format!("More than {MAX_REFUSALS} things could not be converted; only the first are listed."));
+        }
+    }
+
+    fn unfinished(&mut self, object: Option<ObjRef>, reason: String) {
+        let r = SpotRefusal { ink: String::new(), object, reason };
+        if self.incomplete.len() < MAX_REFUSALS && !self.incomplete.contains(&r) {
+            self.incomplete.push(r);
         }
     }
 
