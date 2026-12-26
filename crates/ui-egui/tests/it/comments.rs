@@ -5906,3 +5906,134 @@ fn comment_menu_rows_follow_permissions_and_run_their_action() {
     }
     attachment_page_menu_row();
 }
+
+/// A callout is placed by two clicks, where it points and where its box goes, then typed. A click on the arrow point
+/// points it again, Escape drops it and so does another tool; a drag still draws the whole callout.
+#[test]
+fn a_callout_points_with_one_click_and_places_its_box_with_another() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "callout").unwrap());
+    let state = |h: &Harness<'static, PdfCraftApp>| {
+        let c = &h.state().views[0].session.comments;
+        (c.callout.tip.is_some(), c.composer.is_some())
+    };
+    click_pt(&mut h, (60.0, 60.0));
+    assert_eq!(state(&h), (true, false), "the first click points the arrow");
+    click_pt(&mut h, (62.0, 60.0));
+    assert_eq!(state(&h), (true, false), "one on the arrow point points it again");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+    assert_eq!((state(&h), h.state().quick_tool), ((false, false), QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Callout)));
+    for other in ["select", "hand", "square"] {
+        h.set_option("quick", "callout").unwrap();
+        click_pt(&mut h, (60.0, 60.0));
+        assert_eq!(state(&h), (true, false));
+        h.set_option("quick", other).unwrap();
+        h.run_steps(2);
+        assert_eq!(state(&h), (false, false), "{other} drops it");
+    }
+
+    // A click at the page's edge that slips off the page still points there.
+    h.set_option("quick", "callout").unwrap();
+    drag_pt(&mut h, (60.0, 2.0), (60.0, -3.0));
+    let tip = h.state().views[0].session.comments.callout.tip.map(|(_, tip)| tip).expect("points where it was pressed");
+    assert!((tip[1] - 2.0).abs() < 0.5, "{tip:?}");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (60.0, 60.0));
+    click_pt(&mut h, (180.0, 120.0));
+    assert_eq!(state(&h), (false, true), "the second click places the box and opens its text");
+    h.get_by_label("Type text").type_text("Why?");
+    h.run_steps(2);
+    h.get_by_label("Post").click();
+    h.run_steps(3);
+    let all = comments(&h);
+    assert_eq!((all.len(), all[0].contents.as_deref(), all[0].intent.as_deref()), (1, Some("Why?"), Some("FreeTextCallout")));
+    let arrow = all[0].points[0];
+    assert!((arrow[0] - 60.0).abs() < 1.0 && (arrow[1] - 60.0).abs() < 1.0, "it points where the first click was: {arrow:?}");
+    let text_box = all[0].text_box.unwrap();
+    assert!((text_box[0] - 180.0).abs() < 1.0 && (text_box[3] - 120.0).abs() < 1.0, "its box starts where the second was: {text_box:?}");
+
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (200.0, 30.0));
+    drag_pt(&mut h, (40.0, 150.0), (100.0, 180.0));
+    assert_eq!(state(&h), (false, true), "a drag draws the whole callout, wherever an arrow was pointed");
+}
+
+/// A callout waiting for its box says so to assistive technology, waits for another comment's typed text rather than
+/// dropping it, and is dropped when its page moves or the tool changes while the pages are being organized.
+#[test]
+fn a_pointed_callout_keeps_a_typed_comment_and_goes_with_its_page_and_tool() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    let tip = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.comments.callout.tip.is_some();
+    click_pt(&mut h, (200.0, 160.0));
+    h.get_by_label("Add a comment").type_text("Keep me");
+    h.run_steps(2);
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    assert!(h.query_by(|n| n.label().as_deref() == Some("Callout") && n.data().description().is_some()).is_some(), "says it waits");
+    click_pt(&mut h, (120.0, 60.0));
+    let composer = h.state().views[0].session.comments.composer.as_ref().map(|c| c.text.clone());
+    assert_eq!((composer.as_deref(), tip(&h)), (Some("Keep me"), true), "the typed note stays and the arrow waits");
+
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 0, width: 300.0, height: 200.0 }));
+    assert!(!tip(&h), "its page moved");
+    h.run_steps(3);
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    undo(&mut h);
+    assert!(!tip(&h), "undone, another page has its place");
+    h.run_steps(3);
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1] }));
+    assert!(!tip(&h), "the pages were reversed");
+
+    // A press held while the pages change is no click.
+    h.run_steps(3);
+    let p = at(&h, 40.0, 40.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Primary, pressed, modifiers: egui::Modifiers::NONE });
+        h.run_steps(1);
+        if pressed {
+            assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1] }));
+        }
+    }
+    assert!(!tip(&h), "pressed on another page than it was let go on");
+
+    h.set_option("quick", "callout").unwrap();
+    click_pt(&mut h, (40.0, 40.0));
+    assert!(tip(&h));
+    h.state_mut().views[0].organize = true;
+    for tool in ["select", "callout"] {
+        h.set_option("quick", tool).unwrap();
+        h.run_steps(2);
+    }
+    assert!(!tip(&h), "the tool changed while organizing");
+}
+
+/// Reversing, duplicating and inserting pages keep the text being typed for a new comment.
+#[test]
+fn page_edits_keep_a_typed_comment() {
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "note").unwrap());
+    click_pt(&mut h, (200.0, 160.0));
+    h.get_by_label("Add a comment").type_text("Keep me");
+    h.run_steps(2);
+    let ctx = h.ctx.clone();
+    for at in [1, 2] {
+        assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::InsertBlankPage { at, width: 300.0, height: 200.0 }));
+    }
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![1, 2] }));
+    let typed = |h: &Harness<'static, PdfCraftApp>| h.state().views[0].session.comments.composer.as_ref().map(|c| (c.page, c.text.clone()));
+    assert_eq!(typed(&h), Some((0, "Keep me".to_owned())), "on a page before them");
+    h.state_mut().views[0].session.comments.composer.as_mut().unwrap().page = 1;
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::ReversePages { pages: vec![0, 1, 2] }));
+    assert_eq!(typed(&h), Some((1, "Keep me".to_owned())), "on the middle one");
+    assert!(h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DuplicatePages { pages: vec![0], at: None }));
+    assert_eq!(typed(&h).map(|(_, text)| text).as_deref(), Some("Keep me"), "with a page duplicated before it");
+}

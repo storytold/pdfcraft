@@ -1,17 +1,18 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::{CancelReason, Cursor, CursorIcon, EditEvent, PointerButton, PressPhase};
 use craft::keymap::Mods;
+use craft::review::annotate::{AnnotationHandle, AnnotationHit, hit};
 use craft::review::ui::annotate::{
     AnnotateTool, AnnotateWords, DrawOptions, EmptyPress, EraseMode, FarNudge, HandlesWhileDrawing, InkStrokes, MarkupPress, OpenOn, SelectOptions,
     ToggleMods,
 };
 use craft::review::{Annotation as Marked, AnnotationEdit, AnnotationKind, AnnotationTool, ShiftLock};
 use craft::ui::canvas::{CanvasTool, ToolAccess, ToolAction, ToolClaims, ToolContext, ToolKey, ToolPath, ToolPointer};
-use craft::ui::primitives::Draw;
+use craft::ui::primitives::{Draw, PaintShape, StrokeWidth};
 use egui::Pos2;
 
 use super::bridge::{self, PageMap};
-use super::state::{Composer, ComposerKind, PageCx};
+use super::state::{CalloutClicks, Composer, ComposerKind, PageCx};
 use super::{CommentPrefs, CommentTool, CommentView, DocInfo, Edit, MAX_LINE_WIDTH, QuickTool};
 use crate::canvas::page_parts::{Owner, PagePress};
 use crate::canvas::{PageGeometry, PageSession};
@@ -51,7 +52,11 @@ pub(crate) struct CommentsTool<'a> {
     hidden: bool,
     caret: Option<CaretSnap>,
     image_aspect: Option<(craft::review::AnnotationId, f64)>,
+    callout: Option<(&'a mut CalloutClicks, &'a mut Option<Composer>)>,
 }
+
+/// A drag shorter than this, in page units, draws no callout: it is a click, which points or places one.
+const CALLOUT_CLICK: f64 = 8.0;
 
 impl<'a> CommentsTool<'a> {
     /// The tool over `annotate` (kept in `CommentView::tool`, so a gesture lasts across passes), the paste slot, the
@@ -72,6 +77,7 @@ impl<'a> CommentsTool<'a> {
             hidden: false,
             caret: None,
             image_aspect: None,
+            callout: None,
         }
     }
 
@@ -119,6 +125,52 @@ impl<'a> CommentsTool<'a> {
         self
     }
 
+    /// The callout being placed by clicks, and the composer its text is typed in.
+    pub(crate) fn callout(mut self, clicks: &'a mut CalloutClicks, composer: &'a mut Option<Composer>) -> Self {
+        self.callout = Some((clicks, composer));
+        self
+    }
+
+    /// Whether the Callout tool is in use and may add one.
+    fn calling_out(&self) -> bool {
+        self.quick == QuickTool::Comment(CommentTool::Callout) && self.allowed
+    }
+
+    /// The Callout tool's press let go at `at`: a click points the arrow, or with the arrow pointed places the box and
+    /// opens its text. A drag draws the whole callout in the annotation tool.
+    fn callout_click(&mut self, at: Pos2) {
+        let Some(from) = self.callout.as_mut().and_then(|(clicks, _)| clicks.press.take()) else { return };
+        // The page pressed on, as the annotation tool reads a drag: the release may slip off it.
+        let page = self.page_under(from);
+        let map = &self.map;
+        let Some((clicks, composer)) = self.callout.as_mut() else { return };
+        let doc = |page: usize, p: Pos2| map.to_page(page, Point::new(f64::from(p.x), f64::from(p.y)));
+        let far = |a: Option<Point>, b: Option<Point>| a.zip(b).is_some_and(|(a, b)| (a - b).hypot() >= CALLOUT_CLICK);
+        let tip = clicks.tip.take();
+        let Some(page) = page else { return };
+        if far(doc(page, from), doc(page, at)) {
+            return;
+        }
+        let Some(point) = doc(page, from) else { return };
+        let user = map.to_user(page, point);
+        match tip {
+            Some((tip_page, tip)) if tip_page == page && far(Some(map.to_doc(page, tip)), Some(point)) => {
+                // Text typed for another comment isn't lost to this one: the arrow waits until it is posted or cancelled.
+                if composer.as_ref().is_some_and(|c| !c.text.trim().is_empty()) {
+                    clicks.tip = Some((tip_page, tip));
+                    if let Some(notice) = self.notice.as_deref_mut() {
+                        *notice = Some(tl!("Post or cancel the comment you are typing first."));
+                    }
+                    return;
+                }
+                **composer = Some(Composer { page, at: user, kind: ComposerKind::Callout { point: tip }, text: String::new(), focus: true });
+                self.annotate.selected.clear();
+            }
+            // The first click, or another on the arrow point or on another page: it points there.
+            _ => clicks.tip = Some((page, user)),
+        }
+    }
+
     /// The caret tool's snap to the text under the pointer.
     // PLAN: assumed pdf-comments-w7 supplies the snap over `geometry::snapped_caret` and the page's text.
     pub(crate) fn caret_snap(mut self, snap: impl Fn(Point) -> Option<(Point, f64)> + Send + 'static) -> Self {
@@ -128,6 +180,26 @@ impl<'a> CommentsTool<'a> {
 
     fn page_under(&self, at: Pos2) -> Option<usize> {
         self.map.page_at(Point::new(f64::from(at.x), f64::from(at.y)))
+    }
+
+    /// Whether `at` is on a box handle of the selected comment, which a drawing tool's press takes first.
+    fn on_handle(&self, at: Pos2, cx: &ToolContext<'_>) -> bool {
+        let Some(at) = self.map.to_page(self.annotate.page, Point::new(f64::from(at.x), f64::from(at.y))) else { return false };
+        let (slop, icon) = (self.map.doc_len(cx.slop), self.map.doc_len(cx.icon_side()));
+        matches!(hit(&self.annotate.annotations, &self.annotate.selected, at, slop, icon), Some(AnnotationHit::Handle(_, AnnotationHandle::Box(..))))
+    }
+
+    /// A pointed arrow waiting for its box: its point, and a line to the pointer.
+    fn paint_callout_tip(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
+        let Some((page, tip)) = self.callout.as_ref().and_then(|(clicks, _)| clicks.tip) else { return };
+        let (Some(style), Some(tip)) = (cx.style(), self.map.to_screen(page, self.map.to_doc(page, tip))) else { return };
+        let line = style.color(style.tokens.color.overlay.line);
+        let mark = egui::Rect::from_center_size(tip, egui::Vec2::splat(style.tokens.size.handle.md));
+        let corners = vec![mark.left_top(), mark.right_top(), mark.right_bottom(), mark.left_bottom()];
+        draw.stroke(&PaintShape::Polygon(corners), StrokeWidth::Thin, line);
+        if let Some(pointer) = cx.pointer.filter(|p| self.page_under(p.pos) == Some(page)) {
+            draw.stroke(&PaintShape::Path(vec![tip, pointer.pos]), StrokeWidth::Medium, line);
+        }
     }
 
     /// Whether the annotation tool holds the gesture, as it took the press or is clicking out a shape: the drag,
@@ -266,8 +338,15 @@ impl CanvasTool for CommentsTool<'_> {
             self.annotate.page = page;
             self.annotate.annotations = if self.hidden { Vec::new() } else { self.annotations(page) };
         }
+        let on_handle = self.calling_out() && self.on_handle(pointer.pos, cx);
         let action = self.annotate.press(pointer, cx);
         *self.pressed = action != ToolAction::Ignored;
+        if self.calling_out()
+            && let Some((clicks, _)) = self.callout.as_mut()
+        {
+            let takes = action != ToolAction::Ignored && pointer.button == PointerButton::Primary && !on_handle;
+            clicks.press = takes.then_some(pointer.pos);
+        }
         // A press on no comment passes through to the tool beneath (`EmptyPress::PassThrough`): it leaves the comments
         // selected only while Shift or Cmd adds to the selection. A press that began off the pages is no page's and
         // leaves them selected.
@@ -299,6 +378,7 @@ impl CanvasTool for CommentsTool<'_> {
     fn release(&mut self, pointer: &ToolPointer, cx: &mut ToolContext<'_>) {
         if self.annotating() {
             self.annotate.release(pointer, cx);
+            self.callout_click(pointer.pos);
         } else if let Some(beneath) = self.beneath.as_mut() {
             beneath.release(pointer, cx);
         }
@@ -315,6 +395,9 @@ impl CanvasTool for CommentsTool<'_> {
     fn cancel(&mut self, reason: CancelReason, cx: &mut ToolContext<'_>) {
         if self.annotating() {
             self.annotate.cancel(reason, cx);
+            if let Some((clicks, _)) = self.callout.as_mut() {
+                clicks.press = None;
+            }
         } else if let Some(beneath) = self.beneath.as_mut() {
             beneath.cancel(reason, cx);
         }
@@ -336,6 +419,13 @@ impl CanvasTool for CommentsTool<'_> {
             }
             if !self.annotate.drawing().is_empty() {
                 self.annotate.cancel_drawing();
+                // The press being held is cancelled with it: its release must not point or place.
+                if let Some((clicks, _)) = self.callout.as_mut() {
+                    clicks.press = None;
+                }
+                return true;
+            }
+            if self.callout.as_mut().is_some_and(|(clicks, _)| clicks.tip.take().is_some()) {
                 return true;
             }
             if !self.annotate.selected.is_empty() {
@@ -379,11 +469,15 @@ impl CanvasTool for CommentsTool<'_> {
     }
 
     fn access(&self, cx: &ToolContext<'_>) -> Option<ToolAccess> {
+        if self.callout.as_ref().is_some_and(|(clicks, _)| clicks.tip.is_some()) {
+            return Some(ToolAccess::new(tl!("Callout")).description(tl!("Click where its text box goes.")));
+        }
         self.annotate.access(cx)
     }
 
     fn paint(&self, draw: &Draw<'_>, cx: &ToolContext<'_>) {
         self.annotate.paint(draw, cx);
+        self.paint_callout_tip(draw, cx);
         if let (Some(paste), Some(pointer)) = (self.paste.as_ref(), cx.pointer)
             && let Some(page) = self.page_under(pointer.pos)
         {
