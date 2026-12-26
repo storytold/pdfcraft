@@ -270,3 +270,18 @@ fn output_preview_takes_a_simulation_profile_from_a_file_inside_the_root() {
     }
     let _ = std::fs::remove_dir_all(&base);
 }
+
+#[test]
+fn a_batch_step_that_asks_for_an_image_is_refused_before_anything_runs() {
+    let dir = tmp("output-preview-batch");
+    std::fs::write(dir.join("inks.pdf"), output_preview_pdf()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inks.pdf" }))["doc"].as_u64().unwrap();
+    let step = |image: &str| json!({ "id": "prepress.output_preview", "params": { "doc": doc, "page": 1, "image": image } });
+    for image in ["composite", "plate"] {
+        let err = a.call("command_batch", &json!({ "steps": [step("none"), step(image)] })).unwrap_err();
+        assert!(matches!(&err, ToolError::InvalidArgs(m) if m.contains("image")), "{image}: {err}");
+    }
+    let r = ok(&mut a, "command_batch", json!({ "steps": [step("none")] }));
+    assert_eq!((r["completed"].as_u64(), r["failed"].as_u64()), (Some(1), Some(0)), "{r}");
+}

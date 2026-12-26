@@ -28,6 +28,7 @@ use egui::Ui;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
+use super::dock_room::{HARD_FLOOR, dock_room, fit_columns};
 use crate::{LeftPanel, Mode, PdfCraftApp, RightPanel};
 
 /// Deepest split tree the old layout migration walks; the old renderer allowed far fewer.
@@ -242,10 +243,18 @@ fn active_side_tab(workspace: &Workspace<PanelId>) -> Option<PanelId> {
 /// page text. A toolbar the user has dragged elsewhere (not in the strip the pane's edge defines) stays where it is.
 fn keep_toolbar_in_the_margin(app: &mut PdfCraftApp) {
     let open = app.dock.layout().contains(&PanelId::Tools);
+    // Only a pane at the start edge moves the page area's left edge; a closed pane is no longer in the layout, so the
+    // edge it had while open is remembered.
+    if open {
+        app.toolbar_tools_at_start = edge_of(&app.dock, PanelId::Tools) == Some(DockEdge::Start);
+    }
     if open == app.toolbar_tools_open {
         return;
     }
     app.toolbar_tools_open = open;
+    if !app.toolbar_tools_at_start {
+        return;
+    }
     let Some(rect) = toolbar_rect(&app.dock) else { return };
     let x = rect.min.x;
     let target = if open {
@@ -290,7 +299,16 @@ fn keep_toolbar_beside_the_page_edge(app: &mut PdfCraftApp, columns: &[(PanelId,
         return false;
     }
     let beside = placed >= before - 1.0 && placed < before + rect.width();
-    let target = if beside { placed + moved } else { rect.left() };
+    // A toolbar dragged further into the page than one toolbar width stays put while the edge is still left of it, but one
+    // the moving edge has passed would end up over the pane: it goes just past the new edge, as `settle_a_restored_toolbar` does.
+    let passed = placed >= before - 1.0 && placed < edge && rect.left() < edge;
+    let target = if beside {
+        placed + moved
+    } else if passed {
+        edge + TOOLBAR_INSET
+    } else {
+        rect.left()
+    };
     app.toolbar_margin = Some((edge, target));
     if (target - rect.left()).abs() < 0.5 {
         return false;
@@ -402,6 +420,7 @@ fn fit_tools_to_window(app: &mut PdfCraftApp, ui: &Ui) {
     if Arc::make_mut(&mut app.dock).apply(Action::resize_column(PanelId::Tools, width), false, permissions).is_ok() {
         app.default_tools_width = width;
         if app.toolbar_tools_open
+            && edge == DockEdge::Start
             && let Some(rect) = toolbar_rect(&app.dock)
             && (rect.left() - previous - TOOLBAR_INSET).abs() <= 1.0
         {
@@ -538,6 +557,23 @@ pub(crate) struct DockSpecs {
     toolbar_body_height: Option<f32>,
     /// The page area's title.
     document_title: String,
+    /// The least widths the page area and each panel keep in the window ([`dock_room`]).
+    page_min_width: f32,
+    panel_min_width: f32,
+    /// The widest a panel's column may draw when the open columns and the page's least width do not fit the window.
+    /// The stored widths stay as they are, so the columns widen again with the window.
+    fit_max_width: Vec<(&'static str, f32)>,
+}
+
+impl DockSpecs {
+    /// The width limits of a Tools or side panel.
+    fn panel_limits(&self, panel: &PanelId) -> SizeLimits {
+        let min = egui::vec2(self.panel_min_width, 0.0);
+        match self.fit_max_width.iter().find(|(fitted, _)| *fitted == panel.name()) {
+            Some((_, max)) => SizeLimits::new(egui::vec2(min.x.min(*max), 0.0), egui::vec2(*max, SizeLimits::BOUND)),
+            None => SizeLimits::at_least(min),
+        }
+    }
 }
 
 impl DockSpecs {
@@ -568,6 +604,9 @@ impl DockSpecs {
             toolbar_cells: crate::hotbar::rail_cells(app),
             toolbar_body_height: None,
             document_title: crate::i18n::t("Document").to_owned(),
+            page_min_width: 0.0,
+            panel_min_width: 0.0,
+            fit_max_width: Vec::new(),
         }
     }
 }
@@ -582,16 +621,22 @@ impl PanelSpecs<PanelId> for DockSpecs {
                     None => spec,
                 }
             }
-            PanelId::Document => PanelSpec::new(self.document_title.clone()).canvas(),
+            PanelId::Document => {
+                PanelSpec::new(self.document_title.clone()).canvas().limits(SizeLimits::at_least(egui::vec2(self.page_min_width, 0.0)))
+            }
             PanelId::Tools => {
                 let spec =
                     PanelSpec::new(self.tools_title.clone()).command(CommandRef::with_params(crate::menus::PANEL, json!({ "panel": panel.name() })));
+                let spec = spec.limits(self.panel_limits(panel));
                 if self.tools_footer { spec.footer() } else { spec }
             }
             side => {
                 let label = SIDE.iter().position(|p| p == side).and_then(|i| self.side_labels.get(i)).cloned().unwrap_or_default();
                 let icon = side.side().map_or("", side_icon);
-                let mut spec = PanelSpec::new(label).icon(IconSpec::svg(IconId::new(icon))).command(crate::menus::panel_command(panel.name()));
+                let mut spec = PanelSpec::new(label)
+                    .icon(IconSpec::svg(IconId::new(icon)))
+                    .command(crate::menus::panel_command(panel.name()))
+                    .limits(self.panel_limits(panel));
                 let count = match side {
                     PanelId::Comments => self.comments,
                     PanelId::Layers => self.listed_layers,
@@ -613,9 +658,63 @@ impl PanelSpecs<PanelId> for DockSpecs {
     }
 }
 
+/// The widest each open resizable column may draw so the open columns and the page's least width fit the window:
+/// the page's resulting least width and the limits of columns that must give way. A column is cut below its panel's
+/// least width, down to a hard floor, before the page gives up its least width. The limits are empty when everything fits.
+fn fit_max_widths(app: &PdfCraftApp, ui: &Ui, specs: &DockSpecs, shown: &dyn Fn(&PanelId) -> bool) -> (f32, Vec<(&'static str, f32)>) {
+    let sizes = DockSizes::of_scope(ui);
+    let spec = |panel: &PanelId| specs.spec(panel);
+    // The room the columns share, and what the columns that keep their width take of it.
+    let mut available = ui.available_width() - specs.page_min_width;
+    let mut resizable: Vec<(Vec<PanelId>, f32)> = Vec::new();
+    let mut columns: Vec<(f32, f32, f32)> = Vec::new();
+    for edge in [DockEdge::Start, DockEdge::End] {
+        let docked = dock_columns(&app.dock, edge);
+        let mut open = false;
+        for (at, (column, (width, floor))) in docked.iter().zip(sizes.natural(docked, &spec)).enumerate() {
+            if !column.panels().any(shown) {
+                continue;
+            }
+            open = true;
+            let Some(floor) = floor else {
+                available -= width;
+                continue;
+            };
+            // A column that collapses shows a rail of its icons beside it, which the dock lays out as well.
+            let rail =
+                if !column.iconic && column.panels().all(|panel| permissions(panel).collapses) { sizes.iconic_width(column, &spec) } else { 0.0 };
+            let around = rail + sizes.card_inset(at, column, &spec);
+            resizable.push((column.panels().copied().collect(), around));
+            columns.push((width + rail, floor + rail, HARD_FLOOR + around));
+        }
+        if open {
+            available -= sizes.dock_gap;
+        }
+    }
+    // The page's least width yields last: only when the panels cut to their hard floors still do not fit.
+    let fitted = fit_columns(available, &columns);
+    let fitted_width = fitted.iter().sum::<f32>();
+    let page_min_width = if fitted_width > available { (available + specs.page_min_width - fitted_width).max(0.0) } else { specs.page_min_width };
+    let mut limits = Vec::new();
+    for (((panels, around), (width, ..)), fitted) in resizable.into_iter().zip(columns).zip(fitted) {
+        if fitted < width - 0.5 {
+            limits.extend(panels.into_iter().map(|panel| (panel.name(), (fitted - around).floor().max(0.0))));
+        }
+    }
+    (page_min_width, limits)
+}
+
 /// Reads the specs' inputs from the app, moving the specs' revision only when one changed.
-fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui) {
+fn refresh_specs(app: &mut PdfCraftApp, ui: &Ui, shown: &dyn Fn(&PanelId) -> bool) {
     let mut specs = DockSpecs::of(app);
+    // Fit the panels before giving up any of the page's least width.
+    let room = dock_room(ui.available_width(), DockSizes::of_scope(ui).column);
+    specs.page_min_width = room.page;
+    specs.panel_min_width = room.panel;
+    (specs.page_min_width, specs.fit_max_width) = fit_max_widths(app, ui, &specs, shown);
+    if specs.fit_max_width.is_empty() {
+        specs.panel_min_width = 0.0;
+    }
     let layout = app.dock.layout();
     if let Some(PanelPlace::Node(path)) = layout.place(&PanelId::Toolbar)
         && let Some((_, parent)) = path.split_last()
@@ -670,6 +769,13 @@ impl DockPanels<PanelId> for Panels<'_> {
                 if self.app.hotbar.layout_width != Some(rect.width()) {
                     self.app.hotbar.layout_width = Some(rect.width());
                     ui.ctx().request_repaint();
+                }
+                // The floating frame rounds surfaces that reach its bottom edge. Put
+                // any spare height above the rail so its square fill cannot peek
+                // through the lower corners of the window (#10267).
+                if toolbar_rect(&self.app.dock).is_some() {
+                    let height = crate::hotbar::measure_rail(self.app, ui, rect.width());
+                    ui.add_space((rect.height() - height).max(0.0));
                 }
                 crate::hotbar::show_rail(self.app, ui);
                 Some(rect.height())
@@ -754,8 +860,10 @@ fn document_view(app: &mut PdfCraftApp, ui: &mut Ui, rect: egui::Rect) {
             }
         }
     } else if app.ocr_verify.open {
+        crate::canvas::release_output_previews(app);
         crate::ocr_verify::show(app, ui);
     } else if app.mode == Mode::AllTools && app.all_tools_full && !app.hidden_interface().window_ui {
+        crate::canvas::release_output_previews(app);
         crate::all_tools_ui::show(app, ui);
     } else {
         crate::panes::page_area(app, ui);
@@ -801,7 +909,6 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
     if toolbar {
         restore_toolbar_steps(app, ui);
     }
-    refresh_specs(app, ui);
     let workspace = Arc::clone(&app.dock);
     // The rail lists the Accessibility Checker once the document has a report, and Search, Compare and Output preview only while
     // they show; their commands open them.
@@ -824,6 +931,7 @@ pub fn dock(app: &mut PdfCraftApp, ui: &mut Ui) {
         PanelId::Tools => !read && !expanded,
         _ => active && !expanded && listed(panel),
     };
+    refresh_specs(app, ui, &shown);
     // A reset places the toolbar by the page's edge on a pass that shows the toolbar and the Tools pane: a document that
     // hides the window controls hides the pane and the rail, and the toolbar would be placed over the pane once F8
     // brings them back.
@@ -1574,8 +1682,73 @@ mod tests {
         assert!(toolbar_x(&open) > open.state().default_tools_width, "the default arrangement keeps the toolbar beside the Tools pane");
     }
 
+    /// A toolbar dragged further into the page than one toolbar width, which the page edge then moves past, is put just
+    /// past the new edge instead of staying over the Tools pane.
+    #[test]
+    fn a_toolbar_the_page_edge_moves_past_ends_beside_the_edge() {
+        let mut h = harness(|_| {});
+        let rect = toolbar_rect(&h.state().dock).expect("a floating toolbar");
+        move_toolbar(h.state_mut(), rect.translate(egui::vec2(340.0 - rect.left(), 0.0)));
+        h.state_mut().toolbar_margin = Some((282.0, 340.0));
+        let area = egui::Rect::from_min_max(egui::pos2(0.0, 80.0), egui::pos2(1400.0, 900.0));
+        let tools = [(PanelId::Tools, egui::Rect::from_min_max(egui::pos2(322.0, 80.0), egui::pos2(594.0, 900.0)))];
+        keep_toolbar_beside_the_page_edge(h.state_mut(), &tools, Some(area), false);
+        assert!(toolbar_x(&h) >= 594.0, "the edge moved to 594 and the toolbar is at {}", toolbar_x(&h));
+    }
+
+    /// Closing and reopening Tools preserves a toolbar dragged farther into the page than its edge-following strip.
+    #[test]
+    fn closing_and_reopening_start_tools_preserves_a_dragged_toolbar() {
+        let mut h = harness(|_| {});
+        let rect = toolbar_rect(&h.state().dock).expect("a floating toolbar");
+        move_toolbar(h.state_mut(), rect.translate(egui::vec2(rect.width() * 2.0, 0.0)));
+        h.run_steps(4);
+        let placed = toolbar_x(&h);
+        h.state_mut().set_left_open(false);
+        h.run_steps(4);
+        assert!(toolbar_x(&h) < placed - 0.5, "closing Start Tools moves the toolbar with the page edge");
+        h.state_mut().set_left_open(true);
+        h.run_steps(4);
+        assert!((toolbar_x(&h) - placed).abs() < 0.5, "reopening Tools moved the dragged toolbar from {placed} to {}", toolbar_x(&h));
+    }
+
+    /// Closing and opening a Tools pane docked at the end edge does not move the page area's left edge, so it leaves
+    /// the toolbar where it is.
+    #[test]
+    fn closing_tools_at_the_end_edge_leaves_the_toolbar_alone() {
+        let mut h = harness(|app| {
+            command(app, false, &json!({"panel": "tools", "edge": "right"})).unwrap();
+        });
+        h.run_steps(4);
+        let before = toolbar_x(&h);
+        h.state_mut().set_left_open(false);
+        h.run_steps(4);
+        assert_eq!(toolbar_x(&h), before, "closing Tools moved the toolbar");
+        h.state_mut().set_left_open(true);
+        h.run_steps(4);
+        assert_eq!(toolbar_x(&h), before, "opening Tools moved the toolbar");
+    }
+
     fn tools_x(h: &Harness<'static, PdfCraftApp>) -> f32 {
         h.get_by_label("Expand all tools").rect().center().x
+    }
+
+    /// Launching from a saved closed-Tools layout is not a new close action: the saved toolbar position stays put.
+    #[test]
+    fn launching_with_tools_closed_preserves_the_saved_toolbar_position() {
+        let mut saved = harness(|app| app.set_left_open(false));
+        let rect = toolbar_rect(&saved.state().dock).expect("a floating toolbar");
+        move_toolbar(saved.state_mut(), rect.translate(egui::vec2(600.0 - rect.left(), 0.0)));
+        saved.run_steps(4);
+        let placed = toolbar_x(&saved);
+        let snapshot = saved.state().settings_snapshot();
+        let restored = harness(move |app| app.apply_settings(&snapshot));
+        assert!(!restored.state().dock.layout().contains(&PanelId::Tools), "Tools stays closed on launch");
+        assert!(
+            (toolbar_x(&restored) - placed).abs() < 0.5,
+            "restoring closed Tools moved the saved toolbar from {placed} to {}",
+            toolbar_x(&restored)
+        );
     }
 
     /// A panel moved to the other edge is there again in a new app restored from the saved settings.

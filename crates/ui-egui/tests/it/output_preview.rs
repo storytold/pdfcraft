@@ -31,6 +31,11 @@ fn pdf(catalog: &str, extra: &[Vec<u8>]) -> Vec<u8> {
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
     ];
     objs.extend_from_slice(extra);
+    write_pdf(&objs)
+}
+
+/// A file of `objs`, numbered from 1, the first its catalog.
+fn write_pdf(objs: &[Vec<u8>]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -131,6 +136,24 @@ fn a_separation_does_not_keep_the_view_busy_behind_organize_pages() {
     h.state_mut().views[0].organize = true;
     let idle = support::step_until(&mut h, |h| !h.state().render_pending());
     assert!(idle, "Organize pages shows no page: nothing waits on its separation");
+}
+
+/// Switches the open document's screen to one that runs no canvas, with a separation under way.
+fn separation_then_screen_without_a_canvas(switch: impl FnOnce(&mut Harness<'static, PdfCraftApp>)) -> bool {
+    let mut h = harness_with(fixture());
+    assert!(h.execute("prepress.output_preview"));
+    h.run_steps(1);
+    assert!(h.state().render_pending(), "the page separation is under way");
+    switch(&mut h);
+    support::step_until(&mut h, |h| !h.state().render_pending())
+}
+
+#[test]
+fn a_separation_does_not_keep_the_view_busy_behind_ocr_verify() {
+    assert!(
+        separation_then_screen_without_a_canvas(|h| h.state_mut().ocr_verify.open = true),
+        "no page is shown, so nothing waits on the separation"
+    );
 }
 
 #[test]
@@ -287,4 +310,49 @@ fn output_preview_refuses_a_file_that_is_not_a_cmyk_profile() {
     h.get_by_label("Load simulation profile…").click();
     wait(&mut h, None, "the refusal", |h| h.query_all_by_label_contains("Couldn't use notes.icc").next().is_some());
     assert_eq!(count(&h, "Profile file: notes.icc"), 0);
+}
+
+/// A document of `n` identical pages (300 x 400 pt, solid black), each with its own content stream.
+fn pages_pdf(n: usize) -> Vec<u8> {
+    let content = "0 0 0 1 k 0 0 300 400 re f";
+    let kids: String = (0..n).map(|i| format!("{} 0 R ", 3 + 2 * i)).collect();
+    let mut objs: Vec<Vec<u8>> =
+        vec![b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(), format!("<< /Type /Pages /Kids [{kids}] /Count {n} >>").into_bytes()];
+    for i in 0..n {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents {} 0 R >>", 4 + 2 * i).into_bytes());
+        objs.push(format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes());
+    }
+    write_pdf(&objs)
+}
+
+/// The pages whose separated composite is held as a texture.
+fn textured(h: &Harness<'static, PdfCraftApp>) -> Vec<usize> {
+    let mut pages: Vec<usize> =
+        h.ctx.tex_manager().read().allocated().filter_map(|(_, meta)| meta.name.strip_prefix("output-preview-")?.parse().ok()).collect();
+    pages.sort_unstable();
+    pages
+}
+
+/// Two pages show at once (continuous scroll): the pointer over one keeps both separated, and moving it between
+/// them does not drop either.
+#[test]
+fn the_pointer_over_one_page_keeps_every_visible_page_separated() {
+    let mut h = harness_with(pages_pdf(3));
+    h.state_mut().set_option(&egui::Context::default(), "zoom", "60").unwrap();
+    assert!(h.execute("prepress.output_preview"));
+    h.run_steps(3);
+    let shown: Vec<usize> = h.state().views[0].visible_page_rects().iter().map(|(p, _)| *p).collect();
+    assert!(shown.len() >= 2, "two pages show: {shown:?}");
+    let both = [shown[0], shown[1]];
+    wait(&mut h, None, "both pages separated", |h| both.iter().all(|p| textured(h).contains(p)));
+    for page in [both[0], both[1], both[0]] {
+        let p = h.state().views[0].page_screen_rect(page).unwrap().center();
+        for _ in 0..15 {
+            h.hover_at(p);
+            h.step();
+            for want in both {
+                assert!(textured(&h).contains(&want), "page {want} lost its separation with the pointer on page {page}: {:?}", textured(&h));
+            }
+        }
+    }
 }

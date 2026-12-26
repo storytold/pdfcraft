@@ -78,6 +78,8 @@ pub(crate) struct OutputPreview {
     /// The ink coverage under the pointer, read by the page's painter (which only borrows the view): (page, coverage).
     hover: Mutex<Option<(usize, Coverage)>>,
     open: bool,
+    /// The pages the canvas last reported on screen.
+    last_on_screen: Vec<usize>,
     /// The egui frame this view was last prepared in.
     seen: u64,
 }
@@ -96,6 +98,7 @@ impl Default for OutputPreview {
             serial: 0,
             hover: Mutex::new(None),
             open: false,
+            last_on_screen: Vec::new(),
             seen: 0,
         }
     }
@@ -121,8 +124,16 @@ impl OutputPreview {
 
     /// Drop the separations and textures, keeping the panel's settings.
     pub(crate) fn release(&mut self) {
+        self.last_on_screen.clear();
+        self.drop_separations();
+    }
+
+    /// Drop the separations and what works on them; the document or the overprint setting changed, not what shows.
+    fn drop_separations(&mut self) {
         self.pages.clear();
         self.cancel();
+        // A separation that finished before the cancel waits to be taken; nothing will take it from a hidden panel.
+        while self.queue.as_ref().and_then(|q| q.try_recv()).is_some() {}
         self.clear_hover();
     }
 
@@ -178,6 +189,18 @@ impl OutputPreview {
         s.inks.iter().map(|ink| !self.hidden.contains(ink.name())).collect()
     }
 
+    /// The pages to keep: the current one, then those on screen. `PageView` reports no pages in a pass whose canvas
+    /// body did not run (or while no page overlaps the view), so the last answer stands until it reports pages again;
+    /// at most `KEEP` pages are held either way.
+    fn wanted(&mut self, current: usize, on_screen: &[usize]) -> Vec<usize> {
+        if !on_screen.is_empty() {
+            self.last_on_screen = on_screen.to_vec();
+        }
+        let mut wanted: Vec<usize> = std::iter::once(current).chain(self.last_on_screen.iter().copied().filter(|p| *p != current)).collect();
+        wanted.truncate(KEEP);
+        wanted
+    }
+
     /// Once per frame: take what the worker finished, give the pages their textures, and start separating the next page
     /// wanted (the current one first).
     pub(crate) fn prepare(&mut self, ctx: &egui::Context, frame: &Frame<'_>) {
@@ -188,8 +211,7 @@ impl OutputPreview {
             return;
         }
         let source = Source { display: Arc::as_ptr(&frame.doc.display) as usize, generation: frame.doc.edit_generation(), overprint: self.overprint };
-        let mut wanted: Vec<usize> = std::iter::once(frame.current).chain(frame.on_screen.iter().copied().filter(|p| *p != frame.current)).collect();
-        wanted.truncate(KEEP);
+        let wanted = self.wanted(frame.current, frame.on_screen);
         // The Web build has no worker lanes: the owner runs the waiting job, one a pass.
         self.advance(source, &wanted, usize::from(cfg!(target_arch = "wasm32")));
         if self.running.is_none()
@@ -203,20 +225,26 @@ impl OutputPreview {
         }
     }
 
-    /// Drop what is no longer wanted, then run up to `inline` waiting jobs here and take what finished. Dropping comes
-    /// first, so a job for a page the reader has left is cancelled instead of run.
+    /// Run up to `inline` waiting jobs here, unless the one waiting is for a page or a document state nobody wants any
+    /// more, which is dropped first; then take what finished and drop what is no longer wanted.
     fn advance(&mut self, source: Source, wanted: &[usize], inline: usize) {
+        if inline > 0
+            && let Some(queue) = &self.queue
+        {
+            if running_fate(self.running, source, wanted) == Fate::Keep {
+                queue.run_inline(inline);
+            } else {
+                queue.reprioritize(|_, _| None);
+            }
+        }
+        self.take_finished();
         self.pages.retain(|page, entry| wanted.contains(page) && entry.source == source);
         match running_fate(self.running, source, wanted) {
             Fate::Keep => {}
-            Fate::Release => self.release(),
+            Fate::Release => self.drop_separations(),
             // Scrolled away: the page in view does not wait behind a page nobody shows.
             Fate::Cancel => self.cancel(),
         }
-        if let Some(queue) = &self.queue {
-            queue.run_inline(inline);
-        }
-        self.take_finished();
     }
 
     fn take_finished(&mut self) {
@@ -333,6 +361,17 @@ mod tests {
     }
 
     #[test]
+    fn releasing_drops_a_separation_that_finished_untaken() {
+        let jobs = Arc::new(craft::host::ManualJobs::new());
+        let queue = JobQueue::new(jobs, Wake::none(), QueueOptions::default());
+        queue.submit(1, Priority::VISIBLE, |_| Err("separated".to_string()));
+        assert_eq!(queue.run_inline(1), 1);
+        let mut view = OutputPreview { queue: Some(queue), ..OutputPreview::default() };
+        view.release();
+        assert!(view.queue.as_ref().and_then(|q| q.try_recv()).is_none(), "the finished separation is not kept for a hidden panel");
+    }
+
+    #[test]
     fn a_separation_for_a_page_no_longer_wanted_is_cancelled() {
         assert_eq!(running_fate(running(0, source()), source(), &[3, 4]), Fate::Cancel);
         assert_eq!(running_fate(running(3, source()), source(), &[3, 4]), Fate::Keep);
@@ -371,6 +410,16 @@ mod tests {
         assert!(reads_at(egui::pos2(300.0, 300.0), page, canvas));
         assert!(!reads_at(egui::pos2(700.0, 300.0), page, canvas), "under the panel, still on the zoomed page");
         assert!(!reads_at(egui::pos2(1200.0, 300.0), page, canvas), "off the page");
+    }
+
+    #[test]
+    fn a_pass_reporting_no_pages_keeps_the_last_ones_until_pages_are_reported_again() {
+        let mut view = OutputPreview::default();
+        assert_eq!(view.wanted(0, &[0, 1, 2]), [0, 1, 2]);
+        for _ in 0..2 {
+            assert_eq!(view.wanted(0, &[]), [0, 1, 2], "such a pass says nothing about what shows");
+        }
+        assert_eq!(view.wanted(5, &[5, 6]), [5, 6], "pages scrolled out of view are let go");
     }
 
     #[test]
