@@ -147,21 +147,23 @@ impl Layouter<'_> {
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
-                .filter(|t| !t.trim().is_empty())
-                .map(|v| match f.ui {
-                    // The display picture (`<format>`) says how the page shows a date; the
-                    // widget's own (`<ui>`) only how it is typed, so it is the fallback.
-                    Ui::DateTimeEdit => Value::Text(iso_to_pattern(
-                        &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
-                        &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
-                    )),
-                    Ui::ChoiceList => Value::Text(labels(&v)),
-                    _ => Value::Text(v.to_string()),
-                });
-            let raw = data_value.as_ref().unwrap_or(&f.value);
-            if let Some(literal) = f.display_literal(raw) {
-                return self.draw_value_text(&Value::Text(literal), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+                .filter(|t| !t.trim().is_empty());
+            if matches!(f.ui, Ui::TextEdit | Ui::NumericEdit) && f.display_picture.is_some() {
+                let raw = data_value.as_ref().map(|value| Value::Text(value.clone()));
+                if let Some(text) = f.display_literal(raw.as_ref().unwrap_or(&f.value)) {
+                    return self.draw_value_text(&Value::Text(text), ui.inset(&f.ui_margin), &fctx.font, &fctx.para, &fctx.som);
+                }
             }
+            let data_value = data_value.map(|v| match f.ui {
+                // The display picture (`<format>`) says how the page shows a date; the
+                // widget's own (`<ui>`) only how it is typed, so it is the fallback.
+                Ui::DateTimeEdit => Value::Text(iso_to_pattern(
+                    &data_to_iso(v.trim(), data_date_letters(f).as_deref()),
+                    &date_pattern(f.display_picture.as_deref().or(f.picture.as_deref())),
+                )),
+                Ui::ChoiceList => Value::Text(labels(&v)),
+                _ => Value::Text(v.to_string()),
+            });
             // A list's default is a saved value. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.ui, &f.value) {
