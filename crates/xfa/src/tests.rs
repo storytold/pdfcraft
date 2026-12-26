@@ -4372,6 +4372,42 @@ fn date_fields_are_shown_through_their_display_picture() {
     assert_eq!(action("none", b"F"), r#"AFDate_FormatEx("dd/mm/yyyy");"#);
 }
 
+#[test]
+fn predefined_date_pictures_show_dates_and_read_edit_alternatives() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="page"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="due" w="3in" h="0.3in"><ui><dateTimeEdit/><picture>date.short{}|date.long{}</picture></ui><value><date>2006-07-01</date></value><format><picture>date.full{}</picture></format></field>
+ <field name="bound" w="3in" h="0.3in"><ui><dateTimeEdit/><picture>date(en_US){YYYYMMDD}</picture></ui><bind><picture>date.medium{}</picture></bind></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><bound>Jul 1, 2006</bound></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let form = layout_xml(xdp).unwrap();
+    let w = widgets(&form.pages[0]);
+    let due = w.iter().find(|w| w.name == "due").unwrap();
+    assert_eq!(due.value.as_deref(), Some("7/1/06"));
+    assert_eq!(due.display_date.as_deref(), Some("dddd, mmmm d, yyyy"));
+    let bound = w.iter().find(|w| w.name == "bound").unwrap();
+    assert_eq!(bound.value.as_deref(), Some("20060701"));
+    let (tpl, _) = crate::parse(xdp).unwrap();
+    assert_eq!(crate::typed_date(&tpl, "form[0].due[0]", "July 1, 2006").as_deref(), Some("7/1/06"));
+    assert_eq!(crate::typed_date(&tpl, "form[0].due[0]", "7/1/06"), None);
+
+    for (clause, shown) in [
+        ("date.short{}", "7/1/06"),
+        ("date.medium{}", "Jul 1, 2006"),
+        ("date.default{}", "Jul 1, 2006"),
+        ("date.long(en_US){}", "July 1, 2006"),
+        ("date.full{}|date.short{}", "Saturday, July 1, 2006"),
+    ] {
+        assert_eq!(crate::formatted_value(clause, "2006-07-01").as_deref(), Some(shown), "{clause}");
+    }
+    for unsupported in ["date.short(fr_FR){}", "date.unknown{}", "date.short{YYYY}", "date.medium{}garbage"] {
+        assert_eq!(crate::formatted_value(unsupported, "2006-07-01"), None, "{unsupported}");
+    }
+}
+
 /// A date field with a format action but no keystroke action (as another tool may lay one out)
 /// keeps its data in the format action's pattern: the date it shows is written to the datasets as
 /// ISO and read back in that pattern, rather than kept as text.

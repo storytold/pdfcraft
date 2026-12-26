@@ -1,7 +1,7 @@
 //! Picture clauses that list alternatives (`date{YYYYMMDD}|date{YYMMDD}`): a date may be typed
 //! by any of them, and is shown, and kept in the field, by the first.
 
-use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, template_field};
+use crate::data::{date_letters, iso_to_pattern, pattern_to_iso, predefined_date_letters, template_field};
 use crate::layout::date_pattern;
 use crate::model::{Template, Ui};
 
@@ -59,6 +59,9 @@ pub fn typed_date(tpl: &Template, som: &str, text: &str) -> Option<String> {
 /// another category (`text{…}`, `num{…}`, `time{…}`) is not, whatever its letters.
 fn is_date_clause(clause: &str) -> bool {
     let clause = clause.trim();
+    if predefined_date_letters(clause).is_some() {
+        return true;
+    }
     match clause.find(['{', '(']) {
         Some(i) => clause.get(..i).is_some_and(|category| category.trim().eq_ignore_ascii_case("date")),
         None => true,

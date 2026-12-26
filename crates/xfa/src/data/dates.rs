@@ -1,10 +1,31 @@
 use super::path::template_field;
 use super::{Field, Template};
 
+/// The built-in en_US date patterns for predefined clauses. A different explicit
+/// locale needs locale data, and an unknown or non-empty named clause isn't one of these.
+pub(crate) fn predefined_date_letters(picture: &str) -> Option<&'static str> {
+    let (category, body) = picture.split('|').next()?.trim().split_once('{')?;
+    if !body.strip_suffix('}')?.trim().is_empty() {
+        return None;
+    }
+    let category = category.trim();
+    let category = category.strip_suffix("(en_US)").unwrap_or(category);
+    match category {
+        "date.short" => Some("m/d/yy"),
+        "date.medium" | "date.default" => Some("mmm d, yyyy"),
+        "date.long" => Some("mmmm d, yyyy"),
+        "date.full" => Some("dddd, mmmm d, yyyy"),
+        _ => None,
+    }
+}
+
 /// The date letters (`yyyy-mm-dd`, `yyyymmdd`) of an XFA date picture clause such as
 /// `date{YYYY-MM-DD}`, or `None` when it has none this reads (empty, or with symbols beyond
 /// years, months, days and separators).
 pub(crate) fn date_letters(picture: &str) -> Option<String> {
+    if picture.trim_start().starts_with("date.") {
+        return predefined_date_letters(picture).map(str::to_owned);
+    }
     let inner = picture
         .find('{')
         .and_then(|a| {
@@ -23,7 +44,12 @@ pub(crate) fn date_letters(picture: &str) -> Option<String> {
 /// year, a month or a day can't hold the date the field shows, so such a field's data keeps
 /// ISO dates.
 pub(crate) fn data_date_letters(f: &Field) -> Option<String> {
-    let letters = f.data_picture.as_deref().and_then(date_letters)?;
+    let picture = f.data_picture.as_deref()?;
+    // Every predefined date pattern contains the complete date, including its month name.
+    if let Some(pattern) = predefined_date_letters(picture) {
+        return Some(pattern.to_owned());
+    }
+    let letters = date_letters(picture)?;
     let tokens = date_tokens(&letters);
     let has = |any: &[&str]| tokens.iter().any(|t| any.contains(&t.as_str()));
     (has(&["yyyy", "yy"]) && has(&["mm", "m"]) && has(&["dd", "d"])).then_some(letters)

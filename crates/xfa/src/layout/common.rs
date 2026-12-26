@@ -1,6 +1,6 @@
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{data_date_letters, data_to_iso, fields_with_ids};
+use crate::data::{data_date_letters, data_to_iso, fields_with_ids, predefined_date_letters};
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
@@ -306,21 +306,25 @@ pub(crate) fn date_pattern(picture: Option<&str>) -> String {
 /// What scripts read as a field's `formattedValue` when its display picture is `picture`: the
 /// ISO date `raw` shown in a date picture (`date{YYYYMMDD}` turns `2026-10-20` into
 /// `20261020`; of several alternatives, the first). `None` for other kinds of picture, for a
-/// clause this can't read or show (month and weekday names) and for a value that isn't an ISO
-/// date: the raw value stands then.
+/// clause this can't read or show and for a value that isn't an ISO date: the raw value stands
+/// then. Predefined date pictures use the built-in en_US patterns.
 pub fn formatted_value(picture: &str, raw: &str) -> Option<String> {
     let first = picture.split('|').next()?.trim();
-    let rest = first.strip_prefix("date")?;
-    if !rest.starts_with(['{', '(']) {
-        return None;
-    }
-    let pattern = date_pattern(Some(first));
-    // A picture with parts this can't show yet (month or weekday names, `MMM` or `EEE`) would
-    // leave them as letters: the raw value stands then.
-    let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
-    if !crate::data::date_tokens(&pattern).iter().all(shows) {
-        return None;
-    }
+    let pattern = if let Some(pattern) = predefined_date_letters(first) {
+        pattern.to_owned()
+    } else {
+        let rest = first.strip_prefix("date")?;
+        if !rest.starts_with(['{', '(']) {
+            return None;
+        }
+        let pattern = date_pattern(Some(first));
+        // Explicit pictures currently support only numeric date tokens in formattedValue.
+        let shows = |t: &String| !t.chars().all(|c| c.is_ascii_alphabetic()) || matches!(t.as_str(), "yyyy" | "yy" | "mm" | "m" | "dd" | "d");
+        if !crate::data::date_tokens(&pattern).iter().all(shows) {
+            return None;
+        }
+        pattern
+    };
     // Only the ISO date's own shape (`2026-10-20`): `2026-1-2` is not one, and stands.
     let b = raw.as_bytes();
     let iso = b.len() == 10 && b.iter().enumerate().all(|(i, c)| if i == 4 || i == 7 { *c == b'-' } else { c.is_ascii_digit() });
