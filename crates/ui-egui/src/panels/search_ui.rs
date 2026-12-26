@@ -8,7 +8,9 @@ use craft::behavior::{DisplayOrder, ItemSource, Selection, SelectionChange};
 use craft::keymap::mnemonic::literal;
 use craft::ui::buttons::Button;
 use craft::ui::choice::Checkbox;
-use craft::ui::contract::{Bind, CollectionEvent, Entry, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger};
+use craft::ui::contract::{
+    Bind, CollectionEvent, Entry, PopupKind, Props as _, SelectMode, Show as _, ShowCollection as _, ShowContainer as _, Trigger,
+};
 use craft::ui::display::Text;
 use craft::ui::layout_components::Row;
 use craft::ui::list::{List, ListRow};
@@ -60,7 +62,7 @@ impl ItemSource<Hit> for Results {}
 /// the list without clearing the search field or its matches.
 fn recent_searches(ui: &mut egui::Ui, history: &mut pdfcraft_engine::SearchHistory) -> Option<String> {
     let label = tl!("Recent searches");
-    let opener = Button::new(label).enabled(!history.queries().is_empty()).show(ui);
+    let opener = Button::new(label).popup(PopupKind::Menu).enabled(!history.queries().is_empty()).show(ui);
     let mut entries: Vec<_> = history.queries().iter().enumerate().map(|(i, query)| Entry::new(Some(i), literal(query))).collect();
     entries.push(Entry::separator());
     entries.push(Entry::new(None, tl!("Clear search history")));

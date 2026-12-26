@@ -786,6 +786,7 @@ impl DocView {
         fresh.back_places = std::mem::take(&mut self.back_places);
         fresh.forward_places = std::mem::take(&mut self.forward_places);
         fresh.find = self.find.take();
+        fresh.recent_searches = std::mem::take(&mut self.recent_searches);
         // The revision stamps carry on, so the pictures on screen stay until their replacements land.
         fresh.revisions = std::mem::take(&mut self.revisions);
         fresh.viewport = self.viewport;

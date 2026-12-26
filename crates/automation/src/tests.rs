@@ -62,6 +62,16 @@ fn form_fill_cannot_print_but_js_run_can() {
 }
 
 #[test]
+fn closing_the_document_discards_its_remembered_queries() {
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 1);
+    json(&mut a, "text_find", json!({ "doc": doc.0, "query": "Page", "remember": true }));
+    assert!(a.searches.contains_key(&doc));
+    json(&mut a, "doc_close", json!({ "doc": doc.0 }));
+    assert!(!a.searches.contains_key(&doc));
+}
+
+#[test]
 fn search_cache_stays_bounded_reextracts_and_follows_edits_and_close() {
     let mut a = Automation::new();
     a.texts = TextCache::new(16 * 1024);

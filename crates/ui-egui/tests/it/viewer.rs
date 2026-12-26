@@ -1694,6 +1694,9 @@ fn advanced_search_recalls_only_followed_results_and_can_forget_them() {
     assert!(h.get_by_role_and_label(Role::Button, "Recent searches").accesskit_node().is_disabled());
     h.get_by_label_contains("Page 2 pages PAGE").click();
     h.run_steps(3);
+    let info = h.state().session.get(h.state().views[i].id).unwrap().info.clone();
+    let ctx = h.ctx.clone();
+    h.state_mut().views[i].document_replaced(&ctx, &info);
     h.state_mut().views[i].find.as_mut().unwrap().query = "other".into();
     h.run_steps(3);
     h.get_by_role_and_label(Role::Button, "Recent searches").click();
