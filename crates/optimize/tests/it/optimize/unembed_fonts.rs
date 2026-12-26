@@ -4,6 +4,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, Stream, write_full};
+use pdfcraft_optimize::OptimizeError;
 use pdfcraft_optimize::unembed::{Outcome, Refusal, Request, plan, unembed};
 
 /// A page whose resources list `fonts`, drawing a line of text in each.
@@ -391,17 +392,18 @@ fn a_name_two_fonts_share_as_text_changes_neither_font() {
     let both = Request { fonts: Some(vec![String::from_utf8_lossy(b"Foo\xFF").into_owned()]), keep_subset_tag: false };
     let preview = plan(&doc, &both);
     assert_eq!(preview.ambiguous, vec!["Foo\u{FFFD}".to_string()]);
-    assert!(unembed(&mut doc, &both).is_err());
+    assert!(matches!(unembed(&mut doc, &both), Err(OptimizeError::AmbiguousFontName(n)) if n == "Foo\u{FFFD}"));
     assert_eq!(saved(&doc), before, "a refused selection changed the document");
     assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"));
 
+    let (da, db) = (dict(&doc, a), dict(&doc, b));
+    let (dfa, dfb) = (dict(&doc, fa), dict(&doc, fb));
     let one = Request { fonts: Some(vec!["Bar\u{FFFD}".into()]), keep_subset_tag: false };
     assert!(plan(&doc, &one).ambiguous.is_empty());
     assert_eq!(unembed(&mut doc, &one).unwrap().unembedded(), 1);
     assert!(!dict(&doc, fc).contains(b"FontFile2"));
     assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"), "the unselected fonts lost their programs");
-    assert_eq!(dict(&doc, a).name(b"BaseFont"), Some(&b"Foo\xFF"[..]));
-    assert_eq!(dict(&doc, b).name(b"BaseFont"), Some(&b"Foo\xFE"[..]));
+    assert!(dict(&doc, a) == da && dict(&doc, b) == db && dict(&doc, fa) == dfa && dict(&doc, fb) == dfb, "an unselected font changed");
 }
 
 /// The same name on two subset copies of one font is one font, not an ambiguity.
