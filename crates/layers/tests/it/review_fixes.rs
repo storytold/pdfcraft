@@ -63,6 +63,32 @@ fn a_form_called_under_a_clipping_text_mode_keeps_its_layered_text() {
     assert!(!text(&doc, 5).contains("Tj"));
 }
 
+/// A page of two content streams (objects 4 and 7), calling the form (object 5) from the second.
+fn two_stream_form_page(first: &str, second: &str) -> Document {
+    let pdf = Pdf::new()
+        .obj(CATALOG)
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents [4 0 R 7 0 R] /Resources << /XObject << /Fm 5 0 R >> /Properties << /L1 6 0 R >> >> >>")
+        .stream("", first)
+        .stream(&format!("{FORM}{BOUND}"), "BT /OC /L1 BDC (x) Tj EMC ET")
+        .obj("<< /Type /OCG /Name (One) >>")
+        .stream("", second);
+    Document::open(Arc::new(pdf.build())).unwrap()
+}
+
+#[test]
+fn a_form_called_in_a_later_stream_inherits_the_clipping_mode_an_earlier_one_set() {
+    let mut doc = two_stream_form_page("BT 7 Tr ET", "/Fm Do");
+    let before = bytes(&doc);
+    let result = delete_layer(&mut doc, at(6), ContentPolicy::RemoveContent);
+    assert!(matches!(result, Err(LayerError::ContentNotRewritable(5, 0, _))), "{result:?}");
+    assert_eq!(bytes(&doc), before);
+    // The saved state a `Q` in the next stream restores is the one the first stream saved.
+    let mut doc = two_stream_form_page("q BT 7 Tr ET", "Q /Fm Do");
+    delete_layer(&mut doc, at(6), ContentPolicy::RemoveContent).unwrap();
+    assert!(!text(&doc, 5).contains("Tj"));
+}
+
 #[test]
 fn a_soft_mask_form_on_the_layer_is_cleaned_with_the_rest() {
     let five = (&*format!("{FORM}{BOUND}").leak(), "/OC /L1 BDC 0 0 9 9 re f EMC");
