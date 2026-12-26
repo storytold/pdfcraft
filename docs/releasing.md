@@ -104,6 +104,9 @@ The release workflow sets `macos-split-build: true`, so each architecture is com
 - **Notarization:** the app is zipped and sent with `xcrun notarytool submit --wait`, the ticket is
   stapled, and the result is checked with `codesign --verify`, `stapler validate` and `spctl`. The
   app ships on a drag-to-Applications DMG, which is signed and notarized too.
+  Before submitting the DMG for notarization, packaging checks the mounted app and
+  copies it to a clean staging path. After detaching the image it verifies every
+  architecture in that copy and asks Gatekeeper to assess it as an executable.
   Its Finder window (background, icon size and positions) comes from
   [`packaging/macos/dmg/`](../packaging/macos/dmg/README.md), and its volume is named `PdfCraft`
   without the version, which the window's background needs; the DMG file name keeps the version.
