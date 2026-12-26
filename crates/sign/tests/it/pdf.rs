@@ -4156,3 +4156,62 @@ fn the_catalogs_perms_do_not_change_under_no_changes() {
         );
     }
 }
+
+/// Signatures refused after the byte range checks out (unreadable CMS, unknown digest OID) still
+/// classify later revisions instead of reporting `Modification::None` (#10613).
+#[test]
+fn refused_signature_still_classifies_later_revisions() {
+    let id = pkcs12::open(&data("rsa-aes.p12"), "test").unwrap();
+    let trust = TrustStore { certs: vec![id.certificate.clone()], ..TrustStore::default() };
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let altered = append_content_revision(&signed, "BT /F1 14 Tf 20 250 Td (Other text) Tj ET", |off| {
+        format!("xref\n0 1\n0000000000 65535 f \n4 1\n{off:010} 00000 n \n")
+    });
+
+    // Control: intact CMS with disallowed page-content edit in a later revision.
+    let control = signatures(&open(&altered), &altered, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
+    assert_eq!(control.status, Status::Invalid);
+    assert_eq!(control.modification, Modification::Disallowed(vec![kind::PAGE_CONTENT]));
+
+    // Locate the hex /Contents gap in the signature (outside ByteRange, length kept).
+    let sig_doc = open(&altered);
+    let br = sig_doc
+        .scan_objects()
+        .find_map(|(_, o)| {
+            let d = o.as_dict()?;
+            let Object::Array(a) = d.get(b"ByteRange")? else { return None };
+            Some(a.iter().filter_map(|x| x.as_f64().map(|n| n as usize)).collect::<Vec<_>>())
+        })
+        .expect("expected ByteRange array");
+    let (start, end) = (br[1] + 1, br[2] - 1);
+
+    // 1. Unreadable CMS: flip leading ContentInfo tag 0x30 -> 0x31.
+    let mut unreadable = altered.clone();
+    assert_eq!(&unreadable[start..start + 2], b"30");
+    unreadable[start + 1] = b'1';
+    let s = signatures(&open(&unreadable), &unreadable, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    assert_eq!(s.modification, Modification::Disallowed(vec![kind::PAGE_CONTENT]), "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("altered since this signature was applied")), "{:?}", s.details);
+
+    // 2. Unknown digest OID: change SHA-256 (..04 02 01) to ..04 02 7F in hex /Contents.
+    let mut unknown = altered.clone();
+    let needle = b"608648016503040201";
+    let mut replaced = 0;
+    let mut i = start;
+    while i + needle.len() <= end {
+        if unknown[i..i + needle.len()].eq_ignore_ascii_case(needle) {
+            unknown[i + needle.len() - 2] = b'7';
+            unknown[i + needle.len() - 1] = b'f';
+            replaced += 1;
+            i += needle.len();
+        } else {
+            i += 1;
+        }
+    }
+    assert!(replaced > 0, "expected SHA-256 OID in /Contents");
+    let s = signatures(&open(&unknown), &unknown, &trust).into_iter().find(|s| s.field == "Signature1").unwrap();
+    assert_eq!(s.status, Status::Unknown, "{:?}", s.details);
+    assert_eq!(s.modification, Modification::Disallowed(vec![kind::PAGE_CONTENT]), "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("altered since this signature was applied")), "{:?}", s.details);
+}
