@@ -28,6 +28,12 @@ let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going
   policy, so trailing comments, split operands and graphics state keep their meaning after merging.
   A page whose content doesn't decode, or is damaged partway, is left as it is: written again from
   what decoded, it would lose the rest.
+- **Compact content** (`content`, `Settings::optimize_content`, off by default): the content
+  streams of pages, forms and tiling patterns are rewritten without operators that draw nothing
+  (empty `q`/`Q` pairs, an identity `cm`, a repeat of the value in force) and with shorter
+  numbers, only where every operator reads back the same and the stored stream is smaller. A
+  stream with an unknown operator, an inline image, unreadable bytes or a stream the reader
+  can't be sure of is left as it is.
 - **Images:** the effective resolution of each image is measured where pages draw it (the CTM
   through form XObjects, up to 12 deep; the smallest over all uses).
   Page-local `/UserUnit` scaling is included, so large-format pages are measured in physical inches.

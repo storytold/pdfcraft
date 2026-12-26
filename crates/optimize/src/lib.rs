@@ -22,6 +22,8 @@
 //! - **Clean up:** drop images and forms that pages list but never draw (such as a deleted
 //!   image); Flate-compress streams that have no filter; remove a redundant outer ASCII85 or
 //!   ASCIIHex layer from streams that have one; store LZW-compressed streams with Flate instead.
+//! - **Compact content streams** (off by default): page contents, forms and tiling patterns
+//!   written again without what draws nothing, losslessly (see [`content`]).
 //! - **PNG prediction** (off by default, [`Settings::flate_predictor`]): image samples stored with
 //!   Flate are PNG-predicted first, always or only when that is smaller.
 //! - **Discard embedded search index** (off by default): the search indexes stored in the
@@ -39,6 +41,7 @@
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 mod audit;
+mod content;
 mod external_refs;
 mod form_actions;
 pub mod fragments;
@@ -243,6 +246,10 @@ pub struct Settings {
     pub object_streams: bool,
     /// Clean Up: decode LZW-compressed streams and store them with Flate instead.
     pub lzw_to_flate: bool,
+    /// Clean Up: write page contents, form XObjects and tiling patterns again without what draws
+    /// nothing (white space, comments, empty `q Q` pairs, identity `cm`s, settings repeating the
+    /// value in force) and with numbers in their shortest exact form ([`content`]). Off by default.
+    pub optimize_content: bool,
     /// Clean Up: remove links (and bookmark destinations) that point nowhere.
     pub remove_invalid_links: bool,
     /// Clean Up: remove named destinations nothing refers to.
@@ -281,6 +288,7 @@ impl Default for Settings {
             flate_unencoded: true,
             object_streams: true,
             lzw_to_flate: true,
+            optimize_content: false,
             remove_invalid_links: true,
             remove_unreferenced_dests: true,
             discard_external_refs: false,
@@ -396,6 +404,12 @@ pub struct Report {
     pub streams_compressed: usize,
     /// Streams whose LZW compression was replaced with Flate (Clean Up).
     pub lzw_streams: usize,
+    /// Content streams written smaller by [`Settings::optimize_content`], the operators they lost,
+    /// and their decoded bytes before and after.
+    pub content_streams: usize,
+    pub content_ops_removed: usize,
+    pub content_bytes_before: usize,
+    pub content_bytes_after: usize,
     /// Links removed and bookmarks whose destination was cleared (Clean Up).
     pub invalid_links: usize,
     pub invalid_bookmarks: usize,
@@ -528,6 +542,7 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     if settings.remove_unreferenced_dests {
         report.unreferenced_dests = links::remove_unreferenced_dests(doc)?;
     }
+    content::run(doc, &pages, settings, &mut report, progress, &mut budget)?;
     // Before the unencoded-stream pass, which would otherwise take the ASCII layer off an
     // `[/ASCII85Decode /LZWDecode]` stream first and count it twice.
     if settings.lzw_to_flate {
@@ -551,6 +566,16 @@ pub fn optimize_with_progress(doc: &mut Document, settings: &Settings, progress:
     Ok(report)
 }
 
+/// `s` as the passes after content compaction store it, when they change it: LZW recoded as
+/// Flate ([`Settings::lzw_to_flate`]), then compressed or without its ASCII layer
+/// ([`Settings::flate_unencoded`]). The same functions as those passes, so a size compared on
+/// the result is the size written. Content streams are never images, so no predictor applies.
+pub(crate) fn as_stored(s: &Stream, settings: &Settings, budget: &mut ImageBudget) -> Option<Stream> {
+    let recoded = if settings.lzw_to_flate { lzw_to_flate(s, MAX_LZW_DECODED, budget) } else { None };
+    let packed = if settings.flate_unencoded { flate_unencoded_one(recoded.as_ref().unwrap_or(s), |d, raw, _| Stream::flate(d, raw)) } else { None };
+    packed.or(recoded)
+}
+
 /// Clean Up's pass over streams with no filter: each is stored with Flate (an image predicted as
 /// `predictor` says), and one with an outer ASCII layer loses it, where that is smaller as stored.
 fn flate_unencoded(doc: &mut Document, predictor: FlatePredictor, report: &mut Report) {
@@ -558,11 +583,7 @@ fn flate_unencoded(doc: &mut Document, predictor: FlatePredictor, report: &mut R
         let r = ObjRef { num, generation: doc.generation(num) };
         let obj = doc.get(r);
         let Object::Stream(s) = &*obj else { continue };
-        // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
-        if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
-            continue;
-        }
-        let replacement = if s.dict.contains(b"Filter") { strip_ascii_wrapper(s) } else { flate_unfiltered(doc, s, predictor) };
+        let replacement = flate_unencoded_one(s, |d, raw, before| predict::flate_unfiltered(doc, d, raw, predictor, Some(before)));
         if let Some(replacement) = replacement {
             report.images_predicted += usize::from(predict::is_predicted(&replacement));
             doc.set(r, Object::Stream(replacement));
@@ -571,13 +592,21 @@ fn flate_unencoded(doc: &mut Document, predictor: FlatePredictor, report: &mut R
     }
 }
 
-/// Unfiltered `s` stored with Flate, if smaller as stored: predicted as `predictor` says, or
-/// plain when under `png` the predicted copy isn't smaller.
-fn flate_unfiltered(doc: &Document, s: &Stream, predictor: FlatePredictor) -> Option<Stream> {
+/// `s` as [`Settings::flate_unencoded`] stores it, when that changes it: without its outer ASCII
+/// layer ([`strip_ascii_wrapper`]), or, with no filter, packed by `flate` (given the dictionary,
+/// the data and the stored size to beat) if that is smaller as stored.
+fn flate_unencoded_one(s: &Stream, flate: impl FnOnce(Dict, &[u8], usize) -> Stream) -> Option<Stream> {
+    // XMP stays readable as plain text (PDF/A requires it); tiny streams don't gain.
+    if s.dict.name(b"Type") == Some(b"Metadata") || s.dict.name(b"Type") == Some(b"XRef") || s.raw.len() < 64 {
+        return None;
+    }
+    if s.dict.contains(b"Filter") {
+        return strip_ascii_wrapper(s);
+    }
     let mut d = s.dict.clone();
     d.remove(b"Length");
     let before = stored_len(s)?;
-    let packed = predict::flate_unfiltered(doc, d, &s.raw, predictor, Some(before));
+    let packed = flate(d, &s.raw, before);
     (stored_len(&packed)? < before).then_some(packed)
 }
 
