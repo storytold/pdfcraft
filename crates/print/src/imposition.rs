@@ -16,15 +16,64 @@ fn n(v: f64) -> String {
     if s == "-0" { "0".into() } else { s.into() }
 }
 
+/// `s` with an indirect `/Filter` (or one in a filter array) made direct, so the decoder sees
+/// the filter chain instead of an empty one. Only validated filter names are copied: the raw
+/// array is bounded by `MAX_CHAIN + 1` because one `/Crypt` entry is left out by
+/// `Stream::filters` and does not count toward the chain limit. Anything else keeps the stream
+/// as it was. `/DecodeParms` stays to `decoding_view`, which the decoder goes through and which
+/// resolves them too.
+///
+/// Related: #10039 moves resolving `/Filter` references into craft-libs' COS layer, at which
+/// point this helper can go.
+fn direct_filter<'a>(doc: &Document, s: &'a Stream) -> std::borrow::Cow<'a, Stream> {
+    let Some(filter) = s.dict.get(b"Filter") else { return std::borrow::Cow::Borrowed(s) };
+    let needs = match filter {
+        Object::Ref(_) => true,
+        Object::Array(items) => items.iter().any(|i| matches!(i, Object::Ref(_))),
+        _ => false,
+    };
+    if !needs {
+        return std::borrow::Cow::Borrowed(s);
+    }
+    let resolved = doc.resolve(filter);
+    let direct = match &*resolved {
+        Object::Name(name) => Some(Object::Name(name.clone())),
+        Object::Array(items) if items.len() <= pdfcraft_filters::MAX_CHAIN + 1 => {
+            let names: Option<Vec<Vec<u8>>> = items
+                .iter()
+                .map(|i| match &*doc.resolve(i) {
+                    Object::Name(name) => Some(name.clone()),
+                    _ => None,
+                })
+                .collect();
+            names
+                .filter(|names| names.iter().filter(|name| name.as_slice() != b"Crypt").count() <= pdfcraft_filters::MAX_CHAIN)
+                .map(|names| Object::Array(names.into_iter().map(Object::Name).collect()))
+        }
+        _ => None,
+    };
+    let Some(filter) = direct else { return std::borrow::Cow::Borrowed(s) };
+    let mut made = s.clone();
+    made.dict.set(b"Filter".to_vec(), filter);
+    std::borrow::Cow::Owned(made)
+}
+
 /// The page's content streams decoded against `budget` and joined with a space as the renderer
 /// joins them; streams that don't decode are left out. `None` when the budget ran out, so part of
 /// the content is missing.
 pub(crate) fn decoded_contents(doc: &Document, page: &Dict, budget: &mut DecodeBudget) -> Option<Vec<u8>> {
     let Some(contents) = page.get(b"Contents") else { return Some(Vec::new()) };
+    let resolved = doc.resolve(contents);
+    let entries: Vec<&Object> = match &*resolved {
+        Object::Array(list) => list.iter().collect(),
+        _ => vec![contents],
+    };
     let mut out = Vec::new();
-    for data in budget.decode_contents(doc, contents) {
-        match data {
-            Ok(data) => {
+    for entry in entries {
+        let object = doc.resolve(entry);
+        let Object::Stream(stream) = &*object else { continue };
+        match budget.decode_with_damage(doc, &direct_filter(doc, stream), usize::MAX) {
+            Ok((data, _)) => {
                 out.extend_from_slice(&data);
                 out.push(b' ');
             }
