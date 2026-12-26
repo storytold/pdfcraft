@@ -275,6 +275,9 @@ pub struct DocView {
     pub(crate) dropped_files: Option<(usize, Vec<craft::ui::runtime::drag::OsFile>)>,
     /// Transient keyboard owner for this document's Pages sidebar.
     pub(crate) pages_focus_id: Option<egui::Id>,
+    /// A keyboard tab switch asks the visible page view for focus once it is drawn. A later command, or the
+    /// tab leaving the screen, drops the request.
+    pub(crate) reader_focus_attempts: u8,
     /// Scale of the thumbnails in the Pages inspector, independent of document and grid zoom.
     thumbnail_zoom: f32,
     /// The current page the Pages panel last scrolled into view.
@@ -709,6 +712,7 @@ impl DocView {
             panel_gap: None,
             dropped_files: None,
             pages_focus_id: None,
+            reader_focus_attempts: 0,
             thumbnail_zoom: 1.0,
             panel_followed: None,
             panel_zoom_followed: 1.0,
@@ -2235,6 +2239,24 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
+    // A tab shortcut can leave egui on a dock control or without a focus owner.
+    // Let an active page editor keep its own focus handoff.
+    let attempts = std::mem::take(&mut view.reader_focus_attempts);
+    if attempts > 0
+        && unobstructed
+        && view.session.forms.focus.is_none()
+        && view.session.line_editor.is_none()
+        && view.session.content.draft.is_none()
+    {
+        let reader = out.canvas.response.id;
+        focus::request(ui.ctx(), FocusTarget::Id(reader));
+        // The outgoing canvas can still hold egui focus until the end of this pass.
+        // Retry once after it disappears, without taking focus back on later frames.
+        if attempts > 1 && !ui.ctx().memory(|m| m.has_focus(reader)) {
+            view.reader_focus_attempts = attempts - 1;
+            ui.ctx().request_repaint();
+        }
+    }
     // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
     // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
     // beside a page. Canvas controls and page parts handle their own focus and are excluded.
