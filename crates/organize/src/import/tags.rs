@@ -82,6 +82,8 @@ pub(super) struct Tags {
     document: Option<ObjRef>,
     /// The sources' top-level elements, in order.
     kids: Vec<Object>,
+    /// For each tagged source, in order: how many of `kids` are its own, and its page copies.
+    spans: Vec<(usize, Vec<ObjRef>)>,
     /// The parent tree's entries, by key.
     parents: Vec<(i64, Object)>,
     role_map: Dict,
@@ -264,6 +266,7 @@ impl Tags {
                 self.kids.push(Object::Ref(copy));
             }
         }
+        self.spans.push((self.kids.len().saturating_sub(kids_before), pages.values().copied().collect()));
         if lang.is_none() && self.kids.len() > kids_before {
             self.lang_missing = true;
         }
@@ -383,7 +386,7 @@ impl Tags {
         }
         if let Some(runs) = runs {
             self.ua = None;
-            self.kids = runs::ordered(out, runs, self.kids, &mut self.parents)?;
+            self.kids = runs::ordered(out, runs, self.kids, &self.spans, &mut self.parents)?;
         }
         let root = out.add(Object::Null);
         let mut element = Dict::new();

@@ -10,24 +10,32 @@ pub(super) fn ordered(
     out: &mut Document,
     runs: &HashMap<ObjRef, usize>,
     kids: Vec<Object>,
+    sources: &[(usize, Vec<ObjRef>)],
     parents: &mut [(i64, Object)],
 ) -> Result<Vec<Object>, OrganizeError> {
     let mut split = Split { out, runs, parents, remaining: MAX_NODES };
     let mut parts = Vec::new();
-    for kid in kids {
-        if let Object::Ref(r) = kid {
-            parts.extend(split.element(r, None, 0)?);
+    let mut kids = kids.into_iter();
+    for (count, pages) in sources {
+        let mut own = Vec::new();
+        for kid in kids.by_ref().take(*count) {
+            if let Object::Ref(r) = kid {
+                own.extend(split.element(r, None, 0)?);
+            }
         }
-    }
-    // A top-level element with no page stays next to its preceding sibling, or the first paged
-    // one if it comes first, as inside an element; the sort is stable.
-    let mut near = parts.iter().find_map(|(run, _)| (*run != 0).then_some(*run)).unwrap_or_default();
-    for (run, _) in &mut parts {
-        if *run == 0 {
-            *run = near;
-        } else {
-            near = *run;
+        // A top-level element with no page stays next to its preceding sibling, or the first
+        // paged one if it comes first, as inside an element. Siblings are one source's: with no
+        // paged one, it goes in that source's first run. The sort is stable.
+        let first = pages.iter().filter_map(|page| runs.get(page)).min().copied().unwrap_or_default();
+        let mut near = own.iter().find_map(|(run, _)| (*run != 0).then_some(*run)).unwrap_or(first);
+        for (run, _) in &mut own {
+            if *run == 0 {
+                *run = near;
+            } else {
+                near = *run;
+            }
         }
+        parts.append(&mut own);
     }
     parts.sort_by_key(|(run, _)| *run);
     Ok(parts.into_iter().map(|(_, r)| Object::Ref(r)).collect())
@@ -63,34 +71,42 @@ impl Split<'_> {
         let default = page.and_then(|p| self.runs.get(&p).copied()).unwrap_or_default();
         let Some(Object::Array(kids)) = element.remove(b"K") else { return Ok(vec![(default, r)]) };
         let mut items = Vec::new();
-        // The run of the first reference to each shared object or form's marked content.
+        // The run of the first paged reference to each shared object or form's marked content.
         let mut shared: HashMap<(ObjRef, Option<i64>), usize> = HashMap::new();
         for kid in kids {
             if let Object::Ref(child) = kid {
                 for (run, part) in self.element(child, page, depth.saturating_add(1))? {
-                    items.push((run, Object::Ref(part)));
+                    items.push((run, None, Object::Ref(part)));
                 }
             } else {
-                let mut run = kid.as_dict().and_then(|d| d.reference(b"Pg")).and_then(|p| self.runs.get(&p)).copied().unwrap_or(default);
-                // The parent tree names one owner for such content, so the references to it
-                // stay together in one fragment, with the owner the tree names.
-                if let Some(key) = kid.as_dict().and_then(shared_content) {
-                    let first = shared.entry(key).or_insert(run);
-                    if *first == 0 {
-                        *first = run;
-                    }
-                    run = *first;
+                let run = kid.as_dict().and_then(|d| d.reference(b"Pg")).and_then(|p| self.runs.get(&p)).copied().unwrap_or(default);
+                let key = kid.as_dict().and_then(shared_content);
+                if let Some(key) = key
+                    && run != 0
+                {
+                    shared.entry(key).or_insert(run);
                 }
-                items.push((run, kid));
+                items.push((run, key, kid));
+            }
+        }
+        // The parent tree names one owner for shared content, so all the references to it go in
+        // one fragment: the first paged one's run, including those listed before it.
+        for (run, key, _) in &mut items {
+            if let Some(first) = key.and_then(|key| shared.get(&key)) {
+                *run = *first;
             }
         }
         // A section without a page stays next to its preceding sibling, or the first
         // paged sibling if the section comes first.
-        let mut near = items.iter().find_map(|(run, _)| (*run != 0).then_some(*run)).unwrap_or(default);
+        let mut near = items.iter().find_map(|(run, _, _)| (*run != 0).then_some(*run)).unwrap_or(default);
         let mut groups: BTreeMap<usize, Vec<Object>> = BTreeMap::new();
-        for (run, item) in items {
+        for (run, key, item) in items {
             if run != 0 {
                 near = run;
+            }
+            // Shared content with no paged reference stays where its first reference lands.
+            if let Some(key) = key {
+                near = *shared.entry(key).or_insert(near);
             }
             groups.entry(near).or_default().push(item);
         }

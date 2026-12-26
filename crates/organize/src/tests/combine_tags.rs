@@ -365,21 +365,42 @@ fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
 
 #[test]
 fn grouped_runs_keep_an_object_shared_across_pages_with_one_owner() {
-    // One element names the same annotation on both of A's pages: the parent tree has one owner
-    // for it, so both references stay in that element.
-    let mut objs = tagged_objects("A", "fr-FR", "H1", None);
-    objs[3] = objs[3].replace("/StructParents 1", "/StructParents 1 /Annots [8 0 R]");
-    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K 11 0 R >>".into();
-    objs[10] = "<< /Type /StructElem /S /Link /P 10 0 R /Pg 3 0 R /K [0 \
-        << /Type /OBJR /Pg 3 0 R /Obj 8 0 R >> << /Type /OBJR /Pg 4 0 R /Obj 8 0 R >>] >>"
-        .into();
-    let a = build_tagged(&objs);
-    let b = doc_tagged("B", "en-US", "H1", false);
-    let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
-    let out = full_roundtrip(&combine_grouped(&runs).unwrap());
-    let owner = owner_of_annot(&out, 0, 0);
-    assert_eq!(kids(&out, &owner).iter().filter(|k| k.name(b"Type") == Some(&b"OBJR"[..])).count(), 2);
-    assert_eq!(owner, owner_of_annot(&out, 3, 0));
+    // One element names the same annotation twice around A's two pages: the parent tree has one
+    // owner for it, so both references stay in one fragment, whether or not they name a page.
+    let (on_first, on_last) = ("<< /Type /OBJR /Pg 3 0 R /Obj 8 0 R >>", "<< /Type /OBJR /Pg 4 0 R /Obj 8 0 R >>");
+    let unpaged = "<< /Type /OBJR /Obj 8 0 R >>";
+    let (first, last) = ("<< /Type /MCR /Pg 3 0 R /MCID 0 >>", "<< /Type /MCR /Pg 4 0 R /MCID 0 >>");
+    for k in [format!("{on_first} {on_last}"), format!("{first} {unpaged} {on_last}"), format!("{first} {unpaged} {last} {unpaged}")] {
+        let mut objs = tagged_objects("A", "fr-FR", "H1", None);
+        objs[3] = objs[3].replace("/StructParents 1", "/StructParents 1 /Annots [8 0 R]");
+        objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K 11 0 R >>".into();
+        objs[10] = format!("<< /Type /StructElem /S /Link /P 10 0 R /K [{k}] >>");
+        let a = build_tagged(&objs);
+        let b = doc_tagged("B", "en-US", "H1", false);
+        let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
+        let out = full_roundtrip(&combine_grouped(&runs).unwrap());
+        let owner = owner_of_annot(&out, 0, 0);
+        assert_eq!(kids(&out, &owner).iter().filter(|k| k.name(b"Type") == Some(&b"OBJR"[..])).count(), 2, "{k}");
+        assert_eq!(owner, owner_of_annot(&out, 3, 0), "{k}");
+    }
+}
+
+#[test]
+fn grouped_runs_keep_an_unpaged_top_level_element_within_its_source() {
+    // B opens with an empty section, then has paged elements or nothing else. Either way the
+    // section stays with B, not with the run of A's last element.
+    let a = doc_tagged("A", "en-US", "H1", false);
+    for tree in ["[10 0 R 11 0 R 12 0 R 13 0 R]", "10 0 R"] {
+        let mut objs = tagged_objects("B", "en-US", "H1", None);
+        objs[8] = objs[8].replace("/K 10 0 R", &format!("/K {tree}"));
+        objs[9] = "<< /Type /StructElem /S /Sect /P 9 0 R >>".into();
+        let b = build_tagged(&objs);
+        let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
+        let out = full_roundtrip(&combine_grouped(&runs).unwrap());
+        let parts = kids(&out, &document_element(&out));
+        let at = parts.iter().position(|p| p.name(b"S") == Some(&b"Sect"[..]));
+        assert_eq!(at, Some(1), "{tree}");
+    }
 }
 
 #[test]
