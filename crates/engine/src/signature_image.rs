@@ -184,7 +184,10 @@ impl SignatureImage {
     }
 
     pub fn from_bytes(bytes: &[u8]) -> Result<Self, SignatureImageError> {
-        if craft_svg::sniff::is_svg(bytes) {
+        // The short sniff can end inside a long XML prolog. Let the bounded SVG parser
+        // check the root of XML input, even when it lies beyond the sniff window.
+        let xml = bytes.strip_prefix(b"\xef\xbb\xbf").unwrap_or(bytes).trim_ascii_start();
+        if xml.starts_with(b"<") {
             return Self::from_svg(bytes);
         }
         let image = decode_source(bytes)?;
@@ -327,6 +330,13 @@ mod tests {
         let img =
             craft_image_codecs::Image::from_u8(w, h, craft_image_codecs::ChannelLayout::Rgba, [40u8, 60, 80, 128].repeat((w * h) as usize)).unwrap();
         craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap()
+    }
+
+    #[test]
+    fn svg_signatures_can_have_a_long_leading_comment() {
+        let svg = r#"<svg xmlns="http://www.w3.org/2000/svg" width="80" height="20"><rect width="80" height="20"/></svg>"#;
+        let with_comment = format!("<!--{}-->{svg}", " ".repeat(8192));
+        assert_eq!(SignatureImage::from_bytes(with_comment.as_bytes()).unwrap(), SignatureImage::from_bytes(svg.as_bytes()).unwrap());
     }
 
     #[test]
