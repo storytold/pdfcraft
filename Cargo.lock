@@ -6698,6 +6698,7 @@ dependencies = [
  "chrono",
  "getrandom 0.4.3",
  "js-sys",
+ "pdfcraft-xfa-rules",
 ]
 
 [[package]]
@@ -7010,9 +7011,15 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-fonts",
  "pdfcraft-model",
+ "pdfcraft-xfa-rules",
+ "proptest",
  "sha2 0.11.1",
  "thiserror 2.0.21",
 ]
+
+[[package]]
+name = "pdfcraft-xfa-rules"
+version = "0.23.1"
 
 [[package]]
 name = "pdfcraft-xfdf"
