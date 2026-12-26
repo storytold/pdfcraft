@@ -451,8 +451,7 @@ impl<'a> Walker<'a> {
                 }
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
-                    let selected =
-                        self.data.and_then(|d| d.text_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
+                    let selected = g.selection(self.data, self.tpl, &som);
                     self.push_events(&som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
@@ -768,15 +767,7 @@ pub fn reset_default(tpl: &Template, som: &str) -> Option<String> {
             }
             Some(f.value.plain().map(|v| f.saved_value(v.trim())).unwrap_or_default())
         }
-        Node::ExclGroup(g) => Some(
-            g.fields
-                .iter()
-                .find_map(|f| {
-                    let on = f.items.first().map(|s| s.trim()).filter(|s| !s.is_empty())?;
-                    (f.value.plain()?.trim() == on).then(|| on.to_string())
-                })
-                .unwrap_or_default(),
-        ),
+        Node::ExclGroup(g) => Some(g.default_selection().unwrap_or_default()),
         _ => None,
     }
 }

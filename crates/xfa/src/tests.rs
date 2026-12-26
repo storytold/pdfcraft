@@ -2367,6 +2367,44 @@ fn the_datasets_packet_is_written_from_the_fields_and_read_back() {
     assert!(!write_datasets(&mut plain, &[]).unwrap().written);
 }
 
+#[test]
+fn unbound_radio_groups_use_their_default_and_leave_data_alone() {
+    for existing in ["<pick>no</pick>", ""] {
+        let xml = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+<pageSet><pageArea name="page"><contentArea w="540pt" h="720pt"/><medium short="612pt" long="792pt"/></pageArea></pageSet>
+<exclGroup name="pick" layout="tb"><bind match="none"/>
+<field name="first" w="1in" h="18pt"><ui><checkButton/></ui><items><text>yes</text></items><value><text>yes</text></value></field>
+<field name="second" w="1in" h="18pt"><ui><checkButton/></ui><items><text>no</text></items></field>
+</exclGroup>
+<field name="answer" w="1in" h="18pt"><ui><textEdit/></ui></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form>{existing}<answer>old</answer></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+        );
+        let (tpl, _) = parse(&xml).unwrap();
+        let data = parse_datasets(&xml).unwrap();
+        let live = form_tree(&tpl, Some(&data), &Overrides::default());
+        assert_eq!(live.root.children[0].value, "yes");
+        let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+        render_into(&mut doc).unwrap();
+        let mut fields = field_data(&doc);
+        let group = fields.iter_mut().find(|f| f.name == "pick").unwrap();
+        assert_eq!(group.data, FieldData::Radio(Some("yes".into())));
+        group.data = FieldData::Radio(Some("no".into()));
+        fields.iter_mut().find(|f| f.name == "answer").unwrap().data = FieldData::Text("new".into());
+        let imported = read_values(&doc, &fields);
+        assert!(!imported.iter().any(|(name, _)| name == "pick"));
+        assert!(write_datasets(&mut doc, &fields).unwrap().written);
+        let saved = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+        let path = som_to_path("form[0].pick[0]");
+        assert_eq!(saved.text_at(&path), data.text_at(&path));
+        assert_eq!(saved.text_at(&som_to_path("form[0].answer[0]")), Some("new"));
+    }
+}
+
 /// A radio item whose text contains a space keeps that text in the datasets. The appearance
 /// state is a PDF name (`New_York`); writing it back used to clear the selection on the next layout.
 #[test]
