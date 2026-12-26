@@ -1,0 +1,10 @@
+PdfCraft offline text recognition for Windows x64
+
+Tesseract 5.5.5, Apache-2.0. See tesseract.LICENCE.txt and tesseract.AUTHORS.txt.
+https://github.com/tesseract-ocr/tesseract/releases/tag/5.5.5
+Leptonica 1.87.0. See leptonica.LICENCE.txt.
+https://github.com/DanBloomberg/leptonica/releases/tag/1.87.0
+Tesseract fast language models, Apache-2.0. See tessdata-fast.LICENCE.txt.
+https://github.com/tesseract-ocr/tessdata_fast/tree/87416418657359cb625c412a48b6e1d6d41c29bd
+
+No page is sent to a server. Keep the helper and models next to the app in models.
