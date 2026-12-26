@@ -537,7 +537,7 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
         // `/Kids` omits is still read on its own, as before.
         let nameless_kid = doc.get(r).as_dict().is_some_and(|d| !d.contains(b"T") && d.contains(b"Parent"));
         if nameless_kid {
-            if let Some(root) = unlisted_root(doc, r, &seen.fields) {
+            if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, &base, &page_of, &mut seen, &mut out, 0);
             }
             if seen.widgets.contains(&r) {
@@ -582,7 +582,7 @@ fn adopt_page_fields(
             if !d.contains(b"FT") && !d.contains(b"T") && !d.contains(b"Parent") {
                 continue;
             }
-            if let Some(root) = unlisted_root(doc, r, &seen.fields) {
+            if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, base, page_of, seen, out, 0);
             }
         }
@@ -591,11 +591,17 @@ fn adopt_page_fields(
 
 /// The topmost field above `r` (itself without a `/Parent`), or `None` when `r` or an ancestor is
 /// already reachable from the `/Fields` tree, or a `/Parent` loop hides the top.
-fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<ObjRef>) -> Option<ObjRef> {
+/// `unreadable` is set when a `/Parent` on the way up is an object that would not load: the
+/// widget is then read as a root without what that ancestor holds.
+fn unlisted_root(doc: &Document, r: ObjRef, seen: &std::collections::HashSet<ObjRef>, unreadable: &mut bool) -> Option<ObjRef> {
     let mut top = r;
     let mut visited = std::collections::HashSet::from([r]);
     loop {
         let parent = doc.get(top).as_dict().and_then(|d| parent_of(doc, d));
+        if parent.is_none() {
+            let named = doc.get(top).as_dict().and_then(|d| d.reference(b"Parent"));
+            *unreadable |= named.is_some_and(|p| unloadable(doc, p));
+        }
         let Some(p) = parent else {
             return if seen.contains(&top) { None } else { Some(top) };
         };
@@ -632,7 +638,15 @@ struct Seen<'a> {
 /// Whether the object at `r` is in the file but would not load (it reads as null; ISO 32000-2
 /// §7.3.10 says the same of an undefined reference, which is not this).
 fn unloadable(doc: &Document, r: ObjRef) -> bool {
-    doc.try_get(r.num).is_err()
+    try_get_ref(doc, r).is_err()
+}
+
+/// The object a reference names, as `Document::get` reads it but telling a load failure from a
+/// reference that names nothing: `Err` when the object is in the file and would not load, `Ok`
+/// of null when the generation is not one the slot accepts (a repaired slot's header generation
+/// is) or the slot is free or unknown. Follows no further references.
+pub fn try_get_ref(doc: &Document, r: ObjRef) -> Result<std::sync::Arc<Object>, pdfcraft_cos::CosError> {
+    if doc.accepted_generations(r.num).contains(&r.generation) { doc.try_get(r.num) } else { Ok(std::sync::Arc::new(Object::Null)) }
 }
 
 /// Whether the `/AcroForm` or its `/Fields` is an indirect object that would not load.

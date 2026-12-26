@@ -295,3 +295,57 @@ fn an_array_or_name_value_is_read_not_waved_through() {
     let found = field("5 0 R", &refs);
     assert_eq!(found.unreadable_revisions, 1, "reference chain: {found:?}");
 }
+
+#[test]
+fn a_text_element_does_not_hide_an_unreadable_one_in_either_order() {
+    for v in ["[(x) 5 0 R]", "[5 0 R (x)]"] {
+        let found = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V {v} >>"), BROKEN]));
+        assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 1), "/V {v}: {found:?}");
+    }
+}
+
+/// A one-page file whose widget (object 4) is on the page and not in `/Fields`; `rest` is from 5 on.
+fn adopted(widget: &str, rest: &[&str]) -> Vec<u8> {
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+        format!("<< /Subtype /Widget /Rect [10 10 100 30] {widget} >>"),
+    ];
+    objs.extend(rest.iter().map(|o| (*o).to_owned()));
+    assemble(&objs)
+}
+
+#[test]
+fn an_adopted_widget_whose_parent_chain_will_not_load_counts_its_revision_as_unreadable() {
+    let own = "/T (pin) /FT /Tx /Ff 8192 /V (x) /Parent 5 0 R";
+    let far = adopted(own, &["<< /T (a) /Parent 6 0 R >>", BROKEN]);
+    for (case, bytes) in [adopted(own, &[BROKEN]), far].into_iter().enumerate() {
+        let found = scan(&bytes);
+        assert_eq!(found.unreadable_revisions, 1, "case {case}: {found:?}");
+    }
+    // A parent the file doesn't hold is no field: the widget is a root, read in full.
+    let found = scan(&adopted(own, &[]));
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 1), "{found:?}");
+}
+
+#[test]
+fn a_nameless_listed_field_whose_parent_will_not_load_counts_its_revision_as_unreadable() {
+    let bytes = form_with("[4 0 R]", &["<< /FT /Tx /Ff 8192 /V (x) /Parent 5 0 R >>", BROKEN]);
+    let found = scan(&bytes);
+    assert_eq!(found.unreadable_revisions, 1, "{found:?}");
+}
+
+#[test]
+fn a_reference_with_the_wrong_generation_names_nothing_not_the_object_of_that_number() {
+    // `/V 5 1 R` reads as null where object 5 is generation 0, as `Document::get` does.
+    let text = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 1 R >>"), "(hunter2)"]);
+    let found = scan(&text);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "{found:?}");
+    // And a slot that would not load, named with a generation it doesn't have, is not a failure.
+    let broken = form_with("[4 0 R]", &[&format!("<< {PIN} /V 5 1 R >>"), BROKEN]);
+    let found = scan(&broken);
+    assert_eq!((found.unreadable_revisions, found.stored.len()), (0, 0), "{found:?}");
+    let fields = form_with("4 1 R", &[BROKEN]);
+    assert_eq!(scan(&fields).unreadable_revisions, 0);
+}

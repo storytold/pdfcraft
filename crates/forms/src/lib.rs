@@ -43,11 +43,11 @@ mod values;
 
 pub use appearances::{FieldAppearanceCache, declares_pdfa, need_appearances, undrawn_fields, with_field_appearances, with_field_appearances_cached};
 pub(crate) use read::page_refs;
-pub use read::selected_options;
 pub use read::{Fields, acroform, adopted_page_fields, fields, fields_with_adopted, form_reads_on_this_thread};
 #[cfg(test)]
 use read::{MAX_SCRIPT_BYTES, PageWalk, enumerate, form_reads_on_this_thread as form_reads};
 use read::{first_by_export, qualified_name, script, script_budget};
+pub use read::{selected_options, try_get_ref};
 pub use tab_order::{TabOrder, move_in_tab_order, set_tab_order, tab_orders};
 #[cfg(test)]
 use values::has_password_flag;
@@ -169,8 +169,8 @@ pub struct Field {
     pub value: Vec<String>,
     /// The `/V` as the walk inherited it (the field's own, else its nearest ancestor's), as the
     /// file wrote it: not resolved, not decoded, and kept when `value` drops it (a text value of
-    /// `Off`). It may be a reference: read it with `Document::try_get`, not `resolve`, which
-    /// reads an object that would not load as null.
+    /// `Off`). It may be a reference: read it with [`try_get_ref`], not `resolve`, which reads
+    /// an object that would not load as null; `Document::try_get` alone ignores the generation.
     pub raw_value: Option<Object>,
     pub default: Vec<String>,
     pub flags: u32,

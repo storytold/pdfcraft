@@ -16,7 +16,7 @@
 use std::sync::Arc;
 
 use pdfcraft_cos::{DecodeBudget, Document, Object, PdfString};
-use pdfcraft_forms::{FieldKind, flags};
+use pdfcraft_forms::{FieldKind, flags, try_get_ref};
 
 /// The most revisions one scan opens; the rest are counted as unreadable.
 pub const MAX_REVISIONS: usize = 1024;
@@ -101,6 +101,10 @@ where
             let stored = match stored_value(&doc, field.raw_value.as_ref(), &mut values) {
                 Stored::No => field.value.iter().any(|v| !v.is_empty()),
                 Stored::Yes => true,
+                Stored::Both => {
+                    unread = true;
+                    true
+                }
                 Stored::Unreadable => {
                     unread = true;
                     false
@@ -127,6 +131,8 @@ enum Stored {
     No,
     /// The value could not be loaded or decoded, so the scan cannot say.
     Unreadable,
+    /// An array with a text element and one that could not be read.
+    Both,
 }
 
 /// Whether the `/V` the form walk gave a field (its own, else its nearest ancestor's) holds text.
@@ -138,19 +144,22 @@ fn stored_value(doc: &Document, raw: Option<&Object>, budget: &mut DecodeBudget)
     let Object::Array(items) = &*follow(doc, raw).unwrap_or_else(|| Arc::new(Object::Null)) else {
         return first;
     };
-    let mut seen = Stored::No;
     // Elements past the cap are not read: say so rather than call the field empty.
-    if items.len() > MAX_ELEMENTS {
-        seen = Stored::Unreadable;
-    }
+    let mut unread = items.len() > MAX_ELEMENTS;
+    let mut text = false;
     for item in items.iter().take(MAX_ELEMENTS) {
         match one_value(doc, item, budget) {
-            Stored::Yes => return Stored::Yes,
-            Stored::Unreadable => seen = Stored::Unreadable,
+            Stored::Yes => text = true,
+            Stored::Unreadable | Stored::Both => unread = true,
             Stored::No => {}
         }
     }
-    seen
+    match (text, unread) {
+        (true, true) => Stored::Both,
+        (true, false) => Stored::Yes,
+        (false, true) => Stored::Unreadable,
+        (false, false) => Stored::No,
+    }
 }
 
 /// How many elements of an array `/V` are read.
@@ -162,7 +171,7 @@ fn follow(doc: &Document, obj: &Object) -> Option<Arc<Object>> {
     let mut obj = Arc::new(obj.clone());
     for _ in 0..8 {
         let Object::Ref(r) = &*obj else { return Some(obj) };
-        obj = doc.try_get(r.num).ok()?;
+        obj = try_get_ref(doc, *r).ok()?;
     }
     if matches!(&*obj, Object::Ref(_)) { None } else { Some(obj) }
 }
