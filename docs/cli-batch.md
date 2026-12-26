@@ -1,4 +1,4 @@
-# Batch conversion, OCR and compression
+# Batch conversion, OCR, compression and redaction
 
 `pdfcraft-cli batch` runs the same steps over files or folders, one file at a time.
 It writes separate PDF outputs and a JSON report to stdout. It does not change
@@ -21,7 +21,7 @@ folder are retained inside the output folder. Files encountered more than once
 through overlapping selections run once; the first selection determines their
 relative output path. Processing order is sorted by input path.
 
-Steps are `convert`, `ocr` and `optimize`, each at most once. `convert`, when used,
+Use `redact` alone (see below), or combine `convert`, `ocr` and `optimize`, each at most once. `convert`, when used,
 must come first. Conversion uses the same supported extensions as Create PDF;
 new engine importers become available here automatically. Without `convert`,
 only `.pdf` inputs are processed. Unsupported extensions are reported as skipped.
@@ -54,6 +54,26 @@ The report contains `completed`, `failed`, `skipped`, `stopped` and `files`.
 Each file records its status, output and step results, or the error/skip reason.
 The `batch` command exits nonzero on any file failure while still printing the
 report. Redirect stdout to retain it; keep the report outside the input folders.
+
+## Redact a pattern across PDFs
+
+To remove email addresses from searchable page text in copies of several PDFs, run
+
+```sh
+pdfcraft-cli batch inbox --root . --steps redact --redact-pattern email --out-dir review
+```
+
+Choose one of `email`, `phone`, `credit-card`, `ssn`, `date` or `iban`. In a
+`doc_batch` call, use `"steps": ["redact"], "redact_pattern": "email"`.
+This step **applies** the marks and rewrites each copy. The report lists the
+affected pages and mark count. If a file has no matches, has pending redaction
+marks or fails the check for removed text elsewhere, the batch reports an
+error for that file and writes no copy. Review those files individually.
+
+**Check each output before sharing.** Patterns can miss text or match too
+much. Search cannot identify words in an image without a text layer, and
+OCR may be inaccurate. Review scans visually and check for sensitive data
+in metadata, comments, forms and attachments separately.
 
 ## MCP and JSON scripts
 
