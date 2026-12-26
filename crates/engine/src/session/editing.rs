@@ -917,7 +917,7 @@ impl Session {
             doc.gone.drain(..extra);
         }
         // The renderer is told the shown states too, or the page would follow the file and the eye not.
-        if !*doc.shown.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
+        if !doc.shown.is_empty() || info.layers.iter().any(|l| l.visible != l.initial) {
             *doc.shown = Arc::new(info.layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
         }
     }
