@@ -758,6 +758,33 @@ fn an_absolute_gotor_waits_for_consent_and_keeps_its_destination_across_tabs() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn following_a_gotor_to_an_open_document_focuses_its_tab_at_the_destination() {
+    let _gpu = gpu();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-one-tab-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let target = dir.join("target.pdf");
+    std::fs::write(&target, linked_pages(2, None)).unwrap();
+    let mut h = remote_harness(None, target.to_str().unwrap(), "[1 /Fit]");
+    click_remote_link(&mut h);
+    h.get_by_label("Allow").click();
+    support::wait_until(&mut h, "linked target", |app| app.views.len() == 2);
+    // Leave the target on its first page, then follow the same link again.
+    h.state_mut().views[1].go_to_page(0);
+    h.state_mut().active = Some(0);
+    h.run_steps(3);
+    click_remote_link(&mut h);
+    h.get_by_label("Allow").click();
+    support::wait_until(&mut h, "focused target", |app| app.active == Some(1));
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 2);
+    assert_eq!(h.state().session.docs().len(), 2);
+    assert_eq!(h.state().views[1].current(), 1);
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn cancelling_an_absolute_gotor_by_button_or_escape_changes_nothing() {
     let _gpu = gpu();
     let target = std::env::temp_dir().join(format!("pdfcraft-ui-gotor-cancel-{}.pdf", std::process::id()));

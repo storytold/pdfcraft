@@ -1020,53 +1020,8 @@ impl PdfCraftApp {
         if let Err(refused) = crate::agent_scope::check(std::path::Path::new(path), crate::agent_scope::FileUse::Read) {
             return OpenOutcome::Failed(refused);
         }
-        // One file, one tab (#2166): a file that is open already comes to the front instead,
-        // and the tool it was opened for runs on it. One still being opened is left to that.
-        if let Some(i) = self.tab_showing(path) {
-            self.startup_superseded = true;
-            self.active = Some(i);
-            if let Some((layout, continuous)) = display_override
-                && let Some(view) = self.views.get_mut(i)
-            {
-                (view.view.display, view.view.continuous) = (layout, continuous);
-                self.launch_display_target = Some(view.id);
-            }
-            if let Some(destination) = after_open {
-                self.apply_destination_at(i, destination);
-            }
-            self.attach_tab_to_target_group(i, target_group);
-            return OpenOutcome::Focused;
-        }
-        if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
-            if display_override.is_some() {
-                pending.display_override = display_override;
-            }
-            // Asked for another place before it finished opening: it opens at the latest one.
-            if after_open.is_some() {
-                pending.after_open = after_open;
-            }
-            if target_group.is_some() {
-                pending.target_group = target_group;
-            }
-            return OpenOutcome::Pending;
-        }
-        // The same file named again while its password is being asked for joins that prompt
-        // instead of queuing a second one; a display override, a place to open at or a tool it
-        // brings is kept.
-        if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
-            if display_override.is_some() {
-                prompt.display_override = display_override;
-            }
-            if after_open.is_some() {
-                prompt.after_open = after_open;
-            }
-            if then.is_some() {
-                prompt.then = then;
-            }
-            if target_group.is_some() {
-                prompt.target_group = target_group;
-            }
-            return OpenOutcome::Pending;
+        if let Some(outcome) = self.join_open_file(path, after_open.clone(), then, display_override, target_group.clone()) {
+            return outcome;
         }
         let name = std::path::Path::new(path).file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_else(|| path.to_string());
         // Taken before reading: a build that rewrites the file meanwhile still counts as a change.
@@ -1089,6 +1044,68 @@ impl PdfCraftApp {
             pending.display_override = display_override;
         }
         OpenOutcome::Pending
+    }
+
+    /// One file, one tab, for every way of opening the file at `path`: brings forward the tab showing it, or
+    /// joins the open or password prompt already under way for it. `None` when it still has to be read.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(super) fn join_open_file(
+        &mut self,
+        path: &str,
+        after_open: Option<pdfcraft_render::RemoteDestination>,
+        then: Option<&'static str>,
+        display_override: Option<(canvas::PageDisplay, bool)>,
+        target_group: Option<crate::last_session::OpenGroup>,
+    ) -> Option<OpenOutcome> {
+        // One file, one tab (#2166): a file that is open already comes to the front instead,
+        // and the tool it was opened for runs on it. One still being opened is left to that.
+        if let Some(i) = self.tab_showing(path) {
+            self.startup_superseded = true;
+            self.active = Some(i);
+            if let Some((layout, continuous)) = display_override
+                && let Some(view) = self.views.get_mut(i)
+            {
+                (view.view.display, view.view.continuous) = (layout, continuous);
+                self.launch_display_target = Some(view.id);
+            }
+            if let Some(destination) = after_open {
+                self.apply_destination_at(i, destination);
+            }
+            self.attach_tab_to_target_group(i, target_group);
+            return Some(OpenOutcome::Focused);
+        }
+        if let Some(pending) = self.pending_opens.iter_mut().find(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            if display_override.is_some() {
+                pending.display_override = display_override;
+            }
+            // Asked for another place before it finished opening: it opens at the latest one.
+            if after_open.is_some() {
+                pending.after_open = after_open;
+            }
+            if target_group.is_some() {
+                pending.target_group = target_group;
+            }
+            return Some(OpenOutcome::Pending);
+        }
+        // The same file named again while its password is being asked for joins that prompt
+        // instead of queuing a second one; a display override, a place to open at or a tool it
+        // brings is kept.
+        if let Some(prompt) = self.password_prompt.as_mut().filter(|p| p.path.as_deref().is_some_and(|p| same_file(p, path))) {
+            if display_override.is_some() {
+                prompt.display_override = display_override;
+            }
+            if after_open.is_some() {
+                prompt.after_open = after_open;
+            }
+            if then.is_some() {
+                prompt.then = then;
+            }
+            if target_group.is_some() {
+                prompt.target_group = target_group;
+            }
+            return Some(OpenOutcome::Pending);
+        }
+        None
     }
 
     /// Reopen `path` from the last session: shown at `place` once open, and brought to the front only when `front`.

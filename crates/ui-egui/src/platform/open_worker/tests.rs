@@ -817,3 +817,29 @@ fn a_drive_relative_link_is_never_opened_without_consent() {
         assert!(toast.contains("only local document paths are supported"), "{toast}");
     }
 }
+
+/// A link joins an open the last session left in the background: the document the user asked for
+/// comes to the front when it arrives, whether or not it needs a password first.
+#[test]
+fn a_link_joining_a_background_open_brings_it_to_the_front() {
+    for (case, bytes, locked) in [("background", fixture(2), false), ("background-locked", encrypted_fixture(), true)] {
+        let mut rig = Rig::empty();
+        let file = TempFile::new(case, "pdf", &bytes);
+        let ctx = rig.h.ctx.clone();
+        rig.h.state_mut().open_bytes(&ctx, "source.pdf", None, fixture(1)).expect("source document");
+        let source = rig.h.state().views[0].id;
+        rig.h.state_mut().reopen_path(&file.path(), pdfcraft_render::RemoteDestination::Default, false, None);
+        if locked {
+            rig.release();
+        }
+        rig.h.state_mut().open_remote_link(source, file.path(), pdfcraft_render::RemoteDestination::Default);
+        rig.h.state_mut().resolve_pending_remote_link(true);
+        if locked {
+            rig.h.run_steps(2);
+            rig.enter_password("tool-password");
+        }
+        rig.release();
+        assert_eq!(rig.tabs(), 2, "{case}");
+        assert_eq!(rig.active_name(), Some(file.name()), "{case}");
+    }
+}
