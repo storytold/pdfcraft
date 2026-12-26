@@ -63,7 +63,8 @@ fn a_catalog_xmp_thumbnail_does_not_survive_apply() {
     let r = apply(&mut doc, None).unwrap();
     assert!(r.glyphs > 0, "{r:?}");
     assert_eq!(r.metadata, 1, "the catalog packet is counted: {r:?}");
-    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None }, "{r:?}");
+    // The packet went for its thumbnail: the page's text held the marker, the packet didn't (#10395).
+    assert_eq!(r.identification, Identification { pdfa: Claim::Kept, pdfua: Claim::None, for_thumbnail: true }, "{r:?}");
 
     let saved = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     assert!(!has(&saved, PICTURE) && !has(&saved, "xmpGImg"), "the thumbnail is in the saved file");
@@ -74,6 +75,18 @@ fn a_catalog_xmp_thumbnail_does_not_survive_apply() {
     // The page's packet carries no thumbnail and nothing the page showed: it stays.
     let page = pdfcraft_model::pages(&reopened)[0].obj;
     assert!(xmp_of(&reopened, page).is_some_and(|t| t.contains("Quarterly")), "the plain page packet stays");
+}
+
+/// A catalog packet that goes for its thumbnail and made no conformance claim leaves nothing to report about the
+/// identification, as a packet that held the removed text without one does (#10395).
+#[test]
+fn a_catalog_thumbnail_packet_without_a_claim_reports_no_identification() {
+    let mut doc = document(&with_thumbnail(""), &plain());
+    mark(&mut doc, 0, &[[35.0, 95.0, 105.0, 110.0]], "");
+    let r = apply(&mut doc, None).unwrap();
+    assert_eq!(r.metadata, 1, "the packet is counted: {r:?}");
+    assert_eq!(xmp_of(&doc, doc.root().unwrap()), None, "the packet goes");
+    assert_eq!(r.identification, Identification::default(), "{r:?}");
 }
 
 /// A page's packet with a thumbnail goes too, found by its namespace under a prefix of its own,

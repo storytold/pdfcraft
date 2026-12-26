@@ -134,7 +134,11 @@ impl std::fmt::Display for EditNotice {
             EditNotice::RedactionElsewhere(e) => elsewhere_text(e, f),
             EditNotice::RedactionIdentification(id) => {
                 use pdfcraft_redact::Claim;
-                write!(f, "the document's XMP metadata held the redacted text and was removed")?;
+                if id.for_thumbnail {
+                    write!(f, "the document's XMP metadata held a thumbnail of the page before redaction and was removed")?;
+                } else {
+                    write!(f, "the document's XMP metadata held the redacted text and was removed")?;
+                }
                 if let Some(kept) = standards_with(id, Claim::Kept) {
                     write!(f, "; its {kept} identification was written back on its own")?;
                 }

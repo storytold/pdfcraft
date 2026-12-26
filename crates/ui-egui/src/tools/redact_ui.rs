@@ -369,6 +369,26 @@ pub(crate) fn identification_note(id: &pdfcraft_engine::RedactionIdentification)
     if kept.is_none() && lost.is_none() {
         return None;
     }
-    let head = tl!("The document's XMP metadata held the redacted text and was removed.").to_string();
+    let head = if id.for_thumbnail {
+        tl!("The document's XMP metadata held a thumbnail of the page before redaction and was removed.").to_string()
+    } else {
+        tl!("The document's XMP metadata held the redacted text and was removed.").to_string()
+    };
     Some([Some(head), kept, lost].into_iter().flatten().collect::<Vec<_>>().join(" "))
+}
+
+#[cfg(test)]
+mod identification_note_tests {
+    use super::identification_note;
+    use pdfcraft_engine::{RedactionClaim as Claim, RedactionIdentification as Identification};
+
+    /// #10395: the note says why the packet went: the redacted text it held, or a thumbnail of the page.
+    #[test]
+    fn the_note_says_whether_the_packet_held_the_text_or_a_thumbnail() {
+        let text = identification_note(&Identification { pdfa: Claim::Kept, pdfua: Claim::None, for_thumbnail: false }).unwrap();
+        assert!(text.starts_with("The document's XMP metadata held the redacted text and was removed."), "{text}");
+        let picture = identification_note(&Identification { pdfa: Claim::Kept, pdfua: Claim::None, for_thumbnail: true }).unwrap();
+        assert!(picture.starts_with("The document's XMP metadata held a thumbnail of the page before redaction and was removed."), "{picture}");
+        assert!(!picture.contains("redacted text"), "{picture}");
+    }
 }

@@ -4303,12 +4303,22 @@ fn applied_redactions_report_the_pdfa_identification_written_back() {
     let id = s.open("pdfa.pdf", None, Arc::new(pdf_of(&objs)), None).unwrap();
     mark_shown_text(&mut s, id, "BLUEFIN");
     s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
-    let kept = crate::RedactionIdentification { pdfa: crate::RedactionClaim::Kept, pdfua: crate::RedactionClaim::None };
+    let kept = crate::RedactionIdentification { pdfa: crate::RedactionClaim::Kept, pdfua: crate::RedactionClaim::None, for_thumbnail: false };
     assert_eq!(s.get(id).unwrap().redaction_identification(), Some(kept));
     let said: Vec<String> = s.get(id).unwrap().edit_notices.iter().map(ToString::to_string).collect();
     assert_eq!(said, ["the document's XMP metadata held the redacted text and was removed; its PDF/A identification was written back on its own"]);
     s.undo(id).unwrap();
     assert_eq!(s.get(id).unwrap().redaction_identification(), None, "an undo forgets it");
+}
+
+/// #10395: a catalog packet that went for its thumbnail, not for redacted text, is said to have held a thumbnail.
+#[test]
+fn a_packet_removed_for_its_thumbnail_is_not_said_to_hold_the_redacted_text() {
+    let id = crate::RedactionIdentification { pdfa: crate::RedactionClaim::Kept, pdfua: crate::RedactionClaim::None, for_thumbnail: true };
+    let said = crate::EditNotice::RedactionIdentification(id).to_string();
+    assert!(said.starts_with("the document's XMP metadata held a thumbnail of the page before redaction and was removed"), "{said}");
+    assert!(!said.contains("redacted text"), "{said}");
+    assert!(said.contains("its PDF/A identification was written back on its own"), "{said}");
 }
 
 /// A word whose font and size an ExtGState /Font entry (`gs`) sets is placed where the renderer

@@ -520,12 +520,15 @@ pub(crate) fn scrub_within(doc: &mut Document, removed: &[String], complete: boo
     let root = doc.root();
     for holder in catalog_and_pages(doc) {
         let Some(xmp) = doc.get(holder).as_dict().and_then(|d| d.get(b"Metadata").cloned()) else { continue };
-        if search.xmp(doc, &xmp) || has_thumbnail(doc, &xmp) {
+        let held = search.xmp(doc, &xmp);
+        if held || has_thumbnail(doc, &xmp) {
             // The catalog's packet says whether the file conforms to PDF/A or PDF/UA: that much
             // is written back, in a packet of its own.
             let replacement = if Some(holder) == root {
                 let (id, packet) = crate::identification::keep(doc, &xmp, &search);
-                out.identification = id;
+                // Without a claim there is nothing to report, as for a packet that held the text.
+                let claimed = id != crate::Identification::default();
+                out.identification = crate::Identification { for_thumbnail: claimed && !held, ..id };
                 packet.map(|p| doc.add(Object::Stream(p)))
             } else {
                 None
