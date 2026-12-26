@@ -4,7 +4,7 @@
 //! (Div when a cell holds tags of its own), keeping the content, its order and everything inside
 //! the cells, and drops the Table attributes (summary, scope, spans) they no longer have (#4105).
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet, VecDeque};
 
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object};
 
@@ -44,6 +44,15 @@ struct Retag<'a> {
     role_map: Dict,
     /// Indirect elements under the table still to look at.
     queue: Vec<ObjRef>,
+    /// Indirect arrays of children already walked whose walk did not hit an in-progress ancestor,
+    /// mapped to the extra nesting depth reached inside them: one listed again is not walked again,
+    /// so a shared array costs one walk instead of one per listing (#10460), while still enforcing
+    /// `MAX_DEPTH` on its descendants.
+    arrays: HashMap<ObjRef, usize>,
+    /// Indirect arrays currently being walked (for cycle termination).
+    active: HashSet<ObjRef>,
+    /// Total items visited in uncached indirect array walks (bounds repeated cyclic walks).
+    array_visits: usize,
     /// How many elements changed.
     changed: usize,
 }
@@ -54,71 +63,127 @@ impl Retag<'_> {
     }
 
     /// Whether children `k` include structure elements (indirect or direct, also in an indirect
-    /// array of children).
-    fn has_tags(&self, k: &Object, depth: usize) -> bool {
-        if depth > MAX_DEPTH {
-            return false;
+    /// array of children). Breadth-first so each indirect array is looked at once, at its
+    /// shallowest depth: a tag reachable within `MAX_DEPTH` is found even if the array was first
+    /// listed deeper.
+    fn has_tags(&self, k: &Object) -> bool {
+        let mut seen = HashSet::new();
+        let mut queue = VecDeque::new();
+        queue.push_back((k.clone(), 0usize));
+        while let Some((obj, depth)) = queue.pop_front() {
+            if depth > MAX_DEPTH {
+                continue;
+            }
+            match obj {
+                Object::Array(items) => {
+                    for i in items {
+                        queue.push_back((i, depth + 1));
+                    }
+                }
+                Object::Ref(r) => match &*self.doc.get(r) {
+                    Object::Dict(d) if d.contains(b"S") => return true,
+                    array @ Object::Array(_) if seen.insert(r) => queue.push_back((array.clone(), depth + 1)),
+                    _ => {}
+                },
+                Object::Dict(d) if d.contains(b"S") => return true,
+                _ => {}
+            }
         }
-        match k {
-            Object::Array(items) => items.iter().any(|i| self.has_tags(i, depth + 1)),
-            Object::Ref(r) => match &*self.doc.get(*r) {
-                Object::Dict(d) => d.contains(b"S"),
-                array @ Object::Array(_) => self.has_tags(array, depth + 1),
-                _ => false,
-            },
-            Object::Dict(d) => d.contains(b"S"),
-            _ => false,
-        }
+        false
     }
 
     /// Element `d` as a block when it is a part of the table (`root`: the table itself), with its
     /// direct children converted the same way and its indirect ones queued; `None` otherwise.
-    fn convert(&mut self, d: &Dict, root: bool, depth: usize) -> Result<Option<Dict>, LayoutTableError> {
+    /// Also returns the deepest nesting reached inside `d`.
+    fn convert(&mut self, d: &Dict, root: bool, depth: usize) -> Result<(Option<Dict>, usize), LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
         }
-        let Some(ty) = self.standard(d) else { return Ok(None) };
+        let Some(ty) = self.standard(d) else { return Ok((None, depth)) };
         // As written: a single child is often a reference to it, which must stay one.
         let kids = d.get(b"K").cloned();
-        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k, 0));
-        let Some(block) = block_type(&ty, has_tags, root) else { return Ok(None) };
+        let has_tags = kids.as_ref().is_some_and(|k| self.has_tags(k));
+        let Some(block) = block_type(&ty, has_tags, root) else { return Ok((None, depth)) };
         let mut out = d.clone();
         out.set(b"S".to_vec(), Object::name(block));
         self.drop_table_attributes(&mut out);
+        let mut max_depth = depth;
         if let Some(kids) = kids {
-            let kids = self.convert_kids(&kids, depth + 1)?;
+            let (kids, kids_depth, _) = self.convert_kids(&kids, depth + 1)?;
+            max_depth = kids_depth;
             out.set(b"K".to_vec(), kids);
         }
         self.changed = self.changed.saturating_add(1);
-        Ok(Some(out))
+        Ok((Some(out), max_depth))
     }
 
     /// Children `k` with direct table parts converted and indirect elements queued (references
     /// stay references; an indirect array of children is written out only when a direct table
-    /// part in it changed).
-    fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<Object, LayoutTableError> {
+    /// part in it changed, and only where it is first listed). Also returns the deepest nesting
+    /// reached inside `k` and whether that walk hit an in-progress array cycle.
+    fn convert_kids(&mut self, k: &Object, depth: usize) -> Result<(Object, usize, bool), LayoutTableError> {
         if depth > MAX_DEPTH {
             return Err(LayoutTableError::TooLarge);
         }
-        Ok(match k {
-            Object::Array(items) => Object::Array(items.iter().map(|i| self.convert_kids(i, depth)).collect::<Result<_, _>>()?),
+        match k {
+            Object::Array(items) => {
+                let mut out = Vec::with_capacity(items.len());
+                let mut max_depth = depth;
+                let mut cycled = false;
+                for i in items {
+                    let (item, d, c) = self.convert_kids(i, depth)?;
+                    max_depth = max_depth.max(d);
+                    cycled |= c;
+                    out.push(item);
+                }
+                Ok((Object::Array(out), max_depth, cycled))
+            }
             Object::Ref(r) => match &*self.doc.get(*r) {
                 Object::Dict(d) if d.contains(b"S") => {
                     self.queue.push(*r);
-                    k.clone()
+                    Ok((k.clone(), depth, false))
                 }
                 array @ Object::Array(_) => {
-                    let converted = self.convert_kids(array, depth + 1)?;
-                    if converted == *array { k.clone() } else { converted }
+                    let child_depth = depth + 1;
+                    if let Some(&sub) = self.arrays.get(r) {
+                        let reached = child_depth.saturating_add(sub);
+                        if reached > MAX_DEPTH {
+                            return Err(LayoutTableError::TooLarge);
+                        }
+                        return Ok((k.clone(), reached, false));
+                    }
+                    if child_depth > MAX_DEPTH {
+                        return Err(LayoutTableError::TooLarge);
+                    }
+                    if !self.active.insert(*r) {
+                        return Ok((k.clone(), child_depth, true));
+                    }
+                    let width = match array {
+                        Object::Array(items) => items.len(),
+                        _ => 0,
+                    };
+                    self.array_visits = self.array_visits.saturating_add(width.max(1));
+                    if self.array_visits > MAX_ELEMENTS {
+                        self.active.remove(r);
+                        return Err(LayoutTableError::TooLarge);
+                    }
+                    let walked = self.convert_kids(array, child_depth);
+                    self.active.remove(r);
+                    let (converted, reached, cycled) = walked?;
+                    if !cycled {
+                        self.arrays.insert(*r, reached - child_depth);
+                    }
+                    let out = if converted == *array { k.clone() } else { converted };
+                    Ok((out, reached, cycled))
                 }
-                _ => k.clone(),
+                _ => Ok((k.clone(), depth, false)),
             },
             Object::Dict(d) if d.contains(b"S") => match self.convert(d, false, depth)? {
-                Some(block) => Object::Dict(block),
-                None => k.clone(),
+                (Some(block), max_depth) => Ok((Object::Dict(block), max_depth, false)),
+                (None, max_depth) => Ok((k.clone(), max_depth, false)),
             },
-            _ => k.clone(),
-        })
+            _ => Ok((k.clone(), depth, false)),
+        }
     }
 
     /// Remove the Table attribute objects (`/O /Table`) from `d`'s `/A`, keeping the others and
@@ -165,14 +230,14 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
         return Err(if truncated { LayoutTableError::PastLimit(table) } else { LayoutTableError::NotATag(table) });
     };
     let role_map = alt::tree_root(doc).and_then(|r| r.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
-    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), changed: 0 };
+    let mut retag = Retag { doc: &*doc, role_map, queue: Vec::new(), arrays: HashMap::new(), active: HashSet::new(), array_visits: 0, changed: 0 };
     if retag.standard(&element.dict).as_deref() != Some(b"Table".as_slice()) {
         return Err(LayoutTableError::NotATable);
     }
     // Read everything first, then write: a refused table changes nothing.
     let mut updates: Vec<(ObjRef, Dict)> = Vec::new();
     let mut seen = HashSet::new();
-    if let Some(block) = retag.convert(&element.dict, true, 0)? {
+    if let (Some(block), _) = retag.convert(&element.dict, true, 0)? {
         seen.insert(table);
         updates.push((table, block));
     }
@@ -184,7 +249,7 @@ pub fn layout_table_to_blocks(doc: &mut Document, table: ObjRef) -> Result<usize
             return Err(LayoutTableError::TooLarge);
         }
         let Some(d) = retag.doc.get(r).as_dict().cloned() else { continue };
-        if let Some(block) = retag.convert(&d, false, 0)? {
+        if let (Some(block), _) = retag.convert(&d, false, 0)? {
             updates.push((r, block));
         }
     }
@@ -359,5 +424,123 @@ mod tests {
             doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K [5 0 R 5 0 R] >>", "<< /S /TR /K [6 0 R] >>", "<< /S /TD /K [5 0 R] >>"]);
         assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
         assert_eq!((ty(&d, 5), ty(&d, 6)), (b"Div".to_vec(), b"Div".to_vec()));
+    }
+
+    #[test]
+    fn children_arrays_listed_twice_at_every_level_are_walked_once() {
+        // #10460: an array that lists itself twice, and a chain of 64 arrays each listing the
+        // next twice above a row: walked once per listing, either took about 2^depth steps.
+        let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 5 0 R >>", "[5 0 R 5 0 R]"]);
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(1));
+        assert_eq!(&*d.get(r(5)), &Object::Array(vec![Object::Ref(r(5)), Object::Ref(r(5))]), "the array is kept as written");
+
+        let levels = 64u32;
+        let mut objects = vec!["<< /S /Document /K [4 0 R] >>".to_string(), "<< /S /Table /K 5 0 R >>".to_string()];
+        objects.extend((5..5 + levels).map(|n| format!("[{0} 0 R {0} 0 R]", n + 1)));
+        let row = 5 + levels;
+        objects.push(format!("<< /S /TR /K [{} 0 R] >>", row + 1));
+        objects.push("<< /S /TD /K 0 >>".to_string());
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
+        for (n, want) in [(4, "Div"), (row, "Div"), (row + 1, "P")] {
+            assert_eq!(ty(&d, n), want.as_bytes(), "object {n}");
+        }
+
+        // Combined shape: 64-array doubled chain ending in a self-reference. Without a visit
+        // budget, `cycled` propagates up every ancestor and prevents caching, causing 2^64 walks.
+        let mut objects = vec!["<< /S /Document /K [4 0 R] >>".to_string(), "<< /S /Table /K 5 0 R >>".to_string()];
+        objects.extend((5..5 + levels).map(|n| format!("[{0} 0 R {0} 0 R]", n + 1)));
+        objects.push(format!("[{0} 0 R]", 5 + levels));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // A cyclic array with many integers listed repeatedly: charging each uncached walk by its
+        // element count stops repeated walks under MAX_ELEMENTS.
+        let parent = (0..200).map(|_| "6 0 R").collect::<Vec<_>>().join(" ");
+        let cyclic_ints = format!("[6 0 R {}]", (0..512).map(|_| "0").collect::<Vec<_>>().join(" "));
+        let mut d = doc("", &["<< /S /Document /K [4 0 R] >>", "<< /S /Table /K 5 0 R >>", &format!("[{parent}]"), &cyclic_ints]);
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+    }
+
+    #[test]
+    fn shared_array_revisited_shallower_still_finds_a_tag_and_keeps_depth_limit() {
+        // Cell /K [A1 R A128 R]: A1..A128 reaches A128 at depth 255 in has_tags (its Span child is
+        // at 257 > MAX_DEPTH), while the second listing reaches A128 at depth 1 (Span at 3).
+        let span = 7u32;
+        let first = 8u32;
+        let last = first + 127;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            "<< /S /Table /K [5 0 R] >>".to_string(),
+            "<< /S /TR /K [6 0 R] >>".to_string(),
+            format!("<< /S /TD /K [{first} 0 R {last} 0 R] >>"),
+            "<< /S /Span /K 0 >>".to_string(),
+        ];
+        for n in first..last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{span} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Ok(3));
+        assert_eq!(ty(&d, 6), b"Div", "the cell holds a Span reachable within MAX_DEPTH");
+
+        // Table /K [A R B1 R]: A is already in `arrays` when B255 reaches it at depth 256, so the
+        // skipped listing still enforces MAX_DEPTH.
+        let empty = 5u32;
+        let b_first = 6u32;
+        let b_last = b_first + 254;
+        let mut objects =
+            vec!["<< /S /Document /K [4 0 R] >>".to_string(), format!("<< /S /Table /K [{empty} 0 R {b_first} 0 R] >>"), "[]".to_string()];
+        for n in b_first..b_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{empty} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // Table /K [A R B1 R] where A = [C R], C = [], and B1..B254 ends at A: A itself is at
+        // depth 255 (within MAX_DEPTH), but its descendant C would be at depth 257 > MAX_DEPTH.
+        let a = 5u32;
+        let c = 6u32;
+        let b_first = 7u32;
+        let b_last = b_first + 253;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            format!("<< /S /Table /K [{a} 0 R {b_first} 0 R] >>"),
+            format!("[{c} 0 R]"),
+            "[]".to_string(),
+        ];
+        for n in b_first..b_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{a} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
+
+        // K=[Y, F], Y=[X, Q], X=[Y], Q holds 100 nested arrays, F reaches X at depth 200.
+        // Walking Y cuts the cycle at Y, so X must not be cached with a short height of 1; when F
+        // reaches X, the true path through X -> Y -> Q exceeds MAX_DEPTH.
+        let y = 5u32;
+        let x = 6u32;
+        let q_first = 7u32;
+        let q_last = q_first + 99;
+        let f_first = q_last + 1;
+        let f_last = f_first + 199;
+        let mut objects = vec![
+            "<< /S /Document /K [4 0 R] >>".to_string(),
+            format!("<< /S /Table /K [{y} 0 R {f_first} 0 R] >>"),
+            format!("[{x} 0 R {q_first} 0 R]"),
+            format!("[{y} 0 R]"),
+        ];
+        for n in q_first..q_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push("[]".to_string());
+        for n in f_first..f_last {
+            objects.push(format!("[{} 0 R]", n + 1));
+        }
+        objects.push(format!("[{x} 0 R]"));
+        let mut d = doc("", &objects.iter().map(String::as_str).collect::<Vec<_>>());
+        assert_eq!(layout_table_to_blocks(&mut d, r(4)), Err(LayoutTableError::TooLarge));
     }
 }
