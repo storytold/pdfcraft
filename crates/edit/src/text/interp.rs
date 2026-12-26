@@ -1092,6 +1092,28 @@ fn show_text(op: &Op, i: usize, state: &mut TextRunState<'_>) -> Result<(), Edit
     Ok(())
 }
 
+/// How many `q` are open around the last row-break marker, until the block it is in ends. An edit can have removed the
+/// marker's row since: text after that block, or in a block drawn in the row's place, isn't that row.
+#[derive(Default)]
+struct BreakLevel(Option<usize>);
+
+impl BreakLevel {
+    fn open(&mut self, op: &Op, depth: usize) {
+        if matches!(op.name(0), Some(b"PCSoft" | b"PCHard")) {
+            self.0 = Some(depth);
+        }
+    }
+
+    fn close(&mut self, depth: usize) {
+        self.0 = self.0.filter(|level| depth >= *level);
+    }
+
+    /// Whether `marked` text shown at `depth` is the marker's row: in its block, or in a `q` of its own there.
+    fn applies(&self, marked: bool, depth: usize) -> bool {
+        marked && self.0.is_some_and(|level| depth <= level.saturating_add(1))
+    }
+}
+
 pub(super) fn interpret(
     doc: &Document,
     ops: &[Op],
@@ -1122,6 +1144,7 @@ pub(super) fn interpret(
     // before the next line. Neither name is a paragraph region, so it does not change scope.
     let mut soft_break = false;
     let mut hard_break = false;
+    let mut break_level = BreakLevel::default();
     // `/PCSoft`'s `/N` property: how many separator characters the wrap consumed. A `/PCSoft`
     // with no properties dict (a file saved before this was tracked, or by another writer) reads
     // as 1, the single space a rejoin always used before #2529.
@@ -1181,6 +1204,7 @@ pub(super) fn interpret(
             // No depth cap: every `EMC` pops, so a capped push would pair it with the enclosing
             // sequence (#3573). Both stacks stay bounded by the number of operators.
             b"BMC" | b"BDC" => {
+                break_level.open(op, stack.len());
                 if op.name(0) == Some(b"PCSoft") {
                     soft_break = true;
                     hard_break = false;
@@ -1211,6 +1235,7 @@ pub(super) fn interpret(
                 if let Some(saved) = stack.pop() {
                     (ts, tm, tlm) = saved;
                 }
+                break_level.close(stack.len());
             }
             b"cm" => {
                 if let Some(m) = op.nums::<6>() {
@@ -1357,8 +1382,8 @@ pub(super) fn interpret(
                     marked: &marked,
                     carry,
                     out: &mut out,
-                    soft_break,
-                    hard_break,
+                    soft_break: break_level.applies(soft_break, stack.len()),
+                    hard_break: break_level.applies(hard_break, stack.len()),
                     soft_gap,
                 };
                 show_text(op, i, &mut state)?;

@@ -1,5 +1,5 @@
 use super::super::interp::TextState;
-use super::grouping::{across, is_centred, row_rect};
+use super::grouping::{across, indent_edges, is_centred, opens_with_marker, row_rect};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -888,9 +888,11 @@ fn styled_break_before(chars: &[StyledChar]) -> Vec<bool> {
     break_before
 }
 
+/// Wraps `chars` into rows. `room` is the width of a row, from the draft line it is part of and
+/// whether it started because the row above was full.
 fn wrap_styled_rows(
     chars: &[StyledChar],
-    width: f64,
+    room: impl Fn(usize, bool) -> f64,
     measure: impl Fn(&[StyledChar]) -> Result<f64, EditError>,
 ) -> Result<WrappedStyledRows, EditError> {
     let break_before = styled_break_before(chars);
@@ -944,7 +946,7 @@ fn wrap_styled_rows(
         }
         let word = chars.get(at..end).unwrap_or_default();
         let word_width = measure(word)?;
-        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > width + 0.5 {
+        if !row.is_empty() && !item.0.is_whitespace() && row_width + word_width > room(draft_line, next_soft) + 0.5 {
             let mut trimmed = 0usize;
             while row.last().is_some_and(|c: &StyledChar| c.0.is_whitespace()) {
                 row.pop();
@@ -1796,12 +1798,46 @@ impl<'a> RowSpacing<'a> {
     }
 }
 
+/// Which source row's left edge each row takes, both to wrap it and to draw it.
+struct RowStarts {
+    /// In a paragraph with an indent, the source row each draft line takes it from.
+    indented: Option<Vec<usize>>,
+}
+
+impl RowStarts {
+    /// `indent` is where the first row and the rows after it start ([`indent_edges`]). A line that starts a source
+    /// row starts where it did. A typed one starts where the second row does, but a list item typed below a hanging
+    /// paragraph starts under its label.
+    fn new(block: &TextBlock, draft: &str, indent: Option<[f64; 2]>) -> Self {
+        let indented = indent.map(|[first, rest]| {
+            // Every break the rows are wrapped at, written as the source's are.
+            let draft = draft.replace("\r\n", "\n").replace(row_break, "\n");
+            let lines = line_ranges(&draft.chars().collect::<Vec<_>>());
+            let sources = row_sources(block, &draft, &lines, &vec![true; lines.len()]);
+            let typed = |text: &str| usize::from(!(first < rest && opens_with_marker(text.trim_start())));
+            let source_row = |(text, source): (&str, Option<usize>)| source.filter(|row| *row < block.rows.len()).unwrap_or_else(|| typed(text));
+            draft.split('\n').zip(sources).map(source_row).collect()
+        });
+        Self { indented }
+    }
+
+    /// The source row for a row of draft line `line`, if the paragraph has an indent. A `wrapped` row starts as
+    /// the rows after the first one do.
+    fn in_indented(&self, line: usize, wrapped: bool) -> Option<usize> {
+        self.indented.as_ref().map(|rows| rows.get(line).copied().filter(|_| !wrapped).unwrap_or(1))
+    }
+
+    /// The source row for output row `row_index`: without an indent, the one with the same number.
+    fn source_row(&self, row_index: usize, line: usize, wrapped: bool) -> usize {
+        self.in_indented(line, wrapped).unwrap_or(row_index)
+    }
+}
+
 /// For each output row (a range of the draft's characters), whether it is exactly the source row
 /// at the same position: the same characters, none of them inserted or changed by the edit.
 fn untouched_rows(block: &TextBlock, draft: &str, rows: &[std::ops::Range<usize>]) -> Vec<bool> {
     let old: Vec<char> = block.editor_text.chars().collect();
-    let new: Vec<char> = draft.chars().collect();
-    let origins = Origins::new(&old, &new);
+    let origins = Origins::new(&old, draft);
     let mut source_rows = Vec::new();
     let mut start = 0;
     for (i, ch) in old.iter().enumerate() {
@@ -2042,7 +2078,22 @@ fn line_ranges(text: &[char]) -> Vec<std::ops::Range<usize>> {
 }
 
 impl Origins {
-    fn new(old: &[char], new: &[char]) -> Self {
+    /// Any [`row_break`] of `draft` can be the source's `\n`; the CR of a CRLF is no character of the source.
+    fn new(source: &[char], draft: &str) -> Self {
+        let draft: Vec<char> = draft.chars().collect();
+        let cr_of_crlf = |at: usize| draft.get(at..at + 2) == Some(&['\r', '\n']);
+        let (places, chars): (Vec<usize>, Vec<char>) =
+            draft.iter().enumerate().filter(|(at, _)| !cr_of_crlf(*at)).map(|(at, &c)| (at, if row_break(c) { '\n' } else { c })).unzip();
+        let mut of = vec![None; draft.len()];
+        for (at, origin) in places.into_iter().zip(Self::align(source, &chars)) {
+            if let Some(slot) = of.get_mut(at) {
+                *slot = origin;
+            }
+        }
+        Self { of }
+    }
+
+    fn align(old: &[char], new: &[char]) -> Vec<Option<usize>> {
         let (old_lines, new_lines) = (line_ranges(old), line_ranges(new));
         // A line's text without its break, and whether it has one: lines are the same when the
         // text is, and a break is shared only when both have it.
@@ -2110,7 +2161,7 @@ impl Origins {
                 of[n] = Some(o);
             }
         }
-        Self { of }
+        of
     }
 
     /// The source character the draft character `i` is, if the edit left it alone.
@@ -2152,8 +2203,7 @@ pub(crate) fn row_sources(block: &TextBlock, draft: &str, rows: &[std::ops::Rang
     if breaks.len().saturating_add(1) != block.rows.len() {
         return (0..rows.len()).map(Some).collect();
     }
-    let new: Vec<char> = draft.chars().collect();
-    let origins = Origins::new(&old, &new);
+    let origins = Origins::new(&old, draft);
     rows.iter()
         .enumerate()
         .map(|(r, range)| {
@@ -2322,6 +2372,7 @@ pub(crate) fn rewrite_styled_block(
         // emitting glyphs, restoring graphics state and covering the source ink.
         for line in &mut styled.lines {
             line.rect = turned_bounds(axes, line.rect);
+            line.ink.iter_mut().for_each(|word| *word = turned_bounds(axes, *word));
             (line.origin.x, line.origin.baseline) = axes.apply(line.origin.x, line.origin.baseline);
         }
     }
@@ -2420,7 +2471,18 @@ pub(crate) fn rewrite_styled_block(
         }
         Ok(width)
     };
-    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, width, measure)?;
+    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
+    let keeps_edges = !centered && style.width.is_none() && style.align.is_none();
+    let starts = RowStarts::new(block, draft, indent_edges(block, lines, first.size).filter(|_| keeps_edges));
+    // The row's own alignment, or the paragraph's.
+    let asked_of = |line: usize| style.aligns.get(line).copied().flatten().or(style.align);
+    let source_rect = |row: usize| block.rows.get(row).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+    // An indented row wraps at the paragraph's right edge, measured from where it starts.
+    let room = |line: usize, wrapped: bool| match starts.in_indented(line, wrapped).filter(|_| asked_of(line).is_none()) {
+        Some(row) => block.rect[2] - source_rect(row)[0],
+        None => width,
+    };
+    let (mut rows, row_ranges, row_lines, row_soft, row_gap, explicit) = wrap_styled_rows(&chars, room, measure)?;
     let space_styles: Vec<_> = rows.iter_mut().map(|row| assign_subset_space_fonts(row, &metrics)).collect();
     let streams = content_streams(doc, &p.dict)?;
     let pieces = crate::text::joined(&streams);
@@ -2470,7 +2532,6 @@ pub(crate) fn rewrite_styled_block(
     // that marker, so it is omitted and geometry groups those rows as before.
     let marked = kept.iter().all(|row| !*row);
     push_whole_paragraph_marker(&mut block_ops, marked, "BMC");
-    let centered = is_centred(block, lines, (crop[0] + crop[2]) / 2.0, first.size);
     let source_leading = block
         .rows
         .windows(2)
@@ -2514,10 +2575,11 @@ pub(crate) fn rewrite_styled_block(
             push_row_break_marker(&mut block_ops, &row_soft, &row_gap, row_index);
         }
         let w = measured.get(row_index).copied().unwrap_or(0.0);
-        // The row's own alignment, or the paragraph's.
-        let asked = row_lines.get(row_index).and_then(|l| style.aligns.get(*l)).copied().flatten().or(style.align);
+        let line = row_lines.get(row_index).copied().unwrap_or(row_index);
+        let asked = asked_of(line);
         let align = asked.unwrap_or(if centered { crate::added::Align::Center } else { crate::added::Align::Left });
-        let original_rect = block.rows.get(row_index).and_then(|row| row_rect(row, lines)).unwrap_or(block.rect);
+        let wrapped = row_soft.get(row_index).copied().unwrap_or(false);
+        let original_rect = source_rect(starts.source_row(row_index, line, wrapped));
         let left = if style.width.is_none() && asked.is_none() { original_rect[0] } else { block.rect[0] };
         let available = if style.width.is_none() && asked.is_none() { original_rect[2] - original_rect[0] } else { width };
         let mut x = left
