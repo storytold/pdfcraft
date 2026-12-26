@@ -109,8 +109,8 @@ fn apply(doc: &mut Document, layer: ObjRef, edit: &LayerEdit, counts: &mut RefCo
     }
     let root = doc.root().ok_or(LayerError::NoCatalog)?;
     let mut catalog = DictSlot::indirect(doc, root);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict, counts);
+    let shared = Shared::of_catalog(doc, &catalog.dict, counts);
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     edit_default_config(doc, &mut config.dict, layer, edit, &shared)?;
     if config.empty_direct() && ocp.dict.get(b"D").is_none() {
@@ -162,8 +162,8 @@ pub fn add_layer(doc: &mut Document, name: &str, edit: &LayerEdit) -> Result<Obj
 fn register(doc: &mut Document, root: ObjRef, layer: ObjRef, counts: &mut RefCounts) -> Result<(), LayerError> {
     let me = Object::Ref(layer);
     let mut catalog = DictSlot::indirect(doc, root);
-    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &Shared::nothing());
-    let shared = Shared::of(doc, &ocp.dict, counts);
+    let shared = Shared::of_catalog(doc, &catalog.dict, counts);
+    let mut ocp = DictSlot::open(doc, catalog.dict.get(b"OCProperties"), &shared);
     let mut config = DictSlot::open(doc, ocp.dict.get(b"D"), &shared);
     let mut ocgs = Slot::open(doc, ocp.dict.get(b"OCGs"), &shared);
     let earlier = earlier_layers(&ocgs.value);
