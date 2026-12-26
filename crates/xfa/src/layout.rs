@@ -30,7 +30,6 @@ mod items;
 mod measure;
 mod pages;
 
-pub(crate) use common::date_pattern;
 pub use common::formatted_value;
 use common::{clamp_opt, collect_names, collect_values};
 pub(crate) use items::UNDERLINE_DROP;
