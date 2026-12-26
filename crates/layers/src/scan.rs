@@ -32,6 +32,8 @@ pub(crate) struct Plan {
     pub(crate) oc_objects: BTreeSet<ObjRef>,
     /// Annotations like that, with the page that lists each.
     pub(crate) annots: Vec<(ObjRef, ObjRef)>,
+    /// Annotations among those whose own `/OC` names a layer or a rule on one, not only an appearance.
+    pub(crate) own_oc: BTreeSet<ObjRef>,
     /// Annotations among those, not on a layer themselves, with an appearance on a layer and another that is not.
     pub(crate) mixed: BTreeSet<ObjRef>,
     /// The visibility rules found on the way that name a layer.
@@ -317,6 +319,9 @@ impl Walk<'_> {
             // An appearance on a layer hides the annotation with it.
             if own || on_layer > 0 {
                 self.plan.annots.push((page, annot));
+            }
+            if own {
+                self.plan.own_oc.insert(annot);
             }
             if !own && on_layer > 0 && off_layer > 0 {
                 self.plan.mixed.insert(annot);

@@ -229,10 +229,13 @@ fn handle_annotations(doc: &mut Document, plan: &Plan, remove: bool) -> Result<u
     let mut gone: BTreeMap<ObjRef, BTreeSet<ObjRef>> = BTreeMap::new();
     for (page, annot) in &plan.annots {
         if !remove {
-            edit_object(doc, *annot, |_, d| {
-                d.remove(b"OC");
-                Ok(())
-            })?;
+            // An annotation listed only for its appearance keeps its own `/OC` (another layer).
+            if plan.own_oc.contains(annot) {
+                edit_object(doc, *annot, |_, d| {
+                    d.remove(b"OC");
+                    Ok(())
+                })?;
+            }
             continue;
         }
         let object = doc.get(*annot);

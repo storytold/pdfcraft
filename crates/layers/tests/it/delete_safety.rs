@@ -262,6 +262,34 @@ fn an_annotation_with_an_appearance_on_the_layer_and_another_off_it_is_not_remov
     assert_eq!(doc.resolve(page.get(b"Annots").unwrap()).as_array().unwrap().len(), 1);
 }
 
+fn annot_oc(doc: &Document) -> Option<ObjRef> {
+    doc.get(at(7)).as_dict().unwrap().get(b"OC").and_then(Object::as_ref)
+}
+
+#[test]
+fn an_annotation_listed_only_for_its_appearance_keeps_its_own_layer() {
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /OC 6 0 R /AP << /N 8 0 R >> >>";
+    let (mut doc, one, two) = build(&["x"], "", "7 0 R", &[(annot, None), ON_ONE]);
+    delete_layer(&mut doc, one, ContentPolicy::KeepUnlayered).unwrap();
+    assert_eq!(annot_oc(&doc), Some(two), "the annotation stays on its own layer");
+    assert!(stream_dict(&doc, 8).get(b"OC").is_none(), "the appearance that sat on the deleted layer is freed");
+    let (mut doc, one, two) = build(&["x"], "", "7 0 R", &[(annot, None), ON_ONE]);
+    merge_layers(&mut doc, two, &[one]).unwrap();
+    assert_eq!(annot_oc(&doc), Some(two));
+    assert_eq!(stream_dict(&doc, 8).get(b"OC").and_then(Object::as_ref), Some(two));
+}
+
+#[test]
+fn an_annotation_whose_own_membership_rule_matches_loses_it_and_one_that_does_not_keeps_it() {
+    let annot = "<< /Type /Annot /Subtype /Square /Rect [0 0 9 9] /OC 9 0 R /AP << /N 8 0 R >> >>";
+    for (rule, kept) in [("<< /Type /OCMD /OCGs 5 0 R >>", false), ("<< /Type /OCMD /OCGs 6 0 R >>", true)] {
+        let (mut doc, one, _) = build(&["x"], "", "7 0 R", &[(annot, None), ON_ONE, (rule, None)]);
+        delete_layer(&mut doc, one, ContentPolicy::KeepUnlayered).unwrap();
+        assert_eq!(annot_oc(&doc).is_some(), kept, "{rule}");
+        assert!(stream_dict(&doc, 8).get(b"OC").is_none());
+    }
+}
+
 #[test]
 fn page_streams_that_each_leave_a_growing_stack_for_the_next_are_refused_not_copied() {
     let opening = "q ".repeat(100);
