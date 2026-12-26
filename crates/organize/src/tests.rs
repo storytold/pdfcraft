@@ -812,7 +812,7 @@ fn a_title_or_author_change_drops_a_packet_that_cant_be_edited() {
     let mut latin1 = LIBREOFFICE_XMP.as_bytes().to_vec();
     latin1.extend_from_slice(b"<!-- \xE9 -->");
     let attrs = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
-                 rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:title=\"Untitled 1\" dc:creator=\"Old Author\"/></rdf:RDF ></x:xmpmeta>";
+                 rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:title=\"Untitled 1\" dc:creator=\"Old Author\"/></x:xmpmeta>";
     let purl = LIBREOFFICE_XMP.replace("dc:", "purl:").replace("xmlns:dc=", "xmlns:purl=");
     let default_ns = LIBREOFFICE_XMP.replace("dc:", "").replace("xmlns:dc=", "xmlns=");
     let unknown_filter = || {
@@ -836,6 +836,23 @@ fn a_title_or_author_change_drops_a_packet_that_cant_be_edited() {
             assert_eq!(info(&doc, key).as_deref(), Some("New"), "{what}");
             assert!(xmp_stream(&doc).is_none(), "{what}, {key}: the packet with the old value is still there");
         }
+    }
+}
+
+/// XML allows white space before the `>` of `</rdf:RDF >`: a packet stating its properties in attributes has the new value
+/// put in an element before that tag, and the old one doesn't stay beside it.
+#[test]
+fn a_title_or_author_stated_in_an_attribute_is_replaced_before_a_spaced_end_tag() {
+    let attrs = "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\"><rdf:Description \
+                 rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" dc:title=\"Untitled 1\" dc:creator=\"Old Author\"/></rdf:RDF ></x:xmpmeta>";
+    for (key, name, old, kept) in [("Title", "dc:title", "Untitled 1", "Old Author"), ("Author", "dc:creator", "Old Author", "Untitled 1")] {
+        let mut doc = doc_with_xmp(attrs.as_bytes());
+        set_info(&mut doc, key, "New").unwrap();
+        let doc = save_and_reopen(&doc);
+        assert_eq!(info(&doc, key).as_deref(), Some("New"));
+        let xmp = xmp_text(&doc).expect("the packet stays");
+        assert_eq!(xmp_values(&xmp, name), vec!["New".to_string()], "{xmp}");
+        assert!(!xmp.contains(old) && xmp.contains(kept), "{xmp}");
     }
 }
 
@@ -897,6 +914,60 @@ fn a_title_change_drops_a_packet_that_binds_dc_to_another_schema() {
     assert_eq!(info(&doc, "Title").as_deref(), Some("New"));
     let xmp = xmp_text(&doc);
     assert!(xmp.as_deref().is_none_or(|x| !x.contains("Untitled 1")), "the packet still shows the old title: {xmp:?}");
+}
+
+/// [`doc_with_xmp`] made an XFA form whose XDP carries `xmp` as its own `xmpmeta` packet, as
+/// Designer writes it beside the catalog's.
+fn xfa_form_with_xmp(xmp: &str) -> Document {
+    let mut doc = doc_with_xmp(xmp.as_bytes());
+    let packet = |doc: &mut Document, text: &str| Object::Ref(doc.add(Object::Stream(pdfcraft_cos::Stream::flate(Dict::new(), text.as_bytes()))));
+    let name = |n: &str| Object::String(pdfcraft_cos::PdfString::text(n));
+    let template = packet(&mut doc, "<template xmlns=\"http://www.xfa.org/schema/xfa-template/3.3/\"><subform name=\"form1\"/></template>");
+    let meta = packet(&mut doc, xmp);
+    let mut acro = Dict::new();
+    acro.set(b"Fields".to_vec(), Object::Array(Vec::new()));
+    acro.set(b"XFA".to_vec(), Object::Array(vec![name("template"), template, name("xmpmeta"), meta]));
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| c.set(b"AcroForm".to_vec(), Object::Dict(acro))).unwrap();
+    full_roundtrip(&doc)
+}
+
+/// The text of the XFA form's `xmpmeta` packet.
+fn form_xmp_text(doc: &Document) -> String {
+    let acro = doc.resolve(catalog(doc).get(b"AcroForm").unwrap()).as_dict().cloned().unwrap();
+    let xfa = doc.resolve(acro.get(b"XFA").unwrap()).as_array().cloned().unwrap();
+    let at = xfa.iter().position(|o| o.as_string().is_some_and(|s| s.to_text() == "xmpmeta")).unwrap();
+    let Object::Stream(s) = &*doc.resolve(&xfa[at + 1]) else { panic!("the xmpmeta packet is a stream") };
+    String::from_utf8(s.decoded().unwrap()).unwrap()
+}
+
+/// An XFA form states its title and author a third time, in the XDP's own `xmpmeta` packet,
+/// which tools that read the XDP show. It kept the old values after an edit, so the file
+/// disagreed with itself (#8328); it now changes with `/Info` and the catalog's packet, also
+/// when it is the only XMP the file has.
+#[test]
+fn document_info_edits_update_an_xfa_forms_own_xmp_packet() {
+    let mut doc = xfa_form_with_xmp(LIBREOFFICE_XMP);
+    set_info(&mut doc, "Title", "Annual leave & <travel>").unwrap();
+    set_info(&mut doc, "Author", "Human Resources").unwrap();
+    set_info(&mut doc, "Subject", "").unwrap();
+    let doc = save_and_reopen(&doc);
+    let (form, catalog) = (form_xmp_text(&doc), xmp_text(&doc).unwrap());
+    for name in ["dc:title", "dc:creator", "dc:description", "pdf:Producer"] {
+        assert_eq!(xmp_values(&form, name), xmp_values(&catalog, name), "{name} agrees:\n{form}\n{catalog}");
+    }
+    assert_eq!(xmp_values(&form, "dc:title"), ["Annual leave &amp; &lt;travel&gt;"]);
+    assert!(xmp_values(&form, "dc:description").is_empty(), "{form}");
+    assert!(form.starts_with("<?xpacket begin=") && form.ends_with("<?xpacket end=\"w\"?>"), "{form}");
+    // A form whose only XMP is its own packet.
+    let mut doc = xfa_form_with_xmp(LIBREOFFICE_XMP);
+    let root = doc.root().unwrap();
+    doc.update_dict(root, |c| {
+        c.remove(b"Metadata");
+    })
+    .unwrap();
+    set_info(&mut doc, "Title", "Expense claim").unwrap();
+    assert_eq!(xmp_values(&form_xmp_text(&save_and_reopen(&doc)), "dc:title"), ["Expense claim"]);
 }
 
 /// Acrobat keeps each custom property in the XMP packet too, as `pdfx:<name>` (the
