@@ -748,8 +748,7 @@ fn the_condition_table_is_the_matterhorn_protocol() {
 /// condition marked as checked: the table and the checks can't drift apart.
 #[test]
 fn the_checks_and_the_table_agree() {
-    let source = include_str!("checks.rs");
-    let source = source.get(..source.find("#[cfg(test)]").unwrap_or(source.len())).unwrap_or(source);
+    let source = concat!(include_str!("checks.rs"), include_str!("annots.rs"));
     // An id is a quoted `NN-NNN`, or one of our own three.
     let mut reported: BTreeSet<&str> = source
         .as_bytes()
