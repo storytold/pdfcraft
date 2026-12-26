@@ -107,7 +107,7 @@ fn a_copy_takes_the_selected_objects_their_state_and_only_the_resources_they_use
 fn pasted_objects_draw_the_same_on_another_page_under_renamed_resources() {
     let mut doc = two_pages(SOURCE, "BT /F1 10 Tf 5 5 Td (x) Tj ET");
     let copied = copied_paragraph_and_picture(&doc);
-    paste_objects(&mut doc, 1, &copied, [0.0, 0.0]).unwrap();
+    paste_objects(&mut doc, 1, &copied, Matrix::translate(0.0, 0.0)).unwrap();
     let (source, pasted) = (render(&doc, 0), render(&doc, 1));
     let area = [copied.rect[0] - 4.0, copied.rect[1] - 4.0, copied.rect[2] + 4.0, copied.rect[3] + 4.0];
     let (before, after) = (pixels(&source, area, [0.0, 0.0]), pixels(&pasted, area, [0.0, 0.0]));
@@ -131,7 +131,7 @@ fn a_paste_onto_its_own_page_moves_by_the_offset_and_draws_the_same() {
     let mut doc = two_pages(SOURCE, "");
     let copied = copied_paragraph_and_picture(&doc);
     let before = render(&doc, 0);
-    paste_objects(&mut doc, 0, &copied, [150.0, 0.0]).unwrap();
+    paste_objects(&mut doc, 0, &copied, Matrix::translate(150.0, 0.0)).unwrap();
     let after = render(&doc, 0);
     let area = [copied.rect[0] - 2.0, copied.rect[1] - 2.0, copied.rect[2] + 2.0, copied.rect[3] + 2.0];
     assert!(area[2] + 150.0 < 300.0, "{area:?}");
@@ -168,7 +168,7 @@ fn artwork_inheriting_resources_pastes_only_when_it_names_none() {
         ]);
         let all: Vec<_> = editable_objects(&doc, 0).unwrap().into_iter().map(|o| o.target).collect();
         let copied = copy_objects(&doc, 0, &all).unwrap();
-        let pasted = paste_objects(&mut doc, 1, &copied, [0.0, 0.0]);
+        let pasted = paste_objects(&mut doc, 1, &copied, Matrix::translate(0.0, 0.0));
         assert_eq!(pasted.is_ok(), pastes, "{art}: {pasted:?}");
         if let Err(EditError::Invalid(why)) = pasted {
             assert!(why.starts_with("the copied objects can't be pasted here") && why.contains("uses its resources"), "{why}");
@@ -189,7 +189,7 @@ fn added_content_is_copied_with_everything_its_stream_paints() {
     let added = target(&doc, 0, |o| o.target.kind == ObjectKind::Added);
     let copied = copy_objects(&doc, 0, &[added]).unwrap();
     assert_eq!(copied.text(), "Added box");
-    paste_objects(&mut doc, 1, &copied, [0.0, 0.0]).unwrap();
+    paste_objects(&mut doc, 1, &copied, Matrix::translate(0.0, 0.0)).unwrap();
     let texts: Vec<_> = editable_objects(&doc, 1).unwrap().into_iter().filter_map(|o| o.text).collect();
     assert_eq!(texts, ["Added box"], "pasted as the page's own text");
     assert!(crate::list_added(&doc).iter().all(|a| a.page == 0));
@@ -206,10 +206,10 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     let copied = copy_objects(&doc, 0, &[text]).unwrap();
     for offset in [[f64::NAN, 0.0], [f64::INFINITY, 0.0], [2e9, 0.0]] {
         let mut work = doc.clone();
-        assert!(paste_objects(&mut work, 1, &copied, offset).is_err(), "{offset:?}");
+        assert!(paste_objects(&mut work, 1, &copied, Matrix::translate(offset[0], offset[1])).is_err(), "{offset:?}");
         assert!(!work.is_modified(), "a refused paste changes nothing");
     }
-    assert!(paste_objects(&mut doc.clone(), 7, &copied, [0.0, 0.0]).is_err());
+    assert!(paste_objects(&mut doc.clone(), 7, &copied, Matrix::translate(0.0, 0.0)).is_err());
 
     // Text drawn as a clipping path before the selection would clip it: refused, not dropped.
     let clipped = two_pages("BT /F1 20 Tf 7 Tr 20 20 Td (Mask) Tj ET 0 Tr BT /F1 20 Tf 20 200 Td (Shown) Tj ET", "");
@@ -224,5 +224,5 @@ fn copying_and_pasting_refuse_what_they_cannot_do_and_change_nothing() {
     assert_eq!(ops.iter().filter(|o| o.is("q")).count(), ops.iter().filter(|o| o.is("Q")).count());
     assert_eq!(ops.iter().filter(|o| o.is("BT")).count(), ops.iter().filter(|o| o.is("ET")).count());
     let mut work = stray.clone();
-    paste_objects(&mut work, 1, &copied, [0.0, 0.0]).unwrap();
+    paste_objects(&mut work, 1, &copied, Matrix::translate(0.0, 0.0)).unwrap();
 }

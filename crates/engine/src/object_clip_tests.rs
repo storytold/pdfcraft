@@ -158,6 +158,28 @@ fn a_paste_onto_the_page_it_came_from_steps_and_draws_from_the_same_objects() {
     assert_eq!(doc.object_paste_offset(0, &far, 0).unwrap(), [150.0 - 1050.0, 150.0 - 1025.0]);
 }
 
+/// #10754: pasted onto a page shown turned, or at another unit, the copy looks as it did and is
+/// where it was.
+#[test]
+fn a_paste_onto_a_turned_or_scaled_page_looks_the_same() {
+    // Where the shown page is dark enough to be drawn on.
+    let drawn = |s: &Session, id: DocId| -> Vec<bool> { render(s, id).rgba.chunks(4).map(|p| p[..3].iter().any(|v| *v < 200)).collect() };
+    for page in ["/Rotate 90", "/Rotate 180", "/Rotate 270", "/UserUnit 2 /MediaBox [0 0 150 150]", "/Rotate 270 /MediaBox [40 60 340 360]"] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let a = s.open("a.pdf", None, source(), None).unwrap();
+        let b = s.open("b.pdf", None, pdf(&[("", &format!("<< >> {page}"))], &[]), None).unwrap();
+        let mut clipboard = ObjectClipboard::new(copy_all_but_left(&s, a));
+        let paste = clipboard.paste(s.get(b).unwrap(), 0).unwrap();
+        s.apply(b, paste).unwrap();
+        let left = s.get(a).unwrap().editable_objects(0).unwrap().into_iter().find(|o| o.text.as_deref() == Some("Left")).unwrap();
+        s.apply(a, Edit::delete_objects(0, vec![left.target]).unwrap()).unwrap();
+        let (was, now) = (drawn(&s, a), drawn(&s, b));
+        assert_eq!(was.len(), now.len(), "{page}: both pages are shown 300 pt square");
+        let (marks, changed) = (was.iter().filter(|d| **d).count(), was.iter().zip(&now).filter(|(a, b)| a != b).count());
+        assert!(marks > 0 && changed * 10 < marks, "{page}: {changed} of {marks} drawn pixels differ");
+    }
+}
+
 #[test]
 fn pasting_into_another_document_follows_cycles_and_refuses_past_its_limit() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
