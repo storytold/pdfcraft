@@ -3219,6 +3219,27 @@ fn an_arrows_default_does_not_restyle_lines() {
 }
 
 #[test]
+fn the_highlighter_can_reselect_and_delete_an_earlier_mark() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "highlight").unwrap());
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+    highlight_text(&mut h, 4, 14);
+    assert_eq!(comments(&h).len(), 2);
+    click_pt(&mut h, (80.0, 70.0));
+    assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 0)]);
+    let word = h.state().views[0].glyph_screen_pos(0, 8).unwrap();
+    click(&mut h, word);
+    assert_eq!(h.state().views[0].session.comments.selection(), vec![(0, 1)]);
+    click_pt(&mut h, (80.0, 70.0));
+    h.key_press(egui::Key::Delete);
+    h.run_steps(3);
+    assert_eq!(comments(&h).len(), 1);
+    assert_eq!(h.state().quick_tool, QuickTool::Comment(pdfcraft_ui_egui::comments::CommentTool::Highlight));
+    undo(&mut h);
+    h.run_steps(2);
+    assert_eq!(comments(&h).len(), 2);
+}
+
+#[test]
 fn highlighting_an_area_off_the_text() {
     let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "highlight").unwrap());
     // Blank space below the text line (text is at y 150).

@@ -452,7 +452,9 @@ pub(crate) fn part_pressed(view: &mut CommentView, press: &PagePress, cx: &PageC
     if start.button != PointerButton::Primary {
         return;
     }
-    set_page(&mut view.tool, press.page, map, quick, cx.allowed, cx.hidden);
+    // A routed click picks the existing comment even with the highlighter active.
+    let pick = if quick == QuickTool::Comment(CommentTool::Highlight) { QuickTool::Select } else { quick };
+    set_page(&mut view.tool, press.page, map, pick, cx.allowed, cx.hidden);
     view.tool.click(bridge::id_of(press.page, index), press.mods, start.clicks, words);
     view.member = cx.picked(start.origin, view.primary());
 }
