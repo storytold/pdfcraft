@@ -217,6 +217,8 @@ impl CanvasTool for CommentsTool<'_> {
         select.markup_press = MarkupPress::ClickOnly;
         let mut draw = DrawOptions::default();
         draw.ink = InkStrokes::PerStroke;
+        // The PDF engine resolves actual ink strokes under this path; the view only holds
+        // annotation rectangles. Both eraser modes use the same path gesture.
         draw.erase = EraseMode::Path;
         draw.eraser_radius = eraser_radius(eraser_width);
         // The options are builders over the owned tool: rebuilt from the tool taken out, its gesture kept.

@@ -3464,6 +3464,44 @@ fn erasing_part_of_a_drawing() {
 }
 
 #[test]
+fn the_eraser_can_remove_whole_strokes_and_undo_one_gesture() {
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "ink").unwrap());
+    drag_pt(&mut h, (40.0, 60.0), (260.0, 60.0));
+    h.set_option("quick", "ink").unwrap();
+    drag_pt(&mut h, (40.0, 120.0), (260.0, 120.0));
+    assert_eq!(comments(&h).len(), 2);
+
+    h.set_option("quick", "eraser").unwrap();
+    h.run_steps(2);
+    assert!(h.query_by_label("Eraser options").is_some(), "the eraser offers its mode");
+    h.get_by_label("Eraser options").click();
+    h.run_steps(2);
+    h.get_by_label("Erase whole strokes").focus();
+    h.run_steps(1);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert!(h.state().comment_prefs.erase_whole_strokes, "the mode works with the keyboard");
+    h.key_press(egui::Key::Escape);
+    h.run_steps(2);
+
+    drag_pt(&mut h, (150.0, 90.0), (150.0, 30.0));
+    assert_eq!(comments(&h).len(), 1, "the crossed stroke is gone and the other stays");
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    assert_eq!(comments(&h).len(), 2);
+
+    h.set_option("quick", "eraser").unwrap();
+    // Start above both strokes, away from the notice at the bottom of the window after Undo.
+    drag_pt(&mut h, (150.0, 145.0), (150.0, 30.0));
+    assert!(comments(&h).is_empty(), "one gesture can erase both strokes: {:?}", comments(&h));
+    let ctx = h.ctx.clone();
+    h.state_mut().undo(&ctx);
+    h.run_steps(3);
+    assert_eq!(comments(&h).len(), 2, "one undo restores the entire gesture");
+}
+
+#[test]
 fn the_eraser_rubs_as_wide_as_its_thickness_setting() {
     // #3747: the eraser's size changed nothing; it always rubbed 6 pixels either side.
     let stroke_near = |width: f64| {

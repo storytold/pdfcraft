@@ -233,6 +233,13 @@ pub enum Edit {
         path: Vec<[f64; 2]>,
         radius: f64,
     },
+    /// The whole-stroke eraser removes every ink stroke touched by its path, in user space.
+    EraseInkStrokes {
+        page: usize,
+        index: usize,
+        path: Vec<[f64; 2]>,
+        radius: f64,
+    },
     /// Replace Text: strike out `quads` and add a grouped caret holding `text`.
     ReplaceText {
         page: usize,

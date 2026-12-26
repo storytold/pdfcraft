@@ -996,6 +996,7 @@ impl Automation {
             "view_reading_colors" => self.view_reading_colors(&a)?,
             "comments_summarize" => self.comments_summarize(&a)?,
             "comment_edit" => self.comment_edit(&a)?,
+            "comment_erase_ink" => self.comment_erase_ink(&a)?,
             "comment_delete" => self.comment_delete(&a)?,
             "comments_copy" => self.comments_copy(&a)?,
             "comments_paste" => self.comments_paste(&a)?,

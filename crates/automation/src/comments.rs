@@ -858,6 +858,37 @@ impl Automation {
         self.apply(a, edit)
     }
 
+    pub(crate) fn comment_erase_ink(&mut self, a: &Args) -> Result<Value> {
+        let (page, index) = self.comment_target(a)?;
+        let info = &self.doc(a)?.info.pages[page];
+        let wrong = || Args::wrong("path", "an array of 1–4096 finite [x, y] points");
+        let points = a.get("path").and_then(Value::as_array).filter(|p| (1..=4096).contains(&p.len())).ok_or_else(wrong)?;
+        let path = points
+            .iter()
+            .map(|p| match p.as_array().map(Vec::as_slice) {
+                Some([x, y]) => {
+                    let x = x.as_f64().filter(|v| v.is_finite()).ok_or_else(wrong)?;
+                    let y = y.as_f64().filter(|v| v.is_finite()).ok_or_else(wrong)?;
+                    Ok(to_user(info, x, y))
+                }
+                _ => Err(wrong()),
+            })
+            .collect::<Result<Vec<_>>>()?;
+        let radius = a.opt_num("radius")?.ok_or_else(|| Args::missing("radius"))?;
+        if radius <= 0.0 {
+            return Err(Args::wrong("radius", "a positive number"));
+        }
+        let origin = to_user(info, 0.0, 0.0);
+        let edge = to_user(info, radius, 0.0);
+        let radius = (edge[0] - origin[0]).hypot(edge[1] - origin[1]);
+        let edit = match a.opt_str("mode")?.unwrap_or("path") {
+            "path" => Edit::EraseInk { page, index, path, radius },
+            "strokes" => Edit::EraseInkStrokes { page, index, path, radius },
+            _ => return Err(Args::wrong("mode", "path or strokes")),
+        };
+        self.apply(a, edit)
+    }
+
     pub(crate) fn comment_delete(&mut self, a: &Args) -> Result<Value> {
         let (page, index) = self.comment_target(a)?;
         self.apply(a, Edit::DeleteAnnotation { page, index })

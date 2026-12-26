@@ -3089,6 +3089,54 @@ fn comments_through_tools() {
 }
 
 #[test]
+fn whole_stroke_eraser_through_tools_preserves_the_other_stroke_and_undoes() {
+    let dir = workdir("whole-stroke-eraser");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(
+        &mut a,
+        "comment_add",
+        json!({
+            "doc": doc, "page": 1, "type": "ink",
+            "strokes": [[[30, 50], [160, 50]], [[30, 100], [160, 100]]]
+        }),
+    );
+    let list = |a: &mut Automation| ok(a, "comment_list", json!({ "doc": doc, "page": 1 }));
+    let before = list(&mut a);
+    let id = before["comments"][0]["id"].as_str().unwrap();
+    assert!(
+        a.call(
+            "comment_erase_ink",
+            &json!({
+                "doc": doc, "id": id, "path": [], "radius": 4, "mode": "strokes"
+            })
+        )
+        .is_err()
+    );
+    ok(
+        &mut a,
+        "comment_erase_ink",
+        json!({
+            "doc": doc, "id": id, "path": [[90, 30], [90, 70]], "radius": 4, "mode": "strokes"
+        }),
+    );
+    let after = list(&mut a);
+    assert_eq!(after["count"], 1);
+    let top = |v: &Value| v["comments"][0]["rect"][1].as_f64().unwrap();
+    assert!(top(&after) > top(&before) + 35.0, "the upper stroke alone was removed: {after}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    assert_eq!(list(&mut a)["comments"][0]["rect"], before["comments"][0]["rect"]);
+    ok(
+        &mut a,
+        "comment_erase_ink",
+        json!({
+            "doc": doc, "id": id, "path": [[90, 30], [90, 120]], "radius": 4, "mode": "strokes"
+        }),
+    );
+    assert_eq!(list(&mut a)["count"], 0);
+}
+
+#[test]
 fn freehand_highlight_through_tools() {
     let dir = workdir("freehand-highlight");
     let mut a = auto(&dir);

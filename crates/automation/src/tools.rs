@@ -1212,6 +1212,12 @@ pub fn tools() -> Vec<ToolDef> {
         )),
         t("comment_image_preview", "Preview image signature layers", "Return a PNG of the page without the selected image signature/initials (layer=background, default), or its embedded image with alpha (layer=image; refused when the document's security doesn't allow copying). Includes the displayed rectangle, document rotation, image_rotation (how far clockwise the image is shown turned) and annotation opacity. Cache these layers for live placement/resizing; commit once with comment_edit. Does not change the document or undo history.")
             .ro().with(schema(comment_ref(json!({ "layer": { "type": "string", "enum": ["background", "image"], "default": "background" }, "dpi": { "type": "number", "minimum": 1, "maximum": 600, "default": 96 } })), &["doc"])),
+        t("comment_erase_ink", "Erase ink", "Erase an ink comment inside the radius of a path (points in displayed page coordinates, top-left origin, y down). Mode path removes touched parts and splits strokes; strokes removes each touched whole stroke, keeping untouched strokes. An emptied drawing is deleted. Undoable.")
+            .destructive().with(schema(comment_ref(json!({
+                "path": {"type": "array", "items": point(), "minItems": 1, "maxItems": 4096},
+                "radius": {"type": "number", "exclusiveMinimum": 0, "description": "Eraser radius in displayed page points."},
+                "mode": {"type": "string", "enum": ["path", "strokes"], "default": "path"}
+            })), &["doc", "path", "radius"])),
         t("comment_delete", "Delete a comment", "Delete a comment with its pop-up and replies, or one reply (its id, or page and index, from comment_list) with its pop-up and the replies to it; the comment and its other replies stay. Undoable.").destructive().with(schema(comment_ref(json!({})), &["doc"])),
         t("comment_popup", "Open, close or move a comment's pop-up", "Open or close a comment's pop-up window (open), or move it (rect, in page view coordinates as comment_list reports). A comment without a pop-up gets one beside it. Text boxes, Fill & Sign marks and replies have none of their own. Undoable.")
             .with(schema(comment_ref(json!({

@@ -329,6 +329,21 @@ fn comment_pin_is_reported_and_persistent() {
     }
 }
 
+#[test]
+fn comment_eraser_mode_is_reported_and_persistent() {
+    let (mut h, c) = harness();
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_erase_whole_strokes"], false);
+    ok(&mut h, &c, "ui.set", json!({"key":"comment-erase-whole-strokes","value":true}));
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_erase_whole_strokes"], true);
+    let (mut restarted, rc) = harness_pages(1);
+    restarted.state_mut().apply_settings(&h.state().settings_snapshot());
+    restarted.run_steps(2);
+    assert_eq!(ok(&mut restarted, &rc, "ui.state", json!({}))["comment_erase_whole_strokes"], true);
+    assert!(call(&mut h, &c, "ui.set", json!({"key":"comment-erase-whole-strokes","value":"invalid"})).is_err());
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["comment_erase_whole_strokes"], true);
+    assert_eq!(ok(&mut h, &c, "ui.state", json!({}))["documents"][0]["dirty"], false);
+}
+
 /// What `ui.state` reports at `path`.
 fn reported(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, path: &[&str]) -> Value {
     path.iter().fold(ok(h, c, "ui.state", json!({})), |value, key| value[*key].clone())

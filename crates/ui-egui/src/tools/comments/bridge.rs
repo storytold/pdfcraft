@@ -507,7 +507,7 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
             view.clear_selection();
             delete_edit(raw, info)
         }
-        AnnotationEdit::EraseAlong { ids, path, radius } => erased(&ids, &path, radius, map, info),
+        AnnotationEdit::EraseAlong { ids, path, radius } => erased(&ids, &path, radius, map, info, prefs.erase_whole_strokes),
         AnnotationEdit::Open(id) => {
             let (page, index) = key_of(id);
             let a = engine(info, page, index)?;
@@ -529,7 +529,7 @@ pub(crate) fn edit(e: AnnotationEdit, map: &PageMap<'_>, view: &mut CommentView,
             place(&p, map, view);
             None
         }
-        // The tool holds the selection; whole-stroke erasing is off (the app's tool erases along the path).
+        // The tool holds the selection; both PDF eraser modes use the path gesture.
         _ => None,
     }
 }
@@ -591,7 +591,7 @@ pub(crate) fn delete_selected(cv: &mut CommentView, info: &DocInfo) -> Option<Ed
     delete_edit(raw, info)
 }
 
-fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, info: &DocInfo) -> Option<Edit> {
+fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, info: &DocInfo, whole_strokes: bool) -> Option<Edit> {
     let mut hits: Vec<(usize, usize)> =
         ids.iter().map(|id| key_of(*id)).filter(|(p, i)| engine(info, *p, *i).is_some_and(|a| a.subtype == "Ink" && !a.locked)).collect();
     // Later indices first: deleting an emptied drawing shifts the ones after it.
@@ -599,11 +599,10 @@ fn erased(ids: &[AnnotationId], path: &[Point], radius: f64, map: &PageMap<'_>, 
     hits.dedup();
     let edits: Vec<Edit> = hits
         .into_iter()
-        .map(|(page, index)| Edit::EraseInk {
-            page,
-            index,
-            path: path.iter().map(|q| map.to_user(page, *q)).collect(),
-            radius: map.user_len(page, radius),
+        .map(|(page, index)| {
+            let path = path.iter().map(|q| map.to_user(page, *q)).collect();
+            let radius = map.user_len(page, radius);
+            if whole_strokes { Edit::EraseInkStrokes { page, index, path, radius } } else { Edit::EraseInk { page, index, path, radius } }
         })
         .collect();
     (!edits.is_empty()).then(|| Edit::Batch { label: "Erase".into(), edits })

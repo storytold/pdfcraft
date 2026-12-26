@@ -266,7 +266,7 @@ impl Edit {
                 ReviewState::Completed => "Set status Completed",
             }),
             Edit::ReplaceText { .. } => Label::of("Replace text"),
-            Edit::EraseInk { .. } => Label::of("Erase"),
+            Edit::EraseInk { .. } | Edit::EraseInkStrokes { .. } => Label::of("Erase"),
             Edit::MarkAnnotation { marked: true, .. } => Label::of("Mark with checkmark"),
             Edit::MarkAnnotation { .. } => Label::of("Remove checkmark"),
             Edit::LockAnnotation { locked: true, .. } => Label::of("Lock comment"),

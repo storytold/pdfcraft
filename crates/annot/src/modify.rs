@@ -1716,6 +1716,24 @@ pub fn add_text_replacement(doc: &mut Document, replacement: TextReplacement<'_>
 /// of `path`, splitting strokes where they are cut. A drawing with nothing left is deleted.
 /// Returns whether anything was erased.
 pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]], radius: f64, meta: &Meta) -> Result<bool, AnnotError> {
+    erase_ink_with_mode(doc, page, index, path, radius, meta, false)
+}
+
+/// Remove each entire stroke touched by the eraser, keeping untouched strokes as originally
+/// stored. A drawing with nothing left is deleted.
+pub fn erase_ink_strokes(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]], radius: f64, meta: &Meta) -> Result<bool, AnnotError> {
+    erase_ink_with_mode(doc, page, index, path, radius, meta, true)
+}
+
+fn erase_ink_with_mode(
+    doc: &mut Document,
+    page: usize,
+    index: usize,
+    path: &[[f64; 2]],
+    radius: f64,
+    meta: &Meta,
+    whole_strokes: bool,
+) -> Result<bool, AnnotError> {
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
     let d = annot_dict(doc, r);
@@ -1726,6 +1744,10 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         return Err(AnnotError::Invalid("invalid eraser path".into()));
     }
     let strokes = ink_strokes(doc, &d)?;
+    // Every sample can examine the whole gesture's path. Bound their product as well as the
+    // stored sample count so long gestures cannot multiply the distance work without limit.
+    const MAX_DISTANCE_CHECKS: usize = 32_000_000;
+    let max_samples = MAX_ERASE_SAMPLES.min(MAX_DISTANCE_CHECKS / path.len());
     // Distance from a point to the eraser's path (segments, or a single point).
     let near = |p: [f64; 2]| -> bool {
         if path.len() == 1 {
@@ -1748,8 +1770,8 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         for w in s.windows(2) {
             let n = ((w[1][0] - w[0][0]).hypot(w[1][1] - w[0][1]) / (radius / 2.0)).ceil().clamp(1.0, 2000.0) as usize;
             samples = samples.saturating_add(n);
-            if samples > MAX_ERASE_SAMPLES {
-                return Err(AnnotError::Invalid("the drawing is too large to erase at this eraser size".into()));
+            if samples > max_samples {
+                return Err(AnnotError::Invalid("the drawing or eraser path is too large to erase at this eraser size".into()));
             }
             for k in 0..n {
                 let t = k as f64 / n as f64;
@@ -1759,10 +1781,18 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         if let Some(last) = s.last() {
             // The final point is a sample too.
             samples = samples.saturating_add(1);
-            if samples > MAX_ERASE_SAMPLES {
-                return Err(AnnotError::Invalid("the drawing is too large to erase at this eraser size".into()));
+            if samples > max_samples {
+                return Err(AnnotError::Invalid("the drawing or eraser path is too large to erase at this eraser size".into()));
             }
             pts.push(*last);
+        }
+        if whole_strokes {
+            if pts.into_iter().any(near) {
+                erased = true;
+            } else if !s.is_empty() {
+                kept.push(s.clone());
+            }
+            continue;
         }
         let mut run: Vec<[f64; 2]> = Vec::new();
         for p in pts {

@@ -143,6 +143,7 @@ impl crate::PdfCraftApp {
             "show_form_field_reminder": self.show_form_field_reminder,
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
+            "comment_erase_whole_strokes": self.comment_prefs.erase_whole_strokes,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
             "pinned_folders": self.pinned.folders.iter().map(|f| json!({ "folder": f, "collapsed": self.pinned.collapsed.contains(f) })).collect::<Vec<_>>(),
             "left_panel": if self.left_open() { json!(format!("{:?}", self.left)) } else { Value::Null },
