@@ -20,6 +20,13 @@ pub struct StampPreview {
 }
 
 impl StampPreview {
+    /// Keep the original paints for a viewer that recolours the finished pixels.
+    #[must_use]
+    pub fn without_reading_colors(mut self) -> Self {
+        self.config.reading_colors = Default::default();
+        self
+    }
+
     /// One worker for the page beneath the stamp.
     pub fn background_renderer(&self) -> RenderPool {
         RenderPool::new(self.background.clone(), 1, self.config.clone())
@@ -94,6 +101,13 @@ pub struct CommentLayer {
 }
 
 impl CommentLayer {
+    /// Keep the original paints for a viewer that recolours the finished pixels.
+    #[must_use]
+    pub fn without_reading_colors(mut self) -> Self {
+        self.config.reading_colors = Default::default();
+        self
+    }
+
     /// One worker for the comments alone: their page has no content and no other annotations.
     pub fn renderer(&self) -> RenderPool {
         RenderPool::new(self.bytes.clone(), 1, self.transparent())

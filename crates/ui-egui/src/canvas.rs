@@ -58,7 +58,8 @@ pub(crate) use area::signature_badges;
 pub(crate) use area::signature_states_changed;
 use area::{run_button, set_layers};
 use bars::{Notice, notices, page_size_hint};
-pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
+pub use cache::PageAppearance;
+pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, apply_appearance, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
 use find::find_bar;
 pub use find::{Find, Revealed};
@@ -1164,6 +1165,7 @@ struct PageBodyCx<'a> {
     current: usize,
     /// The scale the pages render at this pass, which the dragged comment's layers render at too.
     render_scale: f32,
+    page_appearance: PageAppearance,
     /// Full screen: the page, display and rotation it shows, captured before the page view holds the view state;
     /// `None` outside full screen.
     present_at: Option<presenter::PresentAt>,
@@ -1827,7 +1829,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         let target = movable.then(|| session.comments.primary()).flatten();
         let loading = |page: usize| body.pages.iter().any(|p| p.page == page && matches!(p.picture, TextureState::Loading { .. }));
         let drag = &mut session.signature_drag;
-        drag.prepare(&ctx, cx.doc, target, cx.render_scale);
+        drag.prepare(&ctx, cx.doc, target, cx.render_scale, cx.page_appearance, cx.view_key);
         if session.pending_edit.is_none() {
             for placed in body.pages.iter().filter(|p| !loading(p.page)) {
                 drag.page_received(placed.page);
@@ -2070,9 +2072,11 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let allowed = doc.allows_annotation();
     let can_modify = doc.allows_modification();
     let form = doc.form.clone();
-    let paper = app.session.reading_colors(doc_id).and_then(|c| c.params).map_or(Color32::WHITE, |p| {
-        let [r, g, b] = p.background;
-        Color32::from_rgb(r, g, b)
+    let paper = app.page_appearance.paper_color().unwrap_or_else(|| {
+        app.session.reading_colors(doc_id).and_then(|c| c.params).map_or(Color32::WHITE, |p| {
+            let [r, g, b] = p.background;
+            Color32::from_rgb(r, g, b)
+        })
     });
     let table_preview = crate::field_table_ui::preview(&mut app.dialogs, doc_id);
     // Full screen shows the pages on black, as production does.
@@ -2089,14 +2093,14 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.session.objects.prepare(doc, tool == QuickTool::EditText && can_modify);
     let scale = view.render_scale(ui.ctx().pixels_per_point());
     let session = &mut view.session;
-    session.text_background.prepare(ui.ctx(), doc, session.line_editor.as_ref(), session.content.draft.as_ref(), scale);
+    session.text_background.prepare(ui.ctx(), doc, session.line_editor.as_ref(), session.content.draft.as_ref(), scale, app.page_appearance);
     let added = if editing_content { doc.added().to_vec() } else { Vec::new() };
     if editing_content {
         crate::content_ui::after_refresh(&mut view.session, &added);
     } else {
         view.session.content.selected = None;
     }
-    view.session.move_background.prepare(ui.ctx(), doc, &view.session.content, scale);
+    view.session.move_background.prepare(ui.ctx(), doc, &view.session.content, scale, app.page_appearance);
 
     let find_marks: Vec<TextMark> = view.find.as_ref().map(Find::marks).unwrap_or_default();
     let present_at = presenting.then_some(presenter::PresentAt {
@@ -2190,6 +2194,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         rotation: state.rotation,
         current: state.current,
         render_scale: scale,
+        page_appearance: app.page_appearance,
         sizes: &page_sizes[..],
         view_key,
         tools,
@@ -2216,7 +2221,8 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
         all_text,
         table_preview: table_preview.as_ref(),
     };
-    let source = DocPages::new(&app.session, doc_id).rotated(state.rotation).revisions(revisions).reports(reports);
+    let source =
+        DocPages::new(&app.session, doc_id).rotated(state.rotation).page_appearance(app.page_appearance).revisions(revisions).reports(reports);
     // A modal over the pages blocks the canvas's keys and presses in the framework, so the view needs no gate here.
     // Scope each tab's PageView by its view key so per-canvas gestures (like middle-button autoscroll) stay tab-local.
     let mut callbacks = PageCallbacks { session, momentary, cx: &cx, out: &mut body_out, parts: None, field_arrived: false };

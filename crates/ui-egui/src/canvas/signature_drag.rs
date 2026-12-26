@@ -12,7 +12,7 @@ use egui::{ColorImage, Pos2, Rect, Response, TextureId, Vec2, pos2, vec2};
 use pdfcraft_engine::{Document, Edit};
 use pdfcraft_render::{PageInfo, RenderPool, RenderRequest, Tile};
 
-use super::PageXform;
+use super::{PageAppearance, PageXform, apply_appearance, texture_image};
 use crate::QuickTool;
 use crate::comments::{CommentView, PageCx, PageMap, id_of, key_of};
 
@@ -30,9 +30,9 @@ enum Layer {
     Stamp,
 }
 
-/// What names one of the drag's textures in the store: the document's edit generation, the page, the
-/// comment's index and the picture.
-type DragKey = (u64, usize, usize, Layer);
+/// Each view retires its own textures, even when two panes drag the same annotation.
+/// View, edit generation, page, comment index and picture.
+type DragKey = (u64, u64, usize, usize, Layer);
 
 /// The store of the drag's textures. Its pictures are named by the app and change as the view zooms, so they
 /// are not an icon or a thumbnail.
@@ -40,8 +40,14 @@ fn drag_store(ctx: &egui::Context) -> TextureStore<DragKey> {
     TextureStore::in_context(ctx, "signature-drag", TextureStoreOptions::frames())
 }
 
+fn upload(ctx: &egui::Context, key: DragKey, tag: u64, appearance: PageAppearance, image: ColorImage) -> CachedTexture {
+    drag_store(ctx).put(ctx, key, Revision::of(&(tag, appearance)), apply_appearance(image, appearance))
+}
+
 #[derive(Default)]
 pub(crate) struct SignatureDrag {
+    view_key: u64,
+    appearance: PageAppearance,
     key: Option<(u64, usize, usize)>,
     aspect_ratio: Option<f32>,
     layers: Option<Layers>,
@@ -95,40 +101,73 @@ struct StampLayer {
     /// The stamp's rectangle (user space) in the document it is rendered from.
     from: [f32; 4],
     tag: Option<u64>,
-    /// The rendered stamp: its tag, and the view-space box its pixels cover.
-    pixels: Option<(u64, CachedTexture, [f32; 4])>,
+    pixels: Option<StampPixels>,
     /// The tag whose render failed: not waited for, and asked for again only at another scale.
     failed: Option<u64>,
     /// The key the pixels were put in the store under.
     stored: Option<DragKey>,
 }
 
+struct StampPixels {
+    revision: Revision,
+    texture: CachedTexture,
+    area: [f32; 4],
+    // A replacement renderer may already be using the rectangle after the edit.
+    from: [f32; 4],
+}
+
 impl SignatureDrag {
-    pub fn prepare(&mut self, ctx: &egui::Context, doc: &Document, selected: Option<(usize, usize)>, scale: f32) {
-        self.forget_retired(ctx);
-        let key = selected.map(|(p, i)| (doc.edit_generation(), p, i));
-        if self.key != key {
-            self.key = key;
-            self.aspect_ratio = None;
-            self.retire_layers();
-            if let Some((generation, page, index)) = key
-                && let Some(a) = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && a.subtype == "Stamp" && !a.locked)
+    pub fn prepare(
+        &mut self,
+        ctx: &egui::Context,
+        doc: &Document,
+        selected: Option<(usize, usize)>,
+        scale: f32,
+        appearance: PageAppearance,
+        view_key: u64,
+    ) {
+        self.view_key = view_key;
+        if self.appearance != appearance {
+            // After release there is no pointer gesture for prepare_move to recreate.
+            if let Some(((_, page, index), moving)) = &mut self.moving
+                && let Some(mut layer) = StampLayer::comment(doc, *page, *index, appearance)
             {
-                if let Ok(Some(preview)) = doc.image_signature_preview(page, index) {
-                    let [width, height] = preview.image.size();
-                    let ratio = width as f32 / height as f32;
-                    // As displayed, the image is turned by the page's rotation less the turn it is drawn back by.
-                    let shown = doc.info.pages.get(page).map_or(0, |p| i64::from(p.rotation)) - preview.turn;
-                    self.aspect_ratio = Some(if shown.rem_euclid(180) == 0 { ratio } else { ratio.recip() });
-                    let image_key = (generation, page, index, Layer::Image);
-                    let image = ColorImage::from_rgba_unmultiplied(preview.image.size(), preview.image.rgba());
-                    let texture = drag_store(ctx).put(ctx, image_key, Revision::new(generation), image);
-                    let front = Front::Image { texture, opacity: preview.opacity, turn: preview.turn };
-                    self.layers = Some(Layers::new(front, preview.renderer(), vec![image_key]));
-                } else if let Ok(Some(preview)) = doc.stamp_preview(page, index) {
-                    let stamp = StampLayer { renderer: preview.stamp_renderer(), from: a.rect, tag: None, pixels: None, failed: None, stored: None };
-                    self.layers = Some(Layers::new(Front::Stamp(Box::new(stamp)), preview.background_renderer(), Vec::new()));
-                }
+                layer.keep_pixels(&mut moving.layer);
+                moving.layer = layer;
+            }
+            self.no_layer = None;
+        }
+        let key = selected.map(|(p, i)| (doc.edit_generation(), p, i));
+        let changed = self.key != key || self.appearance != appearance;
+        if changed {
+            if self.key != key || !self.layers.as_ref().is_some_and(|layers| layers.settling) {
+                self.retire_layers();
+                self.aspect_ratio = None;
+            }
+            self.appearance = appearance;
+            self.key = key;
+        }
+        self.forget_retired(ctx);
+        if changed
+            && let Some((generation, page, index)) = key
+            && let Some(a) = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && a.subtype == "Stamp" && !a.locked)
+        {
+            if let Ok(Some(preview)) = doc.image_signature_preview(page, index) {
+                let preview = if appearance == PageAppearance::Original { preview } else { preview.without_reading_colors() };
+                let [width, height] = preview.image.size();
+                let ratio = width as f32 / height as f32;
+                // As displayed, the image is turned by the page's rotation less the turn it is drawn back by.
+                let shown = doc.info.pages.get(page).map_or(0, |p| i64::from(p.rotation)) - preview.turn;
+                self.aspect_ratio = Some(if shown.rem_euclid(180) == 0 { ratio } else { ratio.recip() });
+                let image_key = (view_key, generation, page, index, Layer::Image);
+                let image = ColorImage::from_rgba_unmultiplied(preview.image.size(), preview.image.rgba());
+                let texture = upload(ctx, image_key, generation, appearance, image);
+                let front = Front::Image { texture, opacity: preview.opacity, turn: preview.turn };
+                self.install_layers(front, preview.renderer(), vec![image_key]);
+            } else if let Ok(Some(preview)) = doc.stamp_preview(page, index) {
+                let preview = if appearance == PageAppearance::Original { preview } else { preview.without_reading_colors() };
+                let stamp = StampLayer { renderer: preview.stamp_renderer(), from: a.rect, tag: None, pixels: None, failed: None, stored: None };
+                self.install_layers(Front::Stamp(Box::new(stamp)), preview.background_renderer(), Vec::new());
             }
         }
         let (Some((generation, page, index)), Some(layers)) = (self.key, self.layers.as_mut()) else { return };
@@ -144,10 +183,10 @@ impl SignatureDrag {
         if let Some(out) = layers.renderer.try_recv()
             && out.request.tag == tag
         {
-            let background_key = (generation, page, index, Layer::Background);
+            let background_key = (view_key, generation, page, index, Layer::Background);
             let uploaded = if out.error.is_none() {
-                let image = ColorImage::from_rgba_premultiplied([out.width as usize, out.height as usize], &out.rgba);
-                Some(drag_store(ctx).put(ctx, background_key, Revision::new(tag), image))
+                let image = texture_image([out.width as usize, out.height as usize], out.rgba);
+                Some(upload(ctx, background_key, tag, appearance, image))
             } else {
                 None
             };
@@ -170,7 +209,7 @@ impl SignatureDrag {
         let mut pending = layers.received_tag != Some(tag);
         // The stamp itself is small: it stays sharp at every zoom.
         if let Front::Stamp(stamp) = &mut layers.front {
-            match stamp.update(ctx, (generation, page, index, Layer::Stamp), page, p, scale) {
+            match stamp.update(ctx, (view_key, generation, page, index, Layer::Stamp), page, p, scale, appearance) {
                 Some(waiting) => pending |= waiting,
                 // Nothing to lay over the page: the frame alone follows the pointer, as before.
                 None => {
@@ -183,6 +222,25 @@ impl SignatureDrag {
         if pending {
             ctx.request_repaint_after(std::time::Duration::from_millis(16));
         }
+    }
+
+    /// A palette change can race the page raster after a move or resize. Keep drawing the
+    /// committed position with the last available pixels until their replacements arrive.
+    fn install_layers(&mut self, mut front: Front, renderer: RenderPool, mut keys: Vec<DragKey>) {
+        let mut background = None;
+        let settling = self.layers.as_ref().is_some_and(|layers| layers.settling);
+        if let Some(old) = self.layers.take() {
+            background = old.background;
+            for key in old.keys {
+                if !keys.contains(&key) {
+                    keys.push(key);
+                }
+            }
+            if let (Front::Stamp(new), Front::Stamp(mut previous)) = (&mut front, old.front) {
+                new.keep_pixels(&mut previous);
+            }
+        }
+        self.layers = Some(Layers { front, renderer, background, tag: None, received_tag: None, settling, keys });
     }
 
     pub fn contains(&self, page: usize, index: usize) -> bool {
@@ -327,24 +385,17 @@ impl SignatureDrag {
         if self.moving.is_none()
             && self.no_layer.is_none()
             && let Some(key @ (_, page, index)) = dragged
-            && let Some(a) = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && !a.locked)
         {
-            // Made once per drag: it copies and writes out the whole document.
-            match doc.comment_layer(page, &[index]) {
-                Ok(Some(alone)) => {
-                    // The box it is drawn in: a comment kept upright on a turned page (NoRotate)
-                    // isn't drawn in its /Rect, and the frame it follows is that box too.
-                    let rotation = doc.info.pages.get(page).map_or(0, |p| p.rotation);
-                    let layer =
-                        StampLayer { renderer: alone.renderer(), from: a.shown_rect(rotation), tag: None, pixels: None, failed: None, stored: None };
-                    self.moving = Some((key, Moving { layer, settling: false }));
-                }
-                _ => self.no_layer = Some(key),
+            // Made once per drag and appearance: it copies and writes out the whole document.
+            if let Some(layer) = StampLayer::comment(doc, page, index, self.appearance) {
+                self.moving = Some((key, Moving { layer, settling: false }));
+            } else {
+                self.no_layer = Some(key);
             }
         }
         let Some(((generation, page, index), m)) = self.moving.as_mut() else { return };
         let Some(p) = doc.info.pages.get(*page) else { return };
-        match m.layer.update(ctx, (*generation, *page, *index, Layer::Stamp), *page, p, scale) {
+        match m.layer.update(ctx, (self.view_key, *generation, *page, *index, Layer::Stamp), *page, p, scale, self.appearance) {
             Some(pending) => {
                 if pending {
                     ctx.request_repaint_after(std::time::Duration::from_millis(16));
@@ -458,10 +509,24 @@ impl Front {
 }
 
 impl StampLayer {
+    fn comment(doc: &Document, page: usize, index: usize, appearance: PageAppearance) -> Option<Self> {
+        let a = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && !a.locked)?;
+        let alone = doc.comment_layer(page, &[index]).ok()??;
+        let alone = if appearance == PageAppearance::Original { alone } else { alone.without_reading_colors() };
+        // A comment kept upright on a turned page (NoRotate) follows its displayed box.
+        let rotation = doc.info.pages.get(page).map_or(0, |p| p.rotation);
+        Some(Self { renderer: alone.renderer(), from: a.shown_rect(rotation), tag: None, pixels: None, failed: None, stored: None })
+    }
+
+    fn keep_pixels(&mut self, previous: &mut Self) {
+        self.pixels = previous.pixels.take();
+        self.stored = previous.stored.take();
+    }
+
     /// Render the layer's tile at `scale` (or less, within [`MAX_STAMP_SIDE`]) and take it when
     /// it arrives, stored under `key`. `Some(true)` while the pixels at this scale are still on
     /// their way, `None` when there is nothing to draw.
-    fn update(&mut self, ctx: &egui::Context, key: DragKey, page: usize, p: &PageInfo, scale: f32) -> Option<bool> {
+    fn update(&mut self, ctx: &egui::Context, key: DragKey, page: usize, p: &PageInfo, scale: f32, appearance: PageAppearance) -> Option<bool> {
         let (scale, tile) = stamp_tile(p, self.from, scale)?;
         let tag = (scale * 1000.0) as u64;
         if self.tag != Some(tag) {
@@ -480,24 +545,23 @@ impl StampLayer {
             };
             let s = out.request.scale;
             let area = [t.x as f32 / s, t.y as f32 / s, t.x.saturating_add(t.w) as f32 / s, t.y.saturating_add(t.h) as f32 / s];
-            let image = crate::canvas::texture_image([out.width as usize, out.height as usize], out.rgba);
-            let store = drag_store(ctx);
-            let texture = store.put(ctx, key, Revision::new(tag), image);
+            let image = texture_image([out.width as usize, out.height as usize], out.rgba);
+            let texture = upload(ctx, key, tag, appearance, image);
             // The edit generation moved on while the layer was kept: its pixels are under the new key now.
             if let Some(old) = self.stored.filter(|old| *old != key) {
-                store.forget(ctx, &old);
+                drag_store(ctx).forget(ctx, &old);
             }
             self.stored = Some(key);
-            self.pixels = Some((tag, texture, area));
+            self.pixels = Some(StampPixels { revision: Revision::of(&(tag, appearance)), texture, area, from: self.from });
         }
-        Some(self.pixels.as_ref().is_none_or(|(received, ..)| *received != tag))
+        Some(self.pixels.as_ref().is_none_or(|pixels| pixels.revision != Revision::of(&(tag, appearance))))
     }
 
     /// The layer's pixels where its box goes on screen, `rect`: moved, and stretched as its box
     /// is from `from` to `rect`.
     fn paint(&self, draw: &Draw<'_>, cx: &PageCx<'_>, page: usize, rect: Rect) {
-        let Some((_, texture, area)) = &self.pixels else { return };
-        let from = cx.xf.user_rect(cx.info, page, self.from);
+        let Some(StampPixels { texture, area, from, .. }) = &self.pixels else { return };
+        let from = cx.xf.user_rect(cx.info, page, *from);
         if from.width() < 0.01 || from.height() < 0.01 {
             return;
         }
@@ -508,12 +572,6 @@ impl StampLayer {
             rect.min + (at - from.min) * stretch
         });
         paint_quad(draw, corners, texture.id);
-    }
-}
-
-impl Layers {
-    fn new(front: Front, renderer: RenderPool, keys: Vec<DragKey>) -> Self {
-        Self { front, renderer, background: None, tag: None, received_tag: None, settling: false, keys }
     }
 }
 
@@ -569,6 +627,116 @@ mod tests {
     use egui::Pos2;
 
     use super::*;
+
+    fn drag_document() -> (pdfcraft_engine::Session, pdfcraft_engine::DocId) {
+        use pdfcraft_engine::{FillMark, NewAnnotation, Session, Shape, SignatureImage, Style};
+
+        let mut session = Session::new();
+        let blank = session.create_blank(200.0, 300.0, 1).unwrap();
+        let id = session.open_new("drag.pdf", blank).unwrap();
+        let image = SignatureImage::from_rgba(2, 1, vec![0, 0, 0, 255, 0, 0, 0, 0]).unwrap();
+        let signature = image.edit(0, &session.get(id).unwrap().info.pages[0], [30.0, 200.0], false, "").unwrap();
+        session.apply(id, signature).unwrap();
+        let shape = Shape::Mark { rect: [30.0, 60.0, 130.0, 66.0], mark: FillMark::Line };
+        let style = Style::default_for(&shape);
+        session.apply(id, Edit::AddAnnotation(NewAnnotation { page: 0, shape, style, contents: String::new(), author: String::new() })).unwrap();
+        session.set_reading_colors(id, pdfcraft_render::ReadingColors::WHITE_ON_BLACK);
+        (session, id)
+    }
+
+    #[test]
+    fn changing_the_other_panes_palette_keeps_the_signature_texture_alive() {
+        let (session, id) = drag_document();
+        let doc = session.get(id).unwrap();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let (mut left, mut right) = (SignatureDrag::default(), SignatureDrag::default());
+        let selected = Some((0, 0));
+        left.prepare(&ctx, doc, selected, 1.0, PageAppearance::Original, 1);
+        right.prepare(&ctx, doc, selected, 1.0, PageAppearance::Original, 2);
+        left.prepare(&ctx, doc, selected, 1.0, PageAppearance::WarmPaper, 1);
+        let Front::Image { texture, .. } = &left.layers.as_ref().unwrap().front else { panic!("image signature") };
+        right.prepare(&ctx, doc, selected, 1.0, PageAppearance::WarmPaper, 2);
+        right.prepare(&ctx, doc, None, 1.0, PageAppearance::WarmPaper, 2);
+        ctx.end_pass().textures_delta.clear();
+        assert!(ctx.tex_manager().read().meta(texture.id).is_some(), "the left pane can still draw its signature");
+    }
+
+    #[test]
+    fn a_released_comment_survives_a_palette_switch_until_the_page_catches_up() {
+        let (mut session, id) = drag_document();
+        let doc = session.get(id).unwrap();
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut drag = SignatureDrag::default();
+        let layer = StampLayer::comment(doc, 0, 1, PageAppearance::Original).unwrap();
+        drag.moving = Some(((doc.edit_generation(), 0, 1), Moving { layer, settling: false }));
+        let edit = Edit::MoveAnnotation { page: 0, index: 1, dx: 5.0, dy: 8.0 };
+        session.apply(id, edit.clone()).unwrap();
+        let doc = session.get(id).unwrap();
+        drag.committed(&edit, doc.edit_generation());
+        drag.prepare(&ctx, doc, None, 1.0, PageAppearance::WarmPaper, 1);
+        let comments = CommentView::default();
+        drag.prepare_move(&ctx, doc, &comments, None, true, 1.0);
+        assert_eq!(drag.moving_page(), Some(0));
+        drag.prepare_move(&ctx, doc, &comments, None, false, 1.0);
+        assert_eq!(drag.moving_page(), None);
+        ctx.end_pass().textures_delta.clear();
+    }
+
+    #[test]
+    fn page_appearance_recolours_both_drag_layers_when_the_preset_changes() {
+        use egui::Color32;
+
+        let (mut session, id) = drag_document();
+        let ctx = egui::Context::default();
+        let mut drag = SignatureDrag::default();
+        for index in [0, 1] {
+            for appearance in [PageAppearance::NightContrast, PageAppearance::WarmPaper] {
+                ctx.begin_pass(egui::RawInput::default());
+                let mut ready = None;
+                for _ in 0..100 {
+                    drag.prepare(&ctx, session.get(id).unwrap(), Some((0, index)), 1.0, appearance, 1);
+                    if let Some(layers) = &drag.layers {
+                        let front = match &layers.front {
+                            Front::Image { texture, .. } => Some(*texture),
+                            Front::Stamp(stamp) => stamp.pixels.as_ref().map(|pixels| pixels.texture),
+                        };
+                        ready = layers.background.zip(front);
+                        if ready.is_some() {
+                            break;
+                        }
+                    }
+                    std::thread::sleep(std::time::Duration::from_millis(5));
+                }
+                let (paper, ink) = ready.expect("both drag layers");
+                let mut output = ctx.end_pass();
+                let pixels = |texture: CachedTexture| {
+                    let delta = output.textures_delta.set[&texture.id].last().unwrap();
+                    let egui::ImageData::Color(image) = &delta.image;
+                    &image.pixels
+                };
+                assert_eq!(pixels(paper)[0], appearance.paper_color().unwrap());
+                assert!(pixels(ink).contains(&appearance.color(Color32::BLACK)));
+                assert!(pixels(ink).contains(&Color32::TRANSPARENT));
+                output.textures_delta.clear();
+            }
+            let edit = Edit::MoveAnnotation { page: 0, index, dx: 5.0, dy: 8.0 };
+            session.apply(id, edit.clone()).unwrap();
+            let doc = session.get(id).unwrap();
+            drag.committed(&edit, doc.edit_generation());
+            ctx.begin_pass(egui::RawInput::default());
+            drag.prepare(&ctx, doc, Some((0, index)), 1.0, PageAppearance::Original, 1);
+            ctx.end_pass().textures_delta.clear();
+            let layers = drag.layers.as_ref().unwrap();
+            assert!(layers.settling && layers.background.is_some(), "the old page stays covered after release");
+            if let Front::Stamp(stamp) = &layers.front {
+                assert!(stamp.pixels.is_some(), "the stamp stays visible while its replacement renders");
+            }
+            drag.page_received(0);
+            assert!(!drag.layers.as_ref().unwrap().settling);
+        }
+    }
 
     /// One page with one comment that has nothing to draw: a sound annotation without an
     /// appearance, for which none is built.

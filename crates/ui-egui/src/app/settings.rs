@@ -124,6 +124,7 @@ impl Behavior {
 #[derive(Clone, Debug, Default, PartialEq, Serialize, Deserialize)]
 #[serde(default)]
 pub struct View {
+    pub page_appearance: Option<String>,
     pub reading_colors: Option<pdfcraft_render::ReadingColors>,
     /// The last custom reading colours, kept while a preset is chosen so Custom brings them back.
     pub custom_reading_colors: Option<pdfcraft_render::ReadingParams>,
@@ -717,6 +718,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
     let view = {
         let mut r = Reader::new(&root, View::KEY, &mut errors);
         View {
+            page_appearance: r.string("page_appearance"),
             reading_colors: r.typed("reading_colors"),
             custom_reading_colors: r.typed("custom_reading_colors"),
             ui_scale: r.f64("ui_scale"),

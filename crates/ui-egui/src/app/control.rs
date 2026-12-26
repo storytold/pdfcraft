@@ -89,6 +89,13 @@ impl PdfCraftApp {
                 };
                 self.set_theme_preference(preference);
             }
+            ("page_appearance", _) => {
+                let appearance = crate::PageAppearance::parse(value).ok_or_else(|| {
+                    let names = crate::PageAppearance::ALL.iter().map(|preset| preset.name()).collect::<Vec<_>>().join(", ");
+                    format!("page_appearance must be one of: {names}")
+                })?;
+                self.set_page_appearance(appearance);
+            }
             ("show_page_edge_shadows", _) => {
                 self.show_page_edge_shadows = value.parse::<bool>().map_err(|_| "show_page_edge_shadows must be true or false")?;
             }

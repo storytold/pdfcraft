@@ -253,8 +253,12 @@ pub(super) fn editor_galley(
     text: &str,
     scale: f32,
     width: f32,
+    appearance: crate::PageAppearance,
 ) -> Arc<egui::Galley> {
     let mut job = editor_job(ctx, ed, faces, text, scale, width);
+    for section in &mut job.sections {
+        section.format.color = appearance.color(section.format.color);
+    }
     let centered = job.halign == egui::Align::Center;
     job.halign = egui::Align::LEFT;
     let mut galley = ctx.fonts_mut(|fonts| fonts.layout_job(job));

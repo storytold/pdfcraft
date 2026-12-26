@@ -68,12 +68,21 @@ pub(super) struct ParagraphCover<'a> {
     /// The measured extent of this paragraph's draft on screen, once the textless page has measured it.
     draft_rect: Option<Rect>,
     cover: bool,
+    appearance: crate::PageAppearance,
     laid: Option<Laid>,
 }
 
 impl<'a> ParagraphCover<'a> {
-    pub(super) fn new(doc: &'a pdfcraft_engine::Document, ed: &'a LineEditor, scale: f32, room: f32, draft_rect: Option<Rect>, cover: bool) -> Self {
-        ParagraphCover { common: Common::new(), doc, ed, scale, room, draft_rect, cover, laid: None }
+    pub(super) fn new(
+        doc: &'a pdfcraft_engine::Document,
+        ed: &'a LineEditor,
+        scale: f32,
+        room: f32,
+        draft_rect: Option<Rect>,
+        cover: bool,
+        appearance: crate::PageAppearance,
+    ) -> Self {
+        ParagraphCover { common: Common::new(), doc, ed, scale, room, draft_rect, cover, appearance, laid: None }
     }
 
     /// The paragraph laid out for the pass: by paint, which keeps it for finish, or by finish when no paint ran.
@@ -91,7 +100,7 @@ impl<'a> ParagraphCover<'a> {
         } else {
             ed.rect.width().max(1.0)
         };
-        let measured = editor_galley(ctx, ed, &faces, &ed.text, scale, width);
+        let measured = editor_galley(ctx, ed, &faces, &ed.text, scale, width, self.appearance);
         let overflow = ed.has_changes() && (measured.rect.width() > ed.rect.width() + 1.5 || measured.rect.height() > ed.rect.height() + 1.5);
         let visible = Rect::from_min_size(ed.rect.min, measured.rect.size().max(vec2(1.0, 1.0)));
         // Unsupported source programs use an interface fallback whose glyph advances can differ from the PDF's. Keep
@@ -136,7 +145,7 @@ impl Component for ParagraphCover<'_> {
         // box. An unchanged paragraph is the page's own text, and a changed one has the textless page under it; until
         // that is ready, a cover over the entire source box, including lines the draft no longer occupies, so
         // shrinking the text never exposes a copy.
-        let fill = editor_fill(color32(self.ed.look.color));
+        let fill = self.appearance.color(editor_fill(color32(self.ed.look.color)));
         ui.content_painter(cx).data_shapes([Shape::rect_filled(self.ed.rect.expand(1.0).union(live), CornerRadius::ZERO, fill)]);
     }
 
