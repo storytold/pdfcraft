@@ -1573,7 +1573,7 @@ fn timers_wait_for_the_page_a_page_action_goes_to() {
 }
 
 /// A text field, with a default appearance for its editor.
-const FIELD_TIMER: &[u8] = b"%PDF-1.7
+pub(super) const FIELD_TIMER: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 10 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj
 2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >> endobj
 3 0 obj << /Type /Page /Parent 2 0 R /Annots [4 0 R] >> endobj

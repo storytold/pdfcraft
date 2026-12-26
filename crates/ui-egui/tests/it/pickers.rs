@@ -464,6 +464,23 @@ fn office_export_waits_for_a_destination_before_committing_typing() {
 }
 
 #[test]
+fn office_export_includes_a_timer_edit_during_the_picker() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "clock.pdf", None, crate::view::FIELD_TIMER.to_vec()).unwrap();
+    h.steps(3);
+    let id = h.state().views[1].id;
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    let before = h.state().session.get(id).unwrap().edit_generation();
+    h.state_mut().session.run_javascript(id, "app.setTimeOut('getField(\"clock\").value = \"tick\";', 1);", None).unwrap();
+    h.steps(10);
+    assert!(h.state().session.get(id).unwrap().edit_generation() > before);
+    let path = std::path::PathBuf::from("/out/clock.html");
+    h.answer(Picked::Paths(vec![path.clone()]));
+    assert!(h.files.file(&path).is_some());
+}
+
+#[test]
 fn office_export_drops_a_destination_for_a_changed_document() {
     let mut h = harness(&[2]);
     let ctx = h.ctx.clone();

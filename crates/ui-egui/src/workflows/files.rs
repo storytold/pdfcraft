@@ -92,6 +92,16 @@ fn picker_request(purpose: FilePurpose, multiple: bool) -> PickRequest {
 pub struct PickTarget {
     doc: DocId,
     generation: Option<u64>,
+    follow_timers: bool,
+}
+
+impl PickTarget {
+    /// Only exports that read the current document can follow a timer's field changes.
+    pub(crate) fn follow_timer_edit(&mut self, doc: DocId, before: u64, after: u64) {
+        if self.follow_timers && self.doc == doc && self.generation == Some(before) {
+            self.generation = Some(after);
+        }
+    }
 }
 
 /// What Split does once confirmed.
@@ -329,7 +339,7 @@ impl PdfCraftApp {
 
     /// `doc` as it is now, for a pick that will edit it.
     pub(crate) fn pick_target(&self, doc: Option<DocId>) -> Option<PickTarget> {
-        doc.map(|doc| PickTarget { doc, generation: self.session.get(doc).map(|d| d.edit_generation()) })
+        doc.map(|doc| PickTarget { doc, generation: self.session.get(doc).map(|d| d.edit_generation()), follow_timers: false })
     }
 
     /// Whether a pick for `target` may still be used: the document is still the active one and
@@ -860,7 +870,8 @@ impl PdfCraftApp {
         if let Some(folder) = crate::export_ui::export_start_folder(doc_path.as_deref(), &self.export_folders, fallback.as_deref()) {
             request = request.directory(folder);
         }
-        self.pick_first(request, self.pick_target(Some(id)), move |app, ctx, path| {
+        let target = PickTarget { doc: id, generation: Some(doc.edit_generation()), follow_timers: true };
+        self.pick_first(request, Some(target), move |app, ctx, path| {
             // Include pending typing (#166) only once the user has chosen a destination.
             if !app.commit_typing_in(ctx, id) || !app.may_copy(id) {
                 return;

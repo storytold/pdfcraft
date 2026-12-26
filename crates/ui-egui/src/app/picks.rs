@@ -31,6 +31,12 @@ impl std::fmt::Debug for Picks {
 }
 
 impl PdfCraftApp {
+    pub(crate) fn follow_timer_edit(&mut self, doc: crate::DocId, before: u64, after: u64) {
+        for target in self.picks.waiting.values_mut().filter_map(|(target, _)| target.as_mut()) {
+            target.follow_timer_edit(doc, before, after);
+        }
+    }
+
     /// Ask the host's file service for `request`, and run `then` with the answer on the pass that
     /// takes it ([`Self::process_picks`]), cancelled or not.
     ///
