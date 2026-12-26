@@ -656,8 +656,23 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ctx.register_global_property(js_string!("display"), display, rw)?;
     let color = color_object(ctx);
     ctx.register_global_property(js_string!("color"), color, rw)?;
+    // Each retained document context owns its own object; ordinary JavaScript properties survive
+    // between its events and can be deleted. No data crosses into another document or settings.
+    let global_values = ObjectInitializer::new(ctx)
+        .function(NativeFunction::from_fn_ptr(global_set_persistent), js_string!("setPersistent"), 2)
+        .function(NativeFunction::from_fn_ptr(global_subscribe), js_string!("subscribe"), 2)
+        .build();
+    ctx.register_global_property(js_string!("global"), global_values, rw)?;
     crate::source::install(ctx)?;
     Ok(())
+}
+
+fn global_set_persistent(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(error("global.setPersistent is not supported"))
+}
+
+fn global_subscribe(_: &JsValue, _: &[JsValue], _: &mut Context) -> JsResult<JsValue> {
+    Err(error("global.subscribe is not supported"))
 }
 
 pub(crate) fn platform() -> &'static str {

@@ -686,6 +686,39 @@ mod tests {
         Job { script: String::new(), event: Event { kind: "App".into(), ..Event::doc("Timer") }, timer: Some(id), ..job("") }
     }
     #[test]
+    fn global_properties_live_only_in_their_document_realm() {
+        let mut first = ScriptSession::default();
+        let mut second = ScriptSession::default();
+        let write = first.run(job("global.counter = 7; global.record = { name: 'first' };"), &[]);
+        assert_eq!(write.error, None);
+        let read = first.run(job("console.println(global.counter); console.println(global.record.name);"), &[]);
+        assert_eq!(read.error, None);
+        assert_eq!(read.console, ["7", "first"]);
+        let isolated = second.run(job("console.println(typeof global.counter); console.println(typeof global.record);"), &[]);
+        assert_eq!(isolated.error, None);
+        assert_eq!(isolated.console, ["undefined", "undefined"]);
+        let delete = first.run(job("delete global.counter; console.println(typeof global.counter);"), &[]);
+        assert_eq!(delete.error, None);
+        assert_eq!(delete.console, ["undefined"]);
+        first = first.fresh_realm();
+        let reset = first.run(job("console.println(typeof global.record);"), &[]);
+        assert_eq!(reset.error, None);
+        assert_eq!(reset.console, ["undefined"]);
+    }
+
+    #[test]
+    fn global_persistence_and_subscriptions_report_unsupported() {
+        let mut session = ScriptSession::default();
+        for (script, method) in
+            [("global.setPersistent('counter', true);", "setPersistent"), ("global.subscribe('counter', function () {});", "subscribe")]
+        {
+            let outcome = session.run(job(script), &[]);
+            let error = outcome.error.expect("unimplemented method must report an error");
+            assert!(error.contains(method) && error.contains("not supported"), "{error}");
+        }
+    }
+
+    #[test]
     /// A layer the document scripts turn as the realm starts is reported, and the job's own
     /// script sees it as they left it (#8277).
     fn layers_the_document_scripts_turn_are_reported() {
