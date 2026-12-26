@@ -97,6 +97,7 @@ impl PdfCraftApp {
             auto_rotate: fresh.auto_rotate,
             booklet_subset: fresh.booklet_subset,
             poster_scale: fresh.poster_scale,
+            poster_margins: fresh.poster_margins,
             overlap: fresh.overlap,
             cut_marks: fresh.cut_marks,
             label_flip: fresh.label_flip,
@@ -271,8 +272,13 @@ impl PdfCraftApp {
 
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
-        let settings_result = d.settings(sizes.len(), &labels);
+        let mut settings_result = d.settings(sizes.len(), &labels);
         let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
+        if d.handling == Handling::Poster
+            && let Some(Err(error)) = &laid
+        {
+            settings_result = Err(error.to_string());
+        }
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();

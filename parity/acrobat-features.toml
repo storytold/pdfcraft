@@ -8464,7 +8464,7 @@ status = "shipped"
 commands = ["print.dialog"]
 tools = ["doc_print"]
 evidence = ["crates/print/src/tests.rs::posters_tile_with_overlap", "crates/automation/tests/it/automation.rs::printing_through_tools"]
-notes = "tile scale, overlap, cut marks (labels pending)"
+notes = "Tile scale, overlap, cut marks and per-side margins. In Print or doc_print, set all four margins to zero to tile to the paper edges. The printer may clip them. Cut marks are drawn in the available margins. Tile labels pending."
 
 [[feature]]
 id = "print.orientation"

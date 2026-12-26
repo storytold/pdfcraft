@@ -241,6 +241,35 @@ fn layout_size(sizes: &[(f64, f64)], pages: &[usize], settings: &Settings, mode:
     Ok(sheets)
 }
 
+/// The preview gets page sizes at f32 precision. A sheet boundary rounded up by
+/// that conversion must not add a sliver of paper to the preview or the print.
+fn poster_tiles(length: f64, overlap: f64, step: f64) -> usize {
+    let count = (length - overlap) / step;
+    let nearest = count.round();
+    let fits = (length - (nearest * step + overlap)).abs() <= length * f64::from(f32::EPSILON);
+    (if fits { nearest } else { count.ceil() } as usize).max(1)
+}
+
+/// Keep each tick inside its own margin, including on sheets with unequal margins.
+fn poster_marks(sheet: &mut Sheet, [left, top, right, bottom]: [f64; 4]) {
+    let tick = |margin: f64| {
+        let gap = (margin / 4.0).min(2.0);
+        (gap, margin - gap)
+    };
+    for (x, dx, horizontal) in [(left, -1.0, left), (sheet.size.0 - right, 1.0, right)] {
+        for (y, dy, vertical) in [(bottom, -1.0, bottom), (sheet.size.1 - top, 1.0, top)] {
+            if horizontal > 0.0 {
+                let (start, end) = tick(horizontal);
+                sheet.lines.push([x + dx * start, y, x + dx * end, y]);
+            }
+            if vertical > 0.0 {
+                let (start, end) = tick(vertical);
+                sheet.lines.push([x, y + dy * start, x, y + dy * end]);
+            }
+        }
+    }
+}
+
 /// Lay out the sheets for `settings` given each source page's display size.
 pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, PrintError> {
     let pages: Vec<usize> = settings.pages.iter().copied().filter(|p| *p < sizes.len()).collect();
@@ -386,19 +415,28 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
             if !(scale.is_finite() && scale > 0.0 && overlap.is_finite() && overlap >= 0.0) {
                 return Err(PrintError::Invalid("invalid tile scale or overlap".into()));
             }
+            let [left, top, right, bottom] = settings.poster_margins;
+            if !settings.poster_margins.iter().all(|m| m.is_finite() && *m >= 0.0) {
+                return Err(PrintError::Invalid("Poster margins must be finite and non-negative.".into()));
+            }
             let s = scale / 100.0;
             for &p in &pages {
                 let d = sizes[p];
                 let size = oriented(paper, settings.orientation, d.0 > d.1);
                 // Each tile shows `step` of the scaled page plus `overlap` shared with the next.
-                let (tw, th) = (size.0 - 2.0 * MARGIN, size.1 - 2.0 * MARGIN);
+                let (tw, th) = (size.0 - left - right, size.1 - top - bottom);
+                if tw <= 0.0 || th <= 0.0 {
+                    return Err(PrintError::Invalid("The poster margins leave no room on the paper.".into()));
+                }
                 if overlap * 2.0 >= tw.min(th) {
                     return Err(PrintError::Invalid("the overlap is larger than the tile".into()));
                 }
-                let (sw, sh) = (d.0 * s, d.1 * s);
+                let sh = d.1 * s;
                 let (stepx, stepy) = (tw - overlap, th - overlap);
-                let nx = (((sw - overlap) / stepx).ceil() as usize).max(1);
-                let ny = (((sh - overlap) / stepy).ceil() as usize).max(1);
+                // Decide the grid from the same page dimensions as the preview. Keep the
+                // original precision for placement and clipping on the resulting sheets.
+                let nx = poster_tiles(f64::from(d.0 as f32) * s, overlap, stepx);
+                let ny = poster_tiles(f64::from(d.1 as f32) * s, overlap, stepy);
                 // The counts saturate at usize::MAX for a huge scale, so their product can overflow.
                 if nx.checked_mul(ny).is_none_or(|n| n > 1024) {
                     return Err(PrintError::Invalid("the poster would need more than 1024 sheets".into()));
@@ -409,17 +447,11 @@ pub fn layout(sizes: &[(f64, f64)], settings: &Settings) -> Result<Vec<Sheet>, P
                         // The window into the scaled page (scaled display space, y up).
                         let wx0 = tx as f64 * stepx;
                         let wy1 = sh - ty as f64 * stepy;
-                        let matrix = Matrix([s, 0.0, 0.0, s, MARGIN - wx0, size.1 - MARGIN - wy1]);
+                        let matrix = Matrix([s, 0.0, 0.0, s, left - wx0, size.1 - top - wy1]);
                         let clip = [wx0 / s, (wy1 - th) / s, (wx0 + tw) / s, wy1 / s];
                         let mut sheet = Sheet { size, placed: vec![Placement { page: p, matrix, clip }], ..Sheet::default() };
                         if cut_marks {
-                            let (x0, y0, x1, y1) = (MARGIN, MARGIN, size.0 - MARGIN, size.1 - MARGIN);
-                            for (x, y) in [(x0, y0), (x1, y0), (x0, y1), (x1, y1)] {
-                                let dx = if x == x0 { -1.0 } else { 1.0 };
-                                let dy = if y == y0 { -1.0 } else { 1.0 };
-                                sheet.lines.push([x + dx * 2.0, y, x + dx * (MARGIN - 2.0), y]);
-                                sheet.lines.push([x, y + dy * 2.0, x, y + dy * (MARGIN - 2.0)]);
-                            }
+                            poster_marks(&mut sheet, settings.poster_margins);
                         }
                         sheets.push(sheet);
                     }
