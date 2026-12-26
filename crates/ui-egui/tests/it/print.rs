@@ -2247,3 +2247,62 @@ fn each_printer_keeps_whether_it_prints_the_pages_reversed() {
     r.settle();
     assert_eq!(reversed(&r), (to("Stacker"), true));
 }
+
+/// A value pasted into Move right is read as a typed one, and pasted junk keeps the last value.
+#[test]
+fn move_right_takes_a_pasted_value() {
+    let mut h = harness_saving(None, 0);
+    h.open();
+    h.settle();
+    let k = h.state().print_draft.units.per_point();
+    let paste = |h: &mut Rig, text: &str| {
+        h.get_by_role_and_label(Role::SpinButton, "Move right").click();
+        h.run_steps(2);
+        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+        h.event(egui::Event::Paste(text.to_owned()));
+        // Tab leaves the field, which takes the text.
+        h.key_press(egui::Key::Tab);
+        h.run_steps(3);
+        h.state().print_draft.positions.of(0).dx
+    };
+    let dx = paste(&mut h, &format!("{}", 36.0 * k));
+    assert!((dx - 36.0).abs() < 0.01, "the pasted value moves the page: {dx}");
+    let dx = paste(&mut h, "twelve");
+    assert!((dx - 36.0).abs() < 0.01, "pasted junk keeps the last value: {dx}");
+}
+
+/// Move right and Move down move the page shown in the preview, on this print only: the move
+/// reaches the saved print, says what the paper cuts off, Reset puts it back, and a reopened
+/// dialog starts unmoved.
+#[test]
+fn move_on_paper_moves_the_shown_page_and_resets() {
+    let mut h = harness_saving(None, 2);
+    h.open();
+    h.settle();
+    let k = h.state().print_draft.units.per_point();
+    h.pick(None);
+    h.ok();
+    let unmoved = h.saved(0);
+
+    h.open();
+    h.settle();
+    assert_eq!(h.state().print_draft.shown_page, Some(0), "the one page is on the shown sheet");
+    assert!(!h.has_note("note.move_cut"), "a fitted page is not cut off");
+    h.set("move_x", json!(72.0 * k));
+    h.set("move_y", json!(-36.0 * k));
+    let at = h.state().print_draft.positions.of(0);
+    assert!(at.dx > 71.0 && at.dy < -35.0, "the typed values move the page right and up: {at:?}");
+    assert!(h.has_note("note.move_cut"), "a fitted page moved right is cut off");
+
+    h.action("move.reset");
+    assert!(!h.state().print_draft.positions.any(), "Reset page puts it back");
+    h.set("move_x", json!(72.0 * k));
+    h.pick(None);
+    h.ok();
+    assert!(!h.is_open());
+    assert_ne!(h.saved(1), unmoved, "the move reaches the print");
+
+    h.open();
+    h.settle();
+    assert!(!h.state().print_draft.positions.any(), "a reopened dialog starts unmoved");
+}

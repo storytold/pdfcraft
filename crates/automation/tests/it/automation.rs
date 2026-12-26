@@ -15164,6 +15164,118 @@ fn doc_print_a_selected_area() {
     }
 }
 
+/// The translation of the first page drawn on the first sheet of a print-ready PDF.
+fn first_placement(path: &std::path::Path) -> (f64, f64) {
+    let out = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+    let pages = pdfcraft_model::pages(&out);
+    let contents = out.resolve(pages[0].dict.get(b"Contents").unwrap());
+    let pdfcraft_cos::Object::Stream(stream) = &*contents else { panic!("sheet content") };
+    let content = String::from_utf8(stream.decoded().unwrap()).unwrap();
+    let tokens: Vec<&str> = content.split_whitespace().collect();
+    let at = tokens.iter().position(|t| *t == "cm").expect("the page is placed by a matrix");
+    (tokens[at - 2].parse().unwrap(), tokens[at - 1].parse().unwrap())
+}
+
+/// A page above the 14 400 pt limit (here through `/UserUnit`) printed as pictures at Actual Size
+/// lands where the move report says: the picture page keeps the page's displayed size.
+#[test]
+fn doc_print_as_pictures_keeps_a_large_pages_size() {
+    let dir = workdir("print-large");
+    let pdf = "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 10000 100] /UserUnit 2 >> endobj\n\
+        trailer << /Root 1 0 R >>\n%%EOF";
+    std::fs::write(dir.join("large.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "large.pdf" }))["doc"].as_u64().unwrap();
+    let print = |a: &mut Automation, path: &str, pictures: bool| {
+        let args = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter", "path": path,
+            "move": [{ "page": 1, "right": 100 }], "as_image": pictures, "dpi": 72 });
+        ok(a, "doc_print", args)["moved"][0].clone()
+    };
+    let (vector, pictures) = (print(&mut a, "vector.pdf", false), print(&mut a, "pictures.pdf", true));
+    assert_eq!(vector, pictures, "one report either way");
+    let left = pictures["past_paper"]["left"].as_f64().unwrap();
+    let (x, _) = first_placement(&dir.join("pictures.pdf"));
+    assert!((left + x).abs() < 0.5, "reported {left} pt past the left edge, printed from x = {x}");
+    assert!((x - first_placement(&dir.join("vector.pdf")).0).abs() < 0.5, "as pictures, the page lands where it does printed as it is");
+}
+
+/// A page whose displayed width single precision cannot hold (a huge `/UserUnit`) is laid out, reported
+/// and printed from its exact size: the move report, the vector print and the pictures agree.
+#[test]
+fn doc_print_uses_the_exact_size_of_a_huge_user_unit_page() {
+    let dir = workdir("print-exact");
+    for (name, media, unit) in [("a", "[0 0 10001 100]", "75000"), ("b", "[0 0 14400 100]", "74999.99")] {
+        let pdf = format!(
+            "%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+            2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+            3 0 obj << /Type /Page /Parent 2 0 R /MediaBox {media} /UserUnit {unit} >> endobj\n\
+            trailer << /Root 1 0 R >>\n%%EOF"
+        );
+        std::fs::write(dir.join(format!("{name}.pdf")), pdf).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": format!("{name}.pdf") }))["doc"].as_u64().unwrap();
+        let mut print = |path: &str, pictures: bool| {
+            let args = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter", "path": path,
+                "move": [{ "page": 1, "right": 100 }], "as_image": pictures, "dpi": 72 });
+            ok(&mut a, "doc_print", args)["moved"][0].clone()
+        };
+        let (vector, pictures) = (print("vector.pdf", false), print("pictures.pdf", true));
+        let (xv, _) = first_placement(&dir.join("vector.pdf"));
+        let (xp, _) = first_placement(&dir.join("pictures.pdf"));
+        let left = vector["past_paper"]["left"].as_f64().unwrap();
+        assert!((left + xv).abs() < 0.5, "{name}: reported {left} pt past the left edge, printed from x = {xv}");
+        assert!((xp - xv).abs() < 0.5, "{name}: pictures start at {xp}, the vector print at {xv}");
+        assert_eq!(vector, pictures, "{name}: one report either way");
+    }
+}
+
+/// `doc_print` `move`: a page moved right and down from where the layout places it lands there,
+/// printed as it is or as pictures, and the result says how far it now reaches past the paper.
+#[test]
+fn doc_print_moves_a_page_on_the_paper() {
+    let dir = workdir("print-move");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let base = json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter" });
+    let with = |extra: Value| {
+        let mut v = base.clone();
+        v.as_object_mut().unwrap().extend(extra.as_object().unwrap().clone());
+        v
+    };
+    let r = ok(&mut a, "doc_print", with(json!({ "path": "centre.pdf" })));
+    assert!(r.get("moved").is_none(), "nothing moved, nothing reported");
+    let shift = json!([{ "page": 1, "right": 300, "down": 40 }]);
+    let r = ok(&mut a, "doc_print", with(json!({ "path": "moved.pdf", "move": shift })));
+    let reach = &r["moved"][0];
+    assert_eq!(reach["page"].as_u64(), Some(1));
+    assert!(reach["past_paper"]["right"].as_f64().unwrap() > 0.0 && reach["fits"] == json!(false), "{r}");
+    let (centre, moved) = (first_placement(&dir.join("centre.pdf")), first_placement(&dir.join("moved.pdf")));
+    assert!(moved.0 > centre.0 && moved.1 < centre.1, "right and down on the paper: {centre:?} -> {moved:?}");
+    // Printed as pictures, the pages are renumbered: page 2 alone is the pictures' first page.
+    let second = json!([{ "page": 2, "right": 300, "down": 40 }]);
+    ok(&mut a, "doc_print", with(json!({ "pages": "2", "path": "second.pdf", "move": second })));
+    ok(&mut a, "doc_print", with(json!({ "pages": "2", "path": "pictures.pdf", "move": second, "as_image": true, "dpi": 72 })));
+    let (vector, pictures) = (first_placement(&dir.join("second.pdf")), first_placement(&dir.join("pictures.pdf")));
+    assert_eq!(pictures, vector, "printed as pictures, the page moves the same");
+    for (args, why) in [
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 9, "right": 10 }] })), "move must"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": "far" }] })), "move must"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "right": 2e9 }] })), "at most"),
+        (with(json!({ "path": "x.pdf", "move": [{ "page": 1, "rigth": 10 }] })), "move must"),
+        (with(json!({ "path": "x.pdf", "move": shift, "layout": "multiple", "per_sheet": 2 })), "Fit"),
+    ] {
+        match a.call("doc_print", &args) {
+            Err(ToolError::InvalidArgs(m)) => assert!(m.contains(why), "{why}: {m}"),
+            other => panic!("{why}: {other:?}"),
+        }
+    }
+    // A move for a page that is not printed has no effect, whatever the layout or distance.
+    ok(&mut a, "doc_print", with(json!({ "path": "unprinted.pdf", "move": [{ "page": 3, "right": 1e9 }] })));
+    ok(&mut a, "doc_print", with(json!({ "path": "unprinted2.pdf", "layout": "multiple", "per_sheet": 2, "move": [{ "page": 3, "right": 10 }] })));
+}
+
 /// Printer marks through the tools: added around the trim box (the page widened to make room),
 /// removable by kind.
 #[test]

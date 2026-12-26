@@ -58,10 +58,19 @@ impl Pages {
     }
 
     fn add(&mut self, doc: &mut Document, w: f64, h: f64, resources: Dict, content: Option<Vec<u8>>) {
+        self.add_scaled(doc, (w, h), 1.0, resources, content);
+    }
+
+    /// Adds a page of `w x h` user-space units of `unit` points each (`/UserUnit`, written only
+    /// when it is not 1).
+    fn add_scaled(&mut self, doc: &mut Document, (w, h): (f64, f64), unit: f64, resources: Dict, content: Option<Vec<u8>>) {
         let mut page = Dict::new();
         page.set(b"Type".to_vec(), Object::name("Page"));
         page.set(b"Parent".to_vec(), Object::Ref(self.tree));
         page.set(b"MediaBox".to_vec(), Object::Array(vec![0.into(), 0.into(), Object::Real(w), Object::Real(h)]));
+        if unit != 1.0 {
+            page.set(b"UserUnit".to_vec(), Object::Real(unit));
+        }
         page.set(b"Resources".to_vec(), Object::Dict(resources));
         if let Some(c) = content {
             let s = doc.add(Object::Stream(Stream::flate(Dict::new(), &c)));
@@ -791,30 +800,101 @@ pub fn from_images_with(images: &[(String, Vec<u8>)], resolution: ImageResolutio
         return Err(CreateError::Invalid("image DPI must be finite and between 1 and 1200".into()));
     }
     page.check()?;
+    image_pages(images, |_, img| {
+        let dpi = match resolution {
+            ImageResolution::Embedded => img.dpi,
+            ImageResolution::Dpi(dpi) => (dpi, dpi),
+        };
+        let (w, h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
+        // Keep huge images within the largest page PDF allows.
+        let k = (MAX_SIDE / w.max(h)).min(1.0);
+        Ok(page.place(w * k, h * k))
+    })
+}
+
+/// One page per image, page `i` exactly `sizes[i]` points with image `i` stretched over it:
+/// pictures rendered from pages of those sizes, whose whole-pixel sizes overshoot the page by
+/// up to a pixel, keep the pages' own sizes. Refuses a size that is not positive and finite, and
+/// a count of images (multi-page TIFFs count each page) other than `sizes.len()`.
+///
+/// A side above 14 400 points keeps its size through `/UserUnit` (as a source page that large
+/// has one), so the picture prints at the size of the page it was rendered from. A side above
+/// what a `/UserUnit` page can hold is refused.
+pub fn from_images_sized(images: &[(String, Vec<u8>)], sizes: &[(f64, f64)]) -> Result<Document, CreateError> {
+    let largest = MAX_SIDE * pdfcraft_model::MAX_USER_UNIT;
+    if sizes.iter().any(|&(w, h)| !(w.is_finite() && h.is_finite() && w > 0.0 && h > 0.0)) {
+        return Err(CreateError::Invalid("every page size must be positive".into()));
+    }
+    if sizes.iter().any(|&(w, h)| w.max(h) > largest) {
+        return Err(CreateError::Invalid(format!("a page side must be at most {largest} points")));
+    }
+    // A page this thin, once divided by its unit, reads back as having no area (US Letter).
+    if sizes.iter().any(|&(w, h)| w.min(h) / (w.max(h) / MAX_SIDE).max(1.0) <= pdfcraft_model::MIN_BOX_SIDE) {
+        return Err(CreateError::Invalid("a page is too long and thin".into()));
+    }
+    let mut placed = 0usize;
+    let doc = image_pages_with(images, |i, _| {
+        let &(w, h) = sizes.get(i).ok_or_else(|| CreateError::Invalid("more images than page sizes".into()))?;
+        placed = i.saturating_add(1);
+        let unit = (w.max(h) / MAX_SIDE).max(1.0);
+        let (pw, ph) = (w / unit, h / unit);
+        Ok((unit, ((pw, ph), (pw, ph, 0.0, 0.0))))
+    })?;
+    if placed != sizes.len() {
+        return Err(CreateError::Invalid("fewer images than page sizes".into()));
+    }
+    Ok(doc)
+}
+
+/// Where an image goes: the page `(width, height)` and the drawn `(width, height, x, y)`.
+type Placement = ((f64, f64), (f64, f64, f64, f64));
+
+/// `v` as a PDF real with three decimals, or more for a small value so it keeps seven significant
+/// digits: a side divided by a large `/UserUnit` stays drawable instead of rounding to zero.
+fn real(v: f64) -> String {
+    let decimals = if v == 0.0 || !v.is_finite() { 3 } else { (6.0 - v.abs().log10().floor()).clamp(3.0, 15.0) as usize };
+    let mut text = format!("{v:.decimals$}");
+    // Zeros past the third decimal say nothing.
+    for _ in 3..decimals {
+        if !text.ends_with('0') {
+            break;
+        }
+        text.pop();
+    }
+    text
+}
+
+/// One page per image (after expanding multi-page images), sized and drawn as `place` says for
+/// the image at that index.
+fn image_pages(
+    images: &[(String, Vec<u8>)],
+    mut place: impl FnMut(usize, &Embedded) -> Result<Placement, CreateError>,
+) -> Result<Document, CreateError> {
+    image_pages_with(images, |i, img| Ok((1.0, place(i, img)?)))
+}
+
+/// [`image_pages`] with a `/UserUnit` per page: `place` gives the unit and the placement in
+/// units of it.
+fn image_pages_with(
+    images: &[(String, Vec<u8>)],
+    mut place: impl FnMut(usize, &Embedded) -> Result<(f64, Placement), CreateError>,
+) -> Result<Document, CreateError> {
     if images.is_empty() {
         return Err(CreateError::Invalid("no images".into()));
     }
     let mut doc = Document::new_empty();
     let mut tree = Pages::of(&doc)?;
     let mut profiles = Vec::new();
-    for img in images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?.into_iter().flatten() {
-        let dpi = match resolution {
-            ImageResolution::Embedded => img.dpi,
-            ImageResolution::Dpi(dpi) => (dpi, dpi),
-        };
-        let (mut w, mut h) = (img.px.0 as f64 * 72.0 / dpi.0, img.px.1 as f64 * 72.0 / dpi.1);
-        // Keep huge images within the largest page PDF allows.
-        let k = (MAX_SIDE / w.max(h)).min(1.0);
-        w *= k;
-        h *= k;
-        let ((pw, ph), (dw, dh, x, y)) = page.place(w, h);
+    let embedded = images.iter().map(|(name, bytes)| embed(name, bytes, usize::MAX)).collect::<Result<Vec<_>, _>>()?;
+    for (i, img) in embedded.into_iter().flatten().enumerate() {
+        let (unit, ((pw, ph), (dw, dh, x, y))) = place(i, &img)?;
         let xr = add_image(&mut doc, img, &mut profiles);
         let mut xobj = Dict::new();
         xobj.set(b"Im0".to_vec(), Object::Ref(xr));
         let mut res = Dict::new();
         res.set(b"XObject".to_vec(), Object::Dict(xobj));
-        let content = format!("q {dw:.3} 0 0 {dh:.3} {x:.3} {y:.3} cm /Im0 Do Q\n").into_bytes();
-        tree.add(&mut doc, pw, ph, res, Some(content));
+        let content = format!("q {} 0 0 {} {} {} cm /Im0 Do Q\n", real(dw), real(dh), real(x), real(y)).into_bytes();
+        tree.add_scaled(&mut doc, (pw, ph), unit, res, Some(content));
     }
     tree.finish(&mut doc)?;
     if let Some((name, _)) = images.first() {

@@ -150,3 +150,29 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// A Will Print action that adds a page before the one asked for: `moved` reports the page that
+/// printed, a template page too big for the paper, not the small page that was there before.
+#[test]
+fn moved_reports_the_pages_will_print_left() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates 6 0 R >> /AA << /WP 7 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /Template /MediaBox [0 0 1000 1000] /Resources << /Font << /F1 4 0 R >> >> >>".into(),
+        "<< /Names [(Big) 5 0 R] >>".into(),
+        "<< /S /JavaScript /JS (this.getTemplate\\('Big'\\).spawn\\(0, false, false\\);) >>".into(),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pdfcraft-move-will-print-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("small.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "small.pdf" }))["doc"].as_u64().unwrap();
+    let move_ = json!([{ "page": 1, "right": 10 }]);
+    let r = tool(&mut a, "doc_print", json!({ "doc": doc, "pages": "1", "layout": "actual", "paper": "Letter", "move": move_, "path": "out.pdf" }));
+    let pages = tool(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().map(Vec::len);
+    assert_eq!(pages, Some(2), "Will Print added the page: {r}");
+    assert_eq!(r["moved"][0]["fits"], json!(false), "the page that printed is cut off: {r}");
+    let _ = std::fs::remove_dir_all(dir);
+}

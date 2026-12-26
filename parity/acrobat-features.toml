@@ -8383,6 +8383,18 @@ evidence = ["crates/print/src/tests.rs::a_selected_area_prints_alone_fitted_or_a
 notes = "Requested in #2051. The area Take a Snapshot copies stays outlined with a small menu under it, Print area… and Save as image…; Print then offers Selected area (page N, size), printed alone as a page of that size with Fit, Actual size, Shrink or a custom scale, clipped to the area. Multiple, Booklet, Poster and Label are for pages: the dialog offers only Size while the area is chosen and the print crate refuses the others. Print as image, the paper and the printer's options apply as usual. doc_print takes area [x0, y0, x1, y1] in points from the top-left of the displayed page, with one page in pages. Missing: an area spanning two pages, drawing the area from inside the Print dialog, and adjusting it after it is drawn."
 
 [[feature]]
+id = "print.page-position"
+title = "Move a page on the paper"
+area = "L"
+tier = "P2"
+milestone = "M10"
+status = "partial"
+commands = ["print.dialog"]
+tools = ["doc_print"]
+evidence = ["crates/print/src/tests/placement.rs::moving_a_page_chooses_which_side_is_cut_off", "crates/automation/tests/it/automation.rs::doc_print_moves_a_page_on_the_paper", "crates/ui-egui/tests/it/print.rs::move_on_paper_moves_the_shown_page_and_resets"]
+notes = "Part of #8580. With one page per sheet (Fit, Actual size, Shrink, custom scale), each page can be moved from where the layout places it to choose what is cut off when it is larger than the paper. doc_print takes move [{page, right, down}] in points and reports, per moved page, how far it reaches past each edge of the paper; printing as image keeps the move. Multiple, Booklet, Poster and Label refuse a move. The Print dialog's Size tab has Move right and Move down for the page the preview shows, Reset page and Reset all, and says which edges the paper cuts off; moves start at zero each time the dialog opens. Missing: dragging the page in the preview and nudging it with the arrow keys."
+
+[[feature]]
 id = "print.odd-even-reverse"
 title = "Odd/even pages and reverse order"
 area = "L"

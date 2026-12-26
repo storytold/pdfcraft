@@ -116,6 +116,9 @@ impl PdfCraftApp {
             which,
             area: None,
             custom_new: None,
+            positions: fresh.positions,
+            shown_page: None,
+            shown_cut: None,
             ..keep
         };
         if changed {
@@ -277,6 +280,13 @@ impl PdfCraftApp {
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
         d.sheet = d.sheet.min(sheets.len().saturating_sub(1));
+        // The page Move right and Move down act on: the one on the shown sheet, one page per sheet.
+        let shown = sheets
+            .get(d.sheet)
+            .filter(|_| d.handling == Handling::Size && d.which != Which::Area)
+            .and_then(|s| s.placed.first().map(|p| (p.page, print::placement::cropped(p, s.size))));
+        d.shown_page = shown.map(|(page, _)| page);
+        d.shown_cut = shown.map(|(_, cut)| cut);
 
         let thumbs = Thumbnails::<PrintPage>::in_context(ctx, "print-preview", ThumbnailOptions::new().max_side(PREVIEW_MAX_SIDE as u32));
         // PLAN: assumed DocPages::new(&Session, DocId) -> DocPages (pdf-canvas-w10)
@@ -351,6 +361,9 @@ impl PdfCraftApp {
         }
 
         let d = &mut self.print_draft;
+        if super::position::action(d, action) {
+            return;
+        }
         match action {
             "custom" => {
                 d.custom_new = match d.custom_new {

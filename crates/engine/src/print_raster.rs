@@ -7,18 +7,18 @@
 //! the printer's ICC profile ([`pdfcraft_print::colour`]).
 
 use pdfcraft_cos::{SaveOptions, write_incremental};
-use pdfcraft_create::ImageResolution;
 use pdfcraft_print::{Content, Raster};
 use pdfcraft_render::{PRINT_TAG, PageRenderer, RenderRequest};
 
 use crate::export::encode_png;
 use crate::{Document, guard, print_layer_states};
 
+/// The print copy's bytes, its layer states, and each page's exact displayed size.
+type Prepared = (Vec<u8>, Option<Vec<pdfcraft_render::Layer>>, Vec<(f64, f64)>);
+
 /// `doc`'s pages `pages` (0-based, each once, in the order given) as an image-only PDF, one
 /// page per entry, the size of the source page as displayed, drawing what `content` prints.
-/// A page too large for the renderer at the requested resolution (clamped to 72–600 dpi) lowers
-/// the resolution every page is rendered at, so all pages keep their source size in the
-/// shared-resolution image document.
+/// A page too large for the renderer at `raster.dpi` renders at the largest resolution it allows; the other pages keep `raster.dpi`.
 pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Content) -> Result<Vec<u8>, String> {
     let dpi = raster.dpi.clamp(72.0, 600.0);
     let src = doc.export_source();
@@ -28,29 +28,27 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
     // Printing is not the View event: a layer the auto state turns off on screen keeps its
     // configured state on paper, as in a print that goes out as vectors.
     config.for_print = true;
-    let (printed, layers) = guard(|| -> Result<(Vec<u8>, Option<Vec<pdfcraft_render::Layer>>), String> {
+    let (printed, layers, exact) = guard(|| -> Result<Prepared, String> {
         let mut cos = pdfcraft_cos::Document::open_with_password(src.bytes.clone(), config.password.as_deref()).map_err(|e| e.to_string())?;
+        // The pages' sizes at full precision: `src.sizes` is single precision, short of a huge /UserUnit page.
+        let exact: Vec<(f64, f64)> = pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect();
         pdfcraft_print::keep_printed(&mut cos, content);
         // The layers as the vector print sets them: as shown, then the Print event's auto state.
         let layers = print_layer_states(&cos, &doc.info.layers);
-        Ok((write_incremental(&cos, &SaveOptions::default()).map_err(|e| e.to_string())?, layers))
+        Ok((write_incremental(&cos, &SaveOptions::default()).map_err(|e| e.to_string())?, layers, exact))
     })??;
     if let Some(layers) = layers {
         config.layers = std::sync::Arc::new(layers.iter().map(|l| (l.id.0 as i32, l.id.1 as i32, l.visible)).collect());
     }
     let mut renderer = PageRenderer::new(std::sync::Arc::new(printed), config);
-    // Every page of the image document shares one resolution, so its pages keep the
-    // source's sizes only when every page renders at the same scale: the lowest scale
-    // any page allows (a page too large for the renderer) is used for all.
-    let mut scale = f32::INFINITY;
+    let mut sizes = Vec::with_capacity(pages.len());
     for &page in pages {
-        let (w, h) = src.sizes.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?;
-        scale = scale.min(pdfcraft_render::effective_scale(w, h, (dpi / 72.0) as f32));
+        sizes.push(exact.get(page).copied().ok_or_else(|| format!("page {} does not exist", page + 1))?);
     }
-    let scale = if scale.is_finite() { scale } else { (dpi / 72.0) as f32 };
-    let dpi = f64::from(scale) * 72.0;
     let mut images: Vec<(String, Vec<u8>)> = Vec::with_capacity(pages.len());
-    for &page in pages {
+    for (&page, &(w, h)) in pages.iter().zip(&sizes) {
+        // Each picture is stretched over its own page, so each renders at the finest scale its page allows.
+        let scale = pdfcraft_render::effective_scale(w as f32, h as f32, (dpi / 72.0) as f32);
         let r = renderer.render(RenderRequest { page, scale, tag: PRINT_TAG, ..Default::default() });
         if let Some(e) = r.error {
             return Err(format!("page {}: {e}", page + 1));
@@ -64,7 +62,9 @@ pub fn rasterize(doc: &Document, pages: &[usize], raster: &Raster, content: Cont
         }
         images.push((format!("page-{}.png", page + 1), encode_png(r.width, r.height, &rgba)?));
     }
-    let doc = pdfcraft_create::from_images_with_resolution(&images, ImageResolution::Dpi(dpi)).map_err(|e| e.to_string())?;
+    // Each picture is whole pixels, up to one wider and taller than its page: stretched back over
+    // the page's own size, so the print lays out, and doc_print reports, the page as it is.
+    let doc = pdfcraft_create::from_images_sized(&images, &sizes).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &pdfcraft_cos::SaveOptions::default()).map_err(|e| e.to_string())
 }
 

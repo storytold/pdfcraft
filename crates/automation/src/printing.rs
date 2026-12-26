@@ -446,7 +446,7 @@ impl Automation {
                 "printer marks print with the pages as they are, not as pictures: a document that allows only low-resolution printing always prints as pictures",
             ));
         }
-        let sizes: Vec<(f64, f64)> = self.doc(a)?.info.pages.iter().map(|p| (p.width as f64, p.height as f64)).collect();
+        let sizes: Vec<(f64, f64)> = self.session.page_sizes(id).map_err(failed)?;
         // Print a selected area: points from the top-left of the displayed page, as other tools
         // take rectangles; the print crate takes it y up.
         let area = match crate::content::rect_arg(a, "area")? {
@@ -460,7 +460,8 @@ impl Automation {
         if marks.is_some() && area.is_some() {
             return Err(bad("area prints part of a page, without printer marks: leave out one or the other"));
         }
-        let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area };
+        let positions = positions_arg(a, sizes.len())?;
+        let settings = print::Settings { pages, paper, orientation, layout, content, raster, crops: Vec::new(), area, positions };
         let allows = self.doc(a)?.allows_printing();
         let laid_out = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
         let sheets = laid_out.len();
@@ -493,6 +494,12 @@ impl Automation {
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =
                 json!({ "profile": c.profile.name(), "rendering_intent": c.intent.id(), "black_point_compensation": c.black_point });
+        }
+        if settings.positions.any() {
+            // Will Print can add, remove or resize pages: report from the pages as printed.
+            let sizes: Vec<(f64, f64)> = self.session.page_sizes(id).map_err(failed)?;
+            let printed = self.printed_sheets(id, &sizes, &settings, marks.as_ref().filter(|_| allows))?;
+            out["moved"] = moved_json(&printed, &settings.positions);
         }
         if !scripts.is_empty() {
             out["will_print"] = crate::a11y::form_tools::js_output_json(&scripts);
@@ -550,6 +557,35 @@ fn paper_size(spec: &str) -> Option<(f64, f64)> {
     let side = |t: &str| t.trim().parse::<f64>().ok().map(|v| v / per_point).filter(|v| (72.0..=14_400.0).contains(v));
     let (w, h) = (side(w)?, side(h)?);
     Some((w.min(h), w.max(h)))
+}
+
+/// `move`: pages moved from where the layout places them, `[{page, right, down}]` with the page
+/// 1-based and the distances in points (negative moves left or up).
+fn positions_arg(a: &Args, pages: usize) -> Result<print::placement::Positions> {
+    let mut positions = print::placement::Positions::default();
+    let Some(v) = a.get("move") else { return Ok(positions) };
+    let wrong = || bad("move must be a list of {page, right, down}: the page 1-based, the distances in points");
+    for entry in v.as_array().ok_or_else(wrong)? {
+        let num = |k: &str| entry.get(k).map_or(Some(0.0), |x| x.as_f64().filter(|f| f.is_finite()));
+        let page = entry.get("page").and_then(Value::as_u64).and_then(|p| usize::try_from(p).ok()).filter(|p| (1..=pages).contains(p));
+        let known = entry.as_object().is_some_and(|o| o.keys().all(|k| matches!(k.as_str(), "page" | "right" | "down")));
+        let (Some(page), Some(dx), Some(dy)) = (page, num("right"), num("down")) else { return Err(wrong()) };
+        if !known {
+            return Err(wrong());
+        }
+        positions.set(page - 1, print::placement::Offset { dx, dy });
+    }
+    Ok(positions)
+}
+
+/// Each moved page and how far it reaches past each edge of its paper, in points.
+fn moved_json(sheets: &[print::Sheet], positions: &print::placement::Positions) -> Value {
+    let moved = sheets.iter().flat_map(|sheet| sheet.placed.iter().map(move |placed| (sheet.size, placed)));
+    let moved = moved.filter(|(_, placed)| positions.is_moved(placed.page)).map(|(size, placed)| {
+        let c = print::placement::cropped(placed, size);
+        json!({ "page": placed.page + 1, "past_paper": { "left": c.left, "right": c.right, "top": c.top, "bottom": c.bottom }, "fits": c.fits() })
+    });
+    Value::Array(moved.collect())
 }
 
 #[cfg(test)]

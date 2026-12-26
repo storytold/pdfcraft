@@ -304,6 +304,21 @@ impl Session {
         self.print_pdf_marked(id, settings, None)
     }
 
+    /// Every page's displayed size in points (after `/Rotate` and `/UserUnit`), read from the
+    /// document itself at full `f64` precision, the sizes a print lays out from.
+    pub fn page_sizes(&self, id: DocId) -> Result<Vec<(f64, f64)>, EditError> {
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let sizes = |cos: &pdfcraft_cos::Document| pdfcraft_model::pages(cos).iter().map(|p| p.display_size(cos)).collect();
+        match doc.editor.as_ref() {
+            Some(e) => Ok(sizes(&e.cos)),
+            None => {
+                let cos = pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref())
+                    .map_err(|e| EditError::Write(e.to_string()))?;
+                Ok(sizes(&cos))
+            }
+        }
+    }
+
     /// Whether printer's marks fit around `pages` (0-based): [`pdfcraft_edit::add_printer_marks`]
     /// run on a scratch copy, so a page the marks would widen past the largest page a PDF can
     /// have is refused before anything (the Will Print actions) changes the document. Returns
@@ -371,6 +386,7 @@ impl Session {
                 pages: settings.pages.iter().map(|p| distinct.iter().position(|d| d == p).unwrap_or(0)).collect(),
                 content: print::Content::Document,
                 raster: None,
+                positions: settings.positions.remap(|p| distinct.iter().position(|&d| d == p)),
                 ..settings.clone()
             };
             return pdfcraft_print::impose(&pictures, &remapped).map_err(|e| EditError::Print(e.to_string()));
