@@ -98,6 +98,8 @@ pub struct FieldDraft {
     pub check_style: Option<pdfcraft_engine::CheckStyle>,
     pub format: Format,
     pub validate: Validate,
+    /// Unsaved text while a different validation mode is selected.
+    pub(super) custom_validation: String,
     /// The Validate script box refused the last edit because of its length.
     pub validate_script_refused: bool,
     pub calculate: Calculate,
@@ -173,6 +175,7 @@ impl Default for FieldDraft {
             check_style: None,
             format: Format::default(),
             validate: Validate::default(),
+            custom_validation: String::new(),
             validate_script_refused: false,
             calculate: Calculate::default(),
             script_refused: false,
@@ -241,6 +244,7 @@ impl FieldDraft {
                 (Validate::None, Some(js)) => Validate::Custom(js.clone()),
                 (v, _) => v.clone(),
             },
+            custom_validation: String::new(),
             validate_script_refused: false,
             calculate: match (&f.actions.calculate, &f.actions.scripts.calculate) {
                 // A script that is no sum or notation is the field's custom calculation script:

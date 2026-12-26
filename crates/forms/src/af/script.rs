@@ -336,7 +336,22 @@ pub fn parse_format(js: &str) -> Option<Format> {
 }
 
 pub fn parse_validate(js: &str) -> Option<Validate> {
-    let args = call(js, "AFRange_Validate")?;
+    range_validation(&call(js, "AFRange_Validate")?)
+}
+
+/// Field Properties can replace a native range rule. Keep any surrounding
+/// JavaScript intact for the custom editor and the script interpreter.
+pub(crate) fn standalone_validation(js: &str) -> Option<Validate> {
+    let args = js.trim().strip_prefix("AFRange_Validate")?.trim_start().strip_prefix('(')?;
+    let mut parser = Parser { s: args.as_bytes(), i: 0, depth: 0 };
+    let values = parser.list(b')')?;
+    if !matches!(args.get(parser.i..)?.trim(), "" | ";") {
+        return None;
+    }
+    range_validation(&values)
+}
+
+fn range_validation(args: &[Arg]) -> Option<Validate> {
     let flag = |i: usize| args.get(i).is_some_and(Arg::truthy);
     let num = |i: usize| args.get(i).and_then(Arg::num);
     // An enabled but unparseable bound is unsupported, not an absent bound.

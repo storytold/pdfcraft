@@ -109,7 +109,7 @@ pub struct FieldProps {
     /// Change only these appearance properties. Unlike `look`, this preserves each widget's
     /// other colours, border settings and default appearance, including custom font resources.
     pub appearance: Option<LookPatch>,
-    /// Format, Validate and Calculate tabs (predefined AF calls or custom JavaScript).
+    /// Predefined Format, Validate and Calculate rules. Validate and Calculate also accept custom JavaScript.
     pub format: Option<crate::af::Format>,
     pub validate: Option<crate::af::Validate>,
     pub calculate: Option<crate::af::Calculate>,

@@ -369,6 +369,9 @@ fn field_properties_edit_custom_validation_scripts() {
 
     open(&mut h);
     retype_box(&mut h, CUSTOM_VALIDATE, replacement);
+    choose(&mut h, "Field value is in range:");
+    choose(&mut h, CUSTOM_VALIDATE);
+    assert_eq!(boxes(&h, CUSTOM_VALIDATE), [replacement]);
     press(&mut h, "OK");
     assert_eq!(stored(&h).as_deref(), Some(replacement));
 

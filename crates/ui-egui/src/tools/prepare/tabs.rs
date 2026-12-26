@@ -190,13 +190,13 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
     let options = [(Mode::None, tl!("Field value is not validated")), (Mode::Range, tl!("Field value is in range:")), (Mode::Custom, label)];
     radios(ui, tl!("Validation"), &mut selected, &options, |_, _| {});
     if selected != mode {
+        if let Validate::Custom(js) = &mut d.validate {
+            d.custom_validation = std::mem::take(js);
+        }
         d.validate = match selected {
             Mode::None => Validate::None,
             Mode::Range => Validate::Range { min: Some(0.0), max: Some(100.0) },
-            Mode::Custom => match d.original.as_ref().as_ref().map(|o| &o.validate) {
-                Some(Validate::Custom(js)) => Validate::Custom(js.clone()),
-                _ => Validate::Custom(String::new()),
-            },
+            Mode::Custom => Validate::Custom(std::mem::take(&mut d.custom_validation)),
         };
         d.validate_script_refused = false;
     }
@@ -211,7 +211,12 @@ pub(super) fn validate_tab(ui: &mut egui::Ui, d: &mut FieldDraft) {
                 *bound = has.then_some(v);
             }
         }
-        Validate::Custom(js) => custom_script(ui, js, &mut d.validate_script_refused, label, "validate-script", "event.rc = …;"),
+        Validate::Custom(js) => {
+            custom_script(ui, js, &mut d.validate_script_refused, label, "validate-script", "event.rc = …;");
+            if js.trim().is_empty() {
+                note(ui, tl!("Leaving the script empty removes validation."));
+            }
+        }
     }
 }
 

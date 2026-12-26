@@ -2581,6 +2581,23 @@ fn a_sum_and_a_notation_are_written_as_their_af_calls() {
 }
 
 #[test]
+fn validation_properties_keep_code_before_and_after_a_range_call() {
+    let mut doc = one_page();
+    add_field(&mut doc, 0, [50.0, 700.0, 250.0, 720.0], &NewField::Text { multiline: false }, Some("amount")).unwrap();
+    let range = "AFRange_Validate(true, 0, true, 100);";
+    let extra = "if (event.value == 13) event.rc = false;";
+    for js in [format!("{range} {extra}"), format!("{extra} {range}")] {
+        set_props(&mut doc, "amount", &FieldProps { validate: Some(af::Validate::Custom(js.clone())), ..Default::default() }).unwrap();
+        let all = fields(&reopen(&doc));
+        let actions = &field(&all, "amount").actions;
+        assert_eq!(actions.validate, af::Validate::None);
+        assert_eq!(actions.scripts.validate.as_deref(), Some(js.as_str()));
+    }
+    set_field_script(&mut doc, "amount", "validate", Some(&format!("  {range}  "))).unwrap();
+    assert!(matches!(field(&fields(&reopen(&doc)), "amount").actions.validate, af::Validate::Range { .. }));
+}
+
+#[test]
 fn custom_validation_properties_preserve_legacy_widget_scripts_and_unicode() {
     let mut doc = document(&[
         "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
@@ -2588,7 +2605,8 @@ fn custom_validation_properties_preserve_legacy_widget_scripts_and_unicode() {
         "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
         "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 7 0 R >> >> >>".into(),
         "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [50 700 250 720] /P 3 0 R /AA << /F << /S /JavaScript /JS (event.value = event.value;) >> /V << /S /JavaScript /JS (event.rc = true;) /Next << /S /JavaScript /JS (event.rc = true;) >> >> >> >>".into(),
-        "<< /FT /Tx /T (amount) /Kids [5 0 R] /V (5) >>".into(),
+        // A dangling kid must not hide the sole real widget's scripts.
+        "<< /FT /Tx /T (amount) /Kids [5 0 R 99 0 R] /V (5) >>".into(),
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
     ]);
     let script = "event.rc = event.value !== 'ž';";

@@ -218,7 +218,7 @@ fn actions_of(doc: &Document, d: &Dict, widgets: &[ObjRef], scripts: &mut Decode
         }
     }
     if let Some(v) = js(b"V") {
-        match af::parse_validate(&v) {
+        match af::standalone_validation(&v) {
             Some(vv) => out.validate = vv,
             None if !v.trim().is_empty() => {
                 out.unsupported.push("validate");
@@ -747,7 +747,7 @@ fn walk(
     } else {
         kids.into_iter().chain(seen.by_parent.get(&r).into_iter().flatten().copied()).collect()
     };
-    let widget_refs: Vec<ObjRef> = widget_refs.into_iter().filter(|w| seen.widgets.insert(*w)).collect();
+    let widget_refs: Vec<ObjRef> = widget_refs.into_iter().filter(|w| seen.widgets.insert(*w) && doc.get(*w).as_dict().is_some()).collect();
     let actions = actions_of(doc, d, &widget_refs, &mut seen.scripts);
     let button = (inh.ft.as_deref() == Some(b"Btn") && inh.ff.unwrap_or(0) & flags::PUSH_BUTTON != 0)
         .then(|| button_action(doc, d, &widget_refs, &mut seen.scripts))

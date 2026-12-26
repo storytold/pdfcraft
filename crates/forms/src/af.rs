@@ -16,6 +16,7 @@ use std::ops::Range;
 mod calc;
 mod format;
 mod script;
+pub(crate) use script::standalone_validation;
 
 #[cfg(test)]
 use calc::{Notation, eval_notation, notation_name, notation_tokens, unique};
