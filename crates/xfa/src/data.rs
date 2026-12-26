@@ -47,6 +47,12 @@ pub use write::{
 };
 
 const XFA_DATA_NS: &str = "http://www.xfa.org/schema/xfa-data/1.0/";
+const XSI_NS: &str = "http://www.w3.org/2001/XMLSchema-instance";
+
+/// The XML Schema nil attribute marks a value as null independently of its stored text.
+fn explicitly_nil(node: crate::xml::Node) -> bool {
+    node.attribute((XSI_NS, "nil")).is_some_and(|v| matches!(v.trim(), "true" | "1"))
+}
 /// Most data nodes read.
 const MAX_NODES: u32 = 1_000_000;
 const MAX_DEPTH: usize = 64;
@@ -61,6 +67,9 @@ pub struct DataNode {
     /// `xfa:dataNode="dataGroup"` (XFA 3.3 p. 150), or a multi-select list's group emptied of its
     /// picks here, which the packet writer marks so.
     pub group: bool,
+    /// An explicitly nil value. Its original text is retained for data export and scrubbing,
+    /// but is not the bound field value.
+    pub nil: bool,
 }
 
 /// A path into the data: `(name, index among same-named siblings)` per level.
@@ -113,11 +122,36 @@ impl DataNode {
     /// The value at `path`: its text, or, for a container whose children are all `value`
     /// elements (one way a multi-select list's picks are stored), those on separate lines.
     pub fn value_at(&self, path: &[(String, usize)]) -> Option<String> {
-        let n = self.get(path)?;
-        if !n.holds_picks() {
-            return Some(n.text.clone());
+        Some(self.get(path)?.raw_value())
+    }
+
+    fn raw_value(&self) -> String {
+        if !self.holds_picks() {
+            return self.text.clone();
         }
-        Some(picks_of(n.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n"))
+        picks_of(self.children.iter().map(|c| c.text.as_str())).collect::<Vec<_>>().join("\n")
+    }
+
+    /// The stored value as a field reads it, including an explicit null as an empty value.
+    pub(crate) fn effective_value_at(&self, path: &[(String, usize)]) -> Option<String> {
+        let n = self.get(path)?;
+        Some(if n.nil { String::new() } else { n.raw_value() })
+    }
+
+    /// The bound value, including explicit nulls that override a template's default. Ordinary
+    /// empty data keeps the existing default behavior.
+    pub(crate) fn binding_value_at(&self, path: &[(String, usize)]) -> Option<String> {
+        let n = self.get(path)?;
+        if n.nil {
+            return Some(String::new());
+        }
+        let value = n.raw_value();
+        (!value.trim().is_empty()).then_some(value)
+    }
+
+    /// The leaf text as a field reads it, without exposing text held under a nil marker.
+    pub(crate) fn effective_text_at(&self, path: &[(String, usize)]) -> Option<&str> {
+        self.get(path).map(|n| if n.nil { "" } else { n.text.as_str() })
     }
 
     /// Whether this node holds a multi-select list's picks: children, all `value` elements.
@@ -181,6 +215,9 @@ impl DataNode {
         match op {
             DataOp::Value { path, text } => {
                 if let Some(n) = self.ensure(path, &mut budget) {
+                    if n.nil && text.is_empty() {
+                        return;
+                    }
                     // A multi-select list's picks, one `value` each (see `value_at`), told apart
                     // as the packet writer does: `value` leaves only, or a group holding none.
                     let picks = if n.children.is_empty() { n.group } else { n.children.iter().all(|c| c.name == "value" && c.children.is_empty()) };
@@ -192,8 +229,10 @@ impl DataNode {
                             .collect();
                         // Emptied, it is still a group, and takes picks again.
                         n.group = true;
+                        n.nil = false;
                     } else if n.children.is_empty() {
                         n.text = text.clone();
+                        n.nil = false;
                     }
                 }
             }

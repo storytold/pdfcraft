@@ -100,9 +100,9 @@ pub(super) fn instance_path(path: &DataPath, scope: &DataPath) -> DataPath {
     at
 }
 
-/// The value a field shows from `data` at `path`: unless it is blank, the data's wins.
+/// The data value a field shows: nonempty data or an explicitly nil value takes precedence.
 pub(super) fn data_value(data: Option<&DataNode>, path: &DataPath) -> Option<String> {
-    data.and_then(|d| d.value_at(path)).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
+    data.and_then(|d| d.binding_value_at(path)).map(|t| t.trim().to_string())
 }
 
 pub(super) fn clamp_opt(v: f64, min: Option<f64>, max: Option<f64>) -> f64 {

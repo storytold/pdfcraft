@@ -178,6 +178,8 @@ pub(super) struct Want {
     pub(super) text: String,
     /// Create the node even for an empty value (an instance of a repeating subform).
     pub(super) ensure: bool,
+    /// Password cleanup replaces the stored text even when the value is explicitly nil.
+    pub(super) scrub_nil_text: bool,
 }
 
 /// `tpl`, or the document's own template when none is given (parsed once).
@@ -203,7 +205,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once when checking a time or an unchecked button.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -215,7 +217,7 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
         let text = match &f.data {
             // A time goes into the data canonically (`HH:MM:SS`); text that isn't one, as typed. A
             // field still showing the time its data holds keeps that data as it is.
-            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.value_at(&path)) {
+            FieldData::Text(t) if let Some(ps) = time_patterns_of(doc, f) => match data().as_ref().and_then(|d| d.effective_value_at(&path)) {
                 Some(old) if shows_data_time(&old, t, &ps[0]) => old,
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
@@ -229,12 +231,18 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
             },
             FieldData::Check(on) => {
                 let (on_item, off_item) = items_of(doc, f);
-                if *on { on_item } else { off_item }
+                if *on {
+                    on_item
+                } else if !off_item.is_empty() && data().as_ref().and_then(|d| d.get(&path)).is_some_and(|n| n.nil) {
+                    String::new()
+                } else {
+                    off_item
+                }
             }
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
         };
-        out.push(Want { som, path, text, ensure: false });
+        out.push(Want { som, path, text, ensure: false, scrub_nil_text: false });
     }
     out
 }
@@ -260,7 +268,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     for f in fields {
         let som = som_of(doc, f);
         let path = path_of(tpl, &som);
-        let Some(text) = data.value_at(&path) else { continue };
+        let Some(text) = data.effective_value_at(&path) else { continue };
         let text = text.as_str();
         let value = match &f.data {
             FieldData::Text(_) if let Some(ps) = time_patterns_of(doc, f) => FieldData::Text(canonical_to_pattern(text, &ps[0])),

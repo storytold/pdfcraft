@@ -1804,6 +1804,61 @@ fn display_pictures_are_parsed_apart_from_edit_pictures() {
     assert_eq!(days.display_picture, None);
 }
 
+#[test]
+fn nil_data_values_hide_defaults_and_clear_the_nil_marker_when_filled() {
+    let xdp = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="first" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>template default</text></value></field>
+ <field name="second" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>another default</text></value></field>
+ <field name="ordinary" w="2in" h="0.3in"><ui><textEdit/></ui></field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/" xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:alt="http://www.w3.org/2001/XMLSchema-instance" xmlns:o="urn:other">
+<xfa:data><form><first note='alt:nil="true" > literal' alt:nil='true' o:nil="true">old text</first><second xsi:nil="1"/><ordinary o:nil="true">visible</ordinary></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#;
+    let form = layout_xml(xdp).unwrap();
+    let w = widgets(&form.pages[0]);
+    let value = |name| w.iter().find(|f| f.name == name).unwrap().value.as_deref().unwrap_or("");
+    assert_eq!((value("first"), value("second"), value("ordinary")), ("", "", "visible"));
+    let (tpl, _) = crate::parse(xdp).unwrap();
+    let mut data = parse_datasets(xdp).unwrap();
+    let live = form_tree(&tpl, Some(&data), &Default::default());
+    let root = &live.root;
+    let mut nodes = vec![root];
+    let mut values = std::collections::BTreeMap::new();
+    while let Some(node) = nodes.pop() {
+        if node.kind == Some(NodeKind::Field) {
+            values.insert(node.name.as_str(), node.value.as_str());
+        }
+        nodes.extend(&node.children);
+    }
+    assert_eq!(values.get("first"), Some(&""));
+    assert_eq!(values.get("second"), Some(&""));
+    assert_eq!(values.get("ordinary"), Some(&"visible"));
+
+    let mut doc = Document::open(Arc::new(shell(xdp))).unwrap();
+    render_into(&mut doc).unwrap();
+    let fields = field_data(&doc);
+    assert!(read_values(&doc, &fields).contains(&("first".into(), FieldData::Text("".into()))));
+    let written = write_datasets(&mut doc, &fields).unwrap();
+    assert!(written.warnings.is_empty(), "{written:?}");
+    assert!(read_packets(&doc).unwrap().unwrap().xdp.contains(r#"alt:nil='true' o:nil="true">old text</first>"#));
+
+    let first = som_to_path("form[0].first[0]");
+    let second = som_to_path("form[0].second[0]");
+    let op = DataOp::Value { path: first.clone(), text: "new & value".into() };
+    data.apply(&op);
+    assert_eq!(data.value_at(&first).as_deref(), Some("new & value"));
+    assert!(write_data_ops(&mut doc, &[op, DataOp::Value { path: second.clone(), text: "set".into() }], None).unwrap().written);
+    let packet = read_packets(&doc).unwrap().unwrap();
+    assert!(packet.xdp.contains(r#"<first note='alt:nil="true" > literal' o:nil="true">new &amp; value</first>"#), "{}", packet.xdp);
+    assert!(packet.xdp.contains("<second>set</second>"));
+    let reopened = parse_datasets(&packet.xdp).unwrap();
+    assert_eq!(reopened.value_at(&first).as_deref(), Some("new & value"));
+    assert_eq!(reopened.value_at(&second).as_deref(), Some("set"));
+}
+
 /// A date field's data picture (`<bind><picture>`) is how its value is written in the data:
 /// `due` keeps `20261018` there and shows `10/18/2026`. The stored text used to be shown as it
 /// was, because the data was taken to hold ISO dates only.
@@ -6058,6 +6113,16 @@ fn clear_password_values_removes_typed_passwords_from_datasets_in_place() {
             }
         }
     }
+
+    let nil_xdp = xdp.replace("<pin>hunter2</pin>", r#"<pin xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xsi:nil="true">hunter2</pin>"#);
+    let mut nil_doc = Document::open(Arc::new(shell(&nil_xdp))).unwrap();
+    render_into(&mut nil_doc).unwrap();
+    assert!(has_password_values(&nil_doc));
+    assert_eq!(clear_password_values(&mut nil_doc).unwrap(), 4);
+    assert!(!has_password_values(&nil_doc));
+    let packet = read_packets(&nil_doc).unwrap().unwrap().xdp;
+    assert!(!packet.contains("hunter2"));
+    assert!(packet.contains(r#"xsi:nil="true"></pin>"#));
 }
 
 /// #3944: a static XFA form whose AcroForm field sets the Password flag (`/Ff 8192`) also has its
