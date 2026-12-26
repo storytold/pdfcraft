@@ -10847,6 +10847,7 @@ fn revealed_text_moves_on_top_only_when_painted_over() {
 /// after it over just the moved or grown text still lifts the text on top, on both rewrite paths.
 #[test]
 fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
+    const SIX_ROWS: &str = "One\nTwo\nThree\nFour\nFive\nSix";
     let scan = "q 200 0 0 100 100 100 cm /Im0 Do Q";
     let moved = text::BlockStyle { offset: Some([-290.0, -450.0]), ..Default::default() };
     let sized = text::BlockStyle { size: Some(24.0), ..Default::default() };
@@ -10864,7 +10865,10 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         scale: None,
         rise: None,
     };
+    let whole = text::RangeStyle { range: 0..SIX_ROWS.len(), size: Some(24.0), ..range.clone() };
     let enlarged = text::BlockStyle { ranges: vec![range], ..Default::default() };
+    let enlarged_whole = text::BlockStyle { ranges: vec![whole], ..Default::default() };
+    let enlarged_plain = text::BlockStyle { family: Some((Family::Times, false, false)), ..sized.clone() };
     let above = "q 200 0 0 60 100 200 cm /Im0 Do Q";
     let cases = [
         ("BT /F1 12 Tf 3 Tr 400 600 Td (Away) Tj ET", "Moved", &moved),
@@ -10874,10 +10878,16 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
         ("BT /F1 12 Tf 3 Tr 110 230 Td (Above) Tj ET", "One\nTwo\nThree\nFour\nFive\nSix", &text::BlockStyle::default()),
     ];
     let low = "q 200 0 0 30 100 300 cm /Im0 Do Q";
+    // Under the last row alone, which is that low only with the space before each typed paragraph.
+    let lowest = "q 200 0 0 20 100 262 cm /Im0 Do Q";
+    let lowest_plain = "q 200 0 0 14 100 298 cm /Im0 Do Q";
     let cases = cases.into_iter().map(|(c, e, s)| (c, e, s, scan)).chain([
         ("BT /F1 12 Tf 3 Tr 110 500 Td (Above) Tj ET", "One\nTwo\nThree\nFour\nFive\nSix", &sized, low),
         ("BT /F1 12 Tf 3 Tr 110 500 Td (Above) Tj ET", "One\nTwo\nThree\nFour\nFive\nSix", &spaced, low),
         ("BT /F1 12 Tf 3 Tr 110 150 Td (Hi there) Tj ET", "Hi there", &enlarged, above),
+        ("BT /F1 12 Tf 3 Tr 110 500 Td (Above) Tj ET", SIX_ROWS, &sized, lowest),
+        ("BT /F1 12 Tf 3 Tr 110 500 Td (Above) Tj ET", SIX_ROWS, &enlarged_whole, lowest),
+        ("BT /F1 12 Tf 3 Tr 110 500 Td (Above) Tj ET", SIX_ROWS, &enlarged_plain, lowest_plain),
     ]);
     for (content, edit, style, scan) in cases {
         let mut doc = image_page_with(&format!("{content} {scan}"));
@@ -10896,13 +10906,14 @@ fn an_ocr_rewrite_goes_on_top_of_paint_over_where_it_lands() {
 /// [`crate::Reach`] grows the old box to the move, the width either way and the lines below.
 #[test]
 fn a_rewrites_reach_covers_its_move_width_and_lines() {
-    let reach = |offset, width, rows, upright| crate::Reach { rect: [10.0, 90.0, 30.0, 100.0], offset, width, rows, pitch: 10.0, upright }.bounds();
-    assert_eq!(reach([0.0, 0.0], 20.0, 1, true), [10.0, 90.0, 30.0, 110.0]);
-    assert_eq!(reach([5.0, -50.0], 20.0, 1, true), [10.0, 40.0, 35.0, 100.0]);
-    assert_eq!(reach([0.0, 0.0], 50.0, 3, true), [-20.0, 70.0, 60.0, 110.0]);
-    assert_eq!(reach([0.0, 0.0], 30.0, 4, false), [-40.0, 40.0, 80.0, 150.0]);
-    assert_eq!(reach([f64::NAN, 0.0], 20.0, 1, true)[0], f64::NEG_INFINITY);
-    let larger = crate::Reach { rect: [10.0, 90.0, 30.0, 100.0], offset: [0.0, 0.0], width: 20.0, rows: 1, pitch: 24.0, upright: true };
+    let reach =
+        |offset, width, height, upright| crate::Reach { rect: [10.0, 90.0, 30.0, 100.0], offset, width, height, pitch: 10.0, upright }.bounds();
+    assert_eq!(reach([0.0, 0.0], 20.0, 10.0, true), [10.0, 90.0, 30.0, 110.0]);
+    assert_eq!(reach([5.0, -50.0], 20.0, 10.0, true), [10.0, 40.0, 35.0, 100.0]);
+    assert_eq!(reach([0.0, 0.0], 50.0, 30.0, true), [-20.0, 70.0, 60.0, 110.0]);
+    assert_eq!(reach([0.0, 0.0], 30.0, 40.0, false), [-40.0, 40.0, 80.0, 150.0]);
+    assert_eq!(reach([f64::NAN, 0.0], 20.0, 10.0, true)[0], f64::NEG_INFINITY);
+    let larger = crate::Reach { rect: [10.0, 90.0, 30.0, 100.0], offset: [0.0, 0.0], width: 20.0, height: 24.0, pitch: 24.0, upright: true };
     assert_eq!(larger.bounds(), [10.0, 76.0, 30.0, 124.0], "a larger size grows the line up as well as down");
 }
 
