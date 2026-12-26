@@ -2661,6 +2661,37 @@ fn references_to_one_reference_array_read_it_once_clause_6_1_12() {
 }
 
 #[test]
+fn an_inherited_value_is_shared_not_copied_for_each_child_clause_6_1_12() {
+    // Object 4 holds a direct `/V`; 5 and 6 are parents below it and 7 and 8 are two children of 6.
+    // The value is copied once, when the top field is read: both children and the memo's entries for
+    // 5, 6 and 4 hold that one copy.
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /V << /Contents <00112233> >> /T (Top) >>",
+            "<< /Parent 4 0 R >>",
+            "<< /Parent 5 0 R >>",
+            "<< /Parent 6 0 R /T (A) >>",
+            "<< /Parent 6 0 R /T (B) >>",
+        ],
+        "",
+    );
+    let field = |n: u32| doc.get(ObjRef::new(n, 0));
+    let mut memo = std::collections::HashMap::new();
+    let first = inherited_attribute(&doc, b"V", dict_of(&field(7)).unwrap(), &mut memo).unwrap();
+    let second = inherited_attribute(&doc, b"V", dict_of(&field(8)).unwrap(), &mut memo).unwrap();
+    assert_eq!(first.1, Some(ObjRef::new(4, 0)));
+    assert_eq!(second.1, first.1);
+    assert!(std::sync::Arc::ptr_eq(&first.0, &second.0));
+    for n in [4, 5, 6] {
+        let held = memo.get(&ObjRef::new(n, 0)).and_then(Option::as_ref).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&held.0, &first.0), "object {n}");
+    }
+}
+
+#[test]
 fn a_field_type_far_up_the_parents_is_read_clause_6_1_12() {
     // Object 4 says `/FT /Sig`; 60 fields, each the child of the one before, lead from it to the
     // last, which holds the value (object 6). `/Sig` is more than 32 parents above it.

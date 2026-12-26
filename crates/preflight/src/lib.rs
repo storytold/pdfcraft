@@ -924,27 +924,40 @@ const DIGEST_ENTRIES: &[&[u8]] = &[b"DigestLocation", b"DigestMethod", b"DigestV
 
 /// What a field's parent chain gives for an inheritable attribute: the nearest non-null value and the
 /// field that holds it.
-type Inherited = Option<(Object, ObjRef)>;
+type Inherited = Option<(std::sync::Arc<Object>, ObjRef)>;
 
 /// The inheritable attribute `key` of the field `d` (ISO 32000-2 12.7.4.1, Table 226): its own value,
 /// else the nearest parent's, a null value being no value (7.3.7). The second item is the parent that
-/// holds it, `None` when `d` does. A parent's answer is kept in `memo`, so that each parent is read
-/// once however many fields share the chain; a cycle of parents gives nothing.
+/// holds it, `None` when `d` does. A parent's answer is kept in `memo` and shared, not copied, so that
+/// each parent is read once however many fields share the chain, and a large direct value a parent
+/// holds is copied once, not once for each child and each parent between; a cycle of parents gives
+/// nothing.
 fn inherited_attribute(
     doc: &Document,
     key: &[u8],
     d: &Dict,
     memo: &mut std::collections::HashMap<ObjRef, Inherited>,
-) -> Option<(Object, Option<ObjRef>)> {
-    let own = |field: &Dict| field.get(key).filter(|v| !matches!(*doc.resolve(v), Object::Null)).cloned();
+) -> Option<(std::sync::Arc<Object>, Option<ObjRef>)> {
+    // A direct value is tested in place: `resolve` would copy it.
+    let own = |field: &Dict| {
+        field
+            .get(key)
+            .filter(|v| match v {
+                Object::Null => false,
+                Object::Ref(_) => !matches!(*doc.resolve(v), Object::Null),
+                _ => true,
+            })
+            .map(|v| std::sync::Arc::new(v.clone()))
+    };
     if let Some(v) = own(d) {
         return Some((v, None));
     }
     let mut chain = Vec::new();
     let mut seen = std::collections::HashSet::new();
-    let mut parent = d.get(b"Parent").cloned();
+    let parent_of = |field: &Dict| if let Some(Object::Ref(r)) = field.get(b"Parent") { Some(*r) } else { None };
+    let mut parent = parent_of(d);
     let found: Inherited = loop {
-        let Some(Object::Ref(r)) = parent else { break None };
+        let Some(r) = parent else { break None };
         if let Some(held) = memo.get(&r) {
             break held.clone();
         }
@@ -957,7 +970,7 @@ fn inherited_attribute(
         if let Some(v) = own(field) {
             break Some((v, r));
         }
-        parent = field.get(b"Parent").cloned();
+        parent = parent_of(field);
     };
     for r in chain {
         memo.insert(r, found.clone());
@@ -1021,8 +1034,7 @@ fn check_permissions(
     // one signature (references to references) lead to it once.
     let mut seen = std::collections::HashSet::new();
     let mut signatures: Vec<std::sync::Arc<Object>> = Vec::new();
-    let mut add = |v: &Object| {
-        let mut held = std::sync::Arc::new(v.clone());
+    let mut add = |mut held: std::sync::Arc<Object>| {
         while let Object::Ref(r) = &*held {
             if !seen.insert(*r) {
                 return;
@@ -1032,7 +1044,7 @@ fn check_permissions(
         signatures.push(held);
     };
     for (_, v) in perms.iter() {
-        add(v);
+        add(std::sync::Arc::new(v.clone()));
     }
     // A field's type and value are inheritable (12.7.4.1, Table 226): each is the nearest one among
     // the field and its parents, read once for each field.
@@ -1043,12 +1055,15 @@ fn check_permissions(
     for (r, o) in objs {
         let Some(d) = dict_of(o) else { continue };
         if d.name(b"Type") == Some(b"Sig") {
-            add(&Object::Ref(*r));
-        } else if inherited_attribute(doc, b"FT", d, &mut types).is_some_and(|(ft, _)| matches!(doc.resolve(&ft).as_name(), Some(n) if n == b"Sig"))
-            && let Some((v, owner)) = inherited_attribute(doc, b"V", d, &mut values)
+            add(std::sync::Arc::new(Object::Ref(*r)));
+        } else if inherited_attribute(doc, b"FT", d, &mut types).is_some_and(|(ft, _)| match &*ft {
+            // A direct type is read in place: `resolve` would copy it.
+            Object::Ref(_) => matches!(doc.resolve(&ft).as_name(), Some(n) if n == b"Sig"),
+            direct => matches!(direct.as_name(), Some(n) if n == b"Sig"),
+        }) && let Some((v, owner)) = inherited_attribute(doc, b"V", d, &mut values)
             && !owner.is_some_and(|owner| !owners.insert(owner))
         {
-            add(&v);
+            add(v);
         }
     }
     let mut found: Vec<&[u8]> = Vec::new();
