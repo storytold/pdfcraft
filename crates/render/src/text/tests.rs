@@ -685,6 +685,213 @@ fn clipping_mode_text_is_extracted_and_searchable_like_other_rendering_modes() {
     assert!(unfilled_px.rgba.as_chunks::<4>().0.iter().all(|p| p[..3] == [255, 255, 255]));
 }
 
+/// #9881: modes 2 and 6 paint each glyph twice, the whole run filled and then stroked. Hancom Office
+/// writes bold text this way, one text object per word, and words of five or more glyphs read twice.
+#[test]
+fn filled_and_stroked_text_is_read_once() {
+    let words = |mode: u8| -> String {
+        let mut x = 30;
+        ["bird ", "window ", "stethoscope ", "1-10 m "]
+            .iter()
+            .map(|word| {
+                let shown = format!("BT /F1 10 Tf {mode} Tr {x} 200 Td ({word}) Tj ET ");
+                x += 6 * word.len();
+                shown
+            })
+            .collect()
+    };
+    let pages = [
+        words(0),
+        words(2),
+        words(6),
+        // Several strings in one operation, turned, after filled text on the same line.
+        "BT /F1 10 Tf 0 1 -1 0 150 50 Tm 0 Tr (see ) Tj 2 Tr [(win) -20 (dow ) (window)] TJ 0 Tr ( here) Tj ET".into(),
+        // Inside an /ActualText replacement, and the same glyphs filled and stroked after it.
+        "/Span <</ActualText (office)>> BDC BT /F1 10 Tf 2 Tr 30 200 Td (window) Tj ET EMC BT /F1 10 Tf 2 Tr 30 150 Td (window) Tj ET".into(),
+    ];
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let control = marked_text(&pdf, 0);
+    assert_eq!(control.plain_text().trim_end(), "bird window stethoscope 1-10 m");
+    for page in 1..=2 {
+        let text = marked_text(&pdf, page);
+        assert_eq!(text.plain_text(), control.plain_text(), "page {page}");
+        assert_eq!(text.glyphs, control.glyphs, "page {page}");
+        assert_eq!(text.find("stethoscope").len(), 1, "page {page}");
+    }
+    assert_eq!(marked_text(&pdf, 3).plain_text(), "see window window here");
+    assert_eq!(marked_text(&pdf, 4).plain_text(), "office\nwindow");
+}
+
+/// A stroke is compared with painted glyphs, not with the glyph standing for an /ActualText
+/// replacement: here that one is an "a" in the box of the stroked "a". The unmarked stroke of both
+/// glyphs then still takes the replacement as a whole, and no "b" is left over.
+#[test]
+fn a_stroked_redraw_of_an_actual_text_span_takes_its_replacement() {
+    let both = "1 0 0 1 30 200 Tm (a) Tj 1 0 0 1 30 200 Tm (b) Tj";
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (a)>> BDC BT /F1 10 Tf {both} ET EMC BT /F1 10 Tf 1 Tr {both} ET")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "a");
+}
+
+/// A stroke pass that repeats a fill only in part is read whole: here its "a" repeats a filled "a"
+/// and its "b" repeats nothing. The unmarked stroke of the /ActualText span's glyphs then still
+/// takes the replacement as a whole, and no "b" is left over.
+#[test]
+fn a_stroke_pass_that_repeats_a_fill_in_part_is_read_whole() {
+    let pdf = marked_pages(&["/Span <</ActualText (X)>> BDC BT /F1 10 Tf 30 200 Td (ab) Tj ET EMC \
+         BT /F1 10 Tf 30 200 Td (a) Tj ET BT /F1 10 Tf 30 100 Td (c) Tj ET BT /F1 10 Tf 1 Tr 30 200 Td (ab) Tj ET"]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains('b'), "{text:?}");
+}
+
+/// A stroke pass that repeats its fill to the end is a whole repeat: stroked text that follows
+/// it and repeats nothing is text of its own, and the repeat stays out.
+#[test]
+fn a_whole_repeat_stays_out_when_stroked_text_follows() {
+    let pdf = marked_pages(&["BT /F1 10 Tf 2 Tr 30 200 Td (window ) Tj 1 Tr (other) Tj ET"]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "window other");
+}
+
+/// A stroke that repeats a fill is left out only after the /ActualText redraw check: here the
+/// stroked "a" repeats the filled "a" and also begins the unmarked redraw of "ab". Both redraws take
+/// their replacements, and no "a" or "b" is left over.
+#[test]
+fn a_stroke_that_repeats_a_fill_can_still_begin_a_redraw() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm ({s}) Tj");
+    let (c, a, b) = (at(30, "c"), at(40, "a"), at(50, "b"));
+    let pdf = marked_pages(&[&format!(
+        "/Span <</ActualText (X)>> BDC BT /F1 10 Tf {c} {a} ET EMC /Span <</ActualText (Y)>> BDC BT /F1 10 Tf {a} {b} ET EMC \
+         BT /F1 10 Tf {c} {a} ET BT /F1 10 Tf 1 Tr {a} {b} ET"
+    )]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains(['a', 'b']), "{text:?}");
+}
+
+/// An /ActualText span filled and stroked, and its unmarked redraw filled and stroked too, read
+/// as the replacement once.
+#[test]
+fn a_filled_and_stroked_redraw_of_a_filled_and_stroked_span_reads_once() {
+    let pdf = marked_pages(&["/Span <</ActualText (X)>> BDC BT /F1 10 Tf 2 Tr 30 200 Td (ab) Tj ET EMC BT /F1 10 Tf 2 Tr 30 200 Td (ab) Tj ET"]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
+/// The same with each glyph its own filled and stroked show: the redraw's fills and strokes take
+/// turns, and its fills still take the replacement.
+#[test]
+fn a_redraw_filled_and_stroked_glyph_by_glyph_reads_once() {
+    let body = "BT /F1 10 Tf 2 Tr 30 200 Td (a) Tj (b) Tj (c) Tj ET";
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {body} EMC {body}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
+/// Every way to draw an /ActualText span against every way to draw its unmarked redraw: filled,
+/// stroked, filled and stroked (modes 2 and 6) in one show or glyph by glyph, and as a `TJ` array.
+/// The page reads as the replacement once, and with the redraw alone, as its own text once.
+#[test]
+fn every_way_to_draw_a_span_and_its_redraw_reads_once() {
+    let ways = [
+        "0 Tr (abc) Tj",
+        "1 Tr (abc) Tj",
+        "2 Tr (abc) Tj",
+        "6 Tr (abc) Tj",
+        "2 Tr (a) Tj (b) Tj (c) Tj",
+        "6 Tr (a) Tj (b) Tj (c) Tj",
+        "2 Tr [(a) (bc)] TJ",
+        "0 Tr (a) Tj 2 Tr (bc) Tj",
+    ];
+    let body = |way: &str| format!("BT /F1 10 Tf 30 200 Td {way} ET");
+    let mut pages = Vec::new();
+    for span in ways {
+        for redraw in ways {
+            pages.push(format!("/Span <</ActualText (X)>> BDC {} EMC {}", body(span), body(redraw)));
+        }
+    }
+    for way in ways {
+        pages.push(body(way));
+    }
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    let n = ways.len() * ways.len();
+    for (page, content) in pages.iter().enumerate() {
+        let expected = if page < n { "X" } else { "abc" };
+        assert_eq!(marked_text(&pdf, page).plain_text(), expected, "{content}");
+    }
+}
+
+/// Two /ActualText spans share a glyph: "z a" is X and "a b c" is Y, with "a" at the same place.
+/// The unmarked redraw fills "z a", which X takes, and then draws Y's glyphs in every way, so Y's
+/// redraw has to begin with what is left of "a": its stroke, or its second fill.
+#[test]
+fn spans_that_share_a_glyph_take_their_redraws_drawn_every_way() {
+    let ways = [
+        "0 Tr (a) Tj (b) Tj (c) Tj",
+        "1 Tr (a) Tj (b) Tj (c) Tj",
+        "2 Tr (a) Tj (b) Tj (c) Tj",
+        "6 Tr (a) Tj (b) Tj (c) Tj",
+        "1 Tr (a) Tj 2 Tr (b) Tj (c) Tj",
+        "2 Tr (a) Tj 1 Tr (b) Tj 0 Tr (c) Tj",
+        "1 Tr (a) Tj 2 Tr (bc) Tj",
+        "2 Tr (abc) Tj",
+    ];
+    let za = "BT /F1 10 Tf 1 0 0 1 30 200 Tm (z) Tj 1 0 0 1 40 200 Tm (a) Tj ET";
+    let abc = |way: &str| format!("BT /F1 10 Tf 1 0 0 1 40 200 Tm {way} ET");
+    let pages: Vec<String> = ways
+        .iter()
+        .map(|way| format!("/Span <</ActualText (X)>> BDC {za} EMC /Span <</ActualText (Y)>> BDC {} EMC {za} {}", abc(way), abc(way)))
+        .collect();
+    let pdf = marked_pages(&pages.iter().map(String::as_str).collect::<Vec<_>>());
+    for (page, content) in pages.iter().enumerate() {
+        assert_eq!(marked_text(&pdf, page).plain_text(), "XY", "{content}");
+    }
+}
+
+/// The review's case of spans that share a glyph: Y's redraw begins with the stroke of its "a",
+/// which repeats the filled "a" that X's redraw takes.
+#[test]
+fn a_redraw_can_begin_with_a_stroke_that_repeats_a_fill() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm ({s}) Tj");
+    let ca = format!("BT /F1 10 Tf 0 Tr {} {} ET", at(30, "c"), at(40, "a"));
+    let abd = format!("BT /F1 10 Tf 1 Tr {} 2 Tr {} {} ET", at(40, "a"), at(50, "b"), at(60, "d"));
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {ca} EMC /Span <</ActualText (Y)>> BDC {abd} EMC {ca} {abd}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "XY");
+}
+
+/// A stroke that repeats a fill can also stand at the place of the next replaced glyph, here a
+/// second `a` one point on: the redraw search tries the way without it too, so the fill it
+/// would leave over isn't read beside the replacement.
+#[test]
+fn a_redraw_passes_over_a_repeat_that_also_fits_the_next_glyph() {
+    let at = |x: u32, s: &str| format!("1 0 0 1 {x} 200 Tm 0 Tr ({s}) Tj 1 0 0 1 {x} 200 Tm 1 Tr ({s}) Tj");
+    let body = format!("BT /F1 10 Tf {} {} {} ET", at(30, "a"), at(31, "a"), at(40, "b"));
+    let pdf = marked_pages(&[&format!("/Span <</ActualText (X)>> BDC {body} EMC {body}")]);
+    assert_eq!(marked_text(&pdf, 0).plain_text(), "X");
+}
+
+/// Many strokes of repeats that each also fit the next replaced glyph, before a redraw that can't
+/// end, don't use up the search's work: it tries each place once, and the true redraw after them
+/// still takes its replacement.
+#[test]
+fn many_fitting_repeat_strokes_leave_work_for_the_true_redraw() {
+    let a = |mode: u32| format!("1 0 0 1 30 200 Tm {mode} Tr (a) Tj");
+    let body = format!("{} 0 Tr 1 0 0 1 40 200 Tm (b) Tj", vec![a(0); 48].join(" "));
+    let pairs = vec![format!("{} {}", a(0), a(1)); 24].join(" ");
+    let pdf = marked_pages(&[&format!("BT /F1 10 Tf /Span <</ActualText (X)>> BDC {body} EMC {pairs} 0 Tr 1 0 0 1 60 200 Tm (c) Tj {body} ET")]);
+    let text = marked_text(&pdf, 0).plain_text();
+    assert!(!text.contains('b'), "{text:?}");
+    assert!(text.contains('X'), "{text:?}");
+}
+/// Text that is only stroked (mode 1) is text of its own, also next to or over other filled text.
+#[test]
+fn stroked_text_that_repeats_no_fill_is_kept() {
+    let pdf = marked_pages(&[
+        "BT /F1 10 Tf 1 Tr 30 200 Td (window) Tj ET",
+        "BT /F1 10 Tf 0 Tr 30 200 Td (window ) Tj 1 Tr (window) Tj ET",
+        "BT /F1 10 Tf 0 Tr 30 200 Td (window) Tj ET BT /F1 10 Tf 1 Tr 30 150 Td (window) Tj ET",
+        // The stroke begins as a repeat and goes on with text of its own.
+        "BT /F1 10 Tf 0 Tr 30 200 Td (win) Tj ET BT /F1 10 Tf 1 Tr 30 200 Td (window) Tj ET",
+    ]);
+    let read: Vec<String> = (0..4).map(|page| marked_text(&pdf, page).plain_text()).collect();
+    assert_eq!(read, ["window", "window window", "window\nwindow", "window"]);
+}
+
 #[test]
 fn clipping_mode_filter_keeps_titles_and_excludes_ocr() {
     let pdf = marked_pages(&[
