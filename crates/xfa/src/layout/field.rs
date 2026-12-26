@@ -309,7 +309,9 @@ impl Layouter<'_> {
                 let mut items = vec![on.clone(), f.items.get(1).cloned().unwrap_or_default()];
                 if let Some(neutral) = f.items.get(2) {
                     items.push(neutral.clone());
-                    self.warn_once("check boxes with a neutral value show it as unchecked and can only be set on or off");
+                    if f.allow_neutral || plain_value.as_ref() == Some(neutral) {
+                        self.warn_once("check boxes with a neutral value show it as unchecked and can only be set on or off");
+                    }
                 }
                 items
             }

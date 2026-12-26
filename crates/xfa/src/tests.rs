@@ -2057,6 +2057,13 @@ fn saving_a_note_preserves_a_neutral_check_box_until_it_is_checked() {
         assert_eq!(data.text_at(&som_to_path("form.answer")), Some(expected));
         assert_eq!(data.text_at(&som_to_path("form.note")), Some("edited"));
     }
+    let mut reset = Document::open(Arc::new(shell(xml))).unwrap();
+    render_into(&mut reset).unwrap();
+    let mut fields = field_data(&reset);
+    assert!(fields[answer].reset_neutral_check(&reset));
+    write_datasets(&mut reset, &fields).unwrap();
+    let data = parse_datasets(&read_packets(&reset).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&som_to_path("form.answer")), Some("No"));
 }
 
 #[test]

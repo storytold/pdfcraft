@@ -26,6 +26,22 @@ pub struct FieldDatum {
     pub data: FieldData,
 }
 
+impl FieldDatum {
+    /// An unchecked widget normally preserves a neutral answer. An explicit reset instead
+    /// writes the off item, even if the widget was already unchecked.
+    pub fn reset_neutral_check(&mut self, doc: &Document) -> bool {
+        if self.data != FieldData::Check(false) {
+            return false;
+        }
+        let (_, off, neutral) = items_of(doc, self);
+        if neutral.is_none() {
+            return false;
+        }
+        self.data = FieldData::Text(off);
+        true
+    }
+}
+
 pub(super) fn text_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
     d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text()))
 }
