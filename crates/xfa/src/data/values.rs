@@ -26,6 +26,22 @@ pub struct FieldDatum {
     pub data: FieldData,
 }
 
+impl FieldDatum {
+    /// An unchecked widget normally preserves a neutral answer. An explicit reset instead
+    /// writes the off item, even if the widget was already unchecked.
+    pub fn reset_neutral_check(&mut self, doc: &Document) -> bool {
+        if self.data != FieldData::Check(false) {
+            return false;
+        }
+        let (_, off, neutral) = items_of(doc, self);
+        if neutral.is_none() {
+            return false;
+        }
+        self.data = FieldData::Text(off);
+        true
+    }
+}
+
 pub(super) fn text_of(doc: &Document, d: &Dict, key: &[u8]) -> Option<String> {
     d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.to_text()))
 }
@@ -121,17 +137,12 @@ pub fn radio_state_for_item(doc: &Document, f: &FieldDatum, item: &str) -> Optio
     })
 }
 
-/// The on and off item values of a check box (`/PCItems`), or the widget's on state.
-fn items_of(doc: &Document, f: &FieldDatum) -> (String, String) {
+/// The on, off and optional neutral items of a check box (`/PCItems`).
+fn items_of(doc: &Document, f: &FieldDatum) -> (String, String, Option<String>) {
     let d = doc.get(f.obj);
-    let items: Vec<String> = d
-        .as_dict()
-        .and_then(|d| d.get(b"PCItems").map(|o| doc.resolve(o)))
-        .and_then(|a| a.as_array().map(|a| a.iter().filter_map(|x| x.as_string().map(|s| s.to_text())).collect()))
-        .unwrap_or_default();
-    let on = items.first().cloned().unwrap_or_else(|| "1".into());
-    let off = items.get(1).cloned().unwrap_or_default();
-    (on, off)
+    let items = d.as_dict().and_then(|d| d.get(b"PCItems")).map(|o| doc.resolve(o));
+    let item = |i: usize| doc.resolve(items.as_deref()?.as_array()?.get(i)?).as_string().map(|s| s.to_text());
+    (item(0).unwrap_or_else(|| "1".into()), item(1).unwrap_or_default(), item(2))
 }
 
 /// The Acrobat date pattern a field's value is kept in: what its keystroke action names
@@ -203,7 +214,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once if a time or a neutral check state needs them.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -228,8 +239,19 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 None => t.clone(),
             },
             FieldData::Check(on) => {
-                let (on_item, off_item) = items_of(doc, f);
-                if *on { on_item } else { off_item }
+                let (on_item, off_item, neutral) = items_of(doc, f);
+                if *on {
+                    on_item
+                } else if let Some(neutral) = neutral
+                    && let Some(old) = data().as_ref().and_then(|d| d.text_at(&path))
+                    && old == neutral
+                {
+                    // The two-state widget shows neutral as unchecked. Synchronizing
+                    // another field must not turn an unanswered question into "no".
+                    neutral
+                } else {
+                    off_item
+                }
             }
             FieldData::Radio(sel) => radio_dataset_value(doc, f, sel),
             FieldData::None => continue,
@@ -269,7 +291,7 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
                 None => text.to_string(),
             }),
             FieldData::Check(_) => {
-                let (on, _) = items_of(doc, f);
+                let (on, _, _) = items_of(doc, f);
                 FieldData::Check(is_on(text, &on))
             }
             FieldData::Radio(_) => FieldData::Radio((!text.trim().is_empty()).then(|| text.trim().to_string())),

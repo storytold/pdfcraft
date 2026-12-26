@@ -637,6 +637,7 @@ pub struct Field {
     pub ui_margin: Margin,
     /// Check buttons: the side of the square (default 10 pt) and whether it is round.
     pub check_size: Option<f64>,
+    pub allow_neutral: bool,
     pub check_round: bool,
     pub multiline: bool,
     /// The field doesn't scroll in the direction its text runs out (`hScrollPolicy="off"` for one

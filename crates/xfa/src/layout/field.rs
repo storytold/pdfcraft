@@ -212,6 +212,7 @@ impl Layouter<'_> {
         // A choice list's default is a saved value too.
         let template_default = f.value.plain().map(|v| f.saved_value(v.trim())).filter(|v| !v.is_empty());
         let plain_value = data_value.clone().or_else(|| template_default.clone());
+        let neutral_answer = f.items.get(2).is_some_and(|item| plain_value.as_ref() == Some(item));
         let (kind, rect, border, value, tooltip) = match f.ui {
             Ui::CheckButton => {
                 let s = f.check_size.unwrap_or(10.0).min(ui.w.max(1.0)).min(ui.h.max(1.0));
@@ -312,7 +313,16 @@ impl Layouter<'_> {
             _ => (f.ui == Ui::DateTimeEdit).then(|| f.display_picture.as_deref().and_then(crate::data::date_letters)).flatten(),
         };
         let items: Vec<String> = match &kind {
-            WidgetKind::CheckBox { on, .. } => vec![on.clone(), f.items.get(1).cloned().unwrap_or_default()],
+            WidgetKind::CheckBox { on, .. } => {
+                let mut items = vec![on.clone(), f.items.get(1).cloned().unwrap_or_default()];
+                if let Some(neutral) = f.items.get(2) {
+                    items.push(neutral.clone());
+                    if f.allow_neutral || neutral_answer {
+                        self.warn_once("check boxes with a neutral value show it as unchecked and can only be set on or off");
+                    }
+                }
+                items
+            }
             WidgetKind::Radio { on, .. } => vec![on.clone()],
             _ => Vec::new(),
         };

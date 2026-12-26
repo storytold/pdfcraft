@@ -887,6 +887,7 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         ui_border: ui_el.and_then(|e| parse_border(child(e, "border"))),
         ui_margin: parse_margin(ui_el.and_then(|e| child(e, "margin"))),
         check_size: ui_el.and_then(|e| attr_measure(e, "size")).filter(|s| *s > 0.0),
+        allow_neutral: ui_el.is_some_and(|e| matches!(e.attribute("allowNeutral"), Some("1" | "true"))),
         check_round: ui_el.is_some_and(|e| e.attribute("shape") == Some("round")),
         multiline,
         no_scroll: ui_el.is_some_and(|e| e.attribute(if multiline { "vScrollPolicy" } else { "hScrollPolicy" }) == Some("off")),

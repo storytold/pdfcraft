@@ -67,6 +67,21 @@ pub(crate) fn xfa_sync_datasets(
     Ok(r.warnings)
 }
 
+/// Record explicit resets before ordinary synchronization preserves neutral answers.
+pub(crate) fn sync_reset_checks(doc: &mut pdfcraft_cos::Document, cx: &mut EditCtx, names: Option<&[String]>) -> Result<(), EditError> {
+    let Some(tpl) = &cx.xfa else { return Ok(()) };
+    let names = names.map(|n| n.iter().collect::<std::collections::HashSet<_>>());
+    let mut fields = xfa_field_data(doc);
+    fields.retain_mut(|f| names.as_ref().is_none_or(|n| n.contains(&f.name)) && f.reset_neutral_check(doc));
+    if fields.is_empty() {
+        return Ok(());
+    }
+    let result = pdfcraft_xfa::write_datasets_with(doc, Some(tpl), &fields, cx.xfa_datasets).map_err(|e| EditError::Write(e.to_string()))?;
+    cx.xfa_datasets = result.stream.or(cx.xfa_datasets);
+    cx.xfa_out.errors.extend(result.warnings);
+    Ok(())
+}
+
 /// What a document whose form script ran away is told.
 pub(crate) const XFA_SCRIPTS_OFF: &str =
     "A script of this form ran too long and was abandoned; the form's scripts are off for this document (reopen it to run them again)";

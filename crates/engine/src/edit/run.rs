@@ -1030,6 +1030,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             } else {
                 pdfcraft_forms::reset(doc, names.as_deref())?;
             }
+            crate::xfa_form::sync_reset_checks(doc, cx, names.as_deref())?;
         }
         Edit::AddField { page, rect, kind, name } => {
             pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
