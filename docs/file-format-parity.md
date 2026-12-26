@@ -102,7 +102,7 @@ features total).
 |---|---|---|---|
 | Searchable image (invisible text layer) | yes | yes (Tr 3 text fitted to word boxes) | good for English |
 | Editable text and images output | yes | on demand, per edit: recognised phrases open in Edit text & images and are redrawn visibly over the scan; `ocr_recognize` can write visible text; known limits in `ocr.editable-text-output` | basic |
-| Languages | dozens (Latin with accents, Cyrillic, Greek, CJK, Arabic, Hebrew, Indic) | ocrs: Latin without accents only; an installed tesseract adds 12 allow-listed languages, as far as its language packs go, and an Automatic mode merges both engines | **basic** (#744; quality beyond English untested) |
+| Languages | dozens (Latin with accents, Cyrillic, Greek, CJK, Arabic, Hebrew, Indic) | ocrs reads unaccented Latin. Tesseract supports [38 OCR codes](../crates/ocr/src/tesseract.rs) with the corresponding packs installed. Automatic mode can merge both engines. | **basic** (#744, quality beyond English unproven) |
 | Deskew, rotation, despeckle, background and halo removal, descreen | yes | opt-in rotation (quarter turns) and deskew (±5°) before recognition, proven at the preprocessing layer only; despeckle, background and edge-shadow removal through Enhance scanned file; no halo removal or descreen | basic |
 | Camera images (edges, perspective, whiteboard, card) | yes | Enhance camera image: edges found or set by hand, perspective straightened, then a clean-up level; no whiteboard or card types | basic |
 | MRC (adaptive) compression, PDF/A output of scans | yes | no | none |

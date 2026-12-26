@@ -42,6 +42,32 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("ko", "kor"),
     ("ar", "ara"),
     ("nl", "nld"),
+    ("sk", "slk"),
+    ("cs", "ces"),
+    ("he", "heb"),
+    ("zh-hant", "chi_tra"),
+    ("kk", "kaz"),
+    ("bg", "bul"),
+    ("te", "tel"),
+    ("hu", "hun"),
+    ("uk", "ukr"),
+    ("fa", "fas"),
+    ("pl", "pol"),
+    ("sl", "slv"),
+    ("bs", "bos"),
+    ("el", "ell"),
+    ("tr", "tur"),
+    ("lt", "lit"),
+    ("id", "ind"),
+    ("vi", "vie"),
+    ("fi", "fin"),
+    ("sq", "sqi"),
+    ("th", "tha"),
+    ("ca", "cat"),
+    ("ro", "ron"),
+    ("lo", "lao"),
+    ("hi", "hin"),
+    ("nb", "nor"),
 ];
 
 /// English names for [`LANGUAGE_CODES`] (dropdowns show code + name).
@@ -58,6 +84,32 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("ko", "Korean"),
     ("ar", "Arabic"),
     ("nl", "Dutch"),
+    ("sk", "Slovak"),
+    ("cs", "Czech"),
+    ("he", "Hebrew"),
+    ("zh-hant", "Chinese (Traditional)"),
+    ("kk", "Kazakh"),
+    ("bg", "Bulgarian"),
+    ("te", "Telugu"),
+    ("hu", "Hungarian"),
+    ("uk", "Ukrainian"),
+    ("fa", "Persian"),
+    ("pl", "Polish"),
+    ("sl", "Slovenian"),
+    ("bs", "Bosnian"),
+    ("el", "Greek"),
+    ("tr", "Turkish"),
+    ("lt", "Lithuanian"),
+    ("id", "Indonesian"),
+    ("vi", "Vietnamese"),
+    ("fi", "Finnish"),
+    ("sq", "Albanian"),
+    ("th", "Thai"),
+    ("ca", "Catalan"),
+    ("ro", "Romanian"),
+    ("lo", "Lao"),
+    ("hi", "Hindi"),
+    ("nb", "Norwegian Bokmål"),
 ];
 
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
@@ -1125,6 +1177,16 @@ mod tests {
             let mapped = language_code(code);
             assert!(LANGUAGE_CODES.iter().any(|(_, v)| *v == mapped), "{code:?} → {mapped:?} is not allow-listed");
         }
+    }
+
+    #[test]
+    fn slovak_and_slovenian_need_different_packs() {
+        let arg = language_arg(" SK + cs + sl + sk ").unwrap();
+        assert_eq!(arg, "slk+ces+slv");
+        let installed = [("ces".to_owned(), String::new()), ("slv".to_owned(), String::new())];
+        assert_eq!(missing_packs(&arg, &installed), ["slk"]);
+        assert!(reads_language("sk"));
+        assert_eq!(language_code("sk"), "slk");
     }
 
     #[test]
