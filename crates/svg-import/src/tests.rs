@@ -709,3 +709,95 @@ fn a_tab_belongs_to_the_id_a_use_names_as_it_does_for_usvg() {
     let done = import(&tabbed_fan_out(false, true));
     assert!(done.is_ok(), "{:?}", done.err());
 }
+
+/// Ten levels of markers, each holding a twelve-vertex path whose `link(level)` names the next.
+fn marker_chain(link: &dyn Fn(usize) -> String) -> String {
+    let d = "M0 0L1 1L2 2L3 3L4 4L5 5L6 6L7 7L8 8L9 9L10 10L11 11";
+    let mut body = format!(r#"<marker id="m0"><path d="{d}"/></marker>"#);
+    for level in 1..=10 {
+        body.push_str(&format!(r#"<marker id="m{level}"><path d="{d}" {}/></marker>"#, link(level - 1)));
+    }
+    body
+}
+
+fn refused_quickly(body: &str) {
+    let started = std::time::Instant::now();
+    let err = import(&svg(body)).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
+    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+}
+
+#[test]
+fn a_chain_of_markers_drawn_at_every_vertex_is_refused_quickly() {
+    let chain = marker_chain(&|k| format!(r##"marker-mid="url(#m{k})""##));
+    refused_quickly(&format!(r##"{chain}<path d="M0 0L10 10L20 0" marker-mid="url(#m10)"/>"##));
+}
+
+#[test]
+fn a_marker_chain_is_refused_however_the_reference_is_written() {
+    let by_style = marker_chain(&|k| format!(r##"style="marker-mid:url(#m{k})""##));
+    refused_quickly(&format!(r##"{by_style}<path d="M0 0L10 10L20 0" style="marker: url('#m10')"/>"##));
+    let chain = marker_chain(&|k| format!(r##"marker-mid="url(#m{k})""##));
+    refused_quickly(&format!(r##"{chain}<g marker-mid="url(#m10)"><path d="M0 0L10 10L20 0"/></g>"##));
+    refused_quickly(&format!(r##"<style>path {{ marker-mid: url(#m10) }}</style>{chain}<path d="M0 0L10 10L20 0"/>"##));
+}
+
+/// Ten levels of masks, patterns or clip paths, each holding ten shapes that name the next.
+fn shape_chain(tag: &str, link: &dyn Fn(usize) -> String) -> String {
+    let mut body = format!(r#"<{tag} id="r0"><rect width="1" height="1"/></{tag}>"#);
+    for level in 1..=10 {
+        let shapes = format!(r#"<rect width="1" height="1" {}/>"#, link(level - 1)).repeat(10);
+        body.push_str(&format!(r#"<{tag} id="r{level}" width="1" height="1" patternUnits="userSpaceOnUse">{shapes}</{tag}>"#));
+    }
+    body
+}
+
+#[test]
+fn chains_of_masks_patterns_and_clip_paths_are_refused_quickly() {
+    let masks = shape_chain("mask", &|k| format!(r##"mask="url(#r{k})""##));
+    refused_quickly(&format!(r##"{masks}<rect width="9" height="9" mask="url(#r10)"/>"##));
+    let patterns = shape_chain("pattern", &|k| format!(r##"fill="url(#r{k})""##));
+    refused_quickly(&format!(r##"{patterns}<rect width="9" height="9" fill="url(#r10)"/>"##));
+    let clips = shape_chain("clipPath", &|k| format!(r##"clip-path="url(#r{k})""##));
+    refused_quickly(&format!(r##"{clips}<rect width="9" height="9" clip-path="url(#r10)"/>"##));
+}
+
+#[test]
+fn a_drawing_with_a_few_markers_and_masks_is_still_accepted() {
+    let body = r##"<marker id="a"><circle r="1"/></marker><mask id="m"><rect width="9" height="9" fill="#fff"/></mask>
+        <path d="M0 0L10 10L20 0L30 10" marker-start="url(#a)" marker-mid="url(#a)" marker-end="url(#a)"/>
+        <rect width="9" height="9" mask="url(#m)"/>"##;
+    assert!(import(&svg(body)).is_ok());
+}
+
+#[test]
+fn a_use_fan_out_of_a_target_full_of_comments_is_refused_by_the_expansion_scan() {
+    let comments = "<!---->".repeat(20_000);
+    let uses = r##"<use href="#t"/>"##.repeat(200);
+    let text = format!(r#"{HEAD}<g id="t">{comments}</g>{uses}</svg>"#);
+    let err = super::expand::check(&text, 500_000).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
+}
+
+#[test]
+fn a_linear_gradient_whose_end_points_coincide_paints_the_last_stop() {
+    let (doc, root, _) = added(
+        r#"<defs><linearGradient id="g" x1="0.5" y1="0.5" x2="0.5" y2="0.5"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let Some(Object::Dict(p)) = resource(&doc, root, b"Pattern").first().cloned() else { panic!("no pattern") };
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    let c: Vec<f64> = sh.get(b"Coords").and_then(Object::as_array).expect("coords").iter().filter_map(Object::as_f64).collect();
+    assert!(c[0] != c[2] || c[1] != c[3], "an axis with a direction: {c:?}");
+    let f = doc.resolve(sh.get(b"Function").expect("function")).as_dict().cloned().expect("dict");
+    let mut colours: Vec<Vec<f64>> = Vec::new();
+    let parts: Vec<Dict> = match f.get(b"Functions").and_then(Object::as_array) {
+        Some(list) => list.iter().filter_map(|o| doc.resolve(o).as_dict().cloned()).collect(),
+        None => vec![f],
+    };
+    for part in &parts {
+        for key in [&b"C0"[..], b"C1"] {
+            colours.extend(part.get(key).and_then(Object::as_array).map(|a| a.iter().filter_map(Object::as_f64).collect()));
+        }
+    }
+    assert!(!colours.is_empty() && colours.iter().all(|c| c == &[0.0, 0.0, 1.0]), "only the last stop: {colours:?}");
+}
