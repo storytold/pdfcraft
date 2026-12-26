@@ -149,3 +149,21 @@ fn undoing_a_delete_or_merge_keeps_each_same_named_layer_its_own_visibility() {
         assert!(d.config.layers.contains(&(5, 0, false)) && !d.config.layers.contains(&(4, 0, false)), "{:?}", d.config.layers);
     }
 }
+
+/// Undoing a batch that changed a layer's default and added another layer shows the restored
+/// default, as undoing the property edit alone does.
+#[test]
+fn undoing_a_batch_that_also_adds_a_layer_restores_the_default_shown() {
+    let (mut s, id) = open(two_layers("", ""));
+    // Hiding the second layer makes the renderer carry per-layer states, so the first layer's must be in them.
+    s.set_layer_visible(id, 1, false);
+    let hide = Edit::SetLayerProperties { layers: vec![(4, 0)], edit: LayerEdit { visible: Some(false), ..LayerEdit::default() } };
+    let add = Edit::AddLayer { name: "Roof".into(), edit: LayerEdit::default() };
+    s.apply(id, Edit::Batch { label: "layers".into(), edits: vec![hide, add] }).unwrap();
+    assert!(!s.get(id).unwrap().info.layers[0].visible);
+    s.undo(id).unwrap();
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (true, true));
+    let shown: Vec<_> = d.config.layers.iter().map(|l| (l.0, l.1, l.2)).collect();
+    assert!(shown.contains(&(4, 0, true)) && !shown.contains(&(4, 0, false)), "{shown:?}");
+}

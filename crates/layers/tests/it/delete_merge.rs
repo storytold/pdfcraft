@@ -320,6 +320,7 @@ fn merge_retargets_an_expression_and_a_refused_merge_changes_nothing() {
     merge_layers(&mut doc, ONE, &[TWO]).unwrap();
     let rule = format!("{:?}", dict_of(&doc, 8).get(b"VE"));
     assert!(!rule.contains("num: 6") && rule.contains("num: 5"), "{rule}");
+    assert_eq!(rule.matches("num: 5").count(), 2, "the Not now names the survivor too: {rule}");
     let mut doc = open(&PLAIN);
     let before = bytes(&doc);
     assert!(merge_layers(&mut doc, ONE, &[ONE]).is_err() && merge_layers(&mut doc, ONE, &[ObjRef { num: 3, generation: 0 }]).is_err());

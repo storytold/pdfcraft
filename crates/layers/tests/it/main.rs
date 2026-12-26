@@ -7,7 +7,7 @@ mod delete_safety;
 use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object, SaveOptions, write_full};
-use pdfcraft_layers::{LayerEdit, LayerError, OutputState, add_layer, properties, set_properties};
+use pdfcraft_layers::{LayerEdit, LayerError, OutputState, add_layer, properties, set_properties, set_properties_all};
 
 /// A document with one layer per name, registered in `/OCGs` and `/Order`, and the default
 /// configuration `config` (its `/Order` added unless `order` is false).
@@ -945,4 +945,215 @@ fn a_view_group_that_is_a_reference_to_a_reference_still_counts_for_its_state() 
     set_config(&mut doc, "AS", Object::Array(apps));
     let result = set_properties(&mut doc, l[0], &LayerEdit { print: Some(OutputState::WhenVisible), ..edit() });
     assert_eq!(result, Err(LayerError::ViewBeyondReaders));
+}
+
+/// A page's optional content membership dictionary holding `groups` as an indirect array.
+fn membership_over(doc: &mut Document, array: ObjRef) -> ObjRef {
+    let mut ocmd = Dict::new();
+    ocmd.set("Type", Object::name("OCMD"));
+    ocmd.set("OCGs", Object::Ref(array));
+    ocmd.set("P", Object::name("AllOn"));
+    doc.add(Object::Dict(ocmd))
+}
+
+#[test]
+fn a_list_a_membership_dictionary_also_names_is_copied_before_it_changes() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let locked = doc.add(refs(&l));
+    set_config(&mut doc, "Locked", Object::Ref(locked));
+    membership_over(&mut doc, locked);
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(false), ..edit() }).unwrap();
+    assert!(!properties(&doc, l[0]).unwrap().locked);
+    assert_eq!(*doc.get(locked), refs(&l), "the array the membership dictionary names is untouched");
+
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let registry = doc.add(refs(&l));
+    set_ocp(&mut doc, "OCGs", Object::Ref(registry));
+    membership_over(&mut doc, registry);
+    let new = add_layer(&mut doc, "Doors", &edit()).unwrap();
+    assert_eq!(*doc.get(registry), refs(&l), "the registry the membership dictionary names is untouched");
+    assert!(properties(&doc, new).is_ok(), "and the new layer is registered");
+
+    // Held by one entry only, an array is still written where it is.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let locked = doc.add(refs(&l));
+    set_config(&mut doc, "Locked", Object::Ref(locked));
+    set_properties(&mut doc, l[0], &LayerEdit { locked: Some(false), ..edit() }).unwrap();
+    assert_eq!(*doc.get(locked), refs(&l[1..]));
+}
+
+#[test]
+fn a_view_category_written_as_a_reference_is_not_read_as_view() {
+    let (mut doc, l) = layered(&["Walls"], Dict::new(), true);
+    let name = doc.add(Object::name("View"));
+    let mut view = Dict::new();
+    view.set("ViewState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("View", Object::Dict(view));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    let mut app = Dict::new();
+    app.set("Event", Object::name("View"));
+    app.set("Category", Object::Array(vec![Object::Ref(name)]));
+    app.set("OCGs", refs(&l));
+    set_config(&mut doc, "AS", Object::Array(vec![Object::Dict(app)]));
+    assert!(properties(&doc, l[0]).unwrap().visible, "the renderer's inspector reads only a direct name, so the layer shows by default");
+}
+
+#[test]
+fn an_output_edit_does_not_change_the_edited_layers_other_output_state() {
+    let (mut doc, l) = layered(&["Walls", "Filler"], Dict::new(), true);
+    let mut print = Dict::new();
+    print.set("PrintState", Object::name("OFF"));
+    let mut usage = Dict::new();
+    usage.set("Print", Object::Dict(print));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    // Dropping the emptied Export application moves the Print one into the 1024 readers read.
+    let mut apps = vec![usage_application("Export", "Export", l[0])];
+    apps.extend((0..1023).map(|_| Object::Null));
+    apps.push(usage_application("Print", "Print", l[0]));
+    set_config(&mut doc, "AS", Object::Array(apps));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible, "past the applications read");
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Err(LayerError::OutputBeyondReaders("Print")));
+    assert_eq!(properties(&doc, l[0]).unwrap().print, OutputState::WhenVisible);
+}
+
+fn print_app(groups: Object) -> Dict {
+    let mut app = Dict::new();
+    app.set("Event", Object::name("Print"));
+    app.set("Category", Object::Array(vec![Object::name("Print")]));
+    app.set("OCGs", groups);
+    app
+}
+
+fn prints_when_visible() -> LayerEdit {
+    LayerEdit { print: Some(OutputState::WhenVisible), ..edit() }
+}
+
+#[test]
+fn a_run_over_a_list_other_holders_share_never_writes_through_to_what_it_names() {
+    // The first layer's edit empties a direct application and so copies the shared `/AS` list; the
+    // second layer's edit then reaches the application the list names, which the copy and the
+    // original list both hold now.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let groups = doc.add(refs(&l[1..]));
+    let app = doc.add(Object::Dict(print_app(Object::Ref(groups))));
+    let direct = Object::Dict(print_app(refs(&l[..1])));
+    let list = doc.add(Object::Array(vec![Object::Ref(app), direct]));
+    set_config(&mut doc, "AS", Object::Ref(list));
+    membership_over(&mut doc, list);
+    let (app_before, groups_before) = (doc.get(app), doc.get(groups));
+    set_properties_all(&mut doc, &l, &prints_when_visible()).unwrap();
+    assert_eq!(doc.get(app), app_before, "the application the shared list names is untouched");
+    assert_eq!(doc.get(groups), groups_before, "and so is the list of groups it holds");
+    assert!(auto_state_groups(&doc, b"Print").is_empty(), "both layers left the print applications of the file");
+}
+
+#[test]
+fn a_run_over_a_nested_order_list_other_holders_share_leaves_what_it_names_alone() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Floors"], Dict::new(), false);
+    let off = doc.add(refs(&l[..1]));
+    let nested = doc.add(Object::Array(vec![Object::Ref(off)]));
+    let order = doc.add(Object::Array(vec![Object::Ref(nested), Object::Ref(l[2])]));
+    set_config(&mut doc, "Order", Object::Ref(order));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    membership_over(&mut doc, order);
+    let (order_before, nested_before) = (doc.get(order), doc.get(nested));
+    let hide = LayerEdit { visible: Some(false), ..edit() };
+    set_properties_all(&mut doc, &l[1..], &hide).unwrap();
+    assert_eq!(doc.get(order), order_before);
+    assert_eq!(doc.get(nested), nested_before);
+    assert!(!properties(&doc, l[1]).unwrap().visible && !properties(&doc, l[2]).unwrap().visible);
+}
+
+#[test]
+fn a_run_over_radio_button_groups_other_holders_share_leaves_them_alone() {
+    let (mut doc, l) = layered(&["Walls", "Doors", "Floors"], Dict::new(), true);
+    let group = doc.add(refs(&l[..2]));
+    let groups = doc.add(Object::Array(vec![Object::Ref(group)]));
+    set_config(&mut doc, "RBGroups", Object::Ref(groups));
+    set_config(&mut doc, "OFF", Object::Ref(group));
+    membership_over(&mut doc, groups);
+    let (group_before, groups_before) = (doc.get(group), doc.get(groups));
+    let hide = LayerEdit { visible: Some(false), ..edit() };
+    set_properties_all(&mut doc, &l, &hide).unwrap();
+    assert_eq!(doc.get(group), group_before);
+    assert_eq!(doc.get(groups), groups_before);
+    assert!(l.iter().all(|r| !properties(&doc, *r).unwrap().visible));
+}
+
+#[test]
+fn a_new_layer_beside_lists_other_holders_share_leaves_them_alone() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), false);
+    let off = doc.add(refs(&l[..1]));
+    let nested = doc.add(Object::Array(vec![Object::Ref(off)]));
+    let order = doc.add(Object::Array(vec![Object::Ref(nested), Object::Ref(l[1])]));
+    set_config(&mut doc, "Order", Object::Ref(order));
+    set_config(&mut doc, "OFF", Object::Ref(off));
+    membership_over(&mut doc, order);
+    let (order_before, nested_before, off_before) = (doc.get(order), doc.get(nested), doc.get(off));
+    let new = add_layer(&mut doc, "Floors", &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(doc.get(order), order_before);
+    assert_eq!(doc.get(nested), nested_before);
+    assert_eq!(doc.get(off), off_before, "the list the order names is another entry's too");
+    assert!(!properties(&doc, new).unwrap().visible);
+}
+
+#[test]
+fn a_run_that_fails_on_a_later_layer_leaves_the_document_as_it_was() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let missing = ObjRef::new(9999, 0);
+    let before = doc.clone();
+    let hide = LayerEdit { visible: Some(false), ..edit() };
+    assert!(set_properties_all(&mut doc, &[l[0], missing], &hide).is_err());
+    assert!(properties(&doc, l[0]).unwrap().visible, "the first layer's edit was not kept");
+    assert_eq!(doc.get(doc.root().unwrap()), before.get(before.root().unwrap()));
+    assert!(set_properties_all(&mut doc, &[], &hide).is_ok(), "no layers is no work");
+}
+
+#[test]
+fn a_run_over_a_default_configuration_other_holders_share_never_writes_through_to_its_lists() {
+    // The first layer's lock copies the shared configuration, which still names the `/OFF` list;
+    // the second layer's hiding then reaches that list, which the copy and the original hold.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let off = doc.add(refs(&l[..1]));
+    let mut config = Dict::new();
+    config.set("Order", refs(&l));
+    config.set("OFF", Object::Ref(off));
+    config.set("Locked", Object::Array(vec![]));
+    let config = doc.add(Object::Dict(config));
+    set_ocp(&mut doc, "D", Object::Ref(config));
+    let mut holder = Dict::new();
+    holder.set("Config", Object::Ref(config));
+    doc.add(Object::Dict(holder));
+    let (config_before, off_before) = (doc.get(config), doc.get(off));
+    let both = LayerEdit { visible: Some(false), locked: Some(true), ..edit() };
+    set_properties_all(&mut doc, &l, &both).unwrap();
+    assert_eq!(doc.get(config), config_before, "the configuration another entry names is untouched");
+    assert_eq!(doc.get(off), off_before, "and so is the list it names");
+    assert!(l.iter().all(|r| {
+        let p = properties(&doc, *r).unwrap();
+        !p.visible && p.locked
+    }));
+}
+
+#[test]
+fn an_edit_to_a_default_configuration_other_holders_share_never_writes_through_to_its_lists() {
+    // The first layer is not yet in `/OFF`: hiding it changes the list, which the shared
+    // configuration's other holder names too.
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let off = doc.add(refs(&l[1..]));
+    let mut config = Dict::new();
+    config.set("Order", refs(&l));
+    config.set("OFF", Object::Ref(off));
+    let config = doc.add(Object::Dict(config));
+    set_ocp(&mut doc, "D", Object::Ref(config));
+    let mut holder = Dict::new();
+    holder.set("Config", Object::Ref(config));
+    doc.add(Object::Dict(holder));
+    let (config_before, off_before) = (doc.get(config), doc.get(off));
+    set_properties_all(&mut doc, &l[..1], &LayerEdit { visible: Some(false), ..edit() }).unwrap();
+    assert_eq!(doc.get(config), config_before, "the configuration another entry names is untouched");
+    assert_eq!(doc.get(off), off_before, "and so is the list it names");
+    assert!(!properties(&doc, l[0]).unwrap().visible);
 }

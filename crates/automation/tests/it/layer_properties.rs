@@ -143,3 +143,28 @@ fn undo_puts_a_layer_back_as_it_was() {
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     assert_eq!(read(&mut a, doc, "Walls"), walls, "undo restores every property");
 }
+
+/// A layer's view state, as the layer list reports it: `(shown now, shown when the file opens)`.
+fn shown(a: &mut Automation, doc: u64, name: &str) -> (bool, bool) {
+    let info = ok(a, "doc_info", json!({ "doc": doc }));
+    let layer = info["layers"].as_array().unwrap().iter().find(|l| l["name"] == name).cloned().unwrap();
+    (layer["visible"].as_bool().unwrap(), layer["initial"].as_bool().unwrap())
+}
+
+/// What the tool's text promises: changing `visible` sets the layer's state when the file opens and
+/// shows or hides it in the session's view, the other layers keep the view they have, and a
+/// change that leaves `visible` alone does not touch the view.
+#[test]
+fn changing_visible_also_sets_the_view_and_other_changes_leave_the_view_alone() {
+    let dir = workdir("view-effect");
+    let mut a = auto(&dir);
+    let doc = open(&mut a, "layers.pdf");
+    ok(&mut a, "layer_set", json!({ "doc": doc, "layer": "Doors", "visible": false }));
+    assert_eq!(shown(&mut a, doc, "Doors"), (false, true), "hidden in the view only");
+    ok(&mut a, "layer_properties", json!({ "doc": doc, "layer": "Walls", "locked": true }));
+    assert_eq!(shown(&mut a, doc, "Doors"), (false, true), "a property edit that leaves visible alone keeps the view");
+    assert_eq!(shown(&mut a, doc, "Walls"), (true, true));
+    ok(&mut a, "layer_properties", json!({ "doc": doc, "layer": "Walls", "visible": false }));
+    assert_eq!(shown(&mut a, doc, "Walls"), (false, false), "the new default shows in the view too");
+    assert_eq!(shown(&mut a, doc, "Doors"), (false, true), "the other layer keeps the view it had");
+}

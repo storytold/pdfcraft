@@ -1437,7 +1437,8 @@ fn set_layer_properties(
     layers: &[(u32, u16)],
     edit: &pdfcraft_layers::LayerEdit,
 ) -> Result<(), pdfcraft_layers::LayerError> {
-    layers.iter().try_for_each(|&(num, generation)| pdfcraft_layers::set_properties(doc, pdfcraft_cos::ObjRef::new(num, generation), edit))
+    let layers: Vec<_> = layers.iter().map(|&(num, generation)| pdfcraft_cos::ObjRef::new(num, generation)).collect();
+    pdfcraft_layers::set_properties_all(doc, &layers, edit)
 }
 
 fn delete_layers(doc: &mut pdfcraft_cos::Document, layers: &[(u32, u16)], remove_content: bool) -> Result<(), pdfcraft_layers::LayerError> {

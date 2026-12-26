@@ -1157,13 +1157,13 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "layer": { "type": ["string", "integer"], "description": "A layer name, or a 1-based position in doc_info's layers." }, "visible": { "type": "boolean" } }),
                 &["doc", "layer", "visible"],
             )),
-        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, whether it shows when the file opens (visible; it is saved with the file. Changing a layer's default also shows or hides it in the open session, though the other layers keep the view they have; layer_set changes only the current view and leaves the file alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
+        t("layer_properties", "Layer properties", "Read or change a layer's properties: its name, its state when the document opens (visible: the layer's saved initial state; changing it also shows or hides the layer in the current session's view, while an unchanged one leaves the view as it is, so use layer_set for the view alone), whether it is locked, and whether it prints and exports when_visible, always or never. layer picks layers as layer_set does. With no change given it only reads; either way it returns each picked layer's properties. Changes are edits to the file and can be undone.")
             .with(schema(
                 json!({
                     "doc": doc(),
                     "layer": { "type": ["string", "integer"], "description": "A layer name (every layer with it), or a 1-based position in doc_info's layers." },
                     "name": { "type": "string", "description": "A new name; not empty." },
-                    "visible": { "type": "boolean", "description": "Shown when the file opens." },
+                    "visible": { "type": "boolean", "description": "Sets the layer's state when the document opens (saved with the file). Changing it also applies it to the current session's view; layer_set changes the view alone." },
                     "locked": { "type": "boolean" },
                     "print": { "type": "string", "enum": ["when_visible", "always", "never"] },
                     "export": { "type": "string", "enum": ["when_visible", "always", "never"] }
@@ -1192,7 +1192,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "layer"],
             )),
-        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a layer is not one of the document's layers or no layer other than `into` is given, when a rule is written inside a page's own dictionaries, when the pages name a layer under two generations of one object, when a form or stream is drawn with the layers bound to different names in different places, or when a rule, list or the pages are too big or too deeply nested to read. A rule that names a merged layer with others or through an expression is not refused: it is pointed at `into` like the rest. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
+        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a layer is not one of the document's layers or no layer other than `into` is given, when a rule is written inside a page's own dictionaries, when the pages name a layer under two generations of one object, when a form or stream is drawn with the layers bound to different names in different places, or when a rule, list or the pages are too big or too deeply nested to read. A rule that names a merged layer with others or through an expression is not refused: it is pointed at `into` like the rest. The merged content follows `into`'s own visibility, lock, print and export states; a rule that named a merged layer now names `into` in its place and still decides whether its content shows (a `Not` of the merged layer becomes a `Not` of `into`). layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
             .destructive()
             .with(schema(
                 json!({
