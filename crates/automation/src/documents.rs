@@ -1004,6 +1004,12 @@ impl Automation {
             "tiff" | "tif" => pdfcraft_engine::export::ImageFormat::Tiff,
             f => return Err(ToolError::InvalidArgs(format!("unknown format {f:?} (png, jpeg, tiff)"))),
         };
+        let color = match a.opt_str("color").map_err(|_| ToolError::InvalidArgs("color must be a string: rgb or gray".into()))? {
+            None | Some("rgb") => pdfcraft_engine::export::ImageColor::Rgb,
+            Some("gray") => pdfcraft_engine::export::ImageColor::Gray,
+            Some(c) => return Err(ToolError::InvalidArgs(format!("unknown color {c:?} (rgb, gray)"))),
+        };
+        ex = ex.with_color(color);
         let mut files = Vec::new();
         let mut lowered = Vec::new();
         // A write error stops the export as it is, not as a page error.

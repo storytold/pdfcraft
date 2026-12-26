@@ -1436,6 +1436,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "format": { "type": "string", "enum": ["png", "jpeg", "tiff"] },
                     "quality": { "type": "integer", "minimum": 1, "maximum": 100, "description": "JPEG quality (default 85)." },
                     "dpi": { "type": "number", "minimum": 18, "maximum": 1200 },
+                    "color": { "type": "string", "enum": ["rgb", "gray"], "description": "rgb (default) writes the page as drawn; gray writes a one-channel grayscale image (luma, Rec. 601) in any format." },
                     "pages": pages("to export (default: all)"),
                 }),
                 &["doc", "folder"],

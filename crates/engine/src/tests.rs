@@ -5609,6 +5609,94 @@ fn pages_export_as_png_jpeg_and_tiff() {
     assert_eq!((compression, predictor), (5, 2), "LZW, with horizontal predictor");
 }
 
+/// A one-page 120 × 80 point PDF with a red box on the left and a blue box on the right, on white.
+fn red_and_blue_boxes_page() -> Vec<u8> {
+    let content = "1 0 0 rg 10 10 40 60 re f 0 0 1 rg 70 10 40 60 re f";
+    let objs = [
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 120 80] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Contents 4 0 R /MediaBox [0 0 120 80] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+    ];
+    pdf_of_objects(&objs)
+}
+
+/// Export ▸ Image in gray: every format is written as a true one-channel image whose pixels are
+/// the luma of what the colour export draws, at the same resolution, and a gray JPEG is smaller.
+#[test]
+fn gray_exports_are_one_channel_luma_of_the_colour_export() {
+    use crate::export::{Exporter, ImageColor, ImageFormat};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("boxes.pdf", None, Arc::new(red_and_blue_boxes_page()), None).unwrap();
+    let luma = |p: &[u8; 3]| (299 * u32::from(p[0]) + 587 * u32::from(p[1]) + 114 * u32::from(p[2])) as f64 / 1000.0;
+    for (format, tolerance) in [(ImageFormat::Png, 1.0), (ImageFormat::Tiff, 1.0), (ImageFormat::Jpeg { quality: 85 }, 4.0)] {
+        let rgb = Exporter::new(s.get(id).unwrap()).image(0, 144.0, format).unwrap();
+        let gray = Exporter::new(s.get(id).unwrap()).with_color(ImageColor::Gray).image(0, 144.0, format).unwrap();
+        let (rgb_img, gray_img) = (image::load_from_memory(&rgb).unwrap(), image::load_from_memory(&gray).unwrap());
+        assert_eq!(gray_img.color().channel_count(), 1, "{} is one channel", format.label());
+        assert_eq!(rgb_img.color().channel_count(), 3, "{} colour stays RGB", format.label());
+        let (rgb_img, gray_img) = (rgb_img.to_rgb8(), gray_img.to_luma8());
+        assert_eq!((rgb_img.width(), rgb_img.height()), (gray_img.width(), gray_img.height()));
+        assert_eq!((gray_img.width(), gray_img.height()), (240, 160), "the page at 144 dpi");
+        // The boxes' interiors (red, blue), the white paper, and the page corner.
+        for (x, y) in [(50, 80), (190, 80), (120, 80), (2, 2)] {
+            let want = luma(&rgb_img.get_pixel(x, y).0);
+            let got = f64::from(gray_img.get_pixel(x, y).0[0]);
+            assert!((got - want).abs() <= tolerance, "{} at ({x},{y}): gray {got}, luma of the colour export {want}", format.label());
+        }
+        let red = f64::from(gray_img.get_pixel(50, 80).0[0]);
+        let blue = f64::from(gray_img.get_pixel(190, 80).0[0]);
+        assert!(red > blue + 40.0 && blue > 5.0 && red < 250.0, "red and blue come out as different greys: {red} and {blue}");
+        if !matches!(format, ImageFormat::Png) {
+            let dpi = |bytes: &[u8], f| {
+                let format = match f {
+                    ImageFormat::Jpeg { .. } => craft_image_codecs::Format::Jpeg,
+                    _ => craft_image_codecs::Format::Tiff,
+                };
+                craft_image_codecs::decode_as_with(format, bytes, &craft_image_codecs::DecodeOptions::default()).unwrap().meta.dpi
+            };
+            assert_eq!(dpi(&gray, format), dpi(&rgb, format), "{} keeps its resolution", format.label());
+            assert!(dpi(&gray, format).is_some(), "{} says its resolution", format.label());
+        }
+    }
+    let rgb = Exporter::new(s.get(id).unwrap()).image(0, 144.0, ImageFormat::Jpeg { quality: 85 }).unwrap();
+    let gray = Exporter::new(s.get(id).unwrap()).with_color(ImageColor::Gray).image(0, 144.0, ImageFormat::Jpeg { quality: 85 }).unwrap();
+    assert!(gray.len() < rgb.len(), "gray JPEG {} bytes, colour JPEG {}", gray.len(), rgb.len());
+}
+
+/// The default is the colour export, byte for byte, in every format, drawn one page at a time
+/// or on several workers; gray pages drawn on several workers are the files each draws alone.
+#[test]
+fn colour_is_the_default_and_gray_pages_match_one_at_a_time() {
+    use crate::export::{Exporter, ImageColor, ImageFormat};
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("boxes.pdf", None, Arc::new(red_and_blue_boxes_page()), None).unwrap();
+    for format in [ImageFormat::Png, ImageFormat::Jpeg { quality: 85 }, ImageFormat::Tiff] {
+        let default = Exporter::new(s.get(id).unwrap()).image(0, 144.0, format).unwrap();
+        let rgb = Exporter::new(s.get(id).unwrap()).with_color(ImageColor::Rgb).image(0, 144.0, format).unwrap();
+        assert!(default == rgb, "{} default is the colour export", format.label());
+        let gray = Exporter::new(s.get(id).unwrap()).with_color(ImageColor::Gray).image(0, 144.0, format).unwrap();
+        assert!(gray != rgb, "{} gray differs", format.label());
+    }
+    let (s, id) = session_with(6);
+    let pages = [3, 0, 5, 1, 1, 2, 4];
+    let alone: Vec<(usize, Vec<u8>)> = pages
+        .iter()
+        .map(|&p| (p, Exporter::new(s.get(id).unwrap()).with_color(ImageColor::Gray).image(p, 96.0, ImageFormat::Tiff).unwrap()))
+        .collect();
+    for workers in [1, 3] {
+        let mut got = Vec::new();
+        Exporter::new(s.get(id).unwrap())
+            .with_color(ImageColor::Gray)
+            .images_on(workers, &pages, 96.0, ImageFormat::Tiff, |p, img| {
+                got.push((p, img));
+                Ok(())
+            })
+            .unwrap();
+        assert!(got == alone, "gray with {workers} workers");
+    }
+}
+
 /// Export ▸ Image draws several pages at once: each file is the one exporting that page alone
 /// writes, handed over in the order asked for, whatever the number of pages drawn at once.
 #[test]

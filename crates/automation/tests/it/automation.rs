@@ -4884,6 +4884,49 @@ fn exporting_images_and_text_through_tools() {
     assert!(a.call("doc_export_text", &json!({ "doc": doc, "path": "/etc/x.txt" })).is_err(), "confined to the root");
 }
 
+/// `doc_export_images` takes `color`: `rgb` is the default, byte for byte; `gray` writes one-channel
+/// files; anything else is refused with the allowed values.
+#[test]
+fn exporting_images_in_gray_through_tools() {
+    let dir = workdir("export-gray");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let layout = |format: craft_image_codecs::Format, bytes: &[u8]| {
+        craft_image_codecs::decode_as_with(format, bytes, &craft_image_codecs::DecodeOptions::default()).unwrap().layout()
+    };
+    for (format, name, codec) in [
+        ("png", "png", craft_image_codecs::Format::Png),
+        ("jpeg", "jpg", craft_image_codecs::Format::Jpeg),
+        ("tiff", "tif", craft_image_codecs::Format::Tiff),
+    ] {
+        let export = |a: &mut Automation, folder: &str, color: Option<&str>| {
+            let mut args = json!({ "doc": doc, "folder": folder, "dpi": 72, "pages": [1], "format": format });
+            if let Some(color) = color {
+                args["color"] = json!(color);
+            }
+            ok(a, "doc_export_images", args);
+            std::fs::read(dir.join(folder).join(format!("a_page_1.{name}"))).unwrap()
+        };
+        let default = export(&mut a, "default", None);
+        let rgb = export(&mut a, "rgb", Some("rgb"));
+        let gray = export(&mut a, "gray", Some("gray"));
+        assert!(default == rgb, "{format}: no `color` is `rgb`");
+        assert_eq!(layout(codec, &rgb), craft_image_codecs::ChannelLayout::Rgb, "{format}");
+        assert_eq!(layout(codec, &gray), craft_image_codecs::ChannelLayout::Gray, "{format}");
+    }
+    for bad in ["bw", "grey", "", "GRAY"] {
+        let refused = a.call("doc_export_images", &json!({ "doc": doc, "folder": "bad", "color": bad }));
+        match refused {
+            Err(ToolError::InvalidArgs(m)) => assert!(m.contains("rgb") && m.contains("gray"), "names the allowed values: {m}"),
+            other => panic!("color {bad:?} should be refused, got {other:?}"),
+        }
+    }
+    assert!(
+        matches!(a.call("doc_export_images", &json!({ "doc": doc, "folder": "bad", "color": 1 })), Err(ToolError::InvalidArgs(m)) if m.contains("rgb") && m.contains("gray"))
+    );
+    assert!(!dir.join("bad").exists() || std::fs::read_dir(dir.join("bad")).unwrap().next().is_none(), "nothing written for a refused colour");
+}
+
 #[test]
 fn accessibility_character_encoding_accepts_identity_cjk_through_tools() {
     use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString, SaveOptions, Stream, write_full};
