@@ -449,6 +449,26 @@ pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Resul
     set_page_label_ranges(doc, &ranges)
 }
 
+/// After `count` pages are inserted at `at` (0-based, as the pages were numbered before the
+/// insert), move the label ranges with the pages they label, the mirror of [`drop_deleted_pages`]:
+/// a range starting at `at` or later starts `count` pages later and keeps its first number. The new
+/// pages join the range of the page before them and continue its numbering; pages inserted before
+/// the first page get plain 1, 2, 3, which is what a page with no range shows, so the tree still
+/// labels page 0 (ISO 32000-2 §12.4.2). A tree that can't be read is left as it is: the insert
+/// still goes ahead.
+pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) -> Result<(), OrganizeError> {
+    let Ok(old) = checked_ranges(doc) else { return Ok(()) };
+    if count == 0 || old.iter().all(|r| r.start < at) {
+        return Ok(());
+    }
+    let mut ranges: Vec<LabelRange> = Vec::with_capacity(old.len() + 1);
+    if at == 0 && old.first().is_some_and(|r| r.start == 0) {
+        ranges.push(default_range());
+    }
+    ranges.extend(old.iter().map(|r| LabelRange { start: if r.start >= at { r.start.saturating_add(count) } else { r.start }, ..r.clone() }));
+    set_page_label_ranges(doc, &ranges)
+}
+
 /// Acrobat's "Number pages": label pages `from..=to` (0-based) with `style`, `prefix` and
 /// starting number `first`; pages after `to` keep the labels they had.
 pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyle, prefix: &str, first: u32) -> Result<(), OrganizeError> {

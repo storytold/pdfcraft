@@ -2856,6 +2856,25 @@ fn number_pages_shows_in_the_viewer_and_undoes() {
     assert!(s.apply(id, Edit::NumberPages { from: 3, to: 9, style: LabelStyle::Decimal, prefix: String::new(), first: 1 }).is_err());
 }
 
+/// Inserting or duplicating pages keeps the labels of the pages already there, and undo puts the
+/// labels back as they were.
+#[test]
+fn inserted_pages_keep_the_labels_of_the_others_and_undo() {
+    let (mut s, id) = session_with(5);
+    let labels = |s: &Session| s.get(id).unwrap().info.pages.iter().map(|p| p.label.clone()).collect::<Vec<_>>();
+    use pdfcraft_organize::LabelStyle;
+    s.apply(id, Edit::NumberPages { from: 0, to: 1, style: LabelStyle::LowerRoman, prefix: String::new(), first: 1 }).unwrap();
+    s.apply(id, Edit::NumberPages { from: 2, to: 4, style: LabelStyle::Decimal, prefix: String::new(), first: 1 }).unwrap();
+    s.apply(id, Edit::InsertBlankPage { at: 2, width: 612.0, height: 792.0 }).unwrap();
+    assert_eq!(labels(&s), ["i", "ii", "iii", "1", "2", "3"]);
+    s.apply(id, Edit::DuplicatePages { pages: vec![5], at: Some(0) }).unwrap();
+    assert_eq!(labels(&s), ["1", "i", "ii", "iii", "1", "2", "3"]);
+    s.undo(id).unwrap();
+    assert_eq!(labels(&s), ["i", "ii", "iii", "1", "2", "3"]);
+    s.undo(id).unwrap();
+    assert_eq!(labels(&s), ["i", "ii", "1", "2", "3"]);
+}
+
 /// RGBA of the pixel at PDF point (x, y) on `page`, rendered at 1 px/pt (page height 300).
 fn pixel(s: &Session, id: DocId, page: usize, x: u32, y: u32) -> [u8; 4] {
     let doc = s.get(id).unwrap();

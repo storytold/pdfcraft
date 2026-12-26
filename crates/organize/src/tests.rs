@@ -2655,6 +2655,89 @@ fn deleting_pages_keeps_the_label_ranges_on_their_pages() {
     }
 }
 
+/// Six pages labelled "i, ii", "1, 2, 3", "A-1".
+fn labelled_six() -> Document {
+    use crate::{LabelRange, LabelStyle::*};
+    let mut d = flat_doc(6);
+    let ranges = [
+        LabelRange { start: 0, style: LowerRoman, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: Decimal, prefix: String::new(), first: 1 },
+        LabelRange { start: 5, style: Decimal, prefix: "A-".into(), first: 1 },
+    ];
+    crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["i", "ii", "1", "2", "3", "A-1"]);
+    d
+}
+
+/// The label of each of `pages` (in order) in `doc` now.
+fn labels_of_pages(doc: &Document, pages: &[ObjRef]) -> Vec<String> {
+    let labels = crate::page_labels(doc).unwrap();
+    let now: Vec<ObjRef> = crate::pages(doc).unwrap().iter().map(|p| p.obj).collect();
+    pages.iter().map(|p| now.iter().position(|n| n == p).and_then(|i| labels.get(i).cloned()).unwrap_or_default()).collect()
+}
+
+/// A blank page between the front matter and the body leaves the body starting at "1".
+#[test]
+fn inserting_a_blank_page_keeps_the_labels_of_the_pages_already_there() {
+    let mut d = labelled_six();
+    let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+    crate::insert_blank_page(&mut d, 2, 300.0, 400.0).unwrap();
+    assert_eq!(labels_of_pages(&d, &old), ["i", "ii", "1", "2", "3", "A-1"], "all labels now {:?}", crate::page_labels(&d).unwrap());
+}
+
+/// Insert Pages from File before the first page leaves every page already there its label.
+#[test]
+fn inserting_pages_from_a_file_keeps_the_labels_of_the_pages_already_there() {
+    let mut d = labelled_six();
+    let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+    crate::insert_file_pages(&mut d, &doc_b(), "cover", &[0], 0, FieldConflicts::Merge).unwrap();
+    assert_eq!(labels_of_pages(&d, &old), ["i", "ii", "1", "2", "3", "A-1"], "all labels now {:?}", crate::page_labels(&d).unwrap());
+}
+
+/// Inserting pages moves the label ranges with the pages they label, as deleting does: the ranges
+/// after the new pages keep their labels, and the new pages continue the range before them.
+#[test]
+fn inserting_pages_keeps_the_label_ranges_on_their_pages() {
+    for (at, expected) in [
+        (0, &["1", "i", "ii", "1", "2", "3", "A-1"][..]),
+        (2, &["i", "ii", "iii", "1", "2", "3", "A-1"]),
+        // In the middle of a range the range numbers on over the new page, as over a deleted one.
+        (3, &["i", "ii", "1", "2", "3", "4", "A-1"]),
+        (6, &["i", "ii", "1", "2", "3", "A-1", "A-2"]),
+    ] {
+        let mut d = labelled_six();
+        crate::insert_blank_page(&mut d, at, 300.0, 400.0).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), expected, "after a blank page at {at}");
+        assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), expected, "reopened after a blank page at {at}");
+    }
+    for (at, expected) in [
+        (0, &["1", "2", "i", "ii", "1", "2", "3", "A-1"][..]),
+        (2, &["i", "ii", "iii", "iv", "1", "2", "3", "A-1"]),
+        (99, &["i", "ii", "1", "2", "3", "A-1", "A-2", "A-3"]),
+    ] {
+        let mut d = labelled_six();
+        crate::insert_file_pages(&mut d, &doc_b(), "b", &[0, 1], at, FieldConflicts::Merge).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), expected, "after inserting a file at {at}");
+    }
+    let mut d = labelled_six();
+    crate::duplicate_pages(&mut d, &[0, 1], None).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["i", "ii", "iii", "iv", "1", "2", "3", "A-1"]);
+    let mut d = labelled_six();
+    crate::duplicate_pages(&mut d, &[5], Some(0)).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "i", "ii", "1", "2", "3", "A-1"]);
+}
+
+/// Inserting pages into a document without page labels doesn't give it any.
+#[test]
+fn inserting_pages_adds_no_labels_to_a_document_without_them() {
+    let mut d = flat_doc(3);
+    crate::insert_blank_page(&mut d, 0, 300.0, 400.0).unwrap();
+    crate::insert_file_pages(&mut d, &doc_b(), "b", &[0], 1, FieldConflicts::Merge).unwrap();
+    crate::duplicate_pages(&mut d, &[0], Some(0)).unwrap();
+    assert!(d.get(d.root().unwrap()).as_dict().unwrap().get(b"PageLabels").is_none());
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "2", "3", "4", "5", "6"]);
+}
+
 #[test]
 fn extracting_splitting_and_combining_preserve_page_labels() {
     use crate::{

@@ -734,6 +734,7 @@ pub fn insert_blank_page(doc: &mut Document, at: usize, width: f64, height: f64)
     let at = at.min(all.len());
     all.insert(at, (r, Dict::new()));
     rebuild(doc, &all)?;
+    labels::shift_for_inserted(doc, at, 1)?;
     Ok(r)
 }
 
