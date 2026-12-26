@@ -1,7 +1,8 @@
 // Written for pdfcraft; no pdfcer counterpart.
 //! A bound on how many elements `<use>` references expand an SVG to, checked before usvg builds
 //! the tree: ten levels of ten uses each are a few hundred bytes of text and 10^10 nodes. It runs
-//! after the bounded preflight; its own XML node limit is a second guard, not the first.
+//! after the bounded preflight, which is what limits entity expansion; DTDs are allowed here as
+//! there, and its own XML node limit is a second guard, not the first.
 
 use std::collections::{HashMap, HashSet};
 
@@ -17,7 +18,7 @@ pub(super) const MAX_EXPANDED: u64 = 2_000_000;
 /// Refuse `text` when following `<use>` references makes more than [`MAX_EXPANDED`] elements, or
 /// when the XML itself has more than `xml_nodes` nodes (so the tree is never built past that).
 pub(super) fn check(text: &str, xml_nodes: u32) -> Result<(), SvgImportError> {
-    let options = ParsingOptions { nodes_limit: xml_nodes, ..ParsingOptions::default() };
+    let options = ParsingOptions { allow_dtd: true, nodes_limit: xml_nodes, ..ParsingOptions::default() };
     let xml = Document::parse_with_options(text, options).map_err(|e| SvgImportError::Svg(e.to_string()))?;
     // The first element with an id is the one a reference finds, as in usvg.
     let mut ids: HashMap<&str, Node> = HashMap::new();
@@ -62,7 +63,9 @@ impl<'a, 'i> Walk<'a, 'i> {
             // As usvg: the unprefixed `href` wins over `xlink:href`, whatever their order.
             let href_in = |ns: Option<&str>| node.attributes().find(|a| a.name() == "href" && a.namespace() == ns).map(|a| a.value());
             let href = href_in(None).or_else(|| href_in(Some(XLINK)));
-            if let Some(target) = href.and_then(|h| h.trim().strip_prefix('#')).and_then(|id| self.ids.get(id).copied()) {
+            // The id as usvg reads it: only an ASCII space ends it, so a tab belongs to the id.
+            let id = href.and_then(|h| svgtypes::IRI::from_str(h).ok());
+            if let Some(target) = id.and_then(|iri| self.ids.get(iri.0).copied()) {
                 total = total.saturating_add(self.size(target, depth.saturating_add(1))?);
             }
         }

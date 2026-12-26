@@ -13,7 +13,7 @@ use crate::ImportedSvg;
 /// after `/Rotate` and `/UserUnit`); the drawing is scaled to fill it. `None` centres the drawing
 /// at its natural size, shrunk to fit inside 80% of the page. Returns the box used.
 ///
-/// A page that cannot take content on top (see [`pdfcraft_edit::stamp`]) is refused with the
+/// A page that cannot take content on top (see [`pdfcraft_edit::stamp_content_only`]) is refused with the
 /// document unchanged.
 pub fn place_svg(doc: &mut Document, page: usize, rect: Option<[f64; 4]>, svg: &ImportedSvg) -> Result<[f64; 4], EditError> {
     let pages = pdfcraft_model::pages(doc);
@@ -32,7 +32,7 @@ pub fn place_svg(doc: &mut Document, page: usize, rect: Option<[f64; 4]>, svg: &
     let name = free_name(doc, &target.dict);
     let [a, b, c, d, e, f] = cm;
     let content = format!("q\n{a} {b} {c} {d} {e} {f} cm\n/{name} Do\nQ\n");
-    pdfcraft_edit::stamp(doc, page, "PCSvg", content.into_bytes())?;
+    pdfcraft_edit::stamp_content_only(doc, page, "PCSvg", content.into_bytes())?;
     let form = svg.add_to(doc);
     register(doc, page, &name, form)?;
     Ok(rect)

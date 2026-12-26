@@ -6928,6 +6928,7 @@ dependencies = [
  "pdfcraft-cos",
  "pdfcraft-edit",
  "pdfcraft-model",
+ "svgtypes 0.16.2",
  "thiserror 2.0.21",
 ]
 

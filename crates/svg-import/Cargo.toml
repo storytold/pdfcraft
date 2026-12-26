@@ -15,3 +15,5 @@ pdfcraft-model = { workspace = true }
 # The bounded SVG parser every Craft app shares; usvg comes from its re-export.
 craft-svg = { workspace = true, features = ["tree-core"] }
 thiserror = { workspace = true }
+# The IRI parse usvg resolves `use` targets with (the version usvg's own dependency resolves to).
+svgtypes = { workspace = true }
