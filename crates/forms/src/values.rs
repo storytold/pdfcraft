@@ -19,14 +19,15 @@ pub fn set_value_with(doc: &mut Document, name: &str, value: &FieldValue, script
         return Err(FormError::NoForm);
     }
     let named: Vec<usize> = all.iter().enumerate().filter(|(_, f)| f.name == name).map(|(i, _)| i).collect();
-    fill(doc, &all, &named, name, value, scripts)?;
+    fill(doc, &all, &named, name, value, scripts, &mut Vec::new())?;
     recalculate_with(doc, scripts)?;
     Ok(())
 }
 
-/// Fill several fields, as [`set_value`] fills each in turn, but reading the form once and
-/// recalculating once, after the last value. Filling fields one by one reads the whole form twice
-/// per field, which takes minutes on a form with thousands of fields.
+/// Fill several fields, as [`set_value`] fills each in turn, but reading the form once (and again
+/// only before a field that an earlier value wrote, or a field under one) and recalculating once,
+/// after the last value. Filling fields one by one reads the whole form twice per field, which
+/// takes minutes on a form with thousands of fields.
 ///
 /// Returns each value's result, in order. The outer `Err` is the recalculation failing, after
 /// which, as with [`set_value`], no value counts as filled (though each was written).
@@ -35,6 +36,11 @@ pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result
     let mut form = NamedFields::read(doc);
     // The field objects this batch wrote since the form was last read.
     let mut written = std::collections::HashSet::new();
+    // The fields under those in `written`, which inherit what they leave out from them.
+    let mut inheriting = std::collections::HashSet::new();
+    // Set when the fields under a write could not all be named (a kid listed twice, or a tree
+    // deeper than the walk follows): the next value then rereads the form, as one by one would.
+    let mut stale = false;
     let mut results = Vec::with_capacity(values.len());
     let mut filled = false;
     for (name, value) in values {
@@ -42,15 +48,24 @@ pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result
             results.push(Err(FormError::NoForm));
             continue;
         }
-        // A field written earlier in the batch (named twice, or a twin's name) is read again,
-        // so this write starts from what the earlier one left, as it would one by one.
-        if form.objs(name).any(|o| written.contains(&o)) {
+        // A field written earlier in the batch (named twice, or a twin's name), or one that
+        // inherits from a field written earlier (ISO 32000-2 §12.7.4.1, Table 226), is read
+        // again, so this write starts from what the earlier one left, as it would one by one.
+        if stale || form.objs(name).any(|o| written.contains(&o) || inheriting.contains(&o)) {
             form = NamedFields::read(doc);
             written.clear();
+            inheriting.clear();
+            stale = false;
         }
         let named = form.named(name);
-        let result = fill(doc, &form.all, named, name, value, &mut scripts);
-        written.extend(form.objs(name));
+        // Besides the fields of the name, a radio value is written to the fields listing them.
+        let mut wrote: Vec<ObjRef> = form.objs(name).collect();
+        let result = fill(doc, &form.all, named, name, value, &mut scripts, &mut wrote);
+        for o in wrote {
+            if written.insert(o) && !fields_below(doc, o, &mut inheriting) {
+                stale = true;
+            }
+        }
         filled |= result.is_ok();
         results.push(result);
     }
@@ -58,6 +73,34 @@ pub fn set_values(doc: &mut Document, values: &[(String, FieldValue)]) -> Result
         recalculate_with(doc, &mut scripts)?;
     }
     Ok(results)
+}
+
+/// Add to `out` the fields below `field` in the field tree: the kids with a `/T` in its `/Kids`,
+/// and theirs, at most 64 levels down. The form reader passes a field's inheritable entries down
+/// this path, whether or not a kid names the field as its `/Parent`.
+///
+/// Returns false when that may have missed some: a kid reached twice (listed under two fields, or
+/// in a cycle) or a field with kids 64 levels down. The field hierarchy is a tree (ISO 32000-2
+/// §12.7.4.1), so this is a malformed file, and the caller reads the form again instead.
+fn fields_below(doc: &Document, field: ObjRef, out: &mut std::collections::HashSet<ObjRef>) -> bool {
+    let mut seen = std::collections::HashSet::from([field]);
+    let mut stack = vec![(field, 0usize)];
+    while let Some((r, depth)) = stack.pop() {
+        let Some(kids) = doc.get(r).as_dict().and_then(|d| d.get(b"Kids").map(|k| doc.resolve(k))).and_then(|k| k.as_array().cloned()) else {
+            continue;
+        };
+        for k in kids.iter().filter_map(Object::as_ref) {
+            if !doc.get(k).as_dict().is_some_and(|kd| kd.contains(b"T")) {
+                continue;
+            }
+            if depth >= 64 || !seen.insert(k) {
+                return false;
+            }
+            out.insert(k);
+            stack.push((k, depth + 1));
+        }
+    }
+    true
 }
 
 /// The form's fields, with the positions of each fully qualified name in them (in field order).
@@ -88,7 +131,17 @@ impl NamedFields {
 
 /// Write `value` into the field `name`, without recalculating: `named` are the positions in
 /// `all` (the form as read before this write) of the fields with that name, in field order.
-fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &FieldValue, scripts: &mut dyn Scripts) -> Result<(), FormError> {
+///
+/// The fields listing a radio field of the name, which take its value too, are added to `wrote`.
+fn fill(
+    doc: &mut Document,
+    all: &[Field],
+    named: &[usize],
+    name: &str,
+    value: &FieldValue,
+    scripts: &mut dyn Scripts,
+    wrote: &mut Vec<ObjRef>,
+) -> Result<(), FormError> {
     let mut same = named.iter().filter_map(|&i| all.get(i));
     let first = same.clone().next().ok_or_else(|| FormError::NoSuchField(name.into()))?;
     // Fields with the same fully qualified name are one field (ISO 32000-2 §12.7.4.2), so a radio
@@ -127,6 +180,7 @@ fn fill(doc: &mut Document, all: &[Field], named: &[usize], name: &str, value: &
         if let Some(v) = doc.get(f.obj).as_dict().and_then(|d| d.get(b"V").cloned()) {
             for p in listing_fields_named(doc, name, &objs) {
                 doc.update_dict(p, |d| d.set(b"V".to_vec(), v.clone()))?;
+                wrote.push(p);
             }
         }
     }

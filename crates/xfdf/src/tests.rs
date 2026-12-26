@@ -716,6 +716,89 @@ startxref
     assert_eq!(doc.get(f.obj).as_dict().unwrap().name(b"V"), Some(&b"B "[..]));
 }
 
+/// Importing values into a large form reads the form a fixed number of times, not once or twice per
+/// value (PDFBOX-4410: 3,523 fields took minutes). A read-only field still takes its value and
+/// stays read-only.
+#[test]
+fn importing_many_values_reads_the_form_a_fixed_number_of_times() {
+    let n: u32 = 60;
+    let kids: Vec<String> = (0..n).map(|i| format!("{} 0 R", i + 5)).collect();
+    let mut objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        format!("<< /Type /Page /Parent 2 0 R /Annots [{}] >>", kids.join(" ")),
+        format!("<< /Fields [{}] /DA (/Helv 10 Tf 0 g) >>", kids.join(" ")),
+    ];
+    for i in 0..n {
+        let ff = if i == 0 { " /Ff 1" } else { "" };
+        objs.push(format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (f{i}){ff} /Rect [50 {y} 250 {top}] /P 3 0 R >>",
+            y = 10 * i,
+            top = 10 * i + 10
+        ));
+    }
+    let mut out = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(
+            format!(
+                "{} 0 obj
+{o}
+endobj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+    }
+    let xref = out.len();
+    out.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        out.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    out.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    let mut doc = Document::open(Arc::new(out)).unwrap();
+    let body: String = (0..n).map(|i| format!("<field name=\"f{i}\"><value>v{i}</value></field>")).collect();
+    let xfdf = format!("<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields>{body}</fields></xfdf>");
+    let before = pdfcraft_forms::form_reads_on_this_thread();
+    let report = import(&mut doc, xfdf.as_bytes()).unwrap();
+    let reads = pdfcraft_forms::form_reads_on_this_thread() - before;
+    assert_eq!(report.fields, n as usize, "{report:?}");
+    assert!(reads <= 4, "{reads} readings of the form for {n} values");
+    let all = fields(&doc);
+    assert!(all.iter().all(|f| f.value == [format!("v{}", &f.name[1..])]));
+    assert!(all.iter().find(|f| f.name == "f0").unwrap().read_only(), "the read-only field took its value and stays read-only");
+}
+
 /// Who each comment replies to, by name, with its review state.
 fn threads(doc: &Document) -> Vec<(Option<String>, Option<String>, Option<String>)> {
     summaries(doc).into_iter().map(|s| (s.name, s.in_reply_to, s.state)).collect()
@@ -3307,4 +3390,113 @@ fn a_check_box_group_value_selects_its_own_box_on_import() {
         let report = import(&mut dst, &data);
         assert_eq!(values(&dst), values(&src), "{format}: {report:?}: {}", String::from_utf8_lossy(&data));
     }
+}
+
+/// A document of `objs`, numbered from 1 (the first is the catalog).
+fn numbered_objects<S: AsRef<str>>(objs: &[S]) -> Document {
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{}\nendobj\n", i + 1, o.as_ref()).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    Document::open(Arc::new(out)).unwrap()
+}
+
+/// Import the XFDF fields `body` into `doc`, and check that one value was taken and `kid` refused,
+/// keeping the `Yes` it inherits.
+fn assert_kid_clear_refused(mut doc: Document, body: &str, kid: &str) {
+    let xfdf = format!("<?xml version=\"1.0\"?><xfdf xmlns=\"http://ns.adobe.com/xfdf/\"><fields>{body}</fields></xfdf>");
+    let report = import(&mut doc, xfdf.as_bytes()).unwrap();
+    let all = fields(&doc);
+    let f = all.iter().find(|f| f.name == kid).unwrap_or_else(|| panic!("{kid}: {all:?}"));
+    assert_eq!((report.fields, report.rejected.clone()), (1, vec![kid.to_string()]), "{kid}: {report:?}");
+    assert_eq!(f.value, ["Yes"], "{kid}: the kid keeps the value it inherits");
+}
+
+/// A radio field `p` (NoToggleToOff) with a widget of its own and a named kid `c` in its `/Kids`
+/// that has no `/V`, so `c` inherits `p`'s value (ISO 32000-2 §12.7.4.1, Table 226). The kid
+/// names `p` as its `/Parent` (`p.c`), names no parent (`c`), or names another field (`q.c`): the
+/// form reader passes `p`'s entries down its `/Kids` in each case. Data that turns `p` on and then
+/// clears the kid is filled as one value at a time fills it: the clear sees the value `p` just took
+/// and is refused, rather than checked against the form as read before the import.
+#[test]
+fn a_kid_sees_the_value_an_earlier_import_gave_its_parent() {
+    let cases = [
+        ("/Parent 4 0 R", "p.c", r#"<field name="p"><value>Yes</value><field name="c"><value>Off</value></field></field>"#),
+        ("", "c", r#"<field name="p"><value>Yes</value></field><field name="c"><value>Off</value></field>"#),
+        ("/Parent 9 0 R", "q.c", r#"<field name="p"><value>Yes</value></field><field name="q"><field name="c"><value>Off</value></field></field>"#),
+    ];
+    for (parent, kid, data) in cases {
+        let doc = numbered_objects(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R] >>".into(),
+            "<< /FT /Btn /Ff 49152 /T (p) /Kids [5 0 R 6 0 R] >>".into(),
+            "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 100 36 116] /P 3 0 R /AS /Off /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>"
+                .into(),
+            format!("<< /T (c) {parent} /Kids [7 0 R] >>"),
+            "<< /Type /Annot /Subtype /Widget /Parent 6 0 R /Rect [60 100 76 116] /P 3 0 R /AS /Off /AP << /N << /Yes 8 0 R /Off 8 0 R >> >> >>"
+                .into(),
+            "<< /Length 0 >>\nstream\n\nendstream".into(),
+            "<< /T (q) >>".into(),
+        ]);
+        assert_kid_clear_refused(doc, data, kid);
+    }
+}
+
+/// A field `p` lists the radio field `p` (which names no `/Parent`, so shares its name) and a kid
+/// `p.c` with no `/V`; `p` is NoToggleToOff. Filling the radio field writes its value to the
+/// listing field too (§12.7.4.2), which `p.c` inherits: clearing `p.c` afterwards is refused, as
+/// one value at a time refuses it.
+#[test]
+fn a_kid_sees_the_value_an_import_gave_the_field_listing_a_radio_field() {
+    let doc = numbered_objects(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 8 0 R] >>",
+        "<< /FT /Btn /Ff 49152 /T (p) /Kids [5 0 R 7 0 R] >>",
+        "<< /FT /Btn /Ff 49152 /T (p) /Kids [6 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 100 36 116] /P 3 0 R /AS /Off /AP << /N << /Yes 9 0 R /Off 9 0 R >> >> >>",
+        "<< /T (c) /Parent 4 0 R /Kids [8 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /Parent 7 0 R /Rect [60 100 76 116] /P 3 0 R /AS /Off /AP << /N << /Yes 9 0 R /Off 9 0 R >> >> >>",
+        "<< /Length 0 >>\nstream\n\nendstream",
+    ]);
+    assert_kid_clear_refused(doc, r#"<field name="p"><value>Yes</value><field name="c"><value>Off</value></field></field>"#, "p.c");
+}
+
+/// A kid `x` listed under two fields (a malformed tree): through `s`, two levels under the radio
+/// field `w`, and at the end of a chain of 63 fields under `w`, which reaches it 64 levels down.
+/// `x`'s kid `y` (NoToggleToOff, no `/V`) inherits `w`'s value. Data that turns `w` on and then
+/// clears `y` is filled as one value at a time fills it: the clear is refused.
+#[test]
+fn a_kid_listed_twice_still_sees_the_value_an_earlier_import_gave() {
+    // 4 w, 5 w's widget, 6 s, 7 x, 8 y, 9 y's widget, 10 the empty stream, 11 on the chain.
+    let chain = 63;
+    let mut objs = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 200] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 9 0 R] >>".into(),
+        "<< /FT /Btn /Ff 49152 /T (w) /Kids [6 0 R 11 0 R 5 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 4 0 R /Rect [20 100 36 116] /P 3 0 R /AS /Off /AP << /N << /Yes 10 0 R /Off 10 0 R >> >> >>".into(),
+        "<< /T (s) /Parent 4 0 R /Kids [7 0 R] >>".into(),
+        "<< /T (x) /Parent 6 0 R /Kids [8 0 R] >>".into(),
+        "<< /T (y) /Parent 7 0 R /Kids [9 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /Parent 8 0 R /Rect [60 100 76 116] /P 3 0 R /AS /Off /AP << /N << /Yes 10 0 R /Off 10 0 R >> >> >>".into(),
+        "<< /Length 0 >>\nstream\n\nendstream".into(),
+    ];
+    for i in 0..chain {
+        let me = 11 + i;
+        let parent = if i == 0 { 4 } else { me - 1 };
+        let next = if i + 1 == chain { 7 } else { me + 1 };
+        objs.push(format!("<< /T (c{i}) /Parent {parent} 0 R /Kids [{next} 0 R] >>"));
+    }
+    let data = r#"<field name="w"><value>Yes</value></field><field name="w.s.x.y"><value>Off</value></field>"#;
+    assert_kid_clear_refused(numbered_objects(&objs), data, "w.s.x.y");
 }
