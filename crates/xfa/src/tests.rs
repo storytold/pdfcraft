@@ -574,6 +574,55 @@ fn embedded_text_shows_each_instances_data() {
 }
 
 #[test]
+fn default_ui_uses_the_declared_template_value_type() {
+    let image = base64::Engine::encode(&base64::engine::general_purpose::STANDARD, TINY_GIF);
+    let xml = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+ <subform name="form" layout="tb">
+  <field name="amount" w="2in" h="20pt"><ui><defaultUi/></ui><value><decimal>1.5</decimal></value></field>
+  <field name="day" w="2in" h="20pt"><ui><defaultUi/><picture>date{{YYYY-MM-DD}}</picture></ui><value><date>2026-03-01</date></value></field>
+  <field name="clock" w="2in" h="20pt"><ui><defaultUi/><picture>time{{HH:MM:SS}}</picture></ui><value><time>13:14:15</time></value></field>
+  <field name="flag" w="2in" h="20pt"><ui><defaultUi/></ui><value><boolean>1</boolean></value></field>
+  <field name="off" w="2in" h="20pt"><ui><defaultUi/></ui><value><boolean>0</boolean></value></field>
+  <field name="photo" w="2in" h="30pt"><ui><defaultUi/></ui><value><image contentType="image/gif">{image}</image></value></field>
+  <field name="word" w="2in" h="20pt"><ui><defaultUi/></ui><value><text>hello</text></value></field>
+  <field name="explicit" w="2in" h="20pt"><ui><textEdit/></ui><value><boolean>1</boolean></value></field>
+  <field name="untyped" w="2in" h="20pt"><ui><defaultUi/></ui></field>
+  <field name="timestamp" w="2in" h="20pt"><ui><defaultUi/></ui><value><dateTime>2026-03-01T13:14:15</dateTime></value></field>
+ </subform>
+</template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><amount>2.5</amount><untyped>data</untyped></form></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+    );
+    let (tpl, _) = parse(&xml).unwrap();
+    let Node::Field(amount) = &tpl.root.children[0] else { panic!("expected a field") };
+    assert_eq!(amount.ui, Ui::NumericEdit);
+    assert!(amount.numeric);
+    let form = layout_xml(&xml).unwrap();
+    let w = widgets(&form.pages[0]);
+    let get = |name| w.iter().find(|widget| widget.name == name).unwrap();
+    assert_eq!(get("amount").value.as_deref(), Some("2.5"));
+    assert!(matches!(get("day").kind, WidgetKind::Date(_)));
+    assert_eq!(get("day").value.as_deref(), Some("2026-03-01"));
+    assert!(matches!(get("clock").kind, WidgetKind::Time(_)));
+    assert_eq!(get("clock").value.as_deref(), Some("13:14:15"));
+    assert!(matches!(&get("flag").kind, WidgetKind::CheckBox { on, .. } if on == "1"));
+    assert_eq!(get("flag").value.as_deref(), Some("1"));
+    assert_eq!(get("flag").items, ["1", "0"]);
+    assert!(matches!(get("off").kind, WidgetKind::CheckBox { .. }));
+    assert_eq!(get("off").value, None);
+    assert_eq!(get("photo").kind, WidgetKind::Image);
+    assert!(form.pages[0].items.iter().any(|i| matches!(i, Item::Image { data, .. } if data.as_ref() == TINY_GIF)));
+    assert_eq!(get("word").value.as_deref(), Some("hello"));
+    assert_eq!(get("explicit").kind, WidgetKind::Text);
+    assert_eq!(get("untyped").value.as_deref(), Some("data"));
+    assert_eq!(get("timestamp").value.as_deref(), Some("2026-03-01T13:14:15"));
+    assert!(form.warnings.iter().any(|w| w.contains("defaultUi") && w.contains("untyped")), "{:?}", form.warnings);
+    assert!(form.warnings.iter().any(|w| w.contains("defaultUi") && w.contains("timestamp")), "{:?}", form.warnings);
+}
+
+#[test]
 fn the_template_parses_with_fonts_captions_and_rich_text() {
     let (tpl, warnings) = parse(&template(2)).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");

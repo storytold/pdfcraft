@@ -835,8 +835,30 @@ fn parse_items(n: XmlNode, warnings: &mut Vec<String>) -> (Vec<String>, Vec<Stri
 fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let ui = child(n, "ui");
     let ui_el = ui.and_then(|u| u.children().find(|c| c.is_element() && c.tag_name().name() != "extras" && c.tag_name().name() != "picture"));
+    let value_el = child(n, "value");
+    let default_ui = ui_el.is_some_and(|e| e.tag_name().name() == "defaultUi");
     let kind = match ui_el.map(|e| e.tag_name().name()) {
         None | Some("textEdit") => Ui::TextEdit,
+        // XFA 3.3 pp. 490–491, 673: defaultUi delegates the widget to the value type.
+        Some("defaultUi") => {
+            let value_type = value_el.and_then(|v| v.children().find(|c| c.is_element())).map(|c| c.tag_name().name());
+            match value_type {
+                Some("boolean") => Ui::CheckButton,
+                Some("decimal" | "float" | "integer") => Ui::NumericEdit,
+                Some("date" | "time") => Ui::DateTimeEdit,
+                Some("image") => Ui::ImageEdit,
+                Some("text" | "exData") => Ui::TextEdit,
+                _ => {
+                    // Bound-data content types can change at run time, and the date/time widget
+                    // currently supports separate dates and times, not a combined timestamp.
+                    if warnings.len() < 100 {
+                        let name = n.attribute("name").unwrap_or("an unnamed field");
+                        warnings.push(format!("{name}: defaultUi has no supported declared value type; it uses text editing"));
+                    }
+                    Ui::TextEdit
+                }
+            }
+        }
         Some("numericEdit") => Ui::NumericEdit,
         Some("dateTimeEdit") => Ui::DateTimeEdit,
         Some("checkButton") => Ui::CheckButton,
@@ -848,7 +870,6 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
         Some("passwordEdit") => Ui::PasswordEdit,
         Some(_) => Ui::Unknown,
     };
-    let value_el = child(n, "value");
     let max_chars = value_el
         .and_then(|v| child(v, "text"))
         .and_then(|t| t.attribute("maxChars"))
@@ -861,7 +882,11 @@ fn parse_field(n: XmlNode, warnings: &mut Vec<String>) -> Field {
     let numeric = matches!(kind, Ui::NumericEdit)
         || value_el.is_some_and(|v| v.children().any(|c| c.is_element() && matches!(c.tag_name().name(), "decimal" | "integer" | "float")));
     let time = value_el.is_some_and(|v| v.children().any(|c| c.is_element() && c.tag_name().name() == "time"));
-    let (items, item_values) = parse_items(n, warnings);
+    let (mut items, item_values) = parse_items(n, warnings);
+    if default_ui && kind == Ui::CheckButton && items.is_empty() {
+        // The canonical boolean representation is 1/0, including in the data written on edit.
+        items = vec!["1".into(), "0".into()];
+    }
     let choice = match (kind == Ui::ChoiceList, ui_el) {
         (true, Some(e)) => {
             let open = e.attribute("open").unwrap_or("onEntry");
