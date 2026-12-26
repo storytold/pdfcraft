@@ -98,7 +98,16 @@ fn keeps_others(before: &Document, after: &Document, layer: ObjRef, edit: &Layer
             // The edited layer is held to what readers would recommend for it, not to being listed.
             let said = |doc: &Document, listed: bool| if listed { recommendation(doc, layer, category, &key) } else { OutputState::WhenVisible };
             let changed = |g: &ObjRef| {
-                if *g == layer { said(before, was.contains(g)) != said(after, now.contains(g)) } else { was.contains(g) != now.contains(g) }
+                if *g != layer {
+                    return was.contains(g) != now.contains(g);
+                }
+                // A state the edit itself changes is meant to change.
+                let own = match &category[..] {
+                    b"Print" => edit.print.is_some(),
+                    b"Export" => edit.export.is_some(),
+                    _ => edit.visible.is_some(),
+                };
+                !own && said(before, was.contains(g)) != said(after, now.contains(g))
             };
             if was.iter().chain(now.iter()).filter(others).any(changed) {
                 return Err(LayerError::OutputBeyondReaders(event));

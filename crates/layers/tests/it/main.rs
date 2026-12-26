@@ -842,6 +842,20 @@ fn an_export_edit_is_still_refused_when_a_print_state_would_become_readable() {
 }
 
 #[test]
+fn an_export_edit_is_not_refused_for_the_export_state_it_changes_itself() {
+    let (mut doc, l) = layered(&["Walls", "Doors"], Dict::new(), true);
+    let mut usage = Dict::new();
+    let mut export = Dict::new();
+    export.set("ExportState", Object::name("OFF"));
+    usage.set("Export", Object::Dict(export));
+    set_usage(&mut doc, l[0], Object::Dict(usage));
+    // A Print event that also reads the Export category lists the layer, and the edit changes its state.
+    set_config(&mut doc, "AS", Object::Array(vec![usage_application("Print", "Export", l[0])]));
+    let result = set_properties(&mut doc, l[0], &LayerEdit { export: Some(OutputState::WhenVisible), ..edit() });
+    assert_eq!(result, Ok(()), "the export state is what the edit was asked to change");
+}
+
+#[test]
 fn a_layer_an_application_of_its_own_lists_is_not_added_to_the_others() {
     let (mut doc, l) = layered(&["Walls", "Doors", "Filler"], Dict::new(), true);
     view_state_off(&mut doc, l[1]);
