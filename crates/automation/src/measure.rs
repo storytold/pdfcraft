@@ -2,9 +2,42 @@
 use crate::{Args, Automation, Result, ToolError, failed};
 use pdfcraft_engine::{
     Edit, Style,
-    measure::{self, Kind, NewMeasurement, PageUnit, Scale},
+    measure::{self, Kind, NewMeasurement, PageUnit, Scale, length::parse_length},
 };
 use serde_json::{Value, json};
+
+/// The real-world `distance` and the scale's unit. A number is in `unit` (inches by default);
+/// text is read as a drawing writes it (`55 5/8"`, `4'-7 1/2"`, `1200mm`), and a unit it names
+/// becomes the scale's unit unless `unit` names a different one.
+fn real_distance(a: &Args) -> Result<(Option<f64>, String)> {
+    let unit = a.opt_str("unit")?;
+    let Some(text) = a.get("distance").and_then(Value::as_str) else {
+        return Ok((a.opt_num("distance")?, unit.unwrap_or("in").into()));
+    };
+    let typed = parse_length(text).map_err(failed)?;
+    match (typed.unit.map(|u| u.label()), unit) {
+        (Some(named), Some(given)) if !named.eq_ignore_ascii_case(given.trim()) => {
+            Err(failed(format!("distance {text:?} is in {named} but unit is {given}; pass one or make them agree")))
+        }
+        (Some(named), _) => Ok((Some(typed.value), named.into())),
+        (None, given) => Ok((Some(typed.value), given.unwrap_or("in").into())),
+    }
+}
+
+/// A fitted circle in the page coordinates the caller's points are in (top-left origin, y down,
+/// as displayed), like the points `measure_list` returns (#9393): the fit runs in PDF user space,
+/// where y points up and the crop box, `/Rotate` and `/UserUnit` are not applied. The page's
+/// transform is a turn and a uniform scale, so the radius and residual scale by its length factor.
+fn circle_to_view(doc: &pdfcraft_engine::Document, page: usize, circle: &mut Option<measure::circle::Circle>) -> Result<()> {
+    let Some(c) = circle.as_mut() else { return Ok(()) };
+    let origin = doc.measurement_to_view(page, [0.0, 0.0]).map_err(failed)?;
+    let unit = doc.measurement_to_view(page, [1.0, 0.0]).map_err(failed)?;
+    let factor = measure::distance(origin, unit);
+    c.center = doc.measurement_to_view(page, c.center).map_err(failed)?;
+    c.radius *= factor;
+    c.residual *= factor;
+    Ok(())
+}
 
 impl Automation {
     fn measurement_points(&self, a: &Args) -> Result<(usize, Vec<measure::Point>)> {
@@ -42,10 +75,12 @@ impl Automation {
     }
     pub(crate) fn measurement_info(&self, a: &Args) -> Result<Value> {
         let (page, points) = self.measurement_points(a)?;
-        let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance")).ok_or_else(|| failed("type must be distance, perimeter or area"))?;
+        let kind = Kind::from_name(a.opt_str("type")?.unwrap_or("distance"))
+            .ok_or_else(|| failed("type must be distance, perimeter, area, angle, radius or diameter"))?;
         let at = points.first().copied().ok_or_else(|| failed("measurement needs points"))?;
         let scale = self.doc(a)?.measurement_scale(page, at).map_err(failed)?;
-        let reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        let mut reading = measure::reading(kind, &points, &scale).map_err(failed)?;
+        circle_to_view(self.doc(a)?, page, &mut reading.circle)?;
         Ok(json!({"reading":reading,"scale":scale}))
     }
     pub(crate) fn measurement_list(&self, a: &Args) -> Result<Value> {
@@ -67,7 +102,10 @@ impl Automation {
             .iter()
             .filter(|m| only.is_none_or(|p| m.page == p))
             .map(|m| -> Result<Value> {
+                let mut reading = m.reading.clone();
+                circle_to_view(doc, m.page, &mut reading.circle)?;
                 let mut v = json!(m);
+                v["reading"] = json!(reading);
                 v["page"] = json!(m.page + 1);
                 v["index"] = json!(m.index + 1);
                 let points = m.points.iter().map(|p| doc.measurement_to_view(m.page, *p).map_err(failed)).collect::<Result<Vec<_>>>()?;
@@ -87,7 +125,8 @@ impl Automation {
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages.get(page).ok_or_else(|| failed("no such page"))?.clone();
         let precision = u8::try_from(a.opt_int("precision")?.unwrap_or(2)).map_err(|_| failed("precision must be between 0 and 6"))?;
-        let unit = a.opt_str("unit")?.unwrap_or("in");
+        let (real, unit) = real_distance(a)?;
+        let unit = unit.as_str();
         if ["points", "units_per_point", "page_distance"].iter().filter(|k| a.get(k).is_some()).count() > 1 {
             return Err(failed("pass one of calibration points, units_per_point or page_distance"));
         }
@@ -99,8 +138,12 @@ impl Automation {
             let [from, to] = points.as_slice() else {
                 return Err(failed("scale calibration needs exactly two points"));
             };
-            let length = a.opt_num("distance")?.ok_or_else(|| failed("calibration needs a real-world distance"))?;
-            Scale::calibrate(*from, *to, length, unit, precision).map_err(failed)?
+            let length = real.ok_or_else(|| failed("calibration needs a real-world distance"))?;
+            // The factor is per user-space unit; the ratio is worded per display point, which
+            // spans `1 / UserUnit` of them.
+            let scale = Scale::calibrate(*from, *to, length, unit, precision).map_err(failed)?;
+            let per_point = scale.x / self.doc(a)?.page_user_unit(page);
+            scale.worded_per_point(per_point).map_err(failed)?
         } else if let Some(page_distance) = a.opt_num("page_distance")? {
             // A ratio, "page_distance page_unit on the page = distance unit"; the page unit
             // defaults to the real-world one, as "1:50" means 1 mm = 50 mm.
@@ -108,7 +151,7 @@ impl Automation {
                 Some(u) => PageUnit::from_label(u).ok_or_else(|| failed("page_unit must be pt, in, mm or cm"))?,
                 None => PageUnit::from_label(unit).ok_or_else(|| failed("pass page_unit (pt, in, mm or cm) when unit is not one of them"))?,
             };
-            let length = a.opt_num("distance")?.ok_or_else(|| failed("a scale ratio needs the real-world distance"))?;
+            let length = real.ok_or_else(|| failed("a scale ratio needs the real-world distance"))?;
             let from = self.doc(a)?.measurement_to_user(page, [0.0, 0.0]).map_err(failed)?;
             let to = self.doc(a)?.measurement_to_user(page, [1.0, 0.0]).map_err(failed)?;
             Scale::ratio(from, to, page_distance, page_unit, length, unit, precision).map_err(failed)?
@@ -116,7 +159,7 @@ impl Automation {
             {
                 let from = self.doc(a)?.measurement_to_user(page, [0.0, 0.0]).map_err(failed)?;
                 let to = self.doc(a)?.measurement_to_user(page, [1.0, 0.0]).map_err(failed)?;
-                Scale::calibrate(from, to, factor, unit, precision).map_err(failed)?
+                Scale::calibrate(from, to, factor, unit, precision).and_then(|scale| scale.worded_per_point(factor)).map_err(failed)?
             }
         } else {
             let at = a.nums::<2>("at")?.unwrap_or([0.0, 0.0]);

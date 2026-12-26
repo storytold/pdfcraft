@@ -20,7 +20,7 @@ fn scripted_harness(
     zoom: &'static str,
     out: &std::path::Path,
 ) -> (Harness<'static, PdfCraftApp>, Arc<ScriptedFiles>) {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.to_path_buf()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.to_path_buf(), file_type: None }]));
     let host = Arc::new(Host::builder(AppInfo { id: "pdfcraft", name: "PdfCraft", version: "0" }).files(files.clone()).build());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -1147,6 +1147,54 @@ fn closing_while_still_typing_in_a_field_asks_to_save() {
 }
 
 #[test]
+fn reduce_quality_chooser_keeps_form_typing() {
+    let dir = scratch("reduce-quality");
+    let out = dir.join("reduced.pdf");
+    let (mut h, files) = scripted_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec(), "150", &out);
+    click_field(&mut h, "name", 0);
+    h.event(egui::Event::Text("Typed before reducing".into()));
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Cancel").click();
+    h.run_steps(2);
+    assert!(files.requests().is_empty());
+    assert!(h.state().optimize_run.is_none());
+
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(3);
+    assert_eq!(value(&h, "name"), ["Typed before reducing"]);
+    assert_eq!(files.requests().len(), 1);
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
+fn reduce_quality_is_remembered_when_form_validation_refuses_the_run() {
+    use egui_kittest::kittest::NodeT;
+    let dir = scratch("reduce-quality-rejected");
+    let (mut h, files) = scripted_harness("order.pdf", validated_form(), "150", &dir.join("reduced.pdf"));
+    click_field(&mut h, "qty", 0);
+    h.event(egui::Event::Text("1000".into()));
+    h.run_steps(2);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print").click();
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Reduce").click();
+    h.run_steps(3);
+
+    assert!(files.requests().is_empty());
+    assert!(h.state().optimize_run.is_none());
+    assert_eq!(value(&h, "qty"), ["4"]);
+    assert!(h.execute("optimize.reduce"));
+    h.run_steps(2);
+    let print = h.get_by_role_and_label(egui::accesskit::Role::RadioButton, "Print");
+    assert_eq!(print.accesskit_node().toggled(), Some(egui::accesskit::Toggled::True));
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn close_all_saves_text_typed_in_a_tab_that_is_no_longer_active() {
     let dir = scratch("close-all");
     let out = dir.join("first.pdf");
@@ -1705,7 +1753,7 @@ fn overlay_clears_after_fresh_tiles_zoom_then_edit_and_rejected_edit() {
     h.run_steps(2);
 
     // 3. Zoom then edit: zoom to another scale, let tiles settle, then edit.
-    h.state_mut().views[0].view.zoom_step(true);
+    h.state_mut().views[0].view.zoom_step(true, &craft::behavior::canvas::ZoomScheme::PHOTOSHOP);
     crate::support::settle(&mut h);
     // The larger page can put the field above the viewport; scroll back to the page top.
     h.state_mut().views[0].view.go_to(0);
@@ -2784,4 +2832,86 @@ fn an_auto_sized_drop_downs_list_shows_its_items_at_the_fields_text_size() {
     let field = field_rect(&h, "country");
     let item = text_rect(&h, long).expect("the long item in the open list");
     assert!(item.width() <= field.width(), "the item fits as the field's value does: {} wide in a {} field", item.width(), field.width());
+}
+
+/// #9269: scrolling a field's page out of view while typing in it lets the field go; the text
+/// is committed like a click elsewhere commits it, not discarded.
+#[test]
+fn scrolling_a_field_out_of_view_while_typing_commits_the_text() {
+    let mut h = check_box_harness();
+    click_field(&mut h, "first", 0);
+    h.event(egui::Event::Text("alpha".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("first".into(), 0)));
+    assert!(value(&h, "first").is_empty(), "still a draft while typing");
+    let spot = h.state().views[0].viewport_rect().center();
+    for _ in 0..80 {
+        if h.state().views[0].page_screen_rect(0).is_none() {
+            break;
+        }
+        h.hover_at(spot);
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -200.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+    }
+    h.run_steps(6);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "page 0 scrolled out of view");
+    assert_eq!(focused(&h), None, "the field let go");
+    assert_eq!(value(&h, "first"), ["alpha"], "the text was committed, not lost");
+}
+
+/// A date draft the format refuses, scrolled out of view, is refused once and held open: the field's widget is shown
+/// again with the notice, and it is not committed (and refused) again, whether frame after frame or when the user
+/// scrolls away once more, so the view stays where the user takes it.
+#[test]
+fn a_refused_draft_scrolled_out_of_view_is_not_retried_every_frame() {
+    let mut h = check_box_harness();
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddField {
+            page: 0,
+            rect: [20.0, 100.0, 200.0, 120.0],
+            kind: pdfcraft_engine::NewField::Date,
+            name: Some("due".into())
+        },
+    ));
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::SetFieldProps {
+            name: "due".into(),
+            props: Box::new(pdfcraft_engine::FieldProps {
+                format: Some(pdfcraft_engine::form_scripts::Format::Date("mm/dd/yyyy".into())),
+                ..Default::default()
+            }),
+        }
+    ));
+    h.run_steps(4);
+    click_field(&mut h, "due", 0);
+    h.event(egui::Event::Text("12/".into()));
+    h.run_steps(3);
+    assert_eq!(focused(&h), Some(("due".into(), 0)));
+    // Move the viewport directly so this test depends on the field leaving the
+    // visible pages, independently of mouse-wheel accumulation or hover.
+    h.state_mut().views[0].go_to_page(2);
+    let mut notices = 0;
+    for _ in 0..12 {
+        h.run_steps(1);
+        notices = notices.max(card_count(&h));
+    }
+    assert_eq!(notices, 1, "one refusal was shown while the draft returned");
+    assert!(h.state().views[0].page_screen_rect(0).is_some(), "the refusal brought the field's page back, next to its notice");
+    assert_eq!(focused(&h), Some(("due".into(), 0)), "the refused draft stays open");
+    assert!(value(&h, "due").is_empty(), "the refused text was not stored");
+    // Moving away again leaves the refused draft held, without jumping back.
+    h.state_mut().views[0].go_to_page(2);
+    h.run_steps(8);
+    assert!(h.state().views[0].page_screen_rect(0).is_none(), "the view stays where the user scrolled to");
+    assert!(card_count(&h) <= 1, "no second notice: {:?}", notice(&h));
+    assert_eq!(focused(&h), Some(("due".into(), 0)), "the draft is still open");
 }
