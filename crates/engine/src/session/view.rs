@@ -360,14 +360,22 @@ impl Session {
     /// Close a document at the user's request. Return just the final XFA event's output.
     /// Internal operations that release a temporary document use `close` instead.
     pub fn close_with_scripts(&mut self, id: DocId) -> crate::js::JsOutput {
+        let out = self.close_script_output(id);
+        self.close(id);
+        out
+    }
+
+    /// Run close events on a disposable copy so a window can show their messages before
+    /// shutdown without changing the open document.
+    pub fn close_script_output(&self, id: DocId) -> crate::js::JsOutput {
         let mut out = crate::js::JsOutput::default();
         let highlight = self.field_highlight;
         let time_scale = self.xfa_time_scale.unwrap_or(1);
         if self.javascript()
-            && let Ok(doc) = self.doc_mut(id)
+            && let Some(doc) = self.get(id)
             && !doc.xfa_validation_failed
             && !doc.xfa_ran_away.load(std::sync::atomic::Ordering::Relaxed)
-            && let (Some(tpl), Some(editor)) = (&doc.xfa_template, &mut doc.editor)
+            && let (Some(tpl), Some(editor)) = (&doc.xfa_template, &doc.editor)
         {
             let mut run = crate::xfa::XfaRun {
                 page_count: doc.info.pages.len(),
@@ -380,11 +388,10 @@ impl Session {
                 relaid: false,
                 instances_removed: &mut Vec::new(),
             };
-            if let Err(e) = crate::doc_state::guard(|| crate::xfa::on_close(&mut editor.cos, tpl, &mut run)).and_then(|r| r) {
+            if let Err(e) = crate::doc_state::guard(|| crate::xfa::on_close(&mut editor.cos.clone(), tpl, &mut run)).and_then(|r| r) {
                 out.errors.push(e);
             }
         }
-        self.close(id);
         out
     }
 

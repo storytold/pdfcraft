@@ -1263,17 +1263,8 @@ impl PdfCraftApp {
             self.attachment_zones.remove(&id);
             self.attachment_tabs.remove(&id);
             self.forget_recovery(id);
-            let mut scripts = self.session.close_with_scripts(id);
-            self.js_console.log.extend(scripts.console);
-            self.js_console.log.extend(scripts.errors.iter().map(|e| format!("Error: {e}")));
-            if let Some(error) = scripts.errors.first() {
-                scripts.alerts.push(pdfcraft_engine::js::Message {
-                    text: error.clone(),
-                    icon: pdfcraft_engine::js::MessageIcon::Error,
-                    ..Default::default()
-                });
-            }
-            self.show_script_messages(scripts.alerts);
+            let scripts = self.session.close_with_scripts(id);
+            self.report_close_scripts(scripts);
         }
         self.active = match self.active {
             _ if self.views.is_empty() => None,
@@ -1282,6 +1273,19 @@ impl PdfCraftApp {
             Some(a) if a == index => self.after_close(place, index),
             other => other,
         };
+    }
+
+    pub(crate) fn report_close_scripts(&mut self, mut scripts: pdfcraft_engine::js::JsOutput) {
+        self.js_console.log.extend(scripts.console);
+        self.js_console.log.extend(scripts.errors.iter().map(|e| format!("Error: {e}")));
+        if let Some(error) = scripts.errors.first() {
+            scripts.alerts.push(pdfcraft_engine::js::Message {
+                text: error.clone(),
+                icon: pdfcraft_engine::js::MessageIcon::Error,
+                ..Default::default()
+            });
+        }
+        self.show_script_messages(scripts.alerts);
     }
 
     /// Moves the tab at `from` so it sits at `to` (#1537). The same document stays active

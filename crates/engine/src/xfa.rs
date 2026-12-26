@@ -1303,11 +1303,15 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// End the event: lay the form out if a capped relayout is owed, run the layout:ready scripts
     /// again if the form was laid out again (once: what they lay out doesn't run them a third
     /// time), write what is left, and report what the limits cut.
-    fn finish(mut self) -> Result<Changes, String> {
+    fn finish(self) -> Result<Changes, String> {
+        self.finish_event(true)
+    }
+
+    fn finish_event(mut self, run_layout_ready: bool) -> Result<Changes, String> {
         #[cfg(test)]
         self.check_live();
         self.owed_relayout()?;
-        if self.laid_out {
+        if run_layout_ready && self.laid_out {
             self.layout_ready()?;
             self.owed_relayout()?;
         }
@@ -1537,7 +1541,7 @@ pub(crate) fn on_close(doc: &mut pdfcraft_cos::Document, tpl: &Template, run: &m
     for ev in &events {
         r.run(ev, "")?;
     }
-    r.finish().map(|_| ())
+    r.finish_event(false).map(|_| ())
 }
 
 /// What a click on a check box or radio button runs once it has set the value, in order: the

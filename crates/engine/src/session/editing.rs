@@ -427,6 +427,10 @@ impl Session {
                     .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
                 cx.xfa_datasets = run.datasets;
                 cx.xfa_ran_away |= run.ran_away;
+                if run.ran_away {
+                    // A later refusal can discard the edit before it publishes its script output.
+                    doc.xfa_ran_away.store(true, std::sync::atomic::Ordering::Relaxed);
+                }
                 cx.xfa_relaid |= run.relaid;
                 // The next edit of a batch reads the highlight this one's scripts set.
                 // The next XFA run of a batch starts from the page count this one left.
@@ -570,6 +574,9 @@ impl Session {
         }
         doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
+        if cx.xfa_ran_away {
+            doc.xfa_ran_away.store(false, std::sync::atomic::Ordering::Relaxed);
+        }
         Ok(cx.prepared)
     }
 

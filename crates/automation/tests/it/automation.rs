@@ -13105,6 +13105,10 @@ fn xfa_close_reports_only_the_final_event_after_successful_validation() {
         let closed = ok(&mut a, "doc_close", json!({"doc":doc, "discard_changes":true}));
         if qty == "3" {
             assert_eq!(closed["doc_close"]["alerts"][0]["message"], "Final 3", "{closed}");
+            assert_eq!(closed["doc_close"]["alerts"].as_array().unwrap().len(), 1);
+            for key in ["console", "requests", "errors"] {
+                assert_eq!(closed["doc_close"][key], json!([]), "{closed}");
+            }
         } else {
             assert!(closed.get("doc_close").is_none(), "{closed}");
         }
