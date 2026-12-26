@@ -238,7 +238,14 @@ impl PdfCraftApp {
 
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
     fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
-        let Some((i, id)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
+        let Some((i, _)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
+        self.try_apply_edit_at(ctx, i, edit)
+    }
+
+    /// Apply an edit to the document of tab `i`, which need not be the active one (the old half
+    /// of a side-by-side comparison), returning why it failed (already shown to the user).
+    fn try_apply_edit_at(&mut self, ctx: &egui::Context, i: usize, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return Err(pdfcraft_engine::EditError::NoDocument) };
         // Taken whatever happens to this edit, so it never carries over to another.
         let across_pages = std::mem::take(&mut self.views[i].session.marks_across_pages).filter(|_| annotated_pages(&edit).is_some());
         let label = edit.label();
@@ -639,6 +646,17 @@ impl PdfCraftApp {
 
     fn process_pending_edits_inner(&mut self, ctx: &egui::Context) -> bool {
         let Some(i) = self.active else { return true };
+        // The old half of a side-by-side comparison is drawn and clicked as well (a link's
+        // reset or hide, a comment) without being the active tab: its edit applies now, to its
+        // own document, rather than waiting for that tab to come to the front.
+        // Its field refusing the typing holds this frame's shortcuts as the active tab's does.
+        let old_applied = match crate::compare_ui::side_by_side(self, i) {
+            Some((old, _)) => {
+                let (own, _, scroll_refused) = self.apply_queued_edit(ctx, old);
+                own && !scroll_refused
+            }
+            None => true,
+        };
         // Split view: the other pane's tab can hold an edit too (its field committed when the
         // click that brought this pane forward took the focus). It goes in first, as it came first.
         let queued = self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some());
@@ -652,7 +670,7 @@ impl PdfCraftApp {
         self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
         let modal = self.modal_open();
         let (own, landed, scroll_refused) = self.apply_queued_edit(ctx, i);
-        let applied = own && !scroll_refused && other_applied && !stale;
+        let applied = own && !scroll_refused && old_applied && other_applied && !stale;
         // A click's Mouse Up waits on the edit it queued (a check box's toggle, a list's pick):
         // when that was refused, the click did nothing and its Mouse Up doesn't run either.
         if queued
@@ -1134,7 +1152,8 @@ impl PdfCraftApp {
         }
     }
 
-    /// Apply the edit queued on tab `i` (the active one). Returns false only when it was a
+    /// Apply the edit queued on tab `i` (the active one, or the old half of a side-by-side
+    /// comparison, which is drawn and clicked without being active). Returns false only when it was a
     /// field's typing and the field refused it, or an added-text draft or Fill & Sign placement was refused, after
     /// telling the user why, so the caller can stop. Typing the field's format refuses reopens
     /// in its editor (#166), so it isn't lost; a refused text placement keeps its draft open.
@@ -1153,7 +1172,7 @@ impl PdfCraftApp {
     ///
     /// A view marked `settle_quietly` (the user chose a field tool this frame) applies the same way, but a refusal is
     /// said once and dropped: no draft, hold or scrolling.
-    fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, bool, bool) {
+    pub(crate) fn apply_queued_edit(&mut self, ctx: &egui::Context, i: usize) -> (bool, bool, bool) {
         let reopen = !self.views.get_mut(i).is_some_and(|v| std::mem::take(&mut v.session.forms.settle_quietly));
         // The commit's field scripts can add or delete pages and comments, so an edit addressed by index or position
         // (a deleted comment, a page edit) was built against the document as it stood: it goes first and the scroll
@@ -1537,18 +1556,23 @@ impl PdfCraftApp {
             (Edit::SetFieldValue { name, .. }, Some(draft)) => *name == draft.name,
             _ => false,
         };
-        let result = self.try_apply_edit(ctx, edit);
+        let result = self.try_apply_edit_at(ctx, i, edit);
         self.finish_fill_text_placement(ctx, i, text_placement, placing_text, result.is_ok());
         let text_ok = self.finish_queued_text(i, queued_text, result.is_ok() && includes_text);
         if let Err(e) = result {
             if !typed {
                 return !placing_text && text_ok;
             }
-            if reopen
-                && !e.is_rejected_value()
-                && let (Some(draft), Some(view)) = (committed, self.views.get_mut(i))
-            {
-                view.session.forms.focus = Some(draft);
+            if let Some(view) = self.views.get_mut(i) {
+                // The click whose press committed the typing is the field's: a link under it is
+                // not followed (`canvas::follow_link`).
+                view.typing_refused_at = Some(ctx.input(|input| input.time));
+                if reopen
+                    && !e.is_rejected_value()
+                    && let Some(draft) = committed
+                {
+                    view.session.forms.focus = Some(draft);
+                }
             }
             return false;
         }
@@ -1636,7 +1660,8 @@ impl PdfCraftApp {
                 v.session.picked_image.take(),
             )
         });
-        let result = self.try_apply_edit(ctx, edit);
+        // Tab `i`'s own document: it need not be the active tab (the old half of a comparison).
+        let result = self.try_apply_edit_at(ctx, i, edit);
         if let (Some((marks, tool_done, editor, image)), Some(v)) = (aside, self.views.get_mut(i)) {
             v.session.marks_across_pages = marks;
             v.session.comments.tool_done = tool_done;
@@ -1761,7 +1786,30 @@ impl PdfCraftApp {
             }
             self.active = Some(i);
         }
-        self.commit_form_typing(ctx) && self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id)
+        let Some(key) = self.views.get(i).map(|v| v.pane.key) else { return true };
+        if !self.commit_form_typing(ctx) {
+            return false;
+        }
+        // The form's scripts can bring another document forward (a check box's click opening an
+        // attached PDF): the open text boxes still belong to this tab.
+        let Some(i) = self.tab_with_key(key) else { return false };
+        let committed = self.commit_open_fill_text(ctx, i, id) && self.commit_open_text_edits(ctx, i, id);
+        if !committed && !self.is_active_document(id) {
+            // `apply_typed_text` refused: show the box that still holds the text.
+            self.active = Some(i);
+            self.notify_tr("The form's scripts switched to another document, so your text was not added. It is still in its box: try again.");
+        }
+        committed
+    }
+
+    fn is_active_document(&self, id: pdfcraft_engine::DocId) -> bool {
+        self.active_ids().is_some_and(|(_, active)| active == id)
+    }
+
+    /// [`Self::apply_edit`] for text typed in document `id`: refused when another document is
+    /// active, which would get the text instead (#10970). The caller keeps the text in its box.
+    fn apply_typed_text(&mut self, ctx: &egui::Context, id: pdfcraft_engine::DocId, edit: Edit) -> bool {
+        self.is_active_document(id) && self.apply_edit(ctx, edit)
     }
 
     /// The Edit a PDF ▸ Text boxes (new text, and a paragraph open for editing) commit on
@@ -1775,8 +1823,8 @@ impl PdfCraftApp {
         let (draft, select_added, editor) = (view.session.content.draft.clone(), view.session.content.select_added, view.session.line_editor.clone());
         let added = view.session.content.finish_draft(doc.added());
         let paragraph = view.session.line_editor.take_if(|ed| ed.has_changes()).and_then(crate::edit_text_ui::finished_edit);
-        let added_ok = added.is_none_or(|edit| self.apply_edit(ctx, edit));
-        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_edit(ctx, edit));
+        let added_ok = added.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
+        let paragraph_ok = paragraph.is_none_or(|edit| self.apply_typed_text(ctx, id, edit));
         if let Some(view) = self.views.get_mut(i) {
             if !added_ok {
                 (view.session.content.draft, view.session.content.select_added) = (draft, select_added);
@@ -1802,7 +1850,7 @@ impl PdfCraftApp {
         let rotation = self.session.get(id).map_or(0, |doc| crate::comments::page_rotation(&doc.info, tb.page));
         let look = crate::fill_sign::TypedLook { color: tb.color, border: tb.border };
         let edit = crate::fill_sign::typed_with(tb.page, tb.at, &tb.text, tb.size, rotation, &author, look);
-        if self.apply_edit(ctx, edit) {
+        if self.apply_typed_text(ctx, id, edit) {
             if let Some(view) = self.views.get_mut(i) {
                 view.session.fill_text = None;
             }
@@ -4009,6 +4057,38 @@ mod revert_draft_tests {
         );
         assert_eq!(app.active_ids(), Some((0, source)));
         assert_eq!(posted(&mut app), pdfcraft_engine::EditError::NoDocument.to_string());
+    }
+
+    /// The old half of a side-by-side comparison applies its queued edit in the active tab's
+    /// frame. When its field refuses the typing, the pass reports it, as for the active tab's own
+    /// field, and the old half's editor reopens with the typing.
+    #[test]
+    fn a_refusal_in_the_old_half_of_a_comparison_is_reported() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        app.open_bytes(&ctx, "new.pdf", None, include_bytes!("../tests/data/form.pdf").to_vec()).unwrap();
+        let (old, new) = (app.views[0].id, app.views[1].id);
+        assert_eq!(app.active, Some(1));
+        app.compare = Some(crate::compare_ui::CompareState {
+            old,
+            new,
+            result: Default::default(),
+            pages: Vec::new(),
+            visual: Vec::new(),
+            similarity: Vec::new(),
+            unscored: 0,
+            selected: None,
+            side_by_side: true,
+            views: Default::default(),
+            show_text: true,
+            show_visual: true,
+        });
+        assert_eq!(crate::compare_ui::side_by_side(&app, 1), Some((0, 1)));
+        queue_draft(&mut app, 0, "Refused typing");
+        // The old document's edit fails (NoDocument), as a field refusing its value does.
+        app.session.close(old);
+        assert!(!app.process_pending_edits(&ctx), "the old half's refusal is reported");
+        assert_eq!(app.views[0].session.forms.focus.as_ref().map(|f| f.text.as_str()), Some("Refused typing"), "the editor reopens");
     }
 }
 

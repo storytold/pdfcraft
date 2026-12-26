@@ -13810,6 +13810,7 @@ fn text_blocks_stay_cached_after_an_edit_and_follow_undo_and_redo() {
     assert_eq!(before[0].editor_text, "Page 1");
     let edit = Edit::EditTextBlock { page: 0, block: 0, text: "Edited".into(), style: pdfcraft_edit::BlockStyle::default() };
     session.apply(id, edit).unwrap();
+    assert_eq!(session.get(id).unwrap().can_undo(), Some("Edit text"));
     let edited = blocks(&session);
     assert_eq!(edited[0].editor_text, "Edited");
     assert!(Arc::ptr_eq(&edited, &blocks(&session)), "the edited page is grouped once");
