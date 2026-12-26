@@ -687,6 +687,33 @@ fn the_xdp_template_wins_over_the_config_packets_template_element() {
     assert_eq!(tpl.root.common.name.as_deref(), Some("form"));
 }
 
+#[test]
+fn newer_template_version_honours_the_xdp_source_above_policy() {
+    let newer = template(0).replace("xfa-template/3.3/", "xfa-template/3.10/");
+    let default = layout_xml(&newer).unwrap();
+    assert!(!default.pages.is_empty());
+    assert!(default.warnings.iter().any(|w| w.contains("3.10") && w.contains("3.3")), "{:?}", default.warnings);
+
+    let strict = |xml: &str| xml.replace("</config>", r#"<common><versionControl sourceAbove="error"/></common></config>"#);
+    let rejected = strict(&newer);
+    let error = layout_xml(&rejected).unwrap_err().to_string();
+    assert!(error.contains("3.10") && error.contains("3.3"), "{error}");
+    let mut pdf = Document::open(Arc::new(shell(&rejected))).unwrap();
+    assert!(render_into(&mut pdf).is_err());
+    assert!(is_dynamic(&pdf), "refusing a newer template must leave the original shell unlaid out");
+
+    for version in ["2.8", "3.3"] {
+        let supported = strict(&newer.replace("xfa-template/3.10/", &format!("xfa-template/{version}/")));
+        let form = layout_xml(&supported).unwrap();
+        assert!(form.warnings.iter().all(|w| !w.contains("newer XFA")), "{:?}", form.warnings);
+    }
+    let unrelated = newer.replace(
+        r#"<subform name="form" layout="tb" locale="en_US">"#,
+        r#"<subform name="form" layout="tb" locale="en_US"><config><common><versionControl sourceAbove="error"/></common></config>"#,
+    );
+    assert!(layout_xml(&unrelated).is_ok(), "a nested lookalike cannot set the policy");
+}
+
 /// The sample form lays out over two pages: captions, draws and page numbers are drawn,
 /// hidden draws take no space, and each field gets its widget with its size, kind and SOM path.
 #[test]

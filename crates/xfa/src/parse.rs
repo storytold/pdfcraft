@@ -1356,6 +1356,28 @@ fn collect_page_roles(nodes: &[Node], out: &mut Vec<(String, PageRole)>, depth: 
     }
 }
 
+/// Configuration's `versionControl sourceAbove` applies to the actual template packet.
+/// XFA 3.3 is the newest template schema this processor understands.
+fn source_version_warning(root: XmlNode<'_>, template: XmlNode<'_>) -> Result<Option<String>, XfaError> {
+    let version = template.tag_name().namespace().and_then(|ns| ns.strip_prefix("http://www.xfa.org/schema/xfa-template/"));
+    let Some((major, minor)) = version.and_then(|s| s.strip_suffix('/')).and_then(|s| s.split_once('.')) else { return Ok(None) };
+    let (Ok(major), Ok(minor)) = (major.parse::<u32>(), minor.parse::<u32>()) else { return Ok(None) };
+    if (major, minor) <= (3, 3) {
+        return Ok(None);
+    }
+    let policy = if root.tag_name().name() == "xdp" {
+        child(root, "config")
+            .and_then(|config| child(config, "common"))
+            .and_then(|common| child(common, "versionControl"))
+            .and_then(|control| control.attribute("sourceAbove"))
+            .map(str::trim)
+    } else {
+        None
+    };
+    let message = format!("template declares newer XFA version {major}.{minor}; PdfCraft supports XFA 3.3");
+    if policy == Some("error") { Err(XfaError::Malformed(message)) } else { Ok(Some(message)) }
+}
+
 /// Parse a template packet. Returns the template and the warnings met on the way.
 pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     // No bigger than a packet the reader accepts can come to as text ([`crate::read_packets`]), so
@@ -1391,7 +1413,9 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     };
     // Prototype references (`use`, `usehref`) are resolved first: the parser reads the template
     // written again with them merged in. The saved state below still comes from `doc`.
+    let version_warning = source_version_warning(root, template)?;
     let (expanded, mut warnings) = crate::proto::expand(template);
+    warnings.splice(0..0, version_warning);
     let expanded_doc;
     let template = match expanded.as_deref().map(|x| crate::xml::Document::parse_with_options(x, opts())) {
         Some(Ok(d)) => {

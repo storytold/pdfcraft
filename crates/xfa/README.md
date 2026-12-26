@@ -19,7 +19,8 @@ that warning and keeps the existing layout and accepted widget values.
 ## What it does
 
 - **Packets** (`read_packets`): the XDP from one stream or the `(name, stream)` array; UTF-8
-  and UTF-16; capped at 64 MB.
+  and UTF-16; capped at 64 MB. A template schema newer than XFA 3.3 produces a warning by
+  default; `config/common/versionControl sourceAbove="error"` refuses the template before layout.
 - **Template** (`parse`): subforms, areas, fields, draws, exclusion groups, page sets with
   page areas, content areas and media; measurements in mm, cm, in, pt and px; fonts, paragraphs,
   margins, borders (edge order rules), captions with reserves, check-button items, pictures,
