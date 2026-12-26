@@ -32,7 +32,6 @@
 //! no Unix sockets on Windows, and calling Winsock directly would need `unsafe`, which the
 //! workspace forbids.
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock, PoisonError};
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
 use std::time::Duration;
@@ -73,8 +72,9 @@ pub struct Server {
     ctx: Arc<OnceLock<egui::Context>>,
     /// Handed out once by [`Server::connect`].
     intake: Mutex<Option<FileIntake>>,
-    /// No window will open delivered files any more ([`Server::close`]). Shared with the socket thread.
-    closed: Arc<AtomicBool>,
+    /// No window will open delivered files any more ([`Server::close`]). Shared with the socket
+    /// thread, which holds the lock while it queues a request, so none is queued after `close`.
+    closed: Arc<Mutex<bool>>,
 }
 
 impl Server {
@@ -107,11 +107,13 @@ impl Server {
     /// a window of their own as for any failed hand-off. Without this, a file double-clicked while
     /// the dialog is up was confirmed and then never opened.
     pub fn close(&self) {
-        self.closed.store(true, Ordering::SeqCst);
+        let mut closed = self.closed.lock().unwrap_or_else(PoisonError::into_inner);
+        *closed = true;
         // Still here only when no window ever took it.
         let waiting = self.intake.lock().unwrap_or_else(PoisonError::into_inner).take().map(|intake| intake.take()).unwrap_or_default();
         if !waiting.is_empty() {
-            log::warn!("single instance: handed-over files were never opened: {waiting:?}");
+            // No paths: the log is attached to bug reports.
+            log::warn!("single instance: files from {} hand-over(s) were never opened", waiting.len());
         }
     }
 }
@@ -400,7 +402,7 @@ fn serve(listener: UnixListener) -> Claim {
 
 /// Read one launch's request, queue its files and confirm.
 #[cfg(any(windows, all(unix, not(target_os = "macos"))))]
-fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &AtomicBool) -> std::io::Result<()> {
+fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &Mutex<bool>) -> std::io::Result<()> {
     use std::io::{BufRead, Read, Write};
     stream.set_read_timeout(Some(TIMEOUT))?;
     stream.set_write_timeout(Some(TIMEOUT))?;
@@ -411,11 +413,14 @@ fn receive(stream: &UnixStream, sender: &IntakeSender, closed: &AtomicBool) -> s
         return Ok(());
     }
     let (paths, combine) = parse_request(&line).ok_or_else(|| std::io::Error::new(std::io::ErrorKind::InvalidData, "not an open request"))?;
-    if closed.load(Ordering::SeqCst) {
-        // Hang up without `ok`, so the launch opens its own window.
-        return Ok(());
+    {
+        let closed = closed.lock().unwrap_or_else(PoisonError::into_inner);
+        if *closed {
+            // Hang up without `ok`, so the launch opens its own window.
+            return Ok(());
+        }
+        deliver(sender, paths, combine);
     }
-    deliver(sender, paths, combine);
     let mut writer = stream;
     writer.write_all(b"ok\n")
 }
