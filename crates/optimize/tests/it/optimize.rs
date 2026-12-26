@@ -6213,6 +6213,35 @@ fn a_page_with_a_huge_contents_array_is_left_as_it_is() {
     }
 }
 
+/// A shared piece that follows a comment in a page too large to read: the page is left as it is,
+/// so another page that reads the piece alone must not rewrite it either, or the first page's
+/// text would read differently.
+fn skipped_page_sharing_a_piece(list_is_indirect: bool, skipped_pages: usize) -> (Document, ObjRef, pdfcraft_optimize::Report) {
+    let mut doc = Document::new_empty();
+    let open_comment = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"0 0 m   9 9 l   S   % note".to_vec())));
+    let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
+    let mut items = vec![Object::Ref(open_comment), Object::Ref(shared)];
+    items.resize(4097, Object::Ref(open_comment));
+    let list = if list_is_indirect { Object::Ref(doc.add(Object::Array(items))) } else { Object::Array(items) };
+    for _ in 0..skipped_pages {
+        let pg = page(&mut doc, &[], "");
+        doc.update_dict(pg, |d| d.set(b"Contents".to_vec(), list.clone())).unwrap();
+    }
+    let reader = page(&mut doc, &[], "");
+    doc.update_dict(reader, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
+    let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+    (doc, shared, r)
+}
+
+#[test]
+fn a_stream_shared_with_a_page_too_large_to_read_is_left_as_it_is() {
+    for (indirect, pages) in [(false, 1), (true, 1), (true, 3)] {
+        let (doc, shared, r) = skipped_page_sharing_a_piece(indirect, pages);
+        assert_eq!(r.content_streams, 0, "indirect {indirect}, {pages} pages: {r:?}");
+        assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ", "indirect {indirect}, {pages} pages");
+    }
+}
+
 /// A stream PdfCraft tagged as its own `q`/`Q` wrapper or backdrop is left as written; the same
 /// bytes untagged are compacted.
 #[test]

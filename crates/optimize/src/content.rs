@@ -7,7 +7,7 @@
 //! value, is the same when the result is read back; anything this can't be sure of leaves the
 //! stream as it is.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_content::{Op, ops as read};
 use pdfcraft_cos::{Document, ImageBudget, MAX_PAGE_DECODED, ObjRef, Object, Stream, serialize};
@@ -86,12 +86,20 @@ pub(crate) fn run(
     }
     let units = units(doc, pages);
     let mut done: BTreeMap<ObjRef, (Outcome, Option<Edges>)> = BTreeMap::new();
-    let mut vetoed = Vec::new();
+    let mut vetoed: BTreeSet<ObjRef> = BTreeSet::new();
+    let mut skipped_lists: BTreeSet<ObjRef> = BTreeSet::new();
     for unit in units {
         if !progress(Stage::CleanUp) {
             return Err(OptimizeError::Cancelled);
         }
-        let unit = pieces(doc, unit);
+        let unit = match pieces(doc, unit, &mut skipped_lists) {
+            Ok(unit) => unit,
+            Err(unexamined) => {
+                // The page was not read, so a stream it shares with a page that is read must stay as it is.
+                vetoed.extend(unexamined);
+                continue;
+            }
+        };
         for r in &unit {
             if done.contains_key(r) {
                 continue;
@@ -187,21 +195,28 @@ fn units(doc: &Document, pages: &[ObjRef]) -> Vec<Unit> {
 
 /// The streams of one unit, in reading order. A page with more than [`MAX_PIECES`] pieces has none:
 /// it is left as it is, so a list of references shared by many pages is never copied whole.
-fn pieces(doc: &Document, unit: Unit) -> Vec<ObjRef> {
+///
+/// `Err` holds the streams of a skipped page, which no other page may rewrite. An array of references
+/// shared by many pages is listed once: `skipped_lists` remembers it.
+fn pieces(doc: &Document, unit: Unit, skipped_lists: &mut BTreeSet<ObjRef>) -> Result<Vec<ObjRef>, Vec<ObjRef>> {
     let page = match unit {
-        Unit::Single(r) => return vec![r],
+        Unit::Single(r) => return Ok(vec![r]),
         Unit::Page(p) => p,
     };
-    let refs = |items: &[Object]| (items.len() <= MAX_PIECES).then(|| items.iter().filter_map(Object::as_ref).collect());
+    let refs = |items: &[Object]| {
+        let all = items.iter().filter_map(Object::as_ref).collect();
+        if items.len() <= MAX_PIECES { Ok(all) } else { Err(all) }
+    };
     let page = doc.get(page);
     match page.as_dict().and_then(|d| d.get(b"Contents")) {
         Some(Object::Ref(r)) => match &*doc.get(*r) {
-            Object::Stream(_) => vec![*r],
-            Object::Array(items) => refs(items).unwrap_or_default(),
-            _ => Vec::new(),
+            Object::Stream(_) => Ok(vec![*r]),
+            Object::Array(items) if items.len() > MAX_PIECES && !skipped_lists.insert(*r) => Err(Vec::new()),
+            Object::Array(items) => refs(items),
+            _ => Ok(Vec::new()),
         },
-        Some(Object::Array(items)) => refs(items).unwrap_or_default(),
-        _ => Vec::new(),
+        Some(Object::Array(items)) => refs(items),
+        _ => Ok(Vec::new()),
     }
 }
 
