@@ -939,12 +939,23 @@ pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
 
 /// The display picture a script's snapshot formats the field's value through, if it has one.
 /// Only a date-time field shows a time through its picture; the same fallback as its page
-/// applies when the display picture is missing or unsupported.
+/// applies when the display picture is missing or unsupported. A text mask applies to a text
+/// field without a bind picture only.
 fn script_display_picture(f: &Field) -> Option<String> {
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
     } else {
-        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+        let text_mask = f.ui == crate::model::Ui::TextEdit && f.data_picture.is_none();
+        f.display_picture
+            .as_ref()
+            .filter(|p| {
+                if p.trim_start().starts_with("text") {
+                    // A bind picture reads the data another way, so only a plain text field masks.
+                    return text_mask;
+                }
+                f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()
+            })
+            .cloned()
     }
 }
 

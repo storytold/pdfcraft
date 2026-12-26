@@ -488,6 +488,26 @@ fn text_display_masks_show_identifiers_without_changing_the_data() {
 }
 
 #[test]
+fn text_display_masks_skip_rich_defaults_and_trim_data() {
+    let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="a" id="a" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <format><picture>text{A9A 9A9}</picture></format></field>
+ <field name="b" id="b" access="nonInteractive" w="2in" h="0.3in"><ui><textEdit/></ui>
+  <value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml"><p>B2C3D4</p></body></exData></value>
+  <format><picture>text{A9A 9A9}</picture></format></field>
+ <draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml">
+  <p><span xfa:embed="#a"/>|<span xfa:embed="#b"/></p></body></exData></value></draw>
+</subform></template>
+<xfa:datasets><xfa:data><form><a> B2C3D4 </a></form></xfa:data></xfa:datasets>
+</xdp:xdp>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(xml).unwrap();
+    assert_eq!(texts(&layout(&tpl, Some(&data)).unwrap().pages[0]), ["B2C 3D4", "B2C3D4", "B2C 3D4|B2C3D4"]);
+}
+
+#[test]
 fn embedded_times_use_the_display_picture_for_data_and_defaults() {
     let xml = r##"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
 <template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">

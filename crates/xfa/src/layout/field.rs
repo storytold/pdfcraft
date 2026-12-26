@@ -170,7 +170,7 @@ impl Layouter<'_> {
             let value = data_value.as_ref().or(shown_default.as_ref()).unwrap_or(&f.value);
             let masked = match value {
                 Value::Text(raw) if f.ui == Ui::TextEdit && f.data_picture.is_none() => {
-                    f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, raw)).map(Value::Text)
+                    f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, raw.trim())).map(Value::Text)
                 }
                 _ => None,
             };

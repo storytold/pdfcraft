@@ -349,7 +349,7 @@ impl Layouter<'_> {
         let value = data.or_else(|| f.value.plain());
         let Some(value) = value.filter(|t| !t.trim().is_empty()) else { return 0.0 };
         let value = if plain && f.access == Access::NonInteractive && f.data_picture.is_none() {
-            f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, &value)).unwrap_or(value)
+            f.display_picture.as_deref().and_then(|p| crate::picture::masked_text(p, value.trim())).unwrap_or(value)
         } else {
             value
         };
