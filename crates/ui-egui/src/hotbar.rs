@@ -6,7 +6,7 @@ use craft::ui::buttons::IconButton;
 use craft::ui::choice::Swatch;
 use craft::ui::contract::{Bind, Entry, Props as _, Show, Tracked};
 use craft::ui::docking::{DockGrid, PanelSpec};
-use craft::ui::form::SliderField;
+use craft::ui::form::{FieldDecimals, SliderField};
 use craft::ui::pickers::Select;
 use craft::ui::rails::{DrawerGroup, DrawerKind, LastUsed, RailTool, SlotId, ToolRail, ToolSlot, ToolbarDrawer, apply_toolbar_edit};
 use craft::ui::runtime::env::UnitKind;
@@ -391,7 +391,9 @@ fn fill_text_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
         |ui| {
             let field = SliderField::new(tl!("Font size"), Bind::bound(&mut size), min..=max)
                 .scale(SliderScale::Log)
+                .step(0.5)
                 .typed_decimals(12)
+                .field_decimals(FieldDecimals::Step)
                 .unit_kind(UnitKind::Points)
                 .show(ui);
             committed |= field.edit.events.committed().is_some();
