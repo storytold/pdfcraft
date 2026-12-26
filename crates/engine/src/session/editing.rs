@@ -215,10 +215,46 @@ pub(crate) struct BegunEdit {
     comments_before: Option<std::collections::HashSet<pdfcraft_cos::ObjRef>>,
 }
 
+/// What an edit reports besides being made.
+#[derive(Default)]
+pub(crate) struct EditOutcome {
+    pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    pub(crate) svg: Option<SvgPlaced>,
+}
+
+/// Where an SVG drawing went on a page and what of it was not carried.
+#[derive(Clone, Debug, PartialEq)]
+pub struct SvgPlaced {
+    /// The box it fills, `[x0, y0, x1, y1]` in points of the page as displayed, origin bottom-left.
+    pub rect: [f64; 4],
+    /// What the importer left out or drew only approximately.
+    pub notes: pdfcraft_svg_import::SvgImportNotes,
+}
+
 impl Session {
     /// Apply an edit. On success the previous state is undoable and the view data is refreshed.
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
         self.apply_reporting(id, edit).map(|_| ())
+    }
+
+    /// Draw the SVG `bytes` (`name` is its file name) on `page` (0-based)
+    /// in `rect` `[x0, y0, x1, y1]` (points of the page as displayed, origin bottom-left; `None`
+    /// centres it), as one undoable [`Edit::PlaceSvg`]. Says where it went and what of the SVG
+    /// was left out or only approximated.
+    pub fn place_svg(&mut self, id: DocId, page: usize, rect: Option<[f64; 4]>, name: String, bytes: Arc<Vec<u8>>) -> Result<SvgPlaced, EditError> {
+        self.placed_svg(id, Edit::PlaceSvg { page, rect, name, bytes })
+    }
+
+    /// Add a new page of the drawing's size at `at` (0-based, past the
+    /// end appends), as one undoable [`Edit::InsertSvgPage`]. The box is the whole new page.
+    pub fn insert_svg_page(&mut self, id: DocId, at: usize, name: String, bytes: Arc<Vec<u8>>) -> Result<SvgPlaced, EditError> {
+        self.placed_svg(id, Edit::InsertSvgPage { at, name, bytes })
+    }
+
+    fn placed_svg(&mut self, id: DocId, edit: Edit) -> Result<SvgPlaced, EditError> {
+        self.apply_reporting(id, edit)?
+            .svg
+            .ok_or_else(|| EditError::Invalid("placing the drawing gave no result; the document was not changed".into()))
     }
 
     /// Edit a PDF ▸ Edit text: make the grouped text on `page` (0-based) editable, as one undoable
@@ -226,12 +262,13 @@ impl Session {
     /// groups it left as they were (and why). The counts are this edit's own, not a preview's.
     pub fn prepare_text(&mut self, id: DocId, page: usize) -> Result<pdfcraft_edit::text::forms::Preparation, EditError> {
         self.apply_reporting(id, Edit::PrepareText { page })?
+            .prepared
             .ok_or_else(|| EditError::Invalid("preparing grouped text gave no result; the document was not changed".into()))
     }
 
-    /// [`Session::apply`], giving back what an [`Edit::PrepareText`] did (`None` for other edits).
-    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
-        let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(None) };
+    /// [`Session::apply`], giving back what an [`Edit::PrepareText`] or an SVG edit did.
+    fn apply_reporting(&mut self, id: DocId, edit: Edit) -> Result<EditOutcome, EditError> {
+        let Some(mut begun) = self.begin_edit(id, edit)? else { return Ok(EditOutcome::default()) };
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         let checked = run_checked_edit(&mut begun.next, &begun.edit, &mut begun.cx);
         self.finish_edit(id, begun, checked)
@@ -311,12 +348,7 @@ impl Session {
     /// The last part of [`Session::apply`]: keep the edit [`Session::begin_edit`] prepared once
     /// it ran (`checked`), as one undo step, unless it failed or the document changed meanwhile
     /// (an XFA button click runs on a worker: [`Session::start_javascript_target`]).
-    pub(crate) fn finish_edit(
-        &mut self,
-        id: DocId,
-        begun: BegunEdit,
-        checked: Result<(), EditError>,
-    ) -> Result<Option<pdfcraft_edit::text::forms::Preparation>, EditError> {
+    pub(crate) fn finish_edit(&mut self, id: DocId, begun: BegunEdit, checked: Result<(), EditError>) -> Result<EditOutcome, EditError> {
         let BegunEdit { edit, mut next, mut cx, mut scope, is_xfa, signed, generation, comments_before } = begun;
         let doc = self.doc_mut(id)?;
         if doc.generation != generation {
@@ -331,7 +363,7 @@ impl Session {
         // a batch keeps the other edits it holds.
         if cx.xfa_unchanged && matches!(edit, Edit::XfaEvent { .. }) {
             take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
-            return Ok(None);
+            return Ok(EditOutcome::default());
         }
         // Redaction removed what its own interpreter places under the marks. The marks were drawn
         // over the page as the renderer shows it, so the renderer has the last word: on every
@@ -507,7 +539,7 @@ impl Session {
         let previous = std::mem::replace(&mut editor.cos, next);
         let keys = keys_after(&edit).unwrap_or_else(|| editor.keys.clone());
         let previous_keys = std::mem::replace(&mut editor.keys, keys);
-        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone()));
+        editor.undo.push((label, previous, previous_keys, scope, editor.redaction_lineage.clone(), crate::HistoryStep::next()));
         if editor.undo.len() > MAX_UNDO {
             editor.undo.remove(0);
         }
@@ -523,7 +555,7 @@ impl Session {
             discard_edit_callbacks(&cx);
             // Roll back: the edit produced something we cannot display.
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((_, prev, keys, _, lineage)) = ed.undo.pop()
+                && let Some((_, prev, keys, _, lineage, _)) = ed.undo.pop()
             {
                 ed.cos = prev;
                 ed.keys = keys;
@@ -565,28 +597,28 @@ impl Session {
         }
         doc.record_xfa_removals(cx.xfa_instances_removed);
         take_xfa_output(doc, cx.xfa_out, cx.xfa_ran_away);
-        Ok(cx.prepared)
+        Ok(EditOutcome { prepared: cx.prepared, svg: cx.svg })
     }
 
     /// Undo the last edit of document `id`, keeping it for [`Session::redo`]. Returns its label.
     pub fn undo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToUndo)?;
-        let (label, prev, keys, scope, lineage) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
+        let (label, prev, keys, scope, lineage, step) = editor.undo.pop().ok_or(EditError::NothingToUndo)?;
         let current = std::mem::replace(&mut editor.cos, prev);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage));
+        editor.redo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage)) = ed.redo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.redo.pop()
             {
                 let prev = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.undo.push((label, prev, keys, scope, lineage));
+                ed.undo.push((label, prev, keys, scope, lineage, step));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -597,7 +629,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.redo.last()
+            && let Some((_, previous, ..)) = editor.redo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }
@@ -612,21 +644,21 @@ impl Session {
     pub fn redo(&mut self, id: DocId) -> Result<Label, EditError> {
         let doc = self.doc_mut(id)?;
         let editor = doc.editor.as_mut().ok_or(EditError::NothingToRedo)?;
-        let (label, next, keys, scope, lineage) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
+        let (label, next, keys, scope, lineage, step) = editor.redo.pop().ok_or(EditError::NothingToRedo)?;
         let current = std::mem::replace(&mut editor.cos, next);
         let current_keys = std::mem::replace(&mut editor.keys, keys);
         let current_lineage = std::mem::replace(&mut editor.redaction_lineage, lineage);
-        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage));
+        editor.undo.push((label.clone(), current, current_keys, scope, current_lineage, step));
         Self::adopt_keys(doc);
         let refreshed = guard(|| Self::refresh_restored(doc, scope)).unwrap_or_else(|m| Err(EditError::Reopen(m)));
         if let Err(e) = refreshed {
             if let Some(ed) = doc.editor.as_mut()
-                && let Some((label, current, current_keys, scope, current_lineage)) = ed.undo.pop()
+                && let Some((label, current, current_keys, scope, current_lineage, step)) = ed.undo.pop()
             {
                 let next = std::mem::replace(&mut ed.cos, current);
                 let keys = std::mem::replace(&mut ed.keys, current_keys);
                 let lineage = std::mem::replace(&mut ed.redaction_lineage, current_lineage);
-                ed.redo.push((label, next, keys, scope, lineage));
+                ed.redo.push((label, next, keys, scope, lineage, step));
             }
             Self::adopt_keys(doc);
             if !matches!(guard(|| Self::refresh(doc)), Ok(Ok(()))) {
@@ -637,7 +669,7 @@ impl Session {
         doc.edit_notices.clear();
         Self::sync_dirty(doc);
         if let Some(editor) = doc.editor.as_ref()
-            && let Some((_, previous, _, _, _)) = editor.undo.last()
+            && let Some((_, previous, ..)) = editor.undo.last()
         {
             sync_script_history(doc, previous, &editor.cos);
         }

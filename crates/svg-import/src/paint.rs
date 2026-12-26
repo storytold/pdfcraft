@@ -1,4 +1,5 @@
-// Copyright (c) 2026 Ken Mantle (KenM76). MIT; adapted from pdfcer's svg_import/paint.rs.
+// Portions adapted from pdfcer (https://github.com/KenM76/pdfcer). Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+// Source: pdfcer svg_import/paint.rs
 //! Gradients as shading patterns and SVG patterns as tiling patterns.
 //!
 //! ISO 32000-1 §8.7.4.5.3 (axial, type 2) and §8.7.4.5.4 (radial, type 3)
@@ -21,10 +22,17 @@ const MAX_PERIOD_INDEX: f64 = 1e9;
 /// Patterns nested deeper than this are skipped.
 const MAX_PATTERN_DEPTH: usize = 4;
 
+/// What a stop function is built from: the stop numbers' bits and the periods it is unrolled
+/// over. Equal keys give equal functions, so one is written however many shapes use it.
+pub(super) type FunctionKey = (Vec<u64>, Option<(i64, i64, bool)>);
+
+/// Budget bytes charged per gradient stop each time a gradient is used.
+const STOP_COST: usize = 32;
+
 #[derive(Clone, Copy)]
 enum Kind {
     Linear { x1: f64, y1: f64, x2: f64, y2: f64 },
-    Radial { cx: f64, cy: f64, r: f64, fx: f64, fy: f64 },
+    Radial { cx: f64, cy: f64, r: f64, fx: f64, fy: f64, fr: f64 },
 }
 
 struct Geom {
@@ -43,7 +51,14 @@ fn gradient_kind(paint: &Paint) -> Option<(&usvg::BaseGradient, Kind)> {
         }
         Paint::RadialGradient(g) => Some((
             g,
-            Kind::Radial { cx: f64::from(g.cx()), cy: f64::from(g.cy()), r: f64::from(g.r().get()), fx: f64::from(g.fx()), fy: f64::from(g.fy()) },
+            Kind::Radial {
+                cx: f64::from(g.cx()),
+                cy: f64::from(g.cy()),
+                r: f64::from(g.r().get()),
+                fx: f64::from(g.fx()),
+                fy: f64::from(g.fy()),
+                fr: f64::from(g.fr().get()),
+            },
         )),
         Paint::Color(_) | Paint::Pattern(_) => None,
     }
@@ -61,6 +76,8 @@ impl Emitter {
         canvas: &Canvas,
     ) -> Result<(ObjRef, f32, Option<Object>), SvgImportError> {
         let (base, kind) = gradient_kind(paint).ok_or_else(|| SvgImportError::Svg("a non-gradient paint reached the gradient emitter".into()))?;
+        // Every use rebuilds the stops, so every use pays for them, cached function or not.
+        self.table.charge(base.stops().len().saturating_mul(STOP_COST))?;
         let geom = self.geometry(kind, base.transform(), base.spread_method(), bbox);
         let colours: Vec<(f64, Vec<f64>)> = base
             .stops()
@@ -122,7 +139,9 @@ impl Emitter {
     fn geometry(&mut self, kind: Kind, gt: Transform, spread: SpreadMethod, bbox: usvg::Rect) -> Geom {
         let pad = match kind {
             Kind::Linear { x1, y1, x2, y2 } => Geom { shading_type: 2, coords: vec![x1, y1, x2, y2], domain: [0.0, 1.0], periods: None },
-            Kind::Radial { cx, cy, r, fx, fy } => Geom { shading_type: 3, coords: vec![fx, fy, 0.0, cx, cy, r], domain: [0.0, 1.0], periods: None },
+            Kind::Radial { cx, cy, r, fx, fy, fr } => {
+                Geom { shading_type: 3, coords: vec![fx, fy, fr, cx, cy, r], domain: [0.0, 1.0], periods: None }
+            }
         };
         if spread == SpreadMethod::Pad {
             return pad;
@@ -139,15 +158,35 @@ impl Emitter {
                 let (dx, dy) = (x2 - x1, y2 - y1);
                 vec![x1 + a * dx, y1 + a * dy, x1 + b * dx, y1 + b * dy]
             }
-            Kind::Radial { cx, cy, r, fx, fy } => {
-                vec![fx, fy, 0.0, fx + b * (cx - fx), fy + b * (cy - fy), b * r]
+            Kind::Radial { cx, cy, r, fx, fy, fr } => {
+                vec![fx, fy, fr, fx + b * (cx - fx), fy + b * (cy - fy), fr + b * (r - fr)]
             }
         };
         Geom { coords, domain: [a, b], periods: Some((k0, k1, reflect)), ..pad }
     }
 
     /// The stop function, unrolled over the geometry's periods.
+    ///
+    /// Written once as an indirect object per distinct set of stops and periods, then shared.
     fn function(&mut self, stops: &[(f64, Vec<f64>)], geom: &Geom) -> Result<Object, SvgImportError> {
+        let key: FunctionKey = (
+            stops
+                .iter()
+                .flat_map(|(o, c)| std::iter::once(o.to_bits()).chain(std::iter::once(c.len() as u64)).chain(c.iter().map(|v| v.to_bits())))
+                .collect(),
+            geom.periods,
+        );
+        if let Some(done) = self.functions.get(&key) {
+            return Ok(done.clone());
+        }
+        let made = self.build_function(stops, geom)?;
+        let id = self.table.push(made)?;
+        let done = Object::Ref(id);
+        self.functions.insert(key, done.clone());
+        Ok(done)
+    }
+
+    fn build_function(&mut self, stops: &[(f64, Vec<f64>)], geom: &Geom) -> Result<Object, SvgImportError> {
         let base = stop_function(stops);
         let Some((k0, k1, reflect)) = geom.periods else {
             return Ok(base);
@@ -194,7 +233,7 @@ impl Emitter {
         d.set(b"Resources".to_vec(), Object::Dict(cell.resources()));
         let pm = m.pre_concat(pat.transform()).pre_concat(Transform::from_translate(rect.x(), rect.y()));
         d.set(b"Matrix".to_vec(), matrix_obj(pm));
-        Ok(Some(self.table.push_stream(d, &cell.out)?))
+        Ok(Some(self.table.push_stream(d, &cell.out, cell.charged)?))
     }
 }
 
@@ -221,15 +260,15 @@ fn period_range(kind: Kind, inv: Transform, bbox: usvg::Rect) -> Option<(i64, i6
             let hi = ts.iter().copied().fold(f64::NEG_INFINITY, f64::max);
             (lo.floor().min(0.0), hi.ceil().max(1.0))
         }
-        Kind::Radial { cx, cy, r, fx, fy } => {
-            // Circle t has centre f + t(c - f) and radius t·r, so it holds
-            // p once t >= |p - f| / (r - |c - f|).
-            let denom = r - (cx - fx).hypot(cy - fy);
-            if denom <= r * 1e-3 {
+        Kind::Radial { cx, cy, r, fx, fy, fr } => {
+            // Circle t has centre f + t(c - f) and radius fr + t(r - fr), so it holds
+            // p once t >= (|p - f| - fr) / (r - fr - |c - f|).
+            let denom = r - fr - (cx - fx).hypot(cy - fy);
+            if denom <= (r - fr).max(0.0) * 1e-3 || denom <= 0.0 {
                 return None;
             }
             let far = pts.iter().map(|p| (f64::from(p.x) - fx).hypot(f64::from(p.y) - fy)).fold(0.0, f64::max);
-            (0.0, (far / denom).ceil().max(1.0))
+            (0.0, ((far - fr).max(0.0) / denom).ceil().max(1.0))
         }
     };
     if !(lo.is_finite() && hi.is_finite()) || hi - lo > MAX_PERIODS as f64 || lo.abs() > MAX_PERIOD_INDEX || hi.abs() > MAX_PERIOD_INDEX {

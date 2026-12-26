@@ -609,16 +609,32 @@ fn an_svg_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
     )
     .unwrap();
     std::fs::write(dir.join("bad.svg"), b"not a drawing").unwrap();
+    std::fs::write(
+        dir.join("label.svg"),
+        r##"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="5" y="20">hi</text><rect width="200" height="100"/></svg>"##,
+    )
+    .unwrap();
     let mut a = auto(&dir);
     let doc = ok(&mut a, "doc_create", json!({ "from": "blank", "width": 300, "height": 400 }))["doc"].as_u64().unwrap();
     assert_eq!(rgb_at(&mut a, doc, 1, 100, 60), [255, 255, 255]);
 
-    ok(&mut a, "page_add_svg", json!({ "doc": doc, "page": 1, "path": "mark.svg", "rect": [50, 50, 250, 150] }));
+    let added = ok(&mut a, "page_add_svg", json!({ "doc": doc, "page": 1, "path": "mark.svg", "rect": [50, 50, 250, 150] }));
+    assert_eq!(added["rect"], json!([50.0, 50.0, 250.0, 150.0]), "the box used, from the top-left of the page");
+    assert_eq!(added["svg_notes"]["skipped"], json!({}));
+    assert_eq!(added["svg_notes"]["summary"], json!(""));
+    let labelled = ok(&mut a, "page_add_svg", json!({ "doc": doc, "page": 1, "path": "label.svg", "rect": [0, 300, 100, 350] }));
+    assert_eq!(labelled["svg_notes"]["skipped"], json!({ "text": 1 }), "text is not carried, and the result says so");
+    assert!(labelled["svg_notes"]["summary"].as_str().unwrap().contains("text"));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
     assert_eq!(rgb_at(&mut a, doc, 1, 60, 60), [255, 0, 0], "the drawing's red fills its box");
     assert_eq!(rgb_at(&mut a, doc, 1, 150, 100), [0, 0, 255], "its circle is at the middle");
     assert_eq!(rgb_at(&mut a, doc, 1, 20, 20), [255, 255, 255], "nothing outside the box");
     assert_eq!(rgb_at(&mut a, doc, 1, 100, 200), [255, 255, 255], "nothing below the box");
 
+    let inserted = ok(&mut a, "page_insert_svg", json!({ "doc": doc, "at": 2, "path": "label.svg" }));
+    assert_eq!(inserted["svg_notes"]["skipped"], json!({ "text": 1 }));
+    assert_eq!(inserted["rect"], json!([0.0, 0.0, 150.0, 75.0]));
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
     ok(&mut a, "page_insert_svg", json!({ "doc": doc, "at": 2, "path": "mark.svg" }));
     let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
     assert_eq!((info["pages"][1]["width"].as_f64(), info["pages"][1]["height"].as_f64()), (Some(150.0), Some(75.0)));
@@ -628,6 +644,9 @@ fn an_svg_drawing_is_added_to_a_page_and_inserted_as_a_page_through_tools() {
     // A file that is not a drawing is refused and the document keeps its two pages.
     assert!(a.call("page_add_svg", &json!({ "doc": doc, "page": 1, "path": "bad.svg" })).is_err());
     assert!(a.call("page_insert_svg", &json!({ "doc": doc, "at": 1, "path": "bad.svg" })).is_err());
+    for rect in [json!([10, 20, "x", 50, 60]), json!([10, 20, 50]), json!([10, 20, 50, "x"])] {
+        assert!(a.call("page_add_svg", &json!({ "doc": doc, "page": 1, "path": "mark.svg", "rect": rect })).is_err(), "{rect}");
+    }
     assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["pages"].as_array().unwrap().len(), 2);
 }
 
@@ -1098,6 +1117,97 @@ fn explicit_font_and_disjoint_ranges_save_reopen_through_tools() {
     assert!(a.call("text_edit", &json!({"doc":reopened,"page":1,"paragraph":1,"text":"é test","ranges":[{"range":[1,2],"size":18}]})).is_err());
     assert_eq!(ok(&mut a, "text_lines", json!({"doc":reopened,"page":1})), before);
     assert!(a.call("text_font_import", &json!({"doc":id,"page":1,"path":"../outside.ttf"})).is_err());
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #7275: a range's `bold` or `italic` without `font` keeps the source family and changes only
+/// the weight or slant, through save and reopen, instead of being dropped.
+#[test]
+fn range_bold_or_italic_without_font_keeps_the_family_and_survives_save() {
+    let dir = workdir("range-bold-italic");
+    std::fs::write(dir.join("a.pdf"), same_text_pages(1, "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Alpha beta gamma.) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    for (case, range, face) in [
+        ("bold", json!({"range":[6,10],"bold":true}), "Helvetica-Bold"),
+        ("italic", json!({"range":[6,10],"italic":true}), "Helvetica-Oblique"),
+        ("both", json!({"range":[6,10],"bold":true,"italic":true}), "Helvetica-BoldOblique"),
+    ] {
+        let id = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+        ok(&mut a, "text_edit", json!({"doc":id,"page":1,"paragraph":1,"ranges":[range]}));
+        let path = format!("{case}.pdf");
+        ok(&mut a, "doc_save", json!({"doc":id,"path":path}));
+        let reopened = ok(&mut a, "doc_open", json!({"path":path}))["doc"].as_u64().unwrap();
+        let lines = ok(&mut a, "text_lines", json!({"doc":reopened,"page":1}));
+        let fonts: Vec<(String, String)> = lines["lines"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|l| (l["text"].as_str().unwrap().trim().to_owned(), l["font"].as_str().unwrap().to_owned()))
+            .collect();
+        assert!(fonts.iter().any(|(text, font)| text == "beta" && font == face), "{case}: {fonts:?}");
+        assert!(fonts.iter().any(|(text, font)| text == "Alpha" && font == "Helvetica"), "{case}: {fonts:?}");
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #7275 review: a refused range names the character that can't be drawn, except when that is the
+/// text of a document that doesn't allow copying it. Text the caller gave is named either way.
+#[test]
+fn a_refused_range_does_not_name_a_character_of_text_that_may_not_be_copied() {
+    let dir = workdir("range-refused-no-copy");
+    // The `O` is a қ (U+049B), which only upright fallback glyphs draw once the range is italic.
+    let font = "Helvetica /Encoding << /BaseEncoding /WinAnsiEncoding /Differences [79 /uni049B] >>";
+    std::fs::write(dir.join("a.pdf"), pages_with_base_font(font, "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Original) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    let open = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "doc_protect", json!({"doc":open,"open_password":"open","permissions_password":"boss","copy":false,"changes":"any-except-extract"}));
+    ok(&mut a, "doc_save", json!({"doc":open,"path":"locked.pdf"}));
+    let locked = ok(&mut a, "doc_open", json!({"path":"locked.pdf","password":"open"}))["doc"].as_u64().unwrap();
+    let plain = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    for tool in ["text_edit", "text_edit_layout"] {
+        let mut refused = |doc: u64, text: Option<&str>| {
+            let mut args = json!({"doc":doc,"page":1,"paragraph":1,"ranges":[{"range":[0,2],"italic":true}]});
+            if let Some(text) = text {
+                args["text"] = json!(text);
+            }
+            err(&mut a, tool, args).to_string()
+        };
+        let message = refused(locked, None);
+        assert!(!message.contains('қ') && !message.contains("049B") && message.contains("doesn't allow copying"), "{tool}: {message}");
+        for message in [refused(plain, None), refused(locked, Some("қriginals"))] {
+            assert!(message.contains("U+049B"), "{tool}: {message}");
+        }
+    }
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
+/// #7275: a range's `bold` or `italic` without `font` keeps the source family, so a face that
+/// only hints at a standard one ("Georgia" for Times) is refused with an actionable message
+/// instead of saving the word in another typeface, and the page keeps its words.
+#[test]
+fn range_bold_without_font_is_refused_on_a_face_that_is_not_a_standard_font() {
+    let dir = workdir("range-bold-georgia");
+    std::fs::write(dir.join("a.pdf"), pages_with_base_font("Georgia", "BT /F1 24 Tf 1 0 0 1 40 100 Tm (Alpha beta gamma.) Tj ET\n")).unwrap();
+    let mut a = auto(&dir);
+    let id = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let before = page_text(&mut a, id);
+    let ranges = json!([{"range":[6,10],"bold":true}]);
+    for tool in ["text_edit", "text_edit_layout"] {
+        let refused = err(&mut a, tool, json!({"doc":id,"page":1,"paragraph":1,"ranges":ranges}));
+        let message = refused.to_string();
+        assert!(message.contains("Georgia") && message.contains("helvetica, times or courier"), "{tool}: {message}");
+    }
+    assert_eq!(page_text(&mut a, id), before, "a refused range changes nothing");
+    // Naming the family is the explicit way, and it still applies.
+    ok(&mut a, "text_edit", json!({"doc":id,"page":1,"paragraph":1,"ranges":[{"range":[6,10],"font":"times","bold":true}]}));
+    let lines = ok(&mut a, "text_lines", json!({"doc":id,"page":1}));
+    let fonts: Vec<(String, String)> = lines["lines"]
+        .as_array()
+        .unwrap()
+        .iter()
+        .map(|l| (l["text"].as_str().unwrap().trim().to_owned(), l["font"].as_str().unwrap().to_owned()))
+        .collect();
+    assert!(fonts.iter().any(|(text, font)| text == "beta" && font == "Times-Bold"), "{fonts:?}");
     std::fs::remove_dir_all(dir).unwrap();
 }
 
@@ -2508,6 +2618,30 @@ fn same_text_pages(pages: usize, content: &str) -> Vec<u8> {
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
     ];
     objs.extend((0..pages).map(|_| "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 3 0 R >>".to_string()));
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// One page of `content` whose `/F1` is `base`, for a face that is not a standard font.
+fn pages_with_base_font(base: &str, content: &str) -> Vec<u8> {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [5 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{base} >>"),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 4 0 R >> >> /Contents 3 0 R >>".into(),
+    ];
     let mut pdf = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -4380,6 +4514,33 @@ fn doc_info_reports_the_five_page_boxes() {
         assert_eq!(page["boxes_user"]["bleed"], json!([5.0, 10.0, 195.0, 290.0]), "{page}");
         assert_eq!(page["boxes_user"]["art"], json!([0.0, 0.0, 200.0, 300.0]), "{page}");
     }
+}
+
+/// ISO 32000-2 §14.11.2.1: a smaller media box leaves the crop and bleed boxes as stored, and the
+/// tool lists each one it no longer contains.
+#[test]
+fn shrinking_the_media_box_lists_the_boxes_left_outside() {
+    let dir = workdir("boxes-outside");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "crop", "margins": [10, 20, 30, 40] }));
+    ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1, 2], "box": "bleed", "margins": [0, 0, 0, 0] }));
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 40, 50] }));
+    let outside = r["boxes_outside"].as_array().unwrap();
+    let named: Vec<(u64, &str)> = outside.iter().map(|b| (b["page"].as_u64().unwrap(), b["box"].as_str().unwrap())).collect();
+    assert_eq!(named, [(1, "crop"), (1, "bleed")], "page 2 was not resized; trim and art follow the crop box");
+    let media = [0.0, 0.0, 160.0, 250.0];
+    for b in outside {
+        let r: Vec<f64> = b["rect_user_space"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
+        assert!(r[2] > media[2] || r[3] > media[3], "{b} reaches past the new media box");
+    }
+    // The boxes stay as they were, so the same request lists them again.
+    let again = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [1], "box": "media", "margins": [0, 0, 0, 0] }));
+    assert_eq!(again["boxes_outside"], r["boxes_outside"]);
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [3], "box": "media", "margins": [0, 0, 40, 50] }));
+    assert_eq!(r["boxes_outside"], json!([]), "a page with no other boxes has nothing outside");
+    let r = ok(&mut a, "page_set_box", json!({ "doc": doc, "pages": [2], "box": "crop", "margins": [5, 5, 5, 5] }));
+    assert!(r.get("boxes_outside").is_none(), "only a media box change reports");
 }
 
 #[test]
@@ -18077,4 +18238,136 @@ fn overlaying_two_revisions_through_tools() {
     assert!(red && teal, "the changed figure keeps each revision's colour");
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "page": 9 })).is_err());
     assert!(a.call("doc_compare_overlay", &json!({ "doc": v2, "other": v1, "old_colour": [300, 0, 0] })).is_err());
+}
+
+/// #3726: physical page ranges and odd/even filters work through the existing extraction tool.
+#[test]
+fn extract_page_ranges_and_subsets_preserve_source_and_explicit_order() {
+    let dir = workdir("extract-ranges-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let before = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
+    for (selector, expected) in [
+        (json!({"range":"1-2, 3", "subset":"odd"}), "Page 1\nPage 3"),
+        (json!({"subset":"even"}), "Page 2"),
+        (json!({"range":"2-3", "subset":"odd"}), "Page 3"),
+        (json!({"range":"3-1, 3", "subset":"odd"}), "Page 3\nPage 1"),
+        (json!({"pages":[3,1,3]}), "Page 3\nPage 1\nPage 3"),
+        (json!({"pages":[3,2,1,3], "subset":"odd"}), "Page 3\nPage 1\nPage 3"),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        let extracted = ok(&mut a, "page_extract", args)["document"]["doc"].as_u64().unwrap();
+        let content = page_text(&mut a, extracted).join("\n");
+        assert_eq!(content, expected);
+    }
+    assert!(std::sync::Arc::ptr_eq(&before, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
+    assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+}
+
+/// The flat MCP schema advertises the cross-field selection contract in its descriptions;
+/// the runtime enforces it because top-level combinators are not portable across MCP clients.
+#[cfg(feature = "mcp")]
+#[test]
+fn extract_selection_schema_describes_the_runtime_contract() {
+    let mut server = McpServer::new(Automation::new());
+    let list = rpc(&mut server, 1, "tools/list", json!({}));
+    let tool = list["result"]["tools"].as_array().unwrap().iter().find(|t| t["name"] == "page_extract").unwrap();
+    let props = &tool["inputSchema"]["properties"];
+    assert!(tool["inputSchema"]["description"].as_str().is_some_and(|d| d.contains("At least one") && d.contains("not both")));
+    assert_eq!(props["range"]["minLength"], 1);
+    assert!(props["pages"]["description"].as_str().is_some_and(|d| d.contains("instead of range")));
+    assert!(props["range"]["description"].as_str().is_some_and(|d| d.contains("instead of pages")));
+    assert!(props["subset"]["description"].as_str().is_some_and(|d| d.contains("alone or")));
+
+    let dir = workdir("extract-schema-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    for (selector, accepted) in [
+        (json!({}), false),
+        (json!({ "pages": null, "range": null, "subset": null }), false),
+        (json!({ "pages": [1, 2] }), true),
+        (json!({ "range": "1-2" }), true),
+        (json!({ "subset": "odd" }), true),
+        (json!({ "pages": [1, 2], "subset": "odd" }), true),
+        (json!({ "range": "1-2", "subset": "odd" }), true),
+        (json!({ "pages": [1, 2], "range": "1-2" }), false),
+        (json!({ "pages": [1, 2], "range": "1-2", "subset": "odd" }), false),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        assert_eq!(a.call("page_extract", &args).is_ok(), accepted, "{args}");
+    }
+}
+
+/// Bad selectors fail before file/directory creation or deletion, including an empty parity result.
+#[test]
+fn extract_page_ranges_refuse_invalid_selections_before_output() {
+    let dir = workdir("extract-invalid-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"a.pdf"}))["doc"].as_u64().unwrap();
+    let bytes = a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes.clone();
+    for selector in [
+        json!({}),
+        json!({"range":"4"}),
+        json!({"range":""}),
+        json!({"range":"1,2","pages":[1]}),
+        json!({"range":"1","subset":"even"}),
+        json!({"subset":"bad"}),
+        json!({"range":123}),
+        json!({"pages":[]}),
+    ] {
+        let mut args = selector;
+        args["doc"] = json!(doc);
+        args["separate"] = json!(true);
+        args["delete"] = json!(true);
+        args["out_dir"] = json!("must-not-exist");
+        assert!(a.call("page_extract", &args).is_err(), "{args}");
+        assert!(!dir.join("must-not-exist").exists());
+        assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
+        assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
+    }
+}
+
+/// Deleting pages must keep the extracted copy, regardless of how the pages were selected.
+#[test]
+fn extract_delete_requires_a_destination_and_preserves_its_output() {
+    let dir = workdir("extract-delete-destination-3726");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let id = pdfcraft_engine::DocId(doc);
+    let before = a.session().get(id).unwrap().bytes.clone();
+    for mut args in [json!({ "pages": [2] }), json!({ "range": "2", "out": null }), json!({ "subset": "even", "out_dir": "unused" })] {
+        args["doc"] = json!(doc);
+        args["open"] = json!(false);
+        args["delete"] = json!(true);
+        assert!(matches!(a.call("page_extract", &args), Err(ToolError::InvalidArgs(ref message)) if message.contains("delete needs")), "{args}");
+        let source = a.session().get(id).unwrap();
+        assert!(std::sync::Arc::ptr_eq(&before, &source.bytes));
+        assert!(!source.dirty);
+        assert!(!dir.join("unused").exists());
+    }
+    assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 2", "Page 3"]);
+    for (delivery, written) in [
+        (json!({}), None),
+        (json!({ "open": true }), None),
+        (json!({ "open": false, "out": "only.pdf" }), Some("only.pdf")),
+        (json!({ "open": false, "separate": true, "out_dir": "parts" }), Some("parts/a-page2.pdf")),
+    ] {
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+        let mut args = delivery;
+        args["doc"] = json!(doc);
+        args["range"] = json!("2");
+        args["delete"] = json!(true);
+        let result = ok(&mut a, "page_extract", args);
+        assert_eq!(page_text(&mut a, doc), ["Page 1", "Page 3"]);
+        let extracted = if let Some(path) = written {
+            assert!(result["document"].is_null());
+            ok(&mut a, "doc_open", json!({ "path": path }))["doc"].as_u64().unwrap()
+        } else {
+            result["document"]["doc"].as_u64().unwrap()
+        };
+        assert_eq!(page_text(&mut a, extracted), ["Page 2"]);
+    }
 }

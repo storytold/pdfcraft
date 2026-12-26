@@ -395,6 +395,8 @@ pub(crate) struct EditCtx {
     /// What [`Edit::PrepareText`] prepared, repaired and left grouped, for
     /// [`Session::prepare_text`](crate::Session::prepare_text).
     pub(crate) prepared: Option<pdfcraft_edit::text::forms::Preparation>,
+    /// Where the last SVG drawing of this edit went and what of it was not carried.
+    pub(crate) svg: Option<crate::session::SvgPlaced>,
     /// What the opening password allows (`None`: no restrictions): an import is checked against
     /// it by what it brought in ([`check_import_permission`]).
     pub(crate) permissions: Option<pdfcraft_cos::Permissions>,
@@ -454,6 +456,7 @@ impl EditCtx {
             redaction_elsewhere: None,
             redaction_identification: pdfcraft_redact::Identification::default(),
             prepared: None,
+            svg: None,
             permissions: None,
         }
     }
@@ -690,7 +693,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             let (w, h) = svg.natural_size_pt();
             let at = (*at).min(pdfcraft_model::pages(doc).len());
             pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
-            pdfcraft_svg_import::place_svg(doc, at, Some([0.0, 0.0, w, h]), &svg)?;
+            let rect = pdfcraft_svg_import::place_svg(doc, at, Some([0.0, 0.0, w, h]), &svg)?;
+            cx.svg = Some(crate::session::SvgPlaced { rect, notes: svg.notes().clone() });
         }
         Edit::SetInfo { key, value } => pdfcraft_organize::set_info(doc, key, value)?,
         Edit::DuplicatePages { pages, at } => {
@@ -1212,7 +1216,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         }
         Edit::PlaceSvg { page, rect, name, bytes } => {
             let svg = crate::pictures::import_svg(name, bytes)?;
-            pdfcraft_svg_import::place_svg(doc, *page, *rect, &svg)?;
+            let rect = pdfcraft_svg_import::place_svg(doc, *page, *rect, &svg)?;
+            cx.svg = Some(crate::session::SvgPlaced { rect, notes: svg.notes().clone() });
         }
         Edit::UpdateContent { page, index, content } => pdfcraft_edit::update_content(doc, *page, *index, content)?,
         Edit::DeleteContent { page, index } => pdfcraft_edit::delete_content(doc, *page, *index)?,

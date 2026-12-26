@@ -893,6 +893,39 @@ fn undo_and_redo_restore_exact_states() {
     assert_eq!(s.get(id).unwrap().info.pages.len(), 4);
 }
 
+/// A step keeps its identity while older steps are dropped past the undo limit and while it moves
+/// between Undo and Redo, unlike its depth in the history (#6655).
+#[test]
+fn a_history_step_keeps_its_identity() {
+    let (mut s, id) = session_with(1);
+    let title = |n: usize| Edit::SetInfo { key: "Title".into(), value: format!("T{n}") };
+    for n in 0..crate::history::MAX_UNDO - 1 {
+        s.apply(id, title(n)).unwrap();
+    }
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let doc = s.get(id).unwrap();
+    let (rotate, depth) = (doc.undo_step().unwrap(), doc.undo_depth());
+    assert_eq!(depth, crate::history::MAX_UNDO);
+    // The oldest step goes, so the rotation now sits one place lower.
+    s.apply(id, title(1000)).unwrap();
+    s.undo(id).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.undo_depth(), depth - 1);
+    assert_eq!((doc.can_undo(), doc.undo_step()), (Some("Rotate page"), Some(rotate)));
+    assert!(doc.holds_step(rotate));
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().holds_step(rotate), "a step to redo is still in the history");
+    assert_ne!(s.get(id).unwrap().undo_step(), Some(rotate));
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().undo_step(), Some(rotate));
+    // The same edit again is another step.
+    s.undo(id).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_ne!(doc.undo_step(), Some(rotate));
+    assert!(!doc.holds_step(rotate), "a new edit drops the step it replaced");
+}
+
 #[test]
 fn failed_edit_changes_nothing() {
     let (mut s, id) = session_with(2);
@@ -18565,4 +18598,18 @@ fn an_svg_drawing_is_one_undo_step_and_needs_the_right_permission() {
     assert!(check_permission(&insert, &modify).is_err(), "inserting a page is page assembly");
     let assemble = pdfcraft_cos::Permissions { bits: 1024, owner: false, revision: 3 };
     assert_eq!(check_permission(&insert, &assemble), Ok(()));
+}
+
+#[test]
+fn placing_an_svg_says_where_it_went_and_what_was_not_carried() {
+    let (mut s, id) = session_with(1);
+    let drawn =
+        br#"<svg xmlns="http://www.w3.org/2000/svg" width="200" height="100"><text x="1" y="9">hi</text><rect width="200" height="100"/></svg>"#;
+    let placed = s.place_svg(id, 0, Some([10.0, 20.0, 110.0, 70.0]), "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(placed.rect, [10.0, 20.0, 110.0, 70.0]);
+    assert_eq!(placed.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    let page = s.insert_svg_page(id, 1, "d.svg".into(), Arc::new(drawn.to_vec())).unwrap();
+    assert_eq!(page.rect, [0.0, 0.0, 150.0, 75.0]);
+    assert_eq!(page.notes.skipped.get(&SvgFeature::Text), Some(&1));
+    assert!(s.place_svg(id, 9, None, "d.svg".into(), Arc::new(drawn.to_vec())).is_err());
 }

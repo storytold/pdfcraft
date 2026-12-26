@@ -103,7 +103,6 @@ pub const SIDEWAYS: &[(&str, &str)] = &[
     ("redact", "edit"),
     ("audit", "edit"),
     ("svg-import", "edit"),
-    ("svg-import", "organize"),
     ("a11y", "preflight"),
     ("prepress", "preflight"),
     ("export", "ocr"),

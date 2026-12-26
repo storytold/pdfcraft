@@ -159,8 +159,17 @@ impl Automation {
             }
             (None, None) => BoxSpec::Remove,
         };
-        let mut out = self.apply(a, Edit::SetPageBox { pages, which, spec })?;
-        out["page_sizes"] = json!(self.doc(a)?.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        let mut out = self.apply(a, Edit::SetPageBox { pages: pages.clone(), which, spec })?;
+        let doc = self.doc(a)?;
+        out["page_sizes"] = json!(doc.info.pages.iter().map(|p| [p.width, p.height]).collect::<Vec<_>>());
+        if which == PageBox::Media {
+            // A new media box leaves the other boxes as stored; say which ones it no longer contains.
+            // The box is set and undoable by now, so a failed read-back is a field, not a failed call.
+            match doc.boxes_outside_media(&pages) {
+                Ok(list) => out["boxes_outside"] = json!(list.iter().map(box_outside).collect::<Vec<_>>()),
+                Err(e) => out["boxes_outside_error"] = json!(format!("the media box was set, but the boxes outside it could not be checked: {e}")),
+            }
+        }
         Ok(out)
     }
 
@@ -248,7 +257,10 @@ impl Automation {
         let path = self.resolve(a.str("path")?, false)?;
         let bytes = read_input(&path)?;
         let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-        self.apply(a, Edit::InsertSvgPage { at, name, bytes: Arc::new(bytes) })
+        let id = self.doc(a)?.id;
+        let placed = self.session.insert_svg_page(id, at, name, Arc::new(bytes)).map_err(failed)?;
+        let height = placed.rect[3];
+        self.svg_applied(a, placed, height)
     }
 
     pub(crate) fn insert_file(&mut self, a: &Args) -> Result<Value> {
@@ -344,8 +356,32 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, name) = (doc.id, format!("{} (extract)", doc.name));
         let stem = Path::new(&doc.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "page".into());
-        let pages = self.pages(a, "pages")?;
-        let mut out = if a.opt_bool("separate")?.unwrap_or(false) {
+        use pdfcraft_engine::print::{Subset, select_listed, select_pages};
+
+        let count = doc.info.pages.len();
+        let range = a.opt_str("range")?;
+        let explicit = a.get("pages").is_some();
+        let subset = a.opt_str("subset")?;
+        let filter = match subset {
+            None | Some("all") => Subset::All,
+            Some("odd") => Subset::Odd,
+            Some("even") => Subset::Even,
+            Some(_) => return Err(ToolError::InvalidArgs("subset must be all, odd or even".into())),
+        };
+        let pages = match (explicit, range, subset) {
+            (true, Some(_), _) => return Err(ToolError::InvalidArgs("choose either pages or range".into())),
+            (true, None, _) => select_listed(count, &self.pages(a, "pages")?, filter, false),
+            (false, Some(range), _) => pdfcraft_engine::extract_page_range(count, range, filter),
+            (false, None, Some(_)) => select_pages(count, None, &[], filter, false),
+            (false, None, None) => return Err(ToolError::InvalidArgs("choose pages, range or subset".into())),
+        }
+        .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
+        let separate = a.opt_bool("separate")?.unwrap_or(false);
+        let delete = a.opt_bool("delete")?.unwrap_or(false);
+        if delete && !separate && a.opt_bool("open")? == Some(false) && a.opt_str("out")?.is_none() {
+            return Err(ToolError::InvalidArgs("delete needs an output file or an open extracted document".into()));
+        }
+        let mut out = if separate {
             // Each page as its own file.
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
             json!({ "files": self.extract_separate(id, &pages, out_dir, &stem)? })
@@ -353,7 +389,7 @@ impl Automation {
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
             self.deliver(a, &name, bytes)?
         };
-        if a.opt_bool("delete")?.unwrap_or(false) {
+        if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
             out["original"] = deleted;
         }
@@ -554,6 +590,20 @@ impl Automation {
         }
         Ok(json!({ "files": files }))
     }
+}
+
+/// One `boxes_outside` entry of `page_set_box`: 1-based page, box name as `box` takes it, and the
+/// stored rectangle in PDF user space.
+fn box_outside(b: &pdfcraft_engine::BoxOutside) -> Value {
+    use pdfcraft_engine::PageBox;
+    let name = match b.which {
+        PageBox::Media => "media",
+        PageBox::Crop => "crop",
+        PageBox::Bleed => "bleed",
+        PageBox::Trim => "trim",
+        PageBox::Art => "art",
+    };
+    json!({ "page": b.page.saturating_add(1), "box": name, "rect_user_space": b.rect })
 }
 
 /// `shared_measures`: absent or "split" gives scaled pages their own copy of a shared scale; a
