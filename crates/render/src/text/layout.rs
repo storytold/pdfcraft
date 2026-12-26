@@ -1,4 +1,5 @@
 use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
+use super::fragments::{group_blocks, join_fragments, join_grid_rows, order_blocks};
 use super::order::{
     NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
@@ -178,6 +179,9 @@ pub(super) fn union(a: &mut [f32; 4], b: &[f32; 4]) {
 /// numbered in that order, and word gaps are inferred per line.
 ///
 /// Heuristics (documented so they can be tuned and tested; plan/architecture.md §8):
+/// 0. *Regions:* the page is cut into regions read one after another, columns apart at their gutters, by XY-Cut++
+///    (`xycut.rs`). No segment, block or line joins one of another region, so a gutter narrower than the reach of
+///    the merges below still parts its columns (#2387).
 /// 1. *Segments:* consecutive glyphs (content order) on one baseline with no column-sized gap.
 ///    A smaller glyph right next to the previous one (a sub- or superscript) stays in the segment.
 ///    Segments on the same baseline that nearly touch are merged (text drawn out of order), and so
@@ -428,156 +432,9 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     };
     segs.truncate(retained);
     mark_barcode_rows(&mut segs);
-    // Merge same-baseline segments that nearly touch, and a padded cell with the next of its row, then attach any remaining superscript or
-    // subscript segments to the closest host line segment they sit on.
-    let mut merged = true;
-    while merged {
-        merged = false;
-        'outer: for a in 0..segs.len() {
-            for b in 0..segs.len() {
-                if a == b {
-                    continue;
-                }
-                let (sa, sb) = (&segs[a], &segs[b]);
-                let h = sa.h.min(sb.h);
-                let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                let joined = (gap < h * 1.2 || sa.padded_towards(sb, h)) && sa.barcode == sb.barcode;
-                if (sa.cy() - sb.cy()).abs() < h * 0.3 && (sa.h / sb.h - 1.0).abs() < 0.35 && joined {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].merge(sb);
-                    merged = true;
-                    break 'outer;
-                }
-            }
-        }
-        if !merged {
-            let mut b = 0;
-            while b < segs.len() {
-                let sb = &segs[b];
-                let best_host = (0..segs.len())
-                    .filter(|&a| {
-                        if a == b {
-                            return false;
-                        }
-                        let sa = &segs[a];
-                        let gap = (sb.bbox[0] - sa.bbox[2]).max(sa.bbox[0] - sb.bbox[2]);
-                        sa.bbox[2] - sa.bbox[0] > sb.bbox[2] - sb.bbox[0]
-                            && gap < sa.h * 1.2
-                            && sa.barcode == sb.barcode
-                            && is_script_on(&sa.bbox, sa.h, &sb.bbox, sb.h)
-                            // Last, as it scans the host's glyphs: only pairs that pass the geometry checks pay for it.
-                            && sa.covered(&glyphs, sb.bbox[0], sb.bbox[2]) <= (sb.bbox[2] - sb.bbox[0]) * 0.5
-                    })
-                    .min_by(|&a1, &a2| (segs[a1].cy() - sb.cy()).abs().total_cmp(&(segs[a2].cy() - sb.cy()).abs()));
-                if let Some(a) = best_host {
-                    let sb = segs.remove(b);
-                    let a = if b < a { a - 1 } else { a };
-                    segs[a].attach(sb);
-                    merged = true;
-                } else {
-                    b += 1;
-                }
-            }
-        }
-    }
-
-    // 2. Blocks.
-    let mut by_top: Vec<usize> = (0..segs.len()).collect();
-    by_top.sort_by(|a, b| segs[*a].bbox[1].total_cmp(&segs[*b].bbox[1]));
-    let mut blocks: Vec<(Vec<usize>, [f32; 4])> = Vec::new();
-    for si in by_top {
-        let s = &segs[si];
-        let target = blocks.iter().position(|(members, bb)| {
-            let Some(&m) = members.last() else { return false };
-            let last = &segs[m];
-            let vgap = s.bbox[1] - last.bbox[3];
-            let overlap = s.bbox[2].min(bb[2]) - s.bbox[0].max(bb[0]);
-            let minw = (s.bbox[2] - s.bbox[0]).min(bb[2] - bb[0]).max(1.0);
-            vgap > -last.h * 0.5
-                && vgap < last.h.max(s.h) * 1.1
-                && overlap > minw * 0.3
-                && (last.h / s.h - 1.0).abs() < 0.6
-                && last.barcode == s.barcode
-        });
-        match target {
-            Some(b) => {
-                blocks[b].0.push(si);
-                let bb = s.bbox;
-                union(&mut blocks[b].1, &bb);
-            }
-            None => blocks.push((vec![si], s.bbox)),
-        }
-    }
-
-    // 3. Block order.
-    // A barcode drawn with a font is a picture, not text to read: it comes after the page's text
-    // and does not hold up the column beside it.
-    let (mut remaining, barcodes): (Vec<usize>, Vec<usize>) =
-        (0..blocks.len()).partition(|&b| blocks[b].0.first().and_then(|&s| segs.get(s)).is_none_or(|s| !s.barcode));
-    let mut block_order: Vec<usize> = Vec::with_capacity(blocks.len());
-    // A block to the left of `cb` that shares at least half the height of the shorter one: it reads first.
-    let beside_left = |cb: &[f32; 4], lb: &[f32; 4]| {
-        let v = lb[3].min(cb[3]) - lb[1].max(cb[1]);
-        lb[2] <= cb[0] + 1.0 && v > 0.5 * (lb[3] - lb[1]).min(cb[3] - cb[1])
-    };
-    // The box of a block's first line. Every block is created with one segment, so the block's own box is a fallback
-    // that is never used.
-    let first_line = |b: usize| blocks[b].0.first().and_then(|&s| segs.get(s)).map_or(blocks[b].1, |s| s.bbox);
-    while let Some(&top) = remaining.iter().min_by(|a, b| blocks[**a].1[1].total_cmp(&blocks[**b].1[1])) {
-        // A column goes on past a paragraph gap (#3658): the nearest block below the one just read that overlaps it
-        // horizontally comes next, if the gap above it is at most two and a half heights of the last line read (a
-        // footer, a footnote or a caption under a figure is further) and no other unread block
-        // - sits above it in its own horizontal span (the rest of a column above a full-width heading or footnote),
-        // - is beside it on its left, or
-        // - shares its first line: their first lines overlap by at least 30% of the taller one (a table or form row,
-        //   which reads across, even with labels and values in different sizes or on shifted baselines; a line that
-        //   only touches it, or a small superscript or footnote marker, is not a row).
-        let next_in_column = block_order.last().and_then(|&prev| {
-            let pb = blocks[prev].1;
-            // The gap is measured in the height of the block's last line, which borders it.
-            let pl = blocks[prev].0.last().and_then(|&s| segs.get(s)).map_or(pb, |s| s.bbox);
-            let tol = (pl[3] - pl[1]).max(0.1) * 0.5;
-            let c = remaining
-                .iter()
-                .copied()
-                .filter(|&c| {
-                    let cb = blocks[c].1;
-                    let overlap = cb[2].min(pb[2]) - cb[0].max(pb[0]);
-                    let minw = (cb[2] - cb[0]).min(pb[2] - pb[0]).max(1.0);
-                    cb[1] >= pb[3] - tol && overlap > minw * 0.3
-                })
-                .min_by(|a, b| blocks[*a].1[1].total_cmp(&blocks[*b].1[1]))?;
-            let cb = blocks[c].1;
-            if cb[1] - pb[3] >= tol * 5.0 {
-                return None;
-            }
-            let cl = first_line(c);
-            let blocked = remaining.iter().any(|&r| {
-                if r == c {
-                    return false;
-                }
-                let rb = blocks[r].1;
-                let rl = first_line(r);
-                let shared = rl[3].min(cl[3]) - rl[1].max(cl[1]);
-                let row = shared > 0.3 * (rl[3] - rl[1]).max(cl[3] - cl[1]);
-                (rb[1] < cb[1] && rb[2].min(cb[2]) > rb[0].max(cb[0])) || beside_left(&cb, &rb) || row
-            });
-            (!blocked).then_some(c)
-        });
-        let pick = next_in_column.unwrap_or_else(|| {
-            let tb = blocks[top].1;
-            remaining
-                .iter()
-                .copied()
-                .filter(|c| beside_left(&tb, &blocks[*c].1))
-                .min_by(|a, b| blocks[*a].1[0].total_cmp(&blocks[*b].1[0]))
-                .unwrap_or(top)
-        });
-        remaining.retain(|r| *r != pick);
-        block_order.push(pick);
-    }
-    block_order.extend(barcodes);
+    let segs = join_grid_rows(&glyphs, placed_segments(&glyphs, &height, segs));
+    let blocks = group_blocks(&segs);
+    let block_order = order_blocks(&segs, &blocks);
 
     // 4. Emit each segment in block order. Its glyphs are placed here, into scratch that every segment reuses, and
     // appended straight to the output. Blocks and their order use only segment boxes, so placement can wait until now.
@@ -592,7 +449,7 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     // The segment emitted last, whether it had right-to-left text, and whether its block is that one line.
     let mut last: Option<(usize, bool, bool)> = None;
     for b in block_order {
-        for (k, &si) in blocks[b].0.iter().enumerate() {
+        for (k, &si) in blocks[b].lines.iter().enumerate() {
             place_glyphs(&glyphs, &height, &segs[si], &mut sc);
             let h = segs[si].h;
             measure_cluster_gaps(&glyphs, &mut sc);
@@ -677,17 +534,334 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
                 reverse_rtl(&glyphs, &sc.anchor, &mut sc.logical, &mut spaces);
             }
             let idx: &[usize] = if has_rtl { &sc.logical } else { &sc.placed };
-            let joined = joins_line(&segs, last, si, k == 0, blocks[b].0.len() > 1, has_rtl);
+            let joined = joins_line(&segs, last, si, k == 0, blocks[b].lines.len() > 1, has_rtl);
             let start = order.len();
             order.extend_from_slice(idx);
             // `spaces[0]` stays false: the first glyph of a segment never takes a space, unless it joins a line.
             space_before.extend(spaces.iter().take(idx.len()));
             space_before.resize(order.len(), false);
             line = put_on_line(&mut line_of, &mut space_before, start..order.len(), line, &segs[si], joined);
-            last = Some((si, has_rtl, blocks[b].0.len() == 1));
+            last = Some((si, has_rtl, blocks[b].lines.len() == 1));
         }
     }
     (order.into_iter().map(|i| kept[i]).collect(), line_of, space_before)
+}
+
+/// Places `segs` ([`super::xycut::regions`]): each segment's glyphs are parted at gaps a gutter could fill, the
+/// pieces placed, and a segment whose pieces fall in different regions (a run drawn across a gutter) is parted there.
+/// A barcode row is in no region. Called before any segments are merged, so each one is a single run.
+fn placed_segments(glyphs: &[&TextGlyph], height: &impl Fn(usize) -> f32, segs: Vec<Seg>) -> Vec<Seg> {
+    use super::xycut::{GUTTER, Item};
+    // (segment, first glyph) of each piece, with its box.
+    let mut pieces: Vec<(usize, usize)> = Vec::new();
+    let mut items: Vec<Item> = Vec::new();
+    // A piece of the ink glyphs `ink` of segment `s`. A run of blanks only (a space drawn on its own across the
+    // gutter) takes no room, and a superscript or subscript right after the piece before it (content order), smaller
+    // than it, reads with it, even hung into a gutter past its middle.
+    let piece = |items: &[Item], s: &Seg, ink: &[usize]| {
+        let Some(bbox) = piece_box(glyphs, ink) else {
+            return Item { bbox: [s.bbox[0], s.bbox[1], s.bbox[0], s.bbox[3]], h: s.h, blank: true, host: None, letters: (0, 0) };
+        };
+        let h = ink.iter().map(|&i| height(i)).fold(0.0, f32::max);
+        let host = items.len().checked_sub(1).filter(|&p| {
+            let p = &items[p];
+            let gap = bbox[0] - p.bbox[2];
+            !p.blank && h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&gap) && is_script_on(&p.bbox, p.h, &bbox, h)
+        });
+        let letters = ink
+            .iter()
+            .flat_map(|&i| glyphs[i].text.chars())
+            .fold((0u32, 0u32), |(l, n), c| (l.saturating_add(u32::from(c.is_alphabetic())), n.saturating_add(1)));
+        Item { bbox, h: s.h, blank: false, host: host.map(|p| items[p].host.unwrap_or(p)), letters }
+    };
+    for (si, s) in segs.iter().enumerate().filter(|(_, s)| !s.barcode) {
+        // Measured by ink: a space glyph may be drawn across the gutter, and stays with the piece before it. `reach` is
+        // the right edge of the piece's ink, `core` of its ink but punctuation hung into a gutter.
+        let run = s.first;
+        let spaced = super::fragments::spaced_words(&glyphs[run.start..run.end]);
+        let (mut start, mut reach, mut core, mut ink) = (run.start, f32::NEG_INFINITY, f32::NEG_INFINITY, Vec::new());
+        let mut after_hyphen = false;
+        for (i, g) in glyphs.iter().enumerate().take(run.end).skip(run.start) {
+            if g.text.trim().is_empty() {
+                continue;
+            }
+            let gap = g.rect[0] - reach;
+            // A gutter lies between the letters even where a hyphen ending the line before it hangs into it, leaving
+            // less of it than a gutter but more than a word gap. (A comma or a full stop before a space leaves as much
+            // between the letters, so only a hyphen counts.)
+            let hung_gutter = after_hyphen && g.rect[0] - core >= GUTTER * s.h && gap > WORD_GAP * s.h;
+            // An explicit space can occupy exactly the minimum gutter width
+            // in a fixed-pitch face. Keep it with its word at that boundary.
+            let edge = reach + GUTTER * s.h;
+            let adjacent = ink.last() == i.checked_sub(1).as_ref();
+            let separated = (g.rect[0] > edge && !spaced) || (g.rect[0] >= edge && adjacent);
+            if !ink.is_empty() && (separated || hung_gutter) {
+                pieces.push((si, start));
+                items.push(piece(&items, s, &ink));
+                (start, reach, core) = (i, f32::NEG_INFINITY, f32::NEG_INFINITY);
+                ink.clear();
+            }
+            reach = reach.max(g.rect[2]);
+            after_hyphen = matches!(g.text.as_str(), "-" | "\u{2010}" | "\u{2011}" | "\u{AD}");
+            if !hung(g) {
+                core = core.max(g.rect[2]);
+            }
+            ink.push(i);
+        }
+        pieces.push((si, start));
+        items.push(piece(&items, s, &ink));
+    }
+    let (rails, labels) = ordinal_rails(glyphs, &segs, &pieces, &items);
+    let regions = if rails.contains(&true) {
+        let native: Vec<_> = items.iter().enumerate().filter(|(i, _)| !rails[*i]).map(|(i, _)| i).collect();
+        let mut index = vec![None; items.len()];
+        for (new, &old) in native.iter().enumerate() {
+            index[old] = Some(new);
+        }
+        let native_items: Vec<_> = native.iter().map(|&i| Item { host: items[i].host.and_then(|host| index[host]), ..items[i] }).collect();
+        let native_regions = piece_regions(native_items);
+        let rail_region = native_regions.iter().max().map_or(0, |id| id + 1);
+        let mut regions = vec![rail_region; items.len()];
+        for (i, region) in native.into_iter().zip(native_regions) {
+            regions[i] = region;
+        }
+        regions
+    } else {
+        piece_regions(items)
+    };
+    let mut out: Vec<Seg> = Vec::with_capacity(segs.len());
+    let mut k = 0;
+    for (si, mut s) in segs.into_iter().enumerate() {
+        if s.barcode {
+            s.region = u32::MAX;
+            out.push(s);
+            continue;
+        }
+        let end = s.first.end;
+        let mut mine = Vec::new();
+        while let Some(&(_, start)) = pieces.get(k).filter(|(owner, _)| *owner == si) {
+            mine.push((start, regions[k]));
+            k += 1;
+        }
+        if mine.windows(2).all(|w| w[0].1 == w[1].1) {
+            s.region = mine.first().map_or(0, |m| m.1);
+            out.push(s);
+            continue;
+        }
+        // A run across a gutter: one segment per region, built as step 1 builds a run.
+        let mut next = 0;
+        for part in mine.chunk_by(|a, b| a.1 == b.1) {
+            next += part.len();
+            let (from, region) = part[0];
+            let to = mine.get(next).map_or(end, |m| m.0);
+            let mut seg = Seg::new(Run { start: from, end: from + 1 }, glyphs[from].rect, height(from), ink_of(glyphs[from]));
+            for (i, g) in glyphs.iter().enumerate().take(to).skip(from + 1) {
+                seg.first.end = i + 1;
+                seg.extend_box(&g.rect, height(i));
+                seg.ink = seg.ink.max(ink_of(g));
+            }
+            seg.region = region;
+            out.push(seg);
+        }
+    }
+    join_fragments(glyphs, out, &labels)
+}
+
+fn piece_regions(items: Vec<super::xycut::Item>) -> Vec<u32> {
+    let (clusters, cluster_of) = clustered(items);
+    let regions = super::xycut::regions(&clusters);
+    cluster_of.iter().map(|&c| regions.get(c).copied().unwrap_or_default()).collect()
+}
+
+/// Consecutive line numbers in an outer margin follow their own lane. Keeping them out of the
+/// cut lets the body form bands and columns even when the numbers bridge its paragraph gaps.
+/// Return detached pieces and the first glyphs of separately drawn label/description pairs.
+fn ordinal_rails(glyphs: &[&TextGlyph], segs: &[Seg], pieces: &[(usize, usize)], items: &[super::xycut::Item]) -> (Vec<bool>, HashMap<usize, usize>) {
+    let (left, right) = items
+        .iter()
+        .filter(|item| item.bbox[2] - item.bbox[0] >= 8.0 * item.h && u64::from(item.letters.0) * 2 > u64::from(item.letters.1))
+        .fold((f32::INFINITY, f32::NEG_INFINITY), |(left, right), item| (left.min(item.bbox[0]), right.max(item.bbox[2])));
+    let mut rails = vec![false; items.len()];
+    let mut labels = HashMap::new();
+    if !left.is_finite() {
+        return (rails, labels);
+    }
+    // A list label or a source line number has a partner on its baseline.
+    // A detached margin rail also numbers the space between body paragraphs.
+    let mut baselines: Vec<_> = (0..items.len()).filter(|&i| !items[i].blank && items[i].letters.0 > 0).collect();
+    baselines.sort_by(|&a, &b| items[a].bbox[3].total_cmp(&items[b].bbox[3]).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
+    for from_left in [true, false] {
+        let mut candidates = Vec::new();
+        for (i, (&(owner, start), item)) in pieces.iter().zip(items).enumerate() {
+            if item.blank || item.letters.0 != 0 || item.letters.1 > 3 {
+                continue;
+            }
+            let [x0, _, x1, bottom] = item.bbox;
+            let edge = if from_left && x1 + item.h < left {
+                x1
+            } else if !from_left && x0 - item.h > right {
+                x0
+            } else {
+                continue;
+            };
+            let end = pieces.get(i + 1).filter(|&&(next, _)| owner == next).map_or(segs[owner].first.end, |&(_, at)| at);
+            let number = glyphs[start..end]
+                .iter()
+                .flat_map(|g| g.text.trim().bytes())
+                .try_fold(0u32, |n, digit| digit.is_ascii_digit().then(|| n * 10 + u32::from(digit - b'0')));
+            if let Some(number) = number {
+                candidates.push((i, edge, bottom, item.h, number));
+            }
+        }
+        candidates.sort_by(|a, b| a.1.total_cmp(&b.1));
+        let mut pending = candidates.as_mut_slice();
+        while let Some(&(_, edge, _, h, _)) = pending.first() {
+            let count = pending.partition_point(|entry| entry.1 <= edge + h);
+            let (lane, tail) = pending.split_at_mut(count);
+            lane.sort_by(|a, b| a.2.total_cmp(&b.2));
+            let mut first = 0;
+            while first < lane.len() {
+                let mut end = first + 1;
+                while end < lane.len() {
+                    let [(_, _, top, upper_h, previous), (_, _, bottom, lower_h, current)] = [lane[end - 1], lane[end]];
+                    let step = bottom - top;
+                    if current != previous + 1 || !(0.8 * upper_h..=2.5 * upper_h).contains(&step) || (upper_h - lower_h).abs() > 0.15 * upper_h {
+                        break;
+                    }
+                    end += 1;
+                }
+                let numbers = &lane[first..end];
+                if numbers.len() >= 8 {
+                    let mut missing = 0;
+                    let mut pairs = Vec::new();
+                    for &(i, _, bottom, h, _) in numbers {
+                        let at = baselines.partition_point(|&j| items[j].bbox[3] < bottom - 0.35 * h);
+                        let nearby = &baselines[at..];
+                        let count = nearby.partition_point(|&j| items[j].bbox[3] <= bottom + 0.35 * h);
+                        if count == 0 {
+                            missing += 1;
+                            continue;
+                        }
+                        // A mark on the left can precede the description on the
+                        // same baseline. Check the full runs for overlapping indents.
+                        let a = &segs[pieces[i].0];
+                        if from_left
+                            && let Some(b) = nearby[..count]
+                                .iter()
+                                .take(super::fragments::FRAGMENT_NEIGHBORS)
+                                .map(|&j| &segs[pieces[j].0])
+                                .find(|b| (0.0..super::CELL_GAP * a.h.min(b.h)).contains(&(b.bbox[0] - a.bbox[2])) && same_line(a, b))
+                        {
+                            pairs.push((a.first.start, b.first.start));
+                        }
+                    }
+                    let inline = numbers
+                        .iter()
+                        .any(|&(i, _, bottom, h, _)| items.get(i + 1).is_some_and(|it| it.letters.0 > 0 && (it.bbox[3] - bottom).abs() <= 0.35 * h));
+                    if missing == 1 && pairs.len() + 1 == numbers.len() {
+                        labels.extend(pairs);
+                    } else if missing > usize::from(inline) {
+                        for &(i, ..) in numbers {
+                            rails[i] = true;
+                        }
+                    }
+                }
+                first = end;
+            }
+            pending = tail;
+        }
+    }
+    (rails, labels)
+}
+
+/// The pieces `items` as the cut sees them, with the one each piece is in: ink pieces on one baseline that less than
+/// a gutter ([`super::xycut::GUTTER`]) parts are one, whatever order the content stream drew them in. A run is
+/// parted into pieces only where a gutter could lie, so text drawn in order keeps its pieces; a heading drawn word
+/// by word or glyph by glyph out of order is still one line across the gutter under it, not a word for each
+/// column. Blanks and pieces read with a host stay as they are.
+fn clustered(mut items: Vec<super::xycut::Item>) -> (Vec<super::xycut::Item>, Vec<usize>) {
+    use super::xycut::{GUTTER, Item};
+    let mid = |it: &Item| (it.bbox[1] + it.bbox[3]) / 2.0;
+    let mut ink: Vec<usize> = (0..items.len()).filter(|&i| !items[i].blank && items[i].host.is_none()).collect();
+    ink.sort_by(|&a, &b| mid(&items[a]).total_cmp(&mid(&items[b])).then(items[a].bbox[0].total_cmp(&items[b].bbox[0])));
+    // Find late scripts before clustering. A script level with the next column
+    // must not take that column's first line along to its host.
+    for (rank, &i) in ink.iter().enumerate() {
+        let s = &items[i];
+        if s.bbox[2] - s.bbox[0] > 6. * s.h {
+            continue;
+        }
+        items[i].host = ink[rank.saturating_sub(16)..ink.len().min(rank + 17)]
+            .iter()
+            .copied()
+            .filter(|&j| {
+                let p = &items[j];
+                s.h < p.h * 0.9 && (0.0..p.h * 1.2).contains(&(s.bbox[0] - p.bbox[2])) && is_script_on(&p.bbox, p.h, &s.bbox, s.h)
+            })
+            .max_by(|&a, &b| items[a].bbox[2].total_cmp(&items[b].bbox[2]));
+    }
+    ink.retain(|&i| items[i].host.is_none());
+    let mut cluster_of = vec![usize::MAX; items.len()];
+    let mut out: Vec<Item> = Vec::with_capacity(items.len());
+    let mut start = 0;
+    while let Some(&first) = ink.get(start) {
+        // A row: the pieces whose middles lie within a third of a line of the first one's, of about its size.
+        let h0 = items[first].h.max(0.1);
+        let same_row = |&&i: &&usize| (mid(&items[i]) - mid(&items[first])).abs() < 0.3 * h0.min(items[i].h);
+        let end = start + ink[start..].iter().take_while(same_row).count().max(1);
+        let mut row = ink[start..end].to_vec();
+        row.sort_by(|&a, &b| items[a].bbox[0].total_cmp(&items[b].bbox[0]));
+        let mut open: Option<usize> = None;
+        for i in row {
+            let it = &items[i];
+            match open.and_then(|c| out.get_mut(c)) {
+                Some(c) if (it.h / c.h - 1.0).abs() < 0.35 && it.bbox[0] < c.bbox[2] + GUTTER * c.h.min(it.h) => {
+                    union(&mut c.bbox, &it.bbox);
+                    c.h = c.h.max(it.h);
+                    c.letters = (c.letters.0.saturating_add(it.letters.0), c.letters.1.saturating_add(it.letters.1));
+                }
+                _ => {
+                    open = Some(out.len());
+                    out.push(Item { bbox: it.bbox, h: it.h, blank: false, host: None, letters: it.letters });
+                }
+            }
+            cluster_of[i] = out.len() - 1;
+        }
+        start = end;
+    }
+    for (i, it) in items.iter().enumerate() {
+        if cluster_of[i] == usize::MAX {
+            cluster_of[i] = out.len();
+            out.push(Item { bbox: it.bbox, h: it.h, blank: it.blank, host: None, letters: it.letters });
+        }
+    }
+    // A piece read with its host is read with its host's cluster.
+    for (i, it) in items.iter().enumerate() {
+        if let (Some(h), Some(&c)) = (it.host, cluster_of.get(i))
+            && let (Some(&hc), Some(slot)) = (cluster_of.get(h), out.get_mut(c))
+        {
+            slot.host = Some(hc);
+        }
+    }
+    (out, cluster_of)
+}
+
+/// Whether `g` is punctuation a justified column may hang into its margins (a hyphen at the end of a line, a
+/// quotation mark at its start), which narrows the gutter beside it to less than a word gap.
+fn hung(g: &TextGlyph) -> bool {
+    g.text.chars().all(|c| c.is_ascii_punctuation() || ('\u{2010}'..='\u{2027}').contains(&c))
+}
+
+/// The box of the ink glyphs `ink`, without the punctuation hung at either end ([`hung`]).
+fn piece_box(glyphs: &[&TextGlyph], ink: &[usize]) -> Option<[f32; 4]> {
+    let core = match (ink.iter().position(|&i| !hung(glyphs[i])), ink.iter().rposition(|&i| !hung(glyphs[i]))) {
+        (Some(a), Some(b)) => &ink[a..=b],
+        _ => ink,
+    };
+    core.iter().map(|&i| glyphs[i].rect).reduce(|mut b, r| {
+        union(&mut b, &r);
+        b
+    })
 }
 
 /// Puts the reading-order glyphs `glyphs` of segment `seg` on their line: `line`, or the line
@@ -724,5 +898,24 @@ fn joins_line(segs: &[Seg], last: Option<(usize, bool, bool)>, si: usize, first:
     }
     let (p, s) = (segs.get(p)?, segs.get(si)?);
     let label = p_alone && p.bbox[2] - p.bbox[0] < SAME_LINE_GAP * p.h;
-    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode).then_some(p)
+    (same_line(p, s) && (!paragraph || label) && p.barcode == s.barcode && p.region == s.region).then_some(p)
+}
+
+#[test]
+fn a_nested_script_uses_its_ultimate_hosts_column() {
+    let ink = |bbox: [f32; 4]| super::xycut::Item { bbox, h: bbox[3] - bbox[1], blank: false, host: None, letters: (20, 20) };
+    let mut items = Vec::new();
+    for i in 0..8 {
+        let y = 14. + 16. * i as f32;
+        items.push(ink([0., y, 96., y + 12.]));
+        items.push(ink([114., y, 210., y + 12.]));
+    }
+    items.push(ink([217., 13., 221., 21.]));
+    items.push(ink([226., 12.5, 229., 17.5]));
+    let (clusters, map) = clustered(items);
+    let columns = super::xycut::regions(&clusters);
+    assert_ne!(columns[map[0]], columns[map[1]]);
+    for i in [16, 17] {
+        assert_eq!(columns[map[i]], columns[map[1]], "script {i}");
+    }
 }

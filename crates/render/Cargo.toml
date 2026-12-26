@@ -31,6 +31,11 @@ url = "2.5"
 # version pdfcraft-fonts already uses.
 unicode-bidi = "0.3"
 
+[target.'cfg(not(target_arch = "wasm32"))'.dependencies]
+# Word boundaries for double-click selection (UAX #29 with dictionaries for scripts written without spaces); the
+# version and data pdfcraft-edit already uses for line breaking.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
+
 # lopdf (bootstrap) draws random bytes for encryption; on the web they come from the browser.
 [target.'cfg(target_arch = "wasm32")'.dependencies]
 getrandom = { version = "0.4", features = ["wasm_js"] }
