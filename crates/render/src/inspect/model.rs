@@ -827,6 +827,8 @@ pub struct Layer {
     pub visible: bool,
     /// Shown as the file opens: the default configuration (`/OCProperties /D`).
     pub initial: bool,
+    /// Listed in the default optional content configuration's `/Locked` array.
+    pub locked: bool,
 }
 
 /// One row of the Layers panel ([`DocInfo::layer_order`]).

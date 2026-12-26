@@ -121,23 +121,25 @@ impl<'a> Inspector<'a> {
             .unwrap_or_default();
         let auto = config.map(|c| self.view_auto_state(c)).unwrap_or_default();
         let Ok(Object::Array(ocgs)) = props.get(b"OCGs").map(|o| self.resolve(o)) else { return };
-        let mut seen = HashSet::new();
+        let mut indices = HashMap::new();
         for g in ocgs {
             let Some(d) = self.dict(g) else { continue };
-            let id = g.as_reference().ok();
+            let Ok(id) = g.as_reference() else { continue };
             // A group listed twice is one layer (and its name is read once).
-            if id.is_some_and(|id| !seen.insert(id)) {
-                continue;
-            }
+            let std::collections::hash_map::Entry::Vacant(slot) = indices.entry(id) else { continue };
+            slot.insert(out.len());
             // The View auto state, when it manages the group, then the configuration.
-            let visible = match id {
-                Some(id) if let Some(&state) = auto.get(&id) => state,
-                Some(id) if off.contains(&id) => false,
-                Some(id) if on.contains(&id) => true,
-                _ => !base_off,
-            };
-            let Some(id) = id else { continue };
-            out.push(Layer { id, name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()), visible, initial: visible });
+            let visible = auto.get(&id).copied().unwrap_or_else(|| !off.contains(&id) && (on.contains(&id) || !base_off));
+            out.push(Layer { id, name: self.field_text(d, b"Name").unwrap_or_else(|| "Layer".into()), visible, initial: visible, locked: false });
+        }
+        // Only index actual layers. Duplicate or unrelated entries in /Locked
+        // cost no additional storage, and layer names need not be unique.
+        if let Some(locked) = config.and_then(|c| c.get(b"Locked").ok()).and_then(|o| self.resolve(o).as_array().ok()) {
+            for id in locked.iter().filter_map(|entry| entry.as_reference().ok()) {
+                if let Some(layer) = indices.get(&id).and_then(|&i| out.get_mut(i)) {
+                    layer.locked = true;
+                }
+            }
         }
     }
 

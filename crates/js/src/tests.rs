@@ -3794,8 +3794,10 @@ fn layer_page_filter_reports_document_wide_results() {
 /// a document without layers gives `null` (#169, from #4751).
 #[test]
 fn get_ocgs_lists_layers_and_reports_the_ones_a_script_turns() {
-    let layers =
-        vec![crate::Layer { name: "Frame 1".into(), on: true, initial: true }, crate::Layer { name: "Frame 2".into(), on: false, initial: false }];
+    let layers = vec![
+        crate::Layer { name: "Frame 1".into(), on: true, initial: true, locked: false },
+        crate::Layer { name: "Frame 2".into(), on: false, initial: false, locked: false },
+    ];
     let layered = DocInfo { layers, ..doc() };
     let out = run(
         "var o = this.getOCGs(); var before = o.map(function (l) { return l.name + '=' + l.state + '/' + l.initState; }).join(','); \
