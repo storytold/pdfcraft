@@ -51,7 +51,10 @@ pub struct FormNode {
     pub occur_max: Option<usize>,
     pub index: usize,
     pub children: Vec<FormNode>,
-    /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`.
+    /// Fields: the display picture (see [`Field::display_picture`]), for `formattedValue`. A
+    /// time picture is kept only for a date-time field, the one kind that shows a time through it,
+    /// and a time field without a usable display picture has the picture it is typed in, else the
+    /// canonical one, as its page shows it.
     pub display_picture: Option<String>,
     /// The object's attributes and property elements as the template gives them, for scripts to
     /// read: shared with the template and every other instance of the object, never copied.
@@ -542,7 +545,11 @@ impl Walker<'_> {
         // A field with changes takes its display picture from its tree with them, as
         // [`refresh_props`] does (a change to `format.picture` is in no other field member); a
         // tree cut short keeps the template's, as the reader does.
-        let display_picture = if self.ov.props.contains_key(&som) && !props.cut { display_picture_of(&props) } else { f.display_picture.clone() };
+        let picture = if self.ov.props.contains_key(&som) && !props.cut { display_picture_of(&props) } else { f.display_picture.clone() };
+        // The picture shown, from the field as its page shows it (copied only when a script
+        // changed its picture).
+        let display_picture =
+            if picture == f.display_picture { shown_picture(f) } else { shown_picture(&Field { display_picture: picture, ..f.clone() }) };
         FormNode {
             name: f.common.name.clone().unwrap_or_else(|| "field".into()),
             som: som.clone(),
@@ -1912,11 +1919,28 @@ pub fn refresh_props(live: &mut FormNode, ov: &Overrides, som: &str) -> bool {
     let props = crate::restyle::apply_props(&n.template_props, sets).0;
     if n.kind == Some(NodeKind::Field) && !props.cut {
         // A field's display picture, as the template reader reads it (`format.picture`); a tree
-        // cut short keeps the template's, as the reader does.
-        n.display_picture = display_picture_of(&props);
+        // cut short keeps the template's, as the reader does. A time picture, before or after
+        // the change, is shown through the field's widget and edit picture ([`shown_picture`]),
+        // which the node doesn't keep: the tree is built again for it.
+        let picture = display_picture_of(&props);
+        if [&n.display_picture, &picture].into_iter().any(|p| p.as_deref().is_some_and(|p| p.contains("time"))) {
+            return false;
+        }
+        n.display_picture = picture;
     }
     n.props = Arc::new(props);
     true
+}
+
+/// The picture field `f` shows its value through, for `formattedValue`. Only a date-time field
+/// shows a time through its picture: on any other, the value stands. A time field shows it as
+/// its page does: the display picture, else the one it is typed in, else the canonical form.
+fn shown_picture(f: &Field) -> Option<String> {
+    if crate::data::is_time_field(f) {
+        Some(crate::data::time_display_picture(f))
+    } else {
+        f.display_picture.clone().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none())
+    }
 }
 
 /// The display picture a field's property tree gives (`format` > `picture`, trimmed; none when

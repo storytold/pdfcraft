@@ -807,6 +807,28 @@ fn a_display_picture_change_survives_building_the_form_again() {
     assert_eq!(amount(&fresh).as_deref(), Some("num{z9.99}"), "built again");
 }
 
+/// A script's time picture is shown as the template's would be: on a field that isn't a
+/// date-time field the value stands (no picture), and a time field whose new picture this can't
+/// read shows in the picture it is typed in. The node doesn't keep the widget or the edit
+/// picture, so the change isn't refreshed in place: the form is built again for it.
+#[test]
+fn a_time_picture_change_is_shown_as_the_templates_would_be() {
+    let tpl = TEMPLATE.replace(
+        r#"<draw name="label""#,
+        r#"<field name="clock" w="1in" h="0.3in"><ui><dateTimeEdit/><picture>time{h:MM A}</picture></ui><value><time/></value></field><draw name="label""#,
+    );
+    let t = crate::parse(&tpl).unwrap().0;
+    let picture = |f: &crate::LiveForm, name: &str| f.root.children.iter().find(|n| n.name == name).unwrap().display_picture.clone();
+    let mut ov = overrides("form[0].plain[0]", &[("format#0/picture#0", None, "time{HH:MM}")]);
+    ov.set_prop("form[0].clock[0]", "format#0/picture#0", None, "time{HHmMMSss}").unwrap();
+    let fresh = crate::form_tree(&t, None, &ov);
+    assert_eq!(picture(&fresh, "plain"), None, "a text field shows a time as it is");
+    assert_eq!(picture(&fresh, "clock").as_deref(), Some("time{h:MM A}"), "the picture it is typed in");
+    let mut live = crate::form_tree(&t, None, &Overrides::default());
+    assert!(!crate::refresh_props(&mut live.root, &ov, "form[0].plain[0]"), "built again");
+    assert!(!crate::refresh_props(&mut live.root, &ov, "form[0].clock[0]"), "built again");
+}
+
 /// A hostile file (or script) can't make laying the form out slow: a change past
 /// [`MAX_PROP_CHANGES_PER_OBJECT`] on one object, an occurrence past `prop_rules::MAX_INDEX` or a
 /// path deeper than the reader keeps is refused, an object's tree stays within the template's
