@@ -922,7 +922,9 @@ impl OcrSteps {
                 .text
                 .map(|t| boxes(&t))
                 .unwrap_or_default();
-            (all, has_own_text(r, page))
+            // Only read when `own` is asked for below.
+            let own = settings.skip_text_pages && !all.is_empty() && has_own_text(r, page);
+            (all, own)
         };
         // Edit's own reading asks about another program's earlier recognition even with Force OCR,
         // which it takes over from the Recognize Text dialog: reading the page would add a second

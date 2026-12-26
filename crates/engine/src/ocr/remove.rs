@@ -36,6 +36,9 @@ pub struct PageResult {
 pub const REFUSED_WHY: &str = "its content could not all be read, or some of its invisible text is drawn together with text that shows, is marked with a replacement text, \
                                or sits in content that cannot be rewritten whole, so taking it off could change the page";
 
+/// The name of the undo step a removal makes, one of [`crate::BATCH_LABELS`].
+pub const LABEL: &str = "Remove recognized text";
+
 /// The wordings above that reach a person, for the translation gaps report.
 pub const WORDINGS: &[&str] = &[REFUSED_WHY];
 
@@ -95,6 +98,19 @@ impl Session {
         })
     }
 
+    /// Whether the document can have recognized text taken off at all: an error naming why not
+    /// when it cannot be edited or its security forbids changes.
+    pub fn can_remove_recognized_text(&self, id: DocId) -> Result<(), EditError> {
+        let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
+        if !doc.editable() {
+            return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
+        }
+        if !doc.allows_modification() {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
+        Ok(())
+    }
+
     /// Scan & OCR ▸ Remove recognized text: take the invisible text off `pages` (0-based; empty:
     /// every page) as one undoable step, leaving the scan and everything that shows. Pages that
     /// have none, and pages whose invisible text cannot all come off, are left as they are and
@@ -103,13 +119,7 @@ impl Session {
     /// A document that cannot be edited, or whose security forbids changes, is refused before
     /// anything is looked at, and a page out of range is an error.
     pub fn remove_recognized_text(&mut self, id: DocId, pages: &[usize]) -> Result<RemoveReport, EditError> {
-        let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
-        if !doc.editable() {
-            return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
-        }
-        if !doc.allows_modification() {
-            return Err(EditError::NotPermitted("changes to the document"));
-        }
+        self.can_remove_recognized_text(id)?;
         let report = self.check_recognized_text(id, pages)?;
         let edits: Vec<Edit> = report
             .pages
@@ -118,7 +128,7 @@ impl Session {
             .map(|p| Edit::RemoveInvisibleText { page: p.page })
             .collect();
         if !edits.is_empty() {
-            self.apply(id, Edit::Batch { label: "Remove recognized text".into(), edits })?;
+            self.apply(id, Edit::Batch { label: LABEL.into(), edits })?;
         }
         Ok(report)
     }
@@ -150,6 +160,23 @@ mod tests {
         let mut s = Session::new();
         let id = s.open("one.pdf", None, std::sync::Arc::new(pdf.build()), None).unwrap();
         (s, id)
+    }
+
+    #[test]
+    fn the_undo_step_name_is_one_the_catalogues_translate() {
+        assert!(crate::BATCH_LABELS.contains(&LABEL));
+        let (mut s, id) = one_page();
+        s.remove_recognized_text(id, &[]).unwrap();
+        let label = s.get(id).unwrap().undo_label().cloned().unwrap();
+        assert!(crate::BATCH_LABELS.contains(&label.as_str()), "{}", label.as_str());
+    }
+
+    #[test]
+    fn a_document_that_cannot_be_edited_is_said_not_to_allow_removal() {
+        let (mut s, id) = one_page();
+        assert!(s.can_remove_recognized_text(id).is_ok());
+        s.doc_mut(id).unwrap().editor = None;
+        assert!(matches!(s.can_remove_recognized_text(id), Err(EditError::ReadOnly(_))));
     }
 
     /// A document the renderer opened but the editing parser did not has nothing looked at, so a
