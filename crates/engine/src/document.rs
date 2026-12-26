@@ -95,6 +95,21 @@ pub struct Document {
     pub(crate) alpha: crate::image_alpha::AlphaCache,
 }
 
+/// What a restack in one direction would do to the objects asked about ([`Document::restack_outcome`]).
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum RestackOutcome {
+    /// Something moves.
+    Moves,
+    /// The objects are already at that end of the page.
+    AtEnd,
+    /// Only a move of exactly one level is refused: the next object is drawn together with another.
+    OneLevelRefused,
+    /// A check refuses to move these objects that way.
+    Refused,
+    /// The document doesn't allow changes.
+    NotAllowed,
+}
+
 /// Something the last successful edit did that the user should hear about, never left silent
 /// (app-agents.md rule 13).
 #[derive(Clone, Debug, PartialEq, Eq)]
@@ -474,16 +489,19 @@ impl Document {
         }
     }
 
-    /// Whether restacking `targets` of `page` in `direction` would move anything: false when
-    /// they are already at that end, when a check refuses the move, or when the document can't
-    /// be edited. The document is unchanged.
-    pub fn restack_direction_available(&self, page: usize, targets: &[pdfcraft_edit::ObjectTarget], direction: pdfcraft_edit::Restack) -> bool {
+    /// What restacking `targets` of `page` in `direction` would do. The document is unchanged.
+    pub fn restack_outcome(&self, page: usize, targets: &[pdfcraft_edit::ObjectTarget], direction: pdfcraft_edit::Restack) -> RestackOutcome {
         if !self.allows_modification() {
-            return false;
+            return RestackOutcome::NotAllowed;
         }
-        let Some(editor) = self.editor.as_ref() else { return false };
+        let Some(editor) = self.editor.as_ref() else { return RestackOutcome::Refused };
         let mut work = editor.cos.clone();
-        pdfcraft_edit::restack_objects(&mut work, page, targets, direction).unwrap_or(false)
+        match pdfcraft_edit::restack_objects(&mut work, page, targets, direction) {
+            Ok(true) => RestackOutcome::Moves,
+            Ok(false) => RestackOutcome::AtEnd,
+            Err(error) if pdfcraft_edit::restack_refused_one_level(&error) => RestackOutcome::OneLevelRefused,
+            Err(_) => RestackOutcome::Refused,
+        }
     }
 
     /// A counter that changes with every edit (for caches of derived data).

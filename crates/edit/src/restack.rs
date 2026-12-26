@@ -3203,6 +3203,12 @@ fn too_far() -> EditError {
     )
 }
 
+/// Whether `error` refused a restack only because it would cross more than one level: the front
+/// and the back may still be reachable.
+pub fn restack_refused_one_level(error: &EditError) -> bool {
+    error.to_string() == too_far().to_string()
+}
+
 /// The error for a cut that would land inside a compatibility section.
 fn compat_cut_error() -> EditError {
     EditError::Invalid("the object can't be inserted outside a compatibility section; it can't be restacked alone".into())

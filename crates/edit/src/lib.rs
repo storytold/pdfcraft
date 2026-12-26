@@ -52,7 +52,7 @@ pub use objects::{
     CopiedObjects, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, copy_objects, editable_objects, move_objects, paste_objects,
 };
 mod restack;
-pub use restack::{Restack, added_is_topmost, restack_object, restack_objects, restack_objects_mapped};
+pub use restack::{Restack, added_is_topmost, restack_object, restack_objects, restack_objects_mapped, restack_refused_one_level};
 
 mod flatten;
 pub use flatten::{flatten, flatten_fill_sign};

@@ -415,6 +415,61 @@ fn level_button<'h>(h: &'h Harness<'static, PdfCraftApp>, label: &'h str) -> egu
     h.get_by_role_and_label(egui::accesskit::Role::Button, label)
 }
 
+/// The harness over a one-page 400 x 500 document drawing `content` in Helvetica as `/F1`, under Edit text.
+fn levels_harness(content: &str) -> Harness<'static, PdfCraftApp> {
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 500] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_string(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    for (i, object) in objects.iter().enumerate() {
+        pdf.extend_from_slice(format!("{} 0 obj\n{object}\nendobj\n", i + 1).as_bytes());
+    }
+    pdf.extend_from_slice(b"trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n");
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(0.25).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = PdfCraftApp::new(&cc.egui_ctx);
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "levels.pdf", None, pdf.clone()).unwrap();
+        app.set_option(&egui::Context::default(), "zoom", "100").unwrap();
+        assert!(app.execute(&egui::Context::default(), "edit.edit_text"));
+        app
+    });
+    crate::support::settle(&mut h);
+    h
+}
+
+/// The disabled button `label` says `reason` when the pointer rests on it.
+fn assert_level_reason(h: &mut Harness<'static, PdfCraftApp>, label: &str, reason: &str) {
+    assert!(level_button(h, label).accesskit_node().is_disabled(), "{label} is disabled");
+    assert!(h.query_by_label_contains(reason).is_none(), "nothing says why before the pointer is there");
+    let at = level_button(h, label).rect().center();
+    h.hover_at(at);
+    h.run_steps(12);
+    assert!(h.query_by_label_contains(reason).is_some(), "{label} explains itself: {reason}");
+    h.hover_at(Pos2::new(5.0, 895.0));
+    h.run_steps(12);
+}
+
+/// A greyed level button tells the move that is impossible from the one that is only refused.
+#[test]
+fn a_disabled_level_button_says_why() {
+    let _gpu = crate::gpu();
+    // The second and third lines lie in one marked sequence, so the first can't step over just one of them.
+    let mut h =
+        levels_harness("BT /F1 18 Tf 40 430 Td (Alpha) Tj ET /Span BMC BT /F1 12 Tf 40 300 Td (Beta) Tj ET BT /F1 12 Tf 40 150 Td (Gamma) Tj ET EMC");
+    let p = at(&h, 55.0, 70.0);
+    click(&mut h, p, Modifiers::NONE);
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!level_button(&h, "Bring to front").accesskit_node().is_disabled());
+    assert_level_reason(&mut h, "Bring forward", "just one level");
+    assert_level_reason(&mut h, "Send backward", "Already at the back");
+}
+
 #[test]
 fn the_level_buttons_are_always_shown_and_follow_any_selection() {
     let mut h = harness();

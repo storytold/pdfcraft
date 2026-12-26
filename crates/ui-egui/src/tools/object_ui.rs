@@ -13,7 +13,7 @@ use craft::pages::ui::{PageBody, PlacedPage};
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::Show as _;
 use egui::{Pos2, Rect, Ui, Vec2};
-use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, Restack};
+use pdfcraft_engine::{Document, Edit, EditableObject, MAX_MOVE_OBJECTS, ObjectKind, ObjectTarget, Restack, RestackOutcome};
 use pdfcraft_render::DocInfo;
 
 use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
@@ -31,7 +31,7 @@ struct RestackCache {
     modification: bool,
     page: usize,
     targets: Vec<ObjectTarget>,
-    available: [bool; 4],
+    outcomes: [RestackOutcome; 4],
 }
 
 #[derive(Default)]
@@ -277,9 +277,9 @@ impl ObjectSelection {
         result
     }
 
-    /// Whether restacking `targets` of `page` in each level direction would move anything, cached
+    /// What restacking `targets` of `page` in each level direction would do, cached
     /// by document, edit generation, modification permission, page and targets.
-    pub(crate) fn restack_availability(&mut self, doc: &Document, page: usize, targets: &[ObjectTarget]) -> [bool; 4] {
+    pub(crate) fn restack_outcomes(&mut self, doc: &Document, page: usize, targets: &[ObjectTarget]) -> [RestackOutcome; 4] {
         let generation = doc.edit_generation();
         let modification = doc.allows_modification();
         if let Some(cache) = &self.restack_cache
@@ -289,12 +289,12 @@ impl ObjectSelection {
             && cache.page == page
             && cache.targets == targets
         {
-            return cache.available;
+            return cache.outcomes;
         }
-        let available = [Restack::Front, Restack::Forward, Restack::Backward, Restack::Back]
-            .map(|direction| doc.restack_direction_available(page, targets, direction));
-        self.restack_cache = Some(RestackCache { doc: doc.id, generation, modification, page, targets: targets.to_vec(), available });
-        available
+        let outcomes =
+            [Restack::Front, Restack::Forward, Restack::Backward, Restack::Back].map(|direction| doc.restack_outcome(page, targets, direction));
+        self.restack_cache = Some(RestackCache { doc: doc.id, generation, modification, page, targets: targets.to_vec(), outcomes });
+        outcomes
     }
 
     pub(crate) fn inventory(&mut self, doc: &Document, page: usize) -> Result<Vec<EditableObject>, String> {

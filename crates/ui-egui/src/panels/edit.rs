@@ -2,7 +2,7 @@ use craft::behavior::{IconId, Selection};
 use craft::ui::buttons::IconButton;
 use craft::ui::contract::{
     Bind, CollectionEvent, Entry, Gap, Outcome as _, Pad, Props as _, Scroll, SelectMode, Show as _, ShowCollection as _, ShowContainer as _,
-    Trigger, clicked,
+    TooltipSpec, Trigger, clicked,
 };
 use craft::ui::display::{Shade, Text};
 use craft::ui::layout_components::{Row, Stack};
@@ -12,6 +12,8 @@ use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Label;
 use craft::ui::sections::{HeaderAction, HeaderStrength, Panel, Section};
 use craft::ui::tile_grid::{CaptionPlace, Tile, TileGrid, TileGroup};
+
+use pdfcraft_engine::RestackOutcome;
 
 use super::{Availability, PdfCraftApp, ToolGroup, ToolItem, catalog};
 
@@ -479,6 +481,22 @@ impl PdfCraftApp {
     }
 }
 
+/// Why a level button is disabled for the selection, `up` for the two that raise it; `None` when the
+/// move would work.
+fn blocked_reason(outcome: RestackOutcome, up: bool) -> Option<String> {
+    let text = match outcome {
+        RestackOutcome::Moves => return None,
+        RestackOutcome::AtEnd if up => tl!("Already at the front"),
+        RestackOutcome::AtEnd => tl!("Already at the back"),
+        RestackOutcome::OneLevelRefused => {
+            tl!("Can't move just one level here: the next object is drawn together with another one. Try Bring to front or Send to back.")
+        }
+        RestackOutcome::Refused => tl!("This selection can't be moved between levels on this page."),
+        RestackOutcome::NotAllowed => tl!("This document doesn't allow changes."),
+    };
+    Some(text.to_owned())
+}
+
 /// Manage levels: Bring to front, Bring forward, Send backward and Send to back for what Edit text
 /// & images has selected, as one restack edit of the page's painting order. Disabled (still drawn)
 /// while nothing that can move between levels is selected; the selection stays, so the buttons can
@@ -489,8 +507,8 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         let (page, objects) = app.restack_targets(i)?;
         let id = app.views.get(i)?.id;
         let doc = app.session.get(id)?;
-        let available = app.views.get_mut(i)?.session.objects.restack_availability(doc, page, &objects);
-        Some((page, objects, available))
+        let outcomes = app.views.get_mut(i)?.session.objects.restack_outcomes(doc, page, &objects);
+        Some((page, objects, outcomes))
     });
     let mut restack = None;
     Section::fixed(tl!("Manage levels").to_string()).show(ui, |ui, _| {
@@ -504,8 +522,13 @@ fn levels_section(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
             .into_iter()
             .enumerate()
             {
-                let enabled = levels.as_ref().is_some_and(|(_, _, available)| available[index]);
-                if IconButton::new(IconId::new(icon)).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
+                let outcome = levels.as_ref().and_then(|(_, _, outcomes)| outcomes.get(index)).copied();
+                // A disabled button says why it is, instead of only greying out.
+                let why = outcome.and_then(|outcome| blocked_reason(outcome, index < 2));
+                let name = tl!(label).to_owned();
+                let hint = TooltipSpec::new(name.clone()).disabled_text(why.unwrap_or_else(|| name.clone()));
+                let button = IconButton::new(IconId::new(icon)).label(name).tooltip(hint).enabled(outcome == Some(RestackOutcome::Moves));
+                if button.show(ui).clicked() {
                     restack = Some(command);
                 }
             }
