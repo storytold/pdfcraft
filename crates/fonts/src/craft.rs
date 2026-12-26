@@ -26,6 +26,12 @@ pub fn ui_chinese_fonts() -> Vec<&'static EmbeddedFace> {
     CRAFT_FONTS.iter().filter(|f| f.has_script("Hans")).collect()
 }
 
+/// The face for Chinese text written into PDFs: the first `Hans` face. `None` when built without
+/// craft-fonts or without its native Simplified Chinese manifest (the web build has none).
+pub fn document_chinese_font() -> Option<&'static EmbeddedFace> {
+    ui_chinese_fonts().into_iter().next()
+}
+
 /// The `Arab` craft-fonts faces for Arabic-script interface text (file names, document titles),
 /// in manifest order. Empty when built without craft-fonts or when it has no Arabic face.
 pub fn ui_arabic_fonts() -> Vec<&'static EmbeddedFace> {
