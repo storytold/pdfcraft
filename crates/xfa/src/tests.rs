@@ -2199,8 +2199,8 @@ fn a_refreshed_field_takes_its_value_from_its_own_template_field() {
 </template><xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><x>a</x></form></xfa:data></xfa:datasets></xdp:xdp>"#;
     let (tpl, _) = parse(xml).unwrap();
     let data = parse_datasets(xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"));
     assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&data), "form[0].x[1]"), Some(false), "nothing to change");
     assert_eq!(value(&live, "form[0].x[1]").as_deref(), Some("second"), "not the first x's default");
@@ -2215,8 +2215,8 @@ fn scripts_read_a_date_as_iso_whatever_its_data_picture_writes() {
     let xml = bound_date_template("<form><page><due>20261018</due><when>2026-10-18</when></page></form>");
     let (tpl, _) = parse(&xml).unwrap();
     let data = parse_datasets(&xml).unwrap();
-    let mut live = form_tree(&tpl, Some(&data), &Overrides::default()).root;
-    let value = |live: &crate::script::FormNode, som: &str| node_at(live, som).map(|n| n.value.clone());
+    let mut live = form_tree(&tpl, Some(&data), &Overrides::default());
+    let value = |live: &crate::script::LiveForm, som: &str| node_at(&live.root, som).map(|n| n.value.clone());
     assert_eq!(value(&live, "form[0].page[0].due[0]").as_deref(), Some("2026-10-18"));
     assert_eq!(value(&live, "form[0].page[0].when[0]").as_deref(), Some("2026-10-18"));
     let later = parse_datasets(&bound_date_template("<form><page><due>20261019</due><when>2026-10-18</when></page></form>")).unwrap();
@@ -2619,7 +2619,7 @@ fn huge_som_indices_are_capped_not_built() {
 fn the_form_tree_carries_values_presence_instances_and_the_events() {
     let xml = scripted_template();
     let (tpl, _) = parse(&xml).unwrap();
-    let crate::script::LiveForm { root, events, truncated } = form_tree(&tpl, None, &Overrides::default());
+    let crate::script::LiveForm { root, events, truncated, .. } = form_tree(&tpl, None, &Overrides::default());
     assert!(!truncated);
     assert_eq!((root.name.as_str(), root.som.as_str()), ("form", "form[0]"));
     let page = &root.children[0];
@@ -9509,4 +9509,64 @@ fn repeated_script_pictures_and_formatted_values_share_the_live_form_limit() {
         assert_eq!(row.children[0].value, raw);
         assert!(row.children[0].display_picture.is_none());
     }
+}
+
+/// A refresh charges the growth of a kept picture's output to what the form has left, and
+/// rebuilds only when that does not fit, or when a left-out picture may fit after a shrink.
+#[test]
+fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
+    let template = |data: &str| {
+        format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form"><field name="at"><ui><dateTimeEdit/></ui><value><time/></value>
+<format><picture>time{{h:MM A}}</picture></format></field></subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><at>{data}</at></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        )
+    };
+    let (tpl, _) = parse(&template("")).unwrap();
+    let data = |v: &str| parse_datasets(&template(v)).unwrap();
+    let (early, late) = (data("09:05:00"), data("10:05:00"));
+    let build = |data: &crate::data::DataNode, limit| {
+        crate::script::form_tree_with_byte_limit(&tpl, Some(data), &Overrides::default(), &Default::default(), limit)
+    };
+    let shown = |live: &crate::script::LiveForm| {
+        let n = &live.root.children[0];
+        n.display_picture.as_deref().and_then(|p| crate::formatted_value(p, &n.value))
+    };
+    let som = "form[0].at[0]";
+    let roomy = build(&early, usize::MAX);
+    let picture = roomy.root.children[0].display_picture.clone().expect("a time field keeps its picture");
+    let (short, long) = (shown(&roomy).unwrap(), crate::formatted_value(&picture, &roomy.root.children[0].value.replace("09", "10")).unwrap());
+    assert_eq!(long.len(), short.len() + 1);
+
+    // Room for the longer output: refreshed in place, and charged.
+    let mut live = build(&early, usize::MAX);
+    let before = live.bytes_left;
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&late), som), Some(true));
+    assert_eq!(shown(&live).as_deref(), Some(long.as_str()));
+    assert_eq!(live.bytes_left, before - 1);
+    // Shrinking gives the bytes back.
+    assert_eq!(crate::script::refresh_value(&mut live, &tpl, Some(&early), som), Some(true));
+    assert_eq!(live.bytes_left, before);
+
+    // Exactly at the limit the new output does not fit: rebuild.
+    let used = usize::MAX - before;
+    let mut full = build(&early, used);
+    assert_eq!((full.bytes_left, full.pictures_left_out), (0, false));
+    assert_eq!(crate::script::refresh_value(&mut full, &tpl, Some(&late), som), None);
+    // One byte of room is enough.
+    let mut spare = build(&early, used + 1);
+    assert_eq!(crate::script::refresh_value(&mut spare, &tpl, Some(&late), som), Some(true));
+
+    // A picture left out for want of room: a value that shrinks may let it in, so rebuild;
+    // one that does not shrink changes in place.
+    let mut left_out = build(&late, used - 1);
+    assert!(left_out.pictures_left_out && left_out.root.children[0].display_picture.is_none());
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("09:05")), som), None);
+    assert_eq!(crate::script::refresh_value(&mut left_out, &tpl, Some(&data("11:05:00")), som), Some(true));
+
+    // An event lookup reserves no pictures and finds the same events.
+    let events_only = crate::form_events_paged(&tpl, Some(&early), &Overrides::default(), &Default::default());
+    assert!(events_only.root.children[0].display_picture.is_none());
+    assert_eq!(events_only.events, roomy.events);
 }

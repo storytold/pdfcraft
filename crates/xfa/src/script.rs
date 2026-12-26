@@ -83,6 +83,10 @@ pub struct LiveForm {
     /// A limit on nodes, events, or retained value, picture and event bytes was reached.
     /// Excess values and events are omitted. Pictures that do not fit fall back to raw values.
     pub truncated: bool,
+    /// The allowance for retained bytes that is left once the form is built.
+    pub bytes_left: usize,
+    /// A display picture of a field was left out of the tree for want of room.
+    pub pictures_left_out: bool,
 }
 
 /// What scripts changed about the template's objects, by SOM path.
@@ -495,6 +499,15 @@ pub fn form_tree_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, 
     form_tree_with_byte_limit(tpl, data, ov, uses, MAX_LIVE_FORM_BYTES)
 }
 
+/// [`form_tree_paged`] for a caller that reads only the events and which nodes are active: the
+/// display pictures are not reserved or formatted, so a lookup does not pay for output it
+/// discards. Its events and `truncated` flag are those of [`form_tree_paged`] when no picture
+/// is left out; its nodes keep no picture and its remaining allowance is not meant for
+/// [`refresh_value`].
+pub fn form_events_paged(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>) -> LiveForm {
+    build_form(tpl, data, ov, uses, MAX_LIVE_FORM_BYTES, false)
+}
+
 pub(crate) fn form_tree_with_byte_limit(
     tpl: &Template,
     data: Option<&DataNode>,
@@ -502,6 +515,11 @@ pub(crate) fn form_tree_with_byte_limit(
     uses: &HashMap<String, usize>,
     bytes_left: usize,
 ) -> LiveForm {
+    build_form(tpl, data, ov, uses, bytes_left, true)
+}
+
+/// The live form within `bytes_left`; `pictures`: reserve the fields' display pictures too.
+fn build_form(tpl: &Template, data: Option<&DataNode>, ov: &Overrides, uses: &HashMap<String, usize>, bytes_left: usize, pictures: bool) -> LiveForm {
     let mut w =
         Walker { tpl, data, ov, events: Vec::new(), suppress_events: false, bytes_left, pending_fields: VecDeque::new(), nodes: 0, truncated: false };
     let root = Node::Subform(Box::new(tpl.root.clone()));
@@ -544,8 +562,8 @@ pub(crate) fn form_tree_with_byte_limit(
     for node in &nodes {
         w.discard_instance(node);
     }
-    w.reserve_pictures(&mut root_node);
-    LiveForm { root: root_node, events: w.events, truncated: w.truncated }
+    let pictures_left_out = pictures && !w.reserve_pictures(&mut root_node);
+    LiveForm { root: root_node, events: w.events, truncated: w.truncated, bytes_left: w.bytes_left, pictures_left_out }
 }
 
 /// Does the template declare any script (an event, calculation or validation)? Forms without
@@ -934,28 +952,33 @@ fn script_display_picture(f: &Field) -> Option<String> {
 /// field inside an area shares its node with one outside, since areas are left out of data
 /// paths), the value [`form_tree`] would give it from `data` now, so a value change needs no
 /// rebuild of the tree. The walk follows the data path only (through areas and unnamed
-/// containers, which have no data segment), so it costs the depth, not the form. `None`: a
-/// node bound there is not a plain field the tree can refresh alone (a radio button, an
-/// exclusion group, an object the template doesn't have), or a field's new value would need
-/// more picture output than was reserved for it, or a picture left out for want of room
-/// might now fit: rebuild the tree.
-pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
+/// containers, which have no data segment), so it costs the depth, not the form. A picture's
+/// formatted output is charged to the allowance `live` has left (and given back when it
+/// shrinks), so the limit holds after a refresh as after a build. `None`: a node bound there
+/// is not a plain field the tree can refresh alone (a radio button, an exclusion group, an
+/// object the template doesn't have), or the new output of a picture does not fit in what is
+/// left, or some picture was left out for want of room and the value shrinks, so one may now
+/// fit: rebuild the tree.
+pub fn refresh_value(live: &mut LiveForm, tpl: &Template, data: Option<&DataNode>, som: &str) -> Option<bool> {
     crate::data::template_field(tpl, som)?;
     let path = data_path(tpl, som);
     if path.is_empty() {
         return None;
     }
-    /// Down the one branch of `n` that `path` leads to from segment `pos`, giving each field
-    /// bound there its value from `data`; `None` when something there needs a rebuild.
-    fn walk(
-        n: &mut FormNode,
-        tpl: &Template,
-        data: Option<&DataNode>,
-        path: &[(String, usize)],
-        pos: usize,
-        changed: &mut bool,
-        depth: usize,
-    ) -> Option<()> {
+    /// What a refresh walk needs besides the node it is at.
+    struct Refresh<'a> {
+        tpl: &'a Template,
+        data: Option<&'a DataNode>,
+        path: &'a [(String, usize)],
+        changed: bool,
+        /// The live form's remaining allowance.
+        bytes_left: &'a mut usize,
+        /// Some picture was left out of the live form for want of room.
+        left_out: bool,
+    }
+    /// Down the one branch of `n` that `cx.path` leads to from segment `pos`, giving each field
+    /// bound there its value from `cx.data`; `None` when something there needs a rebuild.
+    fn walk(n: &mut FormNode, cx: &mut Refresh, pos: usize, depth: usize) -> Option<()> {
         if depth > MAX_DEPTH {
             return Some(());
         }
@@ -963,53 +986,54 @@ pub fn refresh_value(live: &mut FormNode, tpl: &Template, data: Option<&DataNode
             // No data segment of their own: looked through.
             let transparent = matches!(c.kind, Some(NodeKind::Area)) || (matches!(c.kind, Some(NodeKind::Subform)) && c.name.starts_with('#'));
             if transparent {
-                walk(c, tpl, data, path, pos, changed, depth + 1)?;
+                walk(c, cx, pos, depth + 1)?;
                 continue;
             }
-            let Some((name, index)) = path.get(pos) else { continue };
+            let Some((name, index)) = cx.path.get(pos) else { continue };
             if c.name != *name || c.index != *index {
                 continue;
             }
-            if pos + 1 < path.len() {
-                walk(c, tpl, data, path, pos + 1, changed, depth + 1)?;
+            if pos + 1 < cx.path.len() {
+                walk(c, cx, pos + 1, depth + 1)?;
                 continue;
             }
             // Bound to the node.
             if c.kind != Some(NodeKind::Field) {
                 return None;
             }
-            let f = crate::data::template_field(tpl, &c.som)?;
-            let value = Walker::plain_field_value(tpl, data, f, &c.som);
+            let f = crate::data::template_field(cx.tpl, &c.som)?;
+            let value = Walker::plain_field_value(cx.tpl, cx.data, f, &c.som);
             if c.value != value {
-                // A picture was reserved for the value the tree was built with, or left out
-                // for want of room. Rebuild when the new value formats longer than what was
-                // reserved, or when a left-out picture may now fit; a value that formats no
-                // longer stays within its reservation and needs no rebuild.
-                let shown_len = |p: &str, v: &str| crate::formatted_value(p, v).map_or(0, |s| s.len());
-                let rebuild = match &c.display_picture {
-                    Some(p) => shown_len(p, &value) > shown_len(p, &c.value),
-                    None => script_display_picture(f).is_some(),
-                };
-                if rebuild {
+                // The output of the picture the build reserved for the old value, and of the
+                // new one (none for a field without a kept picture).
+                let shown_len = |v: &str| c.display_picture.as_deref().and_then(|p| crate::formatted_value(p, v)).map_or(0, |s| s.len());
+                let (old, new) = (shown_len(&c.value), shown_len(&value));
+                // A value that shrinks frees room a left-out picture may now use.
+                if cx.left_out && (value.len() < c.value.len() || new < old) {
                     return None;
                 }
+                if new > old {
+                    *cx.bytes_left = cx.bytes_left.checked_sub(new - old)?;
+                } else {
+                    *cx.bytes_left = cx.bytes_left.saturating_add(old - new);
+                }
                 c.value = value;
-                *changed = true;
+                cx.changed = true;
             }
         }
         Some(())
     }
-    let mut changed = false;
     // The root subform is the path's first segment.
     let (first, rest) = path.split_first()?;
-    if live.name != first.0 || live.index != first.1 {
+    if live.root.name != first.0 || live.root.index != first.1 {
         return Some(false);
     }
     if rest.is_empty() {
         return None;
     }
-    walk(live, tpl, data, &path, 1, &mut changed, 0)?;
-    Some(changed)
+    let mut cx = Refresh { tpl, data, path: &path, changed: false, bytes_left: &mut live.bytes_left, left_out: live.pictures_left_out };
+    walk(&mut live.root, &mut cx, 1, 0)?;
+    Some(cx.changed)
 }
 
 /// The data tree of a document's datasets packet.
