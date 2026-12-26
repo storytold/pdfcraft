@@ -151,7 +151,9 @@ impl PdfCraftApp {
         if now == Some(target.generation) {
             return;
         }
-        self.dialogs.close_by_id(id);
+        // Cancelled now (its answer discarded), so the id is free for the dialog that replaces it.
+        self.dialogs.cancel_by_id(ctx, id);
+        let _ = self.dialogs.take_by_id::<HostedParamDialog>(id);
         self.remove_text_target = None;
         if now.is_some() {
             self.open_remove_dialog(ctx, target.doc, target.current, fields);
@@ -180,7 +182,9 @@ impl PdfCraftApp {
         let refused: Vec<usize> = report.refused_pages().iter().map(|p| p + 1).collect();
         match edit {
             Some(edit) => {
-                if self.apply_edit(ctx, edit) {
+                // The tab of the document that was counted, not whichever is showing now.
+                let tab = self.views.iter().position(|v| v.id == id);
+                if tab.is_some_and(|i| self.try_apply_edit_at(ctx, i, edit).is_ok()) {
                     self.notify(i18n::trn(
                         i18n::current(),
                         report.removed() as u64,
