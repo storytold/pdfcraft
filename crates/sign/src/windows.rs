@@ -77,13 +77,13 @@ pub fn reference(certificate: &Certificate) -> String {
 /// path does not read the second `schannel` view of the store that names each listed
 /// certificate (the listing already has the label the user picked).
 pub fn find(reference_or_name: &str) -> Result<DigitalId, SignError> {
-    let (context, mut id) = entries(false)?
-        .ids
-        .into_iter()
-        .find(|(_, id)| {
-            reference(&id.certificate) == reference_or_name
-                || id.certificate.subject.common_name() == Some(reference_or_name.strip_prefix("windows:").unwrap_or(reference_or_name))
-        })
+    let entries = entries(false)?.ids;
+    let name = reference_or_name.strip_prefix("windows:").unwrap_or(reference_or_name);
+    let (context, mut id) = entries
+        .iter()
+        .position(|(_, id)| reference(&id.certificate) == reference_or_name)
+        .or_else(|| entries.iter().position(|(_, id)| id.certificate.subject.common_name() == Some(name)))
+        .map(|i| entries.into_iter().nth(i).unwrap())
         .ok_or_else(|| SignError::Crypto(format!("no Windows certificate store identity {reference_or_name}")))?;
     id.chain = issuers(&context, &id.certificate);
     Ok(id)
@@ -185,6 +185,7 @@ fn entries(with_friendly_names: bool) -> Result<Entries, SignError> {
         let friendly_name = friendly_names.get(&certificate.raw).cloned().flatten();
         ids.push((context, DigitalId { key, certificate, chain: Vec::new(), friendly_name }));
     }
+    ids.sort_by(|(_, a), (_, b)| a.certificate.display_name().to_lowercase().cmp(&b.certificate.display_name().to_lowercase()));
     Ok(Entries { ids, unusable })
 }
 
