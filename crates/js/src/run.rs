@@ -151,7 +151,7 @@ pub(crate) fn run_shared_here(
             calculation_evaluations: 0,
             calculation_limit_exceeded: false,
             call: None,
-            ocg_filter_noticed: false,
+            notices: Default::default(),
         },
         limits,
     )
@@ -206,8 +206,7 @@ pub(crate) struct ScriptSetup<'a> {
     pub(crate) calculation_limit_exceeded: bool,
     /// A timer's function to call in place of the script (#169).
     pub(crate) call: Option<JsObject>,
-    /// Whether an earlier phase of this run already tried to report the ignored `getOCGs` page filter.
-    pub(crate) ocg_filter_noticed: bool,
+    pub(crate) notices: super::host::RunNotices,
 }
 
 /// Create a restricted temporary Boa context and convert initialization failures into script outcomes.
@@ -290,7 +289,7 @@ pub(crate) fn run_in_context(
         retained: 0,
         dropped: 0,
         layers_changed: BTreeSet::new(),
-        ocg_filter_noticed: setup.ocg_filter_noticed,
+        notices: setup.notices,
     }));
     let mut out = Outcome { rc: true, value: event.value.clone(), change: event.change.clone(), ..Default::default() };
     let mut doc_errors: Vec<(usize, String)> = setup.skipped.iter().map(|(i, why)| (*i, doc_error(*i, why))).collect();

@@ -543,6 +543,17 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
     Ok(object.build().into())
 }
 
+/// A scan used to do nothing. Let the rest of the form run even when it calls
+/// this before checking whether annotation access is available.
+fn sync_annot_scan(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let mut h = host(ctx)?.borrow_mut();
+    if !h.notices.annotation_scan {
+        h.notices.annotation_scan = true;
+        h.notice("PdfCraft ignores Doc.syncAnnotScan because scripts cannot read annotations yet.");
+    }
+    Ok(JsValue::undefined())
+}
+
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     let globals: [(&str, usize, NativeFunction); 15] = [
@@ -555,7 +566,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("calculateNow", 0, NativeFunction::from_fn_ptr(calculate_now)),
         ("getPageBox", 2, NativeFunction::from_fn_ptr(get_page_box)),
         ("AFSimple_Calculate", 2, NativeFunction::from_fn_ptr(af_simple_calculate)),
-        ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(noop)),
+        ("syncAnnotScan", 0, NativeFunction::from_fn_ptr(sync_annot_scan)),
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
         ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
@@ -564,6 +575,16 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     ];
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
+    }
+    // Until the annotation API is available (#8709), let a form catch the unsupported
+    // call by name without reading any properties of its arguments (#8720).
+    for (method, len) in [("getAnnots", 4), ("getAnnot", 2), ("addAnnot", 1)] {
+        let unavailable = NativeFunction::from_copy_closure(move |_, _, ctx| {
+            let err = super::JsNativeError::error().with_message(format!("PdfCraft does not support Doc.{method}")).into_opaque(ctx);
+            err.create_data_property_or_throw(js_string!("name"), js_string!("NotSupportedError"), ctx)?;
+            Err(super::JsError::from_opaque(err.into()))
+        });
+        ctx.register_global_callable(JsString::from(method), len, unavailable)?;
     }
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));

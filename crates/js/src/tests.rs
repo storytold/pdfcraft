@@ -453,6 +453,28 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn unsupported_annotation_calls_name_the_method_without_reading_options() {
+    for method in ["getAnnots", "getAnnot", "addAnnot"] {
+        let script = format!(
+            "var options = {{ get nPage() {{ throw 'read options'; }}, get type() {{ throw 'read type'; }} }}; \
+             try {{ this.{method}(options); }} catch (e) {{ e.name + ': ' + e.message; }}"
+        );
+        let o = go(&script, &Event::doc("Console"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.result, Some(format!("NotSupportedError: PdfCraft does not support Doc.{method}")));
+        assert!(o.requests.is_empty() && o.changed.is_empty());
+    }
+}
+
+#[test]
+fn ignored_annotation_scan_warns_once_and_allows_field_updates() {
+    let o = go("this.syncAnnotScan(); syncAnnotScan(); getField('qty').value = 7;", &Event::doc("Console"));
+    assert_eq!(o.error, None);
+    assert_eq!(o.console, ["PdfCraft ignores Doc.syncAnnotScan because scripts cannot read annotations yet."]);
+    assert_eq!(o.changed.iter().find(|f| f.name == "qty").unwrap().value, ["7"]);
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \
@@ -629,7 +651,7 @@ fn app_alert_titles_are_clipped_and_charged() {
         retained: 0,
         dropped: 0,
         layers_changed: Default::default(),
-        ocg_filter_noticed: false,
+        notices: Default::default(),
     };
     h.alert(Message { title: Some("Order form".into()), ..Message::plain("Saved") });
     assert_eq!(h.kept, "Saved".len() + "Order form".len());

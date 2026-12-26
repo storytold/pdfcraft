@@ -31,8 +31,8 @@ pub(crate) fn get_ocgs(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     if !page.is_undefined() && !page.is_null() && page.as_number() != Some(-1.0) {
         // Once per run: a script reading page by page would otherwise fill the console.
         let mut h = host(ctx)?.borrow_mut();
-        if !h.ocg_filter_noticed {
-            h.ocg_filter_noticed = true;
+        if !h.notices.ocg_filter {
+            h.notices.ocg_filter = true;
             h.notice(IGNORED_PAGE_FILTER);
         }
     }

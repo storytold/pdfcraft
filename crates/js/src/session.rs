@@ -202,19 +202,19 @@ impl Realm {
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
                     call: None,
-                    ocg_filter_noticed: false,
+                    notices: Default::default(),
                 },
                 Limits::default(),
             );
             if initial.execution_refused {
                 return initial;
             }
-            let (fields, reset_calls, calculation_evaluations, ocg_filter_noticed) = crate::host::host(ctx)
+            let (fields, reset_calls, calculation_evaluations, notices) = crate::host::host(ctx)
                 .map(|h| {
                     let h = h.borrow();
-                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.ocg_filter_noticed)
+                    (h.fields.clone(), h.reset_calls, h.calculation_evaluations, h.notices)
                 })
-                .unwrap_or((job.fields, 0, 0, false));
+                .unwrap_or((job.fields, 0, 0, Default::default()));
             let saved = link.then(|| crate::timers::save(ctx)).flatten();
             // The script runs with the layers as the document scripts left them (#8277).
             let mut doc = job.doc.clone();
@@ -238,7 +238,7 @@ impl Realm {
                     calculation_evaluations,
                     calculation_limit_exceeded: initial.calculation_limit_exceeded,
                     call: None,
-                    ocg_filter_noticed,
+                    notices,
                 },
                 Limits::default(),
             );
@@ -287,7 +287,7 @@ impl Realm {
                     calculation_evaluations: 0,
                     calculation_limit_exceeded: false,
                     call: None,
-                    ocg_filter_noticed: false,
+                    notices: Default::default(),
                 },
                 Limits::default(),
             );
@@ -334,7 +334,7 @@ impl Realm {
                 calculation_evaluations: 0,
                 calculation_limit_exceeded: false,
                 call,
-                ocg_filter_noticed: false,
+                notices: Default::default(),
             },
             Limits::default(),
         )
@@ -716,6 +716,17 @@ mod tests {
             let o = s.run(j.clone(), &[]);
             assert_eq!(o.error, None);
             assert_eq!(o.console.len(), 1, "{:?}", o.console);
+        }
+    }
+    #[test]
+    fn ignored_annotation_scan_warns_once_across_initialization_and_again_next_run() {
+        let job = Job { doc_scripts: vec!["syncAnnotScan();".into()], ..job("this.syncAnnotScan();") };
+        let mut session = ScriptSession::default();
+        for _ in 0..2 {
+            let out = session.run(job.clone(), &[]);
+            assert_eq!(out.error, None);
+            assert!(out.doc_errors.is_empty());
+            assert_eq!(out.console, ["PdfCraft ignores Doc.syncAnnotScan because scripts cannot read annotations yet."]);
         }
     }
     #[test]
