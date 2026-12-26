@@ -18188,7 +18188,12 @@ fn save_as_pdfa_keeps_a_signed_documents_cross_reference_table() {
     assert_eq!(table(&s), [false]);
     s.apply(id, Edit::ConvertPdfA { level }).unwrap();
     assert_eq!(table(&s), [false]);
-    assert!(s.save_bytes(id).unwrap().starts_with(&signed), "the signed bytes are kept");
+    let saved = s.save_bytes(id).unwrap();
+    assert!(saved.starts_with(&signed), "the signed bytes are kept");
+    // The conversion did something: its sRGB output intent is in the update after the signed bytes.
+    let appended = &saved[signed.len()..];
+    assert!(!signed.windows(9).any(|w| w == b"GTS_PDFA1"), "the signed file has no output intent");
+    assert!(appended.windows(9).any(|w| w == b"GTS_PDFA1"), "the update holds the output intent");
 }
 
 /// ISO 32000-2 §7.6.6, Table 25: a document whose only encryption is for its embedded files,
