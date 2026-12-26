@@ -3311,6 +3311,25 @@ fn arrow_keys_follow_the_scroll_speed_preference() {
     assert!(fast * 3 < normal * 2 && normal * 3 < slow * 2, "presses to page 2: slow {slow}, normal {normal}, fast {fast}");
 }
 
+/// Fit width can reach the zoom floor before the widest page fits (#2665).
+#[test]
+fn fit_width_opens_with_the_first_narrow_page_in_view() {
+    let mut h = Harness::builder().with_size(egui::vec2(900.0, 690.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        let pdf = sized_fixture(&[(595, 842), (595, 842), (595, 842), (14400, 14400)]);
+        app.open_bytes(&cc.egui_ctx, "wide.pdf", None, pdf).unwrap();
+        app
+    });
+    crate::support::settle(&mut h);
+    let view = &h.state().views[0];
+    assert_eq!(view.current(), 0);
+    assert_eq!(view.view.fit, pdfcraft_ui_egui::canvas::Fit::Width);
+    let page = view.page_screen_rect(0).expect("the page named by the counter is visible");
+    let viewport = view.viewport_rect();
+    assert!(page.left() >= viewport.left() && page.right() <= viewport.right(), "{page:?} in {viewport:?}");
+}
+
 /// #2665: next to a very wide page the normal pages sit far to its right, outside the window.
 /// Going to one changed the page counter but kept the horizontal scroll, so it stayed out of
 /// sight; as in Acrobat, it is brought into view.

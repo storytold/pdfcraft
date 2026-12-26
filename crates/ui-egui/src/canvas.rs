@@ -2140,6 +2140,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     let view_key = view.view_key();
     let all_text = view.all_text_active();
     let shown_boxes = if app.show_page_boxes { view.shown_boxes.get(doc) } else { Default::default() };
+    // With mixed page widths, the zoom floor can leave the first page off screen
+    // at Fit Width (#2665). Respect an explicit destination or a restored view. The opening lasts until a pass
+    // has placed pages: a first pass can place none, and page 1 is only missing from a layout that has pages.
+    let opening_at_width = view.session.placed.is_empty()
+        && view.view.fit == Fit::Width
+        && view.view.continuous
+        && view.view.current == 0
+        && view.view.go_to.is_none()
+        && view.view.offset == (0.0, 0.0);
     let DocView { view: state, session, momentary, revisions, reports, page_sizes, .. } = &mut *view;
     let tools = page_tools::PageToolCx {
         doc,
@@ -2235,6 +2244,17 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
                 .show_at_with(ui, rect, &mut callbacks, page_before, page_body)
         })
         .inner;
+    // A pointer zoom in the same pass clears the fit and anchors the view itself; leave it alone then.
+    if opening_at_width
+        && !view.session.placed.is_empty()
+        && view.view.fit == Fit::Width
+        && !out.scrolled
+        && view.view.current == 0
+        && view.page_screen_rect(0).is_none()
+    {
+        view.view.go_to(0);
+        ui.ctx().request_repaint();
+    }
     // A primary click on the unclaimed pasteboard gives the reader its keyboard back. In
     // particular, a focused zoom editor must not keep the arrow keys after the reader clicks
     // beside a page. Canvas controls and page parts handle their own focus and are excluded.
