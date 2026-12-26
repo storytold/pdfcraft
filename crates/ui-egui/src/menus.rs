@@ -118,6 +118,7 @@ const FILE: &[&str] = &[
     "file.word_count",
     SEP,
     "print.dialog",
+    "print.batch",
     QUIT,
 ];
 /// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.
