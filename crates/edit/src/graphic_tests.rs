@@ -1011,3 +1011,47 @@ fn the_paint_probe_honours_the_dashes_of_a_filled_and_stroked_path() {
     assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [50.0, 99.0, 60.0, 101.0]).unwrap(), Some(false));
     assert_eq!(graphic_paints_in_rect(&doc, 0, 0, [0.0, 0.0], [12.0, 99.0, 18.0, 101.0]).unwrap(), Some(true));
 }
+
+/// A rectangle with round corners, closed explicitly: its last point repeats its first.
+fn rounded(x: f64, y: f64, w: f64, h: f64, r: f64) -> String {
+    let k = r * 0.5523;
+    let (x1, y1) = (x + w, y + h);
+    format!(
+        "{a} {y} m {b} {y} l {bk} {y} {x1} {ck} {x1} {c} c {x1} {d} l {x1} {dk} {bk} {y1} {b} {y1} c {a} {y1} l {ak} {y1} {x} {dk} {x} {d} c {x} {c} l {x} {ck} {ak} {y} {a} {y} c h ",
+        a = x + r,
+        ak = x + r - k,
+        b = x1 - r,
+        bk = x1 - r + k,
+        c = y + r,
+        ck = y + r - k,
+        d = y1 - r,
+        dk = y1 - r + k,
+    )
+}
+
+/// Small curved drawings are cheap to bound: a page of rounded boxes and two-part even-odd icons
+/// must not use up the clip work budget, which leaves every graphic unlisted.
+#[test]
+fn many_curved_icons_and_rounded_boxes_stay_listed() {
+    let mut ops = String::new();
+    for i in 0..40 {
+        let x = 20.0 + f64::from(i % 10) * 50.0;
+        let y = 100.0 + f64::from(i / 10) * 60.0;
+        ops += &rounded(x, y, 30.0, 20.0, 4.0);
+        ops += "f ";
+        ops += &rounded(x, y + 30.0, 9.0, 9.0, 2.0);
+        ops += &rounded(x + 2.0, y + 32.0, 5.0, 5.0, 1.0);
+        ops += "f* ";
+    }
+    let mut doc = text_page(&ops);
+    let inventory = object_inventory(&doc, 0).unwrap();
+    assert!(!inventory.graphics_omitted, "the page's graphics were left out");
+    assert_eq!(page_graphics(&doc, 0).unwrap().len(), 80);
+    resize_graphic(&mut doc, 0, 0, [20.0, 100.0, 60.0, 124.0]).unwrap();
+    let rect = page_graphics(&doc, 0).unwrap()[0].rect;
+    assert!(close(rect, [20.0, 100.0, 60.0, 124.0]), "{rect:?}");
+    // An icon bounded by the early pass still resizes to the box asked for.
+    resize_graphic(&mut doc, 0, 1, [20.0, 130.0, 38.0, 148.0]).unwrap();
+    let rect = page_graphics(&doc, 0).unwrap()[1].rect;
+    assert!(close(rect, [20.0, 130.0, 38.0, 148.0]), "{rect:?}");
+}

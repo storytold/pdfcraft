@@ -39,6 +39,8 @@ const BOUNDS_CURVE_TOLERANCE: f64 = 1e-5;
 /// The coarsest curve flattening whose fill bounds may stand for the finest when that one is too
 /// costly to evaluate: the box is then off by well under a thousandth of a point.
 const SETTLED_CURVE_TOLERANCE: f64 = 4e-4;
+/// The difference between two boxes that is only floating-point rounding, in page points.
+const EXACT_REACH: f64 = 1e-6;
 /// The most pieces one curve may be split into: a bound on hostile input, far past
 /// [`CURVE_TOLERANCE`] for any curve inside [`MAX_COORDINATE`].
 const MAX_CURVE_DEPTH: u32 = 20;
@@ -934,6 +936,13 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
 /// check would take more than `MAX_SIMPLE_CHECK` edge pairs.
 fn polygon_is_simple(poly: &[P]) -> bool {
     const MAX_SIMPLE_CHECK: usize = 4_000_000;
+    // A closed path repeats its first point (and `h` after a line back to it repeats it twice):
+    // the empty edges that leaves would read as two edges touching.
+    let mut poly = poly.to_vec();
+    poly.dedup();
+    if poly.len() > 1 && poly.first() == poly.last() {
+        poly.pop();
+    }
     let n = poly.len();
     if n < 3 {
         return false;
@@ -1007,6 +1016,18 @@ fn visible_fill_bounds_for(
                 EditError::Invalid("a clip on this page is too complex to tell what it hides, so its graphics can't be listed".into())
             });
         };
+        // The visible part lies inside `rect`, so a pass that already reaches all four sides
+        // has nothing left to tighten, and the finer ones cost enough to use up the page's
+        // budget on a few small curved icons. A settled pass must reach them within its own
+        // tolerance; a coarser one exactly, and only when its polygons also reach the curves'
+        // own extremes, since the painted box is measured from them.
+        let reaches = |found: [f64; 4], to: [f64; 4], within: f64| (0..4).all(|i| (found[i] - to[i]).abs() <= within);
+        let settled_fill = tolerance <= SETTLED_CURVE_TOLERANCE && bounds.is_some_and(|found| reaches(found, rect, tolerance));
+        let exact_fill = bounds.is_some_and(|found| reaches(found, rect, EXACT_REACH))
+            && polygons_bounds(&polys).zip(segments.bounds().rect()).is_some_and(|(flat, curve)| reaches(flat, curve, EXACT_REACH));
+        if settled_fill || exact_fill {
+            return Ok((Some(rect), polys));
+        }
         if !has_curves || tolerance <= BOUNDS_CURVE_TOLERANCE {
             return Ok((bounds, polys));
         }
