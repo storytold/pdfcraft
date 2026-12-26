@@ -885,6 +885,37 @@ fn expanding_all_tools_from_edit_puts_edit_text_down() {
 }
 
 #[test]
+fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
+    use craft::behavior::dock::{PanelPlace, PanelState};
+    use pdfcraft_ui_egui::side_panels::{PanelId, dock_method};
+
+    let mut h = harness(|app| {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(app, "ui.dock.apply", &params).unwrap().unwrap();
+        assert!(matches!(app.dock.layout().place(&PanelId::Bookmarks), Some(PanelPlace::Node(_))));
+        let pdf = String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageMode /UseOutlines");
+        app.open_bytes(&egui::Context::default(), "outline.pdf", None, pdf.into_bytes()).unwrap();
+    });
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let check_notices = |h: &Harness<'_, PdfCraftApp>| {
+        let notices = support::shown_notices(h);
+        assert!(!notices.iter().any(|n| n.contains("The dock does not allow")), "{notices:?}");
+    };
+    check_notices(&h);
+    let before = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks is docked");
+    assert!(matches!(before, PanelPlace::Node(_)));
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(3);
+    assert_ne!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    h.state_mut().choose_right_panel(Some(RightPanel::Bookmarks));
+    h.run_steps(3);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let after = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks reopened");
+    assert_eq!(after, before);
+    check_notices(&h);
+}
+
+#[test]
 fn opening_a_pdf_shows_comments_and_bookmarks() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     // Documents with comments open on the Comments panel, like Acrobat.
