@@ -317,19 +317,50 @@ fn combine_with_a_page_listed_twice_claims_no_pdfua() {
 #[test]
 fn combine_grouped_claims_pdfua_only_when_each_files_tags_follow_its_pages() {
     let (a, b) = (doc_tagged("A", "en-US", "H1", true), doc_tagged("B", "en-US", "H1", true));
-    // B's pages come between A's: each file's tags stay together, so A2 is read before B1.
+    // B's pages come between A's. Keep both A1's heading and its link ahead of B (#11224).
     let split: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
     let out = full_roundtrip(&combine_grouped(&split).unwrap());
     assert_eq!(labels(&out), ["A1", "B1", "B2", "A2"]);
     let parts = kids(&out, &document_element(&out));
-    let headings: Vec<String> = parts.iter().map(|p| text(&kids(&out, p)[0], b"ID")).collect();
-    assert_eq!(headings, ["h-A", "h-B"], "the tags are in file order");
-    assert_eq!(ua_claim(&out), None, "the tags no longer follow the pages");
+    let headings: Vec<String> = parts.iter().flat_map(|p| kids(&out, p)).filter(|k| k.contains(b"ID")).map(|k| text(&k, b"ID")).collect();
+    assert_eq!(headings, ["h-A", "h-B"]);
+    assert_eq!(parts.len(), 3);
+    assert_eq!(kids(&out, &parts[0]), [owner_of_content(&out, 0, 0), owner_of_annot(&out, 0, 0)]);
+    assert_eq!(kids(&out, &parts[1]), [owner_of_content(&out, 1, 0), owner_of_content(&out, 2, 0), owner_of_annot(&out, 1, 0)]);
+    assert_eq!(kids(&out, &parts[2]), [owner_of_content(&out, 3, 0)]);
+    assert_eq!(out.resolve(owner_of_content(&out, 3, 1).get(b"P").unwrap()).as_dict(), Some(&parts[2]));
+    assert_eq!(ua_claim(&out), None, "splitting a structure element cannot guarantee PDF/UA");
     // A's runs next to each other: the tags follow the pages, and the claim stands.
     let together: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (0, "a", &a, Some(&[1])), (1, "b", &b, None)];
     let out = full_roundtrip(&combine_grouped(&together).unwrap());
     assert_eq!(labels(&out), ["A1", "A2", "B1", "B2"]);
     assert!(ua_claim(&out).is_some_and(|x| x.contains("<pdfuaid:part>1</pdfuaid:part>")));
+}
+
+#[test]
+fn grouped_runs_split_a_single_element_with_content_on_both_pages() {
+    // One paragraph owns content on two pages. Only its first fragment may keep its ID.
+    let mut objs = tagged_objects("A", "fr-FR", "H1", None);
+    objs[2] = objs[2].replace(" /Annots [8 0 R]", "");
+    objs[3] = objs[3].replace("/StructParents 1", "/StructParents 1 /Annots [8 0 R]");
+    objs[9] = "<< /Type /StructElem /S /Document /P 9 0 R /K 11 0 R >>".into();
+    objs[10] = "<< /Type /StructElem /S /P /ID (h-A) /P 10 0 R /Pg 3 0 R /K [0 \
+        << /Type /MCR /Pg 4 0 R /MCID 0 >> << /Type /MCR /Pg 4 0 R /MCID 1 >> << /Type /OBJR /Pg 4 0 R /Obj 8 0 R >>] >>"
+        .into();
+    let a = build_tagged(&objs);
+    let b = doc_tagged("B", "en-US", "H1", false);
+    let runs: [Run<'_>; 3] = [(0, "a", &a, Some(&[0])), (1, "b", &b, None), (0, "a", &a, Some(&[1]))];
+    let out = full_roundtrip(&combine_grouped(&runs).unwrap());
+    let parts = kids(&out, &document_element(&out));
+    let first = owner_of_content(&out, 0, 0);
+    let last = owner_of_content(&out, 3, 0);
+    assert_eq!(text(&first, b"ID"), "h-A");
+    assert!(!last.contains(b"ID"));
+    assert_eq!(kids(&out, &parts[0]), [first]);
+    assert_eq!(last, owner_of_content(&out, 3, 1));
+    assert_eq!(last, owner_of_annot(&out, 3, 0));
+    assert_eq!(kids(&out, &last).len(), 3);
+    assert_eq!(kids(&out, &parts[2]), [last]);
 }
 
 #[test]
@@ -493,11 +524,13 @@ fn combine_grouped_ignores_runs_with_no_pages() {
     let out = full_roundtrip(&combine_grouped(&empty).unwrap());
     assert_eq!(labels(&out), ["A1", "A2", "B1", "B2"]);
     assert!(ua_claim(&out).is_some(), "an empty run doesn't split a file");
-    // B's empty run first: B is copied first, so its tags come before A's, but its pages after.
+    // B's empty run first: B is copied first, but its pages and tags come after A's.
     let first: [Run<'_>; 3] = [(1, "b", &b, Some(&[])), (0, "a", &a, None), (1, "b", &b, None)];
     let out = full_roundtrip(&combine_grouped(&first).unwrap());
     assert_eq!(labels(&out), ["A1", "A2", "B1", "B2"]);
-    assert_eq!(ua_claim(&out), None, "the tags don't follow the pages");
+    let parts = kids(&out, &document_element(&out));
+    assert_eq!(kids(&out, &parts[0])[0], owner_of_content(&out, 0, 0));
+    assert_eq!(ua_claim(&out), None, "file order changed");
 }
 
 #[test]

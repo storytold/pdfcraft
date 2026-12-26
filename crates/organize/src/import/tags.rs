@@ -13,7 +13,8 @@
 //!   gets `/StructParent`. Keys a copied form XObject brought along that the new tree doesn't
 //!   use are removed, so they can't collide with the new ones;
 //! - each source's top-level elements go, in order, under one `Document` element. A source's own
-//!   top-level `Document` element becomes a `Part`, since documents don't nest;
+//!   top-level `Document` element becomes a `Part`, since documents don't nest. For interleaved
+//!   files, elements spanning runs are split so each run's tags follow it (see [`runs`]);
 //! - the role and class maps are merged (a role mapped to a name held indirectly counts by that
 //!   name). Where two sources map the same role differently, the first source's entry stands,
 //!   which changes what the later source's elements are, so the PDF/UA claim goes. It goes too
@@ -51,6 +52,8 @@
 //! tree entries (the ID tree's too) and copied values are read per source, at most [`MAX_COMPARED`] values are read to
 //! compare its class map with the earlier ones', and the parent tree's arrays hold at most
 //! [`MAX_PARENT_SLOTS`] entries across all the sources.
+
+mod runs;
 
 use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError};
 use crate::pdfx::UaId;
@@ -348,15 +351,14 @@ impl Tags {
 
     /// The result no longer meets PDF/UA whatever the sources are. Combine says so when a file's
     /// pages are reordered or one is listed twice (the tags keep the file's order, and a second
-    /// copy is untagged) or when one file's runs are split around another's (its tags no longer
-    /// follow the pages).
+    /// copy is untagged) or when interleaving could split a logical unit such as a table.
     pub(super) fn drop_claim(&mut self) {
         self.ua = None;
     }
 
     /// Write the combined structure tree into `out`, if any source was tagged, and the PDF/UA
     /// identification's part when every source keeps it (see the module notes).
-    pub(super) fn finish(self, out: &mut Document) -> Result<Option<UaId>, OrganizeError> {
+    pub(super) fn finish(mut self, out: &mut Document, runs: Option<&HashMap<ObjRef, usize>>) -> Result<Option<UaId>, OrganizeError> {
         let Some(document) = self.document else { return Ok(None) };
         if self.kids.is_empty() {
             // No source brought an element (the pages taken from the tagged ones had no tags):
@@ -376,6 +378,10 @@ impl Tags {
                     }
                 })?;
             }
+        }
+        if let Some(runs) = runs {
+            self.ua = None;
+            self.kids = runs::ordered(out, runs, self.kids, &mut self.parents)?;
         }
         let root = out.add(Object::Null);
         let mut element = Dict::new();
