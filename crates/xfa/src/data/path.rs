@@ -221,12 +221,17 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path the layout gives it: the root subform's
-/// fields under the root, a page area's under the area (as master pages lay them out), each
-/// named object adding its name and its number among its siblings (repeating subforms as their
-/// first instance). Bounded by [`MAX_DEPTH`].
+/// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.
 pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(&'a str, String, &'a Field)>, depth: usize) {
+    fields_with_som(tpl).into_iter().filter_map(|(som, f)| Some((f.common.id.as_deref()?, som, f))).collect()
+}
+
+/// Every field, with the SOM path the layout gives it: the root subform's fields under the
+/// root, a page area's under the area (as master pages lay them out), each named object adding
+/// its name and its number among its siblings (repeating subforms as their first instance).
+/// Bounded by [`MAX_DEPTH`].
+pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -238,11 +243,7 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => {
-                    if let Some(id) = &f.common.id {
-                        out.push((id.as_str(), here, f));
-                    }
-                }
+                Node::Field(f) => out.push((here, f)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {
