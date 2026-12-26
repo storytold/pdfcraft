@@ -199,3 +199,102 @@ fn a_bookmark_in_a_spread_of_unequal_pages_goes_to_the_page_crossing_the_top_of_
     assert_eq!(page, Some(1), "page 2 crosses the top of the window; page 1 starts below it");
     close(xyz(view).1, 380.0, "top");
 }
+
+#[test]
+fn a_new_bookmark_goes_to_the_page_the_page_box_shows_not_a_strip_left_at_the_top() {
+    // The bottom of page 2 is left at the window's top and page 3 fills the rest: the page box
+    // shows page 3, so a bookmark made there goes to page 3, at its top, which shows.
+    let mut h = harness(0);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx_h, Edit::AddBookmark { parent: vec![], index: 0, title: "Low".into(), page: 1, left: None, top: Some(60.0) });
+    h.run_steps(3);
+    h.get_by_label("Low").click();
+    crate::support::settle(&mut h);
+    // The jump scrolls over a few passes: let it land before reading the layout.
+    for _ in 0..30 {
+        if h.state().views[0].page_screen_rect(2).is_some() {
+            break;
+        }
+        h.run_steps(2);
+    }
+    // A little scrolling, as a reader does, lets the page box follow the page that fills the window.
+    let page = h.state().views[0].page_screen_rect(2).expect("page 3 is laid out");
+    h.hover_at(page.center());
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, -4.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(3);
+    crate::support::settle(&mut h);
+    let view = &h.state().views[0];
+    let (strip, next) = (view.page_screen_rect(1).expect("page 2"), view.page_screen_rect(2).expect("page 3"));
+    let window = view.viewport_rect();
+    assert!(strip.bottom() > window.top() + 1.0, "a strip of page 2 is left at the window's top");
+    assert!(next.top() > window.top(), "page 3's top shows");
+    let shown = view.current();
+    assert_eq!(shown, 2, "the page box shows page 3, which fills the window");
+    let (page, made) = new_bookmark(&mut h);
+    assert_eq!(page, Some(shown), "the bookmark goes to the page the page box shows");
+    close(xyz(made).1, 400.0, "its top");
+}
+
+#[test]
+fn a_selection_on_another_page_does_not_take_a_new_bookmark_from_the_page_the_page_box_shows() {
+    // A printed web page at 178%: each page is taller than the window. The bottom of page 9 is
+    // left at the window's top and page 10 fills the rest, so the page box shows page 10. Text
+    // selected earlier on page 9, scrolled away from, does not pull a new bookmark back there.
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "web.pdf", None, fixture_of(&[(612, 792); 20], 0)).expect("opens");
+            app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+            app.set_option(&egui::Context::default(), "panel", "bookmarks").unwrap();
+            app.set_option(&egui::Context::default(), "zoom", "178.1").unwrap();
+            app
+        }
+    });
+    h.run_steps(4);
+    crate::support::settle(&mut h);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx_h, Edit::AddBookmark { parent: vec![], index: 0, title: "Ten".into(), page: 9, left: None, top: Some(792.0) });
+    h.run_steps(3);
+    h.get_by_label("Ten").click();
+    crate::support::settle(&mut h);
+    for _ in 0..30 {
+        if h.state().views[0].page_screen_rect(9).is_some() {
+            break;
+        }
+        h.run_steps(2);
+    }
+    // Scroll back a little, so the bottom of page 9 comes down into the window.
+    let window = h.state().views[0].viewport_rect();
+    h.hover_at(window.center());
+    h.run_steps(1);
+    h.event(egui::Event::MouseWheel {
+        unit: egui::MouseWheelUnit::Point,
+        delta: egui::vec2(0.0, 42.0),
+        phase: egui::TouchPhase::Move,
+        modifiers: egui::Modifiers::NONE,
+        source: egui::MouseWheelSource::Unknown,
+    });
+    h.run_steps(3);
+    crate::support::settle(&mut h);
+    h.state_mut().views[0].select_text(8, 4, 15);
+    h.run_steps(3);
+    let view = &h.state().views[0];
+    let (strip, next) = (view.page_screen_rect(8).expect("page 9"), view.page_screen_rect(9).expect("page 10"));
+    let window = view.viewport_rect();
+    assert!(strip.bottom() > window.top() + 1.0, "a strip of page 9 is left at the window's top");
+    assert!(next.top() > window.top() && next.bottom() > window.bottom(), "page 10 starts in the window and runs past its bottom");
+    let shown = view.current();
+    assert_eq!(shown, 9, "the page box shows page 10, which fills the window");
+    let (page, made) = new_bookmark(&mut h);
+    assert_eq!(page, Some(shown), "the bookmark goes to the page the page box shows");
+    close(xyz(made).1, 792.0, "its top");
+}

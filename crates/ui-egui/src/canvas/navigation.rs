@@ -31,7 +31,7 @@ fn align_places(stack: &[usize], places: &mut Vec<Option<GoTo>>) {
 
 impl DocView {
     /// Where a bookmark made now should go: the page and the `/XYZ` position `[left, top]` in user
-    /// space. With text selected it is the corner of the selection that shows at its top-left
+    /// space. With text selected from the current page on it is the corner of the selection that shows at its top-left
     /// (its page, both coordinates); otherwise the top of the window (the page showing there, and
     /// only the position along the window's vertical, so the reader's other scroll position and
     /// zoom are kept). `None` before the first frame has laid pages out, when the bookmark just
@@ -42,11 +42,13 @@ impl DocView {
         if self.organize {
             return None;
         }
-        // Across pages, the corner is on the selection's first page.
+        // Across pages, the corner is on the selection's first page. A selection that starts on another page than the
+        // one the page box shows (text selected on a page since scrolled from) doesn't take the bookmark off that page.
         // The page's text at view rotation 0: the bounds below are in view space, which View ▸ Rotate View leaves unturned.
         let upright = self.session.doc_texts(0, &self.page_sizes);
         if let Some(sel) = self.session.text.selection
             && let first = *sel.pages().start()
+            && first == self.view.current
             && let Some(source) = upright.app(first)
             && let Some(p) = info.pages.get(first)
         {
@@ -66,10 +68,10 @@ impl DocView {
                 return Some((first, p.xyz_for_view(Some(x as f32), Some(y as f32))));
             }
         }
-        // The page showing at the window's top edge: one that crosses it (the first, in a spread
-        // of pages of different heights, whose shorter page can start below it), else the
-        // nearest one below.
-        let top = self.viewport_rect().top();
+        // Without the current page on screen, the page showing at the window's top edge: one that
+        // crosses it (the first, in a spread of pages of different heights, whose shorter page can
+        // start below it), else the nearest one below.
+        let (top, bottom) = (self.viewport_rect().top(), self.viewport_rect().bottom());
         let xforms = self.page_xforms();
         // A page showing less than a sliver is rounding, not what the reader is looking at: a jump
         // to the next page leaves the previous one's bottom edge within a pixel of the top (or,
@@ -83,7 +85,11 @@ impl DocView {
                 .min_by_key(|(p, _)| *p)
                 .or_else(|| showing().min_by(|a, b| a.1.rect.top().total_cmp(&b.1.rect.top()).then(a.0.cmp(&b.0))))
         };
-        let (page, xf) = pick(peek + SLIVER).or_else(|| pick(SLIVER)).or_else(|| pick(0.0))?;
+        // The reader's page is the one the page box shows (`current`), whatever strip of the page before it is left at
+        // the top edge: a new bookmark goes there, at its top when it shows, else where the window's top crosses it.
+        // The page at the top edge stands in only while the current page isn't laid out on screen.
+        let current = xforms.iter().find(|(p, xf)| *p == self.view.current && xf.rect.bottom() > top && xf.rect.top() < bottom);
+        let (page, xf) = current.or_else(|| pick(peek + SLIVER)).or_else(|| pick(SLIVER)).or_else(|| pick(0.0))?;
         let p = info.pages.get(*page)?;
         // Above the page (in the gap before it) is the page's own top. The window's vertical is
         // the view's y, or its x when the view is turned a quarter.
