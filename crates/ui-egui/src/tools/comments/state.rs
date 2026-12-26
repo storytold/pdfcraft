@@ -59,6 +59,13 @@ pub struct Composer {
     pub focus: bool,
 }
 
+impl Composer {
+    pub(crate) fn free_text<'a>(&self, info: &'a DocInfo) -> Option<&'a Annotation> {
+        let ComposerKind::Edit(index) = self.kind else { return None };
+        info.annotations.iter().find(|a| a.page == self.page && a.index == index && a.subtype == "FreeText")
+    }
+}
+
 /// A released drawing gesture waiting for the page raster to show its annotation.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Settling {
@@ -143,6 +150,7 @@ pub struct CommentView {
     /// committed annotation arrives, so the stroke never vanishes in between (#1858).
     pub(crate) settling: Vec<Settling>,
     pub composer: Option<Composer>,
+    pub(super) inline_editor_focused: bool,
     /// The Comments panel's own state: search, sort, filter, folded pages, inline edit and drafts.
     pub panel: CommentsPanelState,
     /// What is typed or being dragged in each open pop-up window, by the comment's (page, index).
@@ -402,6 +410,10 @@ impl CommentView {
     pub(crate) fn history_stepped(&mut self) {
         self.clear_selection();
         self.panel.editing = None;
+        if self.composer.as_ref().is_some_and(|draft| matches!(draft.kind, ComposerKind::Edit(_))) {
+            self.composer = None;
+            self.inline_editor_focused = false;
+        }
         self.popup_drafts.clear();
         self.popup_ids.clear();
     }
@@ -521,7 +533,7 @@ impl PageCx<'_> {
     }
 
     /// Where a comment's selection frame and resize handles go on screen ([`frame`]).
-    pub(super) fn frame_rect(&self, a: &Annotation) -> Rect {
+    pub(crate) fn frame_rect(&self, a: &Annotation) -> Rect {
         self.xf.user_rect(self.info, self.page, frame(a, self.rotation()))
     }
 

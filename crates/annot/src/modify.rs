@@ -323,6 +323,33 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
     let snug = free_text && is_snug(doc, &before);
     // The text keeps the look it is drawn with (`/DA`, or `/DS` where it sets one).
     let style = text_style::text_style(&before, text_style::dr_face(doc, &before));
+    // Keep an equal-width, line-for-line correction in the existing box. In particular,
+    // replacing digits in a date must not shrink a box authored with extra vertical space.
+    let same_layout = free_text
+        && !before.contains(b"CL")
+        && !before.contains(b"BE")
+        && BorderShape::of(&before) == BorderShape::Rectangle
+        && text_box_of(&before).is_some_and(|rect| {
+            let old = text_value(doc, &before, b"Contents").unwrap_or_default();
+            let normalize = |s: &str| s.replace("\r\n", "\n").replace('\r', "\n");
+            let old = normalize(&old);
+            let new = normalize(text);
+            if old == new || old.is_empty() {
+                return false;
+            }
+            let (width, height) = displayed_sides(&before, rect);
+            let pad = 2.0 + appearance::border_width(&before);
+            let width = (width - 2.0 * pad).max(1.0);
+            let measure = |s: &str, size| appearance::text_width_in(style.face, s, size);
+            let old = pdfcraft_fonts::wrap_with(&old, style.size, width, measure);
+            let new = pdfcraft_fonts::wrap_with(&new, style.size, width, measure);
+            fitted_text_height(&new, style.size, pad) <= height + 0.01
+                && old.len() == new.len()
+                && old
+                    .iter()
+                    .zip(&new)
+                    .all(|(a, b)| a == b || (a.len() == b.len() && (measure(a, style.size) - measure(b, style.size)).abs() < 0.001))
+        });
     doc.update_dict(r, |d| {
         // Cleared text leaves no `/Contents`, as a new comment without text has none (#7434).
         if text.is_empty() {
@@ -344,7 +371,13 @@ pub fn set_contents(doc: &mut Document, page: usize, index: usize, text: &str, m
         // where the standard fonts can't draw some of it (marked and reported, see
         // `draw_appearance`). A circle snug around its text stays snug around the new text; one
         // made larger by hand keeps its size, only growing for more lines.
-        let fit = if snug { snug_refit(doc, r) } else { fitted_box(doc, r, text, false) };
+        let fit = if snug {
+            snug_refit(doc, r)
+        } else if same_layout {
+            None
+        } else {
+            fitted_box(doc, r, text, false)
+        };
         match fit {
             Some(rect) => apply_text_box(doc, r, rect, meta, true)?,
             None => draw_appearance(doc, r)?,
@@ -387,7 +420,7 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
         (longest + 2.0 * pad + 4.0).clamp(40.0, 300.0)
     };
     let lines = pdfcraft_fonts::wrap_with(text, size, (w - 2.0 * pad).max(1.0), measure);
-    let h = appearance::text_lines_height(&lines, size) + 2.0 * pad + 2.0;
+    let h = fitted_text_height(&lines, size, pad);
     let h = match existing {
         Some(old) if grow_only || BorderShape::of(&d) == BorderShape::Circle => h.max(displayed_sides(&d, old).1),
         // A callout has no `/TextBox`: its current text box (`/Rect` less `/RD`) is the floor.
@@ -401,6 +434,10 @@ fn fitted_box(doc: &Document, r: ObjRef, text: &str, grow_only: bool) -> Option<
         270 => [right - h, top - w, right, top],
         _ => [left, top - h, left + w, top],
     })
+}
+
+fn fitted_text_height(lines: &[String], size: f64, pad: f64) -> f64 {
+    appearance::text_lines_height(lines, size) + 2.0 * pad + 2.0
 }
 
 /// Reply to a comment; returns the reply's index in the page's `/Annots`.
