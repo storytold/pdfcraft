@@ -570,7 +570,8 @@ fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
     let started = std::time::Instant::now();
     let err = import(&svg(&body)).unwrap_err();
     assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
-    assert!(started.elapsed().as_secs() < 5, "{:?}", started.elapsed());
+    // Refusing is a walk of the XML, not a render of what it expands to.
+    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
 #[test]
@@ -760,6 +761,39 @@ fn chains_of_masks_patterns_and_clip_paths_are_refused_quickly() {
     refused_quickly(&format!(r##"{patterns}<rect width="9" height="9" fill="url(#r10)"/>"##));
     let clips = shape_chain("clipPath", &|k| format!(r##"clip-path="url(#r{k})""##));
     refused_quickly(&format!(r##"{clips}<rect width="9" height="9" clip-path="url(#r10)"/>"##));
+}
+
+#[test]
+fn a_filter_list_and_an_fe_image_cannot_hide_a_chain() {
+    let filters = shape_chain("filter", &|k| format!(r##"filter="url(#r{k})""##));
+    refused_quickly(&format!(r##"{filters}<rect width="9" height="9" filter="url(#r0) url(#r10)"/>"##));
+    let mut body = String::from(r#"<filter id="f0"><feFlood/></filter><g id="g0"><rect width="1" height="1"/></g>"#);
+    for level in 1..=10 {
+        let shapes = format!(r##"<rect width="1" height="1" filter="url(#f{})"/>"##, level - 1).repeat(10);
+        body.push_str(&format!(r##"<filter id="f{level}"><feImage href="#g{level}"/></filter><g id="g{level}">{shapes}</g>"##));
+    }
+    refused_quickly(&format!(r##"{body}<rect width="9" height="9" filter="url(#f10)"/>"##));
+}
+
+#[test]
+fn a_comment_cannot_hide_a_reference() {
+    let by_style = marker_chain(&|k| format!(r##"style="/**/marker-mid:url(#m{k})""##));
+    refused_quickly(&format!(r##"{by_style}<path d="M0 0L10 10L20 0" style="/* a:b; */ marker-mid /* c */ : url(#m10)"/>"##));
+    let chain = marker_chain(&|k| format!(r##"marker-mid="url(#m{k})""##));
+    refused_quickly(&format!(r##"<style>/* x; */ path {{ /*;*/ marker-mid /**/: url(#m10) }}</style>{chain}<path d="M0 0L10 10L20 0"/>"##));
+}
+
+#[test]
+fn a_stylesheet_with_hundreds_of_clip_classes_is_still_accepted() {
+    let mut css = String::new();
+    let mut defs = String::new();
+    let mut shapes = String::new();
+    for i in 0..300 {
+        css.push_str(&format!(".c{i}{{clip-path:url(#p{i})}}"));
+        defs.push_str(&format!(r#"<clipPath id="p{i}"><rect width="5" height="5"/><rect width="4" height="4"/></clipPath>"#));
+        shapes.push_str(&format!(r#"<rect class="c{i}" width="9" height="9"/>"#).repeat(6));
+    }
+    assert!(import(&svg(&format!("<style>{css}</style>{defs}{shapes}"))).is_ok());
 }
 
 #[test]

@@ -6,7 +6,7 @@
 use craft_svg::tree::usvg::roxmltree::Node;
 
 /// A property that names another element with `url(#id)`.
-#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+#[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(super) enum Slot {
     MarkerStart,
     MarkerMid,
@@ -27,7 +27,7 @@ impl Slot {
 
 /// The slots a property name sets: the `marker` shorthand sets all three markers.
 fn slots_of(property: &str) -> &'static [Slot] {
-    match property.trim() {
+    match property.rsplit("*/").next().unwrap_or("").trim() {
         "marker-start" => &[Slot::MarkerStart],
         "marker-mid" => &[Slot::MarkerMid],
         "marker-end" => &[Slot::MarkerEnd],
@@ -41,12 +41,37 @@ fn slots_of(property: &str) -> &'static [Slot] {
     }
 }
 
-/// The id in the first `url(#id)` of `value`.
-pub(super) fn url_id(value: &str) -> Option<&str> {
-    let rest = value.split_once("url(")?.1.trim_start();
+/// The id of the `url(#id)` at the start of `text`.
+pub(super) fn url_id(text: &str) -> Option<&str> {
+    let rest = text.split_once("url(")?.1.trim_start();
     let rest = rest.strip_prefix(['\'', '"']).unwrap_or(rest).strip_prefix('#')?;
     let end = rest.find([')', '\'', '"', ' ', '\t', '\r', '\n']).unwrap_or(rest.len());
     rest.get(..end).filter(|id| !id.is_empty())
+}
+
+/// Every id `value` names, as usvg reads a `filter` list; `[None]` when it names none.
+fn url_ids(value: &str) -> Vec<Option<&str>> {
+    let ids: Vec<Option<&str>> = value.match_indices("url(").filter_map(|(at, _)| value.get(at..)).map(url_id).collect();
+    if ids.is_empty() { vec![None] } else { ids }
+}
+
+/// `property: value` split at the first colon outside a comment; the property without comments.
+fn split_decl(decl: &str) -> Option<(String, &str)> {
+    let mut property = String::new();
+    let mut at = 0;
+    while at < decl.len() {
+        let rest = decl.get(at..)?;
+        if let Some(after) = rest.strip_prefix("/*") {
+            at = at.saturating_add(2).saturating_add(after.find("*/").map_or(after.len(), |e| e.saturating_add(2)));
+        } else if rest.starts_with(':') {
+            return Some((property, decl.get(at.saturating_add(1)..)?));
+        } else {
+            let c = rest.chars().next()?;
+            property.push(c);
+            at = at.saturating_add(c.len_utf8());
+        }
+    }
+    None
 }
 
 /// What a node sets, from its attributes then its `style` (which wins in usvg, but both are kept
@@ -56,12 +81,16 @@ pub(super) fn declared<'a>(node: Node<'a, '_>) -> Vec<(Slot, Option<&'a str>)> {
     for attr in node.attributes() {
         if attr.name() == "style" {
             for decl in attr.value().split(';') {
-                if let Some((property, value)) = decl.split_once(':') {
-                    out.extend(slots_of(property).iter().map(|s| (*s, url_id(value))));
+                if let Some((property, value)) = split_decl(decl) {
+                    for slot in slots_of(&property) {
+                        out.extend(url_ids(value).into_iter().map(|id| (*slot, id)));
+                    }
                 }
             }
         } else if attr.namespace().is_none() {
-            out.extend(slots_of(attr.name()).iter().map(|s| (*s, url_id(attr.value()))));
+            for slot in slots_of(attr.name()) {
+                out.extend(url_ids(attr.value()).into_iter().map(|id| (*slot, id)));
+            }
         }
     }
     out
@@ -76,10 +105,10 @@ pub(super) fn stylesheet_refs<'a>(styles: impl Iterator<Item = &'a str>) -> Vec<
             let pos = from.saturating_add(at);
             let before = css.get(..pos).unwrap_or("");
             let start = before.rfind([';', '{', '}']).map_or(0, |i| i.saturating_add(1));
-            if let Some((property, _)) = before.get(start..).and_then(|d| d.split_once(':'))
+            if let Some((property, _)) = before.get(start..).and_then(split_decl)
                 && let Some(id) = css.get(pos..).and_then(url_id)
             {
-                out.extend(slots_of(property).iter().map(|s| (*s, id)));
+                out.extend(slots_of(&property).iter().map(|s| (*s, id)));
             }
             from = pos.saturating_add(4);
         }
