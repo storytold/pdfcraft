@@ -15193,6 +15193,56 @@ fn printer_marks_through_tools() {
     ));
 }
 
+/// A header and footer on the print only: the printed sheets carry it, the document does not,
+/// and settings `doc_header_footer` would refuse are refused here too.
+#[test]
+fn doc_print_puts_a_footer_on_the_paper_only() {
+    let dir = workdir("print-footer");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let before = page_text(&mut a, doc);
+    let footer = json!({ "footer_center": "Proof <<1 of n>>", "header_right": "Café" });
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2-3", "header_footer": footer, "path": "footed.pdf" }));
+    let printed = ok(&mut a, "doc_open", json!({ "path": "footed.pdf" }))["doc"].as_u64().unwrap();
+    let texts = page_text(&mut a, printed);
+    assert!(texts[0].contains("Proof 1 of 3") && texts[1].contains("Proof 2 of 3") && texts[0].contains("Café"), "{texts:?}");
+    assert_eq!(page_text(&mut a, doc), before, "the document is unchanged");
+    let numbered = json!({ "footer_center": "Proof <<1>>", "start_number": 10 });
+    ok(&mut a, "doc_print", json!({ "doc": doc, "pages": "2-3", "header_footer": numbered, "path": "numbered.pdf" }));
+    let numbered = ok(&mut a, "doc_open", json!({ "path": "numbered.pdf" }))["doc"].as_u64().unwrap();
+    let texts = page_text(&mut a, numbered);
+    assert!(texts[0].contains("Proof 10") && texts[1].contains("Proof 11"), "start_number counts on: {texts:?}");
+    // A footer with no text prints nothing, so it doesn't stop a print as pictures.
+    let empty = json!({ "doc": doc, "pages": "1", "as_image": true, "dpi": 72, "header_footer": { "footer_left": "" }, "path": "empty.pdf" });
+    ok(&mut a, "doc_print", empty);
+    // No text means nothing to print, whatever else the object holds.
+    let blank = json!({ "doc": doc, "pages": "1", "header_footer": { "footer_left": "", "colour": "red", "font": "Comic", "margins": "wide" }, "path": "blank.pdf" });
+    ok(&mut a, "doc_print", blank);
+    // doc_header_footer keeps correcting what doc_print refuses.
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "start_number": 0, "margins": "wide" });
+    ok(&mut a, "doc_header_footer", lenient);
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "margins": [1, 2] });
+    assert!(matches!(a.call("doc_header_footer", &lenient), Err(ToolError::InvalidArgs(m)) if m.contains("4 numbers")), "a short list is refused");
+    let lenient = json!({ "doc": doc, "pages": [1], "footer_left": "L", "start_number": 5_000_000_000_u64, "margins": ["bad", 36, 36, 72, 20] });
+    ok(&mut a, "doc_header_footer", lenient);
+    for (bad, why) in [
+        (json!({ "header_footer": { "footer_left": "x" }, "as_image": true }), "as_image"),
+        (json!({ "header_footer": { "footer_left": "x" }, "black_only": true }), "black_only"),
+        (json!({ "header_footer": { "footer_left": "x" }, "area": [0, 0, 50, 50], "pages": "1" }), "area"),
+        (json!({ "header_footer": { "footer_left": "x", "colour": "red" } }), "unknown setting"),
+        (json!({ "header_footer": "x" }), "object"),
+        (json!({ "header_footer": { "footer_left": "x", "font": "Comic" } }), "font"),
+        (json!({ "header_footer": { "footer_left": "x", "margins": ["bad", 36, 36, 72, 20] } }), "margins"),
+        (json!({ "header_footer": { "footer_left": "x", "margins": "wide" } }), "margins"),
+        (json!({ "header_footer": { "footer_left": "x", "start_number": 4_294_967_296_u64 } }), "start_number"),
+    ] {
+        let mut args = bad.clone();
+        args["doc"] = json!(doc);
+        args["path"] = json!("refused.pdf");
+        assert!(matches!(a.call("doc_print", &args), Err(ToolError::InvalidArgs(m)) if m.contains(why)), "{bad}");
+    }
+}
+
 /// Marks and bleeds when printing: the marks are on the printed sheets, the document gets none.
 #[test]
 fn printing_with_printer_marks_through_tools() {

@@ -250,6 +250,61 @@ fn a_header_never_takes_over_a_font_name_the_page_already_draws_with() {
 }
 
 #[test]
+fn a_too_wide_header_names_a_drawn_line_never_a_blank_one() {
+    let doc = fixture();
+    let hf = |margin: f64| HeaderFooter {
+        text: [String::new(), String::new(), String::new(), "\n\nPage <<1>>".into(), String::new(), String::new()],
+        margins: [36.0, 36.0, margin, 36.0],
+        ..HeaderFooter::default()
+    };
+    let wide = header_footer_too_wide(&doc, &[0], &hf(700.0), &cx()).unwrap().expect("past the page");
+    assert_eq!(wide.line, "Page 1");
+    assert_eq!(header_footer_too_wide(&doc, &[0], &hf(36.0), &cx()).unwrap(), None);
+}
+
+#[test]
+fn a_header_or_footer_pushed_off_the_page_names_the_line_that_leaves_it() {
+    let doc = fixture();
+    // The 800 pt page: a 795 pt top margin hangs the header's first line below the bottom edge;
+    // a footer's lines stack up from its margin, so its top line is the one to pass the top.
+    let header = HeaderFooter {
+        text: [String::new(), "Top".into(), String::new(), String::new(), String::new(), String::new()],
+        margins: [795.0, 36.0, 72.0, 72.0],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&doc, &[0], &header, &cx()).unwrap().map(|o| o.line), Some("Top".into()));
+    let footer = HeaderFooter {
+        text: [String::new(), String::new(), String::new(), String::new(), "High\nLow".into(), String::new()],
+        margins: [36.0, 790.0, 72.0, 72.0],
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&doc, &[0], &footer, &cx()).unwrap().map(|o| o.line), Some("High".into()));
+    assert_eq!(header_footer_off_page(&doc, &[0], &HeaderFooter { margins: [36.0; 4], ..footer }, &cx()).unwrap(), None);
+    // Zero margins put a header's top and a footer's baseline on the edges, still on the page.
+    for size in [7.0, 8.0, 11.0, 13.3] {
+        let edges = HeaderFooter {
+            text: [String::new(), "Top".into(), String::new(), String::new(), "Low".into(), String::new()],
+            margins: [0.0; 4],
+            font_size: size,
+            ..HeaderFooter::default()
+        };
+        assert_eq!(header_footer_off_page(&doc, &[0, 1], &edges, &cx()).unwrap(), None, "{size} pt");
+    }
+    // On A4, h - 0.8 s + 0.8 s comes out above h at 34.3 pt: the rounding is not a line off the page.
+    let a4 = Document::open(Arc::new(
+        b"%PDF-1.7\n1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 595.28 841.89] >> endobj\ntrailer << /Root 1 0 R >>\n%%EOF".to_vec(),
+    ))
+    .unwrap();
+    let top = HeaderFooter {
+        text: [String::new(), "Top".into(), String::new(), String::new(), String::new(), String::new()],
+        margins: [0.0; 4],
+        font_size: 34.3,
+        ..HeaderFooter::default()
+    };
+    assert_eq!(header_footer_off_page(&a4, &[0], &top, &cx()).unwrap(), None);
+}
+
+#[test]
 fn header_start_number_that_would_wrap_is_refused_without_drawing() {
     // u32::MAX is a valid start_number on its own, but there is no room for a second page
     // number after it. The old code wrapped the second page to zero; now the whole run is

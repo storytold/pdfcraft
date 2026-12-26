@@ -86,6 +86,46 @@ fn comment_ref(mut extra: Value) -> Value {
     extra
 }
 
+/// `props` with `more`'s properties too.
+fn merged(mut props: Value, more: Value) -> Value {
+    if let (Some(map), Value::Object(more)) = (props.as_object_mut(), more) {
+        map.extend(more);
+    }
+    props
+}
+
+/// `props` with one more property.
+fn plus(mut props: Value, key: &str, value: Value) -> Value {
+    if let Some(map) = props.as_object_mut() {
+        map.insert(key.to_owned(), value);
+    }
+    props
+}
+
+/// The settings of a header and footer, shared by `doc_header_footer` and `doc_print`'s `header_footer`.
+fn header_footer_props() -> Value {
+    json!({
+        "header_left": { "type": "string" }, "header_center": { "type": "string" }, "header_right": { "type": "string" },
+        "footer_left": { "type": "string" }, "footer_center": { "type": "string" }, "footer_right": { "type": "string" },
+        "font": { "type": "string", "enum": ["Helvetica", "Times", "Courier"] },
+        "font_size": { "type": "number", "exclusiveMinimum": 0 },
+        "color": { "type": "string", "description": "#RRGGBB or a colour name." },
+        "margins": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 4, "maxItems": 4, "description": "Top, bottom, left, right in points (default 36, 36, 72, 72)." },
+        "start_number": { "type": "integer", "minimum": 1 },
+        "shrink": { "type": "boolean", "description": "Shrink the page content so the header and footer don't cover it (default false)." },
+    })
+}
+
+/// `doc_print`'s `header_footer`, added after `json!` because the rest of its schema is at the macro's recursion limit.
+fn printed_header_footer() -> Value {
+    json!({
+        "type": "object",
+        "properties": header_footer_props(),
+        "additionalProperties": false,
+        "description": "A header and footer on the printed copy only, with doc_header_footer's text boxes, tokens and settings; the document is not changed. Page numbers count from start_number across the printed pages in document order. With text in any box: not with as_image, black_only, color_management app or area, and a line that would run off its page (expanded, in the font and size given) is refused; with every box empty it prints nothing and restricts nothing."
+    })
+}
+
 fn schema(props: Value, required: &[&str]) -> Value {
     json!({ "type": "object", "properties": props, "required": required, "additionalProperties": false })
 }
@@ -826,10 +866,10 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "doc_print",
             "Print",
-            "Print with Acrobat's Print dialog options, or save the print-ready PDF. pages: a range such as \"1-3, 6, 9-\" (page labels allowed, \"(n)\" for the nth page whatever its label, unless a page is labelled exactly \"(n)\", since labels are looked up first; default all); subset odd/even (by page number, as Acrobat counts them: pages 2, 7-10 with even prints 2, 8 and 10, not every second page of the range); reverse. layout: fit (default), actual, shrink, custom (scale %), multiple (per_sheet 2/4/6/9/16, which turns the sheet to suit the grid, or a custom grid of cols across by rows down, each 1-99, on the sheet as oriented (auto prints portrait); order, border, auto_rotate; cut-stack order arranges single-sided sheets for cutting into piles and stacking left to right, top to bottom, keeping sheet order within each pile; duplex must be off), booklet (booklet_subset both/front/back, binding left/right; a booklet sets two-sided itself, as Acrobat does: both flips on the short edge, front or back prints one-sided), poster (scale %, overlap pt, cut_marks). marks (Acrobat's Marks and Bleeds, with a one-page-a-sheet layout: fit, actual, shrink or custom): a list of all, trim, bleed, registration, color_bars and page_info (document name, page n of N, date), drawn around each page on the printed copy only, in registration colour except the colour bars, at marks_weight points (0.1 to 4, default 0.25); the page is widened for them, so fit shrinks it to make room, and marks the document already has print once; not with as_image, color_management app or area. orientation auto/portrait/landscape; comments_forms document / document-and-markups (default) / document-and-stamps / form-fields-only; paper Letter/Legal/Tabloid, ARCH A/B/C/D/E1/E, ANSI C/D/E, A0/A1/A2/A3/A4/A5/A6, US #10 Envelope, a driver paper name from printer_papers, or dimensions \"<w>x<h>\"; when printer is given and paper is omitted, uses the printer's default paper if available; use layout actual for 100% in the print-ready PDF; printer drivers may still substitute paper or scale. Then path (save) or printer (a name or \"default\") with copies, collate, duplex off/long-edge/short-edge, grayscale, and options (driver options from printer_options, CUPS). color_management app (Acrobat's Color Handling, the app managing colours) prints the pages as images converted into color_profile with rendering_intent and black_point_compensation; turn the driver's own colour management off for that job, or the printer converts them again. Any caller-supplied `media` option is replaced by the paper the document was laid out on."
+            "Print with Acrobat's Print dialog options, or save the print-ready PDF. header_footer draws doc_header_footer's header and footer on the printed copy only (see its schema). pages: a range such as \"1-3, 6, 9-\" (page labels allowed, \"(n)\" for the nth page whatever its label, unless a page is labelled exactly \"(n)\", since labels are looked up first; default all); subset odd/even (by page number, as Acrobat counts them: pages 2, 7-10 with even prints 2, 8 and 10, not every second page of the range); reverse. layout: fit (default), actual, shrink, custom (scale %), multiple (per_sheet 2/4/6/9/16, which turns the sheet to suit the grid, or a custom grid of cols across by rows down, each 1-99, on the sheet as oriented (auto prints portrait); order, border, auto_rotate; cut-stack order arranges single-sided sheets for cutting into piles and stacking left to right, top to bottom, keeping sheet order within each pile; duplex must be off), booklet (booklet_subset both/front/back, binding left/right; a booklet sets two-sided itself, as Acrobat does: both flips on the short edge, front or back prints one-sided), poster (scale %, overlap pt, cut_marks). marks (Acrobat's Marks and Bleeds, with a one-page-a-sheet layout: fit, actual, shrink or custom): a list of all, trim, bleed, registration, color_bars and page_info (document name, page n of N, date), drawn around each page on the printed copy only, in registration colour except the colour bars, at marks_weight points (0.1 to 4, default 0.25); the page is widened for them, so fit shrinks it to make room, and marks the document already has print once; not with as_image, color_management app or area. orientation auto/portrait/landscape; comments_forms document / document-and-markups (default) / document-and-stamps / form-fields-only; paper Letter/Legal/Tabloid, ARCH A/B/C/D/E1/E, ANSI C/D/E, A0/A1/A2/A3/A4/A5/A6, US #10 Envelope, a driver paper name from printer_papers, or dimensions \"<w>x<h>\"; when printer is given and paper is omitted, uses the printer's default paper if available; use layout actual for 100% in the print-ready PDF; printer drivers may still substitute paper or scale. Then path (save) or printer (a name or \"default\") with copies, collate, duplex off/long-edge/short-edge, grayscale, and options (driver options from printer_options, CUPS). color_management app (Acrobat's Color Handling, the app managing colours) prints the pages as images converted into color_profile with rendering_intent and black_point_compensation; turn the driver's own colour management off for that job, or the printer converts them again. Any caller-supplied `media` option is replaced by the paper the document was laid out on."
         )
         .with(schema(
-            json!({
+            plus(json!({
                 "doc": doc(),
                 "pages": { "type": "string" },
                 "subset": { "type": "string", "enum": ["all", "odd", "even"] },
@@ -867,7 +907,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "color_profile": { "type": "string", "description": "For color_management app: a name or file name from print_color_profiles, or the path of an RGB or grey ICC printer profile." },
                 "rendering_intent": { "type": "string", "enum": ["perceptual", "relative", "saturation", "absolute"], "description": "For color_management app: how colours the printer can't reach are mapped (default relative colorimetric)." },
                 "black_point_compensation": { "type": "boolean", "description": "For color_management app: map sRGB black onto the printer's darkest black, so shadows stay apart instead of clipping (default true; no effect with absolute)." },
-            }),
+            }), "header_footer", printed_header_footer()),
             &["doc"],
         )),
         t("content_list", "List added content", "Text and images added with page_add_text/page_add_image (or Edit a PDF ▸ Add content), per page with a 1-based index, rect (points from the top-left of the page), and text style; text painted in gray or CMYK also has gray (its level) or cmyk ([c, m, y, k]).")
@@ -1359,20 +1399,12 @@ pub fn tools() -> Vec<ToolDef> {
         )
         .cmd("edit.header_footer")
         .with(schema(
-            json!({
+            merged(json!({
                 "doc": doc(),
                 "pages": pages("to mark (default: all)"),
                 "update": { "type": "string", "minLength": 1, "description": "The id doc_header_footers lists for the header and footer to change; refused once that one has been changed or removed. Not with replace." },
-                "header_left": { "type": "string" }, "header_center": { "type": "string" }, "header_right": { "type": "string" },
-                "footer_left": { "type": "string" }, "footer_center": { "type": "string" }, "footer_right": { "type": "string" },
-                "font": { "type": "string", "enum": ["Helvetica", "Times", "Courier"] },
-                "font_size": { "type": "number", "exclusiveMinimum": 0 },
-                "color": { "type": "string", "description": "#RRGGBB or a colour name." },
-                "margins": { "type": "array", "items": { "type": "number", "minimum": 0 }, "minItems": 4, "maxItems": 4, "description": "Top, bottom, left, right in points (default 36, 36, 72, 72)." },
-                "start_number": { "type": "integer", "minimum": 1 },
-                "shrink": { "type": "boolean", "description": "Shrink the page content so the header and footer don't cover it (default false)." },
                 "replace": { "type": "boolean" },
-            }),
+            }), header_footer_props()),
             &["doc"],
         )),
         t("doc_watermark", "Add watermark", "Add a watermark to pages: text, or a picture from `file` (an image, or page `file_page` of a PDF) at `scale` of the page (default 0.5); rotated (degrees counter-clockwise, default 45), semi-transparent (opacity 0–1, default 0.5), text fitted to the page unless font_size is given (Thai drawn from PdfCraft's built-in Thai face; a build without one refuses it), on top unless behind: true; moved from the page centre by `offset_x` (right) and `offset_y` (up) points (default 0). replace: true swaps out existing ones. Undoable.")
