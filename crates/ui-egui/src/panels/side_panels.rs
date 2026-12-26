@@ -1025,22 +1025,27 @@ fn show_panel(app: &mut PdfCraftApp, panel: PanelId, visible: bool) -> Result<()
     set_shown(Arc::make_mut(&mut app.dock), panel, visible).map_err(|_| refused())
 }
 
-/// Shows or hides `panel` in `workspace`. A side panel stays in the layout as an icon of its column: showing it
-/// expands the column with it in front, hiding it collapses the column to its icons. One closed from its tab comes
-/// back to its recorded place first.
+/// A side panel in a column collapses to an icon. A panel docked at the document's edge
+/// sits in the split tree instead and closes back to its recorded place (#11133).
 fn set_shown(workspace: &mut Workspace<PanelId>, panel: PanelId, visible: bool) -> Result<(), DockError> {
     let fallback = (panel != PanelId::Toolbar && workspace.layout().contains(&PanelId::Toolbar)).then_some(PanelId::Toolbar);
     if panel.side().is_none() {
         return workspace.set_visible(panel, visible, fallback, false, permissions);
     }
     if visible {
-        workspace.set_visible(panel, true, fallback, false, permissions)?;
-        return workspace.apply(Action::set_iconic(panel, false), false, permissions).map(drop);
-    }
-    if workspace.layout().panel_state(&panel) != PanelState::Front {
+        // The dock records an edge drop as a split on close. Allow that split when
+        // restoring a side panel without changing what can be dropped on the document.
+        workspace.set_visible(panel, true, fallback, false, |id| {
+            if *id == PanelId::Document { permissions(id).accepts_splits(true) } else { permissions(id) }
+        })?;
+    } else if workspace.layout().panel_state(&panel) != PanelState::Front {
         return Ok(());
     }
-    workspace.apply(Action::set_iconic(panel, true), false, permissions).map(drop)
+    if matches!(workspace.layout().place(&panel), Some(PanelPlace::Node(_))) {
+        // A split tab has no column to expand. set_visible already activated it.
+        return if visible { Ok(()) } else { workspace.set_visible(panel, false, fallback, false, permissions) };
+    }
+    workspace.apply(Action::set_iconic(panel, !visible), false, permissions).map(drop)
 }
 
 /// The side panel `workspace` has open, `None` when every side panel is closed.
