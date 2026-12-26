@@ -565,6 +565,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     for (name, len, f) in globals {
         ctx.register_global_callable(JsString::from(name), len, f)?;
     }
+    ctx.register_global_callable(js_string!("AFMergeChange"), 1, NativeFunction::from_fn_ptr(af_merge_change))?;
     let zg = function(ctx, NativeFunction::from_fn_ptr(zoom_get));
     let zs = function(ctx, NativeFunction::from_fn_ptr(zoom_set));
 
@@ -703,6 +704,33 @@ pub(crate) fn platform() -> &'static str {
     } else {
         "UNIX"
     }
+}
+
+/// Preview a Keystroke edit without changing the event. Selection offsets count
+/// JavaScript UTF-16 code units. At commit the event already holds the final value.
+/// The [Acrobat selEnd example](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/jsapiref/JS_API_AcroJS.html#selend)
+/// selects the prefix and suffix independently, so a reversed range can repeat text.
+fn af_merge_change(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let event = arg(args, 0).as_object().ok_or_else(|| error("AFMergeChange requires an event"))?;
+    let value = event.get(js_string!("value"), ctx)?;
+    if event.get(js_string!("willCommit"), ctx)?.to_boolean() {
+        return Ok(value);
+    }
+    let value = value.to_string(ctx)?;
+    let len = value.len();
+    let start = event.get(js_string!("selStart"), ctx)?.to_number(ctx)?;
+    let end = event.get(js_string!("selEnd"), ctx)?.to_number(ctx)?;
+    // Test the original numbers before truncating: a negative fraction is out of range.
+    let start = if start > 0.0 { start.min(len as f64) as usize } else { 0 };
+    let end = if (0.0..=len as f64).contains(&end) { end as usize } else { len };
+    let change = event.get(js_string!("change"), ctx)?.to_string(ctx)?;
+    let merged_len = start.saturating_add(change.len()).saturating_add(len.saturating_sub(end));
+    if merged_len > super::xfa::MAX_PAYLOAD / 2 {
+        return Err(error("AFMergeChange result exceeds its text limit"));
+    }
+    let before = value.get(..start).ok_or_else(|| error("invalid selection start"))?;
+    let after = value.get(end..).ok_or_else(|| error("invalid selection end"))?;
+    Ok(JsString::concat_array(&[before.as_str(), change.as_str(), after.as_str()]).into())
 }
 
 /// The `event` object for `e`, and the store behind its `value`: `value` holds what the script

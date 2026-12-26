@@ -4939,8 +4939,8 @@ milestone = "M6"
 status = "shipped"
 commands = ["form.prepare"]
 tools = ["form_fill"]
-evidence = ["crates/engine/src/tests.rs::form_javascript_validates_calculates_and_formats"]
-notes = "Keystroke (commit) \u2192 Validate \u2192 value \u2192 Calculate (in /CO order) \u2192 Format, for AF calls and custom scripts."
+evidence = ["crates/js/src/tests.rs::af_merge_change_uses_utf16_selection_and_commit_state", "crates/js/src/tests.rs::af_merge_change_preserves_commit_value_types", "crates/js/src/tests.rs::af_merge_change_handles_endpoints_independently", "crates/js/src/tests.rs::af_merge_change_preserves_split_surrogates", "crates/js/src/tests.rs::af_merge_change_bounds_the_merged_length", "crates/engine/src/tests.rs::form_javascript_validates_calculates_and_formats"]
+notes = "AFMergeChange uses independent UTF-16 selection endpoints, bounds the merged text and returns the existing value at commit. Keystroke (commit) \u2192 Validate \u2192 value \u2192 Calculate (in /CO order) \u2192 Format, for AF calls and custom scripts."
 
 [[feature]]
 id = "form.date-picker"

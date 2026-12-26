@@ -186,6 +186,94 @@ fn validate_scripts_reject_with_rc_and_alert() {
 }
 
 #[test]
+fn af_merge_change_preserves_commit_value_types() {
+    let mut e = Event::field("Keystroke", "qty", "");
+    e.will_commit = true;
+    let number = go("event.value = 5; var v = AFMergeChange(event); [typeof v, v + 1].join('|')", &e);
+    assert_eq!(number.error, None);
+    assert_eq!(number.result.as_deref(), Some("number|6"));
+    let text = go("event.value = '005'; AFMergeChange(event) === '005'", &e);
+    assert_eq!(text.error, None);
+    assert_eq!(text.result.as_deref(), Some("true"));
+
+    e.will_commit = false;
+    e.change = "X".into();
+    let preview = go("event.value = 5; AFMergeChange(event) === 'X5'", &e);
+    assert_eq!(preview.error, None);
+    assert_eq!(preview.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn af_merge_change_uses_utf16_selection_and_commit_state() {
+    let mut e = Event::field("Keystroke", "qty", "a𐐀bc");
+    e.change = "X".into();
+    e.will_commit = false;
+    let o = go("event.selStart=3; event.selEnd=4; AFMergeChange(event) + '|' + event.value", &e);
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("a𐐀Xc|a𐐀bc"));
+    assert_eq!(go("AFMergeChange(event)", &e).result.as_deref(), Some("Xa𐐀bc"));
+    assert_eq!(go("event.selEnd=3; event.change=''; AFMergeChange(event)", &e).result.as_deref(), Some("bc"));
+    e.will_commit = true;
+    assert_eq!(go("AFMergeChange(event)", &e).result.as_deref(), Some("a𐐀bc"));
+    let o = go("event.willCommit=false; event.selEnd=999; AFMergeChange(event)", &e);
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("X"));
+}
+
+#[test]
+fn af_merge_change_handles_endpoints_independently() {
+    let mut e = Event::field("Keystroke", "qty", "abcd");
+    e.change = "X".into();
+    e.will_commit = false;
+    for (start, end, expected) in [
+        ("-1", "2", "Xcd"),
+        ("'bad'", "2", "Xcd"),
+        ("undefined", "2", "Xcd"),
+        ("9", "2", "abcdXcd"),
+        ("1", "-1", "aX"),
+        ("1", "9", "aX"),
+        ("1", "'bad'", "aX"),
+        ("1", "undefined", "aX"),
+        ("3", "1", "abcXbcd"),
+        ("'2'", "'3'", "abXd"),
+        ("1.9", "2.9", "aXcd"),
+        ("0", "-0.5", "X"),
+        ("Infinity", "Infinity", "abcdX"),
+        ("-Infinity", "-Infinity", "X"),
+        ("NaN", "NaN", "X"),
+    ] {
+        let script = format!("event.selStart={start}; event.selEnd={end}; AFMergeChange(event)");
+        let out = go(&script, &e);
+        assert_eq!(out.error, None, "{script}");
+        assert_eq!(out.result.as_deref(), Some(expected), "{script}");
+    }
+}
+
+#[test]
+fn af_merge_change_preserves_split_surrogates() {
+    let o = go(
+        r#"var s=AFMergeChange({value:'𐐀', change:'X', selStart:1, selEnd:1});
+        s.length === 3 && s.charCodeAt(0) === 0xd801 && s[1] === 'X' && s.charCodeAt(2) === 0xdc00"#,
+        &Event::doc("Console"),
+    );
+    assert_eq!(o.error, None);
+    assert_eq!(o.result.as_deref(), Some("true"));
+}
+
+#[test]
+fn af_merge_change_bounds_the_merged_length() {
+    let blocks = crate::xfa::MAX_PAYLOAD / 4 / 1024;
+    let script = format!(
+        r#"var v='a'.repeat(1024).repeat({blocks});
+        try {{ AFMergeChange({{value:v, change:'X', selStart:v.length, selEnd:0}}); 'accepted' }}
+        catch(e) {{ String(e).includes('text limit') }}"#
+    );
+    let out = go(&script, &Event::doc("Console"));
+    assert_eq!(out.error, None);
+    assert_eq!(out.result.as_deref(), Some("true"));
+}
+
+#[test]
 fn keystroke_scripts_see_the_change() {
     let mut e = Event::field("Keystroke", "qty", "1");
     e.change = "x".into();
