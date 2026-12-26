@@ -89,7 +89,12 @@ fn shown_sheet(
 
     // Sheet space runs up from the bottom-left corner; paper points run down from the top-left.
     let height = shown.size.1;
-    let to_paper = |x: f64, y: f64| -> Pos2 { pos2(x as f32, (height - y) as f32) };
+    // The preview clips pictures to its paper box. Show a half-width, half-height
+    // window without changing the layout, rotation or texture coordinates.
+    let full = Vec2::new(shown.size.0 as f32, shown.size.1 as f32);
+    let paper = full / d.preview_scale();
+    let origin = d.preview_region.filter(|_| d.preview_scale() > 1.0).map_or(Vec2::ZERO, |[x, y]| full * vec2(f32::from(x), f32::from(y)) / 4.0);
+    let to_paper = |x: f64, y: f64| -> Pos2 { pos2(x as f32, (height - y) as f32) - origin };
     let pages = shown
         .placed
         .iter()
@@ -114,7 +119,6 @@ fn shown_sheet(
         })
         .collect();
 
-    let paper = Vec2::new(shown.size.0 as f32, shown.size.1 as f32);
     let (w, h) = shown.size;
     let readout = lbl(d.units.size(w, h));
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();

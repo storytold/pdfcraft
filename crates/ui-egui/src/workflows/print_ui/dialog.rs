@@ -85,6 +85,8 @@ impl PdfCraftApp {
         self.print_draft = PrintDraft {
             copies: fresh.copies,
             range: fresh.range,
+            preview_pages: fresh.preview_pages,
+            preview_region: fresh.preview_region,
             subset: fresh.subset,
             reverse: fresh.reverse,
             handling: fresh.handling,
@@ -271,7 +273,7 @@ impl PdfCraftApp {
 
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
-        let settings_result = d.settings(sizes.len(), &labels);
+        let settings_result = d.preview_settings(sizes.len(), &labels);
         let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
@@ -292,8 +294,9 @@ impl PdfCraftApp {
         };
         let (sheet, pager) = sheet::build(input, &thumbs, &pages, ctx);
         // Print waits while the page range or another setting names no job.
-        let settings_valid = settings_result.is_ok() && self.print_draft.driver_settings_error.is_none();
         let d = &self.print_draft;
+        let settings_valid =
+            settings_result.is_ok() && d.driver_settings_error.is_none() && (d.which != Which::Preview || d.settings(sizes.len(), &labels).is_ok());
         let new_fields = body::fields_from_draft(d);
         let sections = body::build(d, &sizes, self.units, d.area.is_some(), no_printers);
         let (duplex, booklet) = (duplex_to_ui(d.duplex), d.handling == Handling::Booklet);

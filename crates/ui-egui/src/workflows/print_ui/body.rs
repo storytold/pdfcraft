@@ -17,8 +17,26 @@ use super::draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
 use crate::print_paper::CustomPaper;
 use crate::units::Unit;
 
-const WHICH: [(Which, &str); 5] =
-    [(Which::All, "all"), (Which::Current, "current"), (Which::Range, "range"), (Which::Area, "area"), (Which::Selected, "selected")];
+const WHICH: [(Which, &str); 6] = [
+    (Which::All, "all"),
+    (Which::Current, "current"),
+    (Which::Range, "range"),
+    (Which::Preview, "preview"),
+    (Which::Area, "area"),
+    (Which::Selected, "selected"),
+];
+const REGIONS: [(Option<[u8; 2]>, &str); 10] = [
+    (None, "whole"),
+    (Some([0, 0]), "top_left"),
+    (Some([1, 0]), "top"),
+    (Some([2, 0]), "top_right"),
+    (Some([0, 1]), "left"),
+    (Some([1, 1]), "center"),
+    (Some([2, 1]), "right"),
+    (Some([0, 2]), "bottom_left"),
+    (Some([1, 2]), "bottom"),
+    (Some([2, 2]), "bottom_right"),
+];
 const HANDLING: [(Handling, &str); 5] = [
     (Handling::Size, "size"),
     (Handling::Poster, "poster"),
@@ -130,9 +148,9 @@ fn button_row(key: &str, label: Label, buttons: Vec<(&'static str, Label, bool, 
 }
 
 /// The Size, Poster, Multiple, Booklet and Label tabs. A press writes the `handling` field, which `draft_from_fields`
-/// applies through the draft's `set_handling`; every tab but Size is off while an area is chosen.
+/// applies through the draft's `set_handling`; only Size handles an area or one page per preview sheet.
 fn handling_tabs(d: &PrintDraft) -> Param {
-    let area = d.which == Which::Area;
+    let size_only = matches!(d.which, Which::Area | Which::Preview);
     let tabs = [
         (Handling::Size, lbl(tl!("Size"))),
         (Handling::Poster, lbl(tl!("Poster"))),
@@ -143,8 +161,10 @@ fn handling_tabs(d: &PrintDraft) -> Param {
     let name = lbl(tl!("Page Sizing & Handling"));
     Param::custom("handling", name.clone(), move |ui, fields, _| {
         let now = fields.text("handling").unwrap_or("size").to_owned();
-        let entries: Vec<Entry<String>> =
-            tabs.iter().map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!area || *h == Handling::Size)).collect();
+        let entries: Vec<Entry<String>> = tabs
+            .iter()
+            .map(|(h, text)| Entry::new(id_of(&HANDLING, *h).to_owned(), text.clone()).enabled(!size_only || *h == Handling::Size))
+            .collect();
         let shown = Segmented::new(name.clone(), Bind::given(now.clone()), &entries).show(ui);
         if let Some(picked) = shown.value().cloned()
             && picked != now
@@ -311,6 +331,7 @@ fn driver_key(option: &str) -> String {
 
 fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> PrintSection {
     let mut which = vec![(Which::All, lbl(tl!("All"))), (Which::Current, lbl(tl!("Current page"))), (Which::Range, lbl(tl!("Pages")))];
+    which.push((Which::Preview, lbl(tl!("Choose from preview"))));
     // Offered only when an area was chosen with Snapshot (its menu's Print area…).
     if let (true, Some((page, a))) = (has_area, d.area) {
         let text = crate::i18n::fmt(
@@ -327,6 +348,21 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
         &SUBSET,
         vec![(Subset::All, lbl(tl!("All pages in range"))), (Subset::Odd, lbl(tl!("Odd pages only"))), (Subset::Even, lbl(tl!("Even pages only")))],
     );
+    let regions = options(
+        &REGIONS,
+        vec![
+            (None, lbl(tl!("Whole sheet"))),
+            (Some([0, 0]), lbl(tl!("Top left"))),
+            (Some([1, 0]), lbl(tl!("Top"))),
+            (Some([2, 0]), lbl(tl!("Top right"))),
+            (Some([0, 1]), lbl(tl!("Left"))),
+            (Some([1, 1]), lbl(tl!("Center"))),
+            (Some([2, 1]), lbl(tl!("Right"))),
+            (Some([0, 2]), lbl(tl!("Bottom left"))),
+            (Some([1, 2]), lbl(tl!("Bottom"))),
+            (Some([2, 2]), lbl(tl!("Bottom right"))),
+        ],
+    );
     PrintSection::new(
         lbl(tl!("Pages to Print")),
         vec![
@@ -334,7 +370,11 @@ fn pages_section(d: &PrintDraft, count: usize, units: Unit, has_area: bool) -> P
             // Typed text, not a from-to range: it reads page labels ("iii", "1-4"). Always enabled: a disabled
             // field never takes the keyboard, so a range typed there with All chosen was not printed (#7541).
             Param::new("range", lbl(tl!("Pages")), ParamKind::text(d.range.clone())).hint(lbl(format!("1-{count}"))),
-            choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset)),
+            check("include_preview", lbl(tl!("Include this page in print job")), d.preview_pages.binary_search(&d.sheet).is_ok())
+                .visible_when("which", "preview"),
+            choice("preview_region", row_label(tl!("Preview at 2×:")), regions, id_of(&REGIONS, d.preview_region)).visible_when("which", "preview"),
+            choice("subset", row_label(tl!("More options:")), subset, id_of(&SUBSET, d.subset))
+                .visible_when_in("which", ["all", "range", "selected", "current", "area"]),
             check("reverse", lbl(tl!("Reverse pages")), d.reverse),
         ],
     )
@@ -453,6 +493,8 @@ pub(super) fn fields_from_draft(d: &PrintDraft) -> DialogFields {
     let mut f = DialogFields::new();
     f.set("which", id_of(&WHICH, d.which));
     f.set("range", d.range.clone());
+    f.set("include_preview", d.preview_pages.binary_search(&d.sheet).is_ok());
+    f.set("preview_region", id_of(&REGIONS, d.preview_region));
     f.set("subset", id_of(&SUBSET, d.subset));
     f.set("reverse", d.reverse);
     f.set("handling", id_of(&HANDLING, d.handling));
@@ -504,19 +546,44 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         && let Some(which) = text("which").and_then(|t| value_of(&WHICH, t))
     {
         // Leaving Label this way gives back the paper it replaced, as its tabs do.
-        if which == Which::Area && d.which != Which::Area {
+        if matches!(which, Which::Area | Which::Preview) && d.which != which {
             d.set_handling(Handling::Size);
         }
+        if which == Which::Preview && d.which != which {
+            d.subset = Subset::All;
+            d.range_from_preview = true;
+            d.range = crate::combine_ui::listed_range(&d.preview_pages);
+        }
         d.which = which;
+    }
+    if d.which == Which::Preview
+        && on("include_preview")
+        && let Some(include) = f.bool("include_preview")
+    {
+        match d.preview_pages.binary_search(&d.sheet) {
+            Ok(i) if !include => {
+                d.preview_pages.remove(i);
+            }
+            Err(i) if include => d.preview_pages.insert(i, d.sheet),
+            _ => {}
+        }
+        d.range = crate::combine_ui::listed_range(&d.preview_pages);
+    }
+    if on("preview_region")
+        && let Some(region) = text("preview_region").and_then(|t| value_of(&REGIONS, t))
+    {
+        d.preview_region = region;
     }
     if on("range")
         && let Some(range) = text("range")
     {
         d.range = range.to_owned();
+        d.range_from_preview = false;
         // Typing in the range picks it.
         d.which = Which::Range;
     }
-    if on("subset")
+    if d.which != Which::Preview
+        && on("subset")
         && let Some(v) = text("subset").and_then(|t| value_of(&SUBSET, t))
     {
         d.subset = v;
@@ -526,7 +593,8 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
     {
         d.reverse = v;
     }
-    if on("handling")
+    if d.which != Which::Preview
+        && on("handling")
         && let Some(h) = text("handling").and_then(handling_from_id)
         && h != d.handling
     {
@@ -541,7 +609,7 @@ pub(super) fn draft_from_fields(d: &mut PrintDraft, f: &DialogFields, edited: &[
         d.paper = p;
         d.paper_overridden = true;
         // Label stock gets the label layout (cut, turned upright, fitted).
-        if p == print::LABEL_PAPER && d.which != Which::Area {
+        if p == print::LABEL_PAPER && !matches!(d.which, Which::Area | Which::Preview) {
             d.paper_before_label = Some(before);
             d.handling = Handling::Label;
             d.sheet = 0;

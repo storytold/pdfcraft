@@ -594,6 +594,46 @@ fn invalid_ranges_are_explained_in_the_preview() {
     assert!(h.preview_says_why(1), "the preview says why");
 }
 
+#[test]
+fn preview_picks_pages_without_hiding_unchecked_sheets() {
+    let mut h = harness();
+    let bytes = h.state().session.create_blank(200.0, 300.0, 5).unwrap();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "five.pdf", None, bytes.as_ref().clone()).unwrap();
+    h.run_steps(3);
+    h.open();
+    h.pick(None);
+    h.set("which", json!("preview"));
+    assert!(h.state().print_draft.settings(5, &[]).is_err());
+    h.set("preview_region", json!("top"));
+    h.get_by_label("Include this page in print job").click();
+    h.run_steps(3);
+    for _ in 0..2 {
+        h.get_by_role_and_label(Role::Button, "Next").click();
+        h.run_steps(3);
+    }
+    assert_eq!(h.pager(), (3, 5));
+    assert_eq!(h.listed()["include_preview"], false);
+    h.set("include_preview", json!(true));
+    h.get_by_role_and_label(Role::Button, "Next").click();
+    h.run_steps(3);
+    h.set("include_preview", json!(true));
+    assert_eq!(h.listed()["range"], "1, 3-4");
+    h.set("include_preview", json!(false));
+    assert_eq!(h.pager(), (4, 5));
+    let labels = ["i", "ii", "1", "2", "3"].map(String::from);
+    assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [0, 2]);
+    h.set("which", json!("range"));
+    assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [0, 2]);
+    h.set("range", json!("1"));
+    assert_eq!(h.state().print_draft.settings(5, &labels).unwrap().pages, [2]);
+    h.set("which", json!("preview"));
+    h.ok();
+    assert!(!h.is_open());
+    let doc = pdfcraft_cos::Document::open(h.saved(0)).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 2);
+}
+
 /// A range typed into the Pages field is what prints: the field takes the keyboard while All is chosen
 /// and typing in it chooses Pages (it was disabled then, so it took no typing and the whole document printed).
 #[test]
