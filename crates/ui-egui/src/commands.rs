@@ -1054,13 +1054,13 @@ impl PdfCraftApp {
             }
             field if crate::prepare::FieldTool::from_command(field).is_some() => {
                 let Some(tool) = crate::prepare::FieldTool::from_command(field) else { return Some(false) };
+                if let Err(message) = self.settle_for_field_tool(active) {
+                    self.notify_tr(message);
+                    return Some(false);
+                }
                 self.quick_tool = crate::QuickTool::Field(tool);
                 self.left = crate::LeftPanel::Tool("form");
                 self.reveal_tools();
-                // Choosing a tool drops the open draft (not yet queued, so not finished) and applies a queued scroll commit:
-                // the user finished that typing. A refusal is said once and dropped, so the old editor does not reopen
-                // and the view does not move while the user places a field.
-                self.settle_for_field_tool(active);
                 self.notify_fmt(
                     "Click on the page to add a {tool}, or drag to set its size",
                     &[("tool", &crate::i18n::in_sentence(tl!(tool.label())))],
