@@ -3449,6 +3449,15 @@ mod menu_items {
         assert_eq!(ids, ["bookmarks", "pages", "attachments", "signatures", "layers"]);
     }
 
+    /// The menu action and the Doc zoom property share the live percentage (#8707).
+    #[test]
+    fn actual_size_menu_restores_live_zoom() {
+        let o = go("this.zoom=175; app.execMenuItem('ActualSize'); this.zoom", &Event::doc("Open"));
+        assert_eq!(o.error, None);
+        assert_eq!(o.requests, [Request::Zoom(175.0), Request::Zoom(100.0)]);
+        assert_eq!(o.result.as_deref(), Some("100"));
+    }
+
     /// Each side panel item, Print and SaveAs make their request, in order; an unknown item
     /// makes none and is not an error.
     #[test]
