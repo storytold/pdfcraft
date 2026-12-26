@@ -455,6 +455,21 @@ fn an_xfa_date_field_splits_a_two_digit_years_century_at_30() {
     assert_eq!(format_value(&Format::Date("mmmm d, yyyy".into()), "10/18/45"), "October 18, 2045", "an ordinary date field");
 }
 
+/// A two-digit year holds only 1930 to 2029, so an XFA date field shows a date outside them as ISO
+/// rather than in a display pattern that would read back as another century.
+#[test]
+fn an_xfa_date_field_shows_iso_for_a_year_its_display_pattern_cannot_hold() {
+    let xfa = |fmt: &str| Actions { format: Format::Date(fmt.into()), xfa_date: true, ..Actions::default() };
+    for (fmt, value) in [("yymmdd", "1901-10-18"), ("mm/dd/yy", "2040-10-18")] {
+        assert_eq!(xfa(fmt).format_value(value), value, "{fmt}");
+    }
+    let typed = Actions { edit_date: Some("dd/mm/yyyy".into()), ..xfa("mm/dd/yy") };
+    assert_eq!(typed.format_value("18/10/1901"), "1901-10-18");
+    assert_eq!(typed.format_value("18/10/2026"), "10/18/26");
+    // Nothing to read back: a weekday name is not the day of the month.
+    assert_eq!(xfa("dddd mm/yy").format_value("2026-10-18"), "Sunday 10/26");
+}
+
 /// Date, time and mask formats show values in their pattern and refuse what doesn't fit.
 #[test]
 fn dates_times_and_masks() {

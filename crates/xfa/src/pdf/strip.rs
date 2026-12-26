@@ -135,7 +135,9 @@ type NewValues = Vec<(&'static [u8], String)>;
 /// checks typing against the keystroke pattern but reads the value again in the format's, so
 /// only dates that read both ways pass, and those show misread. So its keystroke takes the
 /// format's pattern, and its value and default value, when they read as dates in the edit
-/// pattern or as ISO dates, are written in it. A time field's the same, its value read in the
+/// pattern or as ISO dates, are written in it. An ordinary date field reads a two-digit year as
+/// 1950 to 2049, so when a date is outside those and the format's pattern has such a year, both
+/// actions take the pattern with four digits. A time field's the same, its value read in the
 /// edit pattern or canonically (`HH:MM:SS`). The new `/AA` and values, or `None` when nothing
 /// changes, and whether it is a time field.
 fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
@@ -174,19 +176,37 @@ fn static_date(doc: &Document, d: &Dict) -> Option<(Dict, NewValues, bool)> {
     }
     let shown = pattern(b"F", "AFDate_FormatEx")?;
     let typed = pattern(b"K", "AFDate_KeystrokeEx")?;
+    let dates: Vec<(&'static [u8], String, String)> = [b"V".as_slice(), b"DV"]
+        .into_iter()
+        .filter_map(|key| {
+            let text = d.get(key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text()))?;
+            let iso = [typed.as_str(), "yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| crate::data::pattern_to_iso(&text, p))?;
+            Some((key, text, iso))
+        })
+        .collect();
+    // The pattern with every two-digit year written with four.
+    let tokens = crate::data::date_tokens(&shown);
+    let wide: String = tokens.iter().map(|t| if t == "yy" { "yyyy" } else { t.as_str() }).collect();
+    let short_year = tokens.iter().any(|t| t == "yy");
+    let held = |iso: &str| iso.split('-').next().and_then(|y| y.parse::<u32>().ok()).is_some_and(|y| (1950..=2049).contains(&y));
+    let target = if short_year && dates.iter().any(|(_, _, iso)| !held(iso)) { wide.clone() } else { shown.clone() };
     let mut aa = aa;
-    if typed != shown {
-        aa.set(b"K".to_vec(), js_action(&format!("AFDate_KeystrokeEx(\"{shown}\");")));
+    if target != shown {
+        aa.set(b"F".to_vec(), js_action(&format!("AFDate_FormatEx(\"{target}\");")));
+    }
+    if typed != target {
+        aa.set(b"K".to_vec(), js_action(&format!("AFDate_KeystrokeEx(\"{target}\");")));
     }
     let mut values = Vec::new();
-    for key in [b"V".as_slice(), b"DV"] {
-        let Some(text) = d.get(key).and_then(|v| doc.resolve(v).as_string().map(|s| s.to_text())) else { continue };
-        let iso = [typed.as_str(), "yyyy-mm-dd", "yyyymmdd"].iter().find_map(|p| crate::data::pattern_to_iso(&text, p));
-        if let Some(iso) = iso.map(|iso| crate::data::iso_to_shown(&iso, &shown)).filter(|v| *v != text) {
-            values.push((key, iso));
+    for (key, text, iso) in dates {
+        // A pattern that can't read back what it writes (`yyyymd`) leaves the date as ISO.
+        let ambiguous = crate::data::iso_to_shown(&iso, &wide) != crate::data::iso_to_pattern(&iso, &wide);
+        let written = if ambiguous { iso } else { crate::data::iso_to_pattern(&iso, &target) };
+        if written != text {
+            values.push((key, written));
         }
     }
-    (typed != shown || !values.is_empty()).then_some((aa, values, false))
+    (typed != target || target != shown || !values.is_empty()).then_some((aa, values, false))
 }
 
 /// Most field dictionaries walked for their private keys.
@@ -473,6 +493,36 @@ mod tests {
         d.set(b"V".to_vec(), Object::String(PdfString::text(&edit_value)));
         let (_, values, _) = static_date(&doc, &d).expect("changes");
         assert_eq!(values, vec![(b"V".as_slice(), "1:11 AM".to_string())]);
+    }
+
+    /// The static field is an ordinary date field, which reads a two-digit year as 1950 to 2049:
+    /// a date outside those takes a four-digit year, and its value stays one the field accepts.
+    #[test]
+    fn a_static_date_field_holds_dates_a_two_digit_year_cannot() {
+        let doc = Document::new_empty();
+        let convert = |typed: &str, value: &str| {
+            let mut aa = Dict::new();
+            aa.set(b"F".to_vec(), js_action("AFDate_FormatEx(\"mm/dd/yy\");"));
+            aa.set(b"K".to_vec(), js_action(&format!("AFDate_KeystrokeEx(\"{typed}\");")));
+            let mut d = Dict::new();
+            d.set(b"AA".to_vec(), Object::Dict(aa));
+            d.set(b"V".to_vec(), Object::String(PdfString::text(value)));
+            let (aa, values, _) = static_date(&doc, &d).expect("changes");
+            let js =
+                |k: &[u8]| aa.get(k).and_then(|a| a.as_dict()).and_then(|a| a.get(b"JS")).and_then(|j| j.as_string()).map(|j| j.to_text()).unwrap();
+            assert_eq!(js(b"F").replace("Format", "Keystroke"), js(b"K"), "typed as shown");
+            (js(b"F"), values.into_iter().map(|(_, v)| v).collect::<Vec<_>>())
+        };
+        for (typed, value, written) in [("yyyy-mm-dd", "2040-10-18", "10/18/40"), ("mm/dd/yy", "2040-10-18", "10/18/40")] {
+            let (format, values) = convert(typed, value);
+            assert!(format.contains("\"mm/dd/yy\""), "{format}");
+            assert_eq!(values, [written], "{value} typed {typed}");
+        }
+        for (typed, value, written) in [("yyyy-mm-dd", "1940-10-18", "10/18/1940"), ("mm/dd/yy", "1901-10-18", "10/18/1901")] {
+            let (format, values) = convert(typed, value);
+            assert!(format.contains("\"mm/dd/yyyy\""), "{format}");
+            assert_eq!(values, [written], "{value} typed {typed}");
+        }
     }
 
     /// #8411: a time field typed in one pattern and shown in another is made one a static form

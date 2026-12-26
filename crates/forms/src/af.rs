@@ -169,7 +169,9 @@ impl Actions {
     /// What the Format event shows for `value` ([`format_value`]). An XFA date field shows a date
     /// only for a value that is one, in its edit pattern (written in the display pattern, a
     /// two-digit year read as XFA reads it, [`XFA_CENTURY_SPLIT`]) or as an ISO date (`2026-10-18`
-    /// or `20261018`); anything else, which its format would read loosely, shows as typed.
+    /// or `20261018`); anything else, which its format would read loosely, shows as typed. A date
+    /// the display pattern can't write so that it reads back the same (a two-digit year holds only
+    /// 1930 to 2029) shows as an ISO date, as the page shows it.
     pub fn format_value(&self, value: &str) -> String {
         self.format_value_in(value, &date_names())
     }
@@ -182,8 +184,8 @@ impl Actions {
                 match parse_date_split(t, edit, XFA_CENTURY_SPLIT).filter(|dt| format_date(*dt, edit).eq_ignore_ascii_case(t)) {
                     // Typed as it shows: kept as it is, its case too.
                     Some(_) if edit == fmt => value.to_string(),
-                    Some(dt) => format_date_in(dt, fmt, names),
-                    None => iso_date(t).map_or_else(|| value.to_string(), |dt| format_date_in(dt, fmt, names)),
+                    Some(dt) => xfa_shown_date(dt, fmt, names),
+                    None => iso_date(t).map_or_else(|| value.to_string(), |dt| xfa_shown_date(dt, fmt, names)),
                 }
             }
             // An XFA time field shows its meridiem as its picture's `A` does, in upper case (#8411 review).
@@ -222,6 +224,23 @@ impl Actions {
 // existing generic parsing behavior, including alphabetic literals.
 fn generated_time_format(fmt: &str) -> bool {
     fmt.chars().any(|c| matches!(c, 'H' | 'h')) && fmt.chars().all(|c| matches!(c, 'H' | 'h' | 'M' | 's' | 't' | ':' | '.' | ' ' | '-' | ','))
+}
+
+/// `dt` as an XFA date field shows it in `fmt`: written in it, or as `yyyy-mm-dd` when `fmt` has a
+/// year, a month and a day but what it writes doesn't read back as `dt` (`1901-10-18` in `yymmdd`
+/// would read as 2001). A format without all three can't read back a whole date, and is written as
+/// it is.
+fn xfa_shown_date(dt: DateTime, fmt: &str, names: &DateNames) -> String {
+    // Weekday names are not the day of the month.
+    let numbers = fmt.replace("dddd", " ").replace("ddd", " ");
+    if ['y', 'm', 'd'].iter().all(|c| numbers.contains(*c)) {
+        // Checked in English, which is always read, so the answer doesn't depend on the names.
+        let written = format_date_in(dt, fmt, &ENGLISH_DATE_NAMES);
+        if parse_date_split(&written, fmt, XFA_CENTURY_SPLIT).is_none_or(|back| (back.y, back.m, back.d) != (dt.y, dt.m, dt.d)) {
+            return format_date_in(dt, "yyyy-mm-dd", names);
+        }
+    }
+    format_date_in(dt, fmt, names)
 }
 
 /// The pattern an `AFDate_KeystrokeEx("…")` keystroke script checks dates against.
