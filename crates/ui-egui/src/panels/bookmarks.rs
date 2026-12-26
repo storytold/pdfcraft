@@ -146,6 +146,52 @@ fn item_at<'a>(outline: &'a [OutlineItem], path: &[usize]) -> Option<&'a Outline
     Some(item)
 }
 
+/// The bookmark the reader is in (#8145): the last one, in outline order, whose destination is at
+/// or above the reading position — its page before the reader's page, or on it no lower down.
+/// Ties on page and position go to the deeper bookmark, the chapter over its section's parent.
+fn active_bookmark(
+    info: &pdfcraft_render::DocInfo,
+    outline: &[OutlineItem],
+    page: usize,
+    at: [Option<f32>; 2],
+    view_rotation: u16,
+) -> Option<Vec<usize>> {
+    // The reader's own place as a fraction down their page, for the same-page comparison.
+    let here = info.pages.get(page).map(|p| p.dest_fraction(at[0], at[1], view_rotation)[1]).flatten()?;
+    let mut best: Option<(usize, f32, Vec<usize>)> = None;
+    fn walk(
+        info: &pdfcraft_render::DocInfo,
+        items: &[OutlineItem],
+        path: &mut Vec<usize>,
+        here: f32,
+        page: usize,
+        view_rotation: u16,
+        best: &mut Option<(usize, f32, Vec<usize>)>,
+    ) {
+        if path.len() >= MAX_DEPTH {
+            return;
+        }
+        for (i, item) in items.iter().enumerate() {
+            path.push(i);
+            if let Some(p) = item.page
+                && let Some(frac) = pdfcraft_engine::view_top_fraction(info, p, &item.view, view_rotation)
+            {
+                // At or above the reader: a page before theirs, or their page no lower down.
+                let at_or_above = p < page || (p == page && frac <= here);
+                if at_or_above && best.as_ref().is_none_or(|(bp, bf, _)| (p, frac) >= (*bp, *bf)) {
+                    *best = Some((p, frac, path.clone()));
+                }
+            }
+            if !item.children.is_empty() {
+                walk(info, &item.children, path, here, page, view_rotation, best);
+            }
+            path.pop();
+        }
+    }
+    walk(info, outline, &mut Vec::new(), here, page, view_rotation, &mut best);
+    best.map(|(_, _, path)| path)
+}
+
 fn groups(items: &[OutlineItem], path: &mut Vec<usize>, out: &mut Vec<Vec<usize>>) {
     if path.len() >= MAX_DEPTH {
         return;
@@ -283,6 +329,25 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         }
         r
     });
+
+    // The scroll-spy mark (#8145): a slim bar in the theme's accent at the left edge of the row
+    // the reader is in, drawn over the list's own rows from the rects the collection reported.
+    // The match reads the view's position through the same code that makes a bookmark; it runs
+    // after the events are applied, when the view's mutable borrow is done.
+    let spy = view.bookmark_position(info).and_then(|(page, at)| active_bookmark(info, outline, page, at, view.view.rotation));
+    if let Some(path) = &spy {
+        let accent = ui.visuals().selection.bg_fill;
+        for shown in &out.shown {
+            if &shown.key == path {
+                let bar = egui::Rect::from_min_size(
+                    egui::pos2(shown.rect.left() + 1.0, shown.rect.top() + 3.0),
+                    egui::vec2(3.0, (shown.rect.height() - 6.0).max(2.0)),
+                );
+                ui.painter().rect_filled(bar, egui::CornerRadius::same(1), accent);
+                break;
+            }
+        }
+    }
 
     let menu_id = list_id.with("target");
     let mut target: Option<Vec<usize>> = ui.data(|d| d.get_temp::<Option<Vec<usize>>>(menu_id)).flatten();

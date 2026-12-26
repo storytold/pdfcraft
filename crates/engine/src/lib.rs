@@ -163,7 +163,7 @@ pub use pdfcraft_xfdf::{
 };
 
 use bookmarks::outline_rows;
-pub use bookmarks::{BookmarkPage, BookmarkRow};
+pub use bookmarks::{BookmarkPage, BookmarkRow, view_top_fraction};
 use comments::comment_list;
 pub use comments::{SummarySort, comment_kind, comment_summary, comment_type_name};
 #[cfg(test)]

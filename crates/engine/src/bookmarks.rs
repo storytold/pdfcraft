@@ -1,5 +1,23 @@
 //! The bookmark list.
 
+/// The vertical fraction `0.0..=1.0` (`0` = the displayed top, `1` = the displayed bottom) of a
+/// bookmark's destination on `page`, in the orientation the view shows it (`view_rotation` is the
+/// view's clockwise quarter turn). `None` when the destination says nothing about the vertical —
+/// a `/Fit` fit, or a type the file does not carry — or the page is not in the document; a
+/// bookmark that says nothing sits at the top of its page (`0.0`), as its destination does.
+pub fn view_top_fraction(info: &pdfcraft_render::DocInfo, page: usize, view: &pdfcraft_render::DestView, view_rotation: u16) -> Option<f32> {
+    use pdfcraft_render::DestView;
+    let p = info.pages.get(page)?;
+    let (x, y) = match *view {
+        DestView::Top | DestView::Fit => return Some(0.0),
+        DestView::Xyz { top, .. } => (None, top),
+        DestView::FitH { top } => (None, top),
+        DestView::FitV { .. } => return Some(0.0),
+        DestView::FitR { rect } => (None, Some(rect[3])),
+    };
+    p.dest_fraction(x, y, view_rotation)[1]
+}
+
 /// A bookmark as the bookmark list shows it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct BookmarkRow {
