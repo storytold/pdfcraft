@@ -167,7 +167,7 @@ impl Automation {
     }
 
     /// Comments of a document, optionally only of one 0-based page.
-    fn comments(&self, a: &Args) -> Result<Vec<Annotation>> {
+    pub(crate) fn comments(&self, a: &Args) -> Result<Vec<Annotation>> {
         let doc = self.doc(a)?;
         Ok(doc.info.annotations.iter().filter(|x| x.subtype != "Popup").cloned().collect())
     }
@@ -263,17 +263,8 @@ impl Automation {
             }
             v
         };
-        // Every reply under the comment its thread starts from, at any depth, in document order:
-        // a reply to a reply keeps its `/IRT` on the direct parent, so following one level would
-        // drop it. Parents are found by reference, as `/NM` need not be unique. Status and
-        // checkmark replies are read through `review` instead. A group subordinate is in no
-        // thread, and a reply to one is the group's, its primary's.
-        let tops = pdfcraft_render::thread_tops(&all);
-        let mut threads: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
-        for r in all.iter().filter(|r| r.state.is_none() && !r.is_group_member()) {
-            let Some(&top) = tops.get(&(r.page, r.index)) else { continue };
-            threads.entry(top).or_default().push(r);
-        }
+        // Status and checkmark replies are read through `review` instead.
+        let threads = comment_threads(&all);
         // An annotation's review states. A state reply's `/IRT` refers to the annotation whose
         // state it sets, and a reviewer's later change replies to their previous one (ISO 32000-2
         // §12.5.6.3), so a status on a reply is that reply's, as in the Comments panel. `status`
@@ -962,6 +953,32 @@ impl Automation {
         };
         self.apply(a, edit)
     }
+}
+
+/// The comments comment_list lists, optionally only those on one 0-based page, each followed
+/// by its replies ([`comment_threads`]) wherever those are stored.
+pub(crate) fn listed_comments(all: &[Annotation], only: Option<usize>) -> Vec<&Annotation> {
+    let threads = comment_threads(all);
+    all.iter()
+        .filter(|c| c.is_comment() && only.is_none_or(|p| c.page == p))
+        .flat_map(|c| std::iter::once(c).chain(threads.get(&(c.page, c.index)).into_iter().flatten().copied()))
+        .collect()
+}
+
+/// Every reply under the comment its thread starts from, at any depth, in document order, by that
+/// comment's (page, index): a reply to a reply keeps its `/IRT` on the direct parent, so following
+/// one level would drop it. Parents are found by reference, as `/NM` need not be unique. Status
+/// and checkmark replies are in no thread. A group subordinate is in none either, and a reply to
+/// one is the group's, its primary's. A reply whose thread starts at no listed comment is under a
+/// key no comment has, so it is shown nowhere.
+fn comment_threads(all: &[Annotation]) -> HashMap<(usize, usize), Vec<&Annotation>> {
+    let tops = pdfcraft_render::thread_tops(all);
+    let mut threads: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
+    for r in all.iter().filter(|r| r.state.is_none() && !r.is_group_member()) {
+        let Some(&top) = tops.get(&(r.page, r.index)) else { continue };
+        threads.entry(top).or_default().push(r);
+    }
+    threads
 }
 
 /// `border_shape`: `rectangle`, `oval` or `circle`.

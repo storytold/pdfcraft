@@ -40,6 +40,7 @@ mod reading;
 mod redact;
 mod rename_ink;
 mod signing;
+mod spell_check;
 mod spots_to_process;
 mod text_cache;
 mod tools;

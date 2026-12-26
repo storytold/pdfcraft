@@ -6489,6 +6489,7 @@ dependencies = [
  "pdfcraft-platform",
  "pdfcraft-prc-render",
  "pdfcraft-render",
+ "pdfcraft-spell",
  "pdfcraft-xfa",
  "rustix 1.1.6",
  "serde_json",
@@ -6917,6 +6918,13 @@ dependencies = [
  "sha3",
  "thiserror 2.0.21",
  "zeroize",
+]
+
+[[package]]
+name = "pdfcraft-spell"
+version = "0.23.1"
+dependencies = [
+ "unicode-normalization",
 ]
 
 [[package]]
