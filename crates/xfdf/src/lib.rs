@@ -101,6 +101,12 @@ pub struct Report {
     /// What the import left out of a comment it did import, each as "name: why" (an appearance
     /// it could not read: the comment is drawn from its other entries instead).
     pub skipped: Vec<String>,
+    /// Measurements (by `/IT`) an XFDF file gave no well-formed scale, by name: they are imported,
+    /// but measure nothing.
+    pub without_scale: Vec<String>,
+    /// Measurements an XFDF file gave a well-formed scale, by name and object. Whether it can be
+    /// measured with is for `pdfcraft-measure` to say, which this crate can't ask.
+    pub with_scale: Vec<(String, ObjRef)>,
     /// Comments whose action (/A or /AA) was not imported: an action can run code or open a file,
     /// so none is carried in. The comment itself is imported; each entry is its name.
     pub actions_dropped: Vec<String>,
