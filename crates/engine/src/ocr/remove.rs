@@ -130,3 +130,31 @@ fn chosen_pages(pages: &[usize], count: usize) -> Result<Vec<usize>, EditError> 
     chosen.dedup();
     Ok(chosen)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_testkit::Pdf;
+
+    fn one_page() -> (Session, DocId) {
+        let pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>")
+            .stream("", "BT /F1 12 Tf 3 Tr 20 20 Td (words) Tj ET\n")
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>");
+        let mut s = Session::new();
+        let id = s.open("one.pdf", None, std::sync::Arc::new(pdf.build()), None).unwrap();
+        (s, id)
+    }
+
+    /// A document the renderer opened but the editing parser did not has nothing looked at, so a
+    /// check can't say its pages hold no recognized text.
+    #[test]
+    fn a_document_without_an_editor_is_not_reported_as_having_no_recognized_text() {
+        let (mut s, id) = one_page();
+        assert_eq!(s.check_recognized_text(id, &[]).unwrap().pages[0].outcome, PageOutcome::Removed { this_app: false });
+        s.doc_mut(id).unwrap().editor = None;
+        assert_eq!(s.check_recognized_text(id, &[]).unwrap().pages[0].outcome, PageOutcome::Refused);
+    }
+}

@@ -335,9 +335,9 @@ impl Document {
     }
 
     /// What `page`'s invisible text allows as it stands now ([`pdfcraft_edit::invisible_text`]);
-    /// a document that can't be edited has none to take off.
+    /// a document that can't be read for editing is not known to have none, so it stays.
     pub(crate) fn invisible_text(&self, page: usize) -> pdfcraft_edit::InvisibleText {
-        self.editor.as_ref().map_or(pdfcraft_edit::InvisibleText::None, |e| pdfcraft_edit::invisible_text(&e.cos, page))
+        self.editor.as_ref().map_or(pdfcraft_edit::InvisibleText::Stays, |e| pdfcraft_edit::invisible_text(&e.cos, page))
     }
 
     /// Whether `page` carries the recognized-text layer this app writes ([`pdfcraft_edit::has_recognized_text_layer`]);

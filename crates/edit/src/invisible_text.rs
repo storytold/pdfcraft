@@ -199,8 +199,9 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     kept += text.map_or(0, |shows| invisible_of(&shows));
     edits.sort_by_key(|(range, _)| range.start);
     // What a stream not read whole holds isn't known: invisible text in it would stay beside the
-    // new words, so none is taken off.
-    if removed.any() && streams.iter().any(|s| s.read != Read::Whole) {
+    // new words, so none is taken off, and a page with no shows found there is not known to have
+    // none.
+    if streams.iter().any(|s| s.read != Read::Whole) {
         kept = kept.saturating_add(1);
     }
     Ok(Plan { page: p, streams, pieces, edits, removed, kept })

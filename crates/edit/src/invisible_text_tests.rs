@@ -295,3 +295,19 @@ fn this_apps_recognized_text_layer_is_told_from_another_programs() {
     let foreign = page("q /Im1 Do Q BT 3 Tr /F1 9 Tf 10 700 Td (theirs) Tj ET", &[]);
     assert!(!has_recognized_text_layer(&foreign, 0));
 }
+
+/// A page whose only content stream can't be read, or is damaged before any show, has no shows
+/// found; that is not known to be none, so it isn't "none" and isn't taken off.
+#[test]
+fn content_not_read_whole_with_no_shows_found_is_not_none() {
+    let at = pdfcraft_cos::ObjRef::new(4, 0);
+    let mut damaged = page("", &[]);
+    damaged.set(at, crate::tests::damaged_flate(b"q Q\n", b"BT /F1 9 Tf 3 Tr 10 700 Td (lost) Tj ET"));
+    assert_eq!(invisible_text(&damaged, 0), InvisibleText::Stays);
+    let mut unread = page("", &[]);
+    let mut dict = pdfcraft_cos::Dict::new();
+    dict.set(b"Filter".to_vec(), Object::name("NoSuchDecode"));
+    unread.set(at, pdfcraft_cos::Stream::from_raw(dict, b"BT 3 Tr (x) Tj ET".to_vec()));
+    assert_eq!(invisible_text(&unread, 0), InvisibleText::Stays);
+    assert_eq!(invisible_text(&page("q Q", &[]), 0), InvisibleText::None, "a page read whole with none stays none");
+}
