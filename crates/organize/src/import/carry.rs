@@ -131,24 +131,28 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
 
 /// A bookmark's action when it opens a web address (URI) or another file (GoToR), rebuilt from plain
 /// values only, so it refers to nothing in `src` and brings no page, embedded file or chained action
-/// along. Other actions stay behind: GoToE, Launch, Named, SetOCGState, scripts, form actions and
-/// those without a type. So does one that can't be read.
+/// along. A file system marker (`/FS`) stays with it, so a name that is a URL is not read as a local
+/// file's. Other actions stay behind: GoToE, Launch, Named, SetOCGState, scripts, form actions and
+/// those without a type. So does one that can't be read, or has no address or file name.
 fn outside_action(src: &Document, action: &Object) -> Option<Object> {
-    const ACTION: [&[u8]; 4] = [b"S", b"URI", b"IsMap", b"NewWindow"];
+    const ACTION: [&[u8]; 5] = [b"S", b"FS", b"URI", b"IsMap", b"NewWindow"];
     const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
     let action = src.resolve(action);
     let action = action.as_dict()?;
     let mut out = plain_entries(src, action, &ACTION);
     let remote = match out.name(b"S")? {
-        b"URI" => false,
+        b"URI" if has_text(out.get(b"URI")) => false,
         b"GoToR" => true,
         _ => return None,
     };
     if remote {
         let file = src.resolve(action.get(b"F")?);
-        let file = match file.as_dict() {
-            Some(spec) => Object::Dict(plain_entries(src, spec, &FILE)),
-            None => plain(src, &file)?,
+        let file = match &*file {
+            Object::Dict(spec) => {
+                let spec = plain_entries(src, spec, &FILE);
+                (has_text(spec.get(b"UF")) || has_text(spec.get(b"F"))).then_some(Object::Dict(spec))?
+            }
+            name => has_text(Some(name)).then(|| name.clone())?,
         };
         out.set(b"F".to_vec(), file);
         // Without a usable place the file still opens.
@@ -159,14 +163,50 @@ fn outside_action(src: &Document, action: &Object) -> Option<Object> {
     Some(Object::Dict(out))
 }
 
-/// Where a GoToR goes in its file: a name, or an array of a page number, a type and at most four
-/// numbers. `None` for one that names a page object, which could only be a page of `src`.
+/// Where a GoToR goes in its file: a name, or an array of a page number, a type and that type's
+/// numbers (ISO 32000-2 §12.3.2.2), any of which but `/FitR`'s may be null or left off. Entries past
+/// them are dropped. `None` for anything else, such as an array that names a page object, which could
+/// only be a page of `src`.
 fn remote_dest(src: &Document, dest: &Object) -> Option<Object> {
     let dest = src.resolve(dest);
-    match dest.as_array() {
-        Some(a) => a.iter().take(6).map(|v| plain(src, v)).collect::<Option<Vec<_>>>().map(Object::Array),
-        None => plain(src, &dest),
+    let Some(a) = dest.as_array() else {
+        let named = match &*dest {
+            Object::Name(n) => !n.is_empty(),
+            other => has_text(Some(other)),
+        };
+        return named.then(|| dest.as_ref().clone());
+    };
+    let page = plain(src, a.first()?)?;
+    if !matches!(page, Object::Int(n) if n >= 0) {
+        return None;
     }
+    let kind = plain(src, a.get(1)?)?;
+    let (count, rectangle) = match kind.as_name()? {
+        b"Fit" | b"FitB" => (0, false),
+        b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => (1, false),
+        b"XYZ" => (3, false),
+        b"FitR" => (4, true),
+        _ => return None,
+    };
+    if rectangle && a.len() < 2 + count {
+        return None;
+    }
+    let mut out = vec![page, kind];
+    for v in a.iter().skip(2).take(count) {
+        let v = plain(src, v)?;
+        match v {
+            Object::Int(_) | Object::Real(_) => {}
+            Object::Null if !rectangle => {}
+            _ => return None,
+        }
+        out.push(v);
+    }
+    Some(Object::Array(out))
+}
+
+/// Whether `value` is a string with text in it.
+fn has_text(value: Option<&Object>) -> bool {
+    value.and_then(Object::as_string).is_some_and(|s| s.text_chars().next().is_some())
 }
 
 /// The entries `keys` of `d` whose values are plain (see [`plain`]).

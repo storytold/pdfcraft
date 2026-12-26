@@ -2157,6 +2157,57 @@ fn combined_and_inserted_bookmarks_keep_their_web_and_file_actions() {
     }
 }
 
+/// A bookmark's action is left out without an address or file name, and its place in the other file
+/// without a page number, a known type and that type's numbers. A file system marker on the action
+/// stays, so a web file is not taken for a local one.
+#[test]
+fn combined_bookmarks_leave_out_unusable_actions_and_places() {
+    let out_of = |action: &str| {
+        let src = outline_with(&[&format!("<< /Title (A) /Parent 3 0 R /A << {action} >> >>")]);
+        let out = full_roundtrip(&combine(&[("S", &src)]).unwrap());
+        let mark = bookmarks(&out).into_iter().find(|b| b.title == "A").unwrap();
+        let item = out.get(mark.obj);
+        item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+    };
+    for action in [
+        "/S /URI",
+        "/S /URI /URI ()",
+        "/S /URI /URI 7",
+        "/S /GoToR",
+        "/S /GoToR /F ()",
+        "/S /GoToR /F 7",
+        "/S /GoToR /F << >>",
+        "/S /GoToR /F << /UF () /F /name >>",
+    ] {
+        assert!(out_of(action).is_none(), "{action}");
+    }
+    assert!(out_of("/S /GoToR /F << /UF (a.pdf) >>").is_some());
+
+    let place = |d: &str| out_of(&format!("/S /GoToR /F (a.pdf) /D {d}")).expect("the file link stays").contains(b"D");
+    for d in [
+        "true",
+        "null",
+        "()",
+        "[]",
+        "[1]",
+        "[null /Fit]",
+        "[true /Fit]",
+        "[-1 /Fit]",
+        "[1 /Nowhere]",
+        "[1 /XYZ (x) 0 0]",
+        "[1 /FitR 0 0 9]",
+        "[1 /FitR 0 0 null 9]",
+    ] {
+        assert!(!place(d), "{d}");
+    }
+    for d in ["(intro)", "/intro", "[0 /Fit]", "[1 /XYZ null null 0]", "[1 /FitH]", "[1 /FitBV 2.5]", "[1 /FitR 0 0 9 9]"] {
+        assert!(place(d), "{d}");
+    }
+
+    let web = out_of("/S /GoToR /FS /URL /F (a.pdf)").expect("kept as it was");
+    assert_eq!(web.name(b"FS"), Some(b"URL".as_slice()));
+}
+
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,
 /// named (resolved), and a GoTo action's.
 #[test]
