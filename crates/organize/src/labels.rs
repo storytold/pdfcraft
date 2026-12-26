@@ -400,8 +400,13 @@ pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Resul
         return Err(invalid_label("range start pages must be unique"));
     }
     check_spans(&sorted, page_count(doc)?)?;
+    write_label_tree(doc, root, &sorted)
+}
+
+/// Write `sorted` (sorted by start page, each start once) as the document's `/PageLabels` number tree.
+fn write_label_tree(doc: &mut Document, root: ObjRef, sorted: &[LabelRange]) -> Result<(), OrganizeError> {
     let mut nums = Vec::new();
-    for r in &sorted {
+    for r in sorted {
         let mut spec = Dict::new();
         if let Some(s) = r.style.name() {
             spec.set(b"S".to_vec(), Object::name(s));
@@ -428,7 +433,8 @@ pub fn set_page_label_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Resul
 /// ranges with the pages they label: a range starts as many pages earlier as were deleted before
 /// it, and keeps its first number, so numbering continues over the gap as in Acrobat. A range whose
 /// first page went starts on the next page left; one left with no pages gives way to the next.
-/// A tree that can't be read is left as it is: the delete still goes ahead.
+/// Labels never stop a delete: the ranges are written back as [`shift_for_inserted`] writes them,
+/// without the strict checks of an edit. A tree that can't be read is left as it is.
 pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Result<(), OrganizeError> {
     let Ok(old) = checked_ranges(doc) else { return Ok(()) };
     let mut deleted = deleted.to_vec();
@@ -446,7 +452,56 @@ pub(crate) fn drop_deleted_pages(doc: &mut Document, deleted: &[usize]) -> Resul
     if ranges == old {
         return Ok(());
     }
-    set_page_label_ranges(doc, &ranges)
+    rewrite_moved_ranges(doc, &ranges)
+}
+
+/// Write back the document's own ranges after their pages moved, sorted and each start once. A label
+/// that doesn't fit shows its physical number, as it does when read; a tree that would not read
+/// back is left as it is.
+fn rewrite_moved_ranges(doc: &mut Document, ranges: &[LabelRange]) -> Result<(), OrganizeError> {
+    let Some(root) = doc.root() else { return Ok(()) };
+    if !written_tree_fits(ranges.len()) || ranges.iter().any(|r| i64::try_from(r.start).is_err()) {
+        return Ok(());
+    }
+    write_label_tree(doc, root, ranges)
+}
+
+/// After `count` pages are inserted at `at` (0-based, as the pages were numbered before the
+/// insert), move the label ranges with the pages they label, the mirror of [`drop_deleted_pages`]:
+/// a range starting at `at` or later starts `count` pages later and keeps its first number. The new
+/// pages join the range of the page before them and continue its numbering; pages inserted before
+/// the first page get plain 1, 2, 3, which is what a page with no range shows, so the tree still
+/// labels page 0 (ISO 32000-2 §12.4.2). The pages after the new ones that showed their physical
+/// number, being before the first range or in one with no style and no prefix, keep that number too.
+/// Labels never stop an insert: the ranges are the document's own, written back without the strict checks of an edit, so a label that doesn't fit (one that
+/// already did not, or a new page numbered past 32 bits) shows its physical number, as it does when
+/// read. A tree that can't be read, or that would grow past what can be read back, is left as it is.
+pub(crate) fn shift_for_inserted(doc: &mut Document, at: usize, count: usize) -> Result<(), OrganizeError> {
+    let Ok(old) = checked_ranges(doc) else { return Ok(()) };
+    let physical = |r: &LabelRange| r.style == LabelStyle::None && r.prefix.is_empty();
+    let next = old.partition_point(|r| r.start < at);
+    let before = next.checked_sub(1).and_then(|i| old.get(i));
+    // The first page after the new ones showed its physical number, and no range starts on it.
+    let moved = !old.is_empty()
+        && before.is_none_or(physical)
+        && old.get(next).is_none_or(|r| r.start > at)
+        && page_count(doc).is_ok_and(|pages| at.saturating_add(count) < pages);
+    if count == 0 || (next == old.len() && !moved) {
+        return Ok(());
+    }
+    let mut ranges: Vec<LabelRange> = Vec::with_capacity(old.len() + 2);
+    ranges.extend(old.iter().take(next).cloned());
+    if at == 0 {
+        ranges.push(default_range());
+    }
+    if moved {
+        ranges.push(source_physical_range(at.saturating_add(count), at));
+    }
+    ranges.extend(old.iter().skip(next).map(|r| {
+        let start = r.start.saturating_add(count);
+        if physical(r) { source_physical_range(start, r.start) } else { LabelRange { start, ..r.clone() } }
+    }));
+    rewrite_moved_ranges(doc, &ranges)
 }
 
 /// Acrobat's "Number pages": label pages `from..=to` (0-based) with `style`, `prefix` and
@@ -469,13 +524,24 @@ pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyl
     // `old` starts at page 0, so a range is always found.
     let at = |p: usize| old.iter().rev().find(|r| r.start <= p).cloned().unwrap_or_else(default_range);
     let mut ranges: Vec<LabelRange> = old.iter().filter(|r| r.start < from).cloned().collect();
-    ranges.push(LabelRange { start: from, style, prefix: prefix.to_string(), first: first.max(1) });
+    let edited = LabelRange { start: from, style, prefix: prefix.to_string(), first: first.max(1) };
+    ranges.push(edited.clone());
     if to + 1 < n {
         let r = at(to + 1);
-        let first = r.number(to + 1)?;
-        ranges.push(LabelRange { start: to + 1, first, ..r });
+        // A page left alone keeps its label; one whose label doesn't fit shows its physical number.
+        let tail = match r.number(to + 1) {
+            Ok(first) => LabelRange { start: to + 1, first, ..r },
+            Err(_) => source_physical_range(to + 1, to + 1),
+        };
+        ranges.push(tail);
         ranges.extend(old.iter().filter(|r| r.start > to + 1).cloned());
     }
+    // Only the labels this edit gives must fit. The pages after `to` keep the labels they had, and
+    // a label of the document's own that doesn't fit (one an insert pushed past 32 bits, or one
+    // that already did not) shows its physical number, as it does when read.
+    edited.label(from)?;
+    let probe = LabelRange { start: to + 1, style: LabelStyle::None, prefix: String::new(), first: 1 };
+    check_spans(&[edited, probe], to + 1)?;
     // Drop ranges that only continue the previous one.
     let mut merged: Vec<LabelRange> = Vec::new();
     let mut prefix_left = MAX_PREFIX_TOTAL_BYTES;
@@ -486,7 +552,12 @@ pub fn number_pages(doc: &mut Document, from: usize, to: usize, style: LabelStyl
     if merged.len() == 1 && merged[0] == default_range() {
         merged.clear();
     }
-    set_page_label_ranges(doc, &merged)
+    if merged.is_empty() {
+        return set_page_label_ranges(doc, &merged);
+    }
+    // The entry and prefix limits were checked as the ranges were merged.
+    let root = pages_root(doc).and_then(|_| doc.root().ok_or(OrganizeError::NoPageTree))?;
+    write_label_tree(doc, root, &merged)
 }
 
 fn push_merged_range(merged: &mut Vec<LabelRange>, prefix_left: &mut usize, r: LabelRange) -> Result<(), OrganizeError> {

@@ -113,6 +113,10 @@ fn import_pages_registering(
     };
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
+    // Replace Pages (no fields registered) deletes its copies again, so the labels stay put.
+    if fields.is_some() {
+        crate::labels::shift_for_inserted(dst, imported.at, imported.pages.len())?;
+    }
     Ok(ImportOutcome { pages: imported.pages, renamed_fields: imported.renamed_fields })
 }
 
@@ -143,6 +147,7 @@ pub fn insert_file_pages(
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
+    crate::labels::shift_for_inserted(dst, imported.at, imported.pages.len())?;
     let outline = source_outline(src, imported.page_map);
     if let Some(first) = imported.pages.first()
         && !outline.is_empty()
@@ -202,6 +207,8 @@ pub fn import_pages(dst: &mut Document, src: &Document, src_pages: &[usize], at:
 struct Imported {
     /// The new pages, in order.
     pages: Vec<ObjRef>,
+    /// Where the new pages went: the asked position, clamped to the document's end.
+    at: usize,
     /// Source page → destination page.
     page_map: HashMap<ObjRef, ObjRef>,
     /// Every source object copied → its copy.
@@ -415,7 +422,7 @@ fn import_pages_copied(
     let inserted: Vec<(ObjRef, Dict)> = new_pages.iter().map(|r| (*r, Dict::new())).collect();
     existing.splice(at..at, inserted);
     rebuild(dst, &existing)?;
-    Ok(Imported { pages: new_pages, page_map: copier.pages, objects: copier.map, renamed_fields })
+    Ok(Imported { pages: new_pages, at, page_map: copier.pages, objects: copier.map, renamed_fields })
 }
 
 /// A page's `/Resources` with the names that only its page-tree ancestors list, or `None` when
