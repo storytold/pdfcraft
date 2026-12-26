@@ -304,7 +304,7 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         }
         let meta = wrapper_meta.get_or_insert_with(|| {
             let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, streams.len());
-            let meta: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = streams
+            let meta: Vec<crate::restack::ReplayWrapper> = streams
                 .iter()
                 .enumerate()
                 .map(|(i, s)| {

@@ -77,6 +77,42 @@ fn restacking_refuses_an_unknown_object_and_a_shared_text_object() {
     assert_eq!(write_full(&doc, &SaveOptions::default()).unwrap(), before);
 }
 
+/// A paragraph drawn in its own `q … Q` inside a `BT … ET` it shares with another paragraph is a
+/// shared text object too: a move must not copy its `q … Q` out of the text object, which would
+/// leave text shown outside `BT … ET`. It is refused, or moved with the whole text object.
+#[test]
+fn restacking_a_scoped_paragraph_in_a_shared_text_object_keeps_text_inside_bt_et() {
+    let shows_outside_text = |content: &str| {
+        let mut depth = 0i32;
+        content.split_whitespace().any(|token| {
+            match token {
+                "BT" => depth += 1,
+                "ET" => depth -= 1,
+                _ => {}
+            }
+            matches!(token, "Tj" | "TJ" | "'" | "\"") && depth == 0
+        })
+    };
+    for content in [
+        "BT /F1 12 Tf 50 600 Td q 1 0 0 rg (One) Tj Q 0 -200 Td (Two) Tj ET",
+        "BT /F1 12 Tf 50 600 Td (Two) Tj 0 -200 Td q 1 0 0 rg (One) Tj Q ET",
+        // The other paragraph leaves the text matrix where the scoped one is drawn, so a copy of
+        // its `q … Q` after `ET` would still be found at its place.
+        "BT /F1 12 Tf q 1 0 0 rg 1 0 0 1 50 600 Tm (One) Tj Q 1 0 0 1 50 200 Tm (Two) Tj 1 0 0 1 50 600 Tm ET",
+    ] {
+        for index in 0..2 {
+            let mut doc = text_page(content);
+            let before = page_content_bytes(&doc, 0);
+            let moved = restack_object(&mut doc, 0, ObjectTarget { kind: ObjectKind::Text, index }, Restack::Front);
+            let after = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+            match moved {
+                Ok(_) => assert!(!shows_outside_text(&after), "{content} #{index}: text shown outside BT … ET: {after}"),
+                Err(_) => assert_eq!(page_content_bytes(&doc, 0), before, "{content} #{index}: a refused move leaves the page unchanged"),
+            }
+        }
+    }
+}
+
 #[test]
 fn restacking_an_image_keeps_its_place_in_scoped_and_shared_content() {
     let rects = |doc: &Document| images::page_images(doc, 0).unwrap().into_iter().map(|i| i.rect).collect::<Vec<_>>();

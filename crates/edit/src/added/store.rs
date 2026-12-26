@@ -345,7 +345,7 @@ fn write(doc: &mut Document, page: usize, c: &Content, mut existing: Existing) -
                     let pieces = crate::text::joined(&streams);
                     let ops = pieces.parse().ops;
                     let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
-                    let wrapper_meta: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
+                    let wrapper_meta: Vec<crate::restack::ReplayWrapper> = raw
                         .iter()
                         .enumerate()
                         .map(|(i, entry)| {
@@ -484,9 +484,7 @@ pub fn update_content(doc: &mut Document, page: usize, index: usize, c: &Content
 pub(crate) fn replay_wrapper(doc: &Document, entry: &Object, incoming_path: bool) -> Option<(ObjRef, usize, bool)> {
     let resolved = doc.resolve(entry);
     let dict = resolved.as_dict()?;
-    if dict.get(b"PCWrap").is_none() {
-        return None;
-    }
+    dict.get(b"PCWrap")?;
     let Object::Ref(owner) = dict.get(b"PCOwner")? else { return None };
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
     let Object::Stream(stream) = &*resolved else { return None };
@@ -513,9 +511,7 @@ enum LocalReplay {
 fn local_replay(doc: &Document, entry: &Object) -> Option<LocalReplay> {
     let resolved = doc.resolve(entry);
     let dict = resolved.as_dict()?;
-    if dict.get(b"PCWrap").is_none() {
-        return None;
-    }
+    dict.get(b"PCWrap")?;
     let Object::Ref(owner) = dict.get(b"PCOwner")? else { return None };
     let occurrence = dict.get(b"PCOccurrence")?.as_int().and_then(|n| usize::try_from(n).ok())?;
     let Object::Stream(stream) = &*resolved else { return None };
@@ -556,7 +552,7 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
     // reference alone; a neighbouring wrapper owned by another item must not make deletion
     // depend on the page fitting the decode budget.
     let candidates: Vec<usize> = raw.iter().enumerate().filter_map(|(i, entry)| (entry.as_ref() == Some(a.obj)).then_some(i)).collect();
-    let mut wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = vec![None; raw.len()];
+    let mut wrappers: Vec<crate::restack::ReplayWrapper> = vec![None; raw.len()];
     let mut needs_path = Vec::new();
     let mut local_cache: std::collections::HashMap<pdfcraft_cos::ObjRef, Option<LocalReplay>> = std::collections::HashMap::new();
     // Only the entries adjacent to a deletion candidate can form a pair with it. Check owned
@@ -614,11 +610,9 @@ pub fn delete_content(doc: &mut Document, page: usize, index: usize) -> Result<(
             Err(_) => Vec::new(),
         };
         if streams.is_empty() {
-            for wrapper in &mut wrappers {
-                if let Some((_, _, opening, closing)) = wrapper {
-                    *opening = false;
-                    *closing = false;
-                }
+            for (_, _, opening, closing) in wrappers.iter_mut().flatten() {
+                *opening = false;
+                *closing = false;
             }
         } else {
             let pieces = crate::text::joined(&streams);
@@ -716,7 +710,7 @@ pub fn isolate_content(doc: &mut Document, page: usize, index: usize) -> Result<
                 let pieces = crate::text::joined(&streams);
                 let ops = pieces.parse().ops;
                 let entry_path_open = crate::restack::entry_path_open(&ops, &pieces, raw.len());
-                let wrappers: Vec<Option<(pdfcraft_cos::ObjRef, Option<usize>, bool, bool)>> = raw
+                let wrappers: Vec<crate::restack::ReplayWrapper> = raw
                     .iter()
                     .enumerate()
                     .map(|(i, entry)| {
