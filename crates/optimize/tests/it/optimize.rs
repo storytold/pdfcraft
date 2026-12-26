@@ -6246,7 +6246,7 @@ fn a_stream_shared_with_a_page_too_large_to_read_is_left_as_it_is() {
 /// chain is left as it is when another page reads it alone, however long the chain.
 #[test]
 fn a_stream_a_page_reaches_through_a_chain_of_references_is_left_as_it_is() {
-    for hops in 1..=3 {
+    for hops in [1, 2, 3, 20] {
         let mut doc = Document::new_empty();
         let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
         let mut head = shared;
@@ -6260,6 +6260,38 @@ fn a_stream_a_page_reaches_through_a_chain_of_references_is_left_as_it_is() {
         let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
         assert_eq!(r.content_streams, 0, "{hops} hops: {r:?}");
         assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ", "{hops} hops");
+    }
+}
+
+/// A page whose `/Contents` array has one item that is a chain of references, or a cycle of them,
+/// is not read, and the stream at the end of the chain is left as it is.
+#[test]
+fn a_chain_inside_a_contents_array_keeps_its_stream_as_it_is() {
+    for (items, cycle) in [(1usize, false), (2, false), (1, true)] {
+        let mut doc = Document::new_empty();
+        let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
+        let hop2 = doc.add(Object::Ref(shared));
+        let hop1 = doc.add(Object::Ref(hop2));
+        let mut list = vec![Object::Ref(hop1)];
+        if items == 2 {
+            list.push(Object::Ref(shared));
+        }
+        let looped = if cycle {
+            let (x, y) = (doc.add(Object::Null), doc.add(Object::Null));
+            doc.set(x, Object::Ref(y));
+            doc.set(y, Object::Ref(x));
+            list.push(Object::Ref(x));
+            true
+        } else {
+            false
+        };
+        let chained = page(&mut doc, &[], "");
+        doc.update_dict(chained, |d| d.set(b"Contents".to_vec(), Object::Array(list.clone()))).unwrap();
+        let reader = page(&mut doc, &[], "");
+        doc.update_dict(reader, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
+        let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+        assert_eq!(r.content_streams, 0, "{items} items, cycle {looped}: {r:?}");
+        assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ", "{items} items, cycle {looped}");
     }
 }
 
