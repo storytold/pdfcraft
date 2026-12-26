@@ -1192,7 +1192,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc", "layer"],
             )),
-        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a rule names the layer in a way that isn't the layer alone or sits inside a page's own dictionaries, when the pages name a layer under two generations of one object, or when a rule or list is too big to read. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
+        t("layer_merge", "Merge layers", "Merge layers into one: what was on each merged layer (marked content, annotations, forms, images, visibility rules) is on the layer `into` names, and the merged layers are deleted. Refused, with the file unchanged, when a layer is not one of the document's layers or no layer other than `into` is given, when a rule is written inside a page's own dictionaries, when the pages name a layer under two generations of one object, when a form or stream is drawn with the layers bound to different names in different places, or when a rule, list or the pages are too big or too deeply nested to read. A rule that names a merged layer with others or through an expression is not refused: it is pointed at `into` like the rest. The result shows, locks, prints and exports as `into` does. layer picks the layers to merge as layer_set does; into names a single layer. Can be undone.")
             .destructive()
             .with(schema(
                 json!({
