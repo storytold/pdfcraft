@@ -51,6 +51,8 @@ mod compositor_gpu;
 #[cfg(target_os = "windows")]
 mod desktop_monitors;
 mod launch_profile;
+#[cfg(target_os = "windows")]
+mod mail_link;
 mod nightly_session;
 mod process_identity;
 mod profile_root;
@@ -808,6 +810,10 @@ fn app_creator<'a>(
             // Files from another launch bring the window forward without the Left Alt press
             // winit's focus sends to the whole system (#10340).
             app.raise_window = window_raise::raiser(window);
+        }
+        #[cfg(target_os = "windows")]
+        {
+            app.open_mail = Some(Box::new(mail_link::open));
         }
         app.set_startup_update_check(!is_nightly());
         app.printer_source = Some(pdfcraft_ui_egui::system_printers());

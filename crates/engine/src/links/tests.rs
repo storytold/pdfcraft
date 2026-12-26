@@ -277,6 +277,30 @@ fn email_links_may_not_ask_for_a_local_file() {
     }
 }
 
+/// Windows puts the address into the email app's command line, so nothing in it may end the
+/// argument it stands in, and the message it describes must not change.
+#[test]
+fn an_email_address_cannot_leave_its_command_line_argument() {
+    use super::{document_url, mail_handler_address, percent_decode};
+    for url in [
+        "mailto:a@example.org\" -compose \"to=b@example.org",
+        "mailto:a@example.org?subject=Order form&body=Saved in C:\\Users\\me\\",
+        "MAILTO:a@example.org?subject=\u{c9}t\u{e9} 100%&body=50%25 %zz %",
+    ] {
+        assert_eq!(document_url(url).as_deref(), Ok(url), "a document may ask for it: {url}");
+        let address = mail_handler_address(url).unwrap();
+        assert!(address.starts_with("mailto:"), "{address}");
+        assert!(address.bytes().all(|b| b.is_ascii_graphic() && !matches!(b, b'"' | b'\\' | b'<' | b'>' | b'|' | b'^' | b'`')), "{address}");
+        let message = |s: &str| percent_decode(s.split_once(':').unwrap().1.as_bytes());
+        assert_eq!(message(&address), message(url), "the same message: {address}");
+    }
+    let plain = "mailto:a@example.org?subject=Order%20form&cc=b@example.org";
+    assert_eq!(mail_handler_address(plain).as_deref(), Some(plain), "a complete address is left as it is");
+    for other in ["https://example.org/mailto:a@example.org", "file:///C:/Windows/System32/calc.exe", "a@example.org"] {
+        assert_eq!(mail_handler_address(other), None, "{other}");
+    }
+}
+
 #[test]
 fn hosts_are_shown_as_the_browser_receives_them() {
     use super::{BlockedLink as B, HostDisplay, display_host, document_url};

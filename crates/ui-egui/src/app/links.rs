@@ -189,8 +189,18 @@ impl PdfCraftApp {
     /// Open a web link in the system browser (a new `noopener` tab on the web). Only for
     /// PdfCraft's own links; an address that came from a document goes through
     /// [`Self::request_document_url`]. This runs outside a pass, so the URL waits on
-    /// `pending_urls` and the frame opens it through the runtime.
+    /// `pending_urls` and the frame opens it through the runtime. An email address goes to
+    /// [`Self::open_mail`] where the host sets it.
     pub fn open_url(&mut self, url: &str) {
+        if let Some(open_mail) = &mut self.open_mail
+            && let Some(address) = pdfcraft_engine::links::mail_handler_address(url)
+        {
+            let opened = open_mail(&address);
+            if let Err(e) = opened {
+                self.notify_fmt("Couldn't open your email app: {reason}", &[("reason", &e)]);
+            }
+            return;
+        }
         self.pending_urls.push(url.to_string());
     }
 

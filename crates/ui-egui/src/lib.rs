@@ -509,6 +509,9 @@ pub struct PdfCraftApp {
     /// `ViewportCommand::Focus`, which presses Left Alt system-wide (#10340). Called on the UI thread.
     #[cfg(target_os = "windows")]
     pub raise_window: Option<Box<dyn FnMut() -> bool>>,
+    /// Opens a `mailto:` address in the default email app. Set on Windows, where the runtime gives
+    /// every address to the web browser (#10880); `None` leaves email addresses to the runtime.
+    pub open_mail: Option<Box<MailOpener>>,
     /// Native launch time, consumed after the first UI pass for startup diagnostics.
     pub startup_time: Option<std::time::Instant>,
     #[cfg(target_os = "macos")]
@@ -904,6 +907,9 @@ pub struct PdfCraftApp {
     /// A local GoToR or Launch target waiting for approval, before any target-file I/O (#1364).
     pub pending_remote_link: Option<PendingRemoteLink>,
 }
+
+/// Opens an email address, or says why it couldn't.
+pub type MailOpener = dyn FnMut(&str) -> Result<(), String>;
 
 /// Host hook invoked immediately after eframe writes its native window settings.
 #[cfg(target_os = "windows")]

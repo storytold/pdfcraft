@@ -673,6 +673,36 @@ fn an_email_link_cannot_attach_a_local_file() {
     }
 }
 
+/// Where the host opens email itself (Windows, #10880), an allowed email link goes to the email
+/// app and not to the browser, still only after the user allows it; web links are unaffected.
+#[test]
+fn an_allowed_email_link_goes_to_the_email_app() {
+    let _gpu = gpu();
+    let url = "mailto:orders@example.org?subject=Order \"A\"";
+    for (url, button, mailed, browsed) in [
+        (url, "Open email app", vec!["mailto:orders@example.org?subject=Order%20%22A%22"], vec![]),
+        (url, "Cancel", vec![], vec![]),
+        ("https://example.org/page", "Open link", vec![], vec!["https://example.org/page"]),
+    ] {
+        let mut h = harness();
+        let mail = std::rc::Rc::new(std::cell::RefCell::new(Vec::<String>::new()));
+        let seen = mail.clone();
+        h.state_mut().open_mail = Some(Box::new(move |address| {
+            seen.borrow_mut().push(address.to_string());
+            Ok(())
+        }));
+        let id = h.state().views[0].id;
+        let script = format!("app.launchURL({});", serde_json::to_string(url).unwrap());
+        run_button_script(&mut h, id, "web", &script);
+        assert!(support::step_until(&mut h, |h| h.query_by_label(button).is_some()), "{url}: the prompt shows {button}");
+        assert!(mail.borrow().is_empty(), "{url}: nothing opens before the user answers");
+        h.get_by_label(button).click();
+        assert_eq!(support::step_collecting_urls(&mut h, 3), browsed, "{url}, {button}: the browser");
+        assert_eq!(*mail.borrow(), mailed, "{url}, {button}: the email app");
+        assert_eq!(h.state().pending_link, None);
+    }
+}
+
 /// Ask to open `url` from a script and return the harness with the prompt showing.
 fn prompt_for(url: &str) -> Harness<'static, PdfCraftApp> {
     let mut h = harness();
