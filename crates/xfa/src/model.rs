@@ -702,9 +702,13 @@ impl Field {
     /// value: an image field's data is drawn as its picture, and a password's must not be drawn
     /// in the clear.
     pub(crate) fn draws_data_as_text(&self) -> bool {
-        self.access == Access::NonInteractive
-            && self.binds_data()
-            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+        self.access == Access::NonInteractive && self.draws_data_when_non_interactive()
+    }
+
+    /// Whether the page would draw this field's data as text were it non-interactive
+    /// ([`Field::draws_data_as_text`] with any access).
+    pub(crate) fn draws_data_when_non_interactive(&self) -> bool {
+        self.binds_data() && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 
     /// Whether the text can determine this field's height.
@@ -922,11 +926,33 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
-    /// The data paths of fields whose data the page draws as text, not in a widget
-    /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
-    pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The fields whose data the page draws as text, not in a widget
+    /// ([`Field::draws_data_as_text`]): a write to their data changes text on the page.
+    pub drawn: DrawnFields,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
+}
+
+/// The fields whose data the page draws as text, by data path, and the fields a script's access
+/// can make draw it (see [`crate::DrawnPaths`]).
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct DrawnFields {
+    /// How many fields draw each data path (by name alone: any instance of a repeating subform)
+    /// with the access the template gives them. Paths none draws are left out.
+    pub(crate) counts: std::collections::BTreeMap<Vec<String>, usize>,
+    /// The fields an access override can reach ([`crate::apply_overrides`]) that draw their
+    /// data as text when non-interactive, by the SOM path an override names them by (several
+    /// fields share one inside unnamed subforms, and with it a data path).
+    pub(crate) by_som: std::collections::BTreeMap<String, DrawnSom>,
+}
+
+/// The fields at one SOM path that draw their data as text when non-interactive.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub(crate) struct DrawnSom {
+    /// How many there are.
+    pub(crate) fields: usize,
+    /// How many of them the template makes non-interactive.
+    pub(crate) non_interactive: usize,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

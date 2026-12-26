@@ -2146,6 +2146,87 @@ fn a_non_interactive_field_draws_its_data() {
     assert!(!shown.iter().any(|t| t.contains("PND")), "a list's default is not drawn as its saved value: {shown:?}");
 }
 
+/// Which fields count as drawn as text follows the access a script gave them, as the layout
+/// does: one made non-interactive is drawn, one opened is not, and a read-only one is not
+/// (#10010).
+#[test]
+fn drawn_paths_follow_a_scripts_access() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+ <field name="copy"><ui><textEdit/></ui></field>
+ <field name="locked"><ui><textEdit/></ui></field>
+ <field name="total" access="nonInteractive"><ui><textEdit/></ui></field>
+ <field name="opened" access="nonInteractive"><ui><textEdit/></ui></field>
+</subform></template></xdp:xdp>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let mut ov = Overrides::default();
+    ov.access.insert("form[0].copy[0]".into(), "nonInteractive".into());
+    ov.access.insert("form[0].locked[0]".into(), "readOnly".into());
+    ov.access.insert("form[0].opened[0]".into(), "open".into());
+    let drawn = |ov: &Overrides, name: &str| DrawnPaths::new(&tpl, ov).contains(&crate::data_path(&tpl, &format!("form[0].{name}[0]")));
+    let none = Overrides::default();
+    assert!(!drawn(&none, "copy") && drawn(&ov, "copy"), "a script made it non-interactive");
+    assert!(drawn(&none, "total") && drawn(&ov, "total"), "the template's own access, untouched");
+    assert!(drawn(&none, "opened") && !drawn(&ov, "opened"), "a script opened it: its widget shows the value");
+    assert!(!drawn(&ov, "locked"), "a read-only field keeps its widget");
+}
+
+/// The drawn paths kept up to date one access change at a time agree with those of the
+/// template the layout draws (`apply_overrides`), whatever order the changes come in: fields
+/// sharing a data path, two fields sharing one SOM path (one in an unnamed subform), fields
+/// inside unnamed subforms and named areas, and page-master content, which overrides do not
+/// reach.
+#[test]
+fn drawn_paths_kept_one_change_at_a_time_match_the_laid_out_template() {
+    let xml = r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/"><template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form">
+ <pageSet><pageArea name="front"><field name="stamp" access="nonInteractive"><ui><textEdit/></ui></field><field name="mark"><ui><textEdit/></ui></field></pageArea></pageSet>
+ <field name="copy"><ui><textEdit/></ui></field>
+ <subform><field name="copy" access="nonInteractive"><ui><textEdit/></ui></field></subform>
+ <field name="dup" access="nonInteractive"><ui><textEdit/></ui></field>
+ <field name="dup"><ui><textEdit/></ui></field>
+ <subform><field name="inner"><ui><numericEdit/></ui></field></subform>
+ <area name="box"><field name="boxed" access="nonInteractive"><ui><textEdit/></ui></field></area>
+ <field name="pin"><ui><passwordEdit/></ui></field>
+ <subform name="sec"><field name="when"><ui><dateTimeEdit/></ui></field></subform>
+</subform></template></xdp:xdp>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    let paths: Vec<crate::DataPath> = crate::data::fields_with_som(&tpl).iter().map(|(som, _)| crate::data_path(&tpl, som)).collect();
+    let steps = [
+        ("form[0].copy[0]", "nonInteractive"),
+        ("form[0].dup[1]", "nonInteractive"),
+        ("form[0].dup[0]", "open"),
+        ("form[0].copy[0]", "readOnly"),
+        ("form[0].inner[0]", "nonInteractive"),
+        ("form[0].box[0].boxed[0]", "protected"),
+        ("form[0].pin[0]", "nonInteractive"),
+        ("form[0].sec[0].when[0]", "nonInteractive"),
+        ("front[0].mark[0]", "nonInteractive"),
+        ("front[0].stamp[0]", "open"),
+        ("form[0].dup[1]", "open"),
+        ("form[0].copy[0]", "open"),
+        ("form[0].dup[0]", "nonInteractive"),
+        ("form[0].sec[0].when[0]", "readOnly"),
+    ];
+    let mut ov = Overrides::default();
+    let mut kept = DrawnPaths::new(&tpl, &ov);
+    for (i, (som, access)) in steps.into_iter().enumerate() {
+        ov.access.insert(som.into(), access.into());
+        kept.set_access(som, access);
+        let laid = apply_overrides(&tpl, &ov);
+        let expected: std::collections::BTreeSet<Vec<String>> = crate::data::fields_with_som(&laid)
+            .into_iter()
+            .filter(|(_, f)| f.draws_data_as_text())
+            .map(|(som, _)| crate::data_path(&laid, &som).into_iter().map(|(name, _)| name).collect())
+            .collect();
+        let afresh = DrawnPaths::new(&tpl, &ov);
+        for path in &paths {
+            let names: Vec<String> = path.iter().map(|(name, _)| name.clone()).collect();
+            let want = expected.contains(&names);
+            assert_eq!(kept.contains(path), want, "step {i} ({som} {access}), kept: {names:?}");
+            assert_eq!(afresh.contains(path), want, "step {i} ({som} {access}), built afresh: {names:?}");
+        }
+    }
+}
+
 /// An interactive `match="none"` field's widget still shows the same-named data, so it grows
 /// to hold those lines, not only the template's default.
 #[test]

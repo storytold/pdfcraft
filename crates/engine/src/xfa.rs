@@ -602,6 +602,8 @@ struct Runner<'a, 'b> {
     data: Option<pdfcraft_xfa::DataNode>,
     ov: pdfcraft_xfa::Overrides,
     ov_dirty: bool,
+    /// The data paths of fields the page draws as text, with `ov`'s access applied.
+    drawn: pdfcraft_xfa::DrawnPaths<'a>,
     pending: Vec<pdfcraft_xfa::DataOp>,
     pending_removals: Vec<(pdfcraft_xfa::DataPath, String)>,
     /// Field values to write, by name (the last wins).
@@ -636,6 +638,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     fn new(doc: &'a mut pdfcraft_cos::Document, tpl: &'a Template, run: &'a mut XfaRun<'b>, budget_ms: u64) -> Self {
         let data = pdfcraft_xfa::data_of(doc);
         let ov = pdfcraft_xfa::overrides(doc);
+        let drawn = pdfcraft_xfa::DrawnPaths::new(tpl, &ov);
         let budget_ms = budget_ms.saturating_mul(u64::from(run.time_scale));
         Runner {
             doc,
@@ -655,6 +658,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             data,
             ov,
             ov_dirty: false,
+            drawn,
             pending: Vec::new(),
             pending_removals: Vec::new(),
             field_changes: Default::default(),
@@ -810,7 +814,7 @@ impl<'a, 'b> Runner<'a, 'b> {
         // pp. 221–222): a page area's, or one another field shares, as well.
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
-        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+        let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || self.drawn.contains(&path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
@@ -1016,7 +1020,7 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// list's picks (`value` elements) are compared as its lines (the write replaces them).
     fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
         if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
-            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
+            self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || self.drawn.contains(&path);
             self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
             self.changes.values += 1;
         }
@@ -1067,8 +1071,19 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::SetAccess { som, access } => {
+                    // The document keeps only so many access changes: one more would change the
+                    // form in memory but not the one laid out and saved, nor the drawn paths.
+                    if !self.ov.access.contains_key(som) && self.ov.access.len() >= pdfcraft_xfa::MAX_OVERRIDES {
+                        let note = format!(
+                            "{som}: the form already holds {} access changes, the most it keeps; this one is ignored",
+                            pdfcraft_xfa::MAX_OVERRIDES
+                        );
+                        self.console([note]);
+                        continue;
+                    }
                     if self.ov.access.insert(som.clone(), access.clone()).as_ref() != Some(access) {
                         self.ov_dirty = true;
+                        self.drawn.set_access(som, access);
                         self.changes.visibility += 1;
                         self.invalidate();
                         relayout = true;
@@ -1415,10 +1430,11 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
+    let drawn = pdfcraft_xfa::DrawnPaths::new(&template, &pdfcraft_xfa::overrides(current));
     let reflow = changed.any(|som| {
         pdfcraft_xfa::field_grows_with_text(&template, &som)
             || pdfcraft_xfa::field_is_embedded(&template, &som)
-            || pdfcraft_xfa::path_is_drawn(&template, &pdfcraft_xfa::data_path(&template, &som))
+            || drawn.contains(&pdfcraft_xfa::data_path(&template, &som))
     });
     drop(changed);
     if !reflow {

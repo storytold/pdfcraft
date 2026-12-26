@@ -25,7 +25,8 @@ pub(crate) const MAX_LIVE_FORM_BYTES: usize = 64 << 20;
 /// Most objects of the live form built (the scripting engine's snapshot holds as many):
 /// nested repeating subforms multiply, so the walk stops here and says so.
 pub const MAX_FORM_NODES: usize = 200_000;
-const MAX_OVERRIDES: usize = 10_000;
+/// The most presence or access overrides of each kind a document keeps ([`set_overrides`]).
+pub const MAX_OVERRIDES: usize = 10_000;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum NodeKind {
@@ -595,12 +596,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                     f.common.presence = p;
                 }
                 if let Some(a) = access {
-                    f.access = match a.as_str() {
-                        "readOnly" => Access::ReadOnly,
-                        "protected" => Access::Protected,
-                        "nonInteractive" => Access::NonInteractive,
-                        _ => Access::Open,
-                    };
+                    f.access = override_access(&a);
                 }
             }
             Node::Draw(d) => {
@@ -623,6 +619,66 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
             }
         }
     }
+}
+
+/// The access an override's value gives a field.
+fn override_access(a: &str) -> Access {
+    match a {
+        "readOnly" => Access::ReadOnly,
+        "protected" => Access::Protected,
+        "nonInteractive" => Access::NonInteractive,
+        _ => Access::Open,
+    }
+}
+
+/// The fields of `nodes` (children of `parent_som`) an access override reaches, by the SOM path
+/// [`apply_overrides_to`] looks the override up by: fields outside exclusion groups, down to
+/// [`MAX_DEPTH`], not page-master content.
+fn overridable_fields<'a>(nodes: &'a [Node], parent_som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    let sibs = SomIndices::of(nodes);
+    for (i, n) in nodes.iter().enumerate() {
+        let name = n.common().name.as_deref().or(matches!(n, Node::Field(_)).then_some("field"));
+        let som = child_som(parent_som, name, sibs.at(i));
+        match n {
+            Node::Subform(s) => overridable_fields(&s.children, &som, out, depth + 1),
+            Node::Area(a) => overridable_fields(&a.children, &som, out, depth + 1),
+            Node::Field(f) => out.push((som, f)),
+            Node::ExclGroup(_) | Node::Draw(_) => {}
+        }
+    }
+}
+
+/// [`Template::drawn`]: which data paths fields draw as text with the template's own access,
+/// and the fields an access override can make draw theirs.
+pub(crate) fn drawn_fields(tpl: &Template) -> crate::model::DrawnFields {
+    let name_path = |som: &str| -> Vec<String> { data_path(tpl, som).into_iter().map(|(name, _)| name).collect() };
+    let mut out = crate::model::DrawnFields::default();
+    let mut reached = Vec::new();
+    // The root is instance 0 of itself, as `apply_overrides` names it.
+    overridable_fields(&tpl.root.children, &child_som("", tpl.root.common.name.as_deref(), 0), &mut reached, 1);
+    let reached_ptrs: std::collections::HashSet<*const Field> = reached.iter().map(|(_, f)| *f as *const Field).collect();
+    for (som, f) in reached {
+        if !f.draws_data_when_non_interactive() {
+            continue;
+        }
+        let non_interactive = f.draws_data_as_text();
+        if non_interactive {
+            *out.counts.entry(name_path(&som)).or_default() += 1;
+        }
+        let at = out.by_som.entry(som).or_default();
+        at.fields += 1;
+        at.non_interactive += usize::from(non_interactive);
+    }
+    // The fields no override reaches (page-master content) draw with the template's access.
+    for (som, f) in crate::data::fields_with_som(tpl) {
+        if f.draws_data_as_text() && !reached_ptrs.contains(&(f as *const Field)) {
+            *out.counts.entry(name_path(&som)).or_default() += 1;
+        }
+    }
+    out
 }
 
 /// The template with `ov` applied to its objects (instance 0 of each; scripts that hide one
@@ -875,10 +931,76 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
-/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
-/// in any instance of a repeating subform? A new value there needs the form laid out again.
-pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
-    !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+/// Which data paths the page draws as text with the access overrides applied so far, as the
+/// layout applies them ([`apply_overrides`]): a field a script made non-interactive is drawn as
+/// text too, and one a script opened is not. Kept up to date one override at a time, with no
+/// copy of the template.
+#[derive(Clone, Debug)]
+pub struct DrawnPaths<'t> {
+    tpl: &'t Template,
+    /// The template's counts with the overrides applied: borrowed until one changes a count.
+    counts: std::borrow::Cow<'t, BTreeMap<Vec<String>, usize>>,
+    /// The access the overrides give the SOM paths of [`Template::drawn`]'s `by_som`.
+    access: HashMap<String, Access>,
+    /// The data paths of those SOM paths, found when an override first changes a count there.
+    paths: HashMap<String, Vec<String>>,
+}
+
+impl<'t> DrawnPaths<'t> {
+    /// The drawn paths of `tpl` with `ov`'s access applied.
+    pub fn new(tpl: &'t Template, ov: &Overrides) -> Self {
+        let mut out = DrawnPaths { tpl, counts: std::borrow::Cow::Borrowed(&tpl.drawn.counts), access: HashMap::new(), paths: HashMap::new() };
+        // The overrides the document keeps (see [`set_overrides`]).
+        for (som, access) in ov.access.iter().take(MAX_OVERRIDES) {
+            out.set_access(som, access);
+        }
+        out
+    }
+
+    /// An override gives the object at `som` the access `access` (as [`Overrides::access`] holds
+    /// it), replacing any earlier one. Costs a lookup, and a data path the first time the
+    /// change moves a count at `som`.
+    pub fn set_access(&mut self, som: &str, access: &str) {
+        let tpl = self.tpl;
+        let Some(at) = tpl.drawn.by_som.get(som) else { return };
+        let new = override_access(access);
+        let old = match self.access.get_mut(som) {
+            Some(a) => Some(std::mem::replace(a, new)),
+            None => self.access.insert(som.to_string(), new),
+        };
+        // How many fields at `som` draw their data as text with the access `a` gives them.
+        let drawing = |a: Option<Access>| match a {
+            None => at.non_interactive,
+            Some(Access::NonInteractive) => at.fields,
+            Some(_) => 0,
+        };
+        let (was, is) = (drawing(old), drawing(Some(new)));
+        if was == is {
+            return;
+        }
+        let path = self.paths.entry(som.to_string()).or_insert_with(|| data_path(tpl, som).into_iter().map(|(name, _)| name).collect());
+        let counts = self.counts.to_mut();
+        // The count holds `was` for these fields: `n + is - was` never goes below zero.
+        match counts.get_mut(path) {
+            Some(n) => {
+                *n = (*n + is).saturating_sub(was);
+                if *n == 0 {
+                    counts.remove(path);
+                }
+            }
+            None if is > was => {
+                counts.insert(path.clone(), is - was);
+            }
+            None => {}
+        }
+    }
+
+    /// Does `path` hold the data of a field the page draws as text (a bound non-interactive
+    /// field), in any instance of a repeating subform? A new value there needs the form laid out
+    /// again.
+    pub fn contains(&self, path: &crate::DataPath) -> bool {
+        !self.counts.is_empty() && self.counts.contains_key(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
+    }
 }
 
 /// Give the field at `som` in `live`, and every other field bound to the same data node (a
