@@ -325,6 +325,18 @@ pub struct ScanPreview {
 }
 
 impl ScanPreview {
+    fn from_render(r: pdfcraft_render::RenderedPage) -> Result<Self, String> {
+        let page = r.request.page + 1;
+        if let Some(e) = r.error {
+            return Err(format!("page {page}: {e}"));
+        }
+        if r.warnings.contains(&pdfcraft_render::RenderWarning::ContentTruncated) {
+            return Err(format!("page {page}: the renderer left out part of the content"));
+        }
+        check_raster(r.width, r.height, &r.rgba)?;
+        Ok(ScanPreview { width: r.width, height: r.height, rgba: r.rgba.to_vec() })
+    }
+
     pub fn size(&self) -> [usize; 2] {
         [self.width as usize, self.height as usize]
     }
@@ -371,11 +383,7 @@ impl Exporter {
     fn scan_page(&mut self, page: usize, scale: f32) -> Result<ScanPreview, String> {
         self.check(page)?;
         let r = self.renderer.render(RenderRequest { page, scale, ..Default::default() });
-        if let Some(e) = r.error {
-            return Err(format!("page {}: {e}", page + 1));
-        }
-        check_raster(r.width, r.height, &r.rgba)?;
-        Ok(ScanPreview { width: r.width, height: r.height, rgba: r.rgba.to_vec() })
+        ScanPreview::from_render(r)
     }
 
     pub fn scan_preview(&mut self, page: usize) -> Result<ScanPreview, String> {
@@ -541,6 +549,22 @@ pub fn encode_tiff(width: u32, height: u32, premultiplied: &[u8], dpi: f64) -> R
 #[cfg(test)]
 mod image_name_tests {
     use super::{ScanPreview, image_file_name};
+
+    #[test]
+    fn a_partial_render_cannot_be_used_for_a_scan() {
+        let render = pdfcraft_render::RenderedPage {
+            request: pdfcraft_render::RenderRequest { page: 1, ..Default::default() },
+            width: 1,
+            height: 1,
+            rgba: vec![u32::MAX].into(),
+            error: None,
+            text: None,
+            warnings: vec![pdfcraft_render::RenderWarning::ContentTruncated],
+            millis: 0,
+        };
+        let error = ScanPreview::from_render(render).err().expect("a scan must include the whole page");
+        assert!(error.contains("page 2"));
+    }
 
     #[test]
     fn scan_grain_and_softening_follow_the_intensity() {

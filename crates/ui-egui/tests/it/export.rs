@@ -19,7 +19,24 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn simulated_scan_previews_and_exports_without_replacing_the_document() {
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec!["/out/scan.pdf".into()])]));
+    let files = export_scan(false);
+    let scan = files.file(Path::new("/out/scan.pdf")).expect("a new file is written");
+    let doc = pdfcraft_render::PageRenderer::new(Arc::new(scan), Default::default());
+    assert_eq!(doc.page_count(), 2);
+}
+
+#[test]
+fn simulated_scan_preserves_a_destination_opened_during_rendering() {
+    let files = export_scan(true);
+    assert_eq!(files.file(Path::new("/out/scan.pdf")).as_deref(), Some(FIXTURE));
+}
+
+fn export_scan(open_destination: bool) -> Arc<ScriptedFiles> {
+    let mut files = ScriptedFiles::answering([Picked::Paths(vec!["/out/scan.pdf".into()])]);
+    if open_destination {
+        files = files.with_file("/out/scan.pdf", FIXTURE);
+    }
+    let files = Arc::new(files);
     let jobs = Arc::new(ManualJobs::new());
     let host = crate::support::host_with(jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
@@ -38,12 +55,13 @@ fn simulated_scan_previews_and_exports_without_replacing_the_document() {
     h.get_by_role_and_label(egui::accesskit::Role::Slider, "Intensity");
     h.get_by_label("Export").click();
     h.run_steps(4);
+    if open_destination {
+        h.state_mut().open_bytes(&egui::Context::default(), "scan.pdf", Some("/out/scan.pdf".into()), FIXTURE.to_vec()).unwrap();
+    }
     jobs.run_all();
     h.run_steps(4);
-    let scan = files.file(Path::new("/out/scan.pdf")).expect("a new file is written");
-    let doc = pdfcraft_render::PageRenderer::new(Arc::new(scan), Default::default());
-    assert_eq!(doc.page_count(), 2);
     assert_eq!(h.state().session.get(id).unwrap().bytes, before);
+    files
 }
 
 #[test]

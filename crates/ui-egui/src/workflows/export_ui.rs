@@ -26,8 +26,13 @@ use super::job_count::JobCount;
 use crate::PdfCraftApp;
 use crate::notices::{self, ProgressKey, ProgressNotice};
 
-/// The queue of exports, keyed by document, each answering with its summary line.
-pub(crate) type ExportJobs = craft::host::queue::JobQueue<crate::DocId, String>;
+pub(crate) type ExportJobs = craft::host::queue::JobQueue<crate::DocId, ExportResult>;
+
+pub(crate) enum ExportResult {
+    Message(String),
+    ScanError(String),
+    Scan { path: PathBuf, bytes: Vec<u8> },
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub enum ExportKind {
@@ -279,7 +284,7 @@ fn scan_pass(app: &mut PdfCraftApp) {
             request = request.directory(dir);
         }
         app.pick_first(request, app.pick_target(Some(id)), move |app, _, path| {
-            if app.tab_showing(&path.to_string_lossy()).is_some() {
+            if scan_destination_in_use(app, &path) {
                 return app.notify_tr("Choose a different file for the scan.");
             }
             if let Some(dir) = path.parent().filter(|d| !d.as_os_str().is_empty()) {
@@ -288,6 +293,12 @@ fn scan_pass(app: &mut PdfCraftApp) {
             submit_scan(app, id, strength, path);
         });
     }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn scan_destination_in_use(app: &PdfCraftApp, path: &Path) -> bool {
+    let path = path.to_string_lossy();
+    app.tab_showing(&path).is_some() || app.pending_opens.iter().any(|open| open.path.as_deref().is_some_and(|p| crate::same_file(p, &path)))
 }
 
 fn submit_scan(app: &mut PdfCraftApp, id: crate::DocId, strength: u8, path: PathBuf) {
@@ -299,19 +310,12 @@ fn submit_scan(app: &mut PdfCraftApp, id: crate::DocId, strength: u8, path: Path
     }
     let Some(doc) = app.session.get(id) else { return };
     let source = doc.export_source();
-    let host = Arc::clone(&app.host);
     let count = Arc::new(JobCount::default());
     let status = Arc::clone(&count);
     app.export_jobs.submit(id, Priority::VISIBLE, move |_| {
-        let result = pdfcraft_engine::guard(|| {
-            let bytes = Exporter::from_source(source).scanned_pdf(strength, |done, total| status.set(done, total))?;
-            host.files().write(&path, &bytes, WriteIntent::SaveAs).map_err(|e| e.to_string())?;
-            Ok::<_, String>(())
-        })
-        .and_then(|r| r);
-        match result {
-            Ok(()) => crate::i18n::fmt(tl!("Exported to {path}"), &[("path", &path.display().to_string())]),
-            Err(e) => crate::i18n::fmt(tl!("Couldn’t export the scan: {e}"), &[("e", &e)]),
+        match pdfcraft_engine::guard(|| Exporter::from_source(source).scanned_pdf(strength, |done, total| status.set(done, total))).and_then(|r| r) {
+            Ok(bytes) => ExportResult::Scan { path, bytes },
+            Err(e) => ExportResult::ScanError(e),
         }
     });
     app.export_status = Some(count);
@@ -525,7 +529,7 @@ impl PdfCraftApp {
             };
             let msg = run(ExportTask { src, kind, dpi, format, min_side, pages, stem, status: &job_count, lang }, sink);
 
-            if shown.is_empty() { msg } else { crate::i18n::fmt(tl!("{msg} to {dir}"), &[("msg", &msg), ("dir", &shown)]) }
+            ExportResult::Message(if shown.is_empty() { msg } else { crate::i18n::fmt(tl!("{msg} to {dir}"), &[("msg", &msg), ("dir", &shown)]) })
         });
         self.export_status = Some(count);
     }
@@ -539,7 +543,11 @@ impl PdfCraftApp {
         if let Some(finished) = self.export_jobs.try_recv() {
             self.export_status = None;
             notices::end_progress(self, ProgressKey::Export);
-            self.notify(finished.result);
+            match finished.result {
+                ExportResult::Message(message) => self.notify(message),
+                ExportResult::ScanError(e) => self.notify(crate::i18n::fmt(tl!("Couldn’t export the scan: {e}"), &[("e", &e)])),
+                ExportResult::Scan { path, bytes } => self.finish_scan(&path, &bytes),
+            }
             return;
         }
         let Some((done, total)) = count.take_change() else { return };
@@ -547,6 +555,19 @@ impl PdfCraftApp {
             let label = crate::i18n::fmt(tl!("Exporting… {d} of {t}"), &[("d", &done.to_string()), ("t", &total.to_string())]);
             notices::set_progress(self, ProgressKey::Export, ProgressNotice { label, fraction: done as f32 / total as f32, cancellable: false });
         }
+    }
+
+    // Keep the final check and synchronous write in one UI pass, between opens and saves.
+    fn finish_scan(&mut self, path: &Path, bytes: &[u8]) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if scan_destination_in_use(self, path) {
+            return self.notify_tr("Choose a different file for the scan.");
+        }
+        let message = match self.host.files().write(path, bytes, WriteIntent::SaveAs) {
+            Ok(_) => crate::i18n::fmt(tl!("Exported to {path}"), &[("path", &path.display().to_string())]),
+            Err(e) => crate::i18n::fmt(tl!("Couldn’t export the scan: {e}"), &[("e", &e.to_string())]),
+        };
+        self.notify(message);
     }
 }
 
