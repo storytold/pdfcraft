@@ -282,6 +282,7 @@ pub(crate) fn run_in_context(
         calculate_depth: 0,
         calculation_evaluations: setup.calculation_evaluations,
         calculation_limit_exceeded: setup.calculation_limit_exceeded,
+        model_budget: 8 << 20,
         calculation_work: 0,
         current_event: JsValue::undefined(),
         reset_calls: setup.reset_calls,

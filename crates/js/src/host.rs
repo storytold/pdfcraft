@@ -17,6 +17,7 @@ pub(crate) struct Host {
     pub(crate) console: Vec<String>,
     pub(crate) requests: Vec<Request>,
     pub(crate) doc: DocInfo,
+    pub(crate) model_budget: usize,
     pub(crate) calculations: Vec<(usize, String)>,
     pub(crate) calculate_depth: usize,
     pub(crate) calculation_evaluations: usize,

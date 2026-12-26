@@ -576,6 +576,10 @@ impl JsRunner {
         let doc = pdfcraft_js::DocInfo {
             file_name: file_name.to_string(),
             num_pages: pages.len(),
+            models: Some({
+                let snapshot = cos.clone();
+                pdfcraft_js::ModelSource::new(move || crate::model3d::script_models(&snapshot))
+            }),
             page: 0,
             info: info(cos),
             page_boxes: pdfcraft_organize::page_boxes(cos).unwrap_or_default(),

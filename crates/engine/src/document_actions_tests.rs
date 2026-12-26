@@ -377,3 +377,40 @@ fn focus_on_a_field_sharing_a_name_runs_that_fields_script() {
     assert!(s.field_focus_target(id, "dup", Some(second), 0, FieldFocus::Enter).unwrap());
     assert_eq!(log(&s, id), "second;");
 }
+
+#[test]
+fn javascript_inspects_inactive_3d_annotations_by_page_and_name() {
+    let source = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] /Rotate 90 >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Annot /Subtype /3D /NM (engine) /Rect [20 50 120 90] /3DB [2 3 98 37] >>".into(),
+        "<< /Type /Annot /Subtype /Text /NM (note) /Rect [0 0 20 20] >>".into(),
+        "<< /Type /Annot /Subtype /3D /NM (wing) /Rect [30 10 70 60] >>".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("models.pdf", None, Arc::new(source), None).unwrap();
+    let out = s
+        .run_javascript(
+            id,
+            r#"
+        var models = this.getAnnots3D(0), part = this.getAnnot3D({nPage:0, cName:"wing"});
+        [models.length, models[0].name, models[0].page, models[0].rect, models[0].innerRect,
+         part.innerRect, part.activated, typeof part.context3D, typeof getAnnots3D(1),
+         typeof getAnnot3D(1,"wing"), typeof getAnnot3D(0,"note")].join("|");
+    "#,
+            None,
+        )
+        .unwrap();
+    assert_eq!(
+        out.result.as_deref(),
+        Some("2|engine|0|20,50,120,90|2,3,98,37|0,0,40,50|false|undefined|undefined|undefined|undefined"),
+        "{:?}",
+        out.error
+    );
+    for code in ["getAnnots3D(-1)", "getAnnot3D(0)", "getAnnots3D(0)[0].activated = true"] {
+        assert!(s.run_javascript(id, code, None).unwrap().error.is_some(), "{code}");
+    }
+    assert!(!s.get(id).unwrap().dirty);
+}
