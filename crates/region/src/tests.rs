@@ -299,6 +299,13 @@ fn a_layer_still_drawn_keeps_its_binding_however_the_content_is_written() {
 }
 
 #[test]
+fn a_property_list_named_by_kept_content_stays_whatever_it_is() {
+    let content = "/Span /P1 BDC BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET EMC";
+    let saved = cut(page_with(content, "/Properties << /P1 << /ActualText (SPOKENWORD) >> >>", &[]));
+    assert!(contains(&saved, "SPOKENWORD") && contains(&saved, "/P1 BDC"), "the retained BDC still finds its property list");
+}
+
+#[test]
 fn a_refused_flatten_of_a_field_does_not_refuse_the_export() {
     let src = Pdf::new()
         .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) >> >>")

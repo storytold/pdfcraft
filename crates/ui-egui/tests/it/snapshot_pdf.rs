@@ -148,4 +148,5 @@ fn in_the_browser_the_area_goes_through_the_save_service_not_the_save_picker() {
     let said = crate::support::step_until(&mut h, |h| crate::support::shown_notice(h).is_some_and(|n| n.starts_with("Downloaded a area.pdf")));
     assert!(said, "{:?}", crate::support::shown_notice(&h));
     assert!(files.requests().iter().all(|r| r.file_name.as_deref() == Some("a area.pdf")), "one save, named for the document");
+    assert!(files.requests().iter().all(|r| r.save_as), "the host is asked for a new file, not an ordinary save");
 }

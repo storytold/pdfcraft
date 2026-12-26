@@ -42,8 +42,9 @@ impl PdfCraftApp {
             PickRequest { directory: folder, ..PickRequest::save("snapshot-pdf").file_name(format!("{stem} area.pdf")).filter("PDF", &["pdf"]) };
         let flatten_error = report.flatten_error;
         if self.host.files().browser_saves() {
-            // The browser saves through the service's own save, which has no path to check.
-            let request = PickRequest { directory: None, ..request };
+            // The browser saves through the service's own save, which has no path to check; the
+            // host is told this is a new file, not a save of the open one.
+            let request = PickRequest { directory: None, save_as: true, ..request };
             self.save_file(request, bytes.to_vec(), move |app, _, picked| app.area_pdf_delivered(&picked, flatten_error.as_deref()));
             return;
         }
