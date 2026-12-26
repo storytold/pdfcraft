@@ -15,7 +15,9 @@ pub(super) fn collect_values(tpl: &Template, data: Option<&DataNode>) -> HashMap
             .then(|| f.display_picture.as_deref().or(f.picture.as_deref()).and_then(date_letters))
             .flatten()
             .map(|pattern| (pattern, data_date_letters(f)));
-        let mut src = EmbedSource { path, default: f.value.plain().unwrap_or_default(), value: String::new(), date };
+        let raw = f.value.plain().unwrap_or_default();
+        let default = super::field::shown_time_default(f, &raw).unwrap_or(raw);
+        let mut src = EmbedSource { path, default, value: String::new(), date };
         src.value = src.shown(data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }

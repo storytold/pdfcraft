@@ -158,16 +158,11 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
-            // A list's default is a saved value. A date default is already canonical,
-            // so it takes the display picture directly, without the data picture.
+            // A list's default is a saved value. Canonical date and time defaults take the
+            // display picture directly, without converting them from the data picture.
             let shown_default = match (&data_value, &f.ui, &f.value) {
                 (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
-                (None, Ui::DateTimeEdit, Value::Text(v)) if crate::data::is_time_field(f) && f.data_picture.is_none() => {
-                    [&f.display_picture, &f.picture]
-                        .into_iter()
-                        .find_map(|p| p.as_deref().and_then(crate::data::time_letters))
-                        .map(|pattern| Value::Text(crate::data::canonical_to_pattern(v, &pattern)))
-                }
+                (None, Ui::DateTimeEdit, Value::Text(v)) if crate::data::is_time_field(f) => shown_time_default(f, v).map(Value::Text),
                 (None, Ui::DateTimeEdit, Value::Text(v)) if !crate::data::is_time_field(f) => f
                     .display_picture
                     .as_deref()
@@ -386,6 +381,15 @@ fn widget_border(b: Option<&Border>, check: bool) -> WidgetBorder {
         shape,
         width: edge.thickness.clamp(0.1, 12.0),
     }
+}
+
+/// Use the same display picture for a time default in the field and in embedded text.
+pub(super) fn shown_time_default(f: &Field, value: &str) -> Option<String> {
+    if !crate::data::is_time_field(f) || f.data_picture.is_some() {
+        return None;
+    }
+    let pattern = [&f.display_picture, &f.picture].into_iter().find_map(|p| p.as_deref().and_then(crate::data::time_letters))?;
+    Some(crate::data::canonical_to_pattern(value, &pattern))
 }
 
 /// A template's canonical date `v` (ISO `2016-10-11`, or its basic form `20161011`) written in
