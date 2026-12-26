@@ -148,6 +148,7 @@ pub struct SignDraft {
     /// The image the dialog holds (remembered or chosen), so Image can be chosen again.
     pub image: Option<SignatureImage>,
     preset: String,
+    unavailable_preset: Option<String>,
     preset_name: String,
     pub new_id: NewIdDraft,
     pub error: Option<String>,
@@ -173,6 +174,7 @@ impl SignDraft {
             graphic: SignGraphic::Name,
             image: None,
             preset: String::new(),
+            unavailable_preset: None,
             preset_name: String::new(),
             new_id: NewIdDraft::default(),
             error: None,
@@ -653,6 +655,7 @@ impl PdfCraftApp {
             match (image, app.sign_draft.as_mut()) {
                 (Ok(image), Some(d)) => {
                     d.graphic = SignGraphic::Image(image.clone());
+                    d.preset.clear();
                     d.image = Some(image);
                     d.error = None;
                 }
@@ -1409,6 +1412,14 @@ mod tests {
         assert_eq!(draft.graphic, SignGraphic::Image(seal));
         assert!(draft.appearance.reason);
         assert_eq!(draft.reason, "Next document");
+        h.get_by_label("Reason").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().preset.is_empty());
+        h.get_by_label("Appearance preset").click();
+        h.run_steps(2);
+        h.get_by_label("Seal").click();
+        h.run_steps(2);
+        assert!(h.state().sign_draft.as_ref().unwrap().appearance.reason);
         h.get_by_label("Remove preset").click();
         h.run_steps(2);
         let presets = h.state().settings_snapshot().signature.sign_presets.unwrap();

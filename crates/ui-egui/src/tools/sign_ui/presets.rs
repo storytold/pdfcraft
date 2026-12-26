@@ -82,6 +82,7 @@ impl Presets {
         }
         self.0.insert(name.to_owned(), data);
         draft.preset = name.to_owned();
+        draft.unavailable_preset = None;
         draft.preset_name.clear();
         Ok(())
     }
@@ -105,34 +106,67 @@ impl Presets {
         Ok(())
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, draft: &mut SignDraft, saved: Option<&SavedSignature>) {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, draft: &mut SignDraft, saved: Option<&SavedSignature>) -> Option<String> {
         if !self.0.is_empty() {
-            let mut selected = draft.preset.clone();
+            let mut selected = draft.unavailable_preset.as_ref().unwrap_or(&draft.preset).clone();
+            let previous = selected.clone();
             let mut entries = vec![Entry::new(String::new(), tl!("Custom"))];
             entries.extend(self.0.keys().map(|name| Entry::new(name.clone(), name.clone())));
             Field::new(tl!("Appearance preset")).show(ui, |ui, _| {
                 Select::new(tl!("Appearance preset"), Bind::bound(&mut selected), &entries).show(ui);
             });
-            if selected != draft.preset {
+            if selected != previous {
+                draft.unavailable_preset = None;
+                draft.preset.clear();
                 if selected.is_empty() {
-                    draft.preset.clear();
+                    draft.error = None;
                 } else {
-                    draft.error = self.select(draft, selected, saved).err();
+                    draft.error = self.select(draft, selected.clone(), saved).err();
+                    if draft.error.is_some() {
+                        draft.unavailable_preset = Some(selected);
+                    }
                 }
             }
         }
         Field::new(tl!("Preset name")).show(ui, |ui, _| {
             TextField::new(tl!("Preset name"), Bind::bound(&mut draft.preset_name)).show(ui);
         });
+        let mut added = None;
         Row::new().show(ui, |ui, _| {
             if Button::new(tl!("Save preset")).enabled(!draft.preset_name.trim().is_empty()).show(ui).clicked() {
                 draft.error = self.save(draft, saved).err();
+                if draft.error.is_none() {
+                    added = Some(draft.preset.clone());
+                }
             }
-            if Button::new(tl!("Remove preset")).enabled(self.0.contains_key(&draft.preset)).show(ui).clicked() {
-                self.0.remove(&draft.preset);
+            let target = draft.unavailable_preset.as_ref().unwrap_or(&draft.preset);
+            if Button::new(tl!("Remove preset")).enabled(self.0.contains_key(target)).show(ui).clicked() {
+                self.0.remove(target);
+                draft.unavailable_preset = None;
                 draft.preset.clear();
                 draft.error = None;
             }
         });
+        added
+    }
+
+    /// Check the actual combined settings write, including the browser's storage limit.
+    pub(super) fn persist_added(app: &mut crate::PdfCraftApp, name: String) {
+        let snapshot = app.settings_snapshot();
+        let Some(store) = app.settings.as_mut() else { return };
+        store.set(snapshot);
+        if store.flush().is_ok() {
+            return;
+        }
+        app.sign_presets.0.remove(&name);
+        if let Some(draft) = app.sign_draft.as_mut() {
+            draft.preset.clear();
+            draft.preset_name = name;
+            draft.error = Some(tl!("The appearance could not be saved. Choose a smaller image or remove a preset.").into());
+        }
+        let snapshot = app.settings_snapshot();
+        if let Some(store) = app.settings.as_mut() {
+            store.set(snapshot);
+        }
     }
 }
