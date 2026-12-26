@@ -2830,6 +2830,7 @@ fn replacing_pages_ignores_the_labels_of_its_temporary_copies() {
     let ranges = [
         LabelRange { start: 0, style: Decimal, prefix: String::new(), first: u32::MAX },
         LabelRange { start: 1, style: Decimal, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: LowerRoman, prefix: String::new(), first: 1 },
     ];
     crate::set_page_label_ranges(&mut d, &ranges).unwrap();
     crate::replace_pages(&mut d, &[0], &doc_b(), &[0]).unwrap();

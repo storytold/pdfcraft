@@ -284,6 +284,12 @@ pub fn rotate_pages(doc: &mut Document, indices: &[usize], degrees: i64) -> Resu
 /// that need atomic edits (including replacement) must use a working clone and keep it only on
 /// success; discard the working clone on error. The engine does this for its history boundary.
 pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), OrganizeError> {
+    delete_pages_moving_labels(doc, indices, true)
+}
+
+/// [`delete_pages`], moving the page label ranges with the pages only when `move_labels` is set.
+/// Replace Pages deletes the temporary copies it added at the end and leaves the labels as they were.
+fn delete_pages_moving_labels(doc: &mut Document, indices: &[usize], move_labels: bool) -> Result<(), OrganizeError> {
     let all = walk(doc)?;
     check(indices, all.len())?;
     let keep: Vec<(ObjRef, Dict)> = all.iter().enumerate().filter(|(i, _)| !indices.contains(i)).map(|(_, p)| p.clone()).collect();
@@ -291,7 +297,9 @@ pub fn delete_pages(doc: &mut Document, indices: &[usize]) -> Result<(), Organiz
         return Err(OrganizeError::WouldRemoveAllPages);
     }
     rebuild(doc, &keep)?;
-    labels::drop_deleted_pages(doc, indices)?;
+    if move_labels {
+        labels::drop_deleted_pages(doc, indices)?;
+    }
     // The deleted pages go for good: bookmarks, links and widgets that still point at one would
     // otherwise keep it, with its content, in the saved file. Their form widgets leave the form,
     // and bookmarks and links that went to them lose that destination.
@@ -717,8 +725,9 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
             }
         })?;
     }
-    // Drop the temporary copies (always the last pages now).
-    delete_pages(doc, &(n..n + imported.len()).collect::<Vec<_>>())
+    // Drop the temporary copies (always the last pages now). They never took part in the labels,
+    // so no range moves with them.
+    delete_pages_moving_labels(doc, &(n..n + imported.len()).collect::<Vec<_>>(), false)
 }
 
 /// Insert a blank page of `width × height` points at position `at` (0 = before the first page).
