@@ -83,15 +83,33 @@ pub(crate) fn time_pattern(f: &Field) -> String {
     [&f.picture, &f.display_picture].into_iter().find_map(|p| p.as_deref().and_then(time_letters)).unwrap_or_else(|| CANONICAL_TIME.to_string())
 }
 
+/// The picture clause a time field shows its value in, as scripts read it: its display picture
+/// when that is one this reads, else the picture it is typed in, else the canonical form. It is
+/// the pattern the page draws (see `time_pattern`), as a clause `formatted_value` takes.
+pub(crate) fn time_display_picture(f: &Field) -> String {
+    [&f.display_picture, &f.picture]
+        .into_iter()
+        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
+}
+
 /// Zone following a canonical clock (XFA 3.3 p. 1046). Only one designator is allowed.
 fn valid_zone(zone: &str) -> bool {
     if zone == "Z" {
         return true;
     }
     let Some(offset) = zone.strip_prefix(['+', '-']) else { return false };
-    let Some((hours, rest)) = offset.split_at_checked(2) else { return false };
-    let pair = |s: &str, max: &str| s.len() == 2 && s.bytes().all(|b| b.is_ascii_digit()) && s <= max;
-    pair(hours, "23") && (rest.is_empty() || pair(rest.strip_prefix(':').unwrap_or(rest), "59"))
+    // Digits only, with at most one colon between hours and minutes.
+    let digits = match offset.split_once(':') {
+        Some((h, m)) if h.len() == 2 && m.len() == 2 => format!("{h}{m}"),
+        Some(_) => return false,
+        None => offset.to_string(),
+    };
+    if !matches!(digits.len(), 2 | 4) || !digits.bytes().all(|b| b.is_ascii_digit()) {
+        return false;
+    }
+    let (hours, minutes) = digits.split_at(2);
+    hours <= "23" && (minutes.is_empty() || minutes <= "59")
 }
 
 /// A canonical time (`HH:MM:SS`, `HH:MM`, `HH`, their basic forms `HHMMSS` and `HHMM`) as
