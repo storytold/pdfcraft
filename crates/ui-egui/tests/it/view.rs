@@ -141,6 +141,19 @@ fn pages_sidebar_select_all_keeps_current_page_and_keyboard_scope() {
     assert!(h.state().views[0].selected.items.is_empty(), "selection remains document-local");
 }
 
+/// In Two-up, the thumbnails panel's down arrow steps a whole spread (2 pages), like the main view,
+/// not one page: pressing down from page 0 lands on page 2, the start of the next spread.
+#[test]
+fn pages_sidebar_down_steps_a_spread_in_two_up() {
+    use egui_kittest::kittest::Queryable;
+    let mut h = harness(&[("layout", "two-up"), ("zoom", "50"), ("panel", "pages")]);
+    h.get_by_label("Page 1").click();
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].current(), 0);
+    sidebar_key(&mut h, Key::ArrowDown, Modifiers::NONE);
+    assert_eq!(h.state().views[0].current(), 2, "down steps a whole spread in two-up");
+}
+
 /// Two pages of different sizes: 300×400 then 600×300.
 const MIXED: &[u8] = b"%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj

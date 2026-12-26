@@ -41,8 +41,17 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let source = crate::canvas::pictures::DocPages::new(&app.session, id).rotated(view.view.rotation);
     let before = view.thumbnail_zoom();
     let mut zoom = f64::from(before);
-    let current = view.current();
     let grid_id = crate::canvas::organize::pages_panel_grid_id(view);
+    // The up/down arrows step by the view's spread (2 pages in Two-up), like the main view: take the move before
+    // the grid's one-item step and turn the page instead; the reveal below moves the grid's lead to the new page.
+    let mut intents = craft::ui::runtime::keys::intents_of(ui.ctx(), Some(grid_id), false);
+    if let Some((mv, _)) =
+        intents.take_move_where(|mv, mods| matches!(mv, craft::behavior::NavMove::Up | craft::behavior::NavMove::Down) && !mods.extend)
+    {
+        view.step_page(mv == craft::behavior::NavMove::Down);
+    }
+    craft::ui::runtime::keys::settle(ui.ctx(), Some(grid_id), &intents);
+    let current = view.current();
     let dragging = craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<usize>>(ui.ctx()).is_some_and(|drag| drag.list == grid_id);
     // A view rotation turns the cards, which moves the rows, so it brings the current page back into view like a zoom.
     let turned = view.panel_followed != Some(current) || view.panel_zoom_followed != before || view.panel_rotation_followed != view.view.rotation;
