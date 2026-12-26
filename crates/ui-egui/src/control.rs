@@ -30,6 +30,7 @@
 //! - `ui.quit {}`: normal native exit, or `quitting: false, needs_confirmation: true` and the
 //!   existing save prompt when any document has unsaved edits or typing. No discard parameter.
 //! - `ui.command {id}`: run a registry command (as the menu would). `ui.commands` lists them.
+//! - `ui.graphics`: the plain-text report from Help ▸ Graphics diagnostics, without document details.
 //! - `ui.set {key, value}`: view options (`--page`, `--zoom`, …), plus persistent preferences.
 //!   `select` accepts physical page numbers and ranges such as `1,12,16-18`; blank clears the
 //!   explicit selection. `ui.state.active.selected_pages` reports it.

@@ -456,6 +456,7 @@ fn main() -> eframe::Result {
     let frame_for = |renderer| compatibility_frame::frame_for(windows_build, renderer, title_bar, craft::window::policy::Backend::from_env());
     let (frame, requires_native_frame) = frame_for(first);
     let mut launch = Launch {
+        renderer_choice: choice,
         startup_time,
         files,
         options,
@@ -534,6 +535,42 @@ fn renderer_choice(value: Option<&str>) -> RendererChoice {
         Some("wgpu") => RendererChoice::Wgpu,
         Some("gl" | "opengl" | "glow") => RendererChoice::Gl,
         _ => RendererChoice::Auto,
+    }
+}
+
+/// Report the renderer that actually started. Only the names of environment switches
+/// are needed, and a fallback does not copy the driver's error text into the report.
+fn graphics_details(
+    choice: RendererChoice,
+    active: Option<&eframe::wgpu::AdapterInfo>,
+    adapters: impl Iterator<Item = eframe::wgpu::AdapterInfo>,
+) -> pdfcraft_ui_egui::GraphicsDetails {
+    use eframe::wgpu::DeviceType;
+    let selection = match (choice, active) {
+        (RendererChoice::Auto, Some(_)) => "Automatic selection",
+        (RendererChoice::Auto, None) => "OpenGL fallback after wgpu failed to start",
+        (RendererChoice::Gl | RendererChoice::Wgpu, _) => "Selected by PDFCRAFT_RENDERER",
+    };
+    let software = active.and_then(|a| match a.device_type {
+        DeviceType::Cpu => Some(true),
+        DeviceType::DiscreteGpu | DeviceType::IntegratedGpu => Some(false),
+        _ => None,
+    });
+    let adapter = active.map(|a| {
+        format!("{} ({:?}, {:?}, vendor {:04x}) · {} {}", a.name, a.backend, a.device_type, a.vendor, a.driver, a.driver_info).trim_end().to_owned()
+    });
+    let adapters = adapters.map(|a| format!("{} ({:?}, {:?})", a.name, a.backend, a.device_type)).collect();
+    let overrides = ["WGPU_BACKEND", "WGPU_POWER_PREF", "WGPU_VALIDATION_INDIRECT_CALL", "WGPU_DX12_PRESENTATION_SYSTEM"]
+        .into_iter()
+        .filter(|name| std::env::var_os(name).is_some())
+        .collect();
+    pdfcraft_ui_egui::GraphicsDetails {
+        renderer: if active.is_some() { "wgpu" } else { "OpenGL (glow)" },
+        selection,
+        software,
+        adapter,
+        adapters,
+        overrides,
     }
 }
 
@@ -630,6 +667,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer) -> eframe::Nativ
 /// What the command line asked for, kept so a second run (with OpenGL) can start the same way.
 #[derive(Clone)]
 struct Launch {
+    renderer_choice: RendererChoice,
     startup_time: std::time::Instant,
     files: Vec<String>,
     options: Vec<(String, String)>,
@@ -734,6 +772,7 @@ fn app_creator<'a>(
     #[cfg(target_os = "macos")] apple_events: &'a apple_events::AppleEvents,
 ) -> eframe::AppCreator<'a> {
     let Launch {
+        renderer_choice,
         startup_time,
         files,
         options,
@@ -845,6 +884,7 @@ fn app_creator<'a>(
         app.build_version = Some(built_version().to_owned());
         if let Some(state) = &cc.wgpu_render_state {
             let adapter = state.adapter.get_info();
+            app.graphics_details = Some(graphics_details(renderer_choice, Some(&adapter), state.available_adapters.iter().map(|a| a.get_info())));
             let max_texture_dimension_2d = state.device.limits().max_texture_dimension_2d;
             log::info!(
                 "renderer: wgpu; adapter: {} ({:?}, {:?}); max_texture_dimension_2d: {max_texture_dimension_2d}",
@@ -862,6 +902,7 @@ fn app_creator<'a>(
             notify_software_renderer(&mut app, adapter.device_type);
         } else {
             app.renderer = Some("OpenGL (glow)".to_owned());
+            app.graphics_details = Some(graphics_details(renderer_choice, None, std::iter::empty()));
             log::info!("renderer: OpenGL (glow)");
         }
         // A portable marker whose data folder can't be written (#157): say where settings went.

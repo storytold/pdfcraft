@@ -117,6 +117,24 @@ fn fixture(n: usize) -> Vec<u8> {
     out
 }
 
+#[test]
+fn graphics_report_matches_the_copy_action_without_document_details() {
+    let clipboard = crate::support::RecordingClipboard::default();
+    let (mut h, c) = harness_on(crate::support::app_with_clipboard(clipboard.clone()), 1, 1400.0, 1.0);
+    let unknown = ok(&mut h, &c, "ui.graphics", json!({}));
+    assert!(unknown["report"].as_str().unwrap().lines().any(|line| line == "Renderer: Unknown"));
+    h.state_mut().renderer = Some("Test adapter".into());
+    let result = ok(&mut h, &c, "ui.graphics", json!({}));
+    let text = result["report"].as_str().unwrap();
+    assert!(text.contains("Test adapter") && !text.contains("doc.pdf"));
+    ok(&mut h, &c, "ui.command", json!({ "id": "help.graphics" }));
+    h.run_steps(3);
+    h.get_by_label_contains("Test adapter");
+    ok(&mut h, &c, "ui.click", json!({ "label": "Copy report" }));
+    h.run_steps(2);
+    assert_eq!(clipboard.copied().as_deref(), Some(text));
+}
+
 fn harness() -> (Harness<'static, PdfCraftApp>, ControlClient) {
     harness_pages(5)
 }

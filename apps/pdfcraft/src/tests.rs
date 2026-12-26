@@ -95,6 +95,27 @@ fn pick_adapter_takes_a_gpus_opengl_adapter_last_and_an_opengl_only_gpu_over_sof
 }
 
 #[test]
+fn graphics_report_distinguishes_software_and_opengl_fallback() {
+    use super::{RendererChoice, graphics_details};
+    use eframe::wgpu::{AdapterInfo, Backend, DeviceType};
+    let mut adapter = AdapterInfo::new(DeviceType::Cpu, Backend::Vulkan);
+    adapter.name = "Software adapter".into();
+    adapter.driver = "Test driver".into();
+    let gpu = AdapterInfo::new(DeviceType::IntegratedGpu, Backend::Vulkan);
+    let report = graphics_details(RendererChoice::Auto, Some(&adapter), [gpu.clone()].into_iter());
+    assert_eq!(report.software, Some(true));
+    let active = report.adapter.unwrap();
+    assert!(active.contains(&adapter.name) && active.contains(&adapter.driver));
+    assert!(report.adapters.iter().any(|a| a.contains("IntegratedGpu")));
+    assert_eq!(graphics_details(RendererChoice::Wgpu, Some(&gpu), std::iter::empty()).software, Some(false));
+    let fallback = graphics_details(RendererChoice::Auto, None, std::iter::empty());
+    let chosen = graphics_details(RendererChoice::Gl, None, std::iter::empty());
+    assert_eq!(fallback.renderer, chosen.renderer);
+    assert_ne!(fallback.selection, chosen.selection);
+    assert!(fallback.adapter.is_none() && fallback.software.is_none());
+}
+
+#[test]
 fn opengl_is_the_fallback_unless_a_renderer_was_chosen() {
     use super::{RendererChoice, native_options, renderer_choice, retry_with_gl};
     assert_eq!(renderer_choice(None), RendererChoice::Auto);

@@ -81,6 +81,7 @@ pub use canvas::DocView;
 /// 1440-wide screen at 150 % scaling, the tightest common half-screen split on Windows; the mode
 /// bar, tab strip and notice bars adapt below the old 820 minimum (#1913).
 pub const MIN_WINDOW_SIZE: [f32; 2] = [480.0, 520.0];
+pub use dialogs::graphics::GraphicsDetails;
 pub use dialogs::properties::PropsTab;
 pub use editing::SaveTarget;
 pub use files::{ExtractOptions, FilePurpose, SplitPlan};
@@ -886,6 +887,8 @@ pub struct PdfCraftApp {
     /// What draws the window, for the About window's Copy button (`GPU, name (backend, type)`); the host
     /// sets it once the graphics are up, and a headless run leaves it unknown.
     pub renderer: Option<String>,
+    /// What the host learned at renderer startup, without probing drivers again.
+    pub graphics_details: Option<GraphicsDetails>,
     /// The commit and the UTC build date (`YYYY-MM-DD`) this build records, for the same button; the host sets
     /// them (the engine can't read them without being rebuilt on every commit), and a build that records none
     /// leaves them out.
