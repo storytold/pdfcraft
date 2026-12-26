@@ -86,6 +86,10 @@ fn invalid_batch_arguments_and_outside_paths_write_nothing() {
         json!({"steps":["optimize","convert"]}),
         json!({"steps":[]}),
         json!({"steps":["nope"]}),
+        json!({"steps":["redact"]}),
+        json!({"steps":["redact"],"redact_pattern":"unknown"}),
+        json!({"steps":["redact","optimize"],"redact_pattern":"email"}),
+        json!({"redact_pattern":"email"}),
         json!({"recursive":"yes"}),
         json!({"paths":[]}),
         json!({"paths":["input","../outside"]}),
@@ -295,4 +299,48 @@ fn dry_run_planned_files_are_not_counted_as_skipped() {
             assert!(!dir.path().join("out/a.pdf").exists(), "dry run writes nothing: {report}");
         }
     }
+}
+
+#[test]
+fn batch_redacts_patterns_in_copies_and_refuses_unmatched_files() {
+    let dir = tempfile::tempdir().unwrap();
+    let input = dir.path().join("input");
+    std::fs::create_dir(&input).unwrap();
+    let original = Session::new().create_from_text("Mail", "Contact someone@example.com or other@example.org").unwrap();
+    for file in ["a.pdf", "b.pdf"] {
+        std::fs::write(input.join(file), &*original).unwrap();
+    }
+    std::fs::write(input.join("none.pdf"), pdf()).unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let args = json!({"paths":["input"],"steps":["redact"],"redact_pattern":"email","out_dir":"out"});
+    let report = result(&mut auto, args);
+    assert_eq!(report["completed"], 2, "{report}");
+    assert_eq!(report["failed"], 1);
+    assert_eq!(report["files"][0]["steps"][0]["applied"], 2);
+    assert!(!report.to_string().contains("example."));
+    assert!(!dir.path().join("out/none.pdf").exists());
+    assert!(auto.session().docs().is_empty());
+    for file in ["a.pdf", "b.pdf"] {
+        assert_eq!(std::fs::read(input.join(file)).unwrap(), *original);
+        let Content::Json(open) = auto.call("doc_open", &json!({"path":format!("out/{file}")})).unwrap().remove(0) else { panic!() };
+        let Content::Json(text) = auto.call("text_extract", &json!({"doc":open["doc"]})).unwrap().remove(0) else { panic!() };
+        let page = text["pages"][0]["text"].as_str().unwrap();
+        assert!(page.contains("Contact") && !page.contains("someone") && !page.contains("other") && !page.contains("example"), "{page}");
+    }
+}
+
+#[test]
+fn batch_redaction_leaves_unrelated_pending_marks_for_review() {
+    let dir = tempfile::tempdir().unwrap();
+    let mut auto = Automation::new().with_root(dir.path()).unwrap();
+    let original = Session::new().create_from_text("Mail", "Contact someone@example.com").unwrap();
+    std::fs::write(dir.path().join("mail.pdf"), &*original).unwrap();
+    let Content::Json(open) = auto.call("doc_open", &json!({"path":"mail.pdf"})).unwrap().remove(0) else { panic!() };
+    auto.call("redact_mark", &json!({"doc":open["doc"],"find":"Contact"})).unwrap();
+    auto.call("doc_save", &json!({"doc":open["doc"],"path":"pending.pdf"})).unwrap();
+    let report = result(&mut auto, json!({"paths":["pending.pdf"],"steps":["redact"],"redact_pattern":"email","out_dir":"out"}));
+    assert_eq!(report["failed"], 1, "{report}");
+    assert!(report["files"][0]["error"].as_str().unwrap().contains("existing redaction marks"));
+    assert!(!dir.path().join("out/pending.pdf").exists());
+    assert_eq!(auto.session().docs().len(), 1);
 }
