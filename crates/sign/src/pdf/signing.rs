@@ -307,7 +307,8 @@ fn sign_inner(
             if matching.next().is_some() {
                 return Err(SignError::Pdf(format!("more than one signature field is named {n:?}")));
             }
-            if f.signature(&doc).is_some() {
+            // A signature dictionary that can't be read is still the field's signature.
+            if f.signature(&doc).is_some() || f.unreadable_value().is_some() {
                 return Err(SignError::Pdf(format!("the field {:?} is already signed", f.name)));
             }
             if f.read_only() {
