@@ -5759,6 +5759,15 @@ fn editing_existing_text_through_tools() {
     ok(&mut a, "text_edit", json!({ "doc": doc, "page": 3, "paragraph": 1, "width": 50 }));
     let p = &ok(&mut a, "text_paragraphs", json!({ "doc": doc, "page": 3 }))["paragraphs"][0];
     assert_eq!(p["lines"].as_array().map(Vec::len), Some(2), "{p}");
+    // #10760: as displayed, however the page is turned.
+    for quarter in 1..4 {
+        ok(&mut a, "page_rotate", json!({ "doc": doc, "pages": [3], "degrees": 90 }));
+        let listed = |a: &mut Automation| rect(&ok(a, "text_paragraphs", json!({ "doc": doc, "page": 3 }))["paragraphs"][0]);
+        let before = listed(&mut a);
+        ok(&mut a, "text_edit", json!({ "doc": doc, "page": 3, "paragraph": 1, "dx": 15, "dy": -10 }));
+        let after = listed(&mut a);
+        assert!((after[0] - before[0] - 15.0).abs() < 0.5 && (after[1] - before[1] - 10.0).abs() < 0.5, "turned {quarter}: {before:?} → {after:?}");
+    }
 }
 
 /// Format text ▸ Superscript and Subscript without the GUI: a range, then back again over a space

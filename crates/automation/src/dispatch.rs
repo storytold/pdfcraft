@@ -687,7 +687,9 @@ impl Automation {
                 };
                 let (dx, dy) = (a.opt_num("dx")?, a.opt_num("dy")?);
                 if dx.is_some() || dy.is_some() {
-                    style.offset = Some([dx.unwrap_or(0.0), dy.unwrap_or(0.0)]);
+                    // Right and up on the displayed page → a move in user space.
+                    let offset = [dx.unwrap_or(0.0), -dy.unwrap_or(0.0)];
+                    style.offset = Some(self.doc(&a)?.object_move_offset(page, offset).map_err(failed)?);
                 }
                 if let Some(f) = a.opt_str("font")? {
                     let family = match f {
@@ -707,7 +709,7 @@ impl Automation {
                 if let Some(aligns) = content::opt_aligns(&a)? {
                     style.aligns = aligns;
                 }
-                // Where the paragraph is drawn after the edit: moved by dx, dy (up is +dy).
+                // Where the paragraph is drawn after the edit: moved by dx, dy.
                 let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
                 let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
                 let wanted: String = text.split_whitespace().collect();
