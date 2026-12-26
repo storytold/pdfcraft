@@ -1253,6 +1253,20 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
+        let console = target.is_none() && event_name.is_none() && !opening;
+        let result = self
+            .check_console_changes(id, console, &states, &o)
+            .and_then(|()| self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields)));
+        if discard || result.is_err() {
+            self.invalidate_javascript(id);
+        }
+        result
+    }
+
+    fn check_console_changes(&self, id: DocId, console: bool, states: &[pdfcraft_js::FieldState], o: &Outcome) -> Result<(), EditError> {
+        if !console || o.execution_refused {
+            return Ok(());
+        }
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
         // items or actions) is a change to the form (Table 22, bit 4).
@@ -1297,21 +1311,15 @@ impl Session {
                 || options.is_some()
                 || !actions.is_empty()
         };
-        let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
         let fill_only = {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;
             doc.allows_form_filling() && !doc.allows_modification()
         };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
-            Err(EditError::NotPermitted("changes to the document"))
-        } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
-        };
-        if discard || result.is_err() {
-            self.invalidate_javascript(id);
+        if fill_only && changes(states, &o.changed, &o.formatted).iter().any(properties) {
+            return Err(EditError::NotPermitted("changes to the document"));
         }
-        result
+        Ok(())
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.
@@ -1912,6 +1920,7 @@ pub struct PendingScript {
     pub id: DocId,
     /// A link action's: a failed one commits nothing.
     link: bool,
+    console: bool,
     generation: u64,
     runtime: Runtime,
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
@@ -1980,6 +1989,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: false,
+            console: target.is_none(),
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2006,6 +2016,7 @@ impl Session {
         let pending = PendingScript {
             id,
             link: false,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states: Default::default(),
@@ -2049,6 +2060,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: true,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2113,7 +2125,9 @@ impl Session {
             self.keep_read_only_link_requests(p.id, &p.states, &mut out);
         }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
+        let result = self
+            .check_console_changes(p.id, p.console, &p.states, &out)
+            .and_then(|()| self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages));
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }

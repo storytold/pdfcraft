@@ -16310,6 +16310,13 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').doNotScroll = true;", None).map(|_| ()), refused);
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().has(pdfcraft_forms::flags::DO_NOT_SCROLL));
+    #[cfg(not(target_arch = "wasm32"))]
+    {
+        let pending = s.start_javascript(id, "getField('total').doNotScroll = true;", None).unwrap();
+        let crate::js::InteractiveEvent::Complete(out) = pending.receiver.recv().unwrap() else { panic!("expected completion") };
+        assert_eq!(s.finish_javascript(pending, out).map(|_| ()), refused);
+        assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().has(pdfcraft_forms::flags::DO_NOT_SCROLL));
+    }
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);

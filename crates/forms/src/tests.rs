@@ -674,6 +674,14 @@ fn the_field_tree_is_read_with_inheritance() {
 }
 
 #[test]
+fn invalid_scroll_flag_rejects_the_whole_script_change() {
+    let mut doc = fixture();
+    let changes = ["name", "agree"].map(|name| FieldChange { name: name.into(), do_not_scroll: Some(true), ..Default::default() });
+    assert!(apply_script_changes(&mut doc, &changes, &mut NoScripts).is_err());
+    assert!(!field(&fields(&doc), "name").has(flags::DO_NOT_SCROLL));
+}
+
+#[test]
 fn script_scroll_flag_overrides_inherited_flags_without_losing_other_bits() {
     let mut doc = fixture();
     let parent = pdfcraft_cos::ObjRef::new(15, 0);
