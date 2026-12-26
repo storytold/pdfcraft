@@ -711,8 +711,9 @@ impl Scripts for JsRunner {
             self.refused = Some(o.error.clone().unwrap_or_else(|| "form script exceeded its execution budget".into()));
         }
         if o.error.is_some() || o.reset_limit_exceeded || o.calculation_limit_exceeded {
-            // As in Acrobat, a failing script leaves the value alone (the error goes to the console).
-            return unchanged();
+            // The console keeps the script error. If a mixed validation script cannot
+            // run, preserve the native check that also applies with JavaScript off.
+            return pdfcraft_forms::NoScripts.run(event, script, target, value, fields, doc);
         }
         // The edit's later scripts read the field highlight this one set.
         if let Some(on) = last_highlight(&o.requests) {

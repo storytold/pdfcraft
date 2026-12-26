@@ -7537,6 +7537,21 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn mixed_validation_keeps_the_native_range_when_the_helper_is_unavailable() {
+    let script = "AFRange_Validate(true, 0, true, 100); if (event.value == 13) event.rc = false;";
+    for enabled in [true, false] {
+        let mut s = Session::new();
+        s.set_javascript(enabled);
+        let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+        s.apply(id, Edit::SetFieldScript { name: "qty".into(), event: "validate".into(), script: Some(script.into()) }).unwrap();
+        let change = |text: &str| Edit::SetFieldValue { name: "qty".into(), value: FieldValue::Text(text.into()) };
+        s.apply(id, change("100")).unwrap();
+        assert!(s.apply(id, change("101")).is_err());
+        assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value, ["100"]);
+    }
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]

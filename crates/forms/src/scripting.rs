@@ -110,9 +110,14 @@ pub trait Scripts {
 pub struct NoScripts;
 
 impl Scripts for NoScripts {
-    /// Provide the no-JavaScript fallback: accept the current field value without additional script mutations.
-    fn run(&mut self, _: FieldEvent, _: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
-        ScriptResult { rc: true, value: value.to_string(), value_set: false, changes: Vec::new(), message: None }
+    /// Keep the native range check when a mixed validation script cannot run.
+    fn run(&mut self, event: FieldEvent, script: &str, _: &Field, value: &str, _: &[Field], _: &Document) -> ScriptResult {
+        let message = if event == FieldEvent::Validate {
+            crate::af::parse_validate(script).and_then(|rule| crate::af::validate(&rule, value).err())
+        } else {
+            None
+        };
+        ScriptResult { rc: message.is_none(), value: value.to_string(), value_set: false, changes: Vec::new(), message }
     }
 }
 
