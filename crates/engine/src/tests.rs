@@ -15429,6 +15429,65 @@ fn test_added_image_transform_reflections_with_rotation() {
     }
 }
 
+/// The colours page 0 shows at the centres of the four quadrants of the box its coloured pixels
+/// cover (top left, top right, bottom left, bottom right), read from a render of the page as
+/// displayed. Black and grey, as of the page's own text, are left out of the box.
+fn shown_quadrants(s: &Session, id: DocId) -> [[u8; 3]; 4] {
+    let doc = s.get(id).unwrap();
+    let mut r = pdfcraft_render::PageRenderer::new(doc.bytes.clone(), Default::default());
+    let out = r.render(pdfcraft_render::RenderRequest { page: 0, scale: 1.0, ..Default::default() });
+    let at = |x: u32, y: u32| {
+        let i = ((y * out.width + x) * 4) as usize;
+        [out.rgba[i], out.rgba[i + 1], out.rgba[i + 2]]
+    };
+    let inked: Vec<(u32, u32)> = (0..out.height)
+        .flat_map(|y| (0..out.width).map(move |x| (x, y)))
+        .filter(|&(x, y)| {
+            let c = at(x, y);
+            c.iter().any(|&v| v < 128) && c.iter().any(|&v| v >= 128)
+        })
+        .collect();
+    let (x0, x1) = (inked.iter().map(|p| p.0).min().unwrap(), inked.iter().map(|p| p.0).max().unwrap());
+    let (y0, y1) = (inked.iter().map(|p| p.1).min().unwrap(), inked.iter().map(|p| p.1).max().unwrap());
+    let (left, right) = (x0 + (x1 - x0) / 4, x1 - (x1 - x0) / 4);
+    let (top, bottom) = (y0 + (y1 - y0) / 4, y1 - (y1 - y0) / 4);
+    [at(left, top), at(right, top), at(left, bottom), at(right, bottom)]
+}
+
+/// #9941: Flip horizontally swaps what the image shows left and right on screen, and Flip
+/// vertically what it shows top and bottom, also when the page was turned after the image was
+/// added (the image is then drawn for the view it was first drawn for), and when the image was
+/// itself turned a quarter before that.
+#[test]
+fn flipping_an_added_image_on_a_page_turned_after_it_was_added_flips_it_as_shown() {
+    for image_quarters in [0, 1] {
+        for degrees in [90, 180, 270] {
+            for horizontal in [true, false] {
+                let label = format!("image turned {image_quarters}, page turned {degrees}, horizontal {horizontal}");
+                let (mut s, id) = session_with(1);
+                s.apply(id, Edit::AddImage { page: 0, rect: Some([50.0, 100.0, 150.0, 200.0]), name: "img.png".into(), bytes: quadrant_png() })
+                    .unwrap();
+                if image_quarters != 0 {
+                    s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Rotate(image_quarters) }).unwrap();
+                }
+                s.apply(id, Edit::RotatePages { pages: vec![0], degrees }).unwrap();
+                let before = shown_quadrants(&s, id);
+                assert!((0..4).all(|i| (i + 1..4).all(|j| before[i] != before[j])), "{label}: four colours before the flip: {before:?}");
+
+                // `Flip` names a PDF user-space axis: the image panel and the automation tool turn
+                // the displayed axis into it the same way.
+                let user_horizontal = horizontal ^ (degrees % 180 == 90);
+                s.apply(id, Edit::EditPageImage { page: 0, index: 0, change: ImageEdit::Flip { horizontal: user_horizontal } }).unwrap();
+                let cos = pdfcraft_cos::Document::open(s.get(id).unwrap().bytes.clone()).unwrap();
+                assert_eq!(pdfcraft_edit::list_added(&cos).len(), 1, "{label}: the image stays an added item");
+                let [tl, tr, bl, br] = before;
+                let expected = if horizontal { [tr, tl, br, bl] } else { [bl, br, tl, tr] };
+                assert_eq!(shown_quadrants(&s, id), expected, "{label}: flipped along the other axis");
+            }
+        }
+    }
+}
+
 /// ISO 32000-2 Table 192, 12.7.5.2.3 and Table 228 (Comb): a check box, a push button, a comb
 /// field the file leaves to the viewer. The page as displayed and printed as an image shows the
 /// check box's caption symbol in its text colour, the button's grey face and the comb's cells in

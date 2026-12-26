@@ -83,8 +83,8 @@ pub use rename_ink::{InkRenamed, MAX_INK_NAME, ink_name_bytes, ink_rename_refusa
 pub use spots_to_process::{SpotRefusal, SpotsConverted, convert_spots_to_process, spot_selection_refusal};
 pub mod added;
 pub use added::{
-    Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, first_undrawable, isolate_content,
-    list_added, scan_markers, update_content,
+    Added, AddedImage, AddedText, Align, Content, Family, Ink, MarkerScan, add_content, delete_content, drawn_quarter_turned, first_undrawable,
+    isolate_content, list_added, scan_markers, update_content,
 };
 
 mod apply;
