@@ -941,7 +941,7 @@ impl Session {
         }
         doc.info = info;
         doc.config.print_layers = print_preview_layers(Some(&editor.cos), &doc.info.layers);
-        doc.fonts_stale = false;
+        doc.fonts_stale = true;
         let mut form = pdfcraft_forms::fields(&editor.cos);
         xfa::mark_script_buttons(&editor.cos, &mut form);
         doc.form = Arc::new(form);

@@ -1231,6 +1231,40 @@ fn an_annotation_reached_through_a_reference_chain_is_listed_once() {
     }
 }
 
+/// The font list reads the form XObjects pages draw, and the forms inside them: a form's own font
+/// was missing, and a page whose text is all in a form was said to use no font. The forms here name
+/// each other, and the second page inherits the resources that name its form.
+#[test]
+fn fonts_used_only_inside_form_xobjects_are_listed() {
+    let form = |resources: &str| format!("<< /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream");
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 5 0 R /Im 11 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        form("/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
+        form("/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
+        form("/Font << /F 10 0 R >>"),
+        font("OuterSans"),
+        font("NestedSans"),
+        font("InheritedSans"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        assert!(fonts.is_empty(), "opening a file does not look for forms: {fonts:?}");
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["InheritedSans", "NestedSans", "OuterSans"]);
+        assert!(fonts.iter().all(|f| !f.embedded));
+    }
+    assert!(!lazy.holds((11, 0)), "the image's data is not copied to find out that it is no form");
+}
+
 /// Comments list their `/C` as pdfcraft-annot draws and lists it: four entries with a null are
 /// CMYK with the null as 0, one entry is grey, a reference among four entries is unreadable,
 /// three numbers (some by reference) are RGB, and a text box keeps its three-number `/C`.
