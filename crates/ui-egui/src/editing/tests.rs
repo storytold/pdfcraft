@@ -583,6 +583,55 @@ fn recolouring_print_ink_text_in_its_box_drops_the_ink_without_an_empty_step() {
     assert!(finished.is_none(), "an empty Undo step: {finished:?}");
 }
 
+/// Two pages can list one comment array: deleting on one takes the comment off both, so both are drawn again and an
+/// unsaved reply on the other page doesn't move to another comment. Pages with lists of their own keep both.
+#[test]
+fn deleting_comments_reaches_only_the_pages_that_share_their_list() {
+    use pdfcraft_engine::Edit;
+    let one = Edit::DeleteAnnotation { page: 0, index: 0 };
+    let two = Edit::DeleteAnnotations { targets: vec![(0, 0), (0, 1)] };
+    for (shared, edit, left) in [(true, &one, 2), (true, &two, 1), (false, &one, 2), (false, &two, 1)] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "two.pdf", None, two_pages_of_comments(shared)).unwrap();
+        for key in [(0, 2), (1, 0)] {
+            app.views[0].session.comments.popup_drafts.entry(key).or_default();
+        }
+        let drawn = |app: &crate::PdfCraftApp| [0, 1].map(|page| app.views[0].revisions.of(page));
+        let before = drawn(&app);
+        assert!(app.apply_edit(&ctx, edit.clone()));
+        let info = &app.session.get(app.views[0].id).unwrap().info;
+        assert_eq!([0, 1].map(|page| info.annotations.iter().filter(|a| a.page == page).count()), [left, if shared { left } else { 3 }]);
+        let after = drawn(&app);
+        assert_eq!([0, 1].map(|page| before[page] != after[page]), [true, shared], "shared: {shared}, {edit:?}");
+        let drafts = app.views[0].session.comments.popup_keys();
+        assert_eq!(drafts, if shared { vec![(0, left - 1)] } else { vec![(0, left - 1), (1, 0)] }, "shared: {shared}, {edit:?}");
+    }
+}
+
+/// Two pages with three notes each: the same ones for both, or each its own.
+fn two_pages_of_comments(shared: bool) -> Vec<u8> {
+    let list = |first: usize| format!("[{} 0 R {} 0 R {} 0 R]", first, first + 1, first + 2);
+    let mut file = format!(
+        "%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /Annots 5 0 R >> endobj
+4 0 obj << /Type /Page /Parent 2 0 R /Annots {} 0 R >> endobj
+5 0 obj {} endobj
+6 0 obj {} endobj
+",
+        if shared { 5 } else { 6 },
+        list(7),
+        list(10)
+    );
+    for n in 7..13 {
+        let y = 20 * n;
+        file += &format!("{n} 0 obj << /Type /Annot /Subtype /Text /Rect [20 {y} 40 {}] /Contents (note {n}) >> endobj\n", y + 20);
+    }
+    (file + "trailer << /Root 1 0 R >>\n%%EOF").into_bytes()
+}
+
 /// One page with a text field `qty` (value 4) whose validate action (ISO 32000-2 Table 199
 /// `/V`) rejects anything over 100.
 fn validated_form() -> Vec<u8> {
@@ -640,30 +689,4 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
     assert!(files.requests().is_empty(), "the queued Save does not run behind the refusal: {:?}", files.requests());
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
-}
-
-/// Two pages can list one comment array: deleting on one takes the comment off both, so both are drawn again.
-#[test]
-fn deleting_comments_redraws_a_page_that_shares_their_list() {
-    let file = "%PDF-1.7
-1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj
-2 0 obj << /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >> endobj
-3 0 obj << /Type /Page /Parent 2 0 R /Annots 5 0 R >> endobj
-4 0 obj << /Type /Page /Parent 2 0 R /Annots 5 0 R >> endobj
-5 0 obj [6 0 R 7 0 R 8 0 R] endobj
-6 0 obj << /Type /Annot /Subtype /Text /Rect [20 20 40 40] /Contents (one) >> endobj
-7 0 obj << /Type /Annot /Subtype /Text /Rect [20 60 40 80] /Contents (two) >> endobj
-8 0 obj << /Type /Annot /Subtype /Text /Rect [20 100 40 120] /Contents (keep) >> endobj
-trailer << /Root 1 0 R >>
-%%EOF";
-    let ctx = egui::Context::default();
-    let mut app = crate::PdfCraftApp::new(&ctx);
-    app.open_bytes(&ctx, "shared.pdf", None, file.as_bytes().to_vec()).unwrap();
-    let before = [0, 1].map(|page| app.views[0].revisions.of(page));
-    assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::DeleteAnnotations { targets: vec![(0, 0), (0, 1)] }));
-    let left: Vec<_> = app.session.get(app.views[0].id).unwrap().info.annotations.iter().map(|a| (a.page, a.contents.as_deref())).collect();
-    assert_eq!(left, [(0, Some("keep")), (1, Some("keep"))]);
-    for (page, before) in before.into_iter().enumerate() {
-        assert_ne!(app.views[0].revisions.of(page), before, "page {page} is drawn again");
-    }
 }

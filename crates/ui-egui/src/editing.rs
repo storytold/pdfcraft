@@ -95,7 +95,7 @@ fn clear_shifted_page_comment_state(view: &mut crate::DocView, shifted_from: usi
 }
 
 /// Keeps the pages (or comment) the user acted on selected, where they now are. `annots_before`
-/// is the page's annotations before a delete or a paste of comments (empty for other edits);
+/// is the annotations before a delete, or the page's before a paste of comments (empty for other edits);
 /// `across_pages`, for markup on a text selection across pages, the page that selection ends on.
 fn select_after_edit(
     view: &mut crate::DocView,
@@ -271,10 +271,8 @@ impl PdfCraftApp {
         let annots_before = match (&edit, self.session.get(id)) {
             // A paste selects what it adds: the page's comments before it are the ones it didn't.
             (Edit::PasteComments { page, .. }, Some(d)) => d.info.annotations.iter().filter(|a| a.page == *page).cloned().collect(),
-            (_, Some(d)) => {
-                let pages: std::collections::BTreeSet<usize> = deleted_comments(&edit).into_iter().map(|(page, _)| page).collect();
-                d.info.annotations.iter().filter(|a| pages.contains(&a.page)).cloned().collect()
-            }
+            // Every page's: a page can share its comment list with one a comment is deleted on.
+            (_, Some(d)) if !deleted_comments(&edit).is_empty() => d.info.annotations.clone(),
             _ => Vec::new(),
         };
         // The comments the pop-ups hold unsaved text or a drag for, to see afterwards whether
@@ -316,13 +314,12 @@ impl PdfCraftApp {
                 let one_page = comment_page(&edit).or_else(|| content_page(&edit));
                 if signatures_before.is_some_and(|before| crate::canvas::signature_states_changed(&before, &doc.signatures)) {
                     signatures_changed_after_edit(ctx, view, &edit, info, &annots_before, form_edit.map(|(_, u)| u), one_page);
+                } else if let Some(pages) = pages_deleted_from(&edit, &annots_before, &info.annotations) {
+                    pages.into_iter().for_each(|page| view.page_changed(page));
+                    comments_changed(view, &edit, &annots_before, info);
                 } else if let Some(page) = one_page {
                     // Comment and content edits change one page: keep every other raster.
                     one_page_changed(view, &edit, page, &annots_before, info);
-                } else if matches!(edit, Edit::DeleteAnnotations { .. }) {
-                    // Every page's raster: one that shares its comment list with a named page lost them too.
-                    comments_changed(view, &edit, &annots_before, info);
-                    view.document_changed(ctx, info);
                 } else if let Some(pages) = annotated_pages(&edit) {
                     // Markup on a selection across pages adds one comment on each of them: those
                     // pages' rasters, then the comments once, however many pages.
@@ -1994,6 +1991,28 @@ fn deleted_comments(edit: &Edit) -> Vec<(usize, usize)> {
         Edit::DeleteAnnotations { targets } => targets.clone(),
         _ => Vec::new(),
     }
+}
+
+/// The pages an edit that deletes comments changes: those it names, and any whose comments changed with them because
+/// both list one `/Annots`. `None` for other edits.
+fn pages_deleted_from(
+    edit: &Edit,
+    before: &[pdfcraft_render::Annotation],
+    after: &[pdfcraft_render::Annotation],
+) -> Option<std::collections::BTreeSet<usize>> {
+    let gone = deleted_comments(edit);
+    if gone.is_empty() {
+        return None;
+    }
+    let listed = |annotations: &[pdfcraft_render::Annotation]| {
+        let mut counts = std::collections::BTreeMap::<usize, usize>::new();
+        annotations.iter().for_each(|a| *counts.entry(a.page).or_default() += 1);
+        counts
+    };
+    let (was, now) = (listed(before), listed(after));
+    // A file just opened lists a shared `/Annots` for one of its pages, and after an edit for each.
+    let changed = was.keys().chain(now.keys()).copied().filter(|page| was.get(page) != now.get(page));
+    Some(gone.iter().map(|(page, _)| *page).chain(changed).collect())
 }
 
 /// `frame_overlays` can group the directly queued placement with a pop-up's edit. Inspect
