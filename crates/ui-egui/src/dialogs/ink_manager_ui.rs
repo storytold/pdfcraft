@@ -152,6 +152,8 @@ const NAME_WIDTH: f32 = 260.0;
 const KIND_WIDTH: f32 = 80.0;
 const ALT_WIDTH: f32 = 130.0;
 const PAGES_WIDTH: f32 = 60.0;
+/// Up to this many inks the dialog sizes to its rows; beyond it the dialog is roomy and the rows scroll.
+const FEW_INKS: usize = 8;
 const ROW_HEIGHT: f32 = 30.0;
 
 fn cell(ui: &mut Ui, width: f32, add: impl FnOnce(&mut Ui)) {
@@ -224,6 +226,8 @@ fn choice(ui: &mut Ui, list: &InkList, name: &str, draft: &mut Draft, editable: 
 impl InkManagerDialog {
     /// The notices above the table, then the table.
     fn body(&mut self, ui: &mut Ui) {
+        let refusal =
+            self.problem().filter(|_| self.blocked.is_none() && !self.draft.choices.is_empty() && self.list.as_ref().is_some_and(|l| l.complete));
         let Self { name, list, blocked, signed, draft, .. } = self;
         Notice::new(
             Tone::Info,
@@ -242,6 +246,9 @@ impl InkManagerDialog {
         }
         if let Some(why) = blocked {
             Notice::new(Tone::Bad, why.clone()).layout(NoticeLayout::Inline).show(ui);
+        }
+        if let Some(why) = refusal {
+            Notice::new(Tone::Bad, why).layout(NoticeLayout::Inline).show(ui);
         }
         Text::new(name.clone()).role(TypeRole::Caption).shade(Shade::Muted).show(ui);
         let Some(list) = list else {
@@ -269,6 +276,12 @@ fn table(ui: &mut Ui, list: &InkList, draft: &mut Draft, editable: bool) {
         heading(ui, PAGES_WIDTH, tl!("Pages"));
         heading(ui, 200.0, tl!("Prints as"));
     });
+    if list.inks.len() <= FEW_INKS {
+        for i in 0..list.inks.len() {
+            row(ui, list, i, draft, editable);
+        }
+        return;
+    }
     egui::ScrollArea::both().id_salt("ink-manager-rows").auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, list.inks.len(), |ui, range| {
         for i in range {
             row(ui, list, i, draft, editable);
@@ -287,10 +300,11 @@ impl StackDialog for InkManagerDialog {
         let problem = self.problem();
         let ok = problem.is_none();
         let mut draft = self.draft.clone();
+        let roomy = self.list.as_ref().is_some_and(|l| l.inks.len() > FEW_INKS);
         let mut form = FormDialog::new(tl!("Ink Manager").to_string(), Bind::bound(&mut draft))
             .ok_label(tl!("Apply").to_string())
             .ok_enabled(ok)
-            .shaped(|d| d.resizable(true).roomy(true));
+            .shaped(|d| d.resizable(true).roomy(roomy));
         if let Some(problem) = problem {
             form = form.ok_reason(problem);
         }

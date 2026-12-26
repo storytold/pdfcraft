@@ -6,8 +6,12 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
 use pdfcraft_ui_egui::PdfCraftApp;
 
+fn pdf_name(n: &str) -> String {
+    n.bytes().map(|b| if b.is_ascii_alphanumeric() { (b as char).to_string() } else { format!("#{b:02X}") }).collect()
+}
+
 fn pdf(spots: &[&str]) -> Vec<u8> {
-    let spaces: String = spots.iter().enumerate().map(|(i, n)| format!("/S{i} [/Separation /{n} /DeviceCMYK 5 0 R] ")).collect();
+    let spaces: String = spots.iter().enumerate().map(|(i, n)| format!("/S{i} [/Separation /{} /DeviceCMYK 5 0 R] ", pdf_name(n))).collect();
     let content: String = (0..spots.len()).map(|i| format!("/S{i} cs 1 scn {} 0 40 40 re f ", i * 50)).collect();
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
