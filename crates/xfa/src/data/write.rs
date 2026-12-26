@@ -106,6 +106,8 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     let mut run: Vec<Want> = Vec::new();
     // Instances queued in this run, by parent and name: asking for more only queues the rest.
     let mut queued: HashMap<(&DataPath, &str), usize> = HashMap::new();
+    // Paths a blank was queued for in this run, whose node a later empty value must keep.
+    let mut blanks: std::collections::HashSet<DataPath> = std::collections::HashSet::new();
     let (mut ensured, mut ensured_bytes, mut capped, mut capped_bytes) = (0usize, 0usize, false, false);
     let flush = |run: &mut Vec<Want>, steps: &mut Vec<Vec<Want>>, removes: &mut Vec<Option<DataPath>>| {
         if !run.is_empty() {
@@ -119,10 +121,13 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
     for op in ops {
         match op {
             DataOp::Value { path, text } if !path.is_empty() => {
-                // An empty value clears an existing node and needs no new one.
-                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false, keep: false });
+                // An empty value clears an existing node and needs no new one, unless a blank
+                // queued before it asked for the node: the later write must not undo that.
+                let keep = text.is_empty() && blanks.contains(path);
+                run.push(Want { som: path_som(path), path: path.clone(), text: text.clone(), ensure: false, keep });
             }
             DataOp::Blank { path } if !path.is_empty() => {
+                blanks.insert(path.clone());
                 // A blank value the packet must hold: the node is wanted though it is empty.
                 run.push(Want { som: path_som(path), path: path.clone(), text: String::new(), ensure: false, keep: true });
             }
@@ -158,6 +163,7 @@ pub fn write_data_ops(doc: &mut Document, ops: &[DataOp], reuse: Option<ObjRef>)
             DataOp::Remove(path) if !path.is_empty() => {
                 flush(&mut run, &mut steps, &mut removes);
                 queued.clear();
+                blanks.clear();
                 steps.push(Vec::new());
                 removes.push(Some(path.clone()));
             }

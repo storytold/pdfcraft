@@ -9712,3 +9712,45 @@ fn a_blank_op_keeps_its_node_in_the_written_data() {
     assert_eq!(data.text_at(&missing), Some(""));
     assert_eq!(data.text_at(&qty), Some(""));
 }
+
+#[test]
+fn a_later_empty_value_keeps_the_node_a_blank_asked_for() {
+    use crate::data::{DataOp, write_data_ops};
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let missing = som_to_path("form[0].page1[0].restored[0]");
+    write_data_ops(&mut doc, &[DataOp::Value { path: som_to_path("form[0].page1[0].qty[0]"), text: "5".into() }], None).unwrap();
+    let ops = [DataOp::Blank { path: missing.clone() }, DataOp::Value { path: missing.clone(), text: String::new() }];
+    write_data_ops(&mut doc, &ops, None).unwrap();
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&missing), Some(""));
+}
+
+#[test]
+fn saved_notes_skip_fields_that_share_a_data_scope_name() {
+    let field = |text: &str| {
+        format!(r#"<field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>{text}</text></value></field>"#)
+    };
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(
+            r#"<area name="a">{}</area><area name="b">{}</area><field name="twin" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P3</text></value></field>
+            <field name="twin" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P4</text></value></field>
+            <field name="alone" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P5</text></value></field>"#,
+            field("P1"),
+            field("P2")
+        ),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <area name="a"><field name="notes"><value><text>N1</text></value></field></area>
+        <area name="b"><field name="notes"><value><text>N2</text></value></field></area>
+        <field name="twin"><value><text>T1</text></value></field>
+        <field name="twin"><value><text>T2</text></value></field>
+        <field name="alone"><value><text>Kept</text></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let shown: Vec<_> = widgets(&form.pages[0]).iter().map(|w| w.value.clone().unwrap_or_default()).collect();
+    assert_eq!(shown, ["P1", "P2", "P3", "P4", "Kept"]);
+}

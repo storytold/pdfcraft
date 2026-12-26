@@ -1423,7 +1423,8 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
             root_sf.common.presence = Presence::parse(Some(p));
         }
         let single = root_sf.occur.max == Some(1) && saved_root.attribute("name").is_none_or(|name| Some(name) == sf.attribute("name"));
-        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"), single);
+        let scope = field_names_in_scope(&root_sf.children, 0);
+        apply_saved_state(&mut root_sf.children, saved_root, 0, sf.attribute("restoreState") == Some("auto"), single, &scope);
     }
     let mut page_roles = Vec::new();
     let root_node = [Node::Subform(Box::new(root_sf.clone()))];
@@ -1578,12 +1579,36 @@ fn saved_note(saved: XmlNode, f: &mut Field) {
     f.value = Value::Text(text.trim().to_string());
 }
 
+/// How many fields of each name `nodes` hold in one data scope: areas are not data scopes, so
+/// the fields of an area count with those around it, and a subform starts a scope of its own.
+fn field_names_in_scope(nodes: &[Node], depth: usize) -> std::collections::HashMap<String, usize> {
+    fn count(nodes: &[Node], depth: usize, out: &mut std::collections::HashMap<String, usize>) {
+        if depth > MAX_DEPTH {
+            return;
+        }
+        for n in nodes {
+            match n {
+                Node::Field(f) => {
+                    if let Some(name) = &f.common.name {
+                        *out.entry(name.clone()).or_insert(0) += 1;
+                    }
+                }
+                Node::Area(a) => count(&a.children, depth + 1, out),
+                _ => {}
+            }
+        }
+    }
+    let mut out = std::collections::HashMap::new();
+    count(nodes, depth, &mut out);
+    out
+}
+
 /// Apply the saved state of a form packet (`saved`: the element matching the container whose
 /// children `nodes` are) to the template: the `presence` and `access` a script gave an object
 /// before the form was saved, which is restored on opening. Objects are matched by
 /// name and position among the same-named; of the instances of a repeating subform only the
 /// first is read, as the template has it once.
-fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool, single: bool) {
+fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: bool, single: bool, scope: &std::collections::HashMap<String, usize>) {
     if depth > MAX_DEPTH {
         return;
     }
@@ -1610,13 +1635,14 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 if let Some(p) = presence {
                     s.common.presence = p;
                 }
-                apply_saved_state(&mut s.children, c, depth + 1, auto, single && !ambiguous && s.occur.max == Some(1));
+                let inner = field_names_in_scope(&s.children, depth + 1);
+                apply_saved_state(&mut s.children, c, depth + 1, auto, single && !ambiguous && s.occur.max == Some(1), &inner);
             }
             Node::Area(a) => {
                 if let Some(p) = presence {
                     a.common.presence = p;
                 }
-                apply_saved_state(&mut a.children, c, depth + 1, auto, single && !ambiguous);
+                apply_saved_state(&mut a.children, c, depth + 1, auto, single && !ambiguous, scope);
             }
             Node::Field(f) => {
                 if let Some(p) = presence {
@@ -1627,7 +1653,9 @@ fn apply_saved_state(nodes: &mut [Node], saved: XmlNode, depth: usize, auto: boo
                 }
                 if auto && c.tag_name().name() == "field" {
                     // A shared template must never copy one record's note to every row.
-                    if single && !ambiguous {
+                    // Fields of one name in a data scope share their data nodes (an area is no scope),
+                    // so a note cleared in one would also blank the others.
+                    if single && !ambiguous && scope.get(name).is_some_and(|n| *n == 1) {
                         saved_note(c, f);
                     }
                     saved_tooltip(c, &mut f.common, &mut f.tooltip);
