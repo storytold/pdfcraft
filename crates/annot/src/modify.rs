@@ -7,8 +7,8 @@ use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
 use super::types::{
-    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NewAnnotation, ReviewState, Rgb,
-    Shape, Style, StyleChange, TextReplacement,
+    BorderShape, FLAG_HIDDEN, FLAG_LOCKED, FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, LineType, Markup, Meta, NewAnnotation, ReviewState,
+    Rgb, Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
 use std::sync::Arc;
@@ -1364,7 +1364,7 @@ fn replace_text_partners(doc: &Document, page: usize, entry: &Object) -> Result<
 /// its caret only.
 fn partner_change(doc: &Document, o: ObjRef, change: &StyleChange) -> StyleChange {
     let caret = annot_dict(doc, o).name(b"Subtype") == Some(b"Caret");
-    StyleChange { color: change.color, opacity: change.opacity, width: change.width.filter(|_| caret), endings: None }
+    StyleChange { color: change.color, opacity: change.opacity, width: change.width.filter(|_| caret), endings: None, line: None }
 }
 
 fn part_unchanged(part: &StyleChange) -> bool {
@@ -1381,9 +1381,12 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
     if !crate::draw::can_draw(doc, d) {
         return Err(AnnotError::Unsupported(subtype));
     }
-    let StyleChange { color, opacity, width, endings } = change;
+    let StyleChange { color, opacity, width, endings, line } = change;
     if color.is_some_and(|c| !finite(&c)) || opacity.is_some_and(|o| !o.is_finite()) || width.is_some_and(|w| !w.is_finite()) {
         return Err(AnnotError::Invalid("invalid style".into()));
+    }
+    if line.is_some() && !crate::info::has_line(&subtype) {
+        return Err(AnnotError::Invalid("this comment has no line to change".into()));
     }
     if let Some(ends) = endings {
         let callout = subtype == "FreeText" && d.contains(b"CL");
@@ -1399,7 +1402,7 @@ fn check_style(doc: &Document, d: &Dict, change: &StyleChange) -> Result<(), Ann
 fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
     check_style(doc, &d, &change)?;
-    let StyleChange { color, opacity, width, endings } = change;
+    let StyleChange { color, opacity, width, endings, line } = change;
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
     let free_text = subtype == "FreeText";
     // The face and size the text is drawn in, which the new colour keeps.
@@ -1413,6 +1416,9 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
     // entries, which a new width keeps.
     let direct = crate::draw::with_direct_values(doc, &d);
     let (old_width, old_bs) = (border_width_of(&direct), direct.get(b"BS").and_then(Object::as_dict).cloned());
+    let old_dash = appearance::dash_lengths(&direct);
+    // Our own patterns follow the weight; another program's dash is kept as it is.
+    let own = old_dash.as_deref().and_then(|dash| LineType::marked(&direct, dash, old_width));
     let regrow = width.filter(|_| typewriter).and_then(|w| {
         let by = w.max(0.0) - if d.contains(b"BS") || d.contains(b"Border") { old_width } else { 0.0 };
         let rect = grow(text_box_of(&d)?, by);
@@ -1436,14 +1442,24 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             let o = o.clamp(0.0, 1.0);
             set_part_keys(d, appearance::PartOpacity { line: o, fill: o, text: o });
         }
-        if let Some(w) = width {
+        if width.is_some() || line.is_some() {
             let old_w = old_width;
-            let w = w.max(0.0);
+            let w = width.unwrap_or(old_w).max(0.0);
             let mut bs = old_bs.unwrap_or_default();
             bs.set(b"W".to_vec(), Object::Real(w));
+            if let Some(line) = line.or(own) {
+                crate::create::set_dash(&mut bs, &line.pattern(w));
+                line.mark(d);
+            } else {
+                d.remove(b"PCLineType");
+                if let Some(dash) = &old_dash {
+                    crate::create::set_dash(&mut bs, dash);
+                }
+            }
             d.set(b"BS".to_vec(), Object::Dict(bs));
             d.remove(b"Border");
-            if d.name(b"Subtype") == Some(b"Ink")
+            if width.is_some()
+                && d.name(b"Subtype") == Some(b"Ink")
                 && let Some(rect) = ink_rect_for_width(d, old_w, w)
             {
                 d.set(b"Rect".to_vec(), num_array(&rect));

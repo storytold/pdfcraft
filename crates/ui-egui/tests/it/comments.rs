@@ -2040,6 +2040,147 @@ fn a_border_set_in_properties_takes_its_opacity_in_the_same_dialog() {
     assert_eq!((p.width, p.opacity), (Some(2.0), 0.5), "the border is on and takes 50 %");
 }
 
+/// The tool bar's line control, for each kind of tool that draws a line: a pen weight and a line type become the tool's,
+/// the selected comment takes them, the next one is drawn with them, and they are remembered. Properties changes them for
+/// one comment. A click on what the control shows counts as well.
+#[test]
+fn a_shape_takes_a_pen_weight_and_a_line_type() {
+    use pdfcraft_engine::LineType;
+    use pdfcraft_ui_egui::comments::CommentTool;
+    for (name, tool) in [("square", CommentTool::Rectangle), ("line", CommentTool::Line), ("ink", CommentTool::Ink)] {
+        let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", name).unwrap());
+        let pick = |h: &mut Harness<'static, PdfCraftApp>, labels: &[&str]| {
+            h.get_by_label("Line thickness").click();
+            h.run_steps(3);
+            for label in labels {
+                h.get_by_label(label).click();
+                h.run_steps(3);
+            }
+            h.key_press(egui::Key::Escape);
+            h.run_steps(3);
+        };
+        let pen = 0.7 * 72.0 / 25.4;
+        let lines = |h: &Harness<'static, PdfCraftApp>| -> Vec<(LineType, bool)> {
+            let s = h.state();
+            let doc = s.session.get(s.views[0].id).unwrap();
+            (0..2).map(|i| doc.comment_props(0, i).unwrap()).map(|p| (p.line.unwrap(), p.width.is_some_and(|w| (w - pen).abs() < 0.01))).collect()
+        };
+        let dotted_by_properties = |h: &mut Harness<'static, PdfCraftApp>| {
+            open_comment_props(h, 0, 0);
+            h.run_steps(2);
+            set_prop(h, "line", FieldValue::from("dotted"));
+            accept_props(h);
+        };
+        drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+        h.state_mut().views[0].session.comments.select_only((0, 0));
+        h.run_steps(2);
+        pick(&mut h, &["0.7", "Dashed"]);
+        let style = h.state().comment_prefs.style(tool);
+        assert!((style.width - pen).abs() < 0.01 && style.line == LineType::Dashed, "{name}: {style:?}");
+        h.set_option("quick", name).unwrap();
+        drag_pt(&mut h, (160.0, 100.0), (220.0, 40.0));
+        assert_eq!(lines(&h), [(LineType::Dashed, true); 2], "{name}: the selected one and the next one");
+        dotted_by_properties(&mut h);
+        assert_eq!(lines(&h), [(LineType::Dotted, true), (LineType::Dashed, true)], "{name}: one comment's own, by Properties");
+        // The control shows the selected comment's own type, so the tool's can be picked for it.
+        h.state_mut().views[0].session.comments.select_only((0, 0));
+        h.run_steps(2);
+        pick(&mut h, &["Dashed"]);
+        assert_eq!(lines(&h), [(LineType::Dashed, true); 2], "{name}: the tool's type");
+        let mut restored = crate::control::new_app();
+        restored.apply_settings(&h.state().settings_snapshot());
+        assert_eq!(restored.comment_prefs.style(tool).line, LineType::Dashed);
+        // What it shows can be picked for every selected comment and the tool.
+        dotted_by_properties(&mut h);
+        let ctx = h.ctx.clone();
+        let thick =
+            pdfcraft_engine::Edit::StyleAnnotation { page: 0, index: 1, color: None, opacity: None, width: Some(5.0), endings: None, line: None };
+        assert!(h.state_mut().apply_edit(&ctx, thick));
+        h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+        h.run_steps(2);
+        assert_eq!(lines(&h), [(LineType::Dotted, true), (LineType::Dashed, false)], "{name}: two that differ");
+        pick(&mut h, &["0.7", "Dotted"]);
+        assert_eq!(lines(&h), [(LineType::Dotted, true); 2], "{name}: both take what the lead has");
+        assert_eq!(h.state().comment_prefs.style(tool).line, LineType::Dotted, "{name}");
+    }
+}
+
+/// Another program's dash shows as Dashed; picking Dashed for it gives it our pattern, once.
+#[test]
+fn a_line_type_picked_replaces_another_programs_dash() {
+    let square =
+        b"/MediaBox [0 0 300 200] /Annots [<< /Type /Annot /Subtype /Square /Rect [40 40 140 100] /C [1 0 0] /BS << /W 2 /S /D /D [1 1.5] >> >>]";
+    let pdf = String::from_utf8(TEXT_FIXTURE.to_vec()).unwrap().replacen("/MediaBox [0 0 300 200]", std::str::from_utf8(square).unwrap(), 1);
+    let mut h = harness_with_bytes(pdf.into_bytes(), |app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    let look = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        let doc = s.session.get(s.views[0].id).unwrap();
+        let p = doc.comment_props(0, 0).unwrap();
+        (p.line, p.foreign_dash, doc.can_undo().is_some())
+    };
+    let dashed = Some(pdfcraft_engine::LineType::Dashed);
+    assert_eq!(look(&h), (dashed, true, false));
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    h.get_by_label("Line thickness").click();
+    h.run_steps(3);
+    h.get_by_label("Dashed").click();
+    h.run_steps(3);
+    assert_eq!(look(&h), (dashed, false, true));
+    undo(&mut h);
+    h.run_steps(2);
+    assert_eq!(look(&h), (dashed, true, false), "one step");
+    // Properties shows it as Custom: left at that it stays, also with another change, and Dashed replaces it.
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    for (key, value, foreign) in [("width", FieldValue::Number(4.0), true), ("line", FieldValue::from("dashed"), false)] {
+        open_comment_props(&mut h, 0, 0);
+        h.run_steps(2);
+        set_prop(&mut h, key, value);
+        accept_props(&mut h);
+        assert_eq!(look(&h), (dashed, foreign, true), "{key}");
+    }
+}
+
+/// Fill & Sign's typed text has no line type in Properties, so one given to a shape selected with it leaves it alone.
+#[test]
+fn a_line_type_for_a_shape_leaves_typed_text_selected_with_it_solid() {
+    use pdfcraft_engine::{Edit, LineType, NewAnnotation, Shape, Style};
+    let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
+    drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+    let ctx = h.ctx.clone();
+    let shape = Shape::Typewriter { rect: [160.0, 40.0, 260.0, 60.0], font_size: 12.0 };
+    let style = Style { width: 1.0, ..Style::default_for(&shape) };
+    let typed = NewAnnotation { page: 0, shape, style, contents: "Typed".into(), author: "Tester".into() };
+    assert!(h.state_mut().apply_edit(&ctx, Edit::AddAnnotation(typed)));
+    h.state_mut().views[0].session.comments.select_keys(&[(0, 0), (0, 1)]);
+    h.run_steps(2);
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    set_prop(&mut h, "line", FieldValue::from("dotted"));
+    accept_props(&mut h);
+    let s = h.state();
+    let doc = s.session.get(s.views[0].id).unwrap();
+    assert_eq!([0, 1].map(|i| doc.comment_props(0, i).unwrap().line), [Some(LineType::Dotted), Some(LineType::Solid)]);
+}
+
+/// The Eraser's thickness is its own size: it has no pen weights and no line type.
+#[test]
+fn the_eraser_has_a_thickness_and_no_line_type() {
+    use pdfcraft_engine::LineType;
+    use pdfcraft_ui_egui::comments::CommentTool;
+    for (tool, line) in [("square", true), ("eraser", false)] {
+        let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", tool).unwrap());
+        h.get_by_label("Line thickness").click();
+        h.run_steps(3);
+        assert_eq!((h.query_by_label("0.7").is_some(), h.query_by_label("Dashed").is_some()), (line, line), "{tool}");
+        assert!(h.query_by_role_and_label(egui::accesskit::Role::Slider, "Line thickness").is_some(), "{tool}");
+    }
+    let mut app = crate::control::new_app();
+    app.comment_prefs.set_line(CommentTool::Eraser, LineType::Dashed);
+    assert_eq!(app.comment_prefs.style(CommentTool::Eraser).line, LineType::Solid);
+}
+
 /// A filled rectangle's line and fill, and a text box's text, border and fill, each take an
 /// opacity of their own in Properties; Make Properties Default carries them into the tool, so
 /// the next rectangle is drawn with a see-through fill and an opaque line.
@@ -3007,6 +3148,7 @@ fn make_current_properties_default() {
             opacity: Some(0.5),
             width: Some(5.0),
             endings: None,
+            line: None,
         },
     );
     h.run_steps(2);
@@ -3193,6 +3335,7 @@ fn an_arrows_default_does_not_restyle_lines() {
             opacity: Some(0.5),
             width: Some(6.0),
             endings: None,
+            line: None,
         },
     );
     h.run_steps(2);
@@ -3899,6 +4042,7 @@ fn a_moved_comment_is_drawn_where_it_goes_before_release() {
             text_opacity: None,
             border_color: None,
             border_shape: pdfcraft_engine::BorderShape::Rectangle,
+            line: pdfcraft_engine::LineType::Solid,
         };
         let ctx_h = h.ctx.clone();
         assert!(h.state_mut().apply_edit(

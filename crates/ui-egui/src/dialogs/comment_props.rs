@@ -52,6 +52,8 @@ pub struct PropsDraft {
 }
 
 const KEY: &str = "comment.properties";
+/// The line type row's value for another program's dash, which any type picked replaces.
+const CUSTOM_DASH: &str = "custom";
 const COLOUR: &str = "comment.props.colour";
 const BORDER: &str = "comment.props.border";
 const FILL: &str = "comment.props.fill";
@@ -109,6 +111,9 @@ fn opening(o: &CommentProps) -> DialogFields {
     if let Some(w) = o.width {
         f.set("width", FieldValue::Number(w));
     }
+    if let Some(line) = o.line {
+        f.set("line", if o.foreign_dash { CUSTOM_DASH } else { line.key() });
+    }
     for (i, ending) in o.endings.iter().flatten().enumerate() {
         f.set(ending_key(i), ending.name());
     }
@@ -146,6 +151,9 @@ pub fn edited(original: &CommentProps, fields: &DialogFields) -> CommentProps {
     }
     if let Some(w) = fields.number("width").filter(|_| e.width.is_some()) {
         e.width = Some(w);
+    }
+    if let Some(line) = text("line").filter(|_| e.line.is_some()).and_then(|name| pdfcraft_engine::LineType::from_key(&name)) {
+        (e.line, e.foreign_dash) = (Some(line), false);
     }
     if let Some(fo) = percent("fill_opacity").filter(|_| e.fill_opacity.is_some()) {
         e.fill_opacity = Some(fo);
@@ -288,6 +296,14 @@ fn comment_props_dialog<'b>(
                 .unit(UnitKind::Points),
         ));
     }
+    if o.line.is_some() {
+        let mut options: Vec<_> =
+            pdfcraft_engine::LineType::ALL.into_iter().map(|l| (l.key().to_string(), crate::comments::line_type_name(l).into())).collect();
+        if o.foreign_dash {
+            options.push((CUSTOM_DASH.to_string(), tl!("Custom").into()));
+        }
+        rows.push(PropertyRow::field(Param::new("line", tl!("Line type"), ParamKind::choice(options, None))));
+    }
     for i in 0..o.endings.as_ref().map_or(0, Vec::len) {
         let options = LineEnding::ALL.into_iter().map(|l| (l.name().to_string(), ending_label(l).into())).collect();
         let label = if i == 0 { tl!("Line ending").to_string() } else { crate::i18n::fmt(tl!("Line ending {n}"), &[("n", &(i + 1).to_string())]) };
@@ -426,6 +442,9 @@ impl PdfCraftApp {
         if let Some(w) = p.width {
             self.comment_prefs.set_width(tool, w);
         }
+        if let Some(line) = p.line {
+            self.comment_prefs.set_line(tool, line);
+        }
         if let Some(size) = p.font_size {
             self.comment_prefs.set_font_size(tool, size);
         }
@@ -444,7 +463,24 @@ impl PdfCraftApp {
             ctx,
             only,
             |_| true,
-            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None },
+            |page, index| Edit::StyleAnnotation { page, index, color: Some(color), opacity: None, width: None, endings: None, line: None },
+        );
+    }
+
+    /// Give the selected comments that `only` picks the line weight `width` (points) and the line type `line`, where
+    /// set, as one undo step: those that are drawn with a line, whose look can change and that aren't locked.
+    pub(crate) fn line_selection(
+        &mut self,
+        ctx: &egui::Context,
+        width: Option<f64>,
+        line: Option<pdfcraft_engine::LineType>,
+        only: impl Fn(&pdfcraft_render::Annotation) -> bool,
+    ) {
+        self.restyle_selection(
+            ctx,
+            only,
+            |c| c.line.is_some() && (width.is_some_and(|w| c.width != Some(w)) || line.is_some_and(|l| c.line != Some(l) || c.foreign_dash)),
+            |page, index| Edit::StyleAnnotation { page, index, color: None, opacity: None, width, endings: None, line },
         );
     }
 
@@ -500,11 +536,19 @@ impl PdfCraftApp {
     pub fn open_comment_props(&mut self, ctx: &egui::Context, page: usize, index: usize) {
         let Some((i, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
-        let Some(p) = doc.comment_props(page, index) else { return };
+        // Fill & Sign's typed text keeps its solid border: its own controls and defaults have no line type.
+        let props = |page: usize, index: usize| {
+            let mut p = doc.comment_props(page, index)?;
+            if doc.info.annotations.iter().any(|a| a.page == page && a.index == index && crate::comments::typed_text(a)) {
+                p.line = None;
+            }
+            Some(p)
+        };
+        let Some(p) = props(page, index) else { return };
         let selection =
             self.views.get(i).map(|v| &v.session.comments).filter(|c| c.is_selected((page, index))).map(|c| c.selection()).unwrap_or_default();
         let others: Vec<(usize, usize, CommentProps)> =
-            selection.into_iter().filter(|k| *k != (page, index)).filter_map(|(pg, ix)| doc.comment_props(pg, ix).map(|c| (pg, ix, c))).collect();
+            selection.into_iter().filter(|k| *k != (page, index)).filter_map(|(pg, ix)| props(pg, ix).map(|c| (pg, ix, c))).collect();
         let me = doc.info.annotations.iter().find(|a| a.page == page && a.index == index && !a.is_reply());
         // Every state change set on it, including a reviewer's later ones, which reply to their
         // earlier (ISO 32000-2 §12.5.6.3).
@@ -629,8 +673,9 @@ fn changes(o: &CommentProps, e: &CommentProps, page: usize, index: usize, t: &Co
     let width = (e.width != o.width).then_some(e.width).flatten().filter(|_| t.width.is_some());
     let endings =
         (e.endings != o.endings).then(|| e.endings.clone()).flatten().filter(|ends| t.endings.as_ref().is_some_and(|own| own.len() == ends.len()));
-    if t.restylable && (color.is_some() || opacity.is_some() || width.is_some() || endings.is_some()) {
-        out.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings });
+    let line = (e.line != o.line || e.foreign_dash != o.foreign_dash).then_some(e.line).flatten().filter(|_| t.line.is_some());
+    if t.restylable && (color.is_some() || opacity.is_some() || width.is_some() || endings.is_some() || line.is_some()) {
+        out.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings, line });
     }
     if t.restylable && t.fillable && e.fill != o.fill {
         out.push(Edit::FillAnnotation { page, index, fill: e.fill });

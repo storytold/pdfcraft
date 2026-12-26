@@ -287,6 +287,12 @@ impl CommentTool {
         self.draws() || self.clicks_points() || matches!(self, Self::TextBox | Self::Callout)
     }
 
+    /// Whether the pen weights and line types apply: tools that make a comment with a line, so not the Eraser, whose
+    /// thickness is its own size.
+    pub fn has_line(self) -> bool {
+        self.has_width() && self.kind().is_some()
+    }
+
     /// Text comments may have no border while retaining visible text or fill.
     fn min_width(self) -> f64 {
         if matches!(self, Self::TextBox | Self::Callout) { 0.0 } else { 0.5 }
@@ -392,6 +398,19 @@ impl Default for CommentPrefs {
     }
 }
 
+/// A line type's name, in the interface language.
+pub(crate) fn line_type_name(line: pdfcraft_engine::LineType) -> &'static str {
+    use pdfcraft_engine::LineType;
+    match line {
+        LineType::Solid => tl!("Solid"),
+        LineType::Dashed => tl!("Dashed"),
+        LineType::Dotted => tl!("Dotted"),
+        LineType::DashDot => tl!("Dash-dot"),
+        LineType::Centre => tl!("Centre line"),
+        LineType::Hidden => tl!("Hidden line"),
+    }
+}
+
 impl CommentPrefs {
     pub fn style(&self, tool: CommentTool) -> Style {
         self.styles.iter().find(|(t, _)| *t == tool).map(|(_, s)| s.clone()).unwrap_or_default()
@@ -412,6 +431,15 @@ impl CommentPrefs {
     pub fn set_width(&mut self, tool: CommentTool, w: f64) {
         if let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool) {
             s.width = if w.is_finite() { w.clamp(tool.min_width(), MAX_LINE_WIDTH) } else { s.width };
+        }
+    }
+
+    /// The tool's line type, where it draws a line.
+    pub fn set_line(&mut self, tool: CommentTool, line: pdfcraft_engine::LineType) {
+        if tool.has_line()
+            && let Some((_, s)) = self.styles.iter_mut().find(|(t, _)| *t == tool)
+        {
+            s.line = line;
         }
     }
 

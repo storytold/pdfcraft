@@ -233,6 +233,7 @@ impl PdfCraftApp {
                     "fill_opacity": s.fill_opacity,
                     "text_opacity": s.text_opacity,
                     "width": s.width,
+                    "line": s.line.key(),
                     "fill": s.fill,
                     "border_color": s.border_color,
                     "border_shape": s.border_shape.name(),
@@ -625,6 +626,9 @@ impl PdfCraftApp {
                 self.comment_prefs.set_part_opacity(tool, e["fill_opacity"].as_f64(), e["text_opacity"].as_f64());
                 if let Some(w) = e["width"].as_f64() {
                     self.comment_prefs.set_width(tool, w);
+                }
+                if let Some(line) = e["line"].as_str().and_then(pdfcraft_engine::LineType::from_key) {
+                    self.comment_prefs.set_line(tool, line);
                 }
                 // `"fill": null` is a saved "no fill", which clears a tool's default fill; a
                 // missing or malformed fill keeps it.

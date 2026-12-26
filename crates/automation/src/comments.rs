@@ -6,7 +6,7 @@
 use std::collections::HashMap;
 
 use pdfcraft_engine::{
-    BorderShape, Edit, LineEnding, Markup, NewAnnotation, NoteIcon, ReviewState, Rgb, Shape, StampGroup, StampKind, Style, SummarySort,
+    BorderShape, Edit, LineEnding, LineType, Markup, NewAnnotation, NoteIcon, ReviewState, Rgb, Shape, StampGroup, StampKind, Style, SummarySort,
 };
 use pdfcraft_render::{Annotation, PageInfo};
 use serde_json::{Value, json};
@@ -240,6 +240,13 @@ impl Automation {
             if !c.is_reply()
                 && let Some(p) = doc.comment_props(c.page, c.index)
             {
+                // A line that isn't solid, and whether its dash is another program's own.
+                if let Some(line) = p.line.filter(|l| *l != LineType::Solid) {
+                    v["line_type"] = json!(line.key());
+                    if p.foreign_dash {
+                        v["custom_dash"] = json!(true);
+                    }
+                }
                 v["opacity"] = json!(p.opacity);
                 if let Some(f) = p.fill_opacity {
                     v["fill_opacity"] = json!(f);
@@ -520,6 +527,22 @@ impl Automation {
         if let Some(w) = a.opt_num("width")? {
             style.width = w.max(0.0);
         }
+        if let Some(line) = line_type(a)? {
+            let drawn = matches!(
+                shape,
+                Shape::Rectangle { .. }
+                    | Shape::Oval { .. }
+                    | Shape::Line { .. }
+                    | Shape::PolyLine { .. }
+                    | Shape::Polygon { .. }
+                    | Shape::Ink { .. }
+                    | Shape::FreehandHighlight { .. }
+            );
+            if !(drawn || texts) {
+                return Err(ToolError::InvalidArgs("line_type is for a comment drawn with a line: a shape, a line, a drawing or a text box".into()));
+            }
+            style.line = line;
+        }
         if let Some(b) = border_shape(a)? {
             if !matches!(shape, Shape::TextBox { .. } | Shape::Typewriter { .. }) {
                 return Err(ToolError::InvalidArgs("border_shape is for a text box or typewriter text".into()));
@@ -793,8 +816,9 @@ impl Automation {
         if let Some(o) = opacity.filter(|&o| !(0.0..=1.0).contains(&o)) {
             return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));
         }
-        if color.is_some() || opacity.is_some() || width.is_some() {
-            edits.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings: None });
+        let line = line_type(a)?;
+        if color.is_some() || opacity.is_some() || width.is_some() || line.is_some() {
+            edits.push(Edit::StyleAnnotation { page, index, color, opacity, width, endings: None, line });
         }
         if let Some(f) = a.opt_str("fill")? {
             let fill = if f.eq_ignore_ascii_case("none") { None } else { Some(parse_color(f)?) };
@@ -962,6 +986,16 @@ impl Automation {
         };
         self.apply(a, edit)
     }
+}
+
+/// `line_type`: one of [`LineType`]'s keys.
+fn line_type(a: &Args) -> Result<Option<LineType>> {
+    a.opt_str("line_type")?
+        .map(|s| {
+            LineType::from_key(s)
+                .ok_or_else(|| ToolError::InvalidArgs(format!("unknown line_type {s:?}: {}", LineType::ALL.map(LineType::key).join(", "))))
+        })
+        .transpose()
 }
 
 /// `border_shape`: `rectangle`, `oval` or `circle`.

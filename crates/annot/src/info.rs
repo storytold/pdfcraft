@@ -3,7 +3,7 @@ use super::draw::set_appearance;
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, drawn_upright, is_fill_sign, page_ref, page_refs};
 use super::modify::{callout_line, callout_text_box, fillable, touch, unlocked};
 use super::text_style;
-use super::types::{BorderShape, FLAG_LOCKED, LineEnding, Meta, NoteIcon, Rgb};
+use super::types::{BorderShape, FLAG_LOCKED, LineEnding, LineType, Meta, NoteIcon, Rgb};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, appearance};
 
 // ── reading ─────────────────────────────────────────────────────────────────────────────────
@@ -303,6 +303,10 @@ pub struct Props {
     pub opacity: f64,
     /// Border / line width, for shapes, lines, drawings and text boxes.
     pub width: Option<f64>,
+    /// The line's pattern, for the same.
+    pub line: Option<LineType>,
+    /// The line is dashed by another program, in its own pattern: `line` says Dashed, and a line type picked replaces it.
+    pub foreign_dash: bool,
     /// Notes only.
     pub icon: Option<NoteIcon>,
     /// `/M`, as written.
@@ -330,6 +334,11 @@ pub struct Props {
     pub text_opacity: Option<f64>,
 }
 
+/// Whether a comment is drawn with a line of a width and a pattern of its own.
+pub(crate) fn has_line(subtype: &str) -> bool {
+    matches!(subtype, "Square" | "Circle" | "Line" | "Ink" | "Polygon" | "PolyLine" | "FreeText")
+}
+
 /// The current properties of the comment at `(page, index)`.
 pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
     let p = page_ref(doc, page).ok()?;
@@ -349,7 +358,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         Some(s) => Some(s.color),
         None => drawn_color(d, b"C"),
     };
-    let width = matches!(subtype.as_str(), "Square" | "Circle" | "Line" | "Ink" | "Polygon" | "PolyLine" | "FreeText").then(|| {
+    let width = has_line(&subtype).then(|| {
         if subtype == "FreeText" {
             appearance::border_width(d)
         } else {
@@ -362,6 +371,8 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
         color,
         opacity: appearance::part_opacity(d).line,
         width,
+        line: has_line(&subtype).then(|| LineType::of(d)),
+        foreign_dash: has_line(&subtype) && LineType::is_foreign(d),
         icon: (subtype == "Text").then(|| d.name(b"Name").and_then(|n| NoteIcon::from_name(&String::from_utf8_lossy(n))).unwrap_or(NoteIcon::Note)),
         modified: text_value(doc, d, b"M"),
         restylable: crate::draw::can_draw(doc, raw),
