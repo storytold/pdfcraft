@@ -92,7 +92,7 @@ pub(crate) fn catalog(mac: bool, windows: bool) -> Result<AppCatalog, CommandDef
         if !spec.icon.is_empty() {
             def = def.with_icon(spec.icon);
         }
-        let mut chords: Vec<Chord> = spec.shortcut_for(mac).and_then(menus::chord).into_iter().collect();
+        let mut chords: Vec<Chord> = menus::command_chord(spec.id, spec.shortcut_for(mac)).into_iter().collect();
         chords.extend(second_chords(spec.id));
         push(def, chords);
     }
