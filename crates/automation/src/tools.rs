@@ -28,6 +28,11 @@ fn doc() -> Value {
     json!({ "type": "integer", "minimum": 1, "description": "Document id from doc_open or doc_list." })
 }
 
+/// A PDF object reference as `[number, generation]`.
+fn obj_ref() -> Value {
+    json!({ "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "[object number, generation]" })
+}
+
 fn pages(what: &str) -> Value {
     json!({ "type": "array", "items": { "type": "integer", "minimum": 1 }, "minItems": 1, "description": format!("1-based page numbers {what}.") })
 }
@@ -368,12 +373,22 @@ pub fn tools() -> Vec<ToolDef> {
         t("page_insert_file", "Insert pages from a file", "Insert pages of another PDF so the first becomes page `at`. Its bookmarks come along, collapsed under one bookmark named after the file, placed among the document's bookmarks where the pages went. Undoable.")
             .cmd("page.insert")
             .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "at": { "type": "integer", "minimum": 1 }, "pages": pages("of the source file (default: all)") }), &["doc", "path", "at"])),
-        t("page_extract", "Extract pages", "Copy pages into a new PDF (links, bookmarks, fields and layers that belong to them come along). separate: true writes each page as its own file into out_dir; delete: true removes the pages from this document afterwards (undoable).")
+        t("page_extract", "Extract pages", "Copy pages into a new PDF with their links, bookmarks, fields and layers. Give pages (1-based, preserving order and repeats) or range (physical pages in typed order, each once), not both, or subset by itself. At least one selector is required. subset all/odd/even filters by physical page number. separate: true writes each page as its own file into out_dir; delete: true removes the pages from this document afterwards (undoable) only when the extracted PDF is written or opened.")
             .cmd("page.extract")
-            .with(schema(
-                json!({ "doc": doc(), "pages": pages("to extract"), "out": save_out.clone(), "open": open.clone(), "separate": { "type": "boolean" }, "out_dir": { "type": "string" }, "delete": { "type": "boolean" } }),
-                &["doc", "pages"],
-            )),
+            .with({
+                // Top-level schema combinators are rejected by some MCP clients. Make the
+                // selection contract explicit in the flat schema; page_extract enforces it.
+                let mut input = schema(
+                    json!({ "doc": doc(),
+                        "pages": pages("to extract instead of range; preserves order and repeats"),
+                        "range": { "type": "string", "minLength": 1, "maxLength": 16384, "description": "Physical page range in typed order, each page once. Use instead of pages." },
+                        "subset": { "type": "string", "enum": ["all", "odd", "even"], "description": "Use alone or as a physical-page filter with pages or range. Required if neither is supplied." },
+                        "out": save_out.clone(), "open": open.clone(), "separate": { "type": "boolean" }, "out_dir": { "type": "string" }, "delete": { "type": "boolean" } }),
+                    &["doc"],
+                );
+                input["description"] = json!("At least one of pages, range or subset must be supplied. Use pages or range, not both; subset may be used alone or with either.");
+                input
+            }),
         t("doc_combine", "Combine files", "Combine files, in order, into one PDF (bookmarks are kept under one entry per file). Images (PNG, JPEG, TIFF, GIF, BMP, JPEG 2000), .txt files and Office documents (Word, Excel, PowerPoint, OpenDocument, RTF; through an installed LibreOffice) are made into PDFs first. pages optionally chooses each file's pages, in step with paths: a range such as \"1-3, 6\" or null for all pages. passwords, also in step with paths, opens encrypted files (the open password, or the permissions password where a file's security doesn't allow copying pages; null for none). The result is not encrypted. Passwords are never echoed back. groups, also in step with paths, splits a file around others: entries with the same number (they must name the same path) are one file, copied once, so it keeps one bookmark at its first page, its links and its form fields; null for a file of its own. A group uses its first entry's password. When two files' forms name the same field, field_conflicts says what happens: \"rename\" (the default) keeps the fields separate by renaming the later one (Text1 becomes Text1-1) and the result lists renamed_fields as [[old, new], …] — scripts that refer to the old name are not rewritten; \"merge\" makes them one field, as before.")
             .cmd("page.combine")
             .with(schema(
@@ -761,7 +776,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "redact_apply",
             "Apply redactions",
-            "Apply the redaction marks (all, or those on pages): text, images, vectors, comments and form fields under them are removed for good and boxes are drawn in their place. A verification pass fails the operation if anything readable remains. Document metadata (Info entries, the document's and pages' XMP) that repeats the removed text is removed too; when the document XMP goes, identification says what became of its PDF/A and PDF/UA claims (pdfa, pdfua: none, kept when written back in a packet holding only the identification, or lost). still_holding counts the places applying leaves as they are that still hold the removed text: bookmarks (titles), attachments (names, file names, descriptions), comments (text, rich text, subject or author of those that remain) and xmp (XMP on images, fonts, forms, annotations and other objects), with their total; doc_remove_hidden removes them. unsearched: true means the removed text couldn't be searched for, so every such place holding any text is counted. Undoable until saved; the saved file no longer contains the content. The result's save_as is the document's name with _Redacted before the extension (contract.pdf gives contract_Redacted.pdf; a name that already ends in _Redacted is unchanged); pass it to doc_save as path to save under that name.",
+            "Apply the redaction marks (all, or those on pages): text, images, vectors, comments and form fields under them are removed for good and boxes are drawn in their place. A verification pass fails the operation if anything readable remains. Document metadata (Info entries, the document's and pages' XMP) that repeats the removed text is removed too, and so is the document's and pages' XMP that carries a thumbnail (xmp:Thumbnails), a picture of the page as it was; when the document XMP goes, identification says what became of its PDF/A and PDF/UA claims (pdfa, pdfua: none, kept when written back in a packet holding only the identification, or lost). still_holding counts the places applying leaves as they are that still hold the removed text: bookmarks (titles), attachments (names, file names, descriptions), comments (text, rich text, subject or author of those that remain) and xmp (XMP on images, fonts, forms, annotations and other objects), with their total; doc_remove_hidden removes them. unsearched: true means the removed text couldn't be searched for, so every such place holding any text is counted. Undoable until saved; the saved file no longer contains the content. The result's save_as is the document's name with _Redacted before the extension (contract.pdf gives contract_Redacted.pdf; a name that already ends in _Redacted is unchanged); pass it to doc_save as path to save under that name.",
         )
         .destructive()
         .with(schema(json!({ "doc": doc(), "pages": pages("whose marks to apply (default: all)") }), &["doc"])),
@@ -1283,7 +1298,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "page_set_box",
             "Set page boxes / crop",
-            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable.",
+            "Set a page box (crop by default; also trim, bleed, art, media) on pages: either margins from the media box [left, bottom, right, top] in default user-space units of the unrotated page (not points when the page has /UserUnit), or an absolute rect in points from the top-left of the displayed page. Omit both to reset the box to its default. Undoable. With box media, the result also lists boxes_outside: each crop, bleed, trim or art box on the changed pages that the new media box does not contain ({page, box, rect_user_space}). They are left as stored; viewers cut them to the media box, or show the crop box when none of one is left inside it. If the new media box could not be checked, boxes_outside_error says why instead (the box is set).",
         )
         .cmd("page.boxes")
         .with(schema(
@@ -1295,6 +1310,48 @@ pub fn tools() -> Vec<ToolDef> {
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
             }),
             &["doc"],
+        )),
+        t(
+            "page_scale",
+            "Scale pages to a size",
+            "Scale page contents to a new page size in points: fit (default) shrinks or enlarges the visible page to fit inside the size, centred; fill covers the size, and what overflows is clipped from view but stays in the PDF: it is not deleted or redacted. orientation match (default) turns the size to the page's own orientation as displayed; exact uses it as given. Comments, links, destinations and measuring scales move with the content; geospatial measures are left as they were, and what the scaling left so is listed in the result's repairs. Limits, also listed in the result's notes: content that pops more graphics states than it pushes can escape the scaling, and thumbnails are not rescaled. Undoable.",
+        )
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+                "shared_measures": {
+                    "description": "What scaled pages use for a measuring scale that pages left as they are also use: \"split\" (default) gives them a rescaled copy of their own; a list of { measure, use } object references, each a match page_scale_shared_measures lists, points them at that existing scale instead. A use is checked as the list checks its matches, so one that reads as the rescaled copy is taken even when the list stopped before it (matches_complete false); one that does not is refused, with nothing changed.",
+                    "oneOf": [
+                        { "type": "string", "enum": ["split"] },
+                        { "type": "array", "items": { "type": "object", "properties": { "measure": obj_ref(), "use": obj_ref() }, "required": ["measure", "use"], "additionalProperties": false } }
+                    ]
+                },
+            }),
+            &["doc", "width", "height"],
+        )),
+        t(
+            "page_scale_shared_measures",
+            "List measuring scales a scaling would share",
+            "Before page_scale: the measuring scales (rectilinear /Measure dictionaries) that scaling these pages to this size would rescale on some pages while pages left as they are keep using them. Each lists its object reference, ratio, the pages scaled, the pages kept (1-based; the first 20, with kept_count giving them all), the scale factor (null when the pages are scaled by different amounts) and matches: other scales in the document, used by pages left as they are, that read as the rescaled copy to within rounding (same units, origin and number formats, every other factor equal, and the first factor close enough that a length up to 1000 user-space units, and an area up to its square, moves by at most half the step its coordinate, distance and area formats show, so a reading on a rounding boundary can show one step apart; at most 32 per scale, each with its first 20 pages and page_count; matches_complete is false when the search stopped early, at 32 or at its comparison budget, and a scale not listed may then still match). Pages, a size or measuring scales page_scale would refuse are refused here too; the document's security is not checked here (page_scale needs permission to change both the document and its comments). Pass a match to page_scale's shared_measures to reuse it; references hold until the document is next edited or saved. Read-only.",
+        )
+        .ro()
+        .cmd("page.scale")
+        .with(schema(
+            json!({
+                "doc": doc(),
+                "pages": pages("to scale (default: all)"),
+                "width": { "type": "number", "minimum": 1 },
+                "height": { "type": "number", "minimum": 1 },
+                "mode": { "type": "string", "enum": ["fit", "fill"] },
+                "orientation": { "type": "string", "enum": ["match", "exact"] },
+            }),
+            &["doc", "width", "height"],
         )),
         t(
             "doc_header_footer",
@@ -1457,7 +1514,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("a11y.alt_text")
             .with(schema(json!({ "doc": doc() }), &["doc"])),
-        t("accessibility_set_alt", "Set alternate text", "Set a figure's alternate text (alt; empty or omitted clears it), or mark it decorative (decorative: true: its content becomes an artifact and the figure leaves the tags). Decorative actions reject form streams, annotation or object references, other-page or invalid content references, and tags with structure children before changing the document. figure is a number from accessibility_figures. Returns the figures. Undoable.")
+        t("accessibility_set_alt", "Set alternate text", "Set a figure's alternate text (alt; empty or omitted clears it), or mark it decorative (decorative: true: its content becomes an artifact and the figure leaves the tags). Content a form XObject holds (a marked-content reference with /Stm) is changed in that form. Decorative actions reject annotation or object references, invalid content references (including a /Stm that names no form XObject), and tags with structure children before changing the document. figure is a number from accessibility_figures. Returns the figures. Undoable.")
             .cmd("a11y.alt_text")
             .with(schema(json!({ "doc": doc(), "figure": { "type": "integer", "minimum": 1 }, "alt": { "type": "string" }, "decorative": { "type": "boolean" } }), &["doc", "figure"])),
         t("accessibility_tags", "List structure tags", "List reachable indirect structure tags in document order with PDF object number, generation, nearest indirect parent, depth, page, type, title, actual text, alternate text, language, a table's summary and a header cell's scope, one page at a time: count is how many tags match, next the offset of the following page (null at the end). types, pages and max_depth keep only some tags. Inline tag dictionaries have no stable object reference and are not listed.")
@@ -1474,7 +1531,7 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["doc"],
             )),
-        t("accessibility_tag_content", "List tag content", "List the marked-content references directly owned by one reachable indirect structure tag, including page, MCID and extracted text.")
+        t("accessibility_tag_content", "List tag content", "List the marked-content references directly owned by one reachable indirect structure tag, including page, MCID and extracted text. stream is the form XObject (object and generation) whose content holds the mark and numbers its MCIDs on its own, or null for the page's content. stream_unreadable is true when the mark's /Stm is not a reference or names no form XObject (such as another page's content stream), so the stream holding its content cannot be found: stream is then null and text empty.")
             .ro()
             .cmd("a11y.tags")
             .with(schema(json!({ "doc": doc(), "object": { "type": "integer", "minimum": 1 }, "generation": { "type": "integer", "minimum": 0, "maximum": 65535 } }), &["doc", "object", "generation"])),
@@ -1485,7 +1542,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "property": { "type": "string", "enum": ["type", "title", "actual_text", "alternate_text", "language", "summary", "scope"] },
                 "value": { "type": "string" },
             }), &["doc", "object", "generation", "property"])),
-        t("accessibility_mark_tag_artifact", "Mark tag content as artifact", "Mark a reachable leaf structure tag's direct marked content as an artifact and remove the tag from the reading structure. Use object and generation from accessibility_tags. Form streams, annotation or object references, other-page or invalid content references, and structure children are rejected before changing the document. Tags with no direct marked content, content not found on its page, or content that a damaged or undecodable content stream may hide or change are also rejected. Undoable.")
+        t("accessibility_mark_tag_artifact", "Mark tag content as artifact", "Mark a reachable leaf structure tag's direct marked content as an artifact and remove the tag from the reading structure. Content a form XObject holds (a marked-content reference with /Stm) is changed in that form. Use object and generation from accessibility_tags. Annotation or object references, invalid content references, and structure children are rejected before changing the document. Tags with no direct marked content, content not found on its page or in its form, or content that a damaged or undecodable content stream may hide or change are also rejected. Undoable.")
             .with(schema(json!({
                 "doc": doc(), "object": { "type": "integer", "minimum": 1 },
                 "generation": { "type": "integer", "minimum": 0, "maximum": 65535 },
@@ -1553,13 +1610,13 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"], "description": "Default 2b." } }), &["doc"])),
-        t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X.")
+        t("print_readiness", "Print readiness", "Verification only. Reports effective image resolution where each image is drawn (not against the page size), page boxes and bleed past the trim, output intents, fonts that are not embedded, the PDF/A-2b structural result, and the first page whose drawing turns overprint on (or that this isn't proven when the bounded walk stopped short). Does not modify the document, embed fonts, invent a press profile, or check PDF/X. Fails, rather than reporting a clean result, on a document whose objects could not be read.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),
         t("print_inks", "List inks", "Read only. Every ink a Separation or DeviceN colour space names: its name, whether it is a process ink (Cyan, Magenta, Yellow, Black), the family of each alternate space it is defined with (more than one means the definitions disagree), and the 1-based pages whose resources, forms, patterns, Type 3 fonts or annotation appearances name it. A page counts whether or not its content paints with the ink; an ink no page draws from has no pages. All and None aren't inks. A name's # and any bytes that aren't UTF-8 are written #XX, as in a PDF name. At most 1024 spot inks are listed, the rest counted in dropped; a process ink that is named is always listed, as the limit counts only spot inks. complete is false when a walk stopped at a limit (its allowance, its depth, more than 16 alternates for one ink, or a DeviceN space naming more than 32 colorants, past which its names aren't read); it covers the pages the page tree yields, and a reference to a missing object counts as empty.")
             .ro()
             .with(schema(json!({ "doc": doc() }), &["doc"])),
-        t("pdfa_convert", "Save as PDF/A", "Standards ▸ Save as PDF/A: fix what can be fixed for PDF/A-2b or 3b (XMP identification and metadata, an sRGB output intent, forbidden actions and JavaScript, annotation print flags, image interpolation, encryption, the file header, the file identifier). Returns what was fixed and what remains (e.g. fonts that aren't embedded). Undoable; save the document to keep it.")
+        t("pdfa_convert", "Save as PDF/A", "Standards ▸ Save as PDF/A: fix what can be fixed for PDF/A-2b or 3b (XMP identification and metadata, an sRGB output intent, forbidden actions and JavaScript, annotation print flags, image interpolation, encryption, the file header, the file identifier). Returns what was fixed and what remains (e.g. fonts that aren't embedded). Conversion adds a PDF/A identification only when nothing remains: with problems left, a file keeps the identification it already had, and a warning says which. Undoable; save the document to keep it.")
             .cmd("standards.pdfa")
             .with(schema(json!({ "doc": doc(), "level": { "type": "string", "enum": ["2b", "3b"] } }), &["doc"])),
         t("standards_remove_id", "Remove PDF/A or PDF/X identification", "Remove what identifies the document as PDF/A (its pdfaid: XMP properties) or PDF/X (GTS_PDFXVersion and GTS_PDFXConformance, in the document information and as pdfxid: or pdfx: XMP properties), e.g. after edits it no longer meets. Output intents and other metadata stay. Fails when the document declares nothing of the kind. Undoable.")
@@ -1579,6 +1636,15 @@ pub fn tools() -> Vec<ToolDef> {
                 }),
                 &["paths", "folder"],
             )),
+        t("doc_compare_overlay", "Overlay two revisions", "Draw page other_page of the older document (other) over page page of the newer (doc) as a PNG: the old in old_colour (default red), the new in new_colour (default teal), so what both draw is black and what changed keeps a colour. For drawings, whose text order says little. Pages line up by their top-left corners. The image is the new page and as much around it as the old page reaches, so what only the old page draws past the new one's edges shows too. A JSON part gives the pages drawn, where the new page's top-left corner is in the image (new_page_at, in pixels) and any warnings, such as content the renderer left out, which would read as a change.")
+            .ro()
+            .with(schema(json!({ "doc": doc(), "other": { "type": "integer", "description": "The older document (from doc_open)." },
+                "page": { "type": "integer", "minimum": 1, "description": "Page of the newer document (default 1)." },
+                "other_page": { "type": "integer", "minimum": 1, "description": "Page of the older document (default: page)." },
+                "dpi": { "type": "number", "minimum": 18, "maximum": 300, "description": "Default 96. A page of more than about 33 million pixels, or more than 16384 on a side, at this dpi is refused (an A0 sheet above about 145 dpi)." },
+                "old_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "new_colour": { "type": "array", "items": { "type": "integer", "minimum": 0, "maximum": 255 }, "minItems": 3, "maxItems": 3 },
+                "solid_lines": { "type": "boolean", "description": "Count any visible line as full ink, so a detail drawn grey in one revision and black in the other shows black (default true); false compares shades." } }), &["doc", "other"])),
         t("doc_compare", "Compare files", "Compare the text of two open documents: other is the older version, doc the newer. Returns counts and each change (replaced, inserted, deleted) with the old and new text, pages (1-based) and rectangles (points, origin bottom-left).")
             .ro()
             .cmd("doc.compare")
@@ -1606,7 +1672,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "hide": { "type": "array", "items": { "type": "string" } }, "submit": { "type": "string" } }, "required": ["trigger"] } } }),
                 &["doc", "field", "actions"],
             )),
-        t("js_enabled", "JavaScript on or off", "Preferences ▸ JavaScript ▸ Enable Acrobat JavaScript: set it with `enabled`, or read it. With JavaScript off, field scripts other than Acrobat's AF calls don't run.")
+        t("js_enabled", "JavaScript on or off", "Preferences ▸ JavaScript ▸ Use JavaScript: set it with `enabled`, or read it. With JavaScript off, field scripts other than Acrobat's AF calls don't run.")
             .with(schema(json!({ "enabled": { "type": "boolean" } }), &[])),
         t("ocr_recognize", "Recognize text (OCR)", "Scan & OCR ▸ Recognize text: render pages, read the words in them and add them as invisible text over the page image, so scanned pages become searchable and selectable (a searchable image; the image is not changed). Pages that already have text are skipped unless skip_text_pages or force_ocr say otherwise; words overlapping existing text are omitted and counted as already_on_page. With output_mode \"editable\" nothing is applied: a NEW document of visible text at the recognised boxes is written to out (which must not be the source; empty pages stay blank). engine and strategy choose the readers (an engine that cannot run is an error named up front); the four preprocessing flags clean the raster first. region reads just that part of one page ([x0, y0, x1, y1] in points from the top-left of the displayed page). Returns each page's recognised text, word count or why it was skipped. Needs the engines (ocr_status). Searchable output is undoable as one step.")
             .cmd("ocr.recognize")
@@ -1761,9 +1827,9 @@ pub fn tools() -> Vec<ToolDef> {
             }),
             &["from"],
         )),
-        t("doc_reduce", "Reduce file size", "Write a smaller copy of the document to `path` with Acrobat's Reduce File Size choices: colour and grey images above 225 ppi downsampled to 150 ppi and JPEG-compressed (medium quality), black-and-white images averaged down to 300 ppi above 450 ppi and each stored as CCITT Group 4 (or 1-bit Flate, once resampled or packed from more bits) whenever that is smaller, thumbnails dropped, identical fonts and images merged, unused objects dropped, compressed object streams. If the copy wouldn't be smaller, nothing is written and `written` is false. Images past what one run may decode stay as they are, counted in images_refused; streams it only stores with Flate past that stay LZW, uncounted. A smaller copy that does not reopen with its pages is refused with an error and nothing is written, as doc_save refuses one. The open document is unchanged.")
+        t("doc_reduce", "Reduce file size", "Write a smaller copy to `path`. With quality=screen (default), colour and grey images above 225 ppi are downsampled to 150 ppi at JPEG quality 60; black-and-white scans use the existing 300 ppi and CCITT Group 4 settings, or 1-bit Flate when smaller. With quality=print, supported unmasked JPEGs use quality 85 and are downsampled to 300 ppi above 450 ppi. Lossless graphics and masked images keep their samples and resolution in print mode. Both modes drop thumbnails, merge duplicate resources, drop unused objects and use compressed object streams. Images past the decode budget stay as they are and are counted in images_refused; streams only being converted from LZW to Flate remain LZW past the budget and are not counted. If the copy would not be smaller, nothing is written and written is false. A smaller copy that cannot be reopened with its pages is refused and nothing is written, as doc_save refuses one. The open document is unchanged.")
             .cmd("optimize.reduce")
-            .with(schema(json!({ "doc": doc(), "path": { "type": "string" } }), &["doc", "path"])),
+            .with(schema(json!({ "doc": doc(), "path": { "type": "string" }, "quality": { "type": "string", "enum": ["screen", "print"] } }), &["doc", "path"])),
         t("doc_initial_view", "Initial view", "Read or change how the document opens (Document Properties ▸ Initial View) and its reading options: navigation (page, bookmarks, pages, attachments, layers), layout (default, single, continuous, two_up, two_up_continuous, two_up_cover, two_up_continuous_cover), magnification (default, actual, fit_page, fit_width, fit_height, fit_visible, or a percentage), page, window options (fit_window, center_window, full_screen, display_title), interface options (hide_menubar, hide_toolbar, hide_window_ui), language and binding (left, right). Only the given ones change; returns the result. Undoable.").with(schema(
             json!({
                 "doc": doc(),
@@ -1846,7 +1912,7 @@ pub fn tools() -> Vec<ToolDef> {
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "line": { "type": "integer", "minimum": 1 },
                     "paragraph": { "type": "integer", "minimum": 1 },
                     "font_resource": { "type": "string", "description": "Paragraphs: source/full page resource or bundled document-font choice from text_fonts (builtin:thai selects the bundled Thai face); also accepts text_font_import resources." },
-                    "ranges": { "type": "array", "maxItems": 1024, "items": { "type": "object", "properties": {"range":{"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2},"font":{"type":"string","enum":["helvetica","times","courier"]},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"font_resource":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0},"color":{"type":"string"},"underline":{"type":"boolean"},"char_spacing":{"type":"number"},"scale":{"type":"number"}},"required":["range"]}, "description":"Disjoint UTF-8 byte ranges in replacement text; unspecified source formatting survives." },
+                    "ranges": { "type": "array", "maxItems": 1024, "items": { "type": "object", "properties": {"range":{"type":"array","items":{"type":"integer","minimum":0},"minItems":2,"maxItems":2},"font":{"type":"string","enum":["helvetica","times","courier"]},"bold":{"type":"boolean"},"italic":{"type":"boolean"},"font_resource":{"type":"string"},"size":{"type":"number","exclusiveMinimum":0},"color":{"type":"string"},"underline":{"type":"boolean"},"char_spacing":{"type":"number"},"scale":{"type":"number"},"rise":{"type":"number","description":"Text rise in points, positive up (superscript), negative down (subscript)."}},"required":["range"]}, "description":"Disjoint UTF-8 byte ranges in replacement text; unspecified source formatting survives." },
                     "text": { "type": "string" },
                     "font": { "type": "string", "enum": ["helvetica", "times", "courier"] },
                     "bold": { "type": "boolean" },
@@ -1865,11 +1931,15 @@ pub fn tools() -> Vec<ToolDef> {
                     "scale": { "type": "number", "description": "Horizontal scale in percent." } }),
                 &["doc", "page"],
             )),
-        t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. The characters take the Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); a second toggle does not reconstruct the original mixture. Use Undo to restore the exact prior text. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Refused when no character would change. Undoable. Mathematical minus U+2212 has its own script mapping; ASCII hyphen-minus stays unchanged.")
+        t("text_script", "Superscript or subscript", "Format text ▸ Superscript or Subscript on one paragraph (paragraph, from text_paragraphs), or on range [start, end): UTF-8 byte offsets of its editor_text. By default (mode rise) the text keeps its characters and font and is drawn smaller (0.6 × the size around it) on a raised or lowered baseline (text rise Ts: +0.34 × that size for superscript, −0.18 for subscript; size_ratio, superscript_rise and subscript_drop change these), so Find, copy and extraction still read the plain characters; text whose every run is already in that script goes back to the baseline at the size around it, and a mixed selection takes the script. Mode characters instead converts the characters to their Unicode superscript or subscript forms (2 → ², 2 → ₂; the font must have those glyphs, and extracted text contains them); text already in that script goes back to plain characters. Characters Unicode has no such form for (q, a space) stay unchanged and do not determine the selection's script state. Mixed plain and target-script characters normalize to that script, then to plain text on the next call (H₂2 → H₂₂ → H22); use Undo to restore the exact prior text. Mathematical minus U+2212 has its own mapping; ASCII hyphen-minus stays unchanged. Refused when nothing would change, and in either mode on a paragraph with hidden text (rendering mode 3, an OCR layer) in any of its runs, which is left unchanged rather than drawn. The paragraph is then rewritten as text_edit rewrites it, with the same result fields. Undoable.")
             .cmd("edit.edit_text")
             .with(schema(
                 json!({ "doc": doc(), "page": { "type": "integer", "minimum": 1 }, "paragraph": { "type": "integer", "minimum": 1 },
                     "script": { "type": "string", "enum": ["superscript", "subscript"] },
+                    "mode": { "type": "string", "enum": ["rise", "characters"], "description": "rise (default): raise or lower the run, characters unchanged. characters: convert to the Unicode superscript or subscript forms." },
+                    "size_ratio": { "type": "number", "exclusiveMinimum": 0, "maximum": 1, "description": "mode rise: the run's size as a share of the size around it (default 0.6). The PDF standard sets no value." },
+                    "superscript_rise": { "type": "number", "minimum": 0, "maximum": 1, "description": "mode rise: how far a superscript is raised, as a share of the size around it (default 0.34); at least 0.01 to raise text as superscript (any value from 0 clears text already in superscript)." },
+                    "subscript_drop": { "type": "number", "minimum": 0, "maximum": 1, "description": "mode rise: how far a subscript is lowered, as a share of the size around it (default 0.18); at least 0.01 to lower text as subscript (any value from 0 clears text already in subscript)." },
                     "range": { "type": "array", "items": { "type": "integer", "minimum": 0 }, "minItems": 2, "maxItems": 2, "description": "UTF-8 byte offsets [start, end) of the paragraph's editor_text; the whole paragraph when omitted." } }),
                 &["doc", "page", "paragraph", "script"],
             )),

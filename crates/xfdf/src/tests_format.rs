@@ -210,6 +210,26 @@ fn an_outside_mark_keeps_its_kept_box_through_xfdf() {
     assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![100.0, 90.0, 200.0, 130.0]);
 }
 
+/// A kept box the file holds by reference goes out as numbers. One that is lost comes back as a
+/// box that can't be read, which refuses the apply, not as a mark that covers only its strips.
+#[test]
+fn an_outside_mark_with_an_indirect_kept_box_keeps_it_through_xfdf() {
+    let mut src = pages(1);
+    let mut mark = outside_mark([100.0, 90.0, 200.0, 130.0]);
+    let left = src.add(Object::Real(100.0));
+    let keep = src.add(Object::Array(vec![Object::Ref(left), Object::Int(90), Object::Int(200), Object::Int(130)]));
+    mark.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Ref(keep));
+    put(&mut src, mark.clone());
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(f64s(&dst, named(&dst, "out").get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![100.0, 90.0, 200.0, 130.0]);
+
+    let mut src = pages(1);
+    mark.set(pdfcraft_annot::REDACT_KEEP_KEY.to_vec(), Object::Ref(pdfcraft_cos::ObjRef::new(9999, 0)));
+    put(&mut src, mark);
+    let (_, dst) = round_trip_xfdf(&src);
+    assert_eq!(named(&dst, "out").get(pdfcraft_annot::REDACT_KEEP_KEY), Some(&Object::Array(vec![])));
+}
+
 #[test]
 fn a_pasted_outside_mark_moves_its_kept_box_with_its_strips() {
     let mut src = pages(1);
