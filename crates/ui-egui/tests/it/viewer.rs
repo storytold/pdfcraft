@@ -1201,6 +1201,36 @@ trailer << /Root 1 0 R >>
     assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
 }
 
+/// Finding the fonts of form XObjects reads every image of an encrypted file, so Properties does it
+/// when the Fonts tab is shown, and an edit under way on another tab is kept.
+#[test]
+fn properties_reads_the_fonts_when_their_tab_is_shown() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+FormSans >>")
+        .build();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, pdf).unwrap();
+    open_properties(&mut h, PropsTab::Description);
+    let fonts = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[s.active.unwrap()].id).unwrap().info.fonts.len()
+    };
+    assert_eq!(fonts(&h), 0, "the Description tab does not read the fonts");
+    set_properties_field(&mut h, "title", json!("Draft title"));
+    let dialog = h.state_mut().dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id("file.properties")).unwrap();
+    dialog.set_tab(PropsTab::Fonts.index());
+    h.run_steps(3);
+    assert_eq!(fonts(&h), 1);
+    assert!(h.query_all_by_label_contains("FormSans").next().is_some(), "the tab shows the fonts it read");
+    assert!(h.query_all_by_label_contains("Not embedded").next().is_some(), "a subset name alone doesn't make it embedded");
+    assert_eq!(properties_text(&h, "title").as_deref(), Some("Draft title"));
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -1799,6 +1829,21 @@ fn advanced_search_late_results_do_not_move_the_scrolled_list() {
     h.state_mut().views[i].find.as_mut().unwrap().matches.set_page(first.page, vec![first.range.clone()]);
     h.run_steps(4);
     assert!(result_in_view(&h, 1) && !result_in_view(&h, 20), "the list stays where the reader left it");
+}
+
+#[test]
+fn advanced_search_says_when_it_lists_only_the_first_results() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    let says_so = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_label_contains("instances are listed").next().is_some();
+    assert!(!says_so(&h), "every result is listed");
+    // Page 1 with more matches than the panel lists.
+    let find = h.state_mut().views[i].find.as_mut().unwrap();
+    let first = find.matches.matches()[0].clone();
+    find.matches.set_page(first.page, vec![first.range; 3000]);
+    h.run_steps(4);
+    h.get_by_label("3023 instances");
+    assert!(says_so(&h), "the panel says its list is cut short");
 }
 
 #[test]

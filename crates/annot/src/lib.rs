@@ -42,7 +42,7 @@ pub use lookup::{
     picture_rotation, set_annots, signature_image,
 };
 use lookup::{annots, page_ref};
-pub use model3d::{Model3d, Model3dKind, model_3d, model_3d_annotations};
+pub use model3d::{Model3d, Model3dKind, Shown3d, model_3d, model_3d_annotations, shown_model_3d_positions};
 pub(crate) use modify::n;
 pub use modify::{
     add_reply, add_text_replacement, deletable, delete_annotation, erase_ink, fillable, goes_with, lift_annotation, move_annotation, release_members,

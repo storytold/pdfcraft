@@ -81,8 +81,9 @@ pub struct Document {
     /// run away: the next edit turns the form's scripts off, as it would have had the click been
     /// kept (it may have been dropped: the document changed, or the app stopped waiting).
     pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A content-only refresh keeps `info` from before the edit; an edit may have added or
-    /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
+    /// The font list in `info` is incomplete: inspection leaves out the fonts only form XObjects
+    /// name, and a content-only refresh keeps `info` from before an edit that may have added or
+    /// embedded fonts. The list is read on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
