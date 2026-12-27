@@ -74,8 +74,8 @@ impl PasswordValueScan {
 /// `open` reads one revision's bytes, with the password the whole file was opened with so an
 /// encrypted file's revisions decrypt. The scan is read-only and never returns a value.
 ///
-/// Revisions are opened newest first, so the bounds cut off the oldest history and never the file
-/// as a reader opens it.
+/// Revisions are opened newest first, so the bounds cut off the oldest history first. A revision
+/// past a bound, the newest included when it alone is over [`MAX_SCAN_BYTES`], counts as unreadable.
 pub fn scan_stored_password_values<F>(bytes: &[u8], ends: &[usize], mut open: F) -> PasswordValueScan
 where
     F: FnMut(&[u8]) -> Option<Document>,
@@ -180,10 +180,10 @@ pub struct RevisionPlan {
 }
 
 /// The ends to scan for a file whose reader listed `listed` (`Document::revision_ends`) and says
-/// whether it rebuilt the index (`Document::reconstructed`). A rebuilt file, or one whose list is
-/// empty, is scanned as one revision. An update the list leaves out because it has no `%%EOF` (a
-/// `startxref` follows the last listed end) is scanned too, as the last revision: it is what a
-/// reader opens.
+/// whether it rebuilt the index (`Document::reconstructed`), which leaves its history unlisted. A
+/// file with an empty list is scanned as one revision. An update the list leaves out because it has
+/// no `%%EOF` (a `startxref` follows the last listed end) is scanned too, as the last revision: it
+/// is what a reader opens. Other trailing bytes that spell `startxref` count the same way.
 pub fn plan_revisions(bytes: &[u8], listed: Vec<usize>, reconstructed: bool) -> RevisionPlan {
     let mut ends = listed;
     match ends.last().copied() {

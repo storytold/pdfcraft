@@ -586,3 +586,19 @@ fn an_array_value_past_the_element_cap_counts_its_revision_as_unreadable() {
     let whole = array(64);
     assert_eq!((whole.unreadable_revisions, whole.stored.len()), (0, 0), "64 elements: {whole:?}");
 }
+
+#[test]
+fn a_widget_its_listed_parent_leaves_out_counts_its_revision_as_unreadable() {
+    // Widget 4 names listed field 5 as its parent, but 5's `/Kids` omit it and neither walk reads it.
+    for (name, parent) in [("/T (pin) ", "5 0 R"), ("", "5 0 R"), ("/T (pin) ", "4 0 R")] {
+        let objs: Vec<String> = vec![
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [4 0 R] >>".into(),
+            format!("<< /Subtype /Widget {name}/FT /Tx /Ff {PASSWORD} /Rect [0 0 9 9] /Parent {parent} /V (hunter2) >>"),
+            "<< /T (grp) /Kids [] >>".into(),
+        ];
+        let found = scan(&assemble(&objs));
+        assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 0), "{name:?} {parent}: {found:?}");
+    }
+}

@@ -585,6 +585,9 @@ fn adopt_page_fields(
             if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, base, page_of, seen, out, 0);
             }
+            // A widget under a listed field whose `/Kids` omit it, or in a `/Parent` loop, is read
+            // by neither walk: what it holds is unread, not absent.
+            seen.truncated |= !seen.fields.contains(&r) && !seen.widgets.contains(&r);
         }
     }
 }
