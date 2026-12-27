@@ -901,12 +901,15 @@ impl Session {
             for l in &mut info.layers {
                 // A layer keeps the choice made on it unless its file default was edited: then it shows
                 // the new default.
-                if let Some(old) = doc.old.iter().find(|o| o.id == l.id)
-                    && old.initial == l.initial
-                {
-                    l.visible = old.visible;
-                } else if let Some((_, _, shown)) = doc.gone.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
-                    l.visible = *shown;
+                match doc.old.iter().find(|o| o.id == l.id) {
+                    Some(old) if old.initial == l.initial => l.visible = old.visible,
+                    // Present before with another default: it shows the new default, whatever was kept for a removed layer.
+                    Some(_) => {}
+                    None => {
+                        if let Some((_, _, shown)) = doc.gone.iter().find(|(id, initial, _)| *id == l.id && *initial == l.initial) {
+                            l.visible = *shown;
+                        }
+                    }
                 }
             }
             for old in doc.old.iter().filter(|o| !info.layers.iter().any(|l| l.id == o.id)) {

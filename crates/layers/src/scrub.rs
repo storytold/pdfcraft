@@ -66,6 +66,11 @@ impl Carry {
     }
 }
 
+/// Whether the reader takes `op`, a `BMC` (`from_end` 1) or `BDC` (2), as a begin: its tag is a name.
+fn begins_section(op: &Op, from_end: usize) -> bool {
+    op.operands.len().checked_sub(from_end).and_then(|i| op.operands.get(i)).is_some_and(|o| matches!(o, Object::Name(_)))
+}
+
 /// Most saved graphics states (`q` without its `Q`) read in one page's content.
 const MAX_SAVED: usize = 65_536;
 
@@ -190,8 +195,10 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     let mut st = State { names, remove, open: Vec::new(), carry: std::mem::take(carry), edits: Vec::new(), done: Scrubbed::default() };
     for op in &parsed.ops {
         match op.op.as_slice() {
-            b"BDC" => st.section_start(op),
-            b"BMC" => st.open.push(false),
+            // A begin the reader ignores (no tag name where it takes one) has no end to pair with.
+            b"BDC" if begins_section(op, 2) => st.section_start(op),
+            b"BMC" if begins_section(op, 1) => st.open.push(false),
+            b"BDC" | b"BMC" => {}
             b"EMC" => st.section_end(op),
             _ => {
                 st.text_state(op);

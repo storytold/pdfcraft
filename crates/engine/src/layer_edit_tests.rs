@@ -205,3 +205,20 @@ fn undo_and_redo_after_a_full_save_keep_each_layers_visibility() {
         assert_eq!(hidden, ["Doors"]);
     }
 }
+
+/// A hidden layer is deleted and the deletion undone; its default is then edited twice. The layer
+/// shows the default it was last given, not the view kept for it while it was away.
+#[test]
+fn a_layer_back_from_a_delete_shows_a_default_edited_afterwards() {
+    let (mut s, id) = open(two_layers("", ""));
+    s.set_layer_visible(id, 0, false);
+    s.apply(id, Edit::DeleteLayer { layers: vec![(4, 0)], remove_content: false }).unwrap();
+    s.undo(id).unwrap();
+    for shown in [false, true] {
+        let edit = LayerEdit { visible: Some(shown), ..LayerEdit::default() };
+        s.apply(id, Edit::SetLayerProperties { layers: vec![(4, 0)], edit }).unwrap();
+    }
+    let d = s.get(id).unwrap();
+    assert_eq!((d.info.layers[0].visible, d.info.layers[0].initial), (true, true));
+    assert!(!d.config.layers.contains(&(4, 0, false)), "{:?}", d.config.layers);
+}

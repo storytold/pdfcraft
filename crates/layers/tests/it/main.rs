@@ -5,6 +5,7 @@ mod bot_fixes;
 mod delete_merge;
 mod delete_safety;
 mod review_fixes;
+mod thread_fixes;
 
 use std::sync::Arc;
 
