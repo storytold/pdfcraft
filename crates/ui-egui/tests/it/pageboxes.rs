@@ -584,6 +584,44 @@ fn switching_to_trim_uses_the_trim_margins_not_the_crop_margins() {
     }
 }
 
+/// The margin the open Set Page Boxes dialog holds in the row `key`.
+fn pending_margin(h: &Harness<'static, PdfCraftApp>, key: &str) -> Option<f64> {
+    use craft::ui::dialog::dialog_id;
+    use craft::ui::patterns::form_dialogs::HostedParamDialog;
+    h.state().dialogs.get_by_id::<HostedParamDialog>(dialog_id("page.boxes")).unwrap().fields().number(key)
+}
+
+/// Chooses `name` in the dialog's choice row `row`.
+fn choose(h: &mut Harness<'static, PdfCraftApp>, row: &str, name: &str) {
+    h.get_by_label(row).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::ListBoxOption, name).click();
+    h.run_steps(2);
+}
+
+#[test]
+fn switching_away_from_a_drawn_crop_and_back_restores_the_rectangle() {
+    let mut h = harness();
+    assert!(h.execute("page.crop"));
+    h.run_steps(2);
+    drag_middle_half(&mut h);
+    let drawn = h.state().boxes_draft.margins;
+    assert!((pending_margin(&h, "left").unwrap() - drawn[0]).abs() < 1e-6, "the dialog opens with the drawn left margin");
+    choose(&mut h, "Box", "TrimBox");
+    for key in ["left", "bottom", "right", "top"] {
+        assert_eq!(pending_margin(&h, key), Some(0.0), "the page has no trim box, so {key} is zero");
+    }
+    choose(&mut h, "Box", "CropBox");
+    for (key, want) in ["left", "bottom", "right", "top"].into_iter().zip(drawn) {
+        assert!((pending_margin(&h, key).unwrap() - want).abs() < 1e-6, "{key} is the drawn rectangle again, not the page's stored crop");
+    }
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    let (w, hh) = size(&h, 0);
+    assert!((w - 150.0).abs() < 2.0 && (hh - 200.0).abs() < 2.0, "the drawn crop is applied: {w}×{hh}");
+    assert_eq!(size(&h, 1), (300.0, 400.0));
+}
+
 /// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
 fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
     let mut h = boxed_page(boxed_fixture(crop, trim), PageBox::Media);
