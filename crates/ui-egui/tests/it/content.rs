@@ -1919,6 +1919,27 @@ fn selected_added_text() -> Harness<'static, PdfCraftApp> {
     h
 }
 
+/// Moving the pointer over added text costs one layout a frame.
+#[test]
+fn moving_the_pointer_over_added_text_lays_the_window_out_once_a_frame() {
+    use crate::support::{input::one_frame, passes};
+    let mut h = selected_added_text();
+    h.state_mut().views[0].session.content.selected = None;
+    let [x0, y0, x1, y1] = added(&h)[0].content.rect().map(|v| v as f32);
+    // The item's rect counts from the bottom of the page.
+    let height = h.state().session.get(h.state().views[0].id).unwrap().info.pages[0].height;
+    let over = at(&h, x0.midpoint(x1), height - y0.midpoint(y1));
+    one_frame(&mut h, [egui::Event::PointerMoved(over)]);
+    h.run_steps(6);
+    let counts: Vec<usize> = (0..8)
+        .map(|step| {
+            one_frame(&mut h, [egui::Event::PointerMoved(over + egui::vec2(step as f32, 0.0))]);
+            passes(&h)
+        })
+        .collect();
+    assert!(counts.iter().all(|&n| n == 1), "layouts per frame over added text: {counts:?}");
+}
+
 /// Delete and Escape with a dialog open are the dialog's: the added text selected behind it stays
 /// and stays selected. Delete removed it, and Escape deselected it as it closed the dialog.
 #[test]

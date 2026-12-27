@@ -439,3 +439,9 @@ pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
+
+/// How many times egui built the window for the frame that just ran. A second time is for a frame whose layout differs
+/// from what it was measured with (`request_discard`).
+pub fn passes(h: &Harness<'_, PdfCraftApp>) -> usize {
+    h.output().platform_output.num_completed_passes
+}
