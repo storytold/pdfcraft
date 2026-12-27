@@ -7,13 +7,23 @@ use pdfcraft_cos::{Dict, Document, Object};
 use super::{Placement, Plan, REDACT_KEEP_KEY, annotation_placement, pairs, rect};
 use crate::OrganizeError;
 
+/// Whether `o` is null, or names an object that is there and holds null. A reference to a missing
+/// object isn't: the kept box it named is lost.
+fn null(doc: &Document, o: &Object) -> bool {
+    match o {
+        Object::Null => true,
+        Object::Ref(r) => doc.accepted_generations(r.num).contains(&r.generation) && matches!(doc.try_get(r.num).as_deref(), Ok(Object::Null)),
+        _ => false,
+    }
+}
+
 /// Whether every area `annot` marks moves with the page placed by `p`.
 fn moves_in_full(doc: &Document, annot: &Dict, p: &Placement) -> bool {
     let Some(points) = annotation_placement(doc, annot, p) else { return false };
     let rect_moves = annot.get(b"Rect").is_none_or(|o| rect(doc, o).and_then(|r| points.rect(r)).is_some());
     let quads_move = annot.get(b"QuadPoints").is_none_or(|o| pairs(doc, o, &points).is_some());
     // A null kept box is none. One that stayed would no longer be the box its strips are around.
-    let keep_moves = annot.get(REDACT_KEEP_KEY).is_none_or(|o| matches!(o, Object::Null) || pairs(doc, o, &points).is_some());
+    let keep_moves = annot.get(REDACT_KEEP_KEY).is_none_or(|o| null(doc, o) || pairs(doc, o, &points).is_some());
     rect_moves && quads_move && keep_moves
 }
 
