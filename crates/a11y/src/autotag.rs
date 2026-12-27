@@ -451,7 +451,7 @@ pub struct TableCandidate {
     pub columns: usize,
     /// The first row is tagged as header cells (`TH`, `/Scope /Column`).
     pub header: bool,
-    /// Why the block stays paragraphs; `None` when [`autotag_text`] tags it as a table.
+    /// Why the block is not a table; `None` when [`autotag_text`] tags it as a table.
     pub not_a_table: Option<&'static str>,
 }
 
@@ -505,7 +505,7 @@ pub fn running_text(doc: &Document) -> Result<Vec<RunningText>, AutoTagError> {
     Ok(out)
 }
 
-/// Aligned-text blocks Apply will tag as tables or leave as paragraphs.
+/// Aligned-text blocks Apply will tag as tables, and those it will not.
 pub fn table_candidates(doc: &Document) -> Result<Vec<TableCandidate>, AutoTagError> {
     autotag_details(doc).map(|(_, tables)| tables)
 }

@@ -12,10 +12,11 @@
 //! text in at least two rows, in each column at least two cells and at least half of them share a
 //! left edge, a right edge or a centre to within [`ALIGN_EM`] font sizes, each column's cells
 //! average at most [`MAX_MEAN_CELL_CHARS`] characters, and no other text lies among its rows: wrapped
-//! text inside their bounds, or at their heights and drawn between its cells or starting on two or
-//! more, and at least half, of their baselines, or text whose place is unknown drawn between its cells. Otherwise it is
-//! not tagged as a table and is reported for review (as is a wordy column, below). A column of prose lines set on the rows' baselines beside
-//! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
+//! text inside their bounds, or at their heights and drawn between its cells, wrapped texts that
+//! each stand at one row's baseline for at least half of the rows, or text whose
+//! place is unknown drawn between its cells. Otherwise it is not tagged as a table and is reported
+//! for review (as is a wordy column, below). A column of prose lines set on the rows' baselines beside
+//! a table therefore keeps the whole block from being a table. Prose lines short enough to stay within the
 //! limit and left-aligned on those baselines look like cells, so a column whose cells average
 //! [`SENTENCE_WORDS`] words or more is skipped as possible prose and reported for review, unless
 //! the first row is a bold header and the cells under it average fewer words in some column: bold
@@ -67,7 +68,7 @@ pub(crate) struct Grid {
     pub header: bool,
 }
 
-/// A block of aligned rows: a table, or the reason it stays paragraphs.
+/// A block of aligned rows: a table, or the reason it is not one.
 #[derive(Clone, Debug, PartialEq)]
 pub(crate) struct Candidate {
     /// `[x0, y0, x1, y1]` in user space around the rows' text.
@@ -283,9 +284,9 @@ fn flush(block: &mut Vec<&Row>, others: &[(usize, Option<[f64; 4]>)], out: &mut 
 }
 
 /// Whether text that is not a cell would be read out of place: a wrapped text object inside the
-/// rows' bounds, or at their heights and either drawn between the first and last cell or, with
-/// others, starting on at least two and at least half of the rows' baselines (a column of wrapped
-/// cells); or one whose place is unknown drawn between the first and last cell.
+/// rows' bounds, or at their heights and drawn between the first and last cell; wrapped objects
+/// that each stand at one row's baseline, for at least half of the rows (a column
+/// of wrapped cells); or one whose place is unknown drawn between the first and last cell.
 fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option<[f64; 4]>)]) -> bool {
     let indices = || block.iter().flat_map(|r| r.chunks.iter().flat_map(|c| c.items.iter().map(|i| i.index)));
     let (Some(first), Some(last)) = (indices().min(), indices().max()) else { return false };
@@ -294,9 +295,14 @@ fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option
         Some([a0, b0, a1, b1]) => b1 >= y0 && b0 <= y1 && (between(index) || (a1 > x0 && a0 < x1)),
         None => between(index),
     });
-    let starts = |r: &&&Row| others.iter().any(|(_, place)| place.is_some_and(|p| (p[3] - r.y).abs() <= ALIGN_EM * r.size));
-    let wrapped = block.iter().filter(starts).count();
-    among || (wrapped >= 2 && wrapped.saturating_mul(2) >= block.len())
+    // The one row whose baseline the object stands at; a paragraph beside several rows, or none, has none.
+    let beside = |&(_, place): &(usize, Option<[f64; 4]>)| {
+        let [_, b0, _, b1] = place?;
+        let mut at = block.iter().enumerate().filter(|(_, r)| r.y >= b0 - ALIGN_EM * r.size && r.y <= b1 + ALIGN_EM * r.size);
+        at.next().filter(|_| at.next().is_none()).map(|(i, _)| i)
+    };
+    let wrapped = others.iter().filter_map(beside).collect::<HashSet<_>>().len();
+    among || wrapped.saturating_mul(2) >= block.len()
 }
 
 /// The block's columns and cells, or why it is not a table.
@@ -762,7 +768,7 @@ mod tests {
     #[test]
     fn a_table_whose_third_column_averages_three_words_is_refused_and_listed_for_review() {
         // Pins the conservative trade-off: a real table whose cells in one column average 2.5
-        // words or more, with no bold header row, is left as paragraphs and reported, not tagged.
+        // words or more, with no bold header row, is reported and not tagged as a table.
         let content = [
             "BT /F1 12 Tf 72 740 Td (A line of body text above the table.) Tj ET ".to_string(),
             row("F1", 700.0, &XS, &["Apples and pears", "12 crates", "Red and green"]),
@@ -1202,18 +1208,34 @@ mod tests {
 
     #[test]
     fn a_column_of_wrapped_cells_beside_the_others_keeps_the_rows_together() {
-        let cells = |n: usize| row("F1", 700.0 - 24.0 * n as f64, &[72.0, 160.0], &[["Bolt", "Nut", "Washer"][n], ["12", "7", "30"][n]]);
-        let wrapped = |n: usize| format!("BT /F1 10 Tf 12 TL 250 {} Td (Zinc plated, for) Tj T* (outdoor use {n}) Tj ET ", 700.0 - 24.0 * n as f64);
+        let y = |n: usize| 700.0 - 24.0 * n as f64;
+        let cells = |n: usize| row("F1", y(n), &[162.0, 250.0], &[["Bolt", "Nut", "Washer"][n % 3], ["12", "7", "30"][n % 3]]);
+        let wrapped = |x: f64, y: f64| format!("BT /F1 10 Tf 12 TL {x} {y} Td (Zinc plated) Tj T* (outdoor use) Tj ET ");
+        let refused = |parts: &[String]| refusal(page(&parts.concat(), ""));
         let intruded = Some("other text lies among its rows");
-        let by_row: String = (0..3).map(|n| [cells(n), wrapped(n)].concat()).collect();
-        assert_eq!(refusal(page(&by_row, "")), intruded);
-        let by_column: String = (0..3).map(cells).chain((0..3).map(wrapped)).collect();
-        assert_eq!(refusal(page(&by_column, "")), intruded, "drawn after every other cell");
-        let once = [cells(0), wrapped(0), cells(1), cells(2)].concat();
-        assert_eq!(refusal(page(&once, "")), intruded, "one wrapped cell, drawn with its row");
-        // One paragraph beside the rows, drawn after them, is not a column of cells.
-        let beside: String = (0..3).map(cells).chain([wrapped(1)]).collect();
-        assert_eq!(refusal(page(&beside, "")), None);
+        let drawn_first: Vec<String> = (0..3).map(cells).collect();
+        let with = |after: &[String]| refused(&[&drawn_first[..], after].concat());
+        let by_row: Vec<String> = (0..3).flat_map(|n| [cells(n), wrapped(340.0, y(n))]).collect();
+        assert_eq!(refused(&by_row), intruded);
+        let column = |x: f64, up: f64| -> Vec<String> { (0..3).map(|n| wrapped(x, y(n) + up)).collect() };
+        assert_eq!(with(&column(340.0, 0.0)), intruded, "drawn after every other cell");
+        assert_eq!(with(&column(72.0, 0.0)), intruded, "the first column");
+        assert_eq!(with(&column(340.0, 6.0)), intruded, "centred on their rows");
+        assert_eq!(refused(&[cells(0), wrapped(340.0, y(0)), cells(1), cells(2)]), intruded, "one wrapped cell, drawn with its row");
+        // Paragraphs beside the rows, drawn after them, are not a column of cells.
+        assert_eq!(with(&[wrapped(340.0, y(1))]), None);
+        let long = |y: f64| format!("BT /F1 10 Tf 12 TL 340 {y} Td (A note) Tj T* (beside) Tj T* (the) Tj T* (rows) Tj ET ");
+        assert_eq!(with(&[long(y(0)), long(y(1))]), None, "each beside several rows");
+        let many: Vec<String> = (0..5).map(cells).chain([wrapped(340.0, y(0)), wrapped(340.0, y(3))]).collect();
+        assert_eq!(refused(&many), None, "beside under half of the rows");
+    }
+
+    #[test]
+    fn words_are_counted_by_letters_in_scripts_without_word_spaces() {
+        // Twelve letters of Thai, Lao, Khmer and Myanmar.
+        for first in ['\u{E01}', '\u{E81}', '\u{1780}', '\u{1000}'] {
+            assert!(super::words(&first.to_string().repeat(12)) > super::words(&"a".repeat(12)), "{first}");
+        }
     }
 
     #[test]
@@ -1231,6 +1253,13 @@ mod tests {
         assert_eq!(first("BT /F1 18 Tf 72 740 Td (Price list) Tj ET "), "H1", "larger than the cells");
         assert_eq!(first("BT /F2 10 Tf 72 740 Td (Price list) Tj ET "), "H1", "bold over cells that are not");
         assert_eq!(first("BT /F1 10 Tf 72 740 Td (Price list) Tj ET "), "P", "set like the cells");
+        // With enough other text to tell the body style by, the cells are not compared.
+        let small = rows.replace("/F1 10 Tf", "/F1 8 Tf");
+        let prose: String =
+            (0..6).map(|n| row("F1", 600.0 - 18.0 * f64::from(n), &[72.0], &["A full line of the body text, larger than the cells."])).collect();
+        let mut doc = page(&(small.clone() + &prose.replace("/F1 10 Tf", "/F1 14 Tf")), "");
+        autotag_text(&mut doc).unwrap();
+        assert!(!kinds(&doc).iter().any(|k| k.starts_with('H')));
     }
 
     #[test]
