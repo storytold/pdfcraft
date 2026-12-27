@@ -37,7 +37,8 @@ pub(crate) trait Structure {
     /// The dictionary of the form XObject `id`; `None` for an image or anything else.
     fn form_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
         let dict = &self.get_object(id).ok()?.as_stream().ok()?.dict;
-        dict.get(b"Subtype").and_then(Object::as_name).is_ok_and(|n| n == b"Form").then_some(Cow::Borrowed(dict))
+        let subtype = dict.get(b"Subtype").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_name());
+        subtype.is_ok_and(|n| n == b"Form").then_some(Cow::Borrowed(dict))
     }
 
     fn catalog(&self) -> Result<&Dictionary> {
@@ -219,7 +220,8 @@ impl Structure for LazyStructure {
         }
         let object = self.source.try_get(id.0).ok()?;
         let CosObject::Stream(stream) = &*object else { return None };
-        if stream.dict.name(b"Subtype") != Some(b"Form") {
+        let subtype = stream.dict.get(b"Subtype").map(|o| self.source.resolve(o));
+        if subtype.as_ref().and_then(|o| o.as_name()) != Some(b"Form") {
             return None;
         }
         convert_dict(&stream.dict, 0).ok().map(Cow::Owned)

@@ -311,13 +311,15 @@ impl<'a> Inspector<'a> {
     /// a form. Each page tree node, form, font and shared dictionary is read once.
     pub(super) fn form_fonts(&self, out: &mut Vec<FontInfo>) {
         let mut seen = out.iter().map(|f| (f.name.clone(), f.kind.clone(), f.embedded)).collect();
-        let (mut nodes, mut read, mut pending) = (HashSet::new(), HashSet::new(), Vec::new());
+        // The page tree's resources are kept apart from `read`: a form can name the same ones, and a
+        // font of theirs that a page hides behind its own of that name is not listed yet.
+        let (mut nodes, mut page_resources, mut read, mut pending) = (HashSet::new(), HashSet::new(), HashSet::new(), Vec::new());
         for &pid in &self.page_ids {
             // Resources are inherited, so the nodes above the page are read too.
             let mut node = Some(pid);
             while let Some(id) = node.filter(|id| nodes.insert(*id)) {
                 let Ok(dict) = self.doc.get_dictionary(id) else { break };
-                if let Some(resources) = self.unread(dict, b"Resources", &mut read) {
+                if let Some(resources) = self.unread(dict, b"Resources", &mut page_resources) {
                     self.push_xobjects(resources, &mut read, &mut pending);
                 }
                 node = dict.get(b"Parent").and_then(Object::as_reference).ok();

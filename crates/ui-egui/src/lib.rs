@@ -624,6 +624,8 @@ pub struct PdfCraftApp {
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
     /// Original values and document revision for the editable Properties tabs.
     pub(crate) props_session: Option<properties_session::Draft>,
+    /// The rows of Properties ▸ Fonts, read by the dialog each pass: the fonts are read when that tab is shown.
+    pub(crate) props_fonts: std::sync::Arc<std::sync::Mutex<Vec<craft::ui::patterns::form_dialogs::PropertyRow>>>,
     /// Summarize Comments: sort order.
     pub summary_sort: pdfcraft_engine::SummarySort,
     /// The Summarize Comments dialog, while it is open.

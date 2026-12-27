@@ -1233,23 +1233,27 @@ fn an_annotation_reached_through_a_reference_chain_is_listed_once() {
 
 /// The font list reads the form XObjects pages draw, and the forms inside them: a form's own font
 /// was missing, and a page whose text is all in a form was said to use no font. The forms here name
-/// each other, and the second page inherits the resources that name its form.
+/// each other, the nested one gives its `/Subtype` by reference, and the second page inherits the
+/// resources that name its form.
 #[test]
 fn fonts_used_only_inside_form_xobjects_are_listed() {
-    let form = |resources: &str| format!("<< /Subtype /Form /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream");
+    let form = |subtype: &str, resources: &str| {
+        format!("<< /Subtype {subtype} /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream")
+    };
     let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
     let bytes = pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R >>".into(),
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 7 0 R >> >> >>".into(),
         "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 5 0 R /Im 11 0 R >> >> >>".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
-        form("/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
-        form("/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
-        form("/Font << /F 10 0 R >>"),
+        form("/Form", "/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
+        form("12 0 R", "/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
+        form("/Form", "/Font << /F 10 0 R >>"),
         font("OuterSans"),
         font("NestedSans"),
         font("InheritedSans"),
         "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream".into(),
+        "/Form".into(),
     ]);
     let eager = Document::load_mem(&bytes).expect("loads");
     let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
@@ -1263,6 +1267,31 @@ fn fonts_used_only_inside_form_xobjects_are_listed() {
         assert!(fonts.iter().all(|f| !f.embedded));
     }
     assert!(!lazy.holds((11, 0)), "the image's data is not copied to find out that it is no form");
+}
+
+/// A form can name the resources its page inherits. The page's own `/F` hides theirs on the page,
+/// not in the form, so both fonts are listed.
+#[test]
+fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 4 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R >> >> >>".into(),
+        "<< /Font << /F 7 0 R >> >>".into(),
+        "<< /Subtype /Form /BBox [0 0 9 9] /Resources 4 0 R /Length 0 >>\nstream\n\nendstream".into(),
+        font("PageSans"),
+        font("FormSans"),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["FormSans", "PageSans"]);
+    }
 }
 
 /// Comments list their `/C` as pdfcraft-annot draws and lists it: four entries with a null are
