@@ -174,6 +174,13 @@ fn growing_text_or_boxes_elsewhere_do_not_make_a_relative_radius_endless() {
     let copied = format!(r##"<g id="t"><svg width="1em" height="1em">{}</svg></g><use href="#t" font-size="900%"/>"##, circles("50%"));
     refused("a box in em in what a growing use copies", &copied);
     accepted("a box in em under plain text", &format!(r#"<svg width="1em" height="1em">{}</svg>"#, circles("50%")));
+    let marked = |size: &str| {
+        let marker = r#"<marker id="m"><circle r="50%"/></marker>"#;
+        let target = r##"<svg id="t" width="1em" height="1em"><path d="M0 0L1 1" marker-start="url(#m)"/></svg>"##;
+        format!(r##"{marker}{target}<use href="#t" font-size="{size}"/>"##)
+    };
+    refused("a marker in a box in em in what a growing use copies", &marked("1e34em"));
+    accepted("the same under a fixed font size", &marked("12px"));
     let sheet = format!(r##"<style>g{{font-size:900%}}</style><g>{}</g>"##, circles("1em"));
     refused("text growing by a rule", &sheet);
 }
@@ -250,6 +257,20 @@ fn hostile_text_is_read_in_time_that_grows_with_its_length() {
     accepted("a big sheet", &format!(r#"<style>{sheet}</style>{}"#, r#"<rect class="k7" width="1" height="1"/>"#.repeat(200)));
     let deep = format!("{}{}", "<g>".repeat(100), "</g>".repeat(100));
     refused("a selector that tries every way up", &format!("<style>{} g{{fill:red}}</style>{deep}", "z ".to_owned() + &"g ".repeat(3)));
+}
+
+#[test]
+fn many_elements_with_one_id_are_looked_up_once_for_each_reference() {
+    // The number of elements a pass visits, so a quadratic one shows as a ratio, not as seconds.
+    let work = |n: usize| {
+        let body = format!(r##"{}{}"##, r#"<g id="t"/>"#.repeat(n), r##"<use href="#t"/>"##.repeat(n));
+        let started = std::time::Instant::now();
+        accepted("shared ids", &body);
+        started.elapsed()
+    };
+    let (small, large) = (work(5_000), work(40_000));
+    // Eight times the input: a linear pass takes about eight times as long, a quadratic one 64.
+    assert!(large < small.max(std::time::Duration::from_millis(50)) * 30, "{small:?} then {large:?}");
 }
 
 #[test]
