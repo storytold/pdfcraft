@@ -1802,6 +1802,21 @@ fn advanced_search_late_results_do_not_move_the_scrolled_list() {
 }
 
 #[test]
+fn advanced_search_says_when_it_lists_only_the_first_results() {
+    let mut h = harness();
+    let i = search_long_document(&mut h, "long.pdf");
+    let says_so = |h: &Harness<'static, PdfCraftApp>| h.query_all_by_label_contains("instances are listed").next().is_some();
+    assert!(!says_so(&h), "every result is listed");
+    // Page 1 with more matches than the panel lists.
+    let find = h.state_mut().views[i].find.as_mut().unwrap();
+    let first = find.matches.matches()[0].clone();
+    find.matches.set_page(first.page, vec![first.range; 3000]);
+    h.run_steps(4);
+    h.get_by_label("3023 instances");
+    assert!(says_so(&h), "the panel says its list is cut short");
+}
+
+#[test]
 fn advanced_search_lists_results_with_context() {
     let mut h = harness();
     let i = h.state().active.unwrap();

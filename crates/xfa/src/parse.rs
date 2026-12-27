@@ -103,7 +103,13 @@ fn image_text_of(n: XmlNode) -> Option<Vec<u8>> {
 }
 
 fn text_of(n: XmlNode) -> String {
+    text_of_checked(n).0
+}
+
+/// The text of `n` as [`text_of`] reads it, and whether it was cut at [`MAX_TEXT`].
+fn text_of_checked(n: XmlNode) -> (String, bool) {
     let mut s = String::new();
+    let mut cut = false;
     for d in n.descendants() {
         if d.is_text()
             && let Some(t) = d.text()
@@ -111,11 +117,12 @@ fn text_of(n: XmlNode) -> String {
             s.push_str(t);
             if s.len() > MAX_TEXT {
                 s.truncate(s.char_indices().take_while(|(i, _)| *i < MAX_TEXT).last().map_or(0, |(i, c)| i + c.len_utf8()));
+                cut = true;
                 break;
             }
         }
     }
-    s
+    (s, cut)
 }
 
 fn parse_margin(n: Option<XmlNode>) -> Margin {
@@ -1024,6 +1031,43 @@ fn parse_page_set(n: XmlNode, warnings: &mut Vec<String>, depth: usize) -> PageS
     PageSet { areas }
 }
 
+/// A constant break condition is the same for every instance (XFA 3.3 pp. 269–270).
+/// Only recognize whole expressions. Keep the existing break for other scripts
+/// and tell the caller that the condition could not be evaluated.
+fn break_applies(b: XmlNode, warnings: &mut Vec<String>) -> bool {
+    let Some(script) = child(b, "script") else { return true };
+    let (source, cut) = text_of_checked(script);
+    let code = source.trim();
+    if code.is_empty() && !cut {
+        return true;
+    }
+    let kind = script.attribute("contentType").unwrap_or("application/x-formcalc").trim();
+    // A script cut short is not the whole expression, so it is not read as a constant.
+    if !cut && script.attribute("runAt") != Some("server") {
+        if kind.eq_ignore_ascii_case("application/x-javascript")
+            || kind.eq_ignore_ascii_case("text/javascript")
+            || kind.eq_ignore_ascii_case("application/javascript")
+        {
+            match code.strip_suffix(';').unwrap_or(code).trim_end() {
+                "false" | "0" => return false,
+                "true" | "1" => return true,
+                _ => {}
+            }
+        } else if kind.eq_ignore_ascii_case("application/x-formcalc") {
+            match code {
+                "0" => return false,
+                "1" => return true,
+                _ => {}
+            }
+        }
+    }
+    const WARNING: &str = "a break condition could not be evaluated, so the break is applied unconditionally";
+    if !warnings.iter().any(|w| w == WARNING) {
+        warnings.push(WARNING.into());
+    }
+    true
+}
+
 /// A `subform` element: its own attributes, its page set if it has one, and the nodes it holds,
 /// `depth` levels down (for the nesting limit). `set_layout` is the layout a `subformSet` takes
 /// on from its container, in place of its own.
@@ -1047,33 +1091,37 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
     let is_page_target = |t: Option<&str>| t.is_none_or(|v| v == "pageArea" || v == "contentArea");
     // A break to a page or content area. With no targetType, the default is `auto`: "layout
     // continues using the current layout container" (XFA 3.3 p. 638), so no break.
-    let break_to_page = |name: &str| children(n, name).any(|b| b.attribute("targetType").is_some_and(|t| t == "pageArea" || t == "contentArea"));
     let non_empty = |s: Option<&str>| s.map(str::trim).filter(|v| !v.is_empty()).map(str::to_string);
     // The break element of kind `name` that applies: the first to a page or content area. Its
     // target and its mode are read from it together, so neither comes from another element.
-    let break_el = |name: &'static str| {
-        children(n, name).find(|b| match b.attribute("targetType") {
-            Some(t) => t == "pageArea" || t == "contentArea",
-            None => non_empty(b.attribute("target")).is_some(),
+    let mut break_el = |name: &'static str| {
+        children(n, name).find(|b| {
+            let targeted = match b.attribute("targetType") {
+                Some(t) => t == "pageArea" || t == "contentArea",
+                None => non_empty(b.attribute("target")).is_some(),
+            };
+            targeted && break_applies(*b, warnings)
         })
     };
-    let break_target = |name: &'static str, break_attr: &str, target_attr: &str| -> Option<String> {
-        match break_el(name) {
+    let before = break_el("breakBefore");
+    let after = break_el("breakAfter");
+    let break_target = |element: Option<XmlNode>, break_attr: &str, target_attr: &str| -> Option<String> {
+        match element {
             Some(b) => non_empty(b.attribute("target")),
             None => child(n, "break").filter(|b| is_page_target(b.attribute(break_attr))).and_then(|b| non_empty(b.attribute(target_attr))),
         }
     };
     // How the break element the flags above read moves on.
-    let break_mode = |name: &'static str, legacy: &str| -> BreakMode {
+    let break_mode = |element: Option<XmlNode>, legacy: &str| -> BreakMode {
         let start_new = |b: XmlNode| b.attribute("startNew").map(str::trim) == Some("1");
-        match break_el(name) {
+        match element {
             Some(b) => BreakMode { content_area: b.attribute("targetType") == Some("contentArea"), start_new: start_new(b) },
             None => child(n, "break")
                 .map_or_else(BreakMode::default, |b| BreakMode { content_area: b.attribute(legacy) == Some("contentArea"), start_new: start_new(b) }),
         }
     };
-    let break_before_target = break_target("breakBefore", "before", "beforeTarget");
-    let break_after_target = break_target("breakAfter", "after", "afterTarget");
+    let break_before_target = break_target(before, "before", "beforeTarget");
+    let break_after_target = break_target(after, "after", "afterTarget");
     let overflow_target = child(n, "overflow")
         .and_then(|o| non_empty(o.attribute("target")))
         .or_else(|| child(n, "break").and_then(|b| non_empty(b.attribute("overflowTarget"))));
@@ -1084,10 +1132,10 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         scripts: parse_events(n),
         page_set,
         occur: parse_occur(child(n, "occur")),
-        break_before_page: break_to_page("breakBefore")
+        break_before_page: before.is_some()
             || break_before_target.is_some()
             || child(n, "break").is_some_and(|b| b.attribute("before").is_some_and(|v| v == "pageArea" || v == "contentArea")),
-        break_after_page: break_to_page("breakAfter")
+        break_after_page: after.is_some()
             || break_after_target.is_some()
             || child(n, "break").is_some_and(|b| b.attribute("after").is_some_and(|v| v == "pageArea" || v == "contentArea")),
         break_before_target,
@@ -1096,8 +1144,8 @@ fn parse_subform(n: XmlNode, warnings: &mut Vec<String>, depth: usize, set_layou
         set: false,
         column_widths,
         overflow_leader: child(n, "overflow").and_then(|o| o.attribute("leader")).map(str::to_string).filter(|s| !s.is_empty()),
-        break_before_mode: break_mode("breakBefore", "before"),
-        break_after_mode: break_mode("breakAfter", "after"),
+        break_before_mode: break_mode(before, "before"),
+        break_after_mode: break_mode(after, "after"),
     }
 }
 
