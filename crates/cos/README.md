@@ -111,7 +111,7 @@ recognisable in a diff and byte-stable when re-serialized.
 
 - Streaming very large files within a memory budget (`ByteSource`, `core.lazy-loading`); files are
   read whole today.
-- Linearized output with object streams or cross-reference streams, and a thumbnail hint table (`core.linearization`): `write_linearized` writes classic tables and its hint stream carries the page offset, shared object and outline tables; the desktop app has no control for it yet.
+- Linearized output with object streams or cross-reference streams, and a thumbnail hint table (`core.linearization`): `write_linearized` writes classic tables and its hint stream carries the page offset, shared object and outline tables; the desktop app writes it as a copy through File > Save a copy for web viewing.
 - Structural validation against the Arlington model (`core.arlington-validation`), which will live
   in the reserved `arlington` crate.
 - Image codecs. `pdfcraft-filters` carries the non-image filters and CCITT fax and JBIG2 decoding

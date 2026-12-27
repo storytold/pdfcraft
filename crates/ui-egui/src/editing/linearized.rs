@@ -40,21 +40,45 @@ impl PdfCraftApp {
         let target = self.pick_target(Some(id));
         self.pick_file(request, target, move |app, ctx, picked| {
             let Some(path) = picked.paths().into_iter().next() else { return };
+            // The open file under another spelling (a symlink, `..`, another case) is still the
+            // open file; `same_file` resolves the chosen path when it is told what it resolves to.
+            let resolved = std::fs::canonicalize(&path).ok();
             let path = path.to_string_lossy().into_owned();
-            if app.session.get(id).and_then(|d| d.path.as_deref()).is_some_and(|open| crate::same_file(open, &path)) {
+            let open_file = |open: &str| craft::platform::open::same_file(Path::new(open), Path::new(&path), resolved.as_deref());
+            if app.session.get(id).and_then(|d| d.path.as_deref()).is_some_and(open_file) {
                 app.notify_tr("That is the open document's own file. Choose another name for the copy");
                 return app.ask_where_to_save_web_copy(id, name, folder);
             }
             let Some((_, bytes)) = app.linearized_bytes(ctx, id) else { return };
             match app.host.files().write(Path::new(&path), &bytes, WriteIntent::SaveAs) {
-                Ok(_) => app
-                    .notify_fmt("Saved {path} for web viewing. Editing and saving that file in place later drops the web layout", &[("path", &path)]),
+                Ok(to_page) => app.web_copy_written(id, &path, to_page),
                 Err(e) => {
                     app.notify_fmt("Couldn't write {path}: {e}", &[("path", &path), ("e", &e.to_string())]);
                     app.ask_where_to_save_web_copy(id, name, folder);
                 }
             }
         });
+    }
+}
+
+impl PdfCraftApp {
+    /// After the copy is written to `path`: a tab opened from an attachment gives the copy its
+    /// zone, as Save As does, and the notice says where the bytes went. A page that took them
+    /// says so itself.
+    fn web_copy_written(&mut self, id: pdfcraft_engine::DocId, path: &str, to_page: bool) {
+        if to_page {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        self.mark_written_from(id, Path::new(path));
+        #[cfg(target_arch = "wasm32")]
+        let _ = id;
+        let says = [("path", path)];
+        if cfg!(target_arch = "wasm32") {
+            self.notify_fmt("Downloaded {path} for web viewing. Editing and saving that file in place later drops the web layout", &says);
+        } else {
+            self.notify_fmt("Saved {path} for web viewing. Editing and saving that file in place later drops the web layout", &says);
+        }
     }
 }
 
@@ -76,6 +100,16 @@ mod tests {
         let Some(l) = rest.find("/L ") else { return false };
         let digits: String = rest[l + 3..].trim_start().chars().take_while(char::is_ascii_digit).collect();
         digits.parse::<usize>().ok() == Some(bytes.len())
+    }
+
+    /// A one-page document with a Fill & Sign text mark.
+    fn typewriter_pdf() -> Vec<u8> {
+        pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Annots [4 0 R] >>")
+            .obj("<< /Type /Annot /Subtype /FreeText /IT /FreeTextTypeWriter /Rect [20 20 120 40] /Contents (hi) /DA (/Helv 10 Tf 0 g) >>")
+            .build()
     }
 
     /// A one-page document with a signed signature field.
@@ -123,7 +157,8 @@ mod tests {
     }
 
     #[test]
-    fn the_open_documents_own_file_is_refused_and_another_place_is_asked() {
+    fn the_open_documents_own_file_is_refused_with_a_notice_and_another_place_is_asked() {
+        use egui_kittest::kittest::Queryable;
         let own = PathBuf::from("/docs/notes.pdf");
         let (mut h, files, _jobs) = shown_with_picks();
         let ctx = h.ctx.clone();
@@ -134,6 +169,43 @@ mod tests {
         h.run_steps(3);
         assert!(files.written().is_empty(), "the open file is not replaced");
         assert_eq!(files.requests().len(), 2, "another place is asked for");
+        assert!(h.query_by_label_contains("open document's own file").is_some(), "the refusal is said on screen");
+    }
+
+    #[test]
+    fn the_open_file_under_another_spelling_is_refused_too() {
+        let dir = tempfile::tempdir().unwrap();
+        std::fs::create_dir(dir.path().join("sub")).unwrap();
+        let own = dir.path().join("notes.pdf");
+        std::fs::write(&own, one_page_pdf()).unwrap();
+        let alias = dir.path().join("sub").join("..").join("notes.pdf");
+        let (mut h, files, _jobs) = shown_with_picks();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "notes.pdf", Some(own.to_string_lossy().into_owned()), one_page_pdf()).unwrap();
+        h.state_mut().execute(&ctx, "file.save_linearized");
+        h.run_steps(2);
+        files.answer(Picked::Paths(vec![alias]));
+        h.run_steps(3);
+        assert!(files.written().is_empty(), "the open file is not replaced through an alias");
+        assert_eq!(files.requests().len(), 2, "another place is asked for");
+    }
+
+    #[test]
+    fn flattening_on_save_does_not_change_the_open_document_for_a_copy() {
+        let out = PathBuf::from("/docs/notes (web).pdf");
+        let (mut h, files, _jobs) = shown_with_picks();
+        let ctx = h.ctx.clone();
+        h.state_mut().flatten_fill_sign_on_save = true;
+        h.state_mut().open_bytes(&ctx, "marked.pdf", Some("/docs/marked.pdf".into()), typewriter_pdf()).unwrap();
+        let (_, id) = h.state().active_ids().unwrap();
+        let generation = h.state().session.get(id).unwrap().edit_generation();
+        h.state_mut().execute(&ctx, "file.save_linearized");
+        h.run_steps(2);
+        files.answer(Picked::Paths(vec![out.clone()]));
+        h.run_steps(3);
+        assert!(files.file(&out).is_some_and(|b| is_linearized(&b)), "the copy is written");
+        assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "the open document was not edited");
+        assert_eq!(h.state().first_dirty(), None, "and has nothing unsaved");
     }
 
     #[test]

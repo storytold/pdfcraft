@@ -592,7 +592,9 @@ impl PdfCraftApp {
     ) -> Option<(String, Arc<Vec<u8>>)> {
         // Save As answers on a later pass: commit what was typed meanwhile, too (#166), even if
         // another tab is active by then.
-        if !self.commit_typing_in(ctx, id) || !self.flatten_fill_sign_for_save(ctx, id) {
+        // A copy leaves the open document as it is: no Fill & Sign flattening and no Will Save
+        // scripts, which change the document and would leave it dirty with an extra undo step.
+        if !self.commit_typing_in(ctx, id) || (!linearize && !self.flatten_fill_sign_for_save(ctx, id)) {
             return None;
         }
         let recovered = self.recovered_paths.contains(&id);
@@ -609,7 +611,9 @@ impl PdfCraftApp {
             self.notify_tr("The document was closed before it could be saved.");
             return None;
         };
-        self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+        if !linearize {
+            self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillSave);
+        }
         let bytes = if linearize {
             self.session.save_linearized_bytes(id)
         } else if full {
