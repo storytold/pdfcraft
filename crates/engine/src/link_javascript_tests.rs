@@ -4,7 +4,7 @@
 
 use std::sync::Arc;
 
-use crate::{DocId, Edit, Session, js};
+use crate::{DocId, Edit, EditError, Session, js};
 
 /// A PDF of `objs`, numbered from 1, with a cross-reference table.
 fn pdf_of(objs: &[String]) -> Vec<u8> {
@@ -89,7 +89,9 @@ fn a_link_runs_its_javascript_in_the_document_realm() {
     assert_eq!(log(&s, id), "");
     assert!(s.run_link_javascript(id, 1, 0, &[]).is_err(), "the field is no link");
     s.set_javascript(false);
-    assert!(s.run_link_javascript(id, 1, 1, &[]).is_err());
+    let err = s.run_link_javascript(id, 1, 1, &[]).unwrap_err();
+    let EditError::Invalid(msg) = err else { panic!("expected Invalid, got {err:?}") };
+    assert_eq!(msg, "JavaScript is turned off (Preferences → JavaScript)");
 }
 
 /// A link script that fails commits nothing: neither its field change nor its requests.

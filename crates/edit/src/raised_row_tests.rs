@@ -22,12 +22,15 @@ fn restyle_rows(content: &str, draft: impl Fn(&str) -> String, base: text::Block
     let range = text::RangeStyle {
         range: at..at + 4,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([1.0, 0.0, 0.0]),
         underline: None,
         char_spacing: None,
         scale: None,
+        rise: None,
     };
     let style = text::BlockStyle { ranges: vec![range], ..base };
     text::rewrite_block(&mut doc, 0, 0, Some(&draft(&source)), &style).unwrap();
