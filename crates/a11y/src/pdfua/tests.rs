@@ -915,6 +915,9 @@ fn a_structure_tree_cut_short_is_not_a_pass() {
     }
     let r = verified(&objs);
     assert_eq!(outcome(&r, "13-004"), Outcome::NotChecked);
+    // Content the cut-off part of the tree may hold is not reported as untagged.
+    assert_eq!(outcome(&r, "01-005"), Outcome::NotChecked);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
 }
 
 #[test]

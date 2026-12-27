@@ -35,7 +35,7 @@ const MAX_DEPTH: usize = 256;
 const MAX_CLASSES: usize = 16;
 
 /// Role map entries followed at most to find a standard type.
-const MAX_ROLE_STEPS: usize = 256;
+pub(crate) const MAX_ROLE_STEPS: usize = 256;
 
 /// A span (ColSpan or RowSpan) counts as at most this many columns or rows.
 const MAX_SPAN: usize = 10_000;

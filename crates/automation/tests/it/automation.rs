@@ -936,9 +936,17 @@ fn accessibility_check_locates_field_description_on_page() {
 
 /// A tagged one-page PDF/UA-1 candidate whose only figure has no alternate text.
 fn pdfua_pdf() -> Vec<u8> {
+    pdfua_pdf_declaring(Some(1))
+}
+
+/// The same file declaring PDF/UA part `part` in its XMP, or nothing.
+fn pdfua_pdf_declaring(part: Option<u8>) -> Vec<u8> {
     let content = "/Figure << /MCID 0 >> BDC 10 150 40 20 re f EMC";
-    let xmp = "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\" pdfuaid:part=\"1\"><dc:title><rdf:Alt>\
-               <rdf:li xml:lang=\"x-default\">Report</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>";
+    let claim = part.map(|p| format!(" pdfuaid:part=\"{p}\"")).unwrap_or_default();
+    let xmp = format!(
+        "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\"{claim}><dc:title><rdf:Alt>\
+               <rdf:li xml:lang=\"x-default\">Report</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
+    );
     format!(
         "%PDF-1.7
 1 0 obj << /Type /Catalog /Pages 2 0 R /Lang (en) /MarkInfo << /Marked true >> /StructTreeRoot 5 0 R /ViewerPreferences << /DisplayDocTitle true >> /Metadata 7 0 R >> endobj
@@ -958,6 +966,19 @@ trailer << /Root 1 0 R >>
         xmp.len()
     )
     .into_bytes()
+}
+
+#[test]
+fn pdfua_verify_default_part_follows_the_declaration() {
+    let dir = workdir("pdfua-part");
+    let mut a = auto(&dir);
+    for (name, declared, want) in [("ua2.pdf", Some(2), "PDF/UA-2"), ("ua1.pdf", Some(1), "PDF/UA-1"), ("none.pdf", None, "PDF/UA-1")] {
+        std::fs::write(dir.join(name), pdfua_pdf_declaring(declared)).unwrap();
+        let doc = ok(&mut a, "doc_open", json!({ "path": name }))["doc"].as_u64().unwrap();
+        let r = ok(&mut a, "pdfua_verify", json!({ "doc": doc }));
+        assert_eq!(r["part"].as_str(), Some(want), "{name}: {r}");
+        assert_eq!(r["declared"].as_u64(), declared.map(u64::from), "{name}");
+    }
 }
 
 #[test]
