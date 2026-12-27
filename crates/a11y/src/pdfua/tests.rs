@@ -1424,3 +1424,16 @@ fn text_an_element_may_hold_on_another_page_leaves_its_language_undecided() {
     let r = verified(&objs);
     assert_eq!(outcome(&r, "11-001"), Outcome::NotChecked);
 }
+
+#[test]
+fn a_font_an_appearance_may_draw_with_is_not_a_pass() {
+    let with = |extra: &str| {
+        let mut objs = ua();
+        objs[LINK] = objs[LINK].replacen("<<", &format!("<< {extra}"), 1);
+        outcome(&verified(&objs), "31-009")
+    };
+    assert_eq!(with(""), Outcome::Passed);
+    assert_eq!(with("/AP << /N 12 0 R >>"), Outcome::NotChecked);
+    // An annotation that isn't shown draws nothing.
+    assert_eq!(with("/F 2 /AP << /N 12 0 R >>"), Outcome::Passed);
+}

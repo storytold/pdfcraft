@@ -12,6 +12,12 @@ use crate::{Finding, content};
 
 type Values = Vec<(&'static str, String)>;
 
+/// Whether annotation `a` has a normal appearance: its /AP /N is a stream or a dictionary.
+fn has_appearance(doc: &Document, a: &Dict) -> bool {
+    let n = a.get(b"AP").map(|ap| doc.resolve(ap)).and_then(|ap| ap.as_dict().and_then(|d| d.get(b"N").map(|n| doc.resolve(n))));
+    n.is_some_and(|n| n.as_dict().is_some() || matches!(&*n, Object::Stream(_)))
+}
+
 /// Whether annotation `a` has some area inside `crop`. A rectangle of no width or height, or one
 /// wholly outside the page, shows nothing; a missing or malformed one is taken to show.
 fn shows_on(doc: &Document, a: &Dict, crop: [f64; 4]) -> bool {
@@ -181,6 +187,10 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], (owners, complete): (&
             let owner = obj.and_then(|r| owners.get(&r));
             let a = Annot { doc, dict, obj: *obj, page: p, owner, doc_lang };
             let hidden = is_hidden(dict);
+            // Fonts an appearance stream draws with aren't read, so 31-009 can't be passed.
+            if !hidden && has_appearance(doc, dict) {
+                c.unsure("31-009");
+            }
             let subtype = dict.name(b"Subtype").unwrap_or(b"");
             match subtype {
                 b"TrapNet" | b"PrinterMark" if hidden => {}

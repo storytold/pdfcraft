@@ -120,7 +120,7 @@ pub const CONDITIONS: &[Condition] = &[
     human("13-007", GRAPHICS, "UA1:7.3-6", "A more accessible representation isn't used"),
     human("14-001", HEADINGS, "UA1:7.4-1", "Headings aren't tagged as headings"),
     machine("14-002", HEADINGS, "UA1:7.4.2-1", true, Ua1, "Numbered headings are used, but the first one isn't H1"),
-    machine("14-003", HEADINGS, "UA1:7.4-1", true, Ua1, "Numbered heading levels are skipped going down"),
+    machine("14-003", HEADINGS, "UA1:7.4.2-3", true, Ua1, "Numbered heading levels are skipped going down"),
     human("14-004", HEADINGS, "UA1:7.4.3-1", "Numbered heading tags don't use Arabic numerals"),
     human("14-005", HEADINGS, "UA1:7.4.3-1", "A heading deeper than level 6 doesn't use H7 or deeper"),
     machine("14-006", HEADINGS, "UA1:7.4.4-1", true, Ua1, "An element holds more than one H heading"),
