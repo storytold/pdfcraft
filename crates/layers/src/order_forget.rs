@@ -30,6 +30,7 @@ pub(crate) fn forget_in_order(
     let mut changed = false;
     let mut queue: VecDeque<Object> = std::mem::take(items).into();
     let mut kept: Vec<Object> = Vec::new();
+    let mut promoted: BTreeSet<ObjRef> = BTreeSet::new();
     while let Some(item) = queue.pop_front() {
         let Some(rest) = budget.checked_sub(1) else { return Err(too_big()) };
         *budget = rest;
@@ -41,8 +42,7 @@ pub(crate) fn forget_in_order(
             continue;
         }
         changed = true;
-        let children = queue.front().and_then(|next| doc.resolve(next).as_array().cloned());
-        if let Some(children) = children {
+        if let Some(children) = promoted_children(doc, queue.front(), &mut promoted, budget)? {
             queue.pop_front();
             // The children are read again where the layer stood, so one that goes too is dealt with the same way.
             for child in children.into_iter().rev() {
@@ -79,6 +79,31 @@ pub(crate) fn forget_in_order(
     }
     *value = Object::Array(kept);
     Ok(changed)
+}
+
+/// The children `next`, the entry after a layer that goes, hands up: the entries of an array, charged
+/// to `budget` before they are copied. `None` when `next` is not an array, or is a group with a label,
+/// which stays whole. An array reached by reference is taken once; coming back to it is a cycle.
+fn promoted_children(
+    doc: &Document,
+    next: Option<&Object>,
+    promoted: &mut BTreeSet<ObjRef>,
+    budget: &mut usize,
+) -> Result<Option<Vec<Object>>, LayerError> {
+    let Some(next) = next else { return Ok(None) };
+    let resolved = doc.resolve(next);
+    let Some(children) = resolved.as_array() else { return Ok(None) };
+    if children.first().is_some_and(|first| matches!(&*doc.resolve(first), Object::String(_))) {
+        return Ok(None);
+    }
+    if let Some(r) = next.as_ref()
+        && !promoted.insert(r)
+    {
+        return Err(LayerError::Damaged("the optional content configuration's order hands the same group up again and again".into()));
+    }
+    let Some(rest) = budget.checked_sub(children.len()) else { return Err(too_big()) };
+    *budget = rest;
+    Ok(Some(children.to_vec()))
 }
 
 /// Whether `value` is an array with no layer left in it: empty, or only text.

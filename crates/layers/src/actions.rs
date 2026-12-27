@@ -52,6 +52,8 @@ fn check_at(doc: &Document, layers: &BTreeSet<ObjRef>, action: Option<&Object>, 
             if d.name(b"S") == Some(b"SetOCGState") {
                 let state = d.get(b"State").map(|s| doc.resolve(s));
                 for item in state.as_deref().and_then(Object::as_array).into_iter().flatten() {
+                    let Some(rest) = budget.checked_sub(1) else { return Err(too_much()) };
+                    *budget = rest;
                     if let Some(r) = item.as_ref()
                         && crate::scan::names_layer(doc, layers, r)?
                     {
