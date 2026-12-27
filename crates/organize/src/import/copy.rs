@@ -52,6 +52,9 @@ pub(crate) struct Copier<'a> {
     pub(crate) map: HashMap<ObjRef, ObjRef>,
     /// Source page → destination page, for rewriting `/P` and destinations.
     pub(super) pages: HashMap<ObjRef, ObjRef>,
+    /// Source pages that are also pages of the destination (a copy within one document): a
+    /// destination naming one that was not copied keeps it.
+    pub(super) staying: HashSet<ObjRef>,
     /// Destination objects that are annotation dictionaries (fixed up after copying).
     pub(super) annots: Vec<ObjRef>,
     /// Top-level form fields reached through widgets.
@@ -66,7 +69,7 @@ pub(crate) struct Copier<'a> {
 
 impl<'a> Copier<'a> {
     pub(crate) fn new(src: &'a Document, map: HashMap<ObjRef, ObjRef>, pages: HashMap<ObjRef, ObjRef>) -> Self {
-        Copier { src, depth: 0, map, pages, annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None }
+        Copier { src, depth: 0, map, pages, staying: HashSet::new(), annots: Vec::new(), fields: Vec::new(), ocgs: Vec::new(), kept: None }
     }
 
     /// Copy an indirect object (once), returning its destination reference.
@@ -209,7 +212,7 @@ impl<'a> Copier<'a> {
     }
 
     /// Map a source destination (explicit array or reference to one) to the destination
-    /// document; `None` if it targets a page that was not copied.
+    /// document; `None` if it targets a page that was not copied and is not `staying`.
     pub(super) fn map_dest(&self, dest: &Object) -> Option<Object> {
         self.map_dest_depth(dest, 0)
     }
@@ -225,7 +228,7 @@ impl<'a> Copier<'a> {
             Object::Dict(d) => self.map_dest_depth(d.get(b"D")?, depth + 1),
             Object::Array(a) => {
                 let page = a.first()?.as_ref()?;
-                let new_page = *self.pages.get(&page)?;
+                let new_page = self.pages.get(&page).copied().or_else(|| self.staying.contains(&page).then_some(page))?;
                 let mut a = a.clone();
                 a[0] = Object::Ref(new_page);
                 Some(Object::Array(a))

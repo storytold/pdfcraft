@@ -1481,6 +1481,64 @@ fn links_are_rewired_to_copied_pages_or_dropped() {
     assert!(!link.contains(b"Dest") && !link.contains(b"A"));
 }
 
+/// The page a link annotation's `/Dest` or GoTo `/A` goes to, if any.
+fn link_target(doc: &Document, link: &Dict) -> Option<ObjRef> {
+    let dest = match link.get(b"Dest") {
+        Some(d) => doc.resolve(d),
+        None => doc.resolve(link.get(b"A")?).as_dict()?.get(b"D").map(|d| doc.resolve(d))?,
+    };
+    dest.as_array()?.first()?.as_ref()
+}
+
+fn first_link(doc: &Document, i: usize) -> Dict {
+    annots(doc, i).into_iter().find(|a| a.name(b"Subtype") == Some(b"Link")).expect("the page keeps its link")
+}
+
+/// A duplicate stays in the same document, so its link to a page that was not duplicated still
+/// goes to that page.
+#[test]
+fn a_duplicated_page_keeps_its_link_to_a_page_that_was_not_duplicated() {
+    let mut d = doc_a();
+    crate::duplicate_pages(&mut d, &[0], None).unwrap();
+    let d = full_roundtrip(&d);
+    assert_eq!(labels(&d), ["A1", "A1", "A2", "A3"]);
+    let a3 = pages(&d).unwrap()[3].obj;
+    assert_eq!(link_target(&d, &first_link(&d, 1)), Some(a3));
+}
+
+/// Pages duplicated together: a link between them goes to the copy.
+#[test]
+fn a_link_between_duplicated_pages_goes_to_the_copy() {
+    let mut d = doc_a();
+    crate::duplicate_pages(&mut d, &[0, 2], None).unwrap();
+    let d = full_roundtrip(&d);
+    assert_eq!(labels(&d), ["A1", "A2", "A3", "A1", "A3"]);
+    let copy_of_a3 = pages(&d).unwrap()[4].obj;
+    assert_eq!(link_target(&d, &first_link(&d, 3)), Some(copy_of_a3));
+}
+
+/// A duplicated link to a named destination on a page that was not duplicated still goes there.
+#[test]
+fn a_duplicated_page_keeps_its_link_to_a_named_destination() {
+    let mut d = doc_c();
+    crate::duplicate_pages(&mut d, &[0], None).unwrap();
+    let d = full_roundtrip(&d);
+    assert_eq!(labels(&d), ["C1", "C1", "C2"]);
+    let c2 = pages(&d).unwrap()[2].obj;
+    assert_eq!(link_target(&d, &first_link(&d, 1)), Some(c2));
+}
+
+/// Pages imported from another file must not keep links to pages that were left behind: those
+/// references would name unrelated objects of the destination.
+#[test]
+fn pages_imported_from_another_file_drop_links_to_pages_left_behind() {
+    let mut d = doc_b();
+    import_pages(&mut d, &doc_a(), &[0], 0).unwrap();
+    let d = full_roundtrip(&d);
+    assert_eq!(labels(&d), ["A1", "B1", "B2"]);
+    assert_eq!(link_target(&d, &first_link(&d, 0)), None);
+}
+
 /// Issue #1810: a widget that is its own field was shared between both copies of a repeated
 /// page, so only the last page could identify it (its `/P`), and per-page annotation edits were
 /// impossible. Each copy must get its own widget sharing one parent field (name and value).
