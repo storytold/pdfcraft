@@ -3636,6 +3636,9 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     let city = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(6, 0)).as_dict().unwrap().get(b"AP").cloned();
     let original = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
     assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
+    let mark = |d: &pdfcraft_cos::Document, n: u32| d.get(pdfcraft_cos::ObjRef::new(n, 0)).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
+    assert_eq!(mark(&doc, 6), None, "the look city shows is its own, with the character");
+    assert_eq!(mark(&doc, 12), Some('\u{5317}'), "river shows the drawing with its ?");
     let lake = |d: &pdfcraft_cos::Document| d.get(pdfcraft_cos::ObjRef::new(15, 0)).as_dict().unwrap().get(b"AP").cloned();
     assert_eq!(lake(&doc), lake(&original), "lake keeps the appearance its form XObject draws");
     s.mark_signed(id, signed, None).unwrap();
@@ -18622,4 +18625,21 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
     let copy = s.open("area.pdf", None, saved, None).unwrap();
     let text = page_texts(&s, copy).concat();
     assert!(text.contains("SHOWNLAYER") && !text.contains("RULEHIDDEN"), "{text}");
+}
+
+#[test]
+fn an_area_reports_a_field_value_its_font_cannot_draw() {
+    let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) /DR << /Font << /Helv 6 0 R >> >> /NeedAppearances true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V <FEFF6B22> /Rect [10 10 150 40] /F 4 /DA (0 g /Helv 12 Tf) >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
+    let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
+    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
 }

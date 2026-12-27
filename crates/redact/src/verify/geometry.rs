@@ -159,6 +159,7 @@ impl Geo<'_> {
                 clip = None;
                 continue;
             }
+            self.pending_outside(&sub);
             sub.clear();
             clip = None;
             match o {
@@ -215,6 +216,18 @@ impl Geo<'_> {
                 _ => {}
             }
         }
+        self.pending_outside(&sub);
+    }
+
+    /// A path's points outside the kept area are in the file whether or not anything paints
+    /// them: a point alone paints nothing and a line has no area, so the strips never see them,
+    /// and a clip, an unpainted path or one the content ends with still has the point in the file.
+    fn pending_outside(&mut self, sub: &[Vec<(f64, f64)>]) {
+        if let Some(keep) = self.keep
+            && sub.iter().flatten().any(|&(u, v)| !contains(keep, [u, v, u, v], 0.0))
+        {
+            self.report(0, Finding::Path);
+        }
     }
 
     /// A path-painting operator `o` ends the current path: report what it paints over a region,
@@ -227,13 +240,7 @@ impl Geo<'_> {
                 Some(b) => [b[0].min(u), b[1].min(v), b[2].max(u), b[3].max(v)],
             })
         });
-        if let Some(keep) = self.keep
-            && pts.iter().any(|&(u, v)| !contains(keep, [u, v, u, v], 0.0))
-        {
-            // A point alone paints nothing and a line has no area, so the strips never see them;
-            // a clip or an unpainted path still has the point in the file.
-            self.report(0, Finding::Path);
-        }
+        self.pending_outside(sub);
         if o != b"n"
             && let Some(b) = bbox
         {

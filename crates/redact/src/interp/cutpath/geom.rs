@@ -175,13 +175,20 @@ fn split(c: [P; 4]) -> ([P; 4], [P; 4]) {
     ([p0, a, e, m], [m, f, d, p3])
 }
 
-/// Whether both control points are within `tol` of the chord.
+/// Whether both control points are within `tol` of the chord segment.
 fn flat(c: &[P; 4], tol: f64) -> bool {
     let [p0, p1, p2, p3] = *c;
     let (dx, dy) = (p3.0 - p0.0, p3.1 - p0.1);
     let len = dx.hypot(dy);
+    // The distance to the chord as a segment: a control point beyond an end, on the chord's line,
+    // is a curve that runs past the end and back, not a flat one.
     let off = |p: P| {
-        if len > 0.0 { ((p.0 - p0.0) * dy - (p.1 - p0.1) * dx).abs() / len } else { (p.0 - p0.0).hypot(p.1 - p0.1) }
+        if len * len > 0.0 {
+            let t = (((p.0 - p0.0) * dx + (p.1 - p0.1) * dy) / (len * len)).clamp(0.0, 1.0);
+            (p.0 - (p0.0 + dx * t)).hypot(p.1 - (p0.1 + dy * t))
+        } else {
+            (p.0 - p0.0).hypot(p.1 - p0.1)
+        }
     };
     off(p1) <= tol && off(p2) <= tol
 }

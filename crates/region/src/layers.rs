@@ -56,12 +56,15 @@ pub(crate) fn drop_unused(doc: &mut Document) -> Result<usize, String> {
 }
 
 /// The panel order with the layers `keep` refuses removed: a folder (a nested array) stays while
-/// something in it does, with its label (the string before it).
+/// something in it does, with its label (a string first inside it, as the layers panel reads it,
+/// or the string before it).
 pub(crate) fn order_kept(items: &[Object], keep: &dyn Fn(&Object) -> bool, depth: usize) -> Vec<Object> {
     let mut out = Vec::new();
     let mut label: Option<&Object> = None;
-    for item in items {
+    let mut own: Option<Object> = None;
+    for (at, item) in items.iter().enumerate() {
         match item {
+            Object::String(_) if at == 0 && depth > 0 => own = Some(item.clone()),
             Object::Array(inner) if depth < 16 => {
                 let inner = order_kept(inner, keep, depth.saturating_add(1));
                 if !inner.is_empty() {
@@ -77,6 +80,9 @@ pub(crate) fn order_kept(items: &[Object], keep: &dyn Fn(&Object) -> bool, depth
             }
             _ => label = None,
         }
+    }
+    if !out.is_empty() {
+        out.splice(0..0, own);
     }
     out
 }

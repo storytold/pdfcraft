@@ -48,6 +48,9 @@ pub(super) struct Cut {
 struct Parsed {
     subs: Vec<Sub>,
     stray: Vec<P>,
+    /// The index in `subs` of the subpath still open when the path ends: the one `s`, `b` and
+    /// `b*` close. `None` when it was closed already or has nothing to paint.
+    current: Option<usize>,
 }
 
 struct Sub {
@@ -133,7 +136,7 @@ fn parse(body: &[Op]) -> Option<Parsed> {
     if body.len() > MAX_OPS {
         return None;
     }
-    let mut parsed = Parsed { subs: Vec::new(), stray: Vec::new() };
+    let mut parsed = Parsed { subs: Vec::new(), stray: Vec::new(), current: None };
     let (mut open, mut cur) = (None::<Sub>, None::<P>);
     for op in body {
         match op.op.as_slice() {
@@ -182,7 +185,9 @@ fn parse(body: &[Op]) -> Option<Parsed> {
             _ => return None,
         }
     }
+    let before = parsed.subs.len();
     flush(&mut parsed, &mut open);
+    parsed.current = (parsed.subs.len() > before).then_some(before);
     Some(parsed)
 }
 
@@ -434,7 +439,7 @@ pub(super) fn cut(keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: boo
 
 fn cut_in(ctx: &mut Ctx, keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, clips: bool) -> Option<Cut> {
     let paint = paint_of(op)?;
-    let Parsed { subs, stray } = parse(body)?;
+    let Parsed { subs, stray, current } = parse(body)?;
     ctx.changed = stray.iter().any(|p| !ctx.q.holds(*p));
     let (mut ops, mut fills, mut strokes) = (Vec::new(), false, false);
     if paint.fill.is_none() && !paint.stroke && !clips {
@@ -450,8 +455,8 @@ fn cut_in(ctx: &mut Ctx, keep: [f64; 4], ctm: &Matrix, body: &[Op], op: &Op, cli
     }
     if paint.stroke {
         let mut path = Vec::new();
-        for s in &subs {
-            ctx.stroke_sub(s, paint.close, &mut path)?;
+        for (i, s) in subs.iter().enumerate() {
+            ctx.stroke_sub(s, paint.close && current == Some(i), &mut path)?;
         }
         strokes = paint_ops(&mut ops, path, "S");
     }
