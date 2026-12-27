@@ -1,7 +1,7 @@
 use super::annotations::{
     FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
 };
-use super::model::{Attachment, AttachmentSource, FontInfo, PageInfo, Portfolio, PortfolioView, Xfa};
+use super::model::{Annot3d, Attachment, AttachmentSource, FontInfo, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
@@ -168,6 +168,26 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
         info.warnings.push(UNLINKED_UPDATE.into());
     }
     Ok(info)
+}
+
+/// The 3D annotation at `/Annots` position `index` on 0-based `page`, with its saved view, read as
+/// [`inspect`] reads the ones it lists in [`DocInfo::annots_3d`], but for any 3D annotation: one
+/// flagged Hidden or NoView, one listed more than once, or one past that list's limit. `None` when
+/// the document can't be read or the entry isn't a 3D annotation. Read like [`inspect`]: the lazy
+/// reader first, lopdf's tolerant one when the lazy reader fails.
+pub fn annot_3d(bytes: Arc<Vec<u8>>, password: Option<&str>, page: usize, index: usize) -> Option<Annot3d> {
+    let find = |doc: &dyn Structure| Inspector::new(doc).annot_3d_at(page, index);
+    let lazy = catch_unwind(AssertUnwindSafe(|| {
+        let doc = LazyStructure::new(bytes.clone(), password).ok()?;
+        let found = find(&doc);
+        (!doc.failed()).then_some(found)
+    }))
+    .ok()
+    .flatten();
+    if let Some(found) = lazy {
+        return found;
+    }
+    catch_unwind(AssertUnwindSafe(|| find(&Document::load_mem_with_options(&bytes, load_options(password)).ok()?))).ok().flatten()
 }
 
 /// The fonts [`inspect`] lists and those only form XObjects name, for a file `inspect` found
@@ -488,7 +508,10 @@ impl<'a> Inspector<'a> {
     }
 
     /// The object a reference points at, or `o` itself for a direct object or a broken reference.
-    pub(super) fn resolve(&self, o: &'a Object) -> &'a Object {
+    pub(super) fn resolve<'o>(&self, o: &'o Object) -> &'o Object
+    where
+        'a: 'o,
+    {
         self.doc.dereference(o).map(|(_, o)| o).unwrap_or(o)
     }
 
@@ -498,7 +521,10 @@ impl<'a> Inspector<'a> {
         self.doc.dereference(o).ok().and_then(|(id, _)| id)
     }
 
-    pub(super) fn dict(&self, o: &'a Object) -> Option<&'a Dictionary> {
+    pub(super) fn dict<'o>(&self, o: &'o Object) -> Option<&'o Dictionary>
+    where
+        'a: 'o,
+    {
         match self.resolve(o) {
             Object::Dictionary(d) => Some(d),
             Object::Stream(s) => Some(&s.dict),

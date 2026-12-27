@@ -3270,6 +3270,74 @@ fn text_box_font_size_changes_the_da_and_grows_the_box() {
     }
 }
 
+/// #7277: a size is in displayed points, so `/UserUnit` scales the user-unit value in `/DA`. On a
+/// page whose unit is 2.5 a 2 pt text box or callout keeps 0.8 user units rather than being raised
+/// to 1 (2.5 pt), and an edit to 2 pt is accepted while one below 1 pt stays refused.
+#[test]
+fn font_sizes_below_one_user_unit_are_kept_on_a_user_unit_page() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 160 160] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 2.5 >>",
+    ]);
+    let shapes = [
+        Shape::TextBox { rect: [10.0, 100.0, 100.0, 120.0], font_size: 0.8 },
+        Shape::Callout { rect: [10.0, 10.0, 100.0, 30.0], knee: [5.0, 5.0], point: [2.0, 2.0], font_size: 0.8, ending: LineEnding::OpenArrow },
+    ];
+    for shape in shapes {
+        let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+        assert_eq!(props(&doc, 0, index).unwrap().font_size, Some(0.8), "created {index}");
+    }
+    // An edit to 2 pt (0.8 user units) is accepted; 0.3 user units (0.75 pt) is still refused.
+    set_font_size(&mut doc, 0, 0, 0.8, &meta("")).unwrap();
+    assert!(matches!(set_font_size(&mut doc, 0, 0, 0.3, &meta("")), Err(AnnotError::Invalid(_))));
+    let doc = reopen(&doc);
+    let da = text(&list(&doc, 0)[0], b"DA");
+    assert!(da.ends_with(" 0.8 Tf"), "{da}");
+}
+
+/// #7277: on a `/UserUnit 4096` page 1 pt is 0.000244 user units. `/DA`, `/DS` and `/RC` keep that
+/// size rather than rounding it to 0, so the size read back (and kept by a later restyle) is it.
+#[test]
+fn tiny_font_sizes_keep_their_precision_on_a_huge_user_unit_page() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 4096 >>",
+    ]);
+    let size = 1.0 / 4096.0;
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: size };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let near = |got: Option<f64>, want: f64| got.is_some_and(|g| ((g - want) / want).abs() < 1e-4);
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "created");
+    set_border_color(&mut doc, 0, index, Some([1.0, 0.0, 0.0]), &meta("")).unwrap();
+    assert!(near(props(&doc, 0, index).unwrap().font_size, size), "kept by a restyle");
+    set_font_size(&mut doc, 0, index, 3.0 * size, &meta("")).unwrap();
+    let doc = reopen(&doc);
+    let d = &list(&doc, 0)[index];
+    assert!(near(props(&doc, 0, index).unwrap().font_size, 3.0 * size), "edited");
+    for key in [&b"DA"[..], b"DS", b"RC"] {
+        assert!(text(d, key).contains("0.000732422"), "{}: {}", String::from_utf8_lossy(key), text(d, key));
+    }
+}
+
+/// #7277: the size stored in `/DA` is rounded to six digits (on a `/UserUnit 75000` page 1 pt is
+/// 1.33333e-5, below 1/75000), and passing a size read back from `props` to `set_font_size`
+/// is accepted, while one clearly under the minimum is refused.
+#[test]
+fn a_size_read_back_from_the_comment_is_accepted_at_the_minimum() {
+    let mut doc = document_of(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 10 10] >>",
+        b"<< /Type /Page /Parent 2 0 R /UserUnit 75000 >>",
+    ]);
+    let shape = Shape::TextBox { rect: [1.0, 1.0, 8.0, 4.0], font_size: 1.0 / 75000.0 };
+    let index = add_annotation(&mut doc, &new(0, shape), &meta("t")).unwrap();
+    let read = props(&doc, 0, index).unwrap().font_size.unwrap();
+    set_font_size(&mut doc, 0, index, read, &meta("")).unwrap();
+    assert!(matches!(set_font_size(&mut doc, 0, index, read * 0.9, &meta("")), Err(AnnotError::Invalid(_))));
+}
+
 #[test]
 fn text_boxes_and_callouts_can_change_fill_and_border() {
     let mut doc = fixture();
