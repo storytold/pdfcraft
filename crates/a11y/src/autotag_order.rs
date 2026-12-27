@@ -242,19 +242,22 @@ fn pieces(singles: Vec<Unit>, stacked: usize, objects: &[Evidence]) -> Option<Ve
     let rows = rows(singles);
     let all = rows.len().saturating_add(stacked);
     let (mut out, mut loose): (Vec<Unit>, Vec<Vec<Unit>>) = (Vec::new(), Vec::new());
-    let mut block: Vec<Vec<Unit>> = Vec::new();
+    let (mut block, mut spread): (Vec<Vec<Unit>>, Vec<Vec<Unit>>) = (Vec::new(), Vec::new());
     for row in rows {
         let near = block.last().and_then(|above| above.first()).zip(row.first());
-        if row.len() < 2 || near.is_some_and(|(above, r)| above.high - r.high > ROW_GAP_EM * above.size.max(r.size)) {
-            settle(&mut block, objects, &mut out, &mut loose);
+        let single = runs(&row).nth(1).is_none();
+        if single || near.is_some_and(|(above, r)| above.high - r.high > ROW_GAP_EM * above.size.max(r.size)) {
+            settle(&mut block, &mut spread, objects, &mut out, &mut loose);
         }
-        if row.len() < 2 {
+        if single {
+            flush(&mut spread, objects, &mut out, &mut loose);
             out.extend(row);
         } else {
             block.push(row);
         }
     }
-    settle(&mut block, objects, &mut out, &mut loose);
+    settle(&mut block, &mut spread, objects, &mut out, &mut loose);
+    flush(&mut spread, objects, &mut out, &mut loose);
     // Rows that make no block of their own still say what the page is when most lines are such rows.
     let few = loose.len() < MIN_PROSE_ROWS && drawn_across(&loose);
     if loose.len().saturating_mul(2) >= all && (few || reads_across(&loose, objects)) {
@@ -264,14 +267,35 @@ fn pieces(singles: Vec<Unit>, stacked: usize, objects: &[Evidence]) -> Option<Ve
     Some(out)
 }
 
-/// Moves `block` to `out` as one unit when it reads across, and otherwise its rows to `loose`.
-fn settle(block: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
-    if !reads_across(block, objects) {
+/// Moves `block` to `out` as one unit when it reads across, after judging the `spread` rows before
+/// it, and otherwise adds its rows to `loose` when there are enough to judge alone, else to `spread`.
+fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
+    if reads_across(block, objects) {
+        flush(spread, objects, out, loose);
+        join(block, out);
+    } else if block.len() >= MIN_CELL_ROWS {
+        // Enough rows to be judged alone: they end the group of rows set apart, not join it.
+        flush(spread, objects, out, loose);
         loose.append(block);
-        return;
+    } else {
+        spread.append(block);
     }
-    let lines = i64::try_from(block.len()).unwrap_or(i64::MAX);
-    let mut cells = block.drain(..).flatten();
+}
+
+/// Judges the rows of blocks set too far apart to join as a group: they are one unit when together
+/// they read across, and otherwise `loose`.
+fn flush(spread: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
+    if reads_across(spread, objects) {
+        join(spread, out);
+    } else {
+        loose.append(spread);
+    }
+}
+
+/// Drains `rows` into one unit of `out`.
+fn join(rows: &mut Vec<Vec<Unit>>, out: &mut Vec<Unit>) {
+    let lines = i64::try_from(rows.len()).unwrap_or(i64::MAX);
+    let mut cells = rows.drain(..).flatten();
     if let Some(mut unit) = cells.next() {
         cells.for_each(|c| unit.absorb(c));
         out.push(Unit { lines, ..unit });
@@ -348,11 +372,11 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
     for row in rows {
         places.resize(places.len().max(runs(row).count()), (0, 0));
         for (run, place) in runs(row).zip(&mut places) {
-            let text = || run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i)).map(|e| e.text.trim());
-            *place = (text().fold(place.0, |n, t| n.saturating_add(t.chars().count())), place.1.saturating_add(1));
+            let shown = run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
+            *place = (shown.fold(place.0, |n, e| n.saturating_add(e.chars)), place.1.saturating_add(1));
         }
-        // Any piece of the first run may be the label: its value may stand closer than a gutter.
-        let mut ends = runs(row).next().into_iter().flatten().filter_map(|p| objects.get(*p.members.last()?));
+        // Any member of the first run may be the label: its value may stand closer than a gutter.
+        let mut ends = runs(row).next().into_iter().flatten().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
         labels = labels.saturating_add(usize::from(ends.any(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
     }
     let short = |&(chars, cells): &(usize, usize)| cells.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(cells);
@@ -905,6 +929,58 @@ mod tests {
             let y = 720.0 - 14.0 * n as f64;
             // Helvetica advances "Name:" by 28.89, so the gap is 9 points: under a gutter.
             [line("F1", 10.0, 72.0, y, "Name:"), line("F1", 10.0, 109.89, y, &prose("Left", n)), line("F1", 10.0, 330.0, y, &prose("Right", n))]
+                .concat()
+        };
+        let expected: Vec<_> = (1..=6).flat_map(|n| ["Name:".to_string(), prose("Left", n), prose("Right", n)]).collect();
+        assert_eq!(read(&(1..=6).map(row).collect::<String>()), expected);
+    }
+
+    /// A paragraph of `rows` lines drawn as one text object, and the text its tag holds.
+    fn whole(x: f64, name: &str, rows: std::ops::RangeInclusive<usize>) -> (String, String) {
+        let y = 720.0 - 14.0 * *rows.start() as f64;
+        let lines: Vec<String> = rows.map(|n| prose(name, n)).collect();
+        let shown: String = lines.iter().map(|l| format!("({l}) Tj T* ")).collect();
+        (format!("BT /F1 10 Tf 14 TL {x} {y} Td {shown}ET "), lines.join(" "))
+    }
+
+    #[test]
+    fn widely_spaced_labels_and_values_under_paragraphs_keep_each_value_with_its_label() {
+        let (left, left_text) = whole(72.0, "Left", 1..=6);
+        let (right, right_text) = whole(320.0, "Right", 1..=6);
+        let order = read(&[left, right, sheet(&DETAILS, 560.0, 40.0)].concat());
+        assert_eq!(order, [vec![left_text, right_text], across(&DETAILS)].concat());
+        let content = [interleaved(16), sheet(&DETAILS, 420.0, 40.0)].concat();
+        assert_eq!(read(&content), [column("Left", 16), column("Right", 16), across(&DETAILS)].concat());
+    }
+
+    #[test]
+    fn a_row_of_one_run_is_a_single_line_even_when_its_first_word_is_set_apart() {
+        let (left, left_text) = whole(72.0, "Left", 1..=4);
+        let (right, right_text) = whole(320.0, "Right", 1..=4);
+        let row = |n: usize| {
+            let y = 720.0 - 14.0 * n as f64;
+            [line("F1", 10.0, 72.0, y, "a"), line("F1", 10.0, 86.56, y, &prose("Left", n))].concat()
+        };
+        let lines: Vec<String> = (5..=8).flat_map(|n| ["a".to_string(), prose("Left", n)]).collect();
+        let order = read(&[left, right, (5..=8).map(row).collect::<String>()].concat());
+        assert_eq!(order, [vec![left_text], lines, vec![right_text]].concat());
+    }
+
+    #[test]
+    fn short_cells_are_measured_without_their_spaces() {
+        // 22 letters in five words: 26 characters as printed.
+        let word = |c: char| [4, 4, 4, 5, 5].map(|n| c.to_string().repeat(n)).join(" ");
+        let rows: Vec<(String, String)> = ('a'..='f').map(|c| (word(c), word(c.to_ascii_uppercase()))).collect();
+        let rows: Vec<(&str, &str)> = rows.iter().map(|(a, b)| (a.as_str(), b.as_str())).collect();
+        assert_eq!(read(&sheet(&rows, 700.0, 14.0)), across(&rows));
+    }
+
+    #[test]
+    fn a_label_with_a_colon_set_closer_than_a_gutter_to_its_value_is_still_a_label() {
+        let row = |n: usize| {
+            let y = 720.0 - 14.0 * n as f64;
+            // 5 points after "Name:": the two join as one piece.
+            [line("F1", 10.0, 72.0, y, "Name:"), line("F1", 10.0, 105.89, y, &prose("Left", n)), line("F1", 10.0, 330.0, y, &prose("Right", n))]
                 .concat()
         };
         let expected: Vec<_> = (1..=6).flat_map(|n| ["Name:".to_string(), prose("Left", n), prose("Right", n)]).collect();

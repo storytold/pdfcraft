@@ -212,6 +212,7 @@ impl Shown {
         let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
         let size = (state.size * c.hypot(d)).abs();
         if !size.is_finite() || size <= 0.0 || size > 1e6 {
+            self.unplaced = true;
             return;
         }
         self.keep(&text);
@@ -660,6 +661,12 @@ mod tests {
         assert_eq!(found[1].lines, 4, "\" and TD each start a line, and T* uses TD's leading");
         assert_eq!(found[2].chars, 5, "render mode 3 and 7 text is not counted");
         assert_eq!(found[3], Evidence::default(), "a size past 1e6 is dropped");
+    }
+
+    #[test]
+    fn text_too_large_to_measure_after_measured_text_leaves_the_object_unplaced() {
+        let found = walk(b"BT /F1 10 Tf 72 700 Td (a) Tj /F1 2000000 Tf (huge) Tj ET BT /F1 10 Tf 72 600 Td (b) Tj ET");
+        assert_eq!((found[0].place, found[1].place.is_some()), (None, true));
     }
 
     /// The evidence for each `BT`..`ET` of `content` in two-byte Type 0 fonts declaring every
