@@ -18,8 +18,8 @@ pub(super) const WORD_GAP: f32 = 0.15;
 pub(super) const CELL_GAP: f32 = 3.0;
 
 /// A glyph with its writing direction to the nearest quarter turn (right, down, left, up) and as
-/// a unit vector.
-pub(super) type Drawn = (usize, [f64; 2], TextGlyph);
+/// a unit vector, and the glyph ID of its outline when it has one.
+pub(super) type Drawn = (usize, [f64; 2], TextGlyph, Option<u32>);
 
 pub(super) struct TextDevice {
     /// Every glyph in content order.
@@ -187,7 +187,7 @@ fn merge_lines(drawn: &[Drawn], vertical: &[bool], text: String) -> Option<(Draw
     let rect = quad.iter().fold([f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY], |r, p| {
         [r[0].min(p[0]), r[1].min(p[1]), r[2].max(p[0]), r[3].max(p[1])]
     });
-    Some(((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }), boxed == drawn.len()))
+    Some(((quarter, u, TextGlyph { text, rect, quad, direction: first.2.direction }, None), boxed == drawn.len()))
 }
 
 /// How many other lines' baselines [`merge`] keeps to tell raised glyphs from them.
@@ -286,7 +286,7 @@ impl Painted {
         });
         rect.iter()
             .all(|v| v.is_finite())
-            .then(|| (self.quarter, u, TextGlyph { text: String::new(), rect, quad, direction: [u[0] as f32, u[1] as f32] }))
+            .then(|| (self.quarter, u, TextGlyph { text: String::new(), rect, quad, direction: [u[0] as f32, u[1] as f32] }, None))
     }
 }
 
@@ -650,6 +650,10 @@ impl<'a> Device<'a> for TextDevice {
         }
         let length = dx.hypot(dy);
         let direction = if length.is_finite() && length > 0.0 { [dx / length, dy / length] } else { [1.0, 0.0] };
+        let id = match glyph {
+            Glyph::Outline(g) => Some(g.glyph_id().to_u32()),
+            Glyph::Type3(_) => None,
+        };
         // A glyph whose Unicode is several characters (a ligature such as "ffi") stays one glyph
         // with its own box: the PDF gives no position for the characters inside it.
         let glyph = TextGlyph {
@@ -660,10 +664,10 @@ impl<'a> Device<'a> for TextDevice {
         };
         match &mut self.actual {
             Some((_, _, drawn, vertical)) => {
-                drawn.push((dir, direction, glyph));
+                drawn.push((dir, direction, glyph, id));
                 vertical.push(upright);
             }
-            None => self.glyphs.push((dir, direction, glyph)),
+            None => self.glyphs.push((dir, direction, glyph, id)),
         }
     }
     fn draw_image(&mut self, image: Image<'a, '_>, transform: Affine) {
@@ -785,7 +789,7 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
         start = end;
     }
     let mut quarters: [Vec<usize>; 4] = Default::default();
-    for (i, (quarter, u, _)) in glyphs.iter().enumerate() {
+    for (i, (quarter, u, _, _)) in glyphs.iter().enumerate() {
         if in_curve[i] {
             continue;
         }

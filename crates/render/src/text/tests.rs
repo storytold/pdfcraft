@@ -120,6 +120,20 @@ fn ligature_pages(unicode: &str, codes: &str, matrices: &[&str]) -> Pdf {
     Pdf::new(std::sync::Arc::new(bytes)).unwrap()
 }
 
+/// Two shapes that ToUnicode gives the same text are both kept where their boxes overlap; the same shape drawn again
+/// is still one glyph.
+#[test]
+fn overlapping_glyphs_of_different_shapes_are_not_a_redraw() {
+    let unicode = "2 beginbfchar <61> <0645> <62> <0645> endbfchar";
+    let text = |codes: &str| {
+        let pdf = ligature_pages(unicode, codes, &["1 0 0 1 100 150"]);
+        extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap().glyphs.len()
+    };
+    // The second glyph starts 1 pt to the right of the first.
+    assert_eq!(text("a) Tj 1 0 Td (b"), 2);
+    assert_eq!(text("a) Tj 1 0 Td (a"), 1);
+}
+
 #[test]
 fn a_ligature_is_one_glyph_in_every_writing_direction() {
     // "o", one glyph for "ffi", "c", "e": "office", turned 0°, 90°, 180° and 270°. The same
@@ -257,7 +271,7 @@ fn redraw_dedupe_work_is_bounded_on_hostile_pages() {
     const N: usize = 100_000;
     let glyph = |text: &str| {
         let quad = [[100.0, 110.0], [110.0, 110.0], [110.0, 100.0], [100.0, 100.0]];
-        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] })
+        (0, [1.0, 0.0], TextGlyph { text: text.into(), rect: [100.0, 100.0, 110.0, 110.0], quad, direction: [1.0, 0.0] }, None)
     };
     let mut dev = TextDevice::new();
     // A genuine redraw first: it is still deduplicated within the budget.
