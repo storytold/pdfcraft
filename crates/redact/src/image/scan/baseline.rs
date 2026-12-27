@@ -110,7 +110,7 @@ pub(super) fn complete(raw: &[u8], w: usize, h: usize, n: usize) -> Option<()> {
     };
     let mut blocks = Vec::new();
     let (mut mx, mut my) = (1, 1);
-    for (c, t) in frame?.chunks_exact(3).zip(scan.chunks_exact(2)) {
+    for (c, t) in frame?.as_chunks::<3>().0.iter().zip(scan.as_chunks::<2>().0) {
         let (x, y) = (usize::from(c[1] >> 4), usize::from(c[1] & 15));
         if c[0] != t[0] || !(1..=4).contains(&x) || !(1..=4).contains(&y) || t[1] & 0xcc != 0 {
             return None;

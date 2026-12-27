@@ -1336,9 +1336,9 @@ fn jpeg_colour_round_trip() {
             {
                 count += 1;
                 assert_eq!(s.dict.contains(b"Decode"), !decode.is_empty());
-                for row in s.decoded().unwrap().chunks_exact(32) {
+                for row in s.decoded().unwrap().as_chunks::<32>().0 {
                     assert_eq!(&row[..16], &[0; 16]);
-                    for px in row[16..].chunks_exact(4) {
+                    for px in row[16..].as_chunks::<4>().0 {
                         assert!(px.iter().zip(cyan).all(|(v, c)| v.abs_diff(c) <= 1), "{px:?}");
                     }
                 }

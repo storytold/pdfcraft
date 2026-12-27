@@ -131,7 +131,7 @@ fn jpeg(raw: &[u8], w: usize, h: usize, n: usize, transform: Option<i64>) -> Opt
     let mut data = dec.decode().ok()?;
     if output == YCCK {
         // Same YCCK -> PDF CMYK conversion as the renderer. K is already native.
-        for px in data.chunks_exact_mut(4) {
+        for px in data.as_chunks_mut::<4>().0 {
             let (y, cb, cr) = (px[0] as f32, px[1] as f32, px[2] as f32);
             px[0] = (434.456 - y - 1.402 * cr) as u8;
             px[1] = (119.541 - y + 0.344 * cb + 0.714 * cr) as u8;
