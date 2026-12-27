@@ -2,7 +2,11 @@
 
 use std::sync::{Arc, OnceLock};
 
-use pdfcraft_cos::{SaveOptions, write_incremental};
+use hayro_syntax::{
+    Pdf,
+    object::{Dict as RenderDict, MaybeRef, ObjectIdentifier, Stream as RenderStream},
+};
+use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
 use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
@@ -125,7 +129,7 @@ impl Session {
         password: Option<&str>,
     ) -> Result<PreparedDocument, OpenError> {
         let file = bytes.clone();
-        let cos = std::panic::catch_unwind(|| pdfcraft_cos::Document::open_with_password(bytes.clone(), password));
+        let mut cos = std::panic::catch_unwind(|| pdfcraft_cos::Document::open_with_password(bytes.clone(), password));
         // The renderer authenticates on its own. It cannot use the owner password of R2–R4
         // files, so give it the user password that owner authentication recovers.
         let (info, render_password) = match inspect(bytes.clone(), password) {
@@ -157,6 +161,18 @@ impl Session {
             }
             Ok((new_bytes, new_info, new_cos))
         };
+        let mut bytes = bytes;
+        let mut info = info;
+        if let Ok(Ok(source)) = &cos
+            && let Some(repaired) = recover_direct_page_contents(source, render_password.as_deref())
+            && !pdfcraft_sign::pdf::list(source, &bytes, &context.trust).iter().any(|s| s.signed)
+            && let Ok((repaired_bytes, repaired_info, repaired_cos)) = rebase(&repaired)
+            && same_pages(&info.pages, &repaired_info.pages)
+        {
+            bytes = repaired_bytes;
+            info = repaired_info;
+            cos = Ok(Ok(repaired_cos));
+        }
         // The file as read, for its signatures: opening an XFA form may append revisions below.
         let as_read = match (&info.xfa, &cos) {
             (Some(_), Ok(Ok(c))) => Some(AsOpened { cos: c.clone(), bytes: bytes.clone() }),
@@ -426,4 +442,36 @@ impl Session {
             alpha: Default::default(),
         }
     }
+}
+
+/// Hayro can read a stream written directly in a page dictionary. The COS reader sees
+/// only its dictionary. Promote the recovered content to an indirect stream before an edit
+/// or a rewrite can drop its data. Identify pages by reference, including their generation.
+fn recover_direct_page_contents(source: &pdfcraft_cos::Document, password: Option<&str>) -> Option<pdfcraft_cos::Document> {
+    let candidates: Vec<_> = pdfcraft_model::pages(source)
+        .into_iter()
+        .filter(|page| matches!(page.dict.get(b"Contents"), Some(Object::Dict(_))))
+        .map(|page| page.obj)
+        .collect();
+    if candidates.is_empty() {
+        return None;
+    }
+    let reader = Pdf::new_with_password(source.bytes().clone(), password.unwrap_or_default()).ok()?;
+    let mut repaired = source.clone();
+    let mut count = 0;
+    for page in candidates {
+        let Ok(number) = i32::try_from(page.num) else { continue };
+        let id = ObjectIdentifier::new(number, i32::from(page.generation));
+        let Some(dict) = reader.xref().get::<RenderDict<'_>>(id) else { continue };
+        let Some(MaybeRef::NotRef(stream)) = dict.get_raw::<RenderStream<'_>>(b"Contents") else { continue };
+        let decoded = stream.decoded().ok()?;
+        let content = repaired.add(Stream::flate(Dict::new(), &decoded));
+        repaired.update_dict(page, |dict| dict.set(b"Contents".to_vec(), Object::Ref(content))).ok()?;
+        count += 1;
+    }
+    if count == 0 {
+        return None;
+    }
+    repaired.note_repair(format!("promoted direct content streams to indirect objects on {count} pages"));
+    Some(repaired)
 }

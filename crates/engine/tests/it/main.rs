@@ -5,6 +5,7 @@ mod support {
 }
 
 mod dingbat_check_box;
+mod direct_page_contents;
 mod document_fonts;
 mod form_edit_reads;
 mod form_rotation;
