@@ -1334,7 +1334,7 @@ fn edit_a_pdf_from_all_tools_turns_on_editing() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     assert_eq!(h.state().mode, Mode::AllTools);
     assert_eq!(h.state().quick_tool, QuickTool::Select);
-    h.get_by_label("Edit a PDF").click();
+    tool_row(&h, "Edit a PDF").click();
     h.run_steps(3);
     assert_eq!(h.state().mode, Mode::AllTools, "the workspace stays All tools, with its way back");
     assert_eq!(h.state().quick_tool, QuickTool::EditText, "Edit text & images is on at once");
