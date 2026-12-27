@@ -656,6 +656,7 @@ impl PdfCraftApp {
                 (Ok(image), Some(d)) => {
                     d.graphic = SignGraphic::Image(image.clone());
                     d.preset.clear();
+                    d.unavailable_preset = None;
                     d.image = Some(image);
                     d.error = None;
                 }
@@ -1409,10 +1410,10 @@ mod tests {
         h.get_by_label("Seal").click();
         h.run_steps(2);
         let draft = h.state().sign_draft.as_ref().unwrap();
-        assert_eq!(draft.graphic, SignGraphic::Image(seal));
+        assert_eq!(draft.graphic, SignGraphic::Image(seal.clone()));
         assert!(draft.appearance.reason);
         assert_eq!(draft.reason, "Next document");
-        h.get_by_label("Reason").click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Reason").click();
         h.run_steps(2);
         assert!(h.state().sign_draft.as_ref().unwrap().preset.is_empty());
         h.get_by_label("Appearance preset").click();
@@ -1420,6 +1421,17 @@ mod tests {
         h.get_by_label("Seal").click();
         h.run_steps(2);
         assert!(h.state().sign_draft.as_ref().unwrap().appearance.reason);
+        h.get_by_label("Appearance preset").click();
+        h.run_steps(2);
+        h.get_by_label("Name only").click();
+        h.run_steps(2);
+        let draft = h.state().sign_draft.as_ref().unwrap();
+        assert_eq!(draft.graphic, SignGraphic::Name);
+        assert_eq!(draft.image.as_ref(), Some(&seal));
+        h.get_by_label("Appearance preset").click();
+        h.run_steps(2);
+        h.get_by_label("Seal").click();
+        h.run_steps(2);
         h.get_by_label("Remove preset").click();
         h.run_steps(2);
         let presets = h.state().settings_snapshot().signature.sign_presets.unwrap();

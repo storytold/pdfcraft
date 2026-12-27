@@ -64,7 +64,7 @@ impl ItemSource<usize> for IdRows<'_> {}
 /// What a pass of the body asks of the app, which the body cannot do while it borrows the draft.
 #[derive(Default)]
 struct Asked {
-    added_preset: Option<String>,
+    preset_change: Option<super::presets::Change>,
     /// Remove the digital ID at this list index (its confirmation was accepted).
     remove: Option<usize>,
     /// Browse… for a Digital ID file.
@@ -119,7 +119,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                     SignStep::Configure => configure(ui, d, &mut asked),
                     SignStep::SignAs => {
                         if d.rect.is_some() || d.field.is_some() {
-                            asked.added_preset = sign_presets.controls(ui, d, signature.as_ref());
+                            asked.preset_change = sign_presets.controls(ui, d, signature.as_ref());
                         }
                         sign_as(ui, d, ids, signature.as_ref(), &date, english_note, &mut asked);
                     }
@@ -127,8 +127,8 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
                 true
             })
     };
-    if let Some(name) = asked.added_preset.take() {
-        super::presets::Presets::persist_added(app, name);
+    if let Some(change) = asked.preset_change.take() {
+        super::presets::Presets::persist_change(app, change);
     }
     if out.closed.is_some() {
         // Escape and Cancel; the draft's `Drop` clears the passwords.
@@ -522,6 +522,9 @@ fn sign_as(
         };
         if previous != d.appearance || previous_graphic != d.graphic {
             d.preset.clear();
+            if d.unavailable_preset.take().is_some() {
+                d.error = None;
+            }
         }
         if Button::new(tl!("Choose image…")).show(ui).clicked() {
             asked.image = true;

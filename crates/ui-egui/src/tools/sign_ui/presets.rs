@@ -43,6 +43,11 @@ fn valid_name(name: &str) -> bool {
     !name.is_empty() && name.chars().count() <= 48 && !name.chars().any(char::is_control)
 }
 
+pub(super) enum Change {
+    Added(String),
+    Removed(String, String),
+}
+
 impl Presets {
     pub(crate) fn snapshot(&self) -> Option<BTreeMap<String, String>> {
         (!self.0.is_empty()).then(|| self.0.clone())
@@ -96,17 +101,16 @@ impl Presets {
         if preset.graphic == SignGraphic::FillSign && saved.is_none() {
             return Err(tl!("This appearance needs a saved Fill & Sign signature.").into());
         }
-        draft.image = match &preset.graphic {
-            SignGraphic::Image(image) => Some(image.clone()),
-            _ => None,
-        };
+        if let SignGraphic::Image(image) = &preset.graphic {
+            draft.image = Some(image.clone());
+        }
         draft.appearance = preset.appearance;
         draft.graphic = preset.graphic;
         draft.preset = name;
         Ok(())
     }
 
-    pub(super) fn controls(&mut self, ui: &mut egui::Ui, draft: &mut SignDraft, saved: Option<&SavedSignature>) -> Option<String> {
+    pub(super) fn controls(&mut self, ui: &mut egui::Ui, draft: &mut SignDraft, saved: Option<&SavedSignature>) -> Option<Change> {
         if !self.0.is_empty() {
             let mut selected = draft.unavailable_preset.as_ref().unwrap_or(&draft.preset).clone();
             let previous = selected.clone();
@@ -131,38 +135,50 @@ impl Presets {
         Field::new(tl!("Preset name")).show(ui, |ui, _| {
             TextField::new(tl!("Preset name"), Bind::bound(&mut draft.preset_name)).show(ui);
         });
-        let mut added = None;
+        let mut change = None;
         Row::new().show(ui, |ui, _| {
             if Button::new(tl!("Save preset")).enabled(!draft.preset_name.trim().is_empty()).show(ui).clicked() {
                 draft.error = self.save(draft, saved).err();
                 if draft.error.is_none() {
-                    added = Some(draft.preset.clone());
+                    change = Some(Change::Added(draft.preset.clone()));
                 }
             }
             let target = draft.unavailable_preset.as_ref().unwrap_or(&draft.preset);
-            if Button::new(tl!("Remove preset")).enabled(self.0.contains_key(target)).show(ui).clicked() {
-                self.0.remove(target);
+            if Button::new(tl!("Remove preset")).enabled(self.0.contains_key(target)).show(ui).clicked()
+                && let Some(data) = self.0.remove(target)
+            {
+                change = Some(Change::Removed(target.clone(), data));
                 draft.unavailable_preset = None;
                 draft.preset.clear();
                 draft.error = None;
             }
         });
-        added
+        change
     }
 
     /// Check the actual combined settings write, including the browser's storage limit.
-    pub(super) fn persist_added(app: &mut crate::PdfCraftApp, name: String) {
+    pub(super) fn persist_change(app: &mut crate::PdfCraftApp, change: Change) {
         let snapshot = app.settings_snapshot();
         let Some(store) = app.settings.as_mut() else { return };
         store.set(snapshot);
         if store.flush().is_ok() {
             return;
         }
-        app.sign_presets.0.remove(&name);
-        if let Some(draft) = app.sign_draft.as_mut() {
-            draft.preset.clear();
-            draft.preset_name = name;
-            draft.error = Some(tl!("The appearance could not be saved. Choose a smaller image or remove a preset.").into());
+        match change {
+            Change::Added(name) => {
+                app.sign_presets.0.remove(&name);
+                if let Some(draft) = app.sign_draft.as_mut() {
+                    draft.preset.clear();
+                    draft.preset_name = name;
+                    draft.error = Some(tl!("The appearance could not be saved. Choose a smaller image or remove a preset.").into());
+                }
+            }
+            Change::Removed(name, data) => {
+                app.sign_presets.0.insert(name, data);
+                if let Some(draft) = app.sign_draft.as_mut() {
+                    draft.error = Some(tl!("The appearance could not be removed from settings.").into());
+                }
+            }
         }
         let snapshot = app.settings_snapshot();
         if let Some(store) = app.settings.as_mut() {
