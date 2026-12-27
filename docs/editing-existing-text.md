@@ -204,7 +204,7 @@ the styled rewrite, and that refuses justification), and can pass the measured `
 `text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
 `text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
 that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
-alone without `ranges` uses the reflow draft, which keeps a hyphen that ends a wrapped row (the legacy draft drops it, so the two drafts' offsets differ there). Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
+alone without `ranges` uses the reflow draft, which drops a hyphen that ends an unmarked wrapped row and keeps one at a marked wrap (the legacy draft drops both, so the two drafts' offsets differ at a marked wrap). Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
 `editor_text` rows instead of the legacy range draft. Send the measured `draft_text` as `text` to measure or apply ranges
 against the draft you chose, and keep `width` when that draft was measured with it: without
 `width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ. When

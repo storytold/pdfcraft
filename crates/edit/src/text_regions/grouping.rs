@@ -535,12 +535,8 @@ fn group_layout(lines: &[TextLine], mixed: bool) -> Vec<TextBlock> {
     blocks
 }
 
-/// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`
-/// line, or a short line that is not marked, keeps its newline. An unmarked line that reaches
-/// the paragraph's right edge and is wide enough to be a measure rejoins too: that is how a
-/// file written elsewhere wraps a body line.
-/// The text a width change reflowed to before this branch: a trailing ASCII hyphen at a soft
-/// wrap was treated as discretionary and removed. Callers with pre-existing range offsets use
+/// The text a width change reflowed to before this branch: a trailing ASCII hyphen at any soft
+/// wrap, marked or not, was treated as discretionary and removed. Callers with pre-existing range offsets use
 /// this draft so their offsets keep their meaning.
 pub fn legacy_reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
@@ -564,6 +560,11 @@ pub fn legacy_reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     out
 }
 
+/// The text a width change should reflow. A `/PCSoft` line is a wrap and rejoins. A `/PCHard`
+/// line, or a short line that is not marked, keeps its newline. An unmarked line that reaches
+/// the paragraph's right edge and is wide enough to be a measure rejoins too: that is how a
+/// file written elsewhere wraps a body line. Such an unmarked wrap drops a hyphen ending the
+/// row above; a marked wrap keeps it.
 fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     let parts: Vec<&str> = block.editor_text.split('\n').collect();
     if parts.len() != block.rows.len() {
@@ -572,18 +573,14 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
     let mut out = String::new();
     for (index, part) in parts.iter().enumerate() {
         if index > 0 {
-            // Only a marked wrap (`/PCSoft`) records the separator it consumed. A geometric
-            // wrap does not, so after a hyphen it adds no separator.
-            let marked = block.rows.get(index).and_then(|row| row.first()).and_then(|i| lines.get(*i)).is_some_and(|line| line.soft_break);
             match break_gap(block, lines, index) {
-                // A wrap classification says nothing about whether a trailing ASCII hyphen was
-                // discretionary. Keep it so a width-only reflow never deletes a literal hyphen,
-                // but restore the separator a marked wrap consumed after it.
-                Some(gap) if out.ends_with('-') => {
-                    if marked {
-                        out.push_str(&" ".repeat(gap));
-                    }
+                // A trailing ASCII hyphen at an unmarked geometric wrap is discretionary: the
+                // word rejoins without it.
+                Some(_) if out.ends_with('-') && unmarked_wrap(block, lines, index) => {
+                    out.pop();
                 }
+                // A marked wrap (`/PCSoft`) keeps a literal hyphen ending the row, and restores the
+                // separator it recorded.
                 // `gap` is the exact number of separator characters the wrap consumed (0 for a
                 // Chinese/Japanese word split, which has no space of its own) when the marker or
                 // the source recorded it; a line already ending in whitespace is left alone so a
@@ -596,6 +593,13 @@ fn reflow_text(block: &TextBlock, lines: &[TextLine]) -> String {
         out.push_str(part);
     }
     out
+}
+
+/// Whether the row starts after a wrap read from the geometry alone, with no `/PCSoft` or
+/// `/PCHard` marker: a hyphen ending the row above is then dropped when the rows rejoin.
+pub(super) fn unmarked_wrap(block: &TextBlock, lines: &[TextLine], row_index: usize) -> bool {
+    let line = block.rows.get(row_index).and_then(|row| row.first()).and_then(|i| lines.get(*i));
+    line.is_some_and(|line| !line.soft_break) && break_gap(block, lines, row_index).is_some()
 }
 
 /// `None`: a hard break, kept as a newline. `Some(gap)`: a soft wrap, rejoined with exactly `gap`

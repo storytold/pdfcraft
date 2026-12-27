@@ -1,5 +1,5 @@
 use super::super::interp::{Paint, TextState};
-use super::grouping::{across, break_gap, is_centred, row_rect};
+use super::grouping::{across, break_gap, is_centred, row_rect, unmarked_wrap};
 use super::{
     BlockStyle, Dict, Document, EditError, EmbeddedFace, HashMap, LineEdit, MAX_TYPE3_GLYPHS, Matrix, Metrics, Object, Op, PdfString, Pieces,
     RangeStyle, TextBlock, TextLine, Type3Glyph, builtin_thai_choice, coincident_ops, content_streams, fallback_face, japanese_glyph_from,
@@ -2842,17 +2842,21 @@ fn coalesce_contextual_sources(
 
 /// The source run each part of the draft is styled from: the ones given, which must cover the draft
 /// in order, on character boundaries, from the block's runs, or else the edit's own.
-fn draft_sources(block: &TextBlock, draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
+fn draft_sources(block: &TextBlock, lines: &[TextLine], draft: &str, style: &BlockStyle) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
     if style.sources.is_empty() {
         // A width change with no text edit is a wrap normalization, not an edit: carry the source
         // runs character by character instead of diffing every joined boundary.
         if style.width.is_some() && (draft == block.reflow_text || draft == block.text) {
             let newlines: Vec<usize> = block.editor_text.char_indices().filter(|(_, c)| *c == '\n').map(|(i, _)| i).collect();
             let mut deleted_hyphens = Vec::new();
-            // `reflow_text` keeps row-ending hyphens; only the normalized text drops them.
-            if draft != block.reflow_text && newlines.len() + 1 == block.rows.len() {
-                for newline in newlines {
-                    if newline > 0 && block.editor_text.as_bytes().get(newline - 1) == Some(&b'-') {
+            // The normalized text drops every row-ending hyphen; `reflow_text` only those at an
+            // unmarked wrap.
+            if newlines.len() + 1 == block.rows.len() {
+                for (row, newline) in (1..).zip(newlines) {
+                    if newline > 0
+                        && block.editor_text.as_bytes().get(newline - 1) == Some(&b'-')
+                        && (draft != block.reflow_text || unmarked_wrap(block, lines, row))
+                    {
                         deleted_hyphens.push(newline - 1);
                     }
                 }
@@ -2897,7 +2901,7 @@ fn base_styled_sources(
     draft: &str,
     style: &BlockStyle,
 ) -> Result<Vec<(std::ops::Range<usize>, usize)>, EditError> {
-    let base = draft_sources(block, draft, style)?;
+    let base = draft_sources(block, lines, draft, style)?;
     let page_fonts = res.get(b"Font").and_then(|fonts| doc.resolve(fonts).as_dict().cloned()).unwrap_or_default();
     let (fonts, metrics) = page_font_metrics(doc, page_fonts, HashMap::new(), block, lines, &std::collections::BTreeMap::new());
     let base_spaces: std::cell::RefCell<HashMap<String, f64>> = std::cell::RefCell::new(HashMap::new());
@@ -3527,7 +3531,7 @@ mod tests {
         let spans = words.iter().enumerate().map(|(i, _)| (i * 4..i * 4 + 3, i)).collect();
         let block = block(&editor, &reflow, spans, 40);
         let style = crate::text::BlockStyle { width: Some(500.0), ..Default::default() };
-        let sources = draft_sources(&block, &block.reflow_text, &style).unwrap();
+        let sources = draft_sources(&block, &[], &block.reflow_text, &style).unwrap();
         for (i, w) in words.iter().enumerate() {
             let at = block.reflow_text.find(w.as_str()).unwrap();
             let run = sources.iter().find(|(r, _)| r.contains(&at)).map(|(_, s)| *s);

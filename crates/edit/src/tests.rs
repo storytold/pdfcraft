@@ -5565,6 +5565,47 @@ fn a_wrapped_line_rejoins_when_widened_and_a_typed_break_stays() {
     assert_eq!(text::text_blocks(&typed, 0).unwrap()[0].editor_text, "One\nTwo\nThree\nfour");
 }
 
+/// Widening a paragraph rejoins its rows by the kind of break before each. An unmarked
+/// geometric wrap drops the hyphen ending the row above, a marked wrap keeps the literal hyphen
+/// and its recorded separator, and a typed break stays. The second row stays red through the
+/// rewrite in every case.
+#[test]
+fn a_width_change_treats_a_row_end_hyphen_by_the_kind_of_break() {
+    for (case, marker, reflowed, rows) in [
+        ("unmarked", "", "The quick brown fox jumps over the encyclopedia now.", 1),
+        ("marked", "/PCSoft << /N 0 >> BDC EMC", "The quick brown fox jumps over the encyclo-pedia now.", 1),
+        ("marked with a space", "/PCSoft << /N 1 >> BDC EMC", "The quick brown fox jumps over the encyclo- pedia now.", 1),
+        ("hard", "/PCHard BMC EMC", "The quick brown fox jumps over the encyclo-\npedia now.", 2),
+    ] {
+        let page =
+            format!("BT /F1 12 Tf 0 g 72 700 Td (The quick brown fox jumps over the encyclo-) Tj {marker} 1 0 0 rg 0 -14 Td (pedia now.) Tj ET");
+        let blocks = text::text_blocks(&text_page(&page), 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{case}");
+        let block = &blocks[0];
+        assert_eq!(block.reflow_text, reflowed, "{case}");
+        for draft in [None, Some(block.reflow_text.as_str())] {
+            let mut doc = text_page(&page);
+            text::rewrite_block(&mut doc, 0, 0, draft, &text::BlockStyle { width: Some(500.0), ..Default::default() }).unwrap();
+            let lines = text::text_lines(&doc, 0).unwrap();
+            let text = lines.iter().map(|l| l.text.as_str()).collect::<String>();
+            assert_eq!(text, reflowed.replace('\n', ""), "{case} {draft:?}");
+            let mut baselines: Vec<i64> = lines.iter().map(|l| l.origin_baseline().round() as i64).collect();
+            baselines.dedup();
+            assert_eq!(baselines.len(), rows, "{case} {draft:?}");
+            let after = text::text_blocks(&doc, 0).unwrap();
+            assert_eq!(after.len(), 1, "{case} {draft:?}");
+            for line in &lines {
+                let red = line.text.contains("pedia");
+                let black = line.text.contains("quick");
+                assert!(!(red && black), "{case} {draft:?}: the two colours merged: {}", line.text);
+                if red || black {
+                    assert_eq!(line.color, if red { [1.0, 0.0, 0.0] } else { [0.0, 0.0, 0.0] }, "{case} {draft:?}: {}", line.text);
+                }
+            }
+        }
+    }
+}
+
 /// A width-only reflow keeps a typed break's row where its source row put it: the break is the
 /// source's, not a new paragraph, so no default paragraph gap is added (CodeRabbit, #9819).
 #[test]
