@@ -212,9 +212,13 @@ fn resize_bilinear(image: &OcrImage, scale: f64) -> Result<OcrImage, OcrError> {
     OcrImage::new(nw, nh, out)
 }
 
-/// Grayscale (Rec.601 luma) of every pixel.
+/// Grayscale (Rec.601 luma) of one pixel.
+fn luma(p: &[u8; 4]) -> u8 {
+    ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000).min(255) as u8
+}
+
 fn grayscale(image: &OcrImage) -> Vec<u8> {
-    image.rgba.as_chunks::<4>().0.iter().map(|p| ((299 * p[0] as u32 + 587 * p[1] as u32 + 114 * p[2] as u32) / 1000).min(255) as u8).collect()
+    image.rgba.as_chunks::<4>().0.iter().map(luma).collect()
 }
 
 /// How the page must be turned (quarter turns, clockwise) to read upright.
@@ -467,40 +471,42 @@ fn median3(image: &OcrImage) -> OcrImage {
 /// threshold.
 fn sauvola_mask(image: &OcrImage) -> Vec<bool> {
     let (w, h) = (image.width as usize, image.height as usize);
-    let gray = grayscale(image);
-    // Integral sums and square sums, (w+1)×(h+1), so any window sum is four lookups.
+    // A window needs the integral rows at both its edges, at most eight rows apart.
+    // Keep those nine rows in a ring and build only as far as the bottom edge (#10999).
+    const HALF: usize = 4;
+    const ROWS: usize = 2 * HALF + 1;
     let stride = w + 1;
-    let mut sums = vec![0u64; stride * (h + 1)];
-    let mut squares = vec![0u64; stride * (h + 1)];
-    for (y, row) in gray.chunks_exact(w).enumerate() {
-        let (mut row_sum, mut row_sq) = (0u64, 0u64);
-        for (x, &g) in row.iter().enumerate() {
-            row_sum += u64::from(g);
-            row_sq += u64::from(g) * u64::from(g);
-            let above = sums.get(y * stride + x + 1).copied().unwrap_or(0);
-            let above_sq = squares.get(y * stride + x + 1).copied().unwrap_or(0);
-            if let (Some(s), Some(sq)) = (sums.get_mut((y + 1) * stride + x + 1), squares.get_mut((y + 1) * stride + x + 1)) {
-                *s = above + row_sum;
-                *sq = above_sq + row_sq;
-            }
-        }
-    }
+    let mut sums = vec![0u64; stride * ROWS];
+    let mut squares = vec![0u64; stride * ROWS];
+    let pixels = image.rgba.as_chunks::<4>().0;
+    let mut built = 0;
     let (k, r) = (0.34f64, 128.0f64);
-    let half = 4usize;
     let mut ink = vec![false; w * h];
     for (y, row) in ink.chunks_exact_mut(w).enumerate() {
+        let (y0, y1) = (y.saturating_sub(HALF), (y + HALF).min(h));
+        while built < y1 {
+            let above = (built % ROWS) * stride;
+            let next = ((built + 1) % ROWS) * stride;
+            let (mut row_sum, mut row_sq) = (0u64, 0u64);
+            for (x, p) in pixels[built * w..(built + 1) * w].iter().enumerate() {
+                let g = u64::from(luma(p));
+                row_sum += g;
+                row_sq += g * g;
+                sums[next + x + 1] = sums[above + x + 1] + row_sum;
+                squares[next + x + 1] = squares[above + x + 1] + row_sq;
+            }
+            built += 1;
+        }
+        let (top, bottom) = (y0 % ROWS, y1 % ROWS);
         for (x, dst) in row.iter_mut().enumerate() {
-            let (x0, y0) = (x.saturating_sub(half), y.saturating_sub(half));
-            // Exclusive end: the window covers −4..=+3, 8 pixels on a side (an end of
-            // `x + half + 1` would make it 9 and disagree with the documented window).
-            let (x1, y1) = ((x + half).min(w), (y + half).min(h));
+            let (x0, x1) = (x.saturating_sub(HALF), (x + HALF).min(w));
             let n = ((x1 - x0) * (y1 - y0)) as f64;
-            let sum = rect_sum(&sums, stride, x0, y0, x1, y1);
-            let sq = rect_sum(&squares, stride, x0, y0, x1, y1);
+            let sum = rect_sum(&sums, stride, x0, top, x1, bottom);
+            let sq = rect_sum(&squares, stride, x0, top, x1, bottom);
             let mean = sum / n;
             let var = (sq / n - mean * mean).max(0.0);
             let threshold = mean * (1.0 + k * (var.sqrt() / r - 1.0));
-            *dst = matches!(gray.get(y * w + x), Some(&g) if f64::from(g) <= threshold);
+            *dst = f64::from(luma(&pixels[y * w + x])) <= threshold;
         }
     }
     ink
@@ -801,6 +807,33 @@ mod tests {
         assert_eq!(p.image.byte(15.0, 15.0, 0), 255, "an isolated speck is gone");
         assert_eq!(p.image.byte(6.0, 6.0, 0), 0, "the inside of a solid block stays");
         assert_eq!(p.inverse_transform, InverseTransform::identity());
+    }
+
+    /// Sum each clipped 8×8 window directly, including where just one side of the window moves.
+    #[test]
+    fn binarize_matches_the_local_threshold_at_every_pixel() {
+        for (w, h) in [(1, 1), (3, 17), (19, 2), (23, 21)] {
+            let mut src = white(w, h);
+            for (i, px) in src.rgba.as_chunks_mut::<4>().0.iter_mut().enumerate() {
+                px[..3].fill((i * 73 + i * i) as u8);
+            }
+            let mask = sauvola_mask(&src);
+            for y in 0..h {
+                for x in 0..w {
+                    let mut samples = Vec::new();
+                    for row in y.saturating_sub(4)..(y + 4).min(h) {
+                        for col in x.saturating_sub(4)..(x + 4).min(w) {
+                            samples.push(f64::from(src.byte(col.into(), row.into(), 0)));
+                        }
+                    }
+                    let mean = samples.iter().sum::<f64>() / samples.len() as f64;
+                    let variance = samples.iter().map(|v| (v - mean).powi(2)).sum::<f64>() / samples.len() as f64;
+                    let threshold = mean * (1.0 + 0.34 * (variance.sqrt() / 128.0 - 1.0));
+                    let ink = f64::from(src.byte(x.into(), y.into(), 0)) <= threshold;
+                    assert_eq!(mask[(y * w + x) as usize], ink, "{w}×{h} at ({x}, {y})");
+                }
+            }
+        }
     }
 
     /// Sauvola keeps the polarity (dark ink stays dark, paper stays light) and the metadata.
