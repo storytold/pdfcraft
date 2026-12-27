@@ -1219,15 +1219,34 @@ fn distant_covers_do_not_spend_the_whole_page_cost() {
     content.extend_from_slice(&b"0 g 0 0 10 10 re f\n".repeat(20));
     content.extend_from_slice(b"0 g 70 690 120 30 re f\n");
     let doc = open(one_page(&content, ""));
-    let limits = crate::Limits { comparisons: 22, covered_text: usize::MAX };
-    let findings = crate::audit(&doc, limits).expect("20 bounds checks and two words");
+    let limits = crate::Limits { comparisons: 23, covered_text: usize::MAX };
+    let findings = crate::audit(&doc, limits).expect("20 bounds checks, one check of the line's box and two words");
     assert_eq!(findings.len(), 1);
     assert_eq!(findings[0].covered_text, "SECRET VALUE");
 }
 
+/// #10677: one word in a far corner (a drawing's title block) stretches the text's bounds over the
+/// whole page. The shapes between it and the rest of the text are still near no line, so they
+/// must not use up the budget and lose the genuine cover.
+#[test]
+fn covers_between_distant_lines_do_not_spend_the_whole_page_cost() {
+    let mut content = b"BT /F1 2 Tf 10 780 Td 2.4 TL\n".to_vec();
+    for _ in 0..100 {
+        content.extend_from_slice(format!("({}) Tj T*\n", "w ".repeat(100)).as_bytes());
+    }
+    content.extend_from_slice(b"ET\nBT /F1 12 Tf 560 20 Td (SCALE) Tj ET\n0 g\n");
+    for i in 0..6_000 {
+        content.extend_from_slice(format!("{} {} 1 1 re f\n", 10 + 3 * (i % 100), 100 + 3 * (i / 100)).as_bytes());
+    }
+    content.extend_from_slice(b"555 15 50 16 re f\n");
+    let findings = audit_redactions(&open(one_page(&content, ""))).expect("within the budget");
+    assert_eq!(findings.iter().map(|f| (f.rect, f.covered_text.as_str())).collect::<Vec<_>>(), [([555.0, 15.0, 605.0, 31.0], "SCALE")]);
+}
+
 /// Covers compared against lines are bounded per page, so content that is quadratic in its
-/// covers and lines fails the audit instead of running for hours. A line costs one comparison per
-/// word: 20 covers against 20 two-word lines are 800.
+/// covers and lines fails the audit instead of running for hours. A line near a cover costs one
+/// comparison per word: 20 thin covers across 20 two-word lines are 800, and finding the lines
+/// near each cover is 2 more.
 #[test]
 fn cover_and_line_comparisons_are_bounded() {
     let mut content = Vec::new();
@@ -1235,18 +1254,19 @@ fn cover_and_line_comparisons_are_bounded() {
         content.extend_from_slice(format!("BT /F1 12 Tf 72 {} Td (Line {i}) Tj ET\n", 700 - 14 * i).as_bytes());
     }
     for _ in 0..20 {
-        content.extend_from_slice(b"1 g 73 700 1 1 re f\n");
+        content.extend_from_slice(b"1 g 73 430 1 290 re f\n");
     }
     let doc = open(one_page(&content, ""));
-    let limits = crate::Limits { comparisons: 799, covered_text: usize::MAX };
+    let limits = crate::Limits { comparisons: 839, covered_text: usize::MAX };
     assert!(matches!(crate::audit(&doc, limits), Err(crate::AuditError::TooManyComparisons)));
-    let limits = crate::Limits { comparisons: 800, covered_text: usize::MAX };
+    let limits = crate::Limits { comparisons: 840, covered_text: usize::MAX };
     assert!(crate::audit(&doc, limits).expect("within the budget").is_empty());
 }
 
 /// A highlight is compared with the page once per quad, so it is charged once per quad: one
 /// annotation with a few hundred thousand `/QuadPoints` must not be checked for the price of one
-/// cover (review on #2408). 20 quads against 20 two-word lines are 800; the `/Rect` alone is 40.
+/// cover (review on #2408). 20 thin quads across 20 two-word lines are 800, plus 25 to find the
+/// lines near them (400 boxes); the `/Rect` alone is 40, plus 2.
 #[test]
 fn a_highlights_quads_count_against_the_comparison_bound() {
     let mut content = Vec::new();
@@ -1260,14 +1280,14 @@ fn a_highlights_quads_count_against_the_comparison_bound() {
         b.add("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> /Annots [6 0 R] >>");
         b.add_stream(&content);
         b.add(FONT);
-        let quads = "73 701 74 701 73 700 74 700 ".repeat(quads);
-        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 700 74 701] /C [0 0 0] /QuadPoints [{quads}] >>"));
+        let quads = "73 720 74 720 73 430 74 430 ".repeat(quads);
+        b.add(&format!("<< /Type /Annot /Subtype /Highlight /Rect [73 430 74 720] /C [0 0 0] /QuadPoints [{quads}] >>"));
         crate::audit(&open(b.build()), crate::Limits { comparisons, covered_text: usize::MAX })
     };
-    assert!(matches!(audit(20, 799), Err(crate::AuditError::TooManyComparisons)));
-    assert!(audit(20, 800).expect("within the budget").is_empty());
-    assert!(matches!(audit(0, 39), Err(crate::AuditError::TooManyComparisons)));
-    assert!(audit(0, 40).expect("within the budget").is_empty());
+    assert!(matches!(audit(20, 824), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(20, 825).expect("within the budget").is_empty());
+    assert!(matches!(audit(0, 41), Err(crate::AuditError::TooManyComparisons)));
+    assert!(audit(0, 42).expect("within the budget").is_empty());
 }
 
 /// A run that draws no word still costs a comparison: the covered text walks every run of a
@@ -1286,8 +1306,8 @@ fn runs_without_words_count_against_the_comparison_bound() {
     let doc = open(one_page(&content, ""));
     let lines = pdfcraft_edit::glyph_text_lines(&doc, &pdfcraft_model::pages(&doc)[0]).expect("text");
     assert_eq!(lines.iter().map(|l| (l.ink.len(), l.runs().count())).collect::<Vec<_>>(), [(1, 51)]);
-    // Plus the hidden line's text, read once to copy it.
-    let text = lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
+    // Plus the check of the line's box, and the hidden line's text, read once to copy it.
+    let text = 1 + lines[0].text.len() / crate::TEXT_BYTES_PER_COMPARISON;
     let limits = crate::Limits { comparisons: 50 + text, covered_text: usize::MAX };
     assert!(matches!(crate::audit(&doc, limits), Err(crate::AuditError::TooManyComparisons)));
     let limits = crate::Limits { comparisons: 51 + text, covered_text: usize::MAX };
@@ -1338,7 +1358,7 @@ fn withheld_covered_text_is_not_assembled() {
     const PAGE: [f64; 4] = [0.0, 0.0, 612.0, 792.0];
     let doc = open(one_page(b"BT /F1 24 Tf 100 700 Td (SECRET DATA 123) Tj ET\n", ""));
     let lines = pdfcraft_edit::text_lines(&doc, 0).expect("text");
-    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, page_cost: 0, text_bounds: None, covered_text: 0 };
+    let mut budget = crate::Budget { limits: crate::Limits::DEFAULT, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     budget.start_page(&lines);
     let withheld = budget.hidden_text(&lines, false, &[PAGE], |_| true).expect("within the budget");
     assert_eq!(withheld.map(|t| t.capacity()), Some(0), "a finding, with no text built for it");
@@ -1790,8 +1810,8 @@ fn covered_text_bytes_count_against_the_comparison_bound() {
     assert_eq!(lines.len(), 1);
     let bytes = lines[0].text.len();
     assert!(bytes > 20_000, "{bytes} bytes of text");
-    // Each cover: one comparison for the line, plus its bytes when it is hidden.
-    let exact = crate::Limits { comparisons: 10 * (1 + bytes / crate::TEXT_BYTES_PER_COMPARISON), covered_text: usize::MAX };
+    // Each cover: one comparison for the line's box and one for its word, plus its bytes when it is hidden.
+    let exact = crate::Limits { comparisons: 10 * (2 + bytes / crate::TEXT_BYTES_PER_COMPARISON), covered_text: usize::MAX };
     let findings = crate::audit(&doc, exact).expect("within the budget");
     assert_eq!(findings.len(), 10, "{findings:?}");
     assert!(findings.iter().all(|f| f.covered_text == "SECRET"), "{findings:?}");

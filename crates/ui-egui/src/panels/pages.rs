@@ -2,6 +2,7 @@ use super::right::PanelResult;
 use super::{Nav, PdfCraftApp};
 use craft::behavior::GesturePhase;
 use craft::keymap::CommandRef;
+use craft::keymap::mnemonic::literal;
 use craft::pages::ui::{PageThumbnails, ThumbnailEvent, moved_page};
 use craft::ui::contract::{Props, Show, ShowContainer};
 use craft::ui::display::Text;
@@ -28,6 +29,8 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let Some(doc) = app.session.get(id) else { return result };
     let editable = doc.allows_assembly() && doc.read_only_reason.is_none() && !modal;
     let count = doc.info.pages.len();
+    let pass = ui.ctx().cumulative_pass_nr();
+    let opening = pass.saturating_sub(app.pages_panel_pass) > 1;
     let Some(view) = app.views.get_mut(index) else { return result };
 
     if view.selected.items.len() > 1 {
@@ -43,10 +46,15 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
     let dragging = craft::ui::runtime::drag::active::<craft::ui::contract::ListDrag<usize>>(ui.ctx()).is_some_and(|drag| drag.list == grid_id);
     // A view rotation turns the cards, which moves the rows, so it brings the current page back into view like a zoom.
     let turned = view.panel_followed != Some(current) || view.panel_zoom_followed != before || view.panel_rotation_followed != view.view.rotation;
-    let reveal = (!dragging && turned).then_some(current);
-    view.panel_followed = Some(current);
-    view.panel_zoom_followed = before;
-    view.panel_rotation_followed = view.view.rotation;
+    let reveal = (!dragging && (opening || turned)).then_some(current);
+    // An opening panel is measured before it is shown; that run scrolls nothing, so it records nothing.
+    if !craft::ui::runtime::measure::active(ui.ctx()) {
+        view.panel_followed = Some(current);
+        view.panel_zoom_followed = before;
+        view.panel_rotation_followed = view.view.rotation;
+        view.pages_panel_pass = pass;
+        app.pages_panel_pass = pass;
+    }
     let output = PageThumbnails::new(tl!("Pages"), &source, &mut view.selected, current, DataColor::new(egui::Color32::WHITE))
         .id(grid_id)
         .picks_beside_current(true)
@@ -61,7 +69,6 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
 
     view.pages_focus_id = Some(output.response.id);
     view.pages_panel = editable.then_some(output.response.rect);
-    view.pages_panel_pass = ui.ctx().cumulative_pass_nr();
     view.panel_gap = if editable { output.file_gap } else { None };
 
     let menu_id = output.response.id.with("page-menu");
@@ -124,10 +131,10 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
             if MenuItem::new(tl!("Paste after")).enabled(editable).show(ui).ran {
                 view.pending_action = Some(crate::canvas::ViewAction::PastePages);
             }
-            if MenuItem::new(tl!("Duplicate & insert before").replace('&', "&&")).enabled(editable).show(ui).ran {
+            if MenuItem::new(literal(tl!("Duplicate & insert before"))).enabled(editable).show(ui).ran {
                 result.command = Some("page.duplicate_before");
             }
-            if MenuItem::new(tl!("Duplicate & insert after").replace('&', "&&")).enabled(editable).show(ui).ran {
+            if MenuItem::new(literal(tl!("Duplicate & insert after"))).enabled(editable).show(ui).ran {
                 result.command = Some("page.duplicate");
             }
             // Never every page: a document keeps at least one.
