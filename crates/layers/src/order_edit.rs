@@ -235,7 +235,7 @@ pub fn remove_folder(doc: &mut Document, row: usize) -> Result<OrderOutcome, Ord
     Ok(OrderOutcome { row, after_layer })
 }
 
-/// Check `dest` against the entry at `row`, which spans `count` rows, and say whether it names
+/// Check `dest` against the entry at `row` (with what it holds), and say whether it names
 /// the place the entry already holds: the same array, at an index from its first element to just
 /// after its last. Rows can't tell: `C` moved into a folder that already shows it one level down
 /// reads the same, yet joins the folder.
@@ -303,6 +303,8 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
 
 /// Whether moving the entry at `row` to `dest` would put it where it already is, so the edit is
 /// not worth keeping in the undo history. Reads the arrangement only: no scan of the document.
+/// Because who else holds an array is not counted, this can answer "no-op" where [`move_entry`]
+/// would refuse the same move for a shared array.
 pub fn move_is_noop(doc: &Document, row: usize, dest: Dest) -> bool {
     let Ok(mut loaded) = load_shape(doc) else { return false };
     let Ok(rows) = scan(&loaded.root, &loaded.layers) else { return false };

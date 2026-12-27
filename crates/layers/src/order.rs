@@ -191,7 +191,7 @@ fn load_with(doc: &Document, make_up: bool, counts: Option<&RefCounts>) -> Resul
 }
 
 /// What loading `/Order` has met: the arrays visited, the entries still allowed, and the folder
-/// names decoded so far (by the string's object, so one many arrays name is decoded once).
+/// names decoded so far (by the string's object, so a string many arrays name is decoded once).
 struct Walk {
     seen: HashSet<ObjRef>,
     budget: usize,
