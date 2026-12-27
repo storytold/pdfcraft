@@ -133,7 +133,7 @@ const MAX_WIDGETS: usize = 1024;
 /// Whether a password field stores a value, and whether some of what it might store could not be
 /// read: its own `/V` (unless that is the default its author wrote, which a save restores), or the
 /// `/V` of one of its separate widgets.
-fn field_stored(doc: &Document, field: &Field, budget: &mut DecodeBudget) -> (bool, bool) {
+pub(crate) fn field_stored(doc: &Document, field: &Field, budget: &mut DecodeBudget) -> (bool, bool) {
     let typed = field.value.iter().any(|v| !v.is_empty());
     let (mut text, mut unread) = match stored_value(doc, field.raw_value.as_ref(), budget) {
         // The walk reports a text value of `Off` as no value; the stored `/V` is still there.

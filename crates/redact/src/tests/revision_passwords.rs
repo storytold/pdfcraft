@@ -565,3 +565,24 @@ fn a_widget_listed_under_a_field_of_a_covered_parent_is_read_once_under_that_fie
     assert_eq!(found.stored, vec![StoredPasswordValue { field: "grp.pin".into(), revision: 0 }], "{found:?}");
     assert_eq!(found.unreadable_revisions, 0, "{found:?}");
 }
+
+#[test]
+fn a_typed_value_with_no_stored_value_still_counts_as_stored() {
+    let doc = open(&form_with("[4 0 R]", &[&format!("<< {PIN} /V (hunter2) >>")])).expect("opens");
+    let mut field = pdfcraft_forms::fields_with_adopted(&doc).items.remove(0);
+    let mut budget = pdfcraft_cos::DecodeBudget::new(1 << 20, 0);
+    assert_eq!(crate::revision_passwords::field_stored(&doc, &field, &mut budget), (true, false), "control");
+    field.raw_value = None;
+    assert_eq!(crate::revision_passwords::field_stored(&doc, &field, &mut budget), (true, false), "typed text, no raw /V");
+    field.value.clear();
+    assert_eq!(crate::revision_passwords::field_stored(&doc, &field, &mut budget), (false, false), "nothing typed");
+}
+
+#[test]
+fn an_array_value_past_the_element_cap_counts_its_revision_as_unreadable() {
+    let array = |n: usize| scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [{}] >>", "() ".repeat(n))]));
+    let cut = array(65);
+    assert_eq!((cut.unreadable_revisions, cut.stored.len()), (1, 0), "65 elements: {cut:?}");
+    let whole = array(64);
+    assert_eq!((whole.unreadable_revisions, whole.stored.len()), (0, 0), "64 elements: {whole:?}");
+}
