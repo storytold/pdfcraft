@@ -74,11 +74,12 @@ pub(crate) trait Structure {
         pages
     }
 
-    // The page's own resources first, then each ancestor's, nearest first: a /Resources written
-    // directly in a /Pages node is inherited as one held by reference is (#11358). Stop cycles and
-    // excessive inheritance depth.
+    // The nearest /Resources of the page and its ancestors, as a page inherits it (PDF 32000-1,
+    // 7.7.3.4): the page's own, else its parent's, and so on. One written directly in a /Pages node
+    // is inherited as one held by reference is (#11358), and a page with resources of its own,
+    // even without /Font, inherits none. Stop cycles and excessive inheritance depth.
     fn get_page_fonts(&self, page: ObjectId) -> Result<BTreeMap<Vec<u8>, &Dictionary>> {
-        let mut resources = Vec::new();
+        let mut resources = None;
         let mut current = Some(page);
         let mut seen = HashSet::new();
         while let Some(id) = current {
@@ -90,26 +91,23 @@ pub(crate) trait Structure {
                 return Err(Error::RecursionLimit);
             }
             let dict = self.get_dictionary(id)?;
-            if let Ok(resource) = dict.get(b"Resources") {
-                match resource {
-                    Object::Dictionary(dict) => resources.push(dict),
-                    Object::Reference(id) => {
-                        if let Ok(dict) = self.get_dictionary(*id) {
-                            resources.push(dict);
-                        }
-                    }
-                    _ => {}
-                }
+            resources = match dict.get(b"Resources") {
+                Ok(Object::Dictionary(dict)) => Some(dict),
+                Ok(Object::Reference(id)) => self.get_dictionary(*id).ok(),
+                _ => None,
+            };
+            if resources.is_some() {
+                break;
             }
             current = dict.get(b"Parent").and_then(Object::as_reference).ok();
         }
         let mut fonts = BTreeMap::new();
-        for resources in resources {
-            if let Ok(dict) = resources.get(b"Font").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_dict()) {
-                for (name, font) in dict.iter() {
-                    if let Ok(font) = self.dereference(font).and_then(|(_, o)| o.as_dict()) {
-                        fonts.entry(name.clone()).or_insert(font);
-                    }
+        if let Some(resources) = resources
+            && let Ok(dict) = resources.get(b"Font").and_then(|o| self.dereference(o)).and_then(|(_, o)| o.as_dict())
+        {
+            for (name, font) in dict.iter() {
+                if let Ok(font) = self.dereference(font).and_then(|(_, o)| o.as_dict()) {
+                    fonts.insert(name.clone(), font);
                 }
             }
         }
@@ -346,23 +344,25 @@ trailer
             font.set("Type", Object::Name(b"Font".to_vec()));
             font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
             doc.objects.insert((1, 0), Object::Dictionary(font));
-            // Objects 2..=ancestors+1 are the /Pages nodes, the page follows them.
+            // Objects 2..=ancestors+1 are the /Pages nodes, the page follows them. The fonts are in
+            // the topmost node, so the walk climbs every ancestor to reach them.
+            let mut fonts = Dictionary::new();
+            fonts.set("F1", Object::Reference((1, 0)));
+            let mut resources = Dictionary::new();
+            resources.set("Font", Object::Dictionary(fonts));
             for n in 2..ancestors + 2 {
                 let mut node = Dictionary::new();
                 node.set("Type", Object::Name(b"Pages".to_vec()));
                 if n > 2 {
                     node.set("Parent", Object::Reference((n - 1, 0)));
+                } else {
+                    node.set("Resources", Object::Dictionary(resources.clone()));
                 }
                 doc.objects.insert((n, 0), Object::Dictionary(node));
             }
-            let mut fonts = Dictionary::new();
-            fonts.set("F1", Object::Reference((1, 0)));
-            let mut resources = Dictionary::new();
-            resources.set("Font", Object::Dictionary(fonts));
             let mut page = Dictionary::new();
             page.set("Type", Object::Name(b"Page".to_vec()));
             page.set("Parent", Object::Reference((ancestors + 1, 0)));
-            page.set("Resources", Object::Dictionary(resources));
             doc.objects.insert((ancestors + 2, 0), Object::Dictionary(page));
             (doc, (ancestors + 2, 0))
         };
@@ -370,6 +370,45 @@ trailer
         assert_eq!(Structure::get_page_fonts(&doc, page).unwrap().len(), 1);
         let (doc, page) = chain(101);
         assert!(matches!(Structure::get_page_fonts(&doc, page), Err(Error::RecursionLimit)));
+    }
+
+    /// A page with a /Resources of its own, even an empty one, inherits none from its /Pages node.
+    #[test]
+    fn a_page_with_its_own_resources_inherits_no_fonts_from_its_pages_node() {
+        let pdf = b"%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << >> >>
+endobj
+4 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources 6 0 R >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+6 0 obj
+<< /Font << /F2 7 0 R >> >>
+endobj
+7 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>
+endobj
+trailer
+<< /Size 8 /Root 1 0 R >>
+%%EOF";
+        let names = |fonts: BTreeMap<Vec<u8>, &Dictionary>| fonts.into_keys().collect::<Vec<_>>();
+        let mut doc = lopdf::Document::load_mem(&pdf[..]).unwrap();
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let lazy = LazyStructure::new(Arc::new(bytes), None).unwrap();
+        for (reader, structure) in [("compatibility", &doc as &dyn Structure), ("lazy", &lazy)] {
+            assert!(names(structure.get_page_fonts((3, 0)).unwrap()).is_empty(), "{reader}: the empty /Resources is the page's");
+            assert_eq!(names(structure.get_page_fonts((4, 0)).unwrap()), [b"F2".to_vec()], "{reader}: only the page's own font");
+        }
     }
 
     fn nested_sparse_page_tree(repeated_and_cyclic: bool) -> lopdf::Document {
