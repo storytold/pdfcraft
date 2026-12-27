@@ -202,6 +202,9 @@ pub struct OcrRun {
     /// What the document looked like when the job started: a result is applied only while it
     /// still does (the dialog closes on Go, so the user can edit, or redact, while this runs).
     pub guard: pdfcraft_engine::ocr::OcrGuard,
+    /// The document's content generation when the pages were captured; the result only fits that state
+    /// (a save or a display setting leaves it alone).
+    pub generation: u64,
     /// Set for a run Edit started on a scanned page, not asked for: it shows no progress, says nothing
     /// when it found no words (a page with text of its own is skipped, and Edit must not make noise),
     /// and its result waits for Read mode and dialogs and is dropped if the document changed.
@@ -662,6 +665,7 @@ impl PdfCraftApp {
             None
         };
         let Some(job) = self.session.ocr_job(id, pages, settings.clone()) else { return };
+        let generation = self.session.get(id).map_or(0, |d| d.content_generation());
         let guard = job.guard.clone();
         let editable = settings.output_mode == OutputMode::EditableText;
         let count = Arc::new(JobCount::default());
@@ -669,11 +673,11 @@ impl PdfCraftApp {
         #[cfg(target_arch = "wasm32")]
         {
             let web = Some(crate::ocr_web::Pages::new(job.steps()));
-            self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable, web, web_result: None });
+            self.ocr_run = Some(OcrRun { doc: id, count, guard, generation, automatic: auto, editable, web, web_result: None });
             self.poll_ocr(ctx);
         }
         #[cfg(not(target_arch = "wasm32"))]
-        self.run_ocr_job(ctx, id, job, settings, count, guard, auto, editable);
+        self.run_ocr_job(ctx, id, job, settings, count, (guard, generation), auto, editable);
     }
 
     /// Reads the pages on the host's job queue. A cancel keeps the pages read so far, so the
@@ -687,7 +691,7 @@ impl PdfCraftApp {
         job: pdfcraft_engine::ocr::OcrJob,
         settings: OcrSettings,
         count: Arc<JobCount>,
-        guard: OcrGuard,
+        (guard, generation): (OcrGuard, u64),
         auto: Option<AutoOcr>,
         editable: bool,
     ) {
@@ -707,7 +711,7 @@ impl PdfCraftApp {
                 })
             })
         });
-        self.ocr_run = Some(OcrRun { doc: id, count, guard, automatic: auto, editable });
+        self.ocr_run = Some(OcrRun { doc: id, count, guard, generation, automatic: auto, editable });
         self.poll_ocr(ctx);
     }
 
@@ -979,7 +983,8 @@ impl PdfCraftApp {
     /// has delivered it.
     fn poll_ocr_run(&mut self, ctx: &egui::Context) {
         let Some(run) = self.ocr_run.as_ref() else { return };
-        let (doc, count, auto, guard, editable) = (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable);
+        let (doc, count, auto, guard, editable, generation) =
+            (run.doc, run.count.clone(), run.automatic, run.guard.clone(), run.editable, run.generation);
         let automatic = auto.is_some();
         // The result of a run Edit started waits while Read mode or a dialog is up: nothing may change
         // the document beneath them, and the run may have been started before they appeared. It stays
@@ -1005,6 +1010,22 @@ impl PdfCraftApp {
             notices::end_progress(self, ProgressKey::Ocr);
         }
         self.ocr_run = None;
+        // A run the user asked for: after any edit, undo or reload the page numbers and positions no
+        // longer match, so the words would land on the wrong pages (or bring back removed text). A
+        // failure is shown as it is: there are no words to discard.
+        let mut guard = guard;
+        if auto.is_none() && result.is_ok() {
+            if self.session.get(doc).is_some_and(|d| d.content_generation() != generation) {
+                self.notify_tr("The document changed while text was being recognized, so the result was discarded. Run Recognize text again.");
+                return;
+            }
+            // The pages are as they were, but a save (which rewrites the file) or a change of how
+            // they are shown may have happened meanwhile: the guard is taken again, so the words are
+            // kept.
+            if let Some(fresh) = self.session.ocr_guard(doc) {
+                guard = fresh;
+            }
+        }
         self.land_ocr(ctx, doc, guard, auto, editable, result);
     }
 
@@ -1052,12 +1073,22 @@ impl PdfCraftApp {
         let skipped = found.len() - read;
         // The guard refuses a result that no longer fits its document (the user edited, or
         // redacted, while the worker was out); its reason says so.
+        let step_before = self.session.get(doc).and_then(|d| d.undo_step());
         match self.session.apply_ocr_checked(doc, &found, &guard) {
             Ok(words) => {
                 if let Some(info) = self.session.get(doc).map(|d| d.info.clone())
                     && let Some(view) = self.views.iter_mut().find(|v| v.id == doc)
                 {
                     view.document_changed(ctx, &info);
+                }
+                // Edit's own step is marked, by its identity in the history (a run that found
+                // nothing wrote no step). Marks of steps no document holds any more are let go.
+                let step = self.session.get(doc).and_then(|d| d.undo_step()).filter(|s| Some(*s) != step_before);
+                if automatic && let Some(step) = step {
+                    let session = &self.session;
+                    let held = |s: pdfcraft_engine::HistoryStep| self.views.iter().any(|v| session.get(v.id).is_some_and(|d| d.holds_step(s)));
+                    self.auto_ocr_steps.retain(|&s| held(s));
+                    self.auto_ocr_steps.push(step);
                 }
                 // An automatic run that found nothing (a page that has text of its own) says nothing.
                 if automatic && words == 0 {
@@ -1173,7 +1204,7 @@ fn batch_summary(ok: usize, words: usize, skipped: usize, failed: &[String], not
 }
 
 /// "Recognize text failed: {e}", in the current language.
-fn failed(e: &str) -> String {
+pub(super) fn failed(e: &str) -> String {
     crate::i18n::fmt(tl!("{label} failed: {e}"), &[("label", tl!("Recognize text")), ("e", e)])
 }
 
@@ -1236,6 +1267,17 @@ mod tests {
         crate::notices::texts(app, &egui::Context::default()).join("; ")
     }
 
+    /// What Undo (or Redo) says: the notices it alone posts.
+    fn said(app: &mut PdfCraftApp, ctx: &egui::Context, undo: bool) -> String {
+        app.posted_notices.clear();
+        if undo {
+            app.undo(ctx)
+        } else {
+            app.redo(ctx)
+        }
+        posted(app)
+    }
+
     /// A page of one confident word.
     fn one_word_page(confidence: Option<f32>, notes: Vec<String>) -> OcrPage {
         let word = pdfcraft_engine::ocr::PlacedWord {
@@ -1257,6 +1299,7 @@ mod tests {
             doc,
             count: Arc::default(),
             guard: app.session.ocr_guard(doc).unwrap(),
+            generation: app.session.get(doc).unwrap().content_generation(),
             automatic: automatic.then_some(AutoOcr { page: 0, generation }),
             editable,
         }
@@ -1368,6 +1411,106 @@ mod tests {
         app.poll_ocr(&egui::Context::default());
         assert!(label(&app).is_some(), "one undo step was added");
     }
+    /// #6655: Undo of the recognition Edit ran by itself says how to get the text back (Edit won't
+    /// read the page again), and Redo still does. Undo of a recognition the user asked for, or of
+    /// any other step, says only what it undid. The result is made up, so no OCR models are needed.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_how_to_get_it_back() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        // As `auto_ocr_scanned_page` starts it: the page is marked read.
+        app.views[0].auto_ocr_tried.insert(0);
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        let id = app.active_ids().unwrap().1;
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+        assert_eq!(found(&mut app), None, "Edit still doesn't read the page again by itself");
+        let redone = said(&mut app, &ctx, false);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "Redo brings it back");
+        assert_eq!(redone, "Redid Recognize text");
+
+        // A recognition the user asked for, at the same place in the history, is an ordinary step.
+        app.undo(&ctx);
+        finish_made_up_ocr(&mut app, &jobs, false, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        assert_eq!(said(&mut app, &ctx, true), "Undid Recognize text");
+
+        // So is any other step.
+        let mut app = app_with(scan());
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, Edit::InsertBlankPage { at: 1, width: 595.0, height: 842.0 }).unwrap();
+        assert_eq!(said(&mut app, &ctx, true), "Undid Insert blank page");
+    }
+
+    const OCR_UNDO_HINT: &str = "Scan & OCR ▸ Recognize text";
+    /// The whole notice, word for word: its parts alone could say the opposite.
+    const OCR_UNDO_NOTICE: &str = "Undid Recognize text, which Edit ran on this scanned page. Redo makes its text editable again. Scan & OCR ▸ Recognize text reads the page again.";
+
+    /// A finished recognition of page 0 with one made-up word (the `n`th, placed lower each time,
+    /// so each run adds a word of its own), as Edit (`automatic`) or the user started it, landed on
+    /// the active document.
+    fn finish_made_up_ocr(app: &mut PdfCraftApp, jobs: &ManualJobs, automatic: bool, n: u16) {
+        let doc = app.active_ids().unwrap().1;
+        let word = pdfcraft_engine::ocr::PlacedWord {
+            text: format!("scanned{n}"),
+            origin: [72.0, 700.0 - 20.0 * f64::from(n)],
+            across: [60.0, 0.0],
+            up: [0.0, 12.0],
+            confidence: None,
+            source: "ocrs".into(),
+        };
+        let page = OcrPage { page: 0, words: vec![word], already_on_page: 0, skipped: None, notes: Vec::new() };
+        app.ocr_run = Some(run_of(app, automatic, false));
+        deliver(app, jobs, doc, Ok(vec![page]));
+        app.poll_ocr(&egui::Context::default());
+    }
+
+    /// #6655: Edit's recognition is still known once the history is full and its oldest steps are
+    /// dropped, which moves every step down a place; two of them at the limit are both known.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_so_with_a_full_history() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        let id = app.active_ids().unwrap().1;
+        let title = |n: usize| Edit::SetInfo { key: "Title".into(), value: format!("T{n}") };
+        // A full history, the recognition its last step.
+        for n in 0..99 {
+            app.session.apply(id, title(n)).unwrap();
+        }
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+        let depth = app.session.get(id).unwrap().undo_depth();
+        // One more step drops the oldest.
+        app.session.apply(id, title(1000)).unwrap();
+        let ordinary = said(&mut app, &ctx, true);
+        assert!(!ordinary.contains(OCR_UNDO_HINT), "{ordinary}");
+        assert_eq!(app.session.get(id).unwrap().undo_depth(), depth - 1, "the recognition moved down a place");
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+
+        // Two of Edit's recognitions while the history is full: both say so.
+        app.redo(&ctx);
+        finish_made_up_ocr(&mut app, &jobs, true, 1);
+        assert_eq!(app.session.get(id).unwrap().undo_depth(), depth, "the history is full");
+        for _ in 0..2 {
+            assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"));
+            assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+        }
+    }
+
+    /// #6655: Undo in a second view of the document (split view) says it too.
+    #[test]
+    fn undoing_the_recognition_edit_ran_says_so_in_a_split_view() {
+        let ctx = egui::Context::default();
+        let (mut app, jobs) = app_on_manual_jobs();
+        app.set_option(&ctx, "language", "en").unwrap();
+        finish_made_up_ocr(&mut app, &jobs, true, 0);
+        app.toggle_split(&ctx);
+        assert_eq!((app.views.len(), app.active), (2, Some(1)), "the second view is the active one");
+        assert_eq!(said(&mut app, &ctx, true), OCR_UNDO_NOTICE);
+    }
     /// A run's result is for the document as it was when the run started. Once the document has
     /// changed, a result of Edit's is dropped, not applied to whatever page now has its index, and
     /// the page may be judged again.
@@ -1386,6 +1529,79 @@ mod tests {
         assert!(app.ocr_run.is_none(), "the run is over");
         assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Add image"), "its result was not applied");
         assert!(!app.views[0].auto_ocr_tried.contains(&0), "the page may be judged again");
+    }
+
+    /// An edit during a run the user asked for.
+    fn edit_during_run(app: &mut PdfCraftApp, id: DocId) {
+        let img = craft_image_codecs::Image::from_u8(8, 8, craft_image_codecs::ChannelLayout::Rgba, [250, 250, 250, 255].repeat(64)).unwrap();
+        let png = craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default()).unwrap();
+        app.session.apply(id, Edit::AddImage { page: 0, rect: Some([10.0, 10.0, 50.0, 50.0]), name: "p.png".into(), bytes: Arc::new(png) }).unwrap();
+    }
+
+    /// A run the user asked for is refused too once the document has changed: the old page numbers
+    /// no longer fit, so nothing is applied and the user is told to run it again.
+    #[test]
+    fn the_result_of_a_manual_run_is_refused_once_the_document_has_changed() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(&app, &jobs, id, Ok(vec![one_word_page(None, Vec::new())]));
+        edit_during_run(&mut app, id);
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run is over");
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Add image"), "its result was not applied");
+        let toast = posted(&mut app);
+        assert!(toast.contains("changed while text was being recognized"), "{toast}");
+    }
+
+    /// A failed run says why it failed, even when the document changed while it ran.
+    #[test]
+    fn a_failed_manual_run_shows_its_error_after_the_document_changed() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(&app, &jobs, id, Err("the model file is damaged".into()));
+        edit_during_run(&mut app, id);
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run is over");
+        let toast = posted(&mut app);
+        assert!(toast.contains("the model file is damaged") && !toast.contains("discarded"), "{toast}");
+    }
+
+    /// Signing while a run is going changes what the signature covers: the words are not added after it.
+    #[test]
+    fn the_result_of_a_manual_run_is_discarded_after_a_signature() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(&app, &jobs, id, Ok(vec![one_word_page(None, Vec::new())]));
+        let bytes = app.session.save_bytes(id).unwrap();
+        app.session.mark_signed(id, bytes, None).unwrap();
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run is over");
+        assert_ne!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "its words were not applied");
+        assert!(posted(&mut app).contains("discarded"));
+    }
+
+    /// Saving, or changing how the pages are shown, leaves the pages as they were: the result of a run
+    /// the user asked for is still applied.
+    #[test]
+    fn the_result_of_a_manual_run_is_applied_after_a_save_or_a_display_change() {
+        let (mut app, jobs) = app_on_manual_jobs();
+        let id = app.active_ids().unwrap().1;
+        // An edit first, so that saving really rewrites the file.
+        edit_during_run(&mut app, id);
+        app.ocr_run = Some(run_of(&app, false, false));
+        deliver(&app, &jobs, id, Ok(vec![one_word_page(None, Vec::new())]));
+        let edit_generation = app.session.get(id).unwrap().edit_generation();
+        let bytes = app.session.save_bytes(id).unwrap();
+        app.session.mark_saved(id, bytes, None).unwrap();
+        assert!(app.session.set_hide_comments(id, true));
+        assert!(app.session.stale_reason(&app.ocr_run.as_ref().unwrap().guard).is_some(), "main's guard alone would refuse it");
+        assert!(app.session.get(id).unwrap().edit_generation() > edit_generation, "the other counter did move");
+        app.poll_ocr(&egui::Context::default());
+        assert!(app.ocr_run.is_none(), "the run is over");
+        assert_eq!(app.session.get(id).unwrap().can_undo(), Some("Recognize text"), "its words were applied");
     }
 
     #[test]
