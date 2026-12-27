@@ -447,6 +447,19 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
         .unwrap_or_default()
 }
 
+/// `editValue`: the value as the field shows it for typing: for a choice list the text of the entry whose saved value it
+/// is, else the value itself.
+pub(crate) fn edit_value(h: &XHost, node: usize) -> String {
+    let value = h.nodes.get(node).map(|n| n.value.clone()).unwrap_or_default();
+    // The list marked `save="1"` holds what the entries save, else the second of two; one list alone shows what it saves.
+    let marked =
+        template_children(h, node, "").iter().filter(|p| p.tag == "items").position(|p| p.attrs.iter().any(|(k, v)| k == "save" && v == "1"));
+    let Some(saved) = marked.or_else(|| (list_count(h, node) >= 2).then_some(1)) else { return value };
+    let at = list_entries(h, node, saved).into_iter().position(|(_, t)| t == value);
+    let shown = at.and_then(|at| list_entries(h, node, usize::from(saved == 0)).into_iter().nth(at));
+    shown.map_or(value, |(_, text)| text)
+}
+
 /// How many `<items>` lists the field has: the list state's, else the template's.
 fn list_count(h: &XHost, node: usize) -> usize {
     match h.nodes.get(node).and_then(|n| n.items.as_ref()) {
