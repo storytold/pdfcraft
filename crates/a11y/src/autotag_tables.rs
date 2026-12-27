@@ -62,6 +62,8 @@ const NARROW_CELL_CHARS: usize = 24;
 const SENTENCE_WORDS: f64 = 2.5;
 /// An item number is at most four characters in brackets with a full stop.
 const MAX_MARKER_PIECES: usize = 7;
+/// Text this many font sizes of the largest text on a line, up or down, is on the line.
+const LINE_EM: f64 = 0.5;
 const MAX_COLUMNS: usize = 32;
 const MAX_ROWS: usize = 500;
 /// A first row whose gap to the second is this many times every other gap is set apart.
@@ -135,9 +137,11 @@ impl Chunk<'_> {
     fn starts_with_marker(&self) -> bool {
         let mut start = String::new();
         let before_last = self.items.len().saturating_sub(1);
-        self.items.iter().take(before_last.min(MAX_MARKER_PIECES)).any(|item| {
+        self.items.iter().zip(self.items.iter().skip(1)).take(before_last.min(MAX_MARKER_PIECES)).any(|(item, next)| {
             start.push_str(item.text);
-            is_marker(&start)
+            // `1`, `.` and `25` drawn touching are a decimal, not an item number and its text.
+            let decimal = start.ends_with('.') && next.text.starts_with(|c: char| c.is_ascii_digit()) && next.x0 - item.x1 < WORD_GAP_EM * next.size;
+            is_marker(&start) && !decimal
         })
     }
 
@@ -146,9 +150,10 @@ impl Chunk<'_> {
         is_marker(&self.text()) || self.items.iter().all(|i| is_marker(i.text))
     }
 
-    /// Its letters in lower case, without spaces: the same for a label however it is drawn.
+    /// Its words in lower case: the same for a label however it is drawn in pieces, and different
+    /// for `A B` and `AB`.
     fn label(&self) -> String {
-        self.items.iter().flat_map(|i| i.text.split_whitespace()).collect::<String>().to_lowercase()
+        self.text().split_whitespace().collect::<Vec<_>>().join(" ").to_lowercase()
     }
 }
 
@@ -271,13 +276,23 @@ fn shares_column(block: &[&Row], row: &Row) -> bool {
     row.chunks.iter().any(|c| block.iter().flat_map(|r| &r.chunks).any(|o| c.x0 < o.x1 + gutter && o.x0 < c.x1 + gutter))
 }
 
+/// Whether `item` shares the baseline of the largest text on `line`, or is a mark raised or lowered
+/// from it: a mark stands clear of the text it belongs to, so is compared with the larger size.
+fn on_line(line: &[Item], item: &Item) -> bool {
+    line.iter().rev().max_by(|a, b| a.size.total_cmp(&b.size)).is_some_and(|base| {
+        let (away, small) = ((base.y - item.y).abs(), LINE_EM * base.size.min(item.size));
+        let clear = item.x0.max(base.x0) >= item.x1.min(base.x1) - small;
+        away <= small || (clear && away <= LINE_EM * base.size.max(item.size))
+    })
+}
+
 /// Text lines top to bottom, each split into chunks at gaps of a gutter's width.
 fn rows(mut items: Vec<Item<'_>>) -> Vec<Row<'_>> {
     items.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x0.total_cmp(&b.x0)));
     let mut lines: Vec<Vec<Item>> = Vec::new();
     for item in items {
         match lines.last_mut() {
-            Some(line) if line.first().is_some_and(|f| (f.y - item.y).abs() <= 0.5 * f.size) => line.push(item),
+            Some(line) if on_line(line, &item) => line.push(item),
             _ => lines.push(vec![item]),
         }
     }
@@ -615,6 +630,7 @@ pub(crate) fn write(next: &mut Document, parent: ObjRef, page: ObjRef, grid: &Gr
 
 #[cfg(test)]
 mod tests {
+    use super::{Item, on_line};
     use pdfcraft_cos::{Document, ObjRef, Object};
 
     use crate::tests::{pdf, stream};
@@ -1439,6 +1455,54 @@ mod tests {
         let right = [["Red", "4"], ["Blue", "5"], ["Green", "6"]];
         let half = |xs: &[f64], cells: &[[&str; 2]; 3]| -> String { ys.iter().zip(cells).map(|(&y, texts)| row("F1", y, xs, texts)).collect() };
         assert_eq!(refusal(page(&[half(&xs[..2], &left), half(&xs[2..], &right)].concat(), "")), HALVES, "one drawn after the other");
+    }
+
+    #[test]
+    fn a_raised_mark_drawn_as_its_own_object_does_not_cut_a_table_off_from_its_header() {
+        // A 6.5 pt mark 3.5 above the first data row's baseline, beside its first cell.
+        let mark = "BT /F1 6.5 Tf 104 703.5 Td (1) Tj ET ";
+        let content = [
+            row("F2", 714.0, &XS, &["Fruit", "Count", "Colour"]),
+            mark.to_string(),
+            row("F1", 700.0, &XS, &["Apples", "12", "Red"]),
+            row("F1", 686.0, &XS, &["Pears", "7", "Green"]),
+            row("F1", 672.0, &XS, &["Plums", "30", "Purple"]),
+        ]
+        .concat();
+        let mut doc = page(&content, "");
+        autotag_text(&mut doc).unwrap();
+        let mut expected = vec!["TH"; 3];
+        expected.extend(["TD"; 9]);
+        assert_eq!(kinds(&doc), table(&expected));
+    }
+
+    #[test]
+    fn a_line_is_measured_from_its_first_largest_text_so_a_stepped_baseline_does_not_chain() {
+        let item = |x: f64, y: f64| Item { text: "a", index: 0, x0: x, x1: x + 5.0, y, size: 10.0, chars: 1, printed: 1, bold: false };
+        let line = [item(72.0, 700.0), item(200.0, 696.0)];
+        assert!(on_line(&line, &item(330.0, 696.0)));
+        assert!(!on_line(&line, &item(330.0, 692.0)), "8 below the first item, though 4 below the last");
+    }
+
+    #[test]
+    fn decimals_drawn_in_pieces_are_not_list_numbers() {
+        // Helvetica advances a digit by 5.56 and a full stop by 2.78: the pieces touch.
+        let value = |x: f64, y: f64, whole: &str, fraction: &str| row("F1", y, &[x, x + 5.56, x + 8.34], &[whole, ".", fraction]);
+        let line = |(y, (a, b, c, d)): (f64, (&str, &str, &str, &str))| [value(72.0, y, a, b), value(300.0, y, c, d)].concat();
+        let rows = [("1", "25", "4", "50"), ("2", "50", "5", "75"), ("3", "75", "6", "25")];
+        assert_eq!(refusal(page(&[700.0, 686.0, 672.0].into_iter().zip(rows).map(line).collect::<String>(), "")), None);
+    }
+
+    #[test]
+    fn labels_that_differ_only_in_a_space_are_not_repeated_labels() {
+        let xs = [72.0, 200.0, 330.0, 440.0];
+        let content = [
+            row("F1", 700.0, &xs, &["A B", "1", "AB", "1"]),
+            row("F1", 686.0, &xs, &["Bolt", "2", "Pin", "4"]),
+            row("F1", 672.0, &xs, &["Nut", "3", "Cap", "5"]),
+        ]
+        .concat();
+        assert_eq!(refusal(page(&content, "")), None);
     }
 
     #[test]
