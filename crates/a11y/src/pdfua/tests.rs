@@ -957,6 +957,21 @@ fn a_file_attachment_that_is_not_shown_is_exempt() {
 }
 
 #[test]
+fn a_page_with_no_annotation_shown_needs_no_tab_order() {
+    let page = |entries: &str| {
+        let annotation = format!("<< /Type /Annot {entries} /Contents (x) >>");
+        let mut objs = with_annotation(&annotation, "<< /S /P >>");
+        let page = objs.iter_mut().find(|o| o.contains("/Annots")).unwrap();
+        *page = page.replace("/Tabs /S", "").replace("/Annots [", "/Annots [ 15 0 R ] /Was [");
+        failed(&verified(&objs)).contains("28-008")
+    };
+    assert!(page("/Subtype /Square /Rect [20 90 40 110]"));
+    assert!(!page("/Subtype /Square /Rect [20 90 40 110] /F 2"), "hidden");
+    assert!(!page("/Subtype /Square /Rect [900 900 920 920]"), "outside the crop box");
+    assert!(!page("/Subtype /Popup /Rect [20 90 40 110]"), "a popup");
+}
+
+#[test]
 fn kids_behind_references_are_read() {
     // The Document's kids, and a cell's marked content, each behind a reference.
     let mut objs = ua();
@@ -982,6 +997,50 @@ fn a_kids_array_shared_or_circular_is_not_a_pass() {
     assert!(failed(&r).is_empty(), "{:?}", failed(&r));
     objs[14] = "[15 0 R]".into();
     assert_eq!(outcome(&verified(&objs), "13-004"), Outcome::NotChecked);
+}
+
+#[test]
+fn an_annotation_whose_tag_was_not_found_in_a_cut_tree_is_undecided() {
+    let mut objs = ua();
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /Link /Pg 3 0 R /K << /Type /OBJR /Obj 10 0 R >> >>", "<< /S /P /K 15 0 R >>");
+    objs.push("[]".into());
+    assert_eq!(failed(&verified(&objs)), ids(&["28-011"]), "the whole tree was read");
+    objs[14] = "[15 0 R]".into();
+    let r = verified(&objs);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
+    assert_eq!(outcome(&r, "28-011"), Outcome::NotChecked);
+}
+
+#[test]
+fn an_element_under_two_parents_is_not_a_pass() {
+    // An element in a second place is read in the first only: what it breaks there isn't known.
+    let with = |first: &str, second: &str, object: &str| {
+        let mut objs = ua();
+        add_kid(&mut objs, &format!("<< /S /P /K {first} >> << /S /P /K {second} >>"));
+        objs.push(object.into());
+        verified(&objs)
+    };
+    assert_eq!(outcome(&with("15 0 R", "15 0 R", "<< /S /Span >>"), "09-004"), Outcome::NotChecked);
+    assert_eq!(outcome(&with("15 0 R", "<< /S /Span >>", "<< /S /Span >>"), "09-004"), Outcome::Passed);
+    // Kids of a dictionary without a type are not read.
+    assert_eq!(outcome(&with("<< /K 7 >>", "[]", "null"), "01-005"), Outcome::NotChecked);
+    // A content item is no element: it is read wherever it is named.
+    assert_eq!(outcome(&with("15 0 R", "15 0 R", "<< /Type /MCR /MCID 3 >>"), "09-004"), Outcome::Passed);
+}
+
+#[test]
+fn a_page_entry_that_names_no_page_leaves_the_page_unknown() {
+    let figure = |entries: &str| {
+        let mut objs = ua();
+        objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, &format!("<< /S /Figure /Alt (x) {entries} >>"));
+        outcome(&verified(&objs), "01-005")
+    };
+    assert_eq!(figure("/K << /Type /MCR /MCID 1 >>"), Outcome::Passed, "the Document's page");
+    assert_eq!(figure("/K << /Type /MCR /Pg 3 0 R /MCID 1 >>"), Outcome::Passed);
+    for pg in ["99 0 R", "9 0 R", "(3)"] {
+        assert_eq!(figure(&format!("/K << /Type /MCR /Pg {pg} /MCID 1 >>")), Outcome::NotChecked, "{pg}");
+        assert_eq!(figure(&format!("/Pg {pg} /K 1")), Outcome::NotChecked, "{pg}");
+    }
 }
 
 #[test]
@@ -1129,4 +1188,22 @@ fn an_xfa_form_that_cannot_be_read_is_undecided() {
     assert_eq!(xfa("15 0 R", "<config><acrobat>"), Outcome::NotChecked);
     assert_eq!(xfa("[(config)]", ""), Outcome::NotChecked);
     assert_eq!(xfa("[(config) 42]", ""), Outcome::NotChecked);
+    assert_eq!(xfa("[(config) 15 0 R (config) 15 0 R]", &config("forbidden")), Outcome::Passed);
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Metadata 9 0 R", "/Metadata 9 0 R /AcroForm 42");
+    assert_eq!(outcome(&verified(&objs), "25-001"), Outcome::NotChecked, "a form that isn't a dictionary");
+}
+
+#[test]
+fn xfa_packets_share_one_reading_budget() {
+    // Each packet fits on its own, both together don't. One named many times is read once.
+    let config = format!("<config><!--{}--></config>", " ".repeat(17 << 20));
+    let xfa = |entry: &str| {
+        let mut objs = ua();
+        objs[CATALOG] = objs[CATALOG].replace("/Metadata 9 0 R", &format!("/Metadata 9 0 R /AcroForm << /Fields [] /XFA {entry} >>"));
+        objs.extend([stream(&config), stream(&config)]);
+        outcome(&verified(&objs), "25-001")
+    };
+    assert_eq!(xfa("[(config) 15 0 R (config) 16 0 R]"), Outcome::NotChecked);
+    assert_eq!(xfa(&format!("[{}]", "(config) 15 0 R ".repeat(50))), Outcome::Passed);
 }

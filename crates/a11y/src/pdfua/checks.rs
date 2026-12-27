@@ -29,7 +29,7 @@ const FROM_CHECKER: [(Rule, &str); 5] = [
     (Rule::ListItems, "09-005"),
 ];
 
-/// Distinct structure types, annotation owners and Note ids kept at most (guards against absurd files).
+/// Distinct structure types and Note ids kept at most (guards against absurd files).
 const MAX_KEPT: usize = 1 << 20;
 
 /// Name-tree nodes read at most, and how deep.
@@ -95,7 +95,7 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     if structure::has_struct_tree(doc) {
         tree.orphans(&scan, c);
     }
-    let Tree { found, raw_types, owners, any_lang, .. } = tree;
+    let Tree { found, raw_types, owners, any_lang, complete, .. } = tree;
     if !doc_lang {
         // A language that isn't a language tag is no language; the finding says which it is.
         if let Some(l) = cat_lang.as_ref().filter(|_| scan.unlabelled_text) {
@@ -113,7 +113,7 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
         let (findings, total) = found.into_result();
         c.extend(id, findings, total);
     }
-    super::annots::annotations(doc, &pages, &owners, doc_lang, c);
+    super::annots::annotations(doc, &pages, (&owners, complete), doc_lang, c);
     page_content(doc, &scan, c);
     document_objects(doc, &cat, c);
     declared
@@ -558,9 +558,7 @@ impl Visitor for Tree<'_> {
 
     fn marked_content(&mut self, _open: &[Frame], page: Option<usize>, mcid: i64) {
         let seen = page.and_then(|p| self.scan.mcid_text.get(&p)).and_then(|m| m.get(&mcid)).copied();
-        if self.claimed.len() < MAX_KEPT {
-            self.claimed.insert((page, mcid));
-        }
+        self.claimed.insert((page, mcid));
         if let Some(o) = self.open.last_mut() {
             o.told = o.told.saturating_add(1);
             match seen {
@@ -572,7 +570,7 @@ impl Visitor for Tree<'_> {
 
     fn object_reference(&mut self, open: &[Frame], obj: ObjRef) {
         let Some(e) = open.last() else { return };
-        if self.owners.len() < MAX_KEPT && !self.owners.contains_key(&obj) {
+        if !self.owners.contains_key(&obj) {
             let lang = self.open.last().is_some_and(|o| o.lang);
             self.owners.insert(obj, Owner { ty: e.ty.clone(), alt: e.alt_entry, lang });
         }

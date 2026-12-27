@@ -1,9 +1,10 @@
 //! The XML inside a PDF that PDF/UA looks into: the XMP metadata packet and the XFA form.
 
+use std::collections::HashSet;
+
 use craft_xml::{Canonical, Doctype, El, Limits, Local, Options};
 use pdfcraft_cos::{Dict, Document, Object};
 
-use super::checks::dict_at;
 use crate::content;
 
 /// XMP packets and XFA streams larger than this are not read.
@@ -92,28 +93,37 @@ impl Packet {
 /// `config` packet (config/acrobat/acrobat7). `None` when the XFA could not be read, so the answer
 /// is not known.
 pub(super) fn xfa_requires_dynamic_render(doc: &Document, cat: &Dict) -> Option<bool> {
-    let Some(xfa) = dict_at(doc, cat, b"AcroForm").and_then(|f| f.get(b"XFA").map(|x| doc.resolve(x))) else { return Some(false) };
-    let read = |part: &Object| -> Option<bool> {
+    let form = doc.resolve(cat.get(b"AcroForm").unwrap_or(&Object::Null));
+    let xfa = match &*form {
+        Object::Null => return Some(false),
+        form => doc.resolve(form.as_dict()?.get(b"XFA").unwrap_or(&Object::Null)),
+    };
+    // All the packets read share one budget, and each is read once however often it is named.
+    let mut budget = MAX_PACKET;
+    let mut read = |part: &Object| -> Option<bool> {
         let Object::Stream(s) = part else { return None };
-        s.decoded_within(MAX_PACKET).ok().and_then(|b| config_requires_dynamic_render(&b))
+        let xml = s.decoded_within(budget).ok()?;
+        budget = budget.saturating_sub(xml.len());
+        config_requires_dynamic_render(&xml)
     };
     match &*xfa {
         Object::Null => Some(false),
         // Packets come as name, stream pairs; only the config packet matters.
         Object::Array(items) => {
-            let mut answer = Some(false);
+            let mut seen = HashSet::new();
             for pair in items.chunks(2) {
                 let [name, stream] = pair else { return None };
                 if doc.resolve(name).as_string()?.to_text() != "config" {
                     continue;
                 }
-                match read(&doc.resolve(stream)) {
-                    Some(false) => {}
-                    Some(true) => return Some(true),
-                    None => answer = None,
+                if stream.as_ref().is_some_and(|r| !seen.insert(r)) {
+                    continue;
+                }
+                if read(&doc.resolve(stream))? {
+                    return Some(true);
                 }
             }
-            answer
+            Some(false)
         }
         // A whole XDP document in one stream.
         whole => read(whole),

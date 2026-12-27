@@ -249,7 +249,7 @@ struct Walker<'a> {
     /// The root's /ClassMap: attribute classes by name.
     class_map: Dict,
     standard: fn(&[u8]) -> bool,
-    /// Structure below `MAX_DEPTH`, or a kids array reached again, was left unread.
+    /// Structure below `MAX_DEPTH`, an element or array reached again, or kids of something that isn't an element were left unread.
     cut: bool,
     page_index: HashMap<ObjRef, usize>,
     /// The streams each page looked at so far names as its content.
@@ -304,9 +304,9 @@ impl Walker<'_> {
         v.marked_content(&self.frames, page, mcid);
     }
 
-    /// An indirect kid (an element, a content item, or an array of them). An element is read
-    /// unless it has been read before. An array reached again is left unread, and the walk says so:
-    /// its items may be content of this element too.
+    /// An indirect kid: an element, a content item, or an array of them. A content item is read
+    /// wherever it is referenced. An element or array reached again is left unread, and the walk
+    /// says so: its kids may belong here too.
     fn reference<V: Visitor>(&mut self, r: ObjRef, depth: usize, page: Option<usize>, v: &mut V) {
         let target = self.doc.get(r);
         if let Object::Int(mcid) = &*target {
@@ -314,8 +314,9 @@ impl Walker<'_> {
             return;
         }
         let array = target.as_array().is_some();
-        if !self.seen.insert(r) {
-            self.cut |= array;
+        let content_item = target.as_dict().is_some_and(|d| matches!(d.name(b"Type"), Some(b"MCR" | b"OBJR")));
+        if !content_item && !self.seen.insert(r) {
+            self.cut |= array || target.as_dict().is_some();
             return;
         }
         let loc = Loc { owner: target, path: Vec::new() };
@@ -335,8 +336,12 @@ impl Walker<'_> {
             Some(b"OBJR") => return self.object_reference(d, v),
             _ => {}
         }
-        let Some(s) = d.name(b"S") else { return };
-        let page = self.page_of(d).or(page);
+        let Some(s) = d.name(b"S") else {
+            // Not an element, but it may hold content all the same.
+            self.cut |= d.contains(b"K");
+            return;
+        };
+        let page = self.page_of(d, page);
         let alt_entry = self.has_text(d, b"Alt");
         let alt = alt_entry || self.has_text(d, b"ActualText");
         let lang = content::text_of(self.doc, d, b"Lang").map(|l| content::is_language_tag(&l));
@@ -389,7 +394,7 @@ impl Walker<'_> {
     /// than its page's content is another stream's, and not told to the visitor.
     fn content_reference<V: Visitor>(&mut self, d: &Dict, page: Option<usize>, v: &mut V) {
         self.mark_content(true);
-        let page = self.page_of(d).or(page);
+        let page = self.page_of(d, page);
         if alt::mcr_stm(d).is_some_and(|stm| self.other_stream(stm, page)) {
             if let Some(parent) = self.frames.last_mut() {
                 parent.foreign = true;
@@ -445,8 +450,13 @@ impl Walker<'_> {
         }
     }
 
-    fn page_of(&self, d: &Dict) -> Option<usize> {
-        d.get(b"Pg").and_then(Object::as_ref).and_then(|r| self.page_index.get(&r).copied())
+    /// The page `d` names in /Pg, else `inherited`. A /Pg that names no page of the document leaves
+    /// the page unknown (as [`alt::mcr_page`] does).
+    fn page_of(&self, d: &Dict, inherited: Option<usize>) -> Option<usize> {
+        match d.get(b"Pg") {
+            None => inherited,
+            Some(o) => o.as_ref().and_then(|r| self.page_index.get(&r).copied()),
+        }
     }
 
     /// Whether `key` holds a string with some text in it.

@@ -944,7 +944,8 @@ fn pdfua_pdf_declaring(part: Option<u8>) -> Vec<u8> {
     let content = "/Figure << /MCID 0 >> BDC 10 150 40 20 re f EMC";
     let claim = part.map(|p| format!(" pdfuaid:part=\"{p}\"")).unwrap_or_default();
     let xmp = format!(
-        "<x:xmpmeta><rdf:RDF><rdf:Description rdf:about=\"\"{claim}><dc:title><rdf:Alt>\
+        "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\">\
+         <rdf:Description rdf:about=\"\" xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\"{claim}><dc:title><rdf:Alt>\
                <rdf:li xml:lang=\"x-default\">Report</rdf:li></rdf:Alt></dc:title></rdf:Description></rdf:RDF></x:xmpmeta>"
     );
     format!(

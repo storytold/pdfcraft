@@ -139,21 +139,27 @@ fn tab_order(doc: &Document, page: &Page, p: usize, c: &mut Collected) {
     }
 }
 
-/// The annotation conditions, page by page.
-pub(super) fn annotations(doc: &Document, pages: &[Page], owners: &HashMap<ObjRef, Owner>, doc_lang: bool, c: &mut Collected) {
+/// The conditions on an annotation that its tag decides, or that come with them.
+const TAG_IDS: [&str; 9] = ["11-004", "11-005", "28-002", "28-004", "28-005", "28-010", "28-011", "28-012", "28-016"];
+
+/// The annotation conditions, page by page. `owners` are the elements holding annotations, and
+/// whether the whole tree was read: if not, an annotation without one is undecided.
+pub(super) fn annotations(doc: &Document, pages: &[Page], (owners, complete): (&HashMap<ObjRef, Owner>, bool), doc_lang: bool, c: &mut Collected) {
     let mut fields_seen = HashSet::new();
     for (p, page) in pages.iter().enumerate() {
         let list = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         let annots: Vec<(Option<ObjRef>, Dict)> = list.iter().filter_map(|x| doc.resolve(x).as_dict().cloned().map(|d| (x.as_ref(), d))).collect();
-        if annots.is_empty() {
-            continue;
-        }
-        tab_order(doc, page, p, c);
         let crop = page.crop(doc);
+        // Checkpoint 28 exempts popups and annotations that aren't shown from every one of its
+        // conditions, so a page with no others needs no tab order.
+        let is_hidden = |dict: &Dict| dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 2 != 0) || !shows_on(doc, dict, crop);
+        if annots.iter().any(|(_, d)| d.name(b"Subtype") != Some(b"Popup") && !is_hidden(d)) {
+            tab_order(doc, page, p, c);
+        }
         for (obj, dict) in &annots {
             let owner = obj.and_then(|r| owners.get(&r));
             let a = Annot { doc, dict, obj: *obj, page: p, owner, doc_lang };
-            let hidden = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 2 != 0) || !shows_on(doc, dict, crop);
+            let hidden = is_hidden(dict);
             let subtype = dict.name(b"Subtype").unwrap_or(b"");
             match subtype {
                 b"TrapNet" | b"PrinterMark" if hidden => {}
@@ -164,10 +170,10 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], owners: &HashMap<ObjRe
                     }
                 }
                 // Popups belong to their parent annotation and are not tagged; hidden ones, and
-                // ones with no area on the page, are not presented at all. Checkpoint 28 exempts
-                // them from every one of its conditions.
+                // ones with no area on the page, are not presented at all.
                 b"Popup" => {}
                 _ if hidden => {}
+                _ if owner.is_none() && !complete => TAG_IDS.iter().for_each(|id| c.unsure(id)),
                 b"Widget" => a.widget(c, &mut fields_seen),
                 b"Link" => a.link(c),
                 b"FileAttachment" => {
