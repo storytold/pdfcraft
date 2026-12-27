@@ -167,7 +167,7 @@ For headless editing, use `text_font_files` → `text_font_import` → `text_fon
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
 `text_edit_layout` accepts resource/ranges too and measures a draft without applying it;
 its `draft_text` says which draft the ranges were measured against (when copying is allowed).
-An explicit `text` is used verbatim, including with `width`. Without `width`, a mixed-style
+An explicit `text` is used verbatim, including with `width` (a tab is written as one space). Without `width`, a mixed-style
 paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
 visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
@@ -200,7 +200,7 @@ text can rewrap the rows, so callers who need the original rows with `align` can
 `text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
 `text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
 that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`
-alone without `ranges` uses the reflow draft. Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
+alone without `ranges` uses the reflow draft, which keeps a hyphen that ends a wrapped row (the legacy draft drops it, so the two drafts' offsets differ there). Supplying `aligns` (only `"inherit"` entries are accepted for existing paragraphs, since row-specific alignment is not preserved yet) selects the
 `editor_text` rows instead of the legacy range draft. Send the measured `draft_text` as `text` to measure or apply ranges
 against the draft you chose, and keep `width` when that draft was measured with it: without
 `width`, a mixed-style paragraph selects its `editor_text` rows, whose offsets can differ. When
