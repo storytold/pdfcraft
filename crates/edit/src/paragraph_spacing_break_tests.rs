@@ -24,6 +24,8 @@ fn styled(spacing: f64) -> text::BlockStyle {
     let range = text::RangeStyle {
         range: 0..3,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: None,
@@ -111,6 +113,8 @@ fn a_new_styled_paragraph_gets_half_the_size_when_no_spacing_is_set() {
     let range = text::RangeStyle {
         range: 0..3,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: None,
@@ -139,6 +143,8 @@ fn styled_source_rows_keep_their_steps_when_no_spacing_is_set() {
     let range = text::RangeStyle {
         range: 0..3,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: None,
