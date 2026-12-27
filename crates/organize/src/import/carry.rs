@@ -360,6 +360,7 @@ mod tests {
             (le("合规.PdF"), le("合规 (2).PdF")),
             (truncated, be("合规 (2).PdF")),
             (b".pdf".to_vec(), b"(2).pdf".to_vec()),
+            (Vec::new(), b" (2)".to_vec()),
         ] {
             let mut doc = build(&bodies);
             set_attachments(&mut doc, vec![(key.clone(), Object::Null), (key.clone(), Object::Null)]).unwrap();

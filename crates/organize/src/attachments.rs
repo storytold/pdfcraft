@@ -81,7 +81,7 @@ pub(crate) fn numbered(name: &str, n: usize) -> (&str, String, &str) {
         Some((stem, ext)) if ext.eq_ignore_ascii_case(".pdf") => (stem, ext),
         _ => (name, ""),
     };
-    let space = if stem.is_empty() { "" } else { " " };
+    let space = if stem.is_empty() && !ext.is_empty() { "" } else { " " };
     (stem, format!("{space}({n})"), ext)
 }
 
