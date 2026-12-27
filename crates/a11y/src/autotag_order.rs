@@ -10,9 +10,9 @@
 //!   line.
 //! - **Rows of cells.** Lines of two or more pieces that the page draws row by row are labels and
 //!   values rather than columns when one side holds short text ([`reads_across`]). A block of
-//!   them moves as one unit, and a page made of them keeps content order. So does a page of fewer
-//!   than [`MIN_PROSE_ROWS`] such lines, whatever they hold, unless paragraphs drawn whole and side
-//!   by side have more lines ([`stacked_lines`]).
+//!   them moves as one unit, and a page where they are at least half the rows keeps content order;
+//!   there, fewer than [`MIN_PROSE_ROWS`] of them need not hold short text. The lines of paragraphs
+//!   drawn whole and side by side count as rows of the page too ([`stacked_lines`]).
 //! - **Gutters.** A gutter is a vertical band at least [`GUTTER_EM`] wide that at most a fifth of
 //!   the lines cross ([`LOW_SHARE`]). A shorter column standing in such a band has a gutter on
 //!   each side of its own.
@@ -208,7 +208,7 @@ fn units(objects: &[Evidence], tables: &[Candidate]) -> Option<(Vec<Unit>, Vec<U
 
 /// The lines of paragraphs drawn as whole text objects side by side, counted on the side with
 /// fewer. A block with nothing beside it, or with lines too short for prose, such as an address,
-/// says nothing about columns.
+/// says nothing about columns; blanks are not counted in the length of a line here.
 fn stacked_lines(units: &[Unit], objects: &[Evidence]) -> usize {
     let prose = |e: &Evidence| e.lines > 1 && e.chars > NARROW_CELL_CHARS.saturating_mul(e.lines);
     let whole = |u: &&Unit| matches!(u.members.as_slice(), &[i] if objects.get(i).is_some_and(prose));
@@ -351,7 +351,7 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
             let text = || run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i)).map(|e| e.text.trim());
             *place = (text().fold(place.0, |n, t| n.saturating_add(t.chars().count())), place.1.saturating_add(1));
         }
-        // The value may stand closer to its label than a gutter.
+        // Any piece of the first run may be the label: its value may stand closer than a gutter.
         let mut ends = runs(row).next().into_iter().flatten().filter_map(|p| objects.get(*p.members.last()?));
         labels = labels.saturating_add(usize::from(ends.any(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
     }
@@ -871,12 +871,13 @@ mod tests {
         let at: Vec<_> =
             ["Left 1 ", "Left 7 ", "Left 13 ", "Left 14 ", "Left 15 ", "Right 1 ", "Right 7 ", "Right 13 "].map(|t| text.find(t)).to_vec();
         assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
-        // Paragraphs of unequal length, so that they overlap in turn.
-        let last: String = (16..=20).flat_map(|n| both(n..=n).chars().collect::<Vec<_>>()).collect();
-        let set = [(72.0, "Left", 1..=7), (320.0, "Right", 1..=4), (320.0, "Right", 5..=10), (72.0, "Left", 8..=15), (320.0, "Right", 11..=15)];
+        // Short paragraphs beside a long one count for as long as any before them reaches down.
+        let last: String = (7..=11).flat_map(|n| both(n..=n).chars().collect::<Vec<_>>()).collect();
+        let set = [(72.0, "Left", 1..=2), (320.0, "Right", 1..=6), (72.0, "Left", 3..=4), (72.0, "Left", 5..=6)];
         let set: String = set.into_iter().map(|(x, name, rows)| paragraph(x, name, rows)).collect();
         let text = read(&[set, last].concat()).join(" ");
-        assert!(text.find("Left 20 ") < text.find("Right 1 "), "{text}");
+        let at = ["Left 1 ", "Left 11 ", "Right 1 ", "Right 11 "].map(|t| text.find(t));
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
     }
 
     #[test]
