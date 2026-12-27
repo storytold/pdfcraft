@@ -3935,6 +3935,8 @@ dependencies = [
 name = "pdfcraft-redact"
 version = "0.8.2"
 dependencies = [
+ "hayro-ccitt",
+ "hayro-jpeg2000",
  "pdfcraft-annot",
  "pdfcraft-content",
  "pdfcraft-cos",
@@ -3943,6 +3945,7 @@ dependencies = [
  "pdfcraft-forms",
  "pdfcraft-model",
  "thiserror 2.0.21",
+ "zune-jpeg",
 ]
 
 [[package]]

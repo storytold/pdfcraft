@@ -9,6 +9,9 @@ license.workspace = true
 workspace = true
 
 [dependencies]
+zune-jpeg = "0.5"
+hayro-ccitt = { version = "0.3", default-features = false }
+hayro-jpeg2000 = { version = "0.3.5", default-features = false }
 pdfcraft-cos = { workspace = true }
 pdfcraft-content = { workspace = true }
 pdfcraft-fonts = { workspace = true }

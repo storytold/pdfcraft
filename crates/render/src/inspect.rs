@@ -106,15 +106,18 @@ impl PageInfo {
     /// A point in view space (points, y down, after `/Rotate`; what the text layer uses) →
     /// PDF user space.
     pub fn view_to_user(&self, x: f32, y: f32) -> [f32; 2] {
-        let [cx0, cy0, cx1, cy1] = self.crop;
-        let (a, b) = (x / self.width.max(1e-3), y / self.height.max(1e-3));
-        let (u, v) = match self.rotation {
-            90 => (b, 1.0 - a),
-            180 => (1.0 - a, 1.0 - b),
-            270 => (1.0 - b, a),
-            _ => (a, b),
-        };
-        [cx0 + u * (cx1 - cx0), cy1 - v * (cy1 - cy0)]
+        // Avoid moving exact image boundaries by a fraction of a pixel on
+        // rotated pages: a tiny outward error clears an entire extra row.
+        let [cx0, cy0, cx1, cy1] = self.crop.map(f64::from);
+        let (a, b) = (f64::from(x) / f64::from(self.width.max(1e-3)), f64::from(y) / f64::from(self.height.max(1e-3)));
+        let (w, h) = (cx1 - cx0, cy1 - cy0);
+        match self.rotation {
+            90 => [cx0 + b * w, cy0 + a * h],
+            180 => [cx1 - a * w, cy0 + b * h],
+            270 => [cx1 - b * w, cy1 - a * h],
+            _ => [cx0 + a * w, cy1 - b * h],
+        }
+        .map(|v| v as f32)
     }
 
     /// PDF user space → view space (the inverse of [`Self::view_to_user`]).

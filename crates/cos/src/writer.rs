@@ -355,6 +355,18 @@ pub fn write_full(doc: &Document, opts: &SaveOptions) -> Result<Vec<u8>, CosErro
     // The size isn't known until the end, and the buffer grew by doubling. The result is often
     // kept as a document's working bytes for as long as it's open: drop the unused capacity.
     out.shrink_to_fit();
+    if !doc.save_checks.is_empty() {
+        let bytes = std::sync::Arc::new(out);
+        let saved = Document::open(bytes.clone())?;
+        if saved.revisions().len() != 1 || saved.output_handler().is_some() {
+            return Err(CosError::Verification("Cannot verify the complete file. No output was saved.".into()));
+        }
+        for check in &doc.save_checks {
+            check(&saved, &map).map_err(CosError::Verification)?;
+        }
+        drop(saved);
+        out = std::sync::Arc::unwrap_or_clone(bytes);
+    }
     Ok(out)
 }
 

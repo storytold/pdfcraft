@@ -33,13 +33,20 @@ impl PdfCraftApp {
     /// Apply an edit to the active document. Returns `true` on success; failures are shown.
     pub fn apply_edit(&mut self, edit: Edit) -> bool {
         let Some((i, id)) = self.active_ids() else { return false };
+        let destructive_cleanup = matches!(&edit, Edit::ApplyRedactions { .. } | Edit::Sanitize | Edit::RemoveHidden { .. });
         let label = edit.label();
         let (form_before, page_count_before, had_xfa) = if let Some(d) = self.session.get(id) {
             (Some(std::sync::Arc::clone(&d.form)), d.info.pages.len(), d.xfa.is_some())
         } else {
             (None, 0, false)
         };
-        match self.session.apply(id, edit.clone()) {
+        let stale = self.recovery.as_ref().zip(self.recovery_keys.get(&id)).filter(|_| destructive_cleanup);
+        match self.session.apply_with_retirement(id, edit.clone(), || {
+            if let Some((store, key)) = stale {
+                store.remove_checked(key).map_err(|e| format!("Cannot remove the old recovery copy: {e}. Nothing changed."))?;
+            }
+            Ok(())
+        }) {
             Ok(()) => {
                 let Some(doc) = self.session.get(id) else { return true };
                 let info = &doc.info;
@@ -148,6 +155,9 @@ impl PdfCraftApp {
                 }
                 let out = self.session.take_js_output(id);
                 self.handle_js(id, out);
+                if destructive_cleanup {
+                    self.cleanup_recovery(id);
+                }
                 true
             }
             Err(e) => {
@@ -177,13 +187,28 @@ impl PdfCraftApp {
 
     fn history_step(&mut self, undo: bool) {
         let Some((i, id)) = self.active_ids() else { return };
+        let cleanup = !undo && self.session.get(id).is_some_and(|d| d.redo_requires_rewrite());
+        if cleanup
+            && let Some((store, key)) = self.recovery.as_ref().zip(self.recovery_keys.get(&id))
+            && let Err(e) = store.remove_checked(key)
+        {
+            self.notify(format!("Cannot remove the old recovery copy: {e}. Redo was cancelled."));
+            return;
+        }
         let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
+        if cleanup && result.is_ok() {
+            self.cleanup_recovery(id);
+        }
         match result {
             Ok(label) => {
                 if let Some(doc) = self.session.get(id) {
                     self.views[i].document_changed(&doc.info);
                 }
                 self.views[i].comments.selected = None;
+                if undo && label.as_str() == "Apply redactions" {
+                    self.notify_tr("Undo restored the original content. Apply the marks again before sharing this PDF.");
+                    return;
+                }
                 let label = crate::i18n::edit_label(&label);
                 if undo {
                     self.notify_fmt("Undid {label}", &[("label", &label)]);

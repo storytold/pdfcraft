@@ -126,7 +126,7 @@ fn operators_split_across_content_streams_are_redacted_whole() {
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [4 0 R 7 0 R 8 0 R] /Resources << /Font << /F1 5 0 R >> >> >>".to_vec(),
-        stream("", b"/P << /MCID 0"),
+        stream("", b"/P << /MCID 0 /ActualText (LABEL_001234)"),
         FONT.replace("95 0 R", "6 0 R").into_bytes(),
         widths(),
         stream("", b">> BDC BT /F1 10 Tf 10 100 Td [(AB1234CD)]"),
@@ -138,6 +138,7 @@ fn operators_split_across_content_streams_are_redacted_whole() {
     assert_eq!(r.glyphs, 4, "{r:?}");
     let c = content(&doc, 0);
     assert!(!c.contains("1234"), "redacted glyphs left in the page: {c}");
+    assert_no_secret(&doc, b"LABEL_001234");
     assert!(c.contains("KEEP"), "{c}");
     assert_eq!(under(&mut doc, 0, &[[40.0, 95.0, 50.0, 110.0]]), 2, "C and D are where they were");
     // Every operator still has its operands: none was cut off from them.
@@ -162,7 +163,11 @@ fn kerning_spacing_scaling_and_line_operators_are_honoured() {
     // D at 21 (space advance (5+2+4)×0.5 = 5.5). Remove C only.
     mark(&mut doc, 0, &[[12.2, 195.0, 14.8, 210.0]], "");
     // Line 2 (y 188) "EF" and line 3 (y 176) "GH" (Tw 1, Tc 0): remove F and G.
-    mark(&mut doc, 0, &[[3.8, 183.0, 6.0, 198.0 - 10.0], [0.2, 171.0, 2.3, 180.0]], "");
+    // At 183 the mark also cuts the top point of H (y=174..184).
+    let mut touching = doc.clone();
+    mark(&mut touching, 0, &[[3.8, 183.0, 6.0, 188.0], [0.2, 171.0, 2.3, 180.0]], "");
+    assert_eq!(apply(&mut touching, None).unwrap().glyphs, 4);
+    mark(&mut doc, 0, &[[3.8, 185.0, 6.0, 188.0], [0.2, 171.0, 2.3, 180.0]], "");
     let r = apply(&mut doc, None).unwrap();
     assert_eq!(r.glyphs, 3, "{r:?}");
     let c = content(&doc, 0);
@@ -782,10 +787,10 @@ fn assert_no_secret(doc: &Document, secret: &[u8]) {
     for (r, object) in saved.scan_objects() {
         let mut bytes = Vec::new();
         pdfcraft_cos::serialize(&object, &mut bytes);
-        assert!(!bytes.windows(secret.len()).any(|w| w == secret), "secret remains in object {r:?}");
+        assert!(!bytes.windows(secret.len()).any(|w| w == secret), "unexpected fixture value in {r:?}");
         if let Object::Stream(s) = &*object {
             let data = s.decoded().unwrap();
-            assert!(!data.windows(secret.len()).any(|w| w == secret), "secret remains in stream {r:?}");
+            assert!(!data.windows(secret.len()).any(|w| w == secret), "unexpected fixture value in {r:?}");
         }
     }
 }

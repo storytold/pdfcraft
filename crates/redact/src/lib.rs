@@ -12,6 +12,8 @@
 //! A verification pass then re-reads every redacted page; if any glyph or inline image is still
 //! under a region the whole operation fails (callers keep the previous document: fail-closed).
 
+// Portions adapted from work by the PdfCraft contributors.
+
 #![deny(clippy::unwrap_used, clippy::expect_used, clippy::panic, clippy::unimplemented, clippy::todo, clippy::unreachable)]
 
 use std::collections::{HashMap, HashSet};
@@ -35,15 +37,31 @@ pub type Rgb = [f64; 3];
 pub enum RedactError {
     #[error("there are no redaction marks to apply")]
     NothingToApply,
-    #[error("page {0} has content that can't be read, so it can't be redacted safely")]
+    #[error("BDF cannot verify redactions in an encrypted PDF. Ask the owner for an unencrypted working copy. Nothing changed.")]
+    Protected,
+    #[error("Redacting this PDF would invalidate its signature. Use an unsigned copy and sign it after redaction. Nothing changed.")]
+    Signed,
+    #[error("BDF cannot safely read a font or drawing on page {0}. Export a fresh PDF from the original document and try again. Nothing changed.")]
+    Unsupported(usize),
+    #[error(
+        "BDF cannot safely remove an accessibility description on page {0}. Use a fresh export or a tool that can redact tagged PDFs. Nothing changed."
+    )]
+    Description(usize),
+    #[error(
+        "BDF cannot safely clear part of the image on page {0}. It may be masked, damaged, too large or in an unsupported format. Mark the whole image instead or export a fresh 300 dpi scan. Nothing changed."
+    )]
+    UnsafeImage(usize),
+    #[error("Page {0} has an incomplete mark or an annotation that BDF cannot safely identify. Check its bounds or recreate it. Nothing changed.")]
+    InvalidMark(usize),
+    #[error("BDF cannot read page {0}. Export a fresh PDF from the original document and try again.")]
     Unreadable(usize),
-    #[error("redaction could not be verified: {0} item(s) were still found under the marks, so nothing was changed")]
+    #[error("BDF found {0} items it could not remove. Check the marks or export a fresh PDF and try again. Nothing changed.")]
     Residue(usize),
     /// A mark's overlay text has a character Helvetica can't draw; nothing was redacted.
     #[error("{0}")]
     Undrawable(String),
     #[error(
-        "page {0} has vertical-writing text while a redaction mark is pending, and BDF cannot tell whether that text lies under the mark yet, so nothing was changed"
+        "BDF cannot tell whether the vertical text on page {0} is covered. Use a copy with horizontal text or another redaction tool. Nothing changed."
     )]
     VerticalText(usize),
     #[error(transparent)]
@@ -122,7 +140,7 @@ pub struct Report {
 }
 
 fn rect_of(doc: &Document, o: Option<&Object>) -> Option<[f64; 4]> {
-    let v: Vec<f64> = doc.resolve(o?).as_array()?.iter().filter_map(|x| doc.resolve(x).as_f64()).collect();
+    let v: Vec<f64> = doc.resolve(o?).as_array()?.iter().map(|x| doc.resolve(x).as_f64()).collect::<Option<_>>()?;
     (v.len() == 4 && v.iter().all(|x| x.is_finite())).then(|| [v[0].min(v[2]), v[1].min(v[3]), v[0].max(v[2]), v[1].max(v[3])])
 }
 
@@ -142,48 +160,93 @@ pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
 
 /// Every redaction mark in the document, page by page.
 pub fn marks(doc: &Document) -> Vec<Mark> {
+    collect_marks(doc, None, false).unwrap_or_default()
+}
+
+// Validate the complete selection before applying edits.
+fn collect_marks(doc: &Document, pages: Option<&[usize]>, strict: bool) -> Result<Vec<Mark>, RedactError> {
     let mut out = Vec::new();
-    for (pi, p) in pdfcraft_model::pages(doc).iter().enumerate() {
+    let tree = pdfcraft_model::pages(doc);
+    if let Some(bad) = pages.and_then(|p| p.iter().find(|i| **i >= tree.len())) {
+        return Err(RedactError::InvalidMark(bad.saturating_add(1)));
+    }
+    for (pi, p) in tree.iter().enumerate() {
+        if pages.is_some_and(|set| !set.contains(&pi)) {
+            continue;
+        }
+        let invalid = || RedactError::InvalidMark(pi + 1);
+        if strict && p.dict.get(b"Annots").is_some_and(|a| doc.resolve(a).as_array().is_none()) {
+            return Err(invalid());
+        }
         for a in annots_of(doc, &p.dict) {
-            let Some(r) = a.as_ref() else { continue };
-            let obj = doc.get(r);
-            let Some(d) = obj.as_dict() else { continue };
-            if d.name(b"Subtype") != Some(b"Redact") {
+            let obj = doc.resolve(&a);
+            let d = obj.as_dict();
+            let kind = d.and_then(|d| d.get(b"Subtype")).map(|v| doc.resolve(v));
+            let (Some(r), Some(d), Some(kind)) = (a.as_ref(), d, kind.as_deref().and_then(Object::as_name)) else {
+                if strict {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            let Some(bounds) = rect_of(doc, d.get(b"Rect")) else {
+                if strict {
+                    return Err(invalid());
+                }
+                continue;
+            };
+            if kind != b"Redact" {
                 continue;
             }
-            let quads: Vec<f64> = d
-                .get(b"QuadPoints")
-                .and_then(|q| doc.resolve(q).as_array().map(|a| a.iter().filter_map(Object::as_f64).collect()))
-                .unwrap_or_default();
-            let mut rects: Vec<[f64; 4]> = quads
-                .as_chunks::<8>()
-                .0
-                .iter()
-                .map(|q| {
-                    let xs = [q[0], q[2], q[4], q[6]];
-                    let ys = [q[1], q[3], q[5], q[7]];
-                    [
-                        xs.iter().copied().fold(f64::MAX, f64::min),
-                        ys.iter().copied().fold(f64::MAX, f64::min),
-                        xs.iter().copied().fold(f64::MIN, f64::max),
-                        ys.iter().copied().fold(f64::MIN, f64::max),
-                    ]
-                })
-                .filter(|r| r.iter().all(|v| v.is_finite()))
-                .collect();
-            if rects.is_empty()
-                && let Some(r) = rect_of(doc, d.get(b"Rect"))
-            {
-                rects.push(r);
+            let mut rects = Vec::new();
+            if let Some(q) = d.get(b"QuadPoints") {
+                let q = doc.resolve(q);
+                let Some(v) = q.as_array() else {
+                    if strict {
+                        return Err(invalid());
+                    }
+                    continue;
+                };
+                if strict && (v.is_empty() || v.len() % 8 != 0) {
+                    return Err(invalid());
+                }
+                for raw in v.as_chunks::<8>().0 {
+                    let Some(q) = raw.iter().map(|o| doc.resolve(o).as_f64().filter(|n| n.is_finite())).collect::<Option<Vec<_>>>() else {
+                        if strict {
+                            return Err(invalid());
+                        }
+                        continue;
+                    };
+                    let mut b = [q[0], q[1], q[0], q[1]];
+                    for pt in q.as_chunks::<2>().0 {
+                        b = [b[0].min(pt[0]), b[1].min(pt[1]), b[2].max(pt[0]), b[3].max(pt[1])];
+                    }
+                    // Either quad order is common. Reject coincident or collinear corners.
+                    for i in 0..4 {
+                        let (a, b, c) = (2 * i, (2 * i + 2) % 8, (2 * i + 4) % 8);
+                        let cross = (q[b] - q[a]) * (q[c + 1] - q[a + 1]) - (q[b + 1] - q[a + 1]) * (q[c] - q[a]);
+                        if strict && (!cross.is_finite() || cross == 0.) {
+                            return Err(invalid());
+                        }
+                    }
+                    if strict && !pdfcraft_content::contains(bounds, b, 0.001) {
+                        return Err(invalid());
+                    }
+                    rects.push(b);
+                }
+            } else {
+                rects.push(bounds);
             }
-            if rects.is_empty() {
-                continue;
+            if strict && (bounds[0] >= bounds[2] || bounds[1] >= bounds[3]) {
+                return Err(invalid());
+            }
+            if strict && rects.iter().any(|r| !pdfcraft_content::overlaps(*r, p.crop(doc), 0.0)) {
+                return Err(invalid());
             }
             let overlay = d.get(b"OverlayText").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).unwrap_or_default();
             out.push(Mark { page: pi, obj: r, rects, fill: color(doc, d, b"IC"), overlay, look: overlay_look(doc, d) });
         }
     }
-    out
+    Ok(out)
 }
 
 /// A page's content streams: (the references or inline objects as listed, their decoded data).
@@ -199,7 +262,6 @@ pub(crate) fn page_streams(doc: &Document, page: &Dict, index: usize) -> Result<
     for o in &list {
         match &*doc.resolve(o) {
             Object::Stream(s) => data.push(s.decoded().map_err(|_| RedactError::Unreadable(index + 1))?),
-            Object::Null => data.push(Vec::new()),
             _ => return Err(RedactError::Unreadable(index + 1)),
         }
     }
@@ -370,7 +432,36 @@ fn localize_resources(doc: &mut Document, selected: &[usize]) -> Result<(), pdfc
 /// Apply every redaction mark (or only those on `pages`, 0-based). Irreversible for the saved
 /// file; callers keep the previous document for undo.
 pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
-    let all_marks = marks(doc);
+    apply_checked(doc, pages, None)
+}
+
+/// Engine adapters perform an additional rendering check on the saved document.
+pub type PaintCheck = fn(&Document, &[(usize, Vec<[f64; 4]>)]) -> Result<(), String>;
+
+pub fn apply_checked(doc: &mut Document, pages: Option<&[usize]>, paint: Option<PaintCheck>) -> Result<Report, RedactError> {
+    let mut staged = doc.clone();
+    let report = apply_staged(&mut staged, pages, paint)?;
+    *doc = staged;
+    Ok(report)
+}
+
+fn apply_staged(doc: &mut Document, pages: Option<&[usize]>, paint: Option<PaintCheck>) -> Result<Report, RedactError> {
+    let all_marks = collect_marks(doc, pages, true)?;
+    if doc.security().is_some() || doc.output_handler().is_some() {
+        return Err(RedactError::Protected);
+    }
+    for (_, obj) in doc.scan_objects_checked() {
+        if obj?.as_dict().is_some_and(|d| d.contains(b"ByteRange") || d.name(b"Type") == Some(b"Sig")) {
+            return Err(RedactError::Signed);
+        }
+    }
+    let mut checks = Vec::new();
+    let mut retired = HashSet::new();
+    let mut rewritten = Vec::new();
+    if let Some(meta) = doc.root().and_then(|r| doc.get(r).as_dict()?.reference(b"Metadata")) {
+        retired.insert(meta);
+    }
+    let mut cleared = HashSet::new();
     let chosen: Vec<&Mark> = all_marks.iter().filter(|m| pages.is_none_or(|p| p.contains(&m.page))).collect();
     if chosen.is_empty() {
         return Err(RedactError::NothingToApply);
@@ -405,7 +496,10 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
         let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
         let out = {
             let mut scope = Scope::new(&rects, Mode::Apply, &mut report);
-            process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY)
+            let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
+            cleared.extend(scope.cleared);
+            rewritten.extend(scope.rewritten);
+            out
         };
         // Fail closed: the interpreter lays vertical-writing text out horizontally, so it cannot
         // tell whether those glyphs lie under a mark. Rather than report success and possibly
@@ -415,7 +509,19 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
         if out.vertical {
             return Err(RedactError::VerticalText(pi + 1));
         }
+        if out.unsafe_image {
+            return Err(RedactError::UnsafeImage(pi + 1));
+        }
+        if out.unsafe_description {
+            return Err(RedactError::Description(pi + 1));
+        }
+        if out.unsafe_content {
+            return Err(RedactError::Unsupported(pi + 1));
+        }
         doomed_xobjects.extend_from_slice(&out.doomed);
+        for key in [b"Thumb".as_slice(), b"Metadata"] {
+            retired.extend(page.dict.reference(key));
+        }
         let mut new_list = list.clone();
         let mut changed = false;
         for (i, new) in out.streams.into_iter().enumerate() {
@@ -429,8 +535,12 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
             // are redacted, keeping it would leave the redacted text in the file. The item stays
             // as plain drawn content but is no longer editable.
             dict.remove(b"PCAdded");
+            dict.remove(b"Metadata");
             // A new object: the original may be shared with other pages.
-            new_list[i] = Object::Ref(doc.add(Object::Stream(Stream::flate(dict, &bytes))));
+            retired.extend(list[i].as_ref());
+            let fresh = doc.add(Object::Stream(Stream::flate(dict, &bytes)));
+            rewritten.push(fresh);
+            new_list[i] = Object::Ref(fresh);
             changed = true;
         }
         if changed || !out.xobjects.is_empty() || !out.replaced.is_empty() {
@@ -474,22 +584,20 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
             let Some(r) = a.as_ref() else { continue };
             let obj = doc.get(r);
             let Some(d) = obj.as_dict() else { continue };
-            let subtype = d.name(b"Subtype").unwrap_or(b"");
+            let kind = d.get(b"Subtype").map(|v| doc.resolve(v));
+            let subtype = kind.as_deref().and_then(Object::as_name).ok_or(RedactError::InvalidMark(pi + 1))?;
             if subtype == b"Redact" {
                 if page_marks.iter().any(|m| m.obj == r) {
                     removed.push(r);
                 }
                 continue;
             }
-            if subtype == b"Popup" {
-                continue;
-            }
+
             if rect_of(doc, d.get(b"Rect")).is_some_and(|b| rects.iter().any(|x| pdfcraft_content::overlaps(*x, b, 0.0))) {
                 removed.push(r);
                 if subtype == b"Widget" {
-                    if let Some((_, name)) = widget_owner.iter().find(|(w, _)| *w == r)
-                        && !doomed_fields.contains(name)
-                    {
+                    let (_, name) = widget_owner.iter().find(|(w, _)| *w == r).ok_or(RedactError::InvalidMark(pi + 1))?;
+                    if !doomed_fields.contains(name) {
                         doomed_fields.push(name.clone());
                     }
                 } else {
@@ -497,6 +605,7 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
                 }
             }
         }
+        retired.extend(removed.iter().copied());
         let kept: Vec<Object> = annots
             .into_iter()
             .filter(|a| {
@@ -510,6 +619,8 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
             })
             .collect();
         doc.update_dict(page.obj, |d| {
+            d.remove(b"Thumb");
+            d.remove(b"Metadata");
             if kept.is_empty() {
                 d.remove(b"Annots");
             } else {
@@ -533,6 +644,10 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
     // /NeedsRendering, and BDF's own layout mark (pdfcraft_xfa::LAYOUT_KEY), leaving a plain
     // already-laid-out AcroForm that neither the saved file nor a relayout can restore from.
     if let Some(root) = doc.root() {
+        // Refresh catalog metadata separately from document information.
+        doc.update_dict(root, |d| {
+            d.remove(b"Metadata");
+        })?;
         let strip_xfa = |d: &mut Dict| {
             d.remove(b"XFA");
             d.remove(b"PCXfaLayout");
@@ -561,38 +676,151 @@ pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, Reda
     for &pi in &by_page {
         let page_marks: Vec<&Mark> = chosen.iter().copied().filter(|m| m.page == pi).collect();
         let content = overlay_content(&page_marks);
-        if !content.is_empty() {
-            pdfcraft_edit::stamp(doc, pi, "Redaction", content)?;
+        let page = pdfcraft_model::pages(doc).swap_remove(pi);
+        let overlay = if !content.is_empty() {
+            pdfcraft_edit::stamp(doc, pi, "Redaction", content.clone())?;
+            let after = doc.get(page.obj);
+            let last = after
+                .as_dict()
+                .and_then(|d| d.get(b"Contents"))
+                .and_then(Object::as_array)
+                .and_then(|a| a.last())
+                .and_then(Object::as_ref)
+                .ok_or(RedactError::Unreadable(pi + 1))?;
+            Some((last, content))
+        } else {
+            None
+        };
+        let rects: Vec<_> = page_marks.iter().flat_map(|m| m.rects.iter().copied()).collect();
+        checks.push((page.obj, rects, overlay));
+    }
+
+    interp::unlink_doomed(doc, &doomed_xobjects)?;
+    retired.extend(doomed_xobjects);
+    for old in retired.clone() {
+        if let Some(d) = doc.get(old).as_dict() {
+            retired.extend(d.reference(b"Metadata"));
+            retired.extend(d.reference(b"SMask"));
+            retired.extend(d.reference(b"Mask"));
+            if let Some(a) = d.get(b"Alternates") {
+                let list = doc.resolve(a);
+                let Some(values) = list.as_array() else {
+                    return Err(RedactError::Residue(1));
+                };
+                for v in values {
+                    let alt = doc.resolve(v);
+                    retired.insert(alt.as_dict().and_then(|d| d.reference(b"Image")).ok_or(RedactError::Residue(1))?);
+                }
+            }
         }
     }
-
-    // A removed image or form must not stay reachable through another resource dictionary (an
-    // inherited or shared /Resources): a full save keeps whatever is still referenced.
-    interp::unlink_doomed(doc, &doomed_xobjects)?;
-
-    // 5. Verify: nothing readable may remain under a region.
-    let mut residue = 0;
-    for &pi in &by_page {
-        let page = pdfcraft_model::pages(doc).swap_remove(pi);
-        let rects: Vec<[f64; 4]> = chosen.iter().filter(|m| m.page == pi).flat_map(|m| m.rects.iter().copied()).collect();
-        let (list, data) = page_streams(doc, &page.dict, pi)?;
-        // The overlay stream (last) draws text of its own: the overlay label is allowed.
-        let original: Vec<Vec<u8>> = list
-            .iter()
-            .zip(data)
-            .filter(|(o, _)| doc.resolve(o).as_dict().and_then(|d| d.name(b"PCMark")) != Some(b"Redaction"))
-            .map(|(_, d)| d)
-            .collect();
-        let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
-        let mut scratch = Report::default();
-        let mut scope = Scope::new(&rects, Mode::Verify, &mut scratch);
-        residue += process(doc, &mut scope, &original, &resources, pdfcraft_content::Matrix::IDENTITY).residue;
+    // Preserve resources used by other pages.
+    for (pi, p) in pdfcraft_model::pages(doc).iter().enumerate() {
+        if by_page.contains(&pi) {
+            continue;
+        }
+        let xo = p.dict.get(b"Resources").and_then(|v| doc.resolve(v).as_dict()?.get(b"XObject").cloned());
+        let xo = xo.as_ref().map(|v| doc.resolve(v));
+        let candidates = xo.as_deref().and_then(Object::as_dict);
+        let refs = p.dict.get(b"Contents").map(|v| doc.resolve(v));
+        if let Some(r) = p.dict.reference(b"Contents") {
+            retired.remove(&r);
+        }
+        if let Some(a) = refs.as_deref().and_then(Object::as_array) {
+            for r in a.iter().filter_map(Object::as_ref) {
+                retired.remove(&r);
+            }
+        }
+        if let Some(xo) = candidates {
+            for (name, v) in xo.iter() {
+                if let Some(r) = v.as_ref()
+                    && retired.contains(&r)
+                {
+                    let (_, data) = page_streams(doc, &p.dict, pi)?;
+                    if interp::content_draws(doc, &data, xo, name, 0, &mut HashSet::new()) == Some(true) {
+                        if let Object::Stream(s) = &*doc.get(r)
+                            && s.dict.get(b"Subtype").is_some_and(|v| doc.resolve(v).as_name() == Some(b"Image"))
+                        {
+                            let clean = image::shared(doc, s).ok_or(RedactError::UnsafeImage(pi + 1))?;
+                            doc.set(r, Object::Stream(clean));
+                        }
+                        retired.remove(&r);
+                    }
+                }
+            }
+        }
     }
-    if residue > 0 {
-        return Err(RedactError::Residue(residue));
-    }
-    // The previous revision still holds the removed content: the next save must rewrite.
-    doc.require_full_save();
+    // Verify rewritten blocks on every save.
+    let sealed: Vec<_> = rewritten
+        .into_iter()
+        .filter_map(|r| match &*doc.get(r) {
+            Object::Stream(s) => Some((r, s.raw.clone())),
+            _ => None,
+        })
+        .collect();
+    doc.check_full_save(move |saved, map| {
+        let id = |r: &ObjRef| map.get(r).map(|n| ObjRef::new(*n, 0));
+        if retired.iter().any(|r| map.contains_key(r)) {
+            return Err("BDF could not verify the document structure. Export a fresh PDF and try again. Nothing was saved.".into());
+        }
+        for (old, raw) in &sealed {
+            if let Some(r) = id(old)
+                && !matches!(&*saved.get(r), Object::Stream(s) if s.raw == *raw
+                && !s.dict.contains(b"PCAdded") && !s.dict.contains(b"Metadata"))
+            {
+                return Err("The redacted page has changed. Undo the later edits and save the redaction first.".into());
+            }
+        }
+        let pages = pdfcraft_model::pages(saved);
+        if saved.root().and_then(|r| saved.get(r).as_dict().map(|d| d.contains(b"Metadata"))) != Some(false) {
+            return Err("BDF could not verify the document metadata. Remove hidden metadata and try again.".into());
+        }
+        let mut copy = saved.clone();
+        let mut areas = Vec::new();
+        let mut proof = saved.clone();
+        for (old, rects, overlay) in &checks {
+            let Some((pi, page)) = pages.iter().enumerate().find(|(_, p)| Some(p.obj) == id(old)) else {
+                return Err("Cannot locate the redacted page. Save before reorganizing pages.".into());
+            };
+            if page.dict.contains(b"Thumb") || page.dict.contains(b"Metadata") {
+                return Err(format!("BDF could not verify the metadata on page {}. Remove hidden metadata and try again.", pi + 1));
+            }
+            let (list, data) = page_streams(saved, &page.dict, pi).map_err(|e| e.to_string())?;
+            let mut original = Vec::new();
+            let mut skipped = false;
+            for (item, bytes) in list.iter().zip(data) {
+                if !skipped && overlay.as_ref().is_some_and(|(r, label)| id(r).is_some() && id(r) == item.as_ref() && *label == bytes) {
+                    skipped = true;
+                    if let Some(r) = item.as_ref() {
+                        proof.set(r, Object::Stream(Stream::from_raw(Dict::new(), Vec::new())));
+                    }
+                } else {
+                    original.push(bytes);
+                }
+            }
+            areas.push((pi, rects.clone()));
+            let res = page.dict.get(b"Resources").and_then(|r| saved.resolve(r).as_dict().cloned()).unwrap_or_default();
+            let mut report = Report::default();
+            let mut scope = Scope::new(rects, Mode::Verify, &mut report);
+            scope.cleared.extend(cleared.iter().filter_map(id));
+            let out = process(&mut copy, &mut scope, &original, &res, pdfcraft_content::Matrix::IDENTITY);
+            if out.unsafe_content || out.unsafe_description || out.vertical || out.unsafe_image || out.residue > 0 {
+                return Err(format!("BDF could not verify page {}. Check the marks or use a fresh export of the original PDF.", pi + 1));
+            }
+        }
+        if let Some(check) = paint {
+            for r in cleared.iter().filter_map(id) {
+                let mut form = Dict::new();
+                form.set(b"Subtype".to_vec(), Object::Name(b"Form".to_vec()));
+                form.set(b"BBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(1), Object::Int(1)]));
+                proof.set(r, Object::Stream(Stream::from_raw(form, Vec::new())));
+            }
+            check(&proof, &areas)?;
+        }
+        Ok(())
+    });
+    // Run the same save gate before committing the edit, not only on export.
+    pdfcraft_cos::write_full(doc, &Default::default())?;
     Ok(report)
 }
 

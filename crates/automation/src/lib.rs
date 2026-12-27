@@ -344,12 +344,23 @@ impl Automation {
             "edit_undo" => {
                 let id = self.doc(&a)?.id;
                 let label = self.session.undo(id).map_err(failed)?.to_string();
-                json!({ "undone": label, "document": summary(self.doc(&a)?) })
+                let doc = self.doc(&a)?;
+                let mut result = json!({ "undone": label, "document": summary(doc) });
+                if label == "Apply redactions" {
+                    result["marks_pending"] = json!(doc.redaction_marks());
+                    result["warning"] = json!("Undo restored the original content. Apply the marks again before sharing this PDF.");
+                }
+                result
             }
             "edit_redo" => {
                 let id = self.doc(&a)?.id;
                 let label = self.session.redo(id).map_err(failed)?.to_string();
-                json!({ "redone": label, "document": summary(self.doc(&a)?) })
+                let doc = self.doc(&a)?;
+                let mut result = json!({ "redone": label, "document": summary(doc) });
+                if label == "Apply redactions" {
+                    result["marks_pending"] = json!(doc.redaction_marks());
+                }
+                result
             }
             "command_list" => self.command_list(&a)?,
             "update_status"

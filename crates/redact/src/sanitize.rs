@@ -214,6 +214,13 @@ fn content_pass(doc: &mut Document, text: bool, layers: bool, write: bool) -> Re
     Ok(total)
 }
 
+fn stream_metadata(doc: &Document) -> impl Iterator<Item = ObjRef> + use<> {
+    doc.scan_objects().filter_map(|(r, o)| match &*o {
+        Object::Stream(s) if s.dict.contains(b"Metadata") => Some(r),
+        _ => None,
+    })
+}
+
 /// How many items each category would remove (categories with nothing are included as 0).
 pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
     let cat = catalog(doc).map(|c| c.1).unwrap_or_default();
@@ -229,7 +236,8 @@ pub fn scan(doc: &Document) -> Vec<(Hidden, usize)> {
                 Hidden::Metadata => {
                     let info = doc.trailer().get(b"Info").and_then(|i| doc.resolve(i).as_dict().map(|d| d.len())).unwrap_or(0);
                     let xmp = usize::from(cat.contains(b"Metadata")) + pages.iter().filter(|p| p.dict.contains(b"Metadata")).count();
-                    info + xmp
+                    let thumbs = pages.iter().filter(|p| p.dict.contains(b"Thumb")).count();
+                    info + xmp + thumbs + stream_metadata(doc).count()
                 }
                 Hidden::Attachments => sub(doc, &names, b"EmbeddedFiles").map_or(0, |t| name_tree_len(doc, &t, 0)) + count_sub(b"FileAttachment"),
                 Hidden::Comments => annots.iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
@@ -329,6 +337,7 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
             }
             if metadata {
                 d.remove(b"Metadata");
+                d.remove(b"Thumb");
             }
             if actions {
                 d.remove(b"AA");
@@ -342,6 +351,11 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
         match h {
             Hidden::Metadata => {
                 cat.remove(b"Metadata");
+                for id in stream_metadata(doc) {
+                    doc.update_dict(id, |d| {
+                        d.remove(b"Metadata");
+                    })?;
+                }
                 doc.trailer_mut().remove(b"Info");
             }
             Hidden::Attachments => {

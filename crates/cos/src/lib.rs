@@ -32,6 +32,8 @@ pub use writer::{SaveOptions, pdf_date, serialize, write_full, write_incremental
 
 #[derive(Debug, thiserror::Error, Clone, PartialEq)]
 pub enum CosError {
+    #[error("The rewritten PDF failed its safety check: {0}")]
+    Verification(String),
     #[error("not a PDF file (no %PDF- header)")]
     NotPdf,
     #[error("syntax error at byte {offset}: {detail}")]

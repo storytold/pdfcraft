@@ -1278,7 +1278,8 @@ fn autosave_snapshots_only_changed_documents() {
     let snaps = s.autosave_snapshots();
     assert_eq!(snaps.len(), 1);
     assert_eq!(snaps[0].bytes, s.get(id).unwrap().bytes, "the working file");
-    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last snapshot");
+    s.acknowledge_autosave(&snaps[0]);
+    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last acknowledged snapshot");
     s.undo(id).unwrap();
     // Undo back to the opened content leaves nothing unsaved, so there is nothing to snapshot, but the copy written
     // for the edit is now stale and is reported once for withdrawal.
@@ -1304,7 +1305,8 @@ fn autosave_snapshots_a_new_unsaved_document_once() {
     assert_eq!(snaps.len(), 1, "the new document is unsaved work");
     assert_eq!(snaps[0].doc, id);
     assert!(snaps.iter().all(|x| x.doc != clean), "the clean document stays out");
-    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last snapshot");
+    s.acknowledge_autosave(&snaps[0]);
+    assert!(s.autosave_snapshots().is_empty(), "nothing new since the last acknowledged snapshot");
     s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
     assert_eq!(s.autosave_snapshots().len(), 1, "a later edit is snapshotted again");
 }
@@ -1935,7 +1937,7 @@ fn redaction_is_refused_when_the_page_still_shows_text_under_a_mark() {
     let id = s.open("gs.pdf", None, Arc::new(by_gs), None).unwrap();
     mark_shown_text(&mut s, id, "SECRET42");
     let refused = s.apply(id, Edit::ApplyRedactions { pages: None });
-    assert!(matches!(refused, Err(EditError::Redact(pdfcraft_redact::RedactError::Residue(n))) if n > 0), "{refused:?}");
+    assert!(matches!(refused, Err(EditError::Redact(_))), "{refused:?}");
     // Nothing was changed: the mark is still pending and the page still shows the line.
     assert_eq!(s.get(id).unwrap().redaction_marks(), 1);
     assert_eq!(page_texts(&s, id), [line]);

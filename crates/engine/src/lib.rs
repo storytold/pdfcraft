@@ -343,7 +343,7 @@ pub struct Document {
     /// time: not for a save, a rebase on the saved file, a layer toggle, reading colours or a repaint. See
     /// [`Document::content_revision`].
     revision: u64,
-    /// The generation last handed out by `autosave_snapshots`.
+    /// The generation last confirmed written by `acknowledge_autosave`.
     snapshot_generation: u64,
     /// A recovery copy of this document was handed out and has not been withdrawn: if the document becomes clean
     /// (undo back to the saved content) that copy is stale and [`Session::take_obsolete_recovery`] says so.
@@ -658,6 +658,14 @@ impl Document {
         self.redo_label().map(Label::as_str)
     }
 
+    /// Redo can restore a cleanup after the user autosaved an undone version.
+    pub fn redo_requires_rewrite(&self) -> bool {
+        self.editor.as_ref().and_then(|e| e.redo.last()).is_some_and(|(label, next, ..)| {
+            // Saving rebases the cleaned document and resets the full-save flag.
+            next.full_save_required() || matches!(label.as_str(), "Apply redactions" | "Sanitize document" | "Remove hidden information")
+        })
+    }
+
     /// What Undo would undo, in parts, for an interface that says it in another language.
     pub fn undo_label(&self) -> Option<&Label> {
         self.editor.as_ref().and_then(|e| e.undo.last()).map(|(l, ..)| l)
@@ -843,70 +851,64 @@ fn display_bytes(editor: Option<&mut Editor>, bytes: &Arc<Vec<u8>>) -> Arc<Vec<u
     write_incremental(&display, &SaveOptions::default()).map(Arc::new).unwrap_or_else(|_| bytes.clone())
 }
 
-/// Fails when the renderer still draws text under an applied redaction mark.
-///
-/// Redaction decides what lies under a mark from the positions its own interpreter computes, and
-/// its verify pass reuses them. Where they differ from the renderer's (a standard font without
-/// /Widths, whose advances the interpreter approximates; a CMap, or a font set outside `Tf`,
-/// that it reads differently), a mark drawn over the text as displayed lies over glyphs the
-/// interpreter believes are elsewhere: they stay in the file and nothing notices. The renderer is
-/// what the user saw when placing the marks, so it is asked. `after` is written as a save would
-/// write it, without the marks' own overlay (the box and its label are drawn on purpose), its
-/// text is extracted, and a glyph still mostly inside a mark fails the edit: the caller keeps
-/// the document as it was.
-fn shown_under_redactions(
-    after: &pdfcraft_cos::Document,
-    marks: &[pdfcraft_redact::Mark],
-    pages: &[pdfcraft_render::PageInfo],
-    password: Option<&str>,
-) -> Result<(), EditError> {
-    use pdfcraft_cos::Object;
-    use pdfcraft_redact::RedactError;
-    let mut marked: Vec<usize> = marks.iter().map(|m| m.page).collect();
-    marked.sort_unstable();
-    marked.dedup();
-    if marked.is_empty() {
-        return Ok(());
-    }
-    let mut shown = after.clone();
-    let model = pdfcraft_model::pages(&shown);
-    for &pi in &marked {
-        let Some(page) = model.get(pi) else { continue };
-        let Some(Object::Array(list)) = page.dict.get(b"Contents").map(|c| (*shown.resolve(c)).clone()) else { continue };
-        let kept: Vec<Object> =
-            list.into_iter().filter(|o| shown.resolve(o).as_dict().and_then(|d| d.name(b"PCMark")) != Some(b"Redaction")).collect();
-        shown.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), Object::Array(kept))).map_err(|e| EditError::Write(e.to_string()))?;
-    }
-    let bytes = write_incremental(&shown, &SaveOptions::default()).map_err(|e| EditError::Write(e.to_string()))?;
-    let config = RenderConfig { password: password.map(Arc::from), ..Default::default() };
-    let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(bytes), config);
-    let mut residue = 0;
-    for &pi in &marked {
-        let request = pdfcraft_render::RenderRequest { page: pi, kind: pdfcraft_render::RequestKind::Text, scale: 1.0, ..Default::default() };
-        // A page that cannot be read back cannot be confirmed clean.
-        let (Some(info), Some(text)) = (pages.get(pi), renderer.render(request).text) else { return Err(RedactError::Unreadable(pi + 1).into()) };
-        let rects: Vec<[f64; 4]> = marks
-            .iter()
-            .filter(|m| m.page == pi)
-            .flat_map(|m| m.rects.iter())
-            .map(|r| [r[0].min(r[2]), r[1].min(r[3]), r[0].max(r[2]), r[1].max(r[3])])
-            .collect();
-        for glyph in text.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
-            let [x0, y0, x1, y1] = info.view_rect_to_user(glyph.rect).map(f64::from);
-            let area = (x1 - x0) * (y1 - y0);
-            if area.is_nan() || area <= 0.0 {
-                continue;
+/// Additional rendering check on the reopened document.
+fn shown_under_redactions(after: &pdfcraft_cos::Document, areas: &[(usize, Vec<[f64; 4]>)]) -> Result<(), String> {
+    let bytes = Arc::new(write_full(after, &SaveOptions::default()).map_err(|e| e.to_string())?);
+    let info = pdfcraft_render::inspect(bytes.clone(), None).map_err(|e| e.to_string())?;
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes, RenderConfig::default());
+    let mut budget = 32_000_000_u64;
+    for (pi, rects) in areas {
+        let unreadable = || format!("Could not fully check page {}. Try fewer or smaller pages.", pi + 1);
+        let page = info.pages.get(*pi).ok_or_else(unreadable)?;
+        let scale = 2.0;
+        let (w, h) = ((page.width * scale).ceil() as u64, (page.height * scale).ceil() as u64);
+        if w == 0 || h == 0 || w > 16384 || h > 16384 || pdfcraft_render::effective_scale(page.width, page.height, scale) != scale {
+            return Err(unreadable());
+        }
+        budget = budget.checked_sub(w * h).ok_or_else(unreadable)?;
+        let request = pdfcraft_render::RenderRequest { page: *pi, scale, ..Default::default() };
+        let text = renderer.render(pdfcraft_render::RenderRequest { kind: pdfcraft_render::RequestKind::Text, ..request });
+        let pixels = renderer.render(request);
+        if !text.warnings.is_empty()
+            || !pixels.warnings.is_empty()
+            || text.error.is_some()
+            || pixels.error.is_some()
+            || pixels.width != pdfcraft_render::device_pixels(page.width, scale)
+            || pixels.height != pdfcraft_render::device_pixels(page.height, scale)
+            || pixels.rgba.len() != pixels.width as usize * pixels.height as usize * 4
+        {
+            return Err(unreadable());
+        }
+        let text = text.text.ok_or_else(unreadable)?;
+        for r in rects {
+            let residue = || format!("BDF could not verify page {}. Check the mark and try again.", pi + 1);
+            for g in text.glyphs.iter().filter(|g| !g.text.trim().is_empty()) {
+                let [x, y, u, v] = page.view_rect_to_user(g.rect).map(f64::from);
+                if ![x, y, u, v].iter().all(|n| n.is_finite()) {
+                    return Err(unreadable());
+                }
+                if x < r[2] && y < r[3] && u > r[0] && v > r[1] {
+                    return Err(residue());
+                }
             }
-            // Redaction itself takes any glyph a fifth under a mark; one that is half under it
-            // and still drawn was not where redaction thought it was.
-            let under = |r: &[f64; 4]| (x1.min(r[2]) - x0.max(r[0])).max(0.0) * (y1.min(r[3]) - y0.max(r[1])).max(0.0) >= 0.5 * area;
-            if rects.iter().any(under) {
-                residue += 1;
+            let [a, b] = page.user_to_view(r[0] as f32, r[1] as f32);
+            let [c, d] = page.user_to_view(r[2] as f32, r[3] as f32);
+            let x0 = (a.min(c) * scale).floor() as u32;
+            let y0 = (b.min(d) * scale).floor() as u32;
+            let x1 = ((a.max(c) * scale).ceil() as u32).min(pixels.width);
+            let y1 = ((b.max(d) * scale).ceil() as u32).min(pixels.height);
+            if x0 >= x1 || y0 >= y1 {
+                return Err(unreadable());
+            }
+            budget = budget.checked_sub(u64::from(x1 - x0) * u64::from(y1 - y0)).ok_or_else(unreadable)?;
+            for y in y0..y1 {
+                let offset = y as usize * pixels.width as usize;
+                let row = &pixels.rgba[4 * (offset + x0 as usize)..4 * (offset + x1 as usize)];
+                if row.iter().any(|v| *v != 255) {
+                    return Err(residue());
+                }
             }
         }
-    }
-    if residue > 0 {
-        return Err(RedactError::Residue(residue).into());
     }
     Ok(())
 }
@@ -1006,6 +1008,7 @@ fn outline_rows(items: &[pdfcraft_render::OutlineItem]) -> Vec<BookmarkRow> {
 /// A document's working file captured for crash recovery.
 #[derive(Clone, Debug)]
 pub struct RecoverySnapshot {
+    generation: u64,
     pub doc: DocId,
     pub name: String,
     pub path: Option<String>,
@@ -2466,7 +2469,7 @@ fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> 
             pdfcraft_edit::update_content(doc, *page, *index, &AddedContent::Image(pdfcraft_edit::AddedImage { image, ..old }))?;
         }
         Edit::ApplyRedactions { pages } => {
-            pdfcraft_redact::apply(doc, pages.as_deref())?;
+            pdfcraft_redact::apply_checked(doc, pages.as_deref(), Some(shown_under_redactions))?;
         }
         Edit::ClearRedactions => {
             pdfcraft_redact::clear_marks(doc, None)?;
@@ -2548,6 +2551,9 @@ fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut EditCtx) -> 
         }
         Edit::Batch { edits, .. } => {
             for e in edits {
+                if matches!(e, Edit::ApplyRedactions { .. } | Edit::Sanitize | Edit::RemoveHidden { .. }) {
+                    return Err(EditError::Invalid("Apply redactions or clean hidden data separately, not inside a batch. Nothing changed.".into()));
+                }
                 run_edit(doc, e, cx)?;
             }
         }
@@ -3385,6 +3391,11 @@ impl Session {
 
     /// Apply an edit. On success the previous state is undoable and the view data is refreshed.
     pub fn apply(&mut self, id: DocId, edit: Edit) -> Result<(), EditError> {
+        self.apply_with_retirement(id, edit, || Ok(()))
+    }
+
+    /// Coordinate desktop recovery and edit history in one transaction.
+    pub fn apply_with_retirement(&mut self, id: DocId, edit: Edit, retire: impl FnOnce() -> Result<(), String>) -> Result<(), EditError> {
         let now = self.now();
         let today = self.today();
         let js_off = self.js_off;
@@ -3433,14 +3444,6 @@ impl Session {
         // `next` is a copy: if the edit fails or crashes, the document is unchanged.
         guard(|| run_edit(&mut next, &edit, &mut cx))
             .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
-        // Redaction removed what its own interpreter places under the marks. The marks were drawn
-        // over the page as the renderer shows it, so the renderer has the last word.
-        if let Edit::ApplyRedactions { pages } = &edit {
-            let marks: Vec<pdfcraft_redact::Mark> =
-                pdfcraft_redact::marks(&editor.cos).into_iter().filter(|m| pages.as_ref().is_none_or(|p| p.contains(&m.page))).collect();
-            guard(|| shown_under_redactions(&next, &marks, &doc.info.pages, doc.password.as_deref()))
-                .unwrap_or_else(|m| Err(EditError::Invalid(format!("{} failed unexpectedly ({m}); the document was not changed", edit.label()))))?;
-        }
         // Renamed fields are said, not slipped in: a repair-log note (with the caveat that
         // scripts were left alone) and a count in the undo step's label.
         let renamed_note = |renamed: &[(String, String)]| {
@@ -3532,15 +3535,12 @@ impl Session {
         let before = editor.state;
         editor.undo.push((label, previous, previous_keys, scope, before));
         editor.state = editor.fresh_state();
-        if editor.undo.len() > MAX_UNDO {
-            editor.undo.remove(0);
-        }
-        editor.redo.clear();
         Self::adopt_keys(doc);
         let refreshed = guard(|| if scope == Scope::Content { Self::refresh_content(doc, Some(&edit)) } else { Self::refresh_scoped(doc, scope) })
-            .unwrap_or_else(|m| Err(EditError::Reopen(m)));
+            .unwrap_or_else(|m| Err(EditError::Reopen(m)))
+            .and_then(|()| retire().map_err(EditError::Write));
         if let Err(e) = refreshed {
-            // Roll back: the edit produced something we cannot display.
+            // Commit only after both validation and recovery updates succeed.
             if let Some(ed) = doc.editor.as_mut()
                 && let Some((_, prev, keys, _, state)) = ed.undo.pop()
             {
@@ -3553,6 +3553,12 @@ impl Session {
                 Self::show_released(doc);
             }
             return Err(e);
+        }
+        if let Some(editor) = doc.editor.as_mut() {
+            if editor.undo.len() > MAX_UNDO {
+                editor.undo.remove(0);
+            }
+            editor.redo.clear();
         }
         doc.dirty = true; // a fresh state is never the saved one
         doc.generation += 1;
@@ -4462,15 +4468,16 @@ impl Session {
         write_full(doc, &opts).map(Arc::new).map_err(|e| EditError::Write(e.to_string()))
     }
 
-    /// Documents with unsaved changes made since the last call: their current working file,
+    /// Documents with unsaved changes since the last acknowledged write: their current working file,
     /// for crash recovery. Encrypted documents stay encrypted in the snapshot.
     pub fn autosave_snapshots(&mut self) -> Vec<RecoverySnapshot> {
         let mut out = Vec::new();
         for d in &mut self.docs {
             if d.dirty && d.generation != d.snapshot_generation {
-                d.snapshot_generation = d.generation;
+                // Track writes and acknowledgements separately.
                 d.recovery_pending = true;
                 out.push(RecoverySnapshot {
+                    generation: d.generation,
                     doc: d.id,
                     name: d.name.clone(),
                     path: d.path.clone(),
@@ -4480,6 +4487,17 @@ impl Session {
             }
         }
         out
+    }
+
+    /// Confirm a snapshot only after its bytes and metadata were successfully written. A late
+    /// acknowledgement cannot hide newer edits; failed writes remain eligible for retry.
+    pub fn acknowledge_autosave(&mut self, snapshot: &RecoverySnapshot) {
+        if let Some(d) = self.docs.iter_mut().find(|d| d.id == snapshot.doc) {
+            d.recovery_pending = true;
+            if d.generation == snapshot.generation {
+                d.snapshot_generation = snapshot.generation;
+            }
+        }
     }
 
     /// Documents whose recovery copy no longer describes anything unsaved: they were snapshotted, and have since
@@ -4508,6 +4526,7 @@ impl Session {
             }
             d.generation += 1;
             d.snapshot_generation = d.generation; // its bytes are already in the recovery store
+            d.recovery_pending = true;
         }
     }
 

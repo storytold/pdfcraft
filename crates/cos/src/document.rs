@@ -98,8 +98,11 @@ impl PartialEq for SourceIdentity {
 
 impl Eq for SourceIdentity {}
 
+type SaveCheck = dyn Fn(&Document, &HashMap<ObjRef, u32>) -> Result<(), String> + Send + Sync;
+
 #[derive(Clone)]
 pub struct Document {
+    pub(crate) save_checks: Vec<Arc<SaveCheck>>,
     data: Arc<Vec<u8>>,
     source_identity: Arc<()>,
     entries: Arc<BTreeMap<u32, XrefEntry>>,
@@ -233,6 +236,7 @@ impl Document {
             security: None,
             encrypt_num: None,
             encryption_changed: false,
+            save_checks: Vec::new(),
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
@@ -297,6 +301,7 @@ impl Document {
             security: None,
             encrypt_num: None,
             encryption_changed: false,
+            save_checks: Vec::new(),
             full_save: false,
             out_security: None,
             out_encrypt_num: None,
@@ -411,8 +416,14 @@ impl Document {
         self.security().map(|s| s.permissions())
     }
 
-    /// Make the next save a full rewrite: earlier revisions (which still hold what an edit
-    /// removed) must not stay in the file. Redaction requires this.
+    /// Validate the exact rewritten bytes, including subsequent saves of this
+    /// snapshot. The map relates original object IDs to output numbers.
+    pub fn check_full_save(&mut self, check: impl Fn(&Document, &HashMap<ObjRef, u32>) -> Result<(), String> + Send + Sync + 'static) {
+        self.require_full_save();
+        self.save_checks.push(Arc::new(check));
+    }
+
+    /// Discard earlier revisions on save. Redaction requires this.
     pub fn require_full_save(&mut self) {
         self.full_save = true;
     }

@@ -76,6 +76,22 @@ impl RecoveryStore {
         let _ = std::fs::remove_file(self.dir.join(format!("{key}.pdf")));
     }
 
+    /// Report removal errors to the caller. Missing files need no action.
+    pub(crate) fn remove_checked(&self, key: &str) -> std::io::Result<()> {
+        match std::fs::remove_file(self.dir.join(format!("{key}.pdf"))) {
+            Ok(()) => {}
+            Err(e) if e.kind() == std::io::ErrorKind::NotFound => {}
+            Err(e) => return Err(e),
+        }
+        // Sidecars contain no PDF content; a failure here must not hide a successful retirement.
+        if let Err(e) = std::fs::remove_file(self.dir.join(format!("{key}.json")))
+            && e.kind() != std::io::ErrorKind::NotFound
+        {
+            log::warn!("couldn't retire recovery metadata: {e}");
+        }
+        Ok(())
+    }
+
     /// Snapshots, newest first. Listing never removes files; missing metadata uses the file name.
     pub fn list(&self) -> Vec<RecoveryMeta> {
         let Ok(dir) = std::fs::read_dir(&self.dir) else { return Vec::new() };
@@ -172,10 +188,29 @@ impl PdfCraftApp {
             self.forget_recovery(doc);
         }
         for snap in self.session.autosave_snapshots() {
-            let key = self.recovery_keys.entry(snap.doc).or_insert_with(|| format!("{}-{}-{}", now_secs(), std::process::id(), snap.doc.0)).clone();
-            let meta = RecoveryMeta { key, name: snap.name, path: snap.path, saved_at: now_secs(), encrypted: snap.encrypted };
-            if let Err(e) = store.write(&meta, &snap.bytes) {
+            if let Err(e) = self.write_recovery_snapshot(&store, &snap) {
                 log::warn!("autosave failed: {e}");
+            }
+        }
+    }
+
+    fn write_recovery_snapshot(&mut self, store: &RecoveryStore, snap: &pdfcraft_engine::RecoverySnapshot) -> std::io::Result<()> {
+        let key = self.recovery_keys.entry(snap.doc).or_insert_with(|| format!("{}-{}-{}", now_secs(), std::process::id(), snap.doc.0)).clone();
+        let meta = RecoveryMeta { key, name: snap.name.clone(), path: snap.path.clone(), saved_at: now_secs(), encrypted: snap.encrypted };
+        store.write(&meta, &snap.bytes)?;
+        self.session.acknowledge_autosave(snap);
+        Ok(())
+    }
+
+    /// Unacknowledged writes are retried by periodic autosave.
+    pub(crate) fn cleanup_recovery(&mut self, doc: pdfcraft_engine::DocId) {
+        let Some(store) = self.recovery.clone() else { return };
+        if let Some(snap) = self.session.autosave_snapshots().into_iter().find(|s| s.doc == doc)
+            && let Err(e) = self.write_recovery_snapshot(&store, &snap)
+        {
+            log::warn!("Could not refresh recovery after cleanup: {e}");
+            if let Some(key) = self.recovery_keys.get(&doc) {
+                let _ = store.remove_checked(key);
             }
         }
     }

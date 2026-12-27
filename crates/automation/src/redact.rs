@@ -148,9 +148,6 @@ impl Automation {
             None => None,
         };
         let before = self.doc(a)?.redaction_marks();
-        if before == 0 {
-            return Err(failed("there are no redaction marks to apply (see redact_mark)"));
-        }
         let mut out = self.apply(a, Edit::ApplyRedactions { pages })?;
         let after = self.doc(a)?.redaction_marks();
         out["applied"] = json!(before - after);
