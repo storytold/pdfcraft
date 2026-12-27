@@ -114,7 +114,8 @@ pub(crate) fn is_centred(block: &TextBlock, lines: &[TextLine], page_centre: f64
 
 /// Whether a block reads as right-aligned (an address or a title block set flush right), and so
 /// must keep its right edge when it is rewritten. Several rows whose left edges disagree while
-/// their right edges agree are right-aligned; a one row block cannot say so.
+/// their right edges agree are right-aligned; a one row block cannot say so, nor can one where only
+/// the first row starts elsewhere ([`only_first_row_set_in`]).
 pub(crate) fn is_right_aligned(block: &TextBlock, lines: &[TextLine], size: f64) -> bool {
     let rows: Vec<[f64; 4]> = block.rows.iter().filter_map(|r| row_rect(r, lines)).collect();
     let span =
@@ -123,8 +124,20 @@ pub(crate) fn is_right_aligned(block: &TextBlock, lines: &[TextLine], size: f64)
         && rows.len() == block.rows.len()
         && span(0) > size * 0.5
         && span(2) < size * 0.25
+        && !only_first_row_set_in(&rows, size)
         && block.lines.iter().all(|i| lines.get(*i).is_some_and(evenly_set))
         && !starts_mid_line(block, lines, size)
+}
+
+/// Whether the rows after the first share one left edge, as in justified text with an indented (or
+/// hanging) first line whose last row reaches the margin because the paragraph goes on in the next
+/// column or page. Two rows look the same set flush right, so there only a first row that starts
+/// within four ems of the second counts as an indent.
+fn only_first_row_set_in(rows: &[[f64; 4]], size: f64) -> bool {
+    let Some((first, rest)) = rows.split_first() else { return false };
+    let left = rest.iter().map(|r| r[0]).fold(f64::INFINITY, f64::min);
+    let right = rest.iter().map(|r| r[0]).fold(f64::NEG_INFINITY, f64::max);
+    right - left < size * 0.25 && (rest.len() > 1 || (first[0] - left).abs() < size * 4.0)
 }
 
 /// Whether `line` is set on an upright text space scaled alike in x and y, without shear, with a

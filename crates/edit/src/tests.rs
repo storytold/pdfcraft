@@ -7776,6 +7776,29 @@ fn right_alignment_is_not_inferred_for_sheared_mirrored_or_mid_line_text() {
         }
     }
 }
+/// Justified text whose first line is indented and whose last row reaches the margin, as at the end
+/// of a column: its rows end at one edge, but a rewrite keeps them at the left margin.
+#[test]
+fn right_alignment_is_not_inferred_for_a_justified_paragraph_with_an_indent() {
+    let (indented, short, full) = ("a".repeat(53), "a".repeat(30), "a".repeat(60));
+    let two = format!("BT /F2 10 Tf 1 0 0 1 235 700 Tm ({indented}) Tj 1 0 0 1 200 688 Tm ({full}) Tj ET");
+    // A first row that starts further in than an indent, over rows that share the left margin.
+    let three = format!("BT /F2 10 Tf 1 0 0 1 350 700 Tm ({short}) Tj 1 0 0 1 200 688 Tm ({full}) Tj 1 0 0 1 200 676 Tm ({full}) Tj ET");
+    for (src, count) in [(two, 2), (three, 3)] {
+        for family in [None, Some((added::Family::Times, false, false))] {
+            let mut doc = text_page(&src);
+            let before = text::text_blocks(&doc, 0).unwrap()[0].clone();
+            let ends: Vec<f64> = row_extents(&doc).iter().map(|r| r.2).collect();
+            assert_eq!(before.rows.len(), count, "one paragraph: {:?}", before.text);
+            assert!(ends.iter().all(|end| (end - before.rect[2]).abs() < 1.0), "the rows end at one edge: {ends:?}");
+            let style = text::BlockStyle { family, ..Default::default() };
+            text::rewrite_block(&mut doc, 0, 0, Some("aaaaaa\naaaaaaaaaaaa"), &style).unwrap();
+            for (y, _, end) in row_extents(&doc) {
+                assert!(end < before.rect[2] - 10.0, "{count} rows, {family:?}: the short row at {y} was moved to the right edge, {end}");
+            }
+        }
+    }
+}
 #[test]
 fn a_new_paragraph_colour_does_not_spill_into_the_text_after_it() {
     let mut doc = text_page("BT /F1 10 Tf 72 700 Td (First paragraph) Tj 0 -40 Td (Second paragraph) Tj ET");
