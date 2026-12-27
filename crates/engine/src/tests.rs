@@ -14429,6 +14429,34 @@ fn a_field_a_script_makes_non_interactive_draws_its_later_calculations() {
     assert!(after.contains("copy new") && !after.contains("copy old"), "the recalculated value is drawn: {after}");
 }
 
+/// A tall multi-line field the template makes non-interactive and a script opens is still drawn as
+/// text, with no widget, so a value a script gives it later is drawn too (#10010 review).
+#[test]
+fn a_field_a_script_opens_draws_its_later_values_while_its_text_is_taller_than_a_page() {
+    let xdp = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="3in"/><medium short="8.5in" long="4in"/></pageArea></pageSet>
+ <field name="Who" w="2in" h="0.3in"><ui><textEdit/></ui><value><text>old</text></value></field>
+ <field name="Notes" w="4in" access="nonInteractive"><ui><textEdit multiLine="1"/></ui>
+  <event activity="initialize"><script contentType="application/x-javascript">this.access = "open";</script></event>
+  <calculate><script contentType="application/x-javascript">var t = ""; for (var i = 60; i > 0; i--) t += "note " + Who.rawValue + "\n"; t</script></calculate></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+    let mut s = Session::new();
+    let id = s.open("notes.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(xdp)), None).expect("opens");
+    let text = |s: &Session| page_texts(s, id).join("\n");
+    assert!(text(&s).contains("note old"), "the calculation's first value is drawn: {}", text(&s));
+    assert!(!s.get(id).unwrap().form.iter().any(|f| f.name.ends_with("Notes")), "text taller than a page has no widget");
+    let who = s.get(id).unwrap().form.iter().find(|f| f.name.ends_with("Who")).map(|f| f.name.clone()).expect("the Who field");
+    s.apply(id, Edit::SetFieldValue { name: who, value: FieldValue::Text("new".into()) }).unwrap();
+    let after = text(&s);
+    assert!(after.contains("note new") && !after.contains("note old"), "the recalculated value is drawn: {after}");
+}
+
 /// A typed value is drawn by a field that shares its data and that a script made
 /// non-interactive (a field outside an area binds the same data as one inside it) (#10010).
 #[test]

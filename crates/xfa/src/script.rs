@@ -8,7 +8,7 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, Object, PdfString};
 
 use crate::data::{DataNode, data_path, parse_datasets};
-use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
+use crate::model::{Access, DrawnSom, Field, Node, Presence, Props, Script, SomIndices, Template};
 use crate::{Report, XfaError};
 
 /// Private key on the AcroForm: presence scripts set, by SOM path.
@@ -629,31 +629,36 @@ fn overridable_fields<'a>(nodes: &'a [Node], parent_som: &str, out: &mut Vec<(St
     }
 }
 
-/// [`Template::drawn`]: which data paths fields draw as text with the template's own access,
-/// and the fields an access override can make draw theirs.
+/// [`Template::drawn`]: which data paths fields draw as text with the template's own access.
 pub(crate) fn drawn_fields(tpl: &Template) -> crate::model::DrawnFields {
     let mut paths = crate::data::NamePaths::new(tpl);
     let mut out = crate::model::DrawnFields::default();
+    for (som, f) in crate::data::fields_with_som(tpl) {
+        if f.draws_data_as_text() {
+            *out.counts.entry(paths.of(&som)).or_default() += 1;
+        }
+    }
+    out
+}
+
+/// The fields an access override can reach ([`apply_overrides`]) that draw their data as text when
+/// non-interactive, by the SOM path an override names them by (several fields share one inside
+/// unnamed subforms, and with it a data path).
+pub(crate) fn drawn_by_som(tpl: &Template) -> HashMap<String, DrawnSom> {
+    let mut paths = crate::data::NamePaths::new(tpl);
+    let mut out: HashMap<String, DrawnSom> = HashMap::new();
     let mut reached = Vec::new();
     // The root is instance 0 of itself, as `apply_overrides` names it.
     overridable_fields(&tpl.root.children, &child_som("", tpl.root.common.name.as_deref(), 0), &mut reached, 1);
-    let reached_ptrs: std::collections::HashSet<*const Field> = reached.iter().map(|(_, f)| *f as *const Field).collect();
     for (som, f) in reached {
         if !f.draws_data_when_non_interactive() {
             continue;
         }
-        let non_interactive = f.draws_data_as_text();
-        let at = out.by_som.entry(som).or_insert_with_key(|som| crate::model::DrawnSom { path: paths.of(som), ..Default::default() });
-        if non_interactive {
-            *out.counts.entry(at.path.clone()).or_default() += 1;
-        }
+        let at = out.entry(som).or_insert_with_key(|som| DrawnSom { areas: paths.areas(som), ..Default::default() });
         at.fields += 1;
-        at.non_interactive += usize::from(non_interactive);
-    }
-    // The fields no override reaches (page-master content) draw with the template's access.
-    for (som, f) in crate::data::fields_with_som(tpl) {
-        if f.draws_data_as_text() && !reached_ptrs.contains(&(f as *const Field)) {
-            *out.counts.entry(paths.of(&som)).or_default() += 1;
+        if f.draws_data_as_text() {
+            at.non_interactive += 1;
+            at.growing += usize::from(f.grows_with_text());
         }
     }
     out
@@ -911,14 +916,15 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
 
 /// Which data paths the page draws as text with the access overrides applied so far, as the
 /// layout applies them ([`apply_overrides`]): a field a script made non-interactive is drawn as
-/// text too, and one a script opened is not. Kept up to date one override at a time, with no
+/// text too, and one a script opened is not (unless it grows with its text: that is still drawn
+/// where it is taller than a content area). Kept up to date one override at a time, with no
 /// copy of the template.
 #[derive(Clone, Debug)]
 pub struct DrawnPaths<'t> {
     tpl: &'t Template,
     /// The template's counts with the overrides applied: borrowed until one changes a count.
     counts: std::borrow::Cow<'t, BTreeMap<Vec<String>, usize>>,
-    /// The access the overrides give the SOM paths of [`Template::drawn`]'s `by_som`.
+    /// The access the overrides give the SOM paths [`drawn_by_som`] lists.
     access: HashMap<String, Access>,
 }
 
@@ -934,10 +940,11 @@ impl<'t> DrawnPaths<'t> {
     }
 
     /// An override gives the object at `som` the access `access` (as [`Overrides::access`] holds
-    /// it), replacing any earlier one. Costs lookups by name, whatever the form's size.
+    /// it), replacing any earlier one. Costs lookups by name, once the first has listed the
+    /// template's fields.
     pub fn set_access(&mut self, som: &str, access: &str) {
         let tpl = self.tpl;
-        let Some(at) = tpl.drawn.by_som.get(som) else { return };
+        let Some(at) = tpl.drawn.by_som.get_or_init(|| drawn_by_som(tpl)).and_then(|fields| fields.get(som)) else { return };
         let new = override_access(access);
         let old = match self.access.get_mut(som) {
             Some(a) => Some(std::mem::replace(a, new)),
@@ -947,23 +954,24 @@ impl<'t> DrawnPaths<'t> {
         let drawing = |a: Option<Access>| match a {
             None => at.non_interactive,
             Some(Access::NonInteractive) => at.fields,
-            Some(_) => 0,
+            Some(_) => at.growing,
         };
         let (was, is) = (drawing(old), drawing(Some(new)));
         if was == is {
             return;
         }
+        let path = crate::data::names_without(som, &at.areas);
         let counts = self.counts.to_mut();
         // The count holds `was` for these fields: `n + is - was` never goes below zero.
-        match counts.get_mut(&at.path) {
+        match counts.get_mut(&path) {
             Some(n) => {
                 *n = (*n + is).saturating_sub(was);
                 if *n == 0 {
-                    counts.remove(&at.path);
+                    counts.remove(&path);
                 }
             }
             None if is > was => {
-                counts.insert(at.path.clone(), is - was);
+                counts.insert(path, is - was);
             }
             None => {}
         }

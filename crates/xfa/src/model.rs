@@ -938,21 +938,23 @@ pub struct DrawnFields {
     /// How many fields draw each data path (by name alone: any instance of a repeating subform)
     /// with the access the template gives them. Paths none draws are left out.
     pub(crate) counts: std::collections::BTreeMap<Vec<String>, usize>,
-    /// The fields an access override can reach ([`crate::apply_overrides`]) that draw their
-    /// data as text when non-interactive, by the SOM path an override names them by (several
-    /// fields share one inside unnamed subforms, and with it a data path).
-    pub(crate) by_som: std::collections::BTreeMap<String, DrawnSom>,
+    /// The fields an access override can reach, as [`crate::script::drawn_by_som`] lists them:
+    /// made for the first override, so a form without any keeps no list.
+    pub(crate) by_som: TemplateCache,
 }
 
 /// The fields at one SOM path that draw their data as text when non-interactive.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DrawnSom {
-    /// The data path they share, by name alone.
-    pub(crate) path: Vec<String>,
     /// How many there are.
     pub(crate) fields: usize,
     /// How many of them the template makes non-interactive.
     pub(crate) non_interactive: usize,
+    /// How many of those grow with their text: one a script opens is still drawn as text, with no
+    /// widget, while that is taller than a content area.
+    pub(crate) growing: usize,
+    /// Which segments of the SOM path are areas, which their data path leaves out.
+    pub(crate) areas: Vec<usize>,
 }
 
 /// Room for one value a user of a template keeps alongside it for as long as the template

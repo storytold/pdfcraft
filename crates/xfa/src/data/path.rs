@@ -126,23 +126,27 @@ impl<'t> NamePaths<'t> {
 
     /// The names of `data_path(tpl, som)`.
     pub(crate) fn of(&mut self, som: &str) -> Vec<String> {
+        names_without(som, &self.areas(som))
+    }
+
+    /// Which segments of `som` ([`som_to_path`]) are areas: what an area holds binds under the
+    /// area's parent, so [`names_without`] them is the data path.
+    pub(crate) fn areas(&mut self, som: &str) -> Vec<usize> {
         let mut out = Vec::new();
         let mut level: Option<&'t [Node]> = None;
         for (i, (name, _)) in som_to_path(som).into_iter().enumerate() {
-            let (next, area) = match level {
-                None if i == 0 && self.tpl.root.common.name.as_deref() == Some(name.as_str()) => (Some(self.tpl.root.children.as_slice()), false),
-                None => (None, false),
+            level = match level {
+                None if i == 0 && self.tpl.root.common.name.as_deref() == Some(name.as_str()) => Some(&self.tpl.root.children),
+                None => None,
                 Some(children) => match self.named(children, &name) {
-                    Some(Node::Subform(sf)) => (Some(sf.children.as_slice()), false),
-                    Some(Node::Area(a)) => (Some(a.children.as_slice()), true),
-                    _ => (None, false),
+                    Some(Node::Subform(sf)) => Some(&sf.children),
+                    Some(Node::Area(a)) => {
+                        out.push(i);
+                        Some(&a.children)
+                    }
+                    _ => None,
                 },
             };
-            level = next;
-            // What an area holds binds under the area's parent.
-            if !area {
-                out.push(name);
-            }
         }
         out
     }
@@ -159,6 +163,11 @@ impl<'t> NamePaths<'t> {
             .get(name)
             .copied()
     }
+}
+
+/// The names of `som`'s segments but those at `areas` ([`NamePaths::areas`]).
+pub(crate) fn names_without(som: &str, areas: &[usize]) -> Vec<String> {
+    som_to_path(som).into_iter().enumerate().filter(|(i, _)| !areas.contains(i)).map(|(_, (name, _))| name).collect()
 }
 
 /// Adds what each name finds among `nodes` to `names`, in the order [`named`] looks: the nodes
