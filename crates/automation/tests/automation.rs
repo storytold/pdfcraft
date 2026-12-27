@@ -6044,3 +6044,129 @@ fn absolute_gotor_consent_does_not_bypass_validation_or_passwords() {
     assert_eq!(opened["document"]["encrypted"], true);
     assert_eq!(opened["destination_applied"], true);
 }
+
+#[test]
+fn redaction_edit_history() {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+    use std::sync::Arc;
+    let dir = workdir("redaction-history");
+    for masked in [false, true] {
+        let mut input = Document::open(Arc::new(fixture(1))).unwrap();
+        let kind = input.add(Object::Name(b"Image".to_vec()));
+        let mut image = Dict::new();
+        image.set(b"Subtype".to_vec(), Object::Ref(kind));
+        image.set(b"Type".to_vec(), Object::Name(b"XObject".to_vec()));
+        image.set(b"Width".to_vec(), Object::Int(4));
+        image.set(b"Height".to_vec(), Object::Int(1));
+        image.set(b"BitsPerComponent".to_vec(), Object::Int(8));
+        image.set(b"ColorSpace".to_vec(), Object::Name(b"DeviceGray".to_vec()));
+        if masked {
+            image.set(b"Mask".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0)]));
+        }
+        let scan = input.add(Object::Stream(Stream::from_raw(image, b"ABCD".to_vec())));
+        let mut xo = Dict::new();
+        xo.set(b"Scan".to_vec(), Object::Ref(scan));
+        let mut res = Dict::new();
+        res.set(b"XObject".to_vec(), Object::Dict(xo));
+        input.update_dict(ObjRef::new(4, 0), |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+        input.set(ObjRef::new(5, 0), Object::Stream(Stream::from_raw(Dict::new(), b"q 40 0 0 10 0 0 cm /Scan Do Q".to_vec())));
+        let original = pdfcraft_cos::write_full(&input, &Default::default()).unwrap();
+        std::fs::write(dir.join("scan.pdf"), &original).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({"path":"scan.pdf"}))["doc"].as_u64().unwrap();
+        ok(&mut a, "redact_mark", json!({"doc":doc,"page":1,"rect":[0,290,10,300]}));
+        if masked {
+            let id = pdfcraft_engine::DocId(doc);
+            let before = a.session().save_bytes(id).unwrap();
+            let e = err(&mut a, "redact_apply", json!({"doc":doc}));
+            assert!(e.to_string().contains("Mark the whole image"), "{e}");
+            assert_eq!(before, a.session().save_bytes(id).unwrap());
+            assert_eq!(std::fs::read(dir.join("scan.pdf")).unwrap(), original);
+            continue;
+        }
+        for (tool, path, pending) in [("redact_apply", "clean.pdf", 0), ("edit_undo", "undone.pdf", 1), ("edit_redo", "redone.pdf", 0)] {
+            let state = ok(&mut a, tool, json!({"doc":doc}));
+            assert_eq!(state["marks_pending"], pending);
+            if pending == 1 {
+                assert!(state["warning"].as_str().unwrap().contains("restored"));
+            }
+            ok(&mut a, "doc_save", json!({"doc":doc,"path":path,"full":false}));
+            let mut reader = auto(&dir);
+            let reopened = ok(&mut reader, "doc_open", json!({"path":path}))["doc"].as_u64().unwrap();
+            assert_eq!(reader.session().get(pdfcraft_engine::DocId(reopened)).unwrap().redaction_marks(), pending);
+            let bytes = std::fs::read(dir.join(path)).unwrap();
+            let saved = Document::open(Arc::new(bytes)).unwrap();
+            let images: Vec<_> = saved
+                .scan_objects()
+                .filter_map(|(_, o)| match &*o {
+                    Object::Stream(s) if s.dict.contains(b"Width") => Some(s.decoded().unwrap()),
+                    _ => None,
+                })
+                .collect();
+            let expected = if pending == 1 { b"ABCD" } else { b"\0BCD" };
+            assert_eq!(images, vec![expected.to_vec()], "{path}");
+            if pending == 0 {
+                assert_eq!(saved.revisions().len(), 1);
+            }
+        }
+        eprintln!("Automation test directory: {}", dir.display());
+    }
+}
+
+#[test]
+fn redaction_scan_round_trip() {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+    use std::sync::Arc;
+    let dir = workdir("redaction-jpeg");
+    let mut input = Document::open(Arc::new(fixture(1))).unwrap();
+    let mut jpeg = Vec::new();
+    let samples: Vec<_> = (0..=255u8).collect();
+    image::codecs::jpeg::JpegEncoder::new(&mut jpeg).encode(&samples, 16, 16, image::ExtendedColorType::L8).unwrap();
+    let mut expected = image::load_from_memory(&jpeg).unwrap().to_luma8().into_raw();
+    for row in [6, 7, 12, 13] {
+        expected[row * 16..(row + 1) * 16].fill(0);
+    }
+    jpeg.splice(2..2, *b"\xff\xfe\0\x0bFIELD0048");
+    let mut d = Dict::new();
+    for (k, v) in [("Type", "XObject"), ("Subtype", "Image"), ("ColorSpace", "DeviceGray"), ("Filter", "DCTDecode")] {
+        d.set(k.as_bytes().to_vec(), Object::name(v));
+    }
+    for (k, v) in [("Width", 16), ("Height", 16), ("BitsPerComponent", 8)] {
+        d.set(k.as_bytes().to_vec(), Object::Int(v));
+    }
+    let scan = input.add(Object::Stream(Stream::from_raw(d, jpeg)));
+    let mut xo = Dict::new();
+    xo.set(b"Scan".to_vec(), Object::Ref(scan));
+    input
+        .update_dict(ObjRef::new(4, 0), |d| {
+            d.set(b"Rotate".to_vec(), Object::Int(90));
+            d.get_mut(b"Resources").unwrap().as_dict_mut().unwrap().set(b"XObject".to_vec(), Object::Dict(xo));
+        })
+        .unwrap();
+    let ops = b"q 160 0 0 160 0 0 cm /Scan Do Q BT /F1 10 Tf 3 Tr 8 88 Td (FIELD0047) Tj ET";
+    input.set(ObjRef::new(5, 0), Object::Stream(Stream::from_raw(Dict::new(), ops.to_vec())));
+    std::fs::write(dir.join("scan.pdf"), pdfcraft_cos::write_full(&input, &Default::default()).unwrap()).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"scan.pdf"}))["doc"].as_u64().unwrap();
+    for rect in [[80, 0, 100, 160], [20, 0, 40, 160]] {
+        ok(&mut a, "redact_mark", json!({"doc":doc,"page":1,"rect":rect}));
+    }
+    ok(&mut a, "redact_apply", json!({"doc":doc}));
+    ok(&mut a, "doc_save", json!({"doc":doc,"path":"clean.pdf","full":false}));
+    let bytes = std::fs::read(dir.join("clean.pdf")).unwrap();
+    assert!(!bytes.windows(9).any(|v| v == b"FIELD0048" || v == b"DCTDecode"));
+    let saved = Document::open(Arc::new(bytes)).unwrap();
+    let mut count = 0;
+    for (_, o) in saved.scan_objects() {
+        if let Object::Stream(s) = &*o {
+            let data = s.decoded().unwrap();
+            assert!(!data.windows(9).any(|v| v == b"FIELD0047"));
+            if s.dict.name(b"Subtype") == Some(b"Image") {
+                count += 1;
+                assert_eq!(s.dict.name(b"Filter"), Some(b"FlateDecode".as_slice()));
+                assert_eq!(data, expected);
+            }
+        }
+    }
+    assert_eq!(count, 1);
+}

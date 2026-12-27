@@ -945,3 +945,449 @@ fn redacting_every_inheriting_page_retires_the_parent_resources() {
         assert_eq!(under(&mut saved, page, &[[0.0, 190.0, 300.0, 220.0]]), 0);
     }
 }
+
+#[test]
+fn page_resource_round_trip() {
+    let mut mismatches = Vec::new();
+    for indirect in [false, true] {
+        let subtype = if indirect { "8 0 R" } else { "/Image" };
+        let img = stream(
+            &format!("/Type /XObject /Subtype {subtype} /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8"),
+            b"0123456789ABCDEF",
+        );
+        let mut doc = one_page(b"q 10 0 0 10 10 10 cm /Im1 Do Q", "/XObject << /Im1 7 0 R >>", vec![img, b"/Image".to_vec()]);
+        mark(&mut doc, 0, &[[5., 5., 25., 25.]], "");
+        let report = apply(&mut doc, None).unwrap();
+        let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        let image = named_image(&saved, 0, b"Im1");
+        let ops = content(&saved, 0);
+        eprintln!("Checking image fixture");
+        if image.is_some() || ops.contains("/Im1 Do") || report.images_removed != 1 {
+            mismatches.push(format!("image fixture {}", u8::from(indirect)));
+        }
+
+        // Vertical advances go down from (100,100), not right along the baseline.
+        let subtype = if indirect { "7 0 R" } else { "/Type0" };
+        let mut doc = one_page(b"BT /F1 10 Tf 100 100 Td <0001000200030004> Tj ET", "", vec![b"/Type0".to_vec()]);
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        let p = doc.get(page);
+        let res = p.as_dict().unwrap().get(b"Resources").unwrap().as_dict().unwrap();
+        let font = res.get(b"Font").unwrap().as_dict().unwrap().get(b"F1").unwrap().as_ref().unwrap();
+        let src = format!(
+            "<< /Type /Font /Subtype {subtype} /BaseFont /X /Encoding /Identity-V /DescendantFonts [<< /Type /Font /Subtype /CIDFontType2 /BaseFont /X /DW 1000 >>] >>"
+        );
+        doc.set(font, pdfcraft_cos::Lexer::new(src.as_bytes(), 0).object().unwrap());
+        mark(&mut doc, 0, &[[85., 60., 105., 85.]], "");
+        match apply(&mut doc, None) {
+            Err(RedactError::VerticalText(1)) => eprintln!("Font fixture checked"),
+            Err(e) => panic!("{e:?}"),
+            Ok(r) => {
+                let saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+                eprintln!("Font fixture: {} pages, {} characters", r.pages, content(&saved, 0).len());
+                mismatches.push(format!("font fixture {}", u8::from(indirect)));
+            }
+        }
+    }
+    assert!(mismatches.is_empty(), "unexpected results: {mismatches:?}");
+}
+
+#[test]
+fn nested_resource_validation() {
+    for kind in ["/Form", "/Unknown", "99 0 R"] {
+        for x in [0., 200.] {
+            let form = stream("/Subtype 8 0 R /BBox [0 0 150 150]", b"BT /F1 10 Tf 10 100 Td (LINE42) Tj ET");
+            let mut doc = one_page(b"/Fm Do", "/XObject << /Fm 7 0 R >>", vec![form, kind.as_bytes().to_vec()]);
+            mark(&mut doc, 0, &[[x, 80., x + 90., 120.]], "");
+            if kind == "/Form" {
+                let report = apply(&mut doc, None).unwrap();
+                assert_eq!(report.forms_rewritten, usize::from(x == 0.));
+                if x == 0. {
+                    assert_no_secret(&reopen(&doc), b"LINE42");
+                }
+            } else {
+                assert_atomic_refusal(&mut doc);
+            }
+        }
+    }
+}
+
+fn assert_atomic_refusal(doc: &mut Document) {
+    let before = write_incremental(doc, &SaveOptions::default()).unwrap();
+    assert!(apply(doc, None).is_err());
+    assert_eq!(before, write_incremental(doc, &SaveOptions::default()).unwrap());
+}
+
+#[test]
+fn imported_mark_validation() {
+    for extra in ["7 0 R", "99 0 R", "<< /Subtype /Widget /Rect [0 0 10 10] >>", "<< /Subtype /Text /Rect [0 0 10 10] >>"] {
+        for q in ["", "/QuadPoints [1 1 2 2 3 3 4 4]", "/QuadPoints [1 1 1 2 2 2 2 1 5]", "/QuadPoints [1 1 2 2 null 2 2 1]"] {
+            let mut doc = one_page(
+                b"",
+                "",
+                vec![format!("<< /Subtype 8 0 R /Rect [0 0 20 20] {q} >>").into_bytes(), b"/Redact".to_vec(), format!("[{extra}]").into_bytes()],
+            );
+            mark(&mut doc, 0, &[[30., 30., 50., 50.]], "");
+            let mut a = annots_of(&doc, &pdfcraft_model::pages(&doc)[0].dict);
+            a.extend(doc.get(ObjRef::new(9, 0)).as_array().unwrap().clone());
+            doc.update_dict(ObjRef::new(3, 0), |d| {
+                d.set(b"Annots".to_vec(), Object::Array(a));
+            })
+            .unwrap();
+            if extra == "7 0 R" && q.is_empty() {
+                assert_eq!(apply(&mut doc, None).unwrap().marks, 2);
+                assert!(marks(&reopen(&doc)).is_empty());
+            } else {
+                assert_atomic_refusal(&mut doc);
+            }
+        }
+    }
+}
+
+fn scan(extras: &str, data: &[u8]) -> Document {
+    let image = stream(&format!("/Subtype /Image /Width 4 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {extras}"), data);
+    let mut doc = one_page(b"q 40 0 0 10 0 0 cm /Scan Do Q", "/XObject << /Scan 7 0 R >>", vec![image, stream("", b"FIELD47_0003")]);
+    mark(&mut doc, 0, &[[0., 0., 10., 10.]], "");
+    doc
+}
+
+#[test]
+fn scan_resource_validation() {
+    for key in ["/Mask 8 0 R", "/SMask 8 0 R", "/Mask [1 1]", "/SMaskInData 1"] {
+        assert_atomic_refusal(&mut scan(key, b"ABCD"));
+    }
+    let mut doc = scan("/Alternates [<< /Image 8 0 R >>]", b"ABCD");
+    assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1);
+    assert_no_secret(&reopen(&doc), b"FIELD47_0003");
+}
+
+#[test]
+fn scan_transformations() {
+    for m in [[40., 0., 0., 10., 0., 0.], [0., 40., -10., 0., 10., 0.], [40., 4., 3., 10., 0., 0.]] {
+        let doc = scan("", b"ABCD");
+        let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!() };
+        let cleared = image::clear(&doc, s, &pdfcraft_content::Matrix(m), &[[0., 0., 0.1, 0.1]]).unwrap().unwrap();
+        assert_eq!(cleared.decoded().unwrap(), b"\0BCD");
+    }
+}
+
+#[test]
+fn scan_layout_validation() {
+    assert_atomic_refusal(&mut scan("", b"ABC"));
+    for args in ["/Width 9223372036854775807 /Height 4", "/ColorSpace [/ICCBased 8 0 R]"] {
+        let mut doc = scan(args, b"ABCD");
+        doc.update_dict(ObjRef::new(8, 0), |d| {
+            d.set(b"N".to_vec(), Object::Int(-1));
+        })
+        .unwrap();
+        assert_atomic_refusal(&mut doc);
+    }
+}
+
+#[test]
+fn nested_form_round_trip() {
+    let outer = stream("/Subtype /Form /BBox [0 0 200 200] /Resources << /XObject << /Inner 8 0 R >> >>", b"/Inner Do");
+    let inner = stream(
+        "/Subtype /Form /BBox [0 0 200 200] /PCAdded << /Text (FIELD47_000001) >> /Metadata 9 0 R /Resources << /Font << /F1 5 0 R >> >>",
+        b"BT /F1 10 Tf 10 100 Td (LINE42) Tj ET",
+    );
+    let mut doc = one_page(b"/Outer Do", "/XObject << /Outer 7 0 R >>", vec![outer, inner, stream("", b"FIELD47_000001")]);
+    mark(&mut doc, 0, &[[0., 80., 90., 120.]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().forms_rewritten, 2);
+    assert_no_secret(&doc, b"FIELD47_000001");
+}
+
+#[test]
+fn marked_content_editing() {
+    let src = b"/P << /ActualText (FIELD47_A) /Alt (FIELD47_B) >> BDC BT /F1 10 Tf 10 100 Td (LINE42) Tj ET EMC /P << /ActualText (PUBLIC) >> BDC BT /F1 10 Tf 10 200 Td (KEEP) Tj ET EMC";
+    let mut doc = one_page(src, "", vec![]);
+    mark(&mut doc, 0, &[[0., 80., 90., 120.]], "");
+    apply(&mut doc, None).unwrap();
+    assert_no_secret(&doc, b"FIELD47");
+    assert!(content(&reopen(&doc), 0).contains("PUBLIC"));
+
+    let mut doc = one_page(
+        b"/P /Shared BDC BT /F1 10 Tf 10 100 Td (LINE42) Tj ET EMC /P /Shared BDC EMC",
+        "/Properties << /Shared 7 0 R >>",
+        vec![b"<< /ActualText (FIELD47) >>".to_vec()],
+    );
+    mark(&mut doc, 0, &[[0., 80., 90., 120.]], "");
+    assert_atomic_refusal(&mut doc);
+}
+
+#[test]
+fn document_properties_after_edits() {
+    for clean_all in [false, true] {
+        let mut doc = scan("/Metadata 8 0 R", b"ABCD");
+        let preview = Object::Ref(ObjRef::new(8, 0));
+        doc.update_dict(ObjRef::new(3, 0), |d| {
+            d.set(b"Thumb".to_vec(), preview.clone());
+            d.set(b"Metadata".to_vec(), preview.clone());
+        })
+        .unwrap();
+        doc.update_dict(doc.root().unwrap(), |d| {
+            d.set(b"Metadata".to_vec(), preview);
+        })
+        .unwrap();
+        if clean_all {
+            sanitize::sanitize(&mut doc).unwrap();
+        } else {
+            apply(&mut doc, None).unwrap();
+        }
+        assert_no_secret(&doc, b"FIELD47_0003");
+    }
+}
+
+#[test]
+fn synthetic_document_round_trips() {
+    let mut text =
+        one_page(b"/P << /ActualText (FIELD47_A) >> BDC BT /F1 10 Tf 10 100 Td (LINE42) Tj ET EMC BT /F1 10 Tf 10 200 Td (KEEP) Tj ET", "", vec![]);
+    mark(&mut text, 0, &[[0., 80., 90., 120.]], "");
+    let mut nested = one_page(
+        b"/Outer Do",
+        "/XObject << /Outer 7 0 R >>",
+        vec![
+            stream(
+                "/Subtype 9 0 R /BBox [0 0 200 200] /PCAdded << /Text (FIELD47_0002) >> /Metadata 10 0 R /Resources << /XObject << /Scan 8 0 R >> >>",
+                b"q 40 0 0 10 0 0 cm /Scan Do Q",
+            ),
+            stream("/Subtype 11 0 R /Width 4 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Alternates [<< /Image 10 0 R >>]", b"ABCD"),
+            b"/Form".to_vec(),
+            stream("", b"FIELD47_0003"),
+            b"/Image".to_vec(),
+        ],
+    );
+    mark(&mut nested, 0, &[[0., 0., 0.1, 0.1], [30., 0., 40., 10.]], "");
+    for (name, mut doc) in [("nested", nested), ("text", text), ("scan", scan("/Metadata 8 0 R", b"ABCD"))] {
+        apply(&mut doc, None).unwrap();
+        let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+        let saved = Document::open(Arc::new(bytes)).unwrap();
+        for needle in [b"FIELD47".as_slice(), b"LINE42", b"ABCD"] {
+            assert_no_secret(&saved, needle);
+        }
+        if let Some(dir) = std::env::var_os("BDF_TEST_OUTPUT") {
+            std::fs::write(std::path::Path::new(&dir).join(format!("{name}.pdf")), saved.bytes().as_slice()).unwrap();
+        }
+    }
+}
+
+#[test]
+fn document_save_validation() {
+    let mut doc = scan("", b"ABCD");
+    apply(&mut doc, None).unwrap();
+    let p = pdfcraft_model::pages(&doc).swap_remove(0);
+    let res = doc.resolve(p.dict.get(b"Resources").unwrap());
+    let xo = doc.resolve(res.as_dict().unwrap().get(b"XObject").unwrap());
+    let r = xo.as_dict().unwrap().iter().next().unwrap().1.as_ref().unwrap();
+    let mut changed = doc.clone();
+    let Object::Stream(s) = &*doc.get(r) else { panic!() };
+    changed.set(r, Object::Stream(Stream::flate(s.dict.clone(), b"ABCD")));
+    assert!(write_incremental(&changed, &Default::default()).is_err());
+    for key in [b"Thumb".as_slice(), b"Metadata", b"Alias"] {
+        let mut changed = doc.clone();
+        changed.update_dict(p.obj, |d| d.set(key.to_vec(), Object::Ref(ObjRef::new(7, 0)))).unwrap();
+        assert!(write_full(&changed, &Default::default()).is_err());
+    }
+    let mut variant = doc.clone();
+    let replacement = variant.add(Object::Stream(Stream::flate(Dict::new(), b"BT /F1 10 Tf 0 5 Td (LINE42) Tj ET")));
+    variant.update_dict(replacement, |d| d.set(b"PCMark".to_vec(), Object::Name(b"Redaction".to_vec()))).unwrap();
+    variant.update_dict(p.obj, |d| d.set(b"Contents".to_vec(), Object::Ref(replacement))).unwrap();
+    assert!(write_full(&variant, &Default::default()).is_err());
+}
+
+#[test]
+fn protected_document_validation() {
+    let mut signed = scan("", b"ABCD");
+    signed.update_dict(signed.root().unwrap(), |d| d.set(b"ByteRange".to_vec(), Object::Array(vec![Object::Int(0)]))).unwrap();
+    assert_eq!(apply(&mut signed, None), Err(RedactError::Signed));
+    assert_atomic_refusal(&mut signed);
+    let mut doc = scan("", b"ABCD");
+    doc.set_encryption(&pdfcraft_cos::NewEncryption {
+        algorithm: pdfcraft_cos::Algorithm::Aes256,
+        user_password: "test",
+        owner_password: "owner",
+        permissions: -1,
+        encrypt_metadata: true,
+        seed: [7; 32],
+    })
+    .unwrap();
+    let bytes = write_full(&doc, &Default::default()).unwrap();
+    let mut encrypted = Document::open_with_password(Arc::new(bytes), Some("owner")).unwrap();
+    let before = marks(&encrypted);
+    assert_eq!(apply(&mut encrypted, None), Err(RedactError::Protected));
+    assert_eq!(marks(&encrypted), before);
+    assert!(!encrypted.is_modified());
+}
+
+#[test]
+fn render_validation_transaction() {
+    let mut doc = scan("", b"ABCD");
+    let before = write_incremental(&doc, &Default::default()).unwrap();
+    let result = apply_checked(
+        &mut doc,
+        None,
+        Some(|proof, areas| {
+            assert_eq!(areas.len(), 1);
+            assert!(!content(proof, 0).contains("re f"));
+            Err("Verification budget exhausted".into())
+        }),
+    );
+    assert!(result.unwrap_err().to_string().contains("budget"));
+    assert_eq!(before, write_incremental(&doc, &Default::default()).unwrap());
+}
+
+#[test]
+fn text_layout_variants() {
+    for size in [6, 10, 12, 18, 24, 36] {
+        for offset in [0, 10, 25, 75] {
+            let src = format!("q 1 0 0 1 {offset} 0 cm BT /F1 {size} Tf 10 100 Td (LINE42) Tj ET Q BT /F1 10 Tf 10 220 Td (KEEP) Tj ET");
+            let mut doc = one_page(src.as_bytes(), "", vec![]);
+            let x = 10. + offset as f64;
+            mark(&mut doc, 0, &[[x, 99., x + 0.05, 101.]], "");
+            assert_eq!(apply(&mut doc, None).unwrap().glyphs, 1);
+            assert_no_secret(&doc, b"LINE42");
+            assert!(content(&reopen(&doc), 0).contains("KEEP"));
+        }
+    }
+}
+
+#[test]
+fn page_drawing_validation() {
+    for src in ["foo", "/Missing Do", "BT /Missing 10 Tf (hi) Tj ET", "BT /F1 10 Tf (hi) Tj ET"] {
+        let mut doc = one_page(src.as_bytes(), "", vec![]);
+        doc.update_dict(ObjRef::new(5, 0), |d| d.set(b"Subtype".to_vec(), Object::Name(b"Type3".to_vec()))).unwrap();
+        mark(&mut doc, 0, &[[0., 0., 50., 50.]], "");
+        assert_atomic_refusal(&mut doc);
+    }
+}
+
+#[test]
+fn document_information_round_trip() {
+    let mut doc = scan("/Metadata 8 0 R", b"ABCD");
+    let info = doc.add(pdfcraft_cos::Lexer::new(b"<< /Title (Public title) >>", 0).object().unwrap());
+    doc.trailer_mut().set(b"Info".to_vec(), Object::Ref(info));
+    let mut alias = doc.clone();
+    alias.update_dict(alias.root().unwrap(), |d| d.set(b"TestEntry01".to_vec(), Object::Ref(ObjRef::new(8, 0)))).unwrap();
+    assert_atomic_refusal(&mut alias);
+    apply(&mut doc, None).unwrap();
+    let saved = reopen(&doc);
+    let info = saved.get(saved.trailer().reference(b"Info").unwrap());
+    assert_eq!(info.as_dict().unwrap().get(b"Title").unwrap().as_string().unwrap().to_text(), "Public title");
+}
+
+// Four-channel fixture adapted from the PdfCraft test suite.
+/// An 8×8 baseline JPEG of one flat colour with four components, stored as `samples`, and an
+/// Adobe APP14 segment with `transform` (0: CMYK, 2: YCCK).
+fn flat_four_component_jpeg(samples: [u8; 4], transform: u8) -> Vec<u8> {
+    fn put(bits: &mut Vec<bool>, value: u32, n: u32) {
+        bits.extend((0..n).rev().map(|i| value >> i & 1 == 1));
+    }
+    let mut v = vec![0xFF, 0xD8];
+    v.extend_from_slice(&[0xFF, 0xEE, 0, 14, b'A', b'd', b'o', b'b', b'e', 0, 100, 0, 0, 0, 0, transform]);
+    v.extend_from_slice(&[0xFF, 0xDB, 0, 67, 0]);
+    v.extend_from_slice(&[1; 64]);
+    v.extend_from_slice(&[0xFF, 0xC0, 0, 20, 8, 0, 8, 0, 8, 4]);
+    for id in 1..=4 {
+        v.extend_from_slice(&[id, 0x11, 0]);
+    }
+    // DC table: categories 0 to 11 with four-bit codes equal to the category. AC table: EOB, "0".
+    v.extend_from_slice(&[0xFF, 0xC4, 0, 31, 0x00, 0, 0, 0, 12, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend(0..12u8);
+    v.extend_from_slice(&[0xFF, 0xC4, 0, 20, 0x10, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0]);
+    v.extend_from_slice(&[0xFF, 0xDA, 0, 14, 4, 1, 0, 2, 0, 3, 0, 4, 0, 0, 63, 0]);
+    let mut bits = Vec::new();
+    for s in samples {
+        // With every quantiser 1, a flat block's DC coefficient is 8 × (sample − 128).
+        let dc = (i32::from(s) - 128) * 8;
+        let category = 32 - dc.unsigned_abs().leading_zeros();
+        put(&mut bits, category, 4);
+        put(&mut bits, if dc < 0 { (dc + (1 << category) - 1) as u32 } else { dc as u32 }, category);
+        put(&mut bits, 0, 1);
+    }
+    bits.resize(bits.len().div_ceil(8) * 8, true);
+    for byte in bits.chunks(8).map(|b| b.iter().fold(0u8, |a, &x| a << 1 | u8::from(x))) {
+        v.push(byte);
+        if byte == 0xFF {
+            v.push(0);
+        }
+    }
+    v.extend_from_slice(&[0xFF, 0xD9]);
+    v
+}
+
+#[test]
+fn jpeg_colour_round_trip() {
+    for (samples, transform, decode, cyan) in [
+        ([255, 0, 0, 0], 0, "", [255, 0, 0, 0]),
+        ([0, 255, 255, 255], 0, "/Decode [1 0 1 0 1 0 1 0]", [0, 255, 255, 255]),
+        ([179, 171, 1, 0], 2, "", [254, 0, 0, 0]),
+    ] {
+        let jpeg = flat_four_component_jpeg(samples, transform);
+        let dict = format!("/Subtype /Image /Width 8 /Height 8 /ColorSpace /DeviceCMYK /BitsPerComponent 8 /Filter [8 0 R] {decode}");
+        let mut doc = one_page(b"q 80 0 0 80 0 0 cm /I Do Q", "/XObject << /I 7 0 R >>", vec![stream(&dict, &jpeg), b"/DCTDecode".to_vec()]);
+        mark(&mut doc, 0, &[[0., 0., 40., 80.]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1);
+        let bytes = write_full(&doc, &Default::default()).unwrap();
+        assert!(!bytes.windows(jpeg.len()).any(|b| b == jpeg));
+        let saved = Document::open(Arc::new(bytes)).unwrap();
+        let mut count = 0;
+        for (_, o) in saved.scan_objects() {
+            if let Object::Stream(s) = &*o
+                && s.dict.name(b"Subtype") == Some(b"Image")
+            {
+                count += 1;
+                assert_eq!(s.dict.contains(b"Decode"), !decode.is_empty());
+                for row in s.decoded().unwrap().chunks_exact(32) {
+                    assert_eq!(&row[..16], &[0; 16]);
+                    for px in row[16..].chunks_exact(4) {
+                        assert!(px.iter().zip(cyan).all(|(v, c)| v.abs_diff(c) <= 1), "{px:?}");
+                    }
+                }
+            }
+        }
+        assert_eq!(count, 1);
+    }
+}
+
+#[test]
+fn scan_input_validation() {
+    let jpeg = flat_four_component_jpeg([255, 0, 0, 0], 0);
+    // Short input case.
+    let mut short = jpeg.clone();
+    short.drain(short.len() - 5..short.len() - 2);
+    for (w, cs, extra, raw) in [
+        (7, "DeviceCMYK", "", jpeg.as_slice()),
+        (8, "DeviceCMYK", "", &short),
+        (8, "DeviceRGB", "", &jpeg),
+        (8, "DeviceCMYK", "/Decode [0 1]", &jpeg),
+        (8, "DeviceCMYK", "", &jpeg[..jpeg.len() - 1]),
+        (20000, "DeviceCMYK", "", &jpeg),
+    ] {
+        let dict = format!("/Subtype /Image /Width {w} /Height 8 /ColorSpace /{cs} /BitsPerComponent 8 /Filter /DCTDecode {extra}");
+        let mut doc = one_page(b"q 80 0 0 80 0 0 cm /I Do Q", "/XObject << /I 7 0 R >>", vec![stream(&dict, raw)]);
+        mark(&mut doc, 0, &[[0., 0., 40., 80.]], "");
+        assert_atomic_refusal(&mut doc);
+    }
+}
+
+#[test]
+fn group4_scan_round_trip() {
+    // Each vertical-zero code (1) repeats the reference white line.
+    for (height, ok) in [(8, true), (9, false)] {
+        let dict = format!(
+            "/Subtype /Image /Width 8 /Height {height} /ColorSpace /DeviceGray /BitsPerComponent 1 /Filter /CCITTFaxDecode /DecodeParms << /Columns 8 /Rows {height} /K -1 /EndOfBlock false >>"
+        );
+        let mut doc = one_page(b"q 80 0 0 80 0 0 cm /I Do Q", "/XObject << /I 7 0 R >>", vec![stream(&dict, &[255])]);
+        mark(&mut doc, 0, &[[0., 0., 40., 80.]], "");
+        if !ok {
+            assert_atomic_refusal(&mut doc);
+            continue;
+        }
+        assert_eq!(apply(&mut doc, None).unwrap().images_cleared, 1);
+        let saved = reopen(&doc);
+        assert!(
+            saved
+                .scan_objects()
+                .any(|(_, o)| matches!(&*o,Object::Stream(s) if s.dict.name(b"Filter")==Some(b"FlateDecode") && s.decoded().unwrap()==[15;8]))
+        );
+    }
+}

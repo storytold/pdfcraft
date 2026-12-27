@@ -4876,3 +4876,82 @@ fn a_save_in_flight_across_a_reload_does_not_match_the_reloaded_content() {
     assert_eq!(s.mark_saved_at(id, bytes, None, token).unwrap(), Saved::EditedSince);
     assert!(s.get(id).unwrap().dirty, "the reloaded content is not what that save wrote");
 }
+
+#[test]
+fn autosave_retry_and_acknowledgement_order() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let first = s.autosave_snapshots().remove(0);
+    assert_eq!(s.autosave_snapshots()[0].bytes, first.bytes, "failed write must retry without another edit");
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "newer".into() }).unwrap();
+    s.acknowledge_autosave(&first);
+    let newer = s.autosave_snapshots().remove(0);
+    assert_ne!(newer.bytes, first.bytes);
+    s.acknowledge_autosave(&newer);
+    s.acknowledge_autosave(&first);
+    assert!(s.autosave_snapshots().is_empty(), "late acknowledgement cannot regress the saved generation");
+}
+
+#[test]
+fn autosave_generation_after_save() {
+    let (mut s, id) = session_with(1);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert_eq!(s.autosave_snapshots().len(), 1);
+    // PDF write may have succeeded even when metadata failed: no acknowledgement follows.
+    s.undo(id).unwrap();
+    assert_eq!(s.take_obsolete_recovery(), [id]);
+}
+
+#[test]
+fn document_edit_batch_validation() {
+    let (mut s, id) = session_with(2);
+    let before = s.save_bytes(id).unwrap();
+    let batch = Edit::Batch {
+        label: "nested".into(),
+        edits: vec![
+            Edit::RotatePages { pages: vec![0], degrees: 90 },
+            Edit::Batch { label: "inner".into(), edits: vec![Edit::ApplyRedactions { pages: None }] },
+        ],
+    };
+    assert!(matches!(s.apply(id, batch), Err(EditError::Invalid(_))));
+    assert_eq!(s.save_bytes(id).unwrap(), before);
+}
+
+#[test]
+fn document_render_validation() {
+    let areas = [(0, vec![[20., 30., 50., 60.]])];
+    for (body, ok) in [("", true), ("0 g 20 30 30 30 re f", false)] {
+        let doc = pdfcraft_cos::Document::open(Arc::new(one_line_page("", body))).unwrap();
+        assert_eq!(shown_under_redactions(&doc, &areas).is_ok(), ok);
+    }
+    let mut doc = pdfcraft_cos::Document::open(Arc::new(one_line_page("", ""))).unwrap();
+    doc.update_dict(pdfcraft_cos::ObjRef::new(3, 0), |d| {
+        d.set(b"MediaBox".to_vec(), pdfcraft_cos::Object::Array([0, 0, 9000, 9000].into_iter().map(pdfcraft_cos::Object::Int).collect()));
+    })
+    .unwrap();
+    assert!(shown_under_redactions(&doc, &areas).is_err());
+}
+
+#[test]
+fn redaction_edit_transaction() {
+    let (mut s, id) = session_with(1);
+    mark_shown_text(&mut s, id, "Page 1");
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    s.undo(id).unwrap();
+    let doc = s.get(id).unwrap();
+    let before = doc.bytes.clone();
+    let history = (doc.can_undo().map(str::to_owned), doc.can_redo().map(str::to_owned), doc.content_id(), doc.edit_generation());
+    let mut called = false;
+    let error = s
+        .apply_with_retirement(id, Edit::ApplyRedactions { pages: None }, || {
+            called = true;
+            Err("Disk full: cannot retire recovery".to_string())
+        })
+        .unwrap_err();
+    assert!(called && error.to_string().contains("Disk full"), "{error}");
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.bytes, before);
+    assert_eq!(doc.redaction_marks(), 1);
+    assert_eq!((doc.can_undo().map(str::to_owned), doc.can_redo().map(str::to_owned), doc.content_id(), doc.edit_generation()), history);
+    assert_eq!(page_texts(&s, id), ["Page 1"]);
+}

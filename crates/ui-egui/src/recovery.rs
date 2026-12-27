@@ -318,3 +318,242 @@ impl PdfCraftApp {
         }
     }
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use pdfcraft_engine::{Edit, Hidden};
+    use std::sync::Arc;
+
+    // Synthetic document for edit history tests.
+    fn fixture(encrypted: bool) -> Vec<u8> {
+        let body = "BT /F1 12 Tf 15 30 Td (CASE742) Tj ET BT /F1 12 Tf 15 180 Td (Public) Tj ET";
+        let content = format!("<< /Length {} >>\nstream\n{body}\nendstream", body.len());
+        let objects = [
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 300] /Resources << /Font << /F1 << /Type /Font /Subtype /Type1 /BaseFont /Helvetica >> >> >> /Contents 4 0 R /Annots [5 0 R] >>",
+            &content,
+            "<< /Type /Annot /Subtype /Redact /Rect [5 10 150 60] /P 3 0 R >>",
+            "<< /Title (SYNTHETIC SAMPLE) >>",
+        ];
+        let mut bytes = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, obj) in objects.iter().enumerate() {
+            offsets.push(bytes.len());
+            bytes.extend_from_slice(format!("{} 0 obj\n{obj}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = bytes.len();
+        bytes.extend_from_slice(b"xref\n0 7\n0000000000 65535 f \n");
+        for offset in offsets {
+            bytes.extend_from_slice(format!("{offset:010} 00000 n \n").as_bytes());
+        }
+        bytes.extend_from_slice(format!("trailer\n<< /Size 7 /Root 1 0 R /Info 6 0 R >>\nstartxref\n{xref}\n%%EOF\n").as_bytes());
+        if encrypted {
+            let mut doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+            doc.set_encryption(&pdfcraft_cos::NewEncryption {
+                algorithm: pdfcraft_cos::Algorithm::Aes256,
+                user_password: "test",
+                owner_password: "owner",
+                permissions: -1,
+                encrypt_metadata: true,
+                seed: [7; 32],
+            })
+            .unwrap();
+            pdfcraft_cos::write_full(&doc, &Default::default()).unwrap()
+        } else {
+            bytes
+        }
+    }
+
+    fn store(tag: &str) -> RecoveryStore {
+        let dir = std::env::temp_dir().join(format!("bdf-cleanup-{}-{tag}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        RecoveryStore::new(dir)
+    }
+
+    fn app(store: Option<&RecoveryStore>, encrypted: bool) -> PdfCraftApp {
+        let mut app = PdfCraftApp::new();
+        app.run_inline = true;
+        app.set_option("language", "en").unwrap();
+        if let Some(store) = store {
+            app.enable_recovery(store.clone());
+        }
+        app.open_bytes("synthetic.pdf", None, fixture(encrypted)).unwrap();
+        if encrypted {
+            app.submit_password(Some("owner".into()));
+        }
+        assert!(app.apply_edit(Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.autosave_now();
+        app
+    }
+
+    #[test]
+    fn document_edits_and_restart() {
+        for (tag, edit) in [
+            ("apply", Edit::ApplyRedactions { pages: None }),
+            ("sanitize", Edit::Sanitize),
+            ("hidden", Edit::RemoveHidden { which: vec![Hidden::Metadata] }),
+        ] {
+            for encrypted in [false, true] {
+                let store = store(&format!("{tag}-{encrypted}"));
+                let mut app = app(Some(&store), encrypted);
+                let before = store.read(&store.list()[0].key).unwrap();
+                if encrypted && tag == "apply" {
+                    assert!(!app.apply_edit(edit.clone()));
+                    assert_eq!(store.read(&store.list()[0].key).unwrap(), before);
+                    std::fs::remove_dir_all(store.dir()).unwrap();
+                    continue;
+                }
+                assert!(app.apply_edit(edit.clone()), "{tag}: cleanup must succeed");
+                if tag == "apply" {
+                    check_saved(store.read(&store.list()[0].key).unwrap(), false);
+                    app.undo();
+                    app.autosave_now();
+                    assert_eq!(app.session.get(app.views[0].id).unwrap().redaction_marks(), 1);
+                    check_saved(store.read(&store.list()[0].key).unwrap(), true);
+                    app.redo();
+                    assert_eq!(app.session.get(app.views[0].id).unwrap().redaction_marks(), 0);
+                }
+                let meta = store.list().remove(0);
+                let bytes = store.read(&meta.key).unwrap();
+                assert_ne!(bytes, before, "old snapshot must be replaced synchronously");
+                assert!(app.session.autosave_snapshots().is_empty(), "successful write acknowledged");
+                assert_eq!(meta.encrypted, encrypted);
+                if encrypted {
+                    assert!(!String::from_utf8_lossy(&bytes).contains("SYNTHETIC SAMPLE"));
+                }
+                drop(app); // Simulated crash: no shutdown cleanup.
+                let mut restarted = PdfCraftApp::new();
+                restarted.run_inline = true;
+                restarted.enable_recovery(store.clone());
+                assert_eq!(restarted.recoverable.len(), 1);
+                restarted.recover(&[meta.key]);
+                if encrypted {
+                    restarted.submit_password(Some("owner".into()));
+                }
+                let doc = restarted.session.get(restarted.views[0].id).unwrap();
+                assert!(doc.dirty);
+                if tag == "apply" {
+                    assert_eq!(doc.redaction_marks(), 0);
+                    check_saved(bytes, false);
+                } else {
+                    assert!(doc.info_value("Title").is_none());
+                }
+                std::fs::remove_dir_all(store.dir()).unwrap();
+            }
+        }
+    }
+
+    #[test]
+    fn document_edits_with_optional_storage() {
+        let store = store("refused");
+        let mut app = app(Some(&store), false);
+        let meta = store.list().remove(0);
+        let before = store.read(&meta.key).unwrap();
+        assert!(!app.apply_edit(Edit::ApplyRedactions { pages: Some(vec![]) }));
+        assert_eq!(store.read(&meta.key).unwrap(), before);
+        let mut disabled = self::app(None, false);
+        assert!(disabled.apply_edit(Edit::Sanitize));
+        assert!(disabled.recovery_keys.is_empty());
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn autosave_retry_and_metadata_updates() {
+        let store = store("write-failure");
+        let mut app = app(Some(&store), false);
+        let meta = store.list().remove(0);
+        let sidecar = store.dir().join(format!("{}.json", meta.key));
+        std::fs::remove_file(&sidecar).unwrap();
+        std::fs::create_dir(&sidecar).unwrap(); // deterministic disk error, including as root
+        assert!(app.apply_edit(Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.autosave_now();
+        assert_eq!(app.session.autosave_snapshots().len(), 1, "metadata failure must not acknowledge");
+        assert!(app.apply_edit(Edit::Sanitize), "fallback can retire PDF even when sidecar is blocked");
+        assert!(store.list().is_empty(), "restart cannot offer old content");
+        assert_eq!(app.session.autosave_snapshots().len(), 1, "failed write still needs retry");
+        std::fs::remove_dir(&sidecar).unwrap();
+        app.autosave_now();
+        assert_eq!(store.list().len(), 1);
+        assert!(app.session.autosave_snapshots().is_empty());
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    #[test]
+    fn document_edits_with_storage_errors() {
+        let store = store("retire-failure");
+        let mut app = app(Some(&store), false);
+        let meta = store.list().remove(0);
+        let pdf = store.dir().join(format!("{}.pdf", meta.key));
+        let before = std::fs::read(&pdf).unwrap();
+        std::fs::remove_file(&pdf).unwrap();
+        std::fs::create_dir(&pdf).unwrap(); // blocks replacement and checked removal portably
+        assert!(!app.apply_edit(Edit::Sanitize));
+        assert_eq!(app.recovery_keys.len(), 1, "keep association so retry can retire it");
+        assert!(app.session.autosave_snapshots().is_empty());
+        assert!(app.session.get(app.views[0].id).unwrap().info_value("Title").is_some());
+        std::fs::remove_dir(&pdf).unwrap();
+        std::fs::write(&pdf, before).unwrap();
+        assert!(app.apply_edit(Edit::Sanitize));
+        assert!(app.session.autosave_snapshots().is_empty());
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+
+    // Check the saved revision.
+    fn check_saved(bytes: Vec<u8>, secret: bool) {
+        let doc = pdfcraft_cos::Document::open(Arc::new(bytes)).unwrap();
+        if !secret {
+            assert_eq!(doc.revisions().len(), 1);
+        }
+        let mut content = Vec::new();
+        for (_, o) in doc.scan_objects_checked() {
+            if let pdfcraft_cos::Object::Stream(s) = &*o.unwrap() {
+                content.extend(s.decoded().unwrap());
+            }
+        }
+        assert_eq!(content.windows(7).any(|w| w == b"CASE742"), secret);
+        assert!(content.windows(6).any(|w| w == b"Public"));
+    }
+
+    #[test]
+    fn document_history_across_restarts() {
+        let store = store("history-saves");
+        let mut first = app(Some(&store), false);
+        assert!(first.apply_edit(Edit::ApplyRedactions { pages: None }));
+        drop(first); // Simulate an immediate restart.
+        let mut restart = PdfCraftApp::new();
+        restart.run_inline = true;
+        restart.enable_recovery(store.clone());
+        let key = restart.recoverable[0].key.clone();
+        check_saved(store.read(&key).unwrap(), false);
+        restart.recover(&[key]);
+        let id = restart.views[0].id;
+        assert_eq!(restart.session.get(id).unwrap().redaction_marks(), 0);
+        check_saved(restart.session.save_bytes(id).unwrap().as_ref().clone(), false);
+        drop(restart);
+        store.clear();
+        let mut app = app(Some(&store), false);
+        assert!(app.apply_edit(Edit::ApplyRedactions { pages: None }));
+        let out = store.dir().with_extension("pdf");
+        app.save_override = Some(out.to_string_lossy().into_owned());
+        app.undo();
+        assert!(app.toast.as_ref().unwrap().0.contains("restored the original content"));
+        assert!(app.save_active(crate::SaveTarget::InPlace));
+        assert_eq!(app.session.get(app.views[0].id).unwrap().redaction_marks(), 1);
+        check_saved(std::fs::read(&out).unwrap(), true);
+        app.redo();
+        check_saved(store.read(&store.list()[0].key).unwrap(), false);
+        assert!(app.save_active(crate::SaveTarget::InPlace));
+        check_saved(std::fs::read(&out).unwrap(), false);
+        assert!(store.list().is_empty());
+        app.undo();
+        app.autosave_now();
+        check_saved(store.read(&store.list()[0].key).unwrap(), true);
+        app.redo();
+        assert!(!app.session.get(app.views[0].id).unwrap().dirty);
+        assert!(store.list().is_empty(), "Redo back to saved content must withdraw the undone snapshot immediately");
+        std::fs::remove_file(out).unwrap();
+        std::fs::remove_dir_all(store.dir()).unwrap();
+    }
+}
