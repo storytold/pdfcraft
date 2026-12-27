@@ -146,7 +146,7 @@ impl PdfCraftApp {
     }
 
     /// Starts the unsaved-changes question for `docs` under `scope`. A newer operation replaces
-    /// one still asking unless a native sheet is waiting for its answer.
+    /// one still asking unless the macOS close flow owns the question or its save.
     pub(crate) fn begin_close(&mut self, ctx: &egui::Context, scope: CloseScope, docs: Vec<DocId>) {
         // The outstanding sheet's answer belongs to this guard, even if Quit arrives from the Dock.
         #[cfg(target_os = "macos")]
@@ -154,14 +154,7 @@ impl PdfCraftApp {
             return;
         }
         let Some(first) = docs.first().copied() else { return };
-        if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
-            self.session_keeper.quit_cancelled();
-        }
-        // The old answer may already be queued when Quit replaces a Revert question.
-        if let Some(id) = self.close_guard_dialog.take() {
-            self.dialogs.cancel_by_id(ctx, id);
-            let _ = self.dialogs.take_by_id::<HostedUnsavedChangesDialog>(id);
-        }
+        self.end_close_guard(ctx, false);
         self.close_guard = Some(CloseGuard::new(scope, docs));
         self.run_guard_step(ctx, GuardStep::Ask(first));
     }
@@ -197,8 +190,7 @@ impl PdfCraftApp {
         }
         if self.hold_for_any_ocr_review() {
             if self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
-                self.close_guard = None;
-                self.session_keeper.quit_cancelled();
+                self.end_close_guard(ctx, false);
             }
             return CloseDecision::Hold;
         }
@@ -419,7 +411,11 @@ impl PdfCraftApp {
     /// The guard is done. A finished quit closes the window, which asks `close_requested` again
     /// and finds nothing left at risk; a quit that ended cancelled or held is called off.
     fn end_close_guard(&mut self, ctx: &egui::Context, finished: bool) {
-        self.close_guard_dialog = None;
+        // An earlier save can finish after a replacement question opened or its answer was queued.
+        if let Some(id) = self.close_guard_dialog.take() {
+            self.dialogs.cancel_by_id(ctx, id);
+            let _ = self.dialogs.take_by_id::<HostedUnsavedChangesDialog>(id);
+        }
         // Keep the completed quit until the window closes: settings still need the session saved
         // before the guard closed its documents.
         if finished && self.close_guard.as_ref().is_some_and(|guard| guard.scope() == CloseScope::Quit) {
@@ -498,23 +494,56 @@ mod tests {
         }
     }
 
+    fn draft_with_signature(ctx: &egui::Context) -> PdfCraftApp {
+        use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+
+        let mut app = app();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(ctx, "draft.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.views[0].id;
+        let shape = Shape::Signature { strokes: vec![vec![[10.0, 40.0], [40.0, 70.0], [70.0, 40.0]]] };
+        let signature = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+        assert!(app.apply_edit(ctx, Edit::AddAnnotation(signature)));
+        app.placed_signatures.insert(id);
+        app
+    }
+
+    #[test]
+    fn cancelling_signature_lock_retires_a_replacement_quit_question_and_its_answer() {
+        for answered in [false, true] {
+            let ctx = egui::Context::default();
+            let mut app = draft_with_signature(&ctx);
+            app.request_close_tab(&ctx, 0);
+            assert!(app.dialogs.confirm::<HostedUnsavedChangesDialog>(&ctx));
+            app.close_guard_pass(&ctx);
+            let lock = app.prompts.lock_signatures.unwrap();
+            assert!(!app.request_quit(&ctx));
+            let quit = app.close_guard_dialog.unwrap();
+            if answered {
+                assert!(app.dialogs.confirm_by_id(&ctx, quit));
+            }
+            assert!(app.dialogs.cancel_by_id(&ctx, lock));
+            app.prompts_pass(&ctx);
+            assert!(app.close_guard.is_none());
+            assert!(!app.dialogs.is_open::<HostedUnsavedChangesDialog>());
+            assert!(app.dialogs.take_by_id::<HostedUnsavedChangesDialog>(quit).is_none());
+            assert!(app.has_unsaved_work(0));
+            assert!(!app.request_quit(&ctx));
+            app.close_guard_pass(&ctx);
+            assert!(app.quitting() && app.dialogs.is_open::<HostedUnsavedChangesDialog>());
+        }
+    }
+
     #[cfg(target_os = "macos")]
     #[test]
     fn cancelling_signature_lock_releases_the_close_and_keeps_the_signature() {
         use craft::dialogs::{Answer, Dialogs, MessageResult};
         use craft::ui::dialog::{PromptChoice, StandardPrompt};
-        use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
 
         for button in [true, false] {
             let ctx = egui::Context::default();
-            let mut app = app();
-            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
-            app.open_bytes(&ctx, "draft.pdf", None, bytes.to_vec()).unwrap();
+            let mut app = draft_with_signature(&ctx);
             let id = app.views[0].id;
-            let shape = Shape::Signature { strokes: vec![vec![[10.0, 40.0], [40.0, 70.0], [70.0, 40.0]]] };
-            let signature = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
-            assert!(app.apply_edit(&ctx, Edit::AddAnnotation(signature)));
-            app.placed_signatures.insert(id);
             let mut sheet = Dialogs::new(app.wake.clone());
             sheet.set_override(Some(Box::new(|_| Answer::Message(MessageResult::Custom(tl!("Save").to_owned())))));
             app.save_sheet = Some(sheet);
