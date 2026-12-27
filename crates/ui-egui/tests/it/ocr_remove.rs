@@ -240,3 +240,19 @@ fn the_count_follows_the_document_when_its_text_changes_under_the_open_dialog() 
     assert!(press_remove(&mut h), "Remove is on once there is text to remove");
     assert_eq!(report(&h).removed(), 0);
 }
+
+#[test]
+fn the_count_follows_the_document_when_it_is_saved_under_the_open_dialog() {
+    let mut h = harness(scans_pdf(&[Kind::Marked, Kind::Marked]), |_| {});
+    let id = h.state().views[0].id;
+    assert!(h.execute("ocr.remove_text"));
+    h.run_steps(2);
+    h.get_by_label_contains("2 pages have recognized text you can remove.");
+    let saved = h.state().session.save_full_bytes(id).unwrap();
+    h.state_mut().session.mark_saved(id, saved, None).unwrap();
+    h.run_steps(4);
+    h.get_by_label_contains("2 pages have recognized text you can remove.");
+    assert!(press_remove(&mut h), "Remove is on after the save");
+    assert_eq!(report(&h).removed(), 0, "nothing is left to remove");
+    assert!(h.state().session.get(id).unwrap().can_undo().is_some(), "the removal is an undo step");
+}

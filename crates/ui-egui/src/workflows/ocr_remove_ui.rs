@@ -62,10 +62,10 @@ impl Counts {
     }
 }
 
-/// What was counted for `pages`, when it still holds: the document is at the state it was counted
-/// in (`counted_at` is its state now, if it is still open) and every chosen page was read.
-fn reusable(counts: &Counts, generation: u64, counted_at: Option<u64>, pages: &[usize]) -> Option<RemoveReport> {
-    (counted_at == Some(generation)).then(|| counts.report(pages)).flatten()
+/// What was counted for `pages`, when it still holds: the document is still open at the state it
+/// was counted in (`current`) and every chosen page was read.
+fn reusable(counts: &Counts, current: bool, pages: &[usize]) -> Option<RemoveReport> {
+    current.then(|| counts.report(pages)).flatten()
 }
 
 /// What a chosen set of pages holds, for the dialog's summary and the result notice.
@@ -181,7 +181,6 @@ fn remove_dialog<'a>(fields: &'a mut DialogFields, counts: &Counts, current: usi
 pub(crate) struct RemoveTarget {
     doc: DocId,
     current: usize,
-    generation: u64,
     /// The document's pages in that state, found once for the whole count.
     pages: Arc<RecognizedTextPages>,
     /// What has been read of the pages so far, shared with the open dialog that shows it.
@@ -214,10 +213,10 @@ impl PdfCraftApp {
         if let Err(e) = self.session.check_remove_allowed(doc) {
             return self.notify(refusal_text(&e));
         }
-        let Some((pages, generation)) = self.session.get(doc).map(|d| (d.info.pages.len(), d.content_generation())) else { return };
+        let Some(pages) = self.session.get(doc).map(|d| d.info.pages.len()) else { return };
         let Ok(found) = self.session.recognized_text_pages(doc) else { return };
         let counts = Arc::new(Mutex::new(Counts::new(pages)));
-        let target = RemoveTarget { doc, current, generation, pages: Arc::new(found), counts: Arc::clone(&counts) };
+        let target = RemoveTarget { doc, current, pages: Arc::new(found), counts: Arc::clone(&counts) };
         target.count(&self.session, &fields, COUNT_BUDGET);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |f| {
             let seen = counts.lock().map(|c| c.clone()).unwrap_or_default();
@@ -239,8 +238,7 @@ impl PdfCraftApp {
             self.remove_text_target = None;
             return;
         };
-        let now = self.session.get(target.doc).map(|d| d.content_generation());
-        if now == Some(target.generation) {
+        if target.pages.is_current(&self.session) {
             // The dialog is drawn before this runs, so what was read now shows in the next frame.
             if target.count(&self.session, &fields, COUNT_BUDGET) {
                 ctx.request_repaint();
@@ -251,7 +249,7 @@ impl PdfCraftApp {
         self.dialogs.cancel_by_id(ctx, id);
         let _ = self.dialogs.take_by_id::<HostedParamDialog>(id);
         self.remove_text_target = None;
-        if now.is_some() {
+        if self.session.get(target.doc).is_some() {
             self.open_remove_dialog(ctx, target.doc, target.current, fields);
         }
     }
@@ -263,7 +261,7 @@ impl PdfCraftApp {
         };
         let target = self.remove_text_target.take();
         let Some(result) = answer.ok() else { return };
-        let Some(RemoveTarget { doc: id, current, generation, counts, .. }) = target else { return };
+        let Some(RemoveTarget { doc: id, current, pages: found, counts }) = target else { return };
         let Some(count) = self.session.get(id).map(|d| d.info.pages.len()) else {
             return self.notify_tr("The document was closed, so nothing was removed");
         };
@@ -273,8 +271,7 @@ impl PdfCraftApp {
         }
         // What the dialog counted stands while the document is as it was then; otherwise (or when
         // some chosen page was not read) the pages are read again.
-        let now = self.session.get(id).map(|d| d.content_generation());
-        let counted = counts.lock().ok().and_then(|c| reusable(&c, generation, now, &pages));
+        let counted = counts.lock().ok().and_then(|c| reusable(&c, found.is_current(&self.session), &pages));
         let planned = match counted {
             Some(report) => self.session.check_remove_allowed(id).map(|()| {
                 let edit = report.edit();
@@ -366,11 +363,10 @@ mod tests {
     #[test]
     fn the_count_is_reused_only_for_the_state_it_was_made_in_and_pages_all_read() {
         let counts = counted(&[Some(PageOutcome::Refused), None, Some(PageOutcome::Removed { this_app: false })]);
-        let used = reusable(&counts, 7, Some(7), &[2, 0]).expect("same state, pages read");
+        let used = reusable(&counts, true, &[2, 0]).expect("same state, pages read");
         assert_eq!(used.pages.iter().map(|p| p.page).collect::<Vec<_>>(), [0, 2]);
-        assert!(reusable(&counts, 7, Some(8), &[0]).is_none(), "the document changed since");
-        assert!(reusable(&counts, 7, None, &[0]).is_none(), "the document is gone");
-        assert!(reusable(&counts, 7, Some(7), &[0, 1]).is_none(), "page 2 was not read");
+        assert!(reusable(&counts, false, &[0]).is_none(), "the document changed or was closed since");
+        assert!(reusable(&counts, true, &[0, 1]).is_none(), "page 2 was not read");
     }
 
     #[test]
@@ -423,5 +419,32 @@ mod tests {
         app.session.apply(doc, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "New".into() }).unwrap();
         let out = ctx.run_ui(egui::RawInput::default(), |ui| app.refresh_remove_dialog(ui.ctx()));
         assert!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero(), "the new dialog was not drawn yet");
+    }
+
+    /// A save replaces the object graph the dialog's pages were found in: it counts again once, on
+    /// pages found in the new graph, and then stays quiet instead of counting every frame.
+    #[test]
+    fn a_save_under_the_open_dialog_makes_it_count_again_once() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "blank.pdf", None, bytes.to_vec()).unwrap();
+        app.open_remove_recognized_text(&ctx);
+        let before = Arc::clone(&app.remove_text_target.as_ref().unwrap().pages);
+        let doc = app.remove_text_target.as_ref().unwrap().doc;
+        let saved = app.session.save_full_bytes(doc).unwrap();
+        app.session.mark_saved(doc, saved, None).unwrap();
+        fn pass(app: &mut PdfCraftApp, ctx: &egui::Context) {
+            ctx.run_ui(egui::RawInput::default(), |ui| app.refresh_remove_dialog(ui.ctx())).textures_delta.clear();
+        }
+        pass(&mut app, &ctx);
+        pass(&mut app, &ctx);
+        let target = app.remove_text_target.as_ref().unwrap();
+        assert!(!Arc::ptr_eq(&before, &target.pages), "the pages were found again");
+        assert!(target.pages.is_current(&app.session), "in the document as saved");
+        let again = Arc::clone(&target.pages);
+        pass(&mut app, &ctx);
+        pass(&mut app, &ctx);
+        assert!(Arc::ptr_eq(&again, &app.remove_text_target.as_ref().unwrap().pages), "and not again after that");
     }
 }
