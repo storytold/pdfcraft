@@ -199,6 +199,12 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
     }
 }
 
+/// A template exclusion group can be a form-only control even when a data node has the same name.
+fn unbound_group(tpl: Option<&Template>, som: &str, field: &FieldDatum) -> bool {
+    matches!(field.data, FieldData::Radio(_))
+        && matches!(tpl.and_then(|t| super::path::template_object(t, som)), Some(crate::model::Node::ExclGroup(g)) if g.data_unbound)
+}
+
 /// The values the datasets should hold for `fields`, by data path: dates in each field's data
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
@@ -208,6 +214,9 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
         let som = som_of(doc, f);
+        if unbound_group(tpl, &som, f) {
+            continue;
+        }
         let path = path_of(tpl, &som);
         if path.is_empty() {
             continue;
@@ -259,6 +268,9 @@ fn values_at(doc: &Document, tpl: Option<&Template>, fields: &[FieldDatum]) -> V
     let mut out = Vec::new();
     for f in fields {
         let som = som_of(doc, f);
+        if unbound_group(tpl, &som, f) {
+            continue;
+        }
         let path = path_of(tpl, &som);
         let Some(text) = data.value_at(&path) else { continue };
         let text = text.as_str();
