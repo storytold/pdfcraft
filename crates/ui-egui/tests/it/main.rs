@@ -61,6 +61,7 @@ mod layer_actions;
 mod layer_delete_merge;
 mod layer_properties;
 mod legacy_settings;
+mod link_actions;
 mod links;
 mod macos_localizations;
 mod marks;
