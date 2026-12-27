@@ -16,6 +16,8 @@
 //!   apart are judged as a group: it ends at a row of one run, at a block that reads across, or at
 //!   a closely set block of three or more rows that does not, which is judged alone. Lists side by
 //!   side, every run opening with an item number or bullet, are not labels and values.
+//!   Rows of [`MIN_TABLE_RUNS`] runs or more with short cells are a table however its cells are
+//!   drawn ([`tabular`]), and a line under one cell of such a row is that cell's next line.
 //! - **Gutters.** A gutter is a vertical band at least [`GUTTER_EM`] wide that at most a fifth of
 //!   the lines cross ([`LOW_SHARE`]). A shorter column standing in such a band has a gutter on
 //!   each side of its own.
@@ -54,6 +56,8 @@ const MIN_COLUMN_LINES: i64 = 3;
 const MIN_CELL_ROWS: usize = 3;
 /// A colon, plain or full-width, that sets a label off from its value.
 const COLONS: [char; 2] = [':', '\u{FF1A}'];
+/// A row of this many runs or more is a row of a table rather than a label and its value.
+const MIN_TABLE_RUNS: usize = 3;
 /// Fewer lines than this, drawn row by row across a gutter, are as likely wordy labels and values
 /// as columns.
 const MIN_PROSE_ROWS: usize = 6;
@@ -258,8 +262,11 @@ fn pieces(singles: Vec<Unit>, stacked: usize, whole: &[Unit], objects: &[Evidenc
             flush(&mut spread, objects, &mut out, &mut loose);
         }
         prev = Some(high);
-        let near = block.last().and_then(|above| above.first()).zip(row.first());
         let single = runs(&row).nth(1).is_none();
+        if single && block.last_mut().is_some_and(|above| wrapped_under(above, &row)) {
+            continue;
+        }
+        let near = block.last().and_then(|above| above.first()).zip(row.first());
         if single || near.is_some_and(|(above, r)| above.high - r.high > ROW_GAP_EM * above.size.max(r.size)) {
             settle(&mut block, &mut spread, objects, &mut out, &mut loose);
         }
@@ -273,7 +280,9 @@ fn pieces(singles: Vec<Unit>, stacked: usize, whole: &[Unit], objects: &[Evidenc
     settle(&mut block, &mut spread, objects, &mut out, &mut loose);
     flush(&mut spread, objects, &mut out, &mut loose);
     // Rows that make no block of their own still say what the page is when most lines are such rows.
-    let few = loose.len() < MIN_PROSE_ROWS && drawn_across(&loose) && listed_rows(&loose, objects).saturating_mul(2) <= loose.len();
+    let few = loose.len() < MIN_PROSE_ROWS
+        && drawn_across(&loose)
+        && listed_rows(&loose.iter().map(Vec::as_slice).collect::<Vec<_>>(), objects).saturating_mul(2) <= loose.len();
     if loose.len().saturating_mul(2) >= all && (few || reads_across(&loose, objects)) {
         return None;
     }
@@ -284,7 +293,7 @@ fn pieces(singles: Vec<Unit>, stacked: usize, whole: &[Unit], objects: &[Evidenc
 /// Moves `block` to `out` as one unit when it reads across, after judging the `spread` rows before
 /// it, and otherwise adds its rows to `loose` when there are enough to judge alone, else to `spread`.
 fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
-    if reads_across(block, objects) {
+    if reads_across(block, objects) || tabular(block, objects) {
         flush(spread, objects, out, loose);
         join(block, out);
     } else if block.len() >= MIN_CELL_ROWS {
@@ -299,7 +308,7 @@ fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Ev
 /// Judges the rows of blocks set too far apart to join as a group: they are one unit when together
 /// they read across, and otherwise `loose`.
 fn flush(spread: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
-    if reads_across(spread, objects) {
+    if reads_across(spread, objects) || tabular(spread, objects) {
         join(spread, out);
     } else {
         loose.append(spread);
@@ -314,6 +323,27 @@ fn join(rows: &mut Vec<Vec<Unit>>, out: &mut Vec<Unit>) {
         cells.for_each(|c| unit.absorb(c));
         out.push(Unit { lines, ..unit });
     }
+}
+
+/// Whether `row`, a single run, is the next line of one cell of `above`, a row of a table: it
+/// lies under that cell, within a row gap, and under no other. The line is then part of the cell.
+fn wrapped_under(above: &mut [Unit], row: &[Unit]) -> bool {
+    if runs(above).count() < MIN_TABLE_RUNS {
+        return false;
+    }
+    let Some(mut under) = row.first().cloned() else { return false };
+    for piece in row.iter().skip(1) {
+        under.absorb(piece.clone());
+    }
+    let mut over = above.iter_mut().filter(|p| under.x0 < p.x1 && p.x0 < under.x1);
+    let (Some(cell), None) = (over.next(), over.next()) else { return false };
+    if cell.low - under.high > ROW_GAP_EM * cell.size.max(under.size) {
+        return false;
+    }
+    let lines = cell.lines.saturating_add(under.lines);
+    cell.absorb(under);
+    cell.lines = lines;
+    true
 }
 
 /// Lines top to bottom, each split into pieces, left to right, at gaps of
@@ -378,13 +408,23 @@ fn runs(row: &[Unit]) -> impl Iterator<Item = &[Unit]> {
 /// ending in a colon. Rows whose every run opens with an item number or bullet are lists side by
 /// side, not labels and values, however short their items.
 fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
-    if !drawn_across(rows) {
-        return false;
-    }
+    drawn_across(rows) && labelled_or_short(&rows.iter().map(Vec::as_slice).collect::<Vec<_>>(), objects)
+}
+
+/// Whether `rows` are the rows of a table of at least [`MIN_TABLE_RUNS`] columns, its cells drawn
+/// in any order: at least half of them have that many runs, and the labels or short cells that
+/// [`reads_across`] looks for stand among those.
+fn tabular(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
+    let wide: Vec<&[Unit]> = rows.iter().map(Vec::as_slice).filter(|r| runs(r).count() >= MIN_TABLE_RUNS).collect();
+    wide.len() >= MIN_CELL_ROWS && wide.len().saturating_mul(2) >= rows.len() && labelled_or_short(&wide, objects)
+}
+
+/// Whether `rows` have short cells or labels, and are not mostly lists side by side.
+fn labelled_or_short(rows: &[&[Unit]], objects: &[Evidence]) -> bool {
     let mut labels = 0usize;
     // The characters and the number of the runs at each place in a row.
     let mut places: Vec<(usize, usize)> = Vec::new();
-    for row in rows {
+    for &row in rows {
         places.resize(places.len().max(runs(row).count()), (0, 0));
         for (run, place) in runs(row).zip(&mut places) {
             let shown = run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
@@ -402,7 +442,7 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
 }
 
 /// How many of `rows` have two or more runs that each open with an item number or bullet.
-fn listed_rows(rows: &[Vec<Unit>], objects: &[Evidence]) -> usize {
+fn listed_rows(rows: &[&[Unit]], objects: &[Evidence]) -> usize {
     let opens_listed = |run: &[Unit]| {
         run.iter()
             .flat_map(|p| &p.members)
@@ -410,7 +450,7 @@ fn listed_rows(rows: &[Vec<Unit>], objects: &[Evidence]) -> usize {
             .and_then(|&i| objects.get(i))
             .is_some_and(|e| e.text.split_whitespace().next().is_some_and(is_marker))
     };
-    rows.iter().filter(|row| runs(row).count() >= 2 && runs(row).all(opens_listed)).count()
+    rows.iter().filter(|&&row| runs(row).count() >= 2 && runs(row).all(opens_listed)).count()
 }
 
 /// The size carrying the median character: the body text's em.
@@ -1200,5 +1240,88 @@ mod tests {
         // The table's own elements hold no text.
         let order: Vec<String> = read(&content).into_iter().filter(|t| !t.is_empty()).collect();
         assert_eq!(order, [column("Left", 8), column("Right", 8), strings(&[caption]), across(&rows)].concat());
+    }
+
+    /// X of the five columns of a ruled item table: number, description, quantity, price, amount.
+    const ITEM_COLUMNS: [f64; 5] = [40.0, 90.0, 380.0, 440.0, 510.0];
+
+    /// The lines of item `n`'s description, one to three, each a separate text object.
+    fn description(n: usize) -> Vec<String> {
+        let mut lines = vec![format!("Item {n} cotton fabric in a long run of colours")];
+        if n % 2 == 1 {
+            lines.push(format!("and widths, packed in rolls (batch {n})"));
+        }
+        if n.is_multiple_of(3) {
+            lines.push("delivered to the warehouse".to_string());
+        }
+        lines
+    }
+
+    /// The cells of item `n` in the order they are drawn: one row across, then the description's
+    /// wrapped lines under its first one.
+    fn item_cells(n: usize) -> Vec<(f64, f64, String)> {
+        let y = 700.0 - 46.0 * n as f64;
+        let wrapped = description(n);
+        let mut cells = vec![(ITEM_COLUMNS[0], y, n.to_string()), (ITEM_COLUMNS[1], y, wrapped[0].clone())];
+        cells.extend([
+            (ITEM_COLUMNS[2], y, format!("{}", n * 10)),
+            (ITEM_COLUMNS[3], y, format!("{n}.50")),
+            (ITEM_COLUMNS[4], y, format!("{}.00", n * 15)),
+        ]);
+        cells.extend(wrapped.iter().enumerate().skip(1).map(|(k, text)| (ITEM_COLUMNS[1], y - 10.0 * k as f64, text.clone())));
+        cells
+    }
+
+    /// A table ruled with lines whose rows are drawn one after the other, cells across.
+    fn ruled_items(rows: usize) -> (String, Vec<String>) {
+        let cells: Vec<_> = (1..=rows).flat_map(item_cells).collect();
+        let mut content = String::new();
+        for n in 0..=rows {
+            let y = 712.0 - 46.0 * n as f64;
+            content.push_str(&format!("0.5 w 36 {y} m 570 {y} l S "));
+        }
+        content.push_str(&cells.iter().map(|(x, y, text)| line("F1", 9.0, *x, *y, text)).collect::<String>());
+        (content, cells.into_iter().map(|c| c.2).collect())
+    }
+
+    #[test]
+    fn a_ruled_table_with_wrapped_description_cells_is_read_across_its_rows() {
+        // Under a sheet of labels and values, so the table is only part of the page.
+        let (table, cells) = ruled_items(8);
+        let content = [sheet(&DETAILS, 770.0, 14.0), table].concat();
+        assert_eq!(read(&content), [across(&DETAILS), cells].concat());
+    }
+
+    #[test]
+    fn a_ruled_table_drawn_cell_by_cell_in_bands_is_read_band_by_band() {
+        // Each band is a row: its cells are drawn one column after the other, each cell line by line.
+        let xs = [40.0, 150.0, 330.0, 500.0];
+        let (mut content, mut expected) = (String::new(), Vec::new());
+        for band in 0..4 {
+            for (c, &x) in xs.iter().enumerate() {
+                let top = 700.0 - 80.0 * band as f64;
+                let height = if c == 1 { 3 } else { 2 };
+                for k in 0..height {
+                    let text = if c == 0 { format!("Entry {band}{k}") } else { format!("Cell {band}-{c} line {k} of the register") };
+                    content.push_str(&line("F1", 7.0, x, top - 10.0 * k as f64, &text));
+                    expected.push(text);
+                }
+            }
+        }
+        assert_eq!(read(&content), expected);
+    }
+
+    #[test]
+    fn two_columns_with_aligned_baselines_and_ragged_ends_still_read_down_each_column() {
+        // Paragraphs of different lengths: the shorter side ends first, so some rows have one run.
+        let (left, right): (Vec<usize>, Vec<usize>) = ((1..=11).collect(), (1..=9).collect());
+        let content: String = (0..11)
+            .map(|n| {
+                let y = 720.0 - 14.0 * n as f64;
+                let side = |x: f64, name: &str, rows: &[usize]| rows.get(n).map(|&m| line("F1", 10.0, x, y, &prose(name, m))).unwrap_or_default();
+                [side(72.0, "Left", &left), side(320.0, "Right", &right)].concat()
+            })
+            .collect();
+        assert_eq!(read(&content), [column("Left", 11), column("Right", 9)].concat());
     }
 }
