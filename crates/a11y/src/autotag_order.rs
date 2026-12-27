@@ -12,7 +12,10 @@
 //!   values rather than columns when one side holds short text ([`reads_across`]). A block of
 //!   them moves as one unit, and a page where they are at least half the rows keeps content order;
 //!   there, fewer than [`MIN_PROSE_ROWS`] of them need not hold short text. The lines of paragraphs
-//!   drawn whole and side by side count as rows of the page too ([`stacked_lines`]).
+//!   drawn whole and side by side count as rows of the page too ([`stacked_lines`]). Rows set far
+//!   apart are judged as a group: it ends at a row of one run, at a block that reads across, or at
+//!   a closely set block of three or more rows that does not, which is judged alone. Lists side by
+//!   side, every run opening with an item number or bullet, are not labels and values.
 //! - **Gutters.** A gutter is a vertical band at least [`GUTTER_EM`] wide that at most a fifth of
 //!   the lines cross ([`LOW_SHARE`]). A shorter column standing in such a band has a gutter on
 //!   each side of its own.
@@ -361,12 +364,14 @@ fn runs(row: &[Unit]) -> impl Iterator<Item = &[Unit]> {
 /// Whether `rows` are labels and values, whose content order already reads across: they are
 /// [`drawn_across`], and either the [`runs`] at one place in the row average no more than
 /// [`NARROW_CELL_CHARS`] characters, too short for a line of prose, or most rows open with a label
-/// ending in a colon.
+/// ending in a colon. Rows whose every run opens with an item number or bullet are lists side by
+/// side, not labels and values, however short their items.
 fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
     if !drawn_across(rows) {
         return false;
     }
     let mut labels = 0usize;
+    let mut listed = 0usize;
     // The characters and the number of the runs at each place in a row.
     let mut places: Vec<(usize, usize)> = Vec::new();
     for row in rows {
@@ -375,12 +380,20 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
             let shown = run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
             *place = (shown.fold(place.0, |n, e| n.saturating_add(e.chars)), place.1.saturating_add(1));
         }
+        let opens_listed = |run: &[Unit]| {
+            run.iter()
+                .flat_map(|p| &p.members)
+                .next()
+                .and_then(|&i| objects.get(i))
+                .is_some_and(|e| e.text.split_whitespace().next().is_some_and(is_marker))
+        };
+        listed = listed.saturating_add(usize::from(runs(row).count() >= 2 && runs(row).all(opens_listed)));
         // Any member of the first run may be the label: its value may stand closer than a gutter.
         let mut ends = runs(row).next().into_iter().flatten().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
         labels = labels.saturating_add(usize::from(ends.any(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
     }
     let short = |&(chars, cells): &(usize, usize)| cells.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(cells);
-    places.iter().any(short) || labels.saturating_mul(2) > rows.len()
+    (listed.saturating_mul(2) <= rows.len() && places.iter().any(short)) || labels.saturating_mul(2) > rows.len()
 }
 
 /// The size carrying the median character: the body text's em.
@@ -771,6 +784,18 @@ mod tests {
         };
         let items = |name: &str| (1..=6).flat_map(|n| ["-".to_string(), prose(name, n)]).collect::<Vec<_>>();
         assert_eq!(read(&(1..=6).map(row).collect::<String>()), [items("Left"), items("Right")].concat());
+    }
+
+    #[test]
+    fn numbered_lists_side_by_side_are_read_one_after_the_other_however_short_their_items() {
+        let list = |first: usize| -> Vec<String> { (first..first + 8).map(|n| format!("{n}. Goods line {n} for spring")).collect() };
+        let content: String = (0..8)
+            .map(|n| {
+                let y = 700.0 - 14.0 * n as f64;
+                [line("F1", 10.0, 72.0, y, &list(1)[n]), line("F1", 10.0, 330.0, y, &list(9)[n])].concat()
+            })
+            .collect();
+        assert_eq!(read(&content), [list(1), list(9)].concat());
     }
 
     #[test]
