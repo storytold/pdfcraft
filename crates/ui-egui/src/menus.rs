@@ -123,8 +123,8 @@ const FILE: &[&str] = &[
 /// File ▸ Create in Acrobat's groups: PDFs from a source, PDFs from several files, a blank page.
 const CREATE: &[&str] =
     &["create.file", "create.images", "create.clipboard", SEP, "page.combine", "create.multiple", "create.multiple_separate", SEP, "create.blank"];
-/// File ▸ Export in Acrobat's order: Word, PowerPoint, image and HTML; the other formats; the
-/// document's images.
+/// File ▸ Export in Acrobat's order: Word, OpenDocument Text, PowerPoint, image and HTML;
+/// the other formats; the document's images.
 const EXPORT: &[&str] =
     &["export.docx", "export.odt", "export.pptx", "export.image", "export.html", SEP, "export.rtf", "export.text", SEP, "export.all_images"];
 const PROTECT: &[&str] = &["protect.password", "protect.remove", "protect.unlock", SEP, "protect.properties"];
