@@ -67,6 +67,8 @@ fn sized(draft: &str, size: f64, as_range: bool) -> text::BlockStyle {
     let range = text::RangeStyle {
         range: 0..draft.len(),
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: Some(size),
         color: None,
