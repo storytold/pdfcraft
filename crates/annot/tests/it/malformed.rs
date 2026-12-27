@@ -987,6 +987,26 @@ fn a_locked_caret_behind_a_chained_reference_keeps_its_strikeout() {
     }
 }
 
+/// Foreign annotations may use the legacy /Border array instead of a /BS dictionary. Properties
+/// must report the drawn width, including a referenced array, while /BS still takes precedence.
+#[test]
+fn foreign_legacy_border_width_is_reported_in_comment_properties() {
+    let doc = open(&[
+        b"<< /Type /Catalog /Pages 2 0 R >>",
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R 5 0 R 6 0 R 7 0 R 8 0 R] >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 20 60 30] /Border [0 0 20] >>",
+        b"<< /Type /Annot /Subtype /Ink /Rect [10 20 60 30] /InkList [[10 20 60 30]] /Border 9 0 R >>",
+        b"<< /Type /Annot /Subtype /Circle /Rect [10 20 60 30] /Border [0 0 20] /BS << /W 3 >> >>",
+        b"<< /Type /Annot /Subtype /Line /Rect [10 20 60 30] /L [10 20 60 30] /Border [0 0 20] /BS << /S /S >> >>",
+        b"<< /Type /Annot /Subtype /Square /Rect [10 20 60 30] /Border [0 0 0] >>",
+        b"[0 0 7 [3 2]]",
+    ]);
+    for (index, expected) in [20.0, 7.0, 3.0, 1.0, 0.0].into_iter().enumerate() {
+        assert_eq!(props(&doc, 0, index).unwrap().width, Some(expected), "annotation {index}");
+    }
+}
+
 /// Read side, measured: a negative border width arriving from another tool is reported unchanged
 /// by the public API. Our own writer clamps negatives to 0 (`create.rs:47`, `create.rs:216`), and
 /// the helper `border_width_of` (`modify.rs:498-500`) does apply `.max(0.0)` — but the property
