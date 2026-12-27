@@ -247,3 +247,75 @@ fn a_password_answered_after_combine_opens_behind_the_combine_tab() {
     app.combine_paths(&egui::Context::default(), &[]);
     assert!(app.password_prompt.as_ref().unwrap().activate, "a tool's open keeps its focus");
 }
+
+/// #2541 review: files the file manager hands over keep the order they came in, not the sort a
+/// person picked in the list earlier.
+#[test]
+#[cfg(not(target_arch = "wasm32"))]
+fn files_from_the_file_manager_keep_their_arrival_order_over_a_chosen_sort() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-combine-order-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let paths: Vec<String> = ["b.pdf", "a.pdf"]
+        .iter()
+        .map(|n| {
+            let p = dir.join(n);
+            std::fs::write(&p, locked()).unwrap();
+            p.to_string_lossy().into_owned()
+        })
+        .collect();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.combine_tab.sort = Some((SortKey::Name, true));
+    app.combine_paths(&egui::Context::default(), &paths);
+    let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["b.pdf", "a.pdf"], "arrival order, not name order");
+    assert_eq!(app.combine_tab.sort, None);
+    // One undo takes the files out and brings the person's sort back.
+    let ctx = egui::Context::default();
+    app.combine_history_step(&ctx, true);
+    assert!(app.combine_draft.is_empty(), "one undo step for the hand-off");
+    assert_eq!(app.combine_tab.sort, Some((SortKey::Name, true)), "undo restores the chosen sort");
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+/// A file manager's hand-off reaches the window one file per batch; together they are one undo step,
+/// in the order they arrived, and the person's sort comes back with it.
+#[test]
+fn files_handed_over_in_separate_batches_are_one_undo_step() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-combine-batches-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let (intake, sender) = craft::platform::open::FileIntake::new(craft::host::Wake::none());
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.intake = intake;
+    app.combine_tab.sort = Some((SortKey::Name, true));
+    for name in ["c.pdf", "b.pdf", "a.pdf"] {
+        let path = dir.join(name);
+        std::fs::write(&path, locked()).unwrap();
+        sender.open_for(vec![path], "combine");
+    }
+    let ctx = egui::Context::default();
+    app.open_intake(&ctx);
+    let names: Vec<&str> = app.combine_draft.iter().map(|f| f.name.as_str()).collect();
+    assert_eq!(names, ["c.pdf", "b.pdf", "a.pdf"], "arrival order");
+    app.combine_history_step(&ctx, true);
+    assert!(app.combine_draft.is_empty(), "one undo takes the whole hand-off out");
+    assert_eq!(app.combine_tab.sort, Some((SortKey::Name, true)));
+    std::fs::remove_dir_all(&dir).ok();
+}
+
+#[test]
+fn whole_files_at_a_page_gap_keep_ranges_and_unsplittable_entries() {
+    use super::parts::moved_files;
+    let list = vec![part(1, 1, &[0, 1, 2, 3, 4]), part(2, 2, &[2, 0]), Part { id: 3, group: 3, pages: None }];
+    let mut next = 100;
+    let mut new_id = || {
+        let id = next;
+        next += 1;
+        id
+    };
+    let moved = moved_files(&list, &BTreeSet::from([2, 3]), 3, &mut new_id).unwrap();
+    let summary = |parts: &[Part]| parts.iter().map(|p| (p.group, p.pages.clone())).collect::<Vec<_>>();
+    assert_eq!(summary(&moved), [(1, Some(vec![0, 1, 2])), (2, Some(vec![2, 0])), (3, None), (1, Some(vec![3, 4]))]);
+    assert_eq!(moved[2].id, 3, "the unsplittable source retains its identity");
+    assert_eq!(moved_files(&list, &BTreeSet::from([2]), 5, &mut new_id), None, "dropping a whole file in its own position is not an edit");
+    assert_eq!(moved_files(&list, &BTreeSet::from([99]), 0, &mut new_id), None, "missing drag sources change nothing");
+}

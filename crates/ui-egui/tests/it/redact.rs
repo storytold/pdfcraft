@@ -46,7 +46,7 @@ fn harness_on_file(path: String, files: Arc<ScriptedFiles>) -> Harness<'static, 
 
 /// Answers the next pick with `path`.
 fn pick(files: &ScriptedFiles, path: &std::path::Path) {
-    files.queue(Picked::Paths(vec![path.to_owned()]));
+    files.queue(Picked::Saved { path: path.to_owned(), file_type: None });
 }
 
 /// The text of the newest notice card the main window shows.
@@ -63,6 +63,62 @@ fn at(h: &Harness<'static, PdfCraftApp>, x: f32, y: f32) -> Pos2 {
 fn marks(h: &Harness<'static, PdfCraftApp>) -> usize {
     let s = h.state();
     s.session.get(s.views[0].id).unwrap().redaction_marks()
+}
+
+#[test]
+fn redact_footer_keeps_room_for_both_actions_when_the_count_appears() {
+    use pdfcraft_ui_egui::i18n::{lang_from_tag, tr};
+
+    for tag in ["en", "th"] {
+        if tag == "th" && crate::support::skip_without_catalogs("Thai Redact footer") {
+            continue;
+        }
+        let lang = lang_from_tag(tag).unwrap();
+        let mut h = harness();
+        h.set_option("language", tag).unwrap();
+        h.run_steps(3);
+        assert!(h.execute("redact.mark"));
+        h.run_steps(3);
+        let buttons = |h: &Harness<'static, PdfCraftApp>| {
+            ["Clear all", "Redact all"].map(|label| h.get_by_role_and_label(Role::Button, tr(lang, label)).rect())
+        };
+        let before = buttons(&h);
+        assert!((before[0].top() - before[1].top()).abs() <= 1.0, "{tag}: buttons should fit on one line {before:?}");
+        for (n, width) in [(1, 272.0), (2, 193.0)] {
+            use craft::behavior::dock::{Action, Permissions};
+            use pdfcraft_ui_egui::side_panels::PanelId;
+
+            Arc::make_mut(&mut h.state_mut().dock).apply(Action::resize_column(PanelId::Tools, width), false, |_| Permissions::ALL).unwrap();
+            h.run_steps(3);
+            assert!(h.execute("redact.pages"));
+            h.run_steps(2);
+            h.get_by_label(tr(lang, "OK")).click();
+            h.run_steps(4);
+            assert_eq!(marks(&h), n);
+            let label = if n == 1 { tr(lang, "1 mark").to_owned() } else { tr(lang, "{n} marks").replace("{n}", "2") };
+            let count = h
+                .output()
+                .shapes
+                .iter()
+                .find_map(|paint| match &paint.shape {
+                    egui::Shape::Text(t) if t.galley.text() == label => {
+                        let rect = t.visual_bounding_rect();
+                        assert!(!t.galley.elided && paint.clip_rect.expand(1.0).contains_rect(rect), "clipped {label}: {rect:?}");
+                        Some(rect)
+                    }
+                    _ => None,
+                })
+                .unwrap_or_else(|| panic!("missing {label}"));
+            let after = buttons(&h);
+            assert!(!after[0].intersects(after[1]), "{tag}: overlapping buttons {after:?}");
+            let panel = egui::Rect::from_min_max(egui::Pos2::ZERO, egui::pos2(width, before[1].bottom() + 1.0));
+            assert!(panel.contains_rect(count), "{label} outside panel: {count:?}");
+            for (empty, marked) in before.into_iter().zip(after) {
+                assert!(panel.contains_rect(marked) && !marked.intersects(count), "{label} {count:?} vs {marked:?}");
+                assert!(marked.width() + 1.0 >= empty.width(), "{tag}: {empty:?} shrank to {marked:?}");
+            }
+        }
+    }
 }
 
 #[test]
@@ -298,6 +354,19 @@ fn undoing_delivered_redactions_asks_where() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// An Apply redactions run through `apply_edit` counts the step, as the Apply dialog's does.
+#[test]
+fn apply_edit_counts_an_apply_redactions_step() {
+    let mut h = harness();
+    h.execute("redact.pages");
+    h.run_steps(2);
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    let ctx_h = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::ApplyRedactions { pages: None }));
+    assert_eq!(h.state().views[0].redactions_applied, 1);
+}
+
 /// Once every Apply redactions step is delivered, Save writes in place again even though the web
 /// build keeps the steps counted for the `_Redacted` name.
 #[test]
@@ -384,10 +453,10 @@ fn undoing_saved_redactions_while_the_save_dialog_is_open_asks_again() {
     }
     assert_eq!(h.state().views[0].redactions_undone_after_save, 1);
     let elsewhere = dir.join("contract_restored.pdf");
-    assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
+    assert!(files.answer(Picked::Saved { path: copy.clone(), file_type: None }).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert_eq!(files.file(&copy).unwrap(), saved, "the first answer was discarded when redactions changed");
-    assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
+    assert!(files.answer(Picked::Saved { path: elsewhere.clone(), file_type: None }).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
     assert_eq!(files.file(&copy).unwrap(), saved, "the redacted copy is left as it was");
@@ -422,10 +491,10 @@ fn undoing_apply_redactions_while_the_save_dialog_is_open_asks_again() {
     h.execute("edit.undo");
     assert_eq!(h.state().views[0].redactions_applied, 0);
     let elsewhere = dir.join("contract_copy.pdf");
-    assert!(files.answer(Picked::Paths(vec![copy.clone()])).is_some(), "first Save dialog is open");
+    assert!(files.answer(Picked::Saved { path: copy.clone(), file_type: None }).is_some(), "first Save dialog is open");
     h.run_steps(3);
     assert!(files.file(&copy).is_none(), "the first answer was discarded when redactions were undone");
-    assert!(files.answer(Picked::Paths(vec![elsewhere.clone()])).is_some(), "Save asked again and waits for the user");
+    assert!(files.answer(Picked::Saved { path: elsewhere.clone(), file_type: None }).is_some(), "Save asked again and waits for the user");
     // The write runs on a worker: step until it has landed.
     crate::support::wait_until(&mut h, "the save to land", |_| files.file(&elsewhere).is_some());
     assert!(files.file(&copy).is_none(), "the unredacted content is not saved under the _Redacted name");
