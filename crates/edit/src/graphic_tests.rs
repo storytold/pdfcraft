@@ -1055,3 +1055,58 @@ fn many_curved_icons_and_rounded_boxes_stay_listed() {
     let rect = page_graphics(&doc, 0).unwrap()[1].rect;
     assert!(close(rect, [20.0, 130.0, 38.0, 148.0]), "{rect:?}");
 }
+
+#[test]
+fn detailed_curved_fills_do_not_use_up_the_page_budget() {
+    // Outlines of many small curves whose extremes fall inside a curve, so their bounds need
+    // the finer flattenings: comparing every edge with every other one ran out of work.
+    let k = 0.552_284_75;
+    let mut content = String::from("0 g\n");
+    for path in 0..30 {
+        for ring in 0..40 {
+            let (cx, cy, r) = (f64::from(ring) * 9.0 + 20.0, f64::from(ring) * 9.0 + f64::from(path) * 4.0 + 20.0, 4.0);
+            // A circle turned by 45 degrees.
+            let at = |x: f64, y: f64| {
+                let c = std::f64::consts::FRAC_1_SQRT_2;
+                format!("{:.4} {:.4}", cx + r * c * (x - y), cy + r * c * (x + y))
+            };
+            content.push_str(&format!("{} m\n", at(1.0, 0.0)));
+            for [a, b, end] in [
+                [(1.0, k), (k, 1.0), (0.0, 1.0)],
+                [(-k, 1.0), (-1.0, k), (-1.0, 0.0)],
+                [(-1.0, -k), (-k, -1.0), (0.0, -1.0)],
+                [(k, -1.0), (1.0, -k), (1.0, 0.0)],
+            ] {
+                content.push_str(&format!("{} {} {} c\n", at(a.0, a.1), at(b.0, b.1), at(end.0, end.1)));
+            }
+        }
+        content.push_str("f\n");
+    }
+    let doc = text_page(&content);
+    assert_eq!(page_graphics(&doc, 0).expect("the page's graphics are listed").len(), 30);
+}
+
+#[test]
+fn a_clip_that_cuts_nothing_does_not_stop_a_resize() {
+    // A rounded clip far larger than the artwork inside it.
+    let content = "q 10 100 m 10 10 300 10 300 100 c 300 390 l 10 390 l h W n \
+                   q 0 g 100 150 20 20 re f Q Q";
+    let mut doc = text_page(content);
+    resize_graphic(&mut doc, 0, 0, [100.0, 150.0, 140.0, 190.0]).expect("the clip holds both boxes");
+    assert_eq!(page_graphics(&doc, 0).unwrap()[0].rect, [100.0, 150.0, 140.0, 190.0]);
+    // A box that the same clip would cut is still refused.
+    let mut doc = text_page(content);
+    let err = resize_graphic(&mut doc, 0, 0, [100.0, 20.0, 140.0, 190.0]).unwrap_err().to_string();
+    assert!(err.contains("a clip on this page"), "{err}");
+}
+
+#[test]
+fn more_than_a_thousand_objects_move_together() {
+    let content: String = (0..1200).map(|i| format!("q {} {} 2 2 re f Q\n", 10 + (i % 60) * 5, 10 + (i / 60) * 5)).collect();
+    let mut doc = text_page(&content);
+    let targets: Vec<_> = editable_objects(&doc, 0).unwrap().iter().map(|o| o.target).collect();
+    assert_eq!(targets.len(), 1200);
+    let before = page_graphics(&doc, 0).unwrap();
+    move_objects(&mut doc, 0, &targets, [3.0, 4.0]).expect("every object moves");
+    assert_eq!(page_graphics(&doc, 0).unwrap()[1199].rect[0], before[1199].rect[0] + 3.0);
+}

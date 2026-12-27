@@ -75,7 +75,7 @@ pub fn copy_objects_with_layers(
     layers: &[(pdfcraft_cos::ObjRef, bool)],
 ) -> Result<CopiedObjects, EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
-        return Err(EditError::Invalid("select between 1 and 1000 objects to copy".into()));
+        return Err(EditError::Invalid("select between 1 and 10000 objects to copy".into()));
     }
     let mut inventory: BTreeMap<_, _> = editable_objects_with_layers(doc, page, layers)?.into_iter().map(|o| (o.target, o)).collect();
     let mut objects = Vec::with_capacity(targets.len());

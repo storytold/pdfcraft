@@ -164,6 +164,27 @@ impl PageGraphic {
         self.run_boxes.iter().map(|(_, painted)| *painted).collect()
     }
 
+    /// Whether every non-rectangular clip over this graphic's paths holds all of `area`.
+    fn clips_hold(&self, area: [f64; 4]) -> bool {
+        // Edges along the box's own sides do not cut it.
+        let inner = [area[0] + CLIP_SLACK, area[1] + CLIP_SLACK, area[2] - CLIP_SLACK, area[3] - CLIP_SLACK];
+        if inner[0] > inner[2] || inner[1] > inner[3] {
+            return false;
+        }
+        let centre = ((inner[0] + inner[2]) / 2.0, (inner[1] + inner[3]) / 2.0);
+        let mut work = 0;
+        self.run_clip_heads.iter().all(|head| {
+            let mut at = *head;
+            while let Some(shape) = at.and_then(|i| self.clip_shapes.get(i)) {
+                if work > MAX_CLIP_WORK || !shape.contains(centre, &mut work) || shape.edges.iter().any(|e| segment_meets_box(*e, inner)) {
+                    return false;
+                }
+                at = shape.parent;
+            }
+            true
+        })
+    }
+
     /// The boxes a resize fits: each painted member limited by a clip that moves with the
     /// graphic, while a fixed crop or clip still keeps the full painted bounds.
     pub(crate) fn resize_rects(&self) -> Vec<[f64; 4]> {
@@ -887,28 +908,10 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
             }
         }
     }
-    for i in 0..all_edges.len() {
-        let a = all_edges[i];
-        let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
-        let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
-        for b in &all_edges[i + 1..] {
-            *work += 1;
-            if *work > MAX_CLIP_WORK {
-                return None;
-            }
-            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
-                continue;
-            }
-            if let Some(y) = segment_intersection_y(a, *b)
-                && y > rect[1]
-                && y < rect[3]
-            {
-                ys.push(y);
-            }
-        }
-    }
+    crossing_heights(&mut all_edges, rect, &mut ys, work)?;
     ys.sort_by(|a, b| a.total_cmp(b));
     ys.dedup();
+    let mut sweeps: Vec<EdgeSweep> = shapes.iter().map(|shape| EdgeSweep::new(shape.edges)).collect();
     for band in ys.windows(2) {
         let (lo, hi) = (band[0], band[1]);
         if hi <= lo {
@@ -916,8 +919,8 @@ fn region_has_area(shapes: &[RegionShape<'_>], rect: [f64; 4], work: &mut usize)
         }
         let y = (lo + hi) / 2.0;
         let mut common = vec![(rect[0], rect[2])];
-        for shape in shapes {
-            let intervals = scanline_inside(shape.edges, shape.even_odd, y, rect, work)?;
+        for (shape, sweep) in shapes.iter().zip(&mut sweeps) {
+            let intervals = scanline_inside(sweep.at(shape.edges, y), shape.even_odd, y, rect, work)?;
             common = intersect_intervals(&common, &intervals);
             if common.is_empty() {
                 break;
@@ -1048,6 +1051,77 @@ fn visible_fill_bounds_for(
     }
 }
 
+/// The edges of one shape that a rising scanline can cross: an active edge list, so a band costs
+/// the edges at its height rather than every edge of a detailed outline. The active edges keep
+/// their order in the outline, so coincident crossings pair as they would over all of them.
+struct EdgeSweep {
+    /// Edge indices by ascending lower end.
+    pending: Vec<(f64, usize)>,
+    next: usize,
+    indices: Vec<usize>,
+    active: Vec<[f64; 4]>,
+}
+
+impl EdgeSweep {
+    fn new(edges: &[[f64; 4]]) -> Self {
+        let mut pending: Vec<(f64, usize)> = edges.iter().enumerate().map(|(i, e)| (e[1].min(e[3]), i)).collect();
+        pending.sort_by(|a, b| a.0.total_cmp(&b.0));
+        Self { pending, next: 0, indices: Vec::new(), active: Vec::new() }
+    }
+
+    /// The edges of `edges` (the ones given to `new`) crossing height `y`, which never falls.
+    fn at(&mut self, edges: &[[f64; 4]], y: f64) -> &[[f64; 4]] {
+        let held = self.indices.len();
+        self.indices.retain(|i| edges[*i][1].max(edges[*i][3]) > y);
+        let mut changed = held != self.indices.len();
+        while let Some(&(low, i)) = self.pending.get(self.next) {
+            if low > y {
+                break;
+            }
+            self.next += 1;
+            if edges[i][1].max(edges[i][3]) > y {
+                self.indices.push(i);
+                changed = true;
+            }
+        }
+        if changed {
+            self.indices.sort_unstable();
+            self.active.clear();
+            self.active.extend(self.indices.iter().map(|i| edges[*i]));
+        }
+        &self.active
+    }
+}
+
+/// Add to `ys` the heights where two edges cross inside `rect`, comparing only edges whose x ranges
+/// overlap. `None` past the work budget.
+fn crossing_heights(edges: &mut [[f64; 4]], rect: [f64; 4], ys: &mut Vec<f64>, work: &mut usize) -> Option<()> {
+    edges.sort_by(|a, b| a[0].min(a[2]).total_cmp(&b[0].min(b[2])));
+    for (i, &a) in edges.iter().enumerate() {
+        let ax1 = a[0].max(a[2]);
+        let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
+        for b in &edges[i + 1..] {
+            if b[0].min(b[2]) > ax1 {
+                break;
+            }
+            *work += 1;
+            if *work > MAX_CLIP_WORK {
+                return None;
+            }
+            if b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
+                continue;
+            }
+            if let Some(y) = segment_intersection_y(a, *b)
+                && y > rect[1]
+                && y < rect[3]
+            {
+                ys.push(y);
+            }
+        }
+    }
+    Some(())
+}
+
 /// The bounds of the filled region that the fill polygons and all active clips leave visible
 /// inside `rect`; `Some(None)` when nothing is visible, and `None` when the work budget cannot
 /// establish the bounds.
@@ -1111,32 +1185,14 @@ fn visible_fill_bounds(
             }
         }
     }
-    for i in 0..all_edges.len() {
-        let a = all_edges[i];
-        let (ax0, ax1) = (a[0].min(a[2]), a[0].max(a[2]));
-        let (ay0, ay1) = (a[1].min(a[3]), a[1].max(a[3]));
-        for b in &all_edges[i + 1..] {
-            *work += 1;
-            if *work > MAX_CLIP_WORK {
-                return None;
-            }
-            if b[0].max(b[2]) < ax0 || b[0].min(b[2]) > ax1 || b[1].max(b[3]) < ay0 || b[1].min(b[3]) > ay1 {
-                continue;
-            }
-            if let Some(y) = segment_intersection_y(a, *b)
-                && y > rect[1]
-                && y < rect[3]
-            {
-                ys.push(y);
-            }
-        }
-    }
+    crossing_heights(&mut all_edges, rect, &mut ys, work)?;
     ys.sort_by(|a, b| a.total_cmp(b));
     ys.dedup();
-    let intervals_at = |y: f64, work: &mut usize| -> Option<Vec<(f64, f64)>> {
+    let mut sweeps: Vec<EdgeSweep> = regions.iter().map(|shape| EdgeSweep::new(shape.edges)).collect();
+    let mut intervals_at = |y: f64, work: &mut usize| -> Option<Vec<(f64, f64)>> {
         let mut common = vec![(rect[0], rect[2])];
-        for shape in &regions {
-            let intervals = scanline_inside(shape.edges, shape.even_odd, y, rect, work)?;
+        for (shape, sweep) in regions.iter().zip(&mut sweeps) {
+            let intervals = scanline_inside(sweep.at(shape.edges, y), shape.even_odd, y, rect, work)?;
             common = intersect_intervals(&common, &intervals);
             if common.is_empty() {
                 break;
@@ -5020,7 +5076,12 @@ pub fn resize_graphic_with_layers(doc: &mut Document, page: usize, index: usize,
     }
     // A non-rectangular clip cuts the graphic to a region the scan knows only as "still visible",
     // not as bounds, so a resize cannot be checked against what the page will list.
-    if graphic.outline {
+    // One that holds the whole of the graphic and of the requested box cuts neither.
+    if graphic.outline
+        && !std::iter::once(graphic.resize_rects().into_iter().reduce(union).unwrap_or(graphic.rect))
+            .chain(intersection(rect, crop))
+            .all(|area| graphic.clips_hold(area))
+    {
         return Err(EditError::Invalid("a clip on this page limits the graphic's visible box, so it can't be resized".into()));
     }
     // The part of the requested box that lies on the page is what the page will list.

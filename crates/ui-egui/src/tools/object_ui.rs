@@ -382,7 +382,7 @@ pub(crate) fn select_all(view: &mut DocView, doc: &Document) {
         return;
     }
     match inventory {
-        Ok(objects) if objects.len() > MAX_MOVE_OBJECTS => session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into()),
+        Ok(objects) if objects.len() > MAX_MOVE_OBJECTS => session.objects.notice = Some(tl!("Select at most 10000 objects at a time.").into()),
         Ok(objects) => {
             session.objects.clear();
             if !objects.is_empty() {
@@ -454,7 +454,7 @@ pub(crate) fn modified_press_at(session: &mut PageSession, doc: &Document, info:
     } else if s.selected.len() < MAX_MOVE_OBJECTS {
         s.selected.push(object.clone());
     } else {
-        s.notice = Some(tl!("Select at most 1000 objects at a time.").into());
+        s.notice = Some(tl!("Select at most 10000 objects at a time.").into());
     }
     leave_single(session);
     session.pending_page = Some((page, None));
@@ -555,7 +555,7 @@ pub(crate) fn end_marquee(
     let items = objects.iter().filter(|_| sweeps).map(|o| (o.target, screen(&xf, info, page, o)));
     let targets = sweep.selection(items);
     if targets.len() > MAX_MOVE_OBJECTS {
-        session.objects.notice = Some(tl!("Select at most 1000 objects at a time.").into());
+        session.objects.notice = Some(tl!("Select at most 10000 objects at a time.").into());
         return;
     }
     let selected: Vec<EditableObject> = targets.iter().filter_map(|t| objects.iter().find(|o| o.target == *t).cloned()).collect();

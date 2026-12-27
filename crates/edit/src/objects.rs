@@ -12,7 +12,9 @@ use crate::{Content, EditError};
 mod clip;
 pub use clip::{CopiedObjects, copy_objects, copy_objects_with_layers, paste_objects, paste_objects_with_layers};
 
-pub const MAX_MOVE_OBJECTS: usize = 1_000;
+/// Everything a page can list can be selected and moved together: a move reads the page a fixed
+/// number of times, whatever the number of objects.
+pub const MAX_MOVE_OBJECTS: usize = MAX_PAGE_OBJECTS;
 const MAX_PAGE_OBJECTS: usize = 10_000;
 const MAX_COORDINATE: f64 = 1e9;
 const MAX_CONTENT_BYTES: usize = 128 * 1024 * 1024;
@@ -666,7 +668,7 @@ pub fn move_objects_with_layers(
     layers: &[(pdfcraft_cos::ObjRef, bool)],
 ) -> Result<Vec<(usize, Option<usize>)>, EditError> {
     if targets.is_empty() || targets.len() > MAX_MOVE_OBJECTS {
-        return Err(EditError::Invalid("select between 1 and 1000 objects to move".into()));
+        return Err(EditError::Invalid("select between 1 and 10000 objects to move".into()));
     }
     if !offset.iter().all(|v| v.is_finite() && v.abs() <= MAX_COORDINATE) || offset == [0.0, 0.0] {
         return Err(EditError::Invalid("the move must be finite and non-zero".into()));

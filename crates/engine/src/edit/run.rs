@@ -1133,8 +1133,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
             pdfcraft_edit::delete_graphic_with_layers(doc, *page, *index, &cx.layers)?;
         }
         Edit::DeletePageGraphics { page, indexes } => {
-            if indexes.is_empty() || indexes.len() > 1000 {
-                return Err(EditError::Invalid("select between 1 and 1000 graphics to delete".into()));
+            if indexes.is_empty() || indexes.len() > pdfcraft_edit::MAX_MOVE_OBJECTS {
+                return Err(EditError::Invalid("select between 1 and 10000 graphics to delete".into()));
             }
             pdfcraft_edit::delete_graphics_with_layers(doc, *page, indexes, &cx.layers)?;
         }
