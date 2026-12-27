@@ -167,6 +167,13 @@ fn growing_text_or_boxes_elsewhere_do_not_make_a_relative_radius_endless() {
     refused("a box growing around what a pattern fills", &pattern);
     let symbol = format!(r##"<symbol id="s">{}</symbol><use href="#s" width="900%"/>"##, circles("50%"));
     refused("a box growing on the use of a symbol", &symbol);
+    let clip = format!(r##"<clipPath id="c">{}</clipPath><svg width="900%"><rect width="1" height="1" clip-path="url(#c)"/></svg>"##, circles("50%"));
+    refused("a box growing around what a clip path clips", &clip);
+    let grown = format!(r#"{}<svg width="1em" height="1em">{}</svg>{}"#, r#"<g font-size="900%">"#.repeat(35), circles("50%"), "</g>".repeat(35));
+    refused("a box in em under growing text", &grown);
+    let copied = format!(r##"<g id="t"><svg width="1em" height="1em">{}</svg></g><use href="#t" font-size="900%"/>"##, circles("50%"));
+    refused("a box in em in what a growing use copies", &copied);
+    accepted("a box in em under plain text", &format!(r#"<svg width="1em" height="1em">{}</svg>"#, circles("50%")));
     let sheet = format!(r##"<style>g{{font-size:900%}}</style><g>{}</g>"##, circles("1em"));
     refused("text growing by a rule", &sheet);
 }

@@ -73,6 +73,8 @@ pub(super) struct Own<'a> {
     /// The element's own box sizes or font size are more than 100% of what they are relative to.
     box_grows: bool,
     text_grows: bool,
+    /// The box is written in `em` or `ex`, so it grows with the font size.
+    box_em: bool,
 }
 
 #[derive(Default)]
@@ -201,8 +203,14 @@ impl<'a> Facts<'a> {
             "points" => own.verts = own.verts.saturating_add(len(PointsParser::from(value).count())),
             "r" | "rx" | "ry" => own.radius(value),
             "font-size" | "font" => own.text_grows |= self.lengths(value),
-            "viewBox" => own.box_grows |= self.lengths(value),
-            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => own.box_grows |= self.lengths(value),
+            "viewBox" => {
+                own.box_em |= in_font_units(value);
+                own.box_grows |= self.lengths(value);
+            }
+            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => {
+                own.box_em |= in_font_units(value);
+                own.box_grows |= self.lengths(value);
+            }
             _ => {}
         }
     }
@@ -218,23 +226,27 @@ impl<'a> Facts<'a> {
             ids.filter_map(|id| self.by_id.get(id)).flatten().copied().collect()
         };
         let (of_uses, of_all) = (targets(true), targets(false));
-        // Per element: text grows, box grows, inside what a `use` copies, inside any target.
-        let mut state: HashMap<NodeId, [bool; 4]> = HashMap::new();
+        // Per element: text grows, box grows, inside what a `use` copies, inside any target, a box
+        // in font units at or above.
+        let mut state: HashMap<NodeId, [bool; 5]> = HashMap::new();
         let (mut use_text, mut refer_box) = (false, false);
         for node in xml.descendants().filter(Node::is_element) {
             let above = node.parent().and_then(|p| state.get(&p.id())).copied().unwrap_or_default();
             let own = self.own.get(&node.id());
             let text = above[0] || own.is_some_and(|o| o.text_grows);
-            let boxed = above[1] || own.is_some_and(|o| o.box_grows);
+            let em_box = above[4] || own.is_some_and(|o| o.box_em);
+            let boxed = above[1] || own.is_some_and(|o| o.box_grows || (o.box_em && text));
             if node.tag_name().name() == "use" {
                 use_text |= text;
             }
             if own.is_some_and(|o| !o.hrefs.is_empty() || !o.refs.is_empty()) {
                 refer_box |= boxed;
             }
-            state.insert(node.id(), [text, boxed, above[2] || of_uses.contains(&node.id()), above[3] || of_all.contains(&node.id())]);
+            state.insert(node.id(), [text, boxed, above[2] || of_uses.contains(&node.id()), above[3] || of_all.contains(&node.id()), em_box]);
         }
-        let seen = |[text, boxed, in_use, in_any]: [bool; 4]| (text || (in_use && use_text), boxed || (in_any && refer_box));
+        let seen = |[text, boxed, in_use, in_any, em_box]: [bool; 5]| {
+            (text || (in_use && use_text), boxed || (in_any && refer_box) || (in_use && use_text && em_box))
+        };
         state.into_iter().map(|(id, flags)| (id, seen(flags))).collect()
     }
 
@@ -312,6 +324,12 @@ fn path_vertices(d: &str) -> u64 {
 fn arc_vertices(r: f64) -> u64 {
     // A float cast saturates, and an endless radius is meant to.
     if r.is_finite() { ((12.0 * r).powf(1.0 / 6.0) as u64).saturating_add(4) } else { u64::MAX }
+}
+
+/// Whether any length in `value` is in `em` or `ex`.
+fn in_font_units(value: &str) -> bool {
+    let parts = value.split(|c: char| c.is_whitespace() || c == ',');
+    parts.filter_map(|p| Length::from_str(p).ok()).any(|l| matches!(l.unit, LengthUnit::Em | LengthUnit::Ex))
 }
 
 /// How many compound selectors `selector` joins, or more than that if it is longer than the
