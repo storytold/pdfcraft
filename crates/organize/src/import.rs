@@ -275,7 +275,8 @@ fn import_pages_copied(
     let root = pages_root(dst)?;
     let mut copier = Copier::new(src, HashMap::new(), HashMap::new());
     if into_itself {
-        copier.staying = existing.iter().map(|(r, _)| *r).collect();
+        // A destination may name a page by any accepted generation, as it does for copied pages.
+        copier.staying = existing.iter().flat_map(|(r, _)| std::iter::once(*r).chain(crate::separation::aliases(src, *r))).collect();
     }
     // Allocate every destination page first, so destinations between copied pages resolve.
     let targets: Vec<(ObjRef, ObjRef, Dict)> = src_pages

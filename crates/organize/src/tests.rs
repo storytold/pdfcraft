@@ -3476,6 +3476,38 @@ fn duplicate_pages_keeps_links_to_pages_not_copied() {
     assert_eq!(link_targets(&doc, 3), [Some(4), Some(4), Some(3), None]);
 }
 
+/// A page left uncopied may be named by another accepted generation than the page tree lists it
+/// under (its header says 1, the xref 0): the duplicated page's links to it, direct and named,
+/// still lead there.
+#[test]
+fn duplicate_pages_keeps_links_naming_a_page_by_another_accepted_generation() {
+    let b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Dests 6 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 7 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 300 150 330] /Dest [4 1 R /Fit] >>".into(),
+        "<< /Names [(target) [4 1 R /Fit]] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 250 150 280] /A << /S /GoTo /D (target) >> >>".into(),
+    ];
+    let mut bytes = build(&b, "/Root 1 0 R");
+    let at = bytes.windows(7).position(|w| w == b"\n4 0 ob").unwrap();
+    bytes[at + 3] = b'1';
+    let mut doc = open(bytes);
+    duplicate_pages(&mut doc, &[0], Some(2)).unwrap();
+    let doc = open(write_full(&doc, &SaveOptions::default()).unwrap());
+    let pages: Vec<ObjRef> = walk(&doc).unwrap().into_iter().map(|(r, _)| r).collect();
+    let annots = doc.get(pages[2]).as_dict().and_then(|d| d.get(b"Annots").cloned()).unwrap();
+    let annots = doc.resolve(&annots).as_array().cloned().unwrap();
+    assert_eq!(annots.len(), 2);
+    for (i, a) in annots.iter().enumerate() {
+        let a = doc.resolve(a).as_dict().cloned().unwrap();
+        let dest = a.get(b"Dest").cloned().or_else(|| a.get(b"A").and_then(|x| doc.resolve(x).as_dict().and_then(|ad| ad.get(b"D").cloned())));
+        let target = dest.and_then(|d| doc.resolve(&d).as_array().and_then(|arr| arr.first()?.as_ref()));
+        assert_eq!(target.map(|t| t.num), Some(pages[1].num), "link {i} of the copy keeps its destination");
+    }
+}
+
 #[test]
 fn replace_pages_swaps_content_but_keeps_annotations() {
     // Page 2 of the target gets an annotation; replacing its content keeps it.
