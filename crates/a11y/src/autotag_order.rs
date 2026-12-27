@@ -293,9 +293,17 @@ fn pieces(singles: Vec<Unit>, stacked: usize, whole: &[Unit], objects: &[Evidenc
 /// Moves `block` to `out` as one unit when it reads across, after judging the `spread` rows before
 /// it, and otherwise adds its rows to `loose` when there are enough to judge alone, else to `spread`.
 fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Evidence], out: &mut Vec<Unit>, loose: &mut Vec<Vec<Unit>>) {
-    if reads_across(block, objects) || tabular(block, objects) {
+    if reads_across(block, objects) {
         flush(spread, objects, out, loose);
         join(block, out);
+    } else if tabular(block, objects) {
+        // Only the rows from the first to the last of the table's: lines above or below it that
+        // are not its rows are judged on their own, so they are still read down their columns.
+        let (mut above, mut below) = beside_table(block);
+        settle(&mut above, spread, objects, out, loose);
+        flush(spread, objects, out, loose);
+        join(block, out);
+        settle(&mut below, spread, objects, out, loose);
     } else if block.len() >= MIN_CELL_ROWS {
         // Enough rows to be judged alone: they end the group of rows set apart, not join it.
         flush(spread, objects, out, loose);
@@ -303,6 +311,17 @@ fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Ev
     } else {
         spread.append(block);
     }
+}
+
+/// Takes from `block` the rows above its first row of [`MIN_TABLE_RUNS`] runs and below its last,
+/// and returns them: those above, then those below.
+fn beside_table(block: &mut Vec<Vec<Unit>>) -> (Vec<Vec<Unit>>, Vec<Vec<Unit>>) {
+    let wide = |row: &Vec<Unit>| runs(row).count() >= MIN_TABLE_RUNS;
+    let first = block.iter().position(wide).unwrap_or(0).min(block.len());
+    let end = block.iter().rposition(wide).map_or(block.len(), |i| i.saturating_add(1)).min(block.len());
+    let below = block.split_off(end);
+    let above = block.drain(..first).collect();
+    (above, below)
 }
 
 /// Judges the rows of blocks set too far apart to join as a group: they are one unit when together
@@ -335,8 +354,11 @@ fn wrapped_under(above: &mut [Unit], row: &[Unit]) -> bool {
     for piece in row.iter().skip(1) {
         under.absorb(piece.clone());
     }
-    let mut over = above.iter_mut().filter(|p| under.x0 < p.x1 && p.x0 < under.x1);
-    let (Some(cell), None) = (over.next(), over.next()) else { return false };
+    let beside = |p: &Unit| under.x0 < p.x1 && p.x0 < under.x1;
+    // Under one run, however many pieces of it, and under no other.
+    let mut over = above.chunk_by_mut(joined).filter(|run| run.iter().any(beside));
+    let (Some(run), None) = (over.next(), over.next()) else { return false };
+    let Some(cell) = run.iter_mut().find(|p| beside(p)) else { return false };
     if cell.low - under.high > ROW_GAP_EM * cell.size.max(under.size) {
         return false;
     }
@@ -399,7 +421,12 @@ fn drawn_across(rows: &[Vec<Unit>]) -> bool {
 /// The pieces of a line in runs, a new one after each gap of at least a gutter: a narrower gap is
 /// between words, not between a label and its value.
 fn runs(row: &[Unit]) -> impl Iterator<Item = &[Unit]> {
-    row.chunk_by(|a, b| b.x0 - a.x1 < GUTTER_EM * a.size.max(b.size))
+    row.chunk_by(joined)
+}
+
+/// Whether `b`, the next piece of a line after `a`, is in the same run.
+fn joined(a: &Unit, b: &Unit) -> bool {
+    b.x0 - a.x1 < GUTTER_EM * a.size.max(b.size)
 }
 
 /// Whether `rows` are labels and values, whose content order already reads across: they are
@@ -432,8 +459,10 @@ fn labelled_or_short(rows: &[&[Unit]], objects: &[Evidence]) -> bool {
         }
         // Any member of the first run may be the label: its value may stand closer than a gutter.
         let mut ends = runs(row).next().into_iter().flatten().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
-        // Or the colon opens the value: `Currency` then `: INR`.
-        let mut opens = runs(row).skip(1).filter_map(|run| run.first()?.members.first().and_then(|&i| objects.get(i)));
+        // Or the colon opens the value: `Currency` then `: INR`, in another run or set closer in
+        // the first, after its first object.
+        let mut opens =
+            runs(row).enumerate().flat_map(|(k, run)| run.iter().flat_map(|p| &p.members).skip(usize::from(k == 0))).filter_map(|&i| objects.get(i));
         let labelled = ends.any(|e| e.text.trim_end().ends_with(COLONS)) || opens.any(|e| e.text.trim_start().starts_with(COLONS));
         labels = labels.saturating_add(usize::from(labelled));
     }
@@ -905,6 +934,18 @@ mod tests {
     }
 
     #[test]
+    fn a_colon_opening_a_value_set_close_to_its_label_is_still_a_label() {
+        let row = |n: usize| {
+            let y = 720.0 - 14.0 * n as f64;
+            // Helvetica advances "Name" by 26.67, so the value 5 points on joins it as one piece.
+            let value = format!(": {}", prose("Left", n));
+            [line("F1", 10.0, 72.0, y, "Name"), line("F1", 10.0, 103.67, y, &value), line("F1", 10.0, 330.0, y, &prose("Right", n))].concat()
+        };
+        let expected: Vec<_> = (1..=6).flat_map(|n| ["Name".to_string(), format!(": {}", prose("Left", n)), prose("Right", n)]).collect();
+        assert_eq!(read(&(1..=6).map(row).collect::<String>()), expected);
+    }
+
+    #[test]
     fn a_raised_or_lowered_mark_is_read_inside_its_line() {
         let marked = |x: f64, y: f64| {
             [
@@ -1339,5 +1380,40 @@ mod tests {
             .collect();
         let names = |name: &str, count: usize| (1..=count).map(|n| text(name, n)).collect::<Vec<_>>();
         assert_eq!(read(&content), [names("West", 9), names("Mid", 8), names("East", 6)].concat());
+    }
+
+    #[test]
+    fn a_wrapped_line_under_a_cell_of_two_pieces_stays_in_that_cell() {
+        // The first cell is two pieces 9 points apart, under a gutter: one run. The table spans both
+        // columns of prose, so cells read down the page's columns would not be read with their rows.
+        let row = |n: usize| {
+            let y = 180.0 - 20.0 * n as f64;
+            let cells = [(72.0, format!("Cotton {n}")), (119.0, "twill".to_string()), (190.0, format!("Weave {n}")), (340.0, format!("Qty {n}0"))];
+            let wrapped = line("F1", 10.0, 72.0, y - 10.0, &format!("and heavy warp {n}"));
+            [cells.iter().map(|(x, text)| line("F1", 10.0, *x, y, text)).collect::<String>(), wrapped].concat()
+        };
+        let expected: Vec<_> = (0..8)
+            .flat_map(|n| [format!("Cotton {n}"), "twill".to_string(), format!("Weave {n}"), format!("Qty {n}0"), format!("and heavy warp {n}")])
+            .collect();
+        let content = [interleaved(36), (0..8).map(row).collect()].concat();
+        assert_eq!(read(&content), [column("Left", 36), column("Right", 36), expected].concat());
+    }
+
+    #[test]
+    fn prose_above_a_table_drawn_column_by_column_is_still_read_down_its_columns() {
+        // The table's rows are not drawn in turn, so only its own rows make it one: not the prose
+        // joined to them by their spacing.
+        let table = |x: f64, text: &dyn Fn(usize) -> String| {
+            (0..8).map(|n| (line("F1", 10.0, x, 594.0 - 14.0 * n as f64, &text(n)), text(n))).collect::<Vec<_>>()
+        };
+        let cells = [
+            table(72.0, &|n| format!("Item {}", char::from(b'A' + n as u8))),
+            table(125.0, &|n| format!("Cotton twill {n}")),
+            table(230.0, &|n| format!("Qty {n}0")),
+        ]
+        .concat();
+        let content = [interleaved(8), cells.iter().map(|c| c.0.as_str()).collect()].concat();
+        let expected = [column("Left", 8), cells.iter().map(|c| c.1.clone()).collect(), column("Right", 8)].concat();
+        assert_eq!(read(&content), expected);
     }
 }
