@@ -9,7 +9,7 @@
 //!   installed font is guaranteed to share;
 //! - a symbolic font without a standard encoding, and any font without one, use the
 //!   program's own built-in encoding, which leaves with the program;
-//! - a TrueType font not marked non-symbolic reaches glyphs through the program's `cmap` whatever its
+//! - a TrueType font not marked non-symbolic, or marked symbolic, reaches glyphs through the program's `cmap` whatever its
 //!   `/Encoding` says (§9.6.6.4);
 //! - a font whose `/Differences` names a glyph outside the standard Latin character set
 //!   (Annex D) has codes only its program can resolve;
@@ -99,7 +99,9 @@ impl Refusal {
             Self::Type3 => "a Type 3 font draws its glyphs with content in the file",
             Self::Composite => "a composite font reaches its glyphs by CID, which a substitute need not share",
             Self::SymbolicEncoding => "a symbolic font without a standard encoding uses the program's own encoding",
-            Self::SymbolicTrueType => "a TrueType font not marked non-symbolic draws through its program's own character map, whatever its /Encoding",
+            Self::SymbolicTrueType => {
+                "a TrueType font not marked non-symbolic, or marked symbolic, draws through its program's own character map, whatever its /Encoding"
+            }
             Self::ImplicitBaseEncoding => {
                 "it names no standard encoding, as /Encoding or its /BaseEncoding, so its codes start from the program's own"
             }
@@ -152,13 +154,27 @@ pub struct Plan {
     /// Requested names that, read as text, fit fonts whose names are different bytes (a name that
     /// is not UTF-8 reads as `U+FFFD` in its place). [`unembed`] refuses them before it changes anything.
     pub ambiguous: Vec<String>,
-    /// The stored size of the programs a full save drops, each counted once.
+    /// The stored size of the programs a full save drops, each counted once; 0 when the selection
+    /// is refused ([`Plan::applicable`]), since nothing is dropped then.
     pub bytes_freed: u64,
+    /// What `bytes_freed` would be if the selection were not refused.
+    pub candidate_bytes_freed: u64,
 }
 
 impl Plan {
-    /// How many fonts are unembedded.
+    /// Whether [`unembed`] can run on this selection: false when a requested name is ambiguous,
+    /// which refuses the whole selection.
+    pub fn applicable(&self) -> bool {
+        self.ambiguous.is_empty()
+    }
+
+    /// How many fonts are unembedded: 0 when the selection is refused.
     pub fn unembedded(&self) -> usize {
+        if self.applicable() { self.candidates() } else { 0 }
+    }
+
+    /// How many fonts are marked [`Outcome::Unembed`], whether or not the selection is refused.
+    pub fn candidates(&self) -> usize {
         self.fonts.iter().filter(|f| f.outcome == Outcome::Unembed).count()
     }
 }
@@ -546,7 +562,9 @@ fn build_within(doc: &Document, request: &Request, budget: usize) -> (Plan, Vec<
     let all: Vec<&str> = fonts.iter().map(|f| f.name.as_str()).collect();
     let unmatched = request.fonts.iter().flatten().filter(|n| !all.iter().any(|a| a == n || strip_subset_tag(a) == n.as_str())).cloned().collect();
     let ambiguous = ambiguous_names(doc, &c, request);
-    (Plan { fonts, unmatched, ambiguous, bytes_freed }, changes)
+    let candidate_bytes_freed = bytes_freed;
+    let bytes_freed = if ambiguous.is_empty() { bytes_freed } else { 0 };
+    (Plan { fonts, unmatched, ambiguous, bytes_freed, candidate_bytes_freed }, changes)
 }
 
 #[cfg(test)]

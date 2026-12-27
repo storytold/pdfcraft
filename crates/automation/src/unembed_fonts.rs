@@ -53,8 +53,11 @@ impl Automation {
         let loses: Vec<String> = if plan.unembedded() == 0 { Vec::new() } else { declared.collect() };
         let mut out = json!({
             "dry_run": dry_run,
+            "status": if plan.applicable() { "applicable" } else { "not-applicable" },
             "unembedded": plan.unembedded(),
             "bytes_freed": plan.bytes_freed,
+            "candidate_unembedded": plan.candidates(),
+            "candidate_bytes_freed": plan.candidate_bytes_freed,
             "unmatched": plan.unmatched,
             "ambiguous": plan.ambiguous,
             "fonts": fonts(&plan),

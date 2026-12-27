@@ -132,10 +132,9 @@ fn a_file_declaring_pdf_ua_is_told_unembedding_loses_it() {
     assert!(lost.iter().any(|l| l.as_str().is_some_and(|s| s.starts_with("PDF/UA"))), "PDF/UA is not reported as lost: {preview}");
 }
 
-/// Two fonts whose names differ in a byte that is not text read as one name: the tool lists the
-/// name as ambiguous in a dry run and refuses to apply it, changing nothing.
-#[test]
-fn a_name_two_fonts_share_as_text_is_listed_and_refused() {
+/// A page with the fixture's font `Bookish` and two more fonts whose names, `Foo\xFF` and `Foo\xFE`,
+/// read as one name as text. With `rename_original` the fixture's own font is the first of them.
+fn ambiguous_fixture(rename_original: bool) -> Vec<u8> {
     let mut doc = Document::open(std::sync::Arc::new(fixture())).unwrap();
     let pages = doc.get(doc.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
     let page = doc.get(pages).as_dict().unwrap().get(b"Kids").and_then(|k| k.as_array().and_then(|k| k[0].as_ref())).unwrap();
@@ -149,25 +148,38 @@ fn a_name_two_fonts_share_as_text_is_listed_and_refused() {
         doc.update_dict(f, |x| x.set(b"BaseFont".to_vec(), Object::Name(name.to_vec()))).unwrap();
         doc.update_dict(d, |x| x.set(b"FontName".to_vec(), Object::Name(name.to_vec()))).unwrap();
     };
-    let twin_descriptor = doc.add(Object::Dict(doc.get(descriptor).as_dict().unwrap().clone()));
-    let twin = doc.add(Object::Dict({
-        let mut d = doc.get(font).as_dict().unwrap().clone();
-        d.set(b"FontDescriptor".to_vec(), Object::Ref(twin_descriptor));
-        d
-    }));
-    rename(&mut doc, font, descriptor, b"Foo\xFF");
-    rename(&mut doc, twin, twin_descriptor, b"Foo\xFE");
-    doc.update_dict(page, |p| {
-        let mut res = p.get(b"Resources").and_then(Object::as_dict).unwrap().clone();
-        let mut fonts = res.get(b"Font").and_then(Object::as_dict).unwrap().clone();
-        fonts.set(b"F2".to_vec(), Object::Ref(twin));
-        res.set(b"Font".to_vec(), Object::Dict(fonts));
-        p.set(b"Resources".to_vec(), Object::Dict(res));
-    })
-    .unwrap();
+    let mut twins: Vec<(&[u8], &str)> = vec![(b"Foo\xFE", "F2")];
+    if rename_original {
+        rename(&mut doc, font, descriptor, b"Foo\xFF");
+    } else {
+        twins.insert(0, (b"Foo\xFF", "F3"));
+    }
+    for (name, key) in twins {
+        let twin_descriptor = doc.add(Object::Dict(doc.get(descriptor).as_dict().unwrap().clone()));
+        let twin = doc.add(Object::Dict({
+            let mut d = doc.get(font).as_dict().unwrap().clone();
+            d.set(b"FontDescriptor".to_vec(), Object::Ref(twin_descriptor));
+            d
+        }));
+        rename(&mut doc, twin, twin_descriptor, name);
+        doc.update_dict(page, |p| {
+            let mut res = p.get(b"Resources").and_then(Object::as_dict).unwrap().clone();
+            let mut fonts = res.get(b"Font").and_then(Object::as_dict).unwrap().clone();
+            fonts.set(key.as_bytes().to_vec(), Object::Ref(twin));
+            res.set(b"Font".to_vec(), Object::Dict(fonts));
+            p.set(b"Resources".to_vec(), Object::Dict(res));
+        })
+        .unwrap();
+    }
+    write_full(&doc, &SaveOptions::default()).unwrap()
+}
+
+/// Two fonts whose names differ in a byte that is not text read as one name: the tool lists the
+/// name as ambiguous in a dry run and refuses to apply it, changing nothing.
+#[test]
+fn a_name_two_fonts_share_as_text_is_listed_and_refused() {
     let dir = tempfile::tempdir().unwrap();
-    let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
-    std::fs::write(dir.path().join("two.pdf"), &bytes).unwrap();
+    std::fs::write(dir.path().join("two.pdf"), ambiguous_fixture(true)).unwrap();
     let mut a = Automation::new().with_root(dir.path()).unwrap();
     let id = call(&mut a, "doc_open", json!({ "path": "two.pdf" }))["doc"].as_u64().unwrap();
     let name = String::from_utf8_lossy(b"Foo\xFF").into_owned();
@@ -178,4 +190,34 @@ fn a_name_two_fonts_share_as_text_is_listed_and_refused() {
     assert!(matches!(applied, Err(ToolError::Failed(_))), "an ambiguous name must be refused: {applied:?}");
     let after = call(&mut a, "doc_unembed_fonts", json!({ "doc": id, "dry_run": true }));
     assert_eq!(after["unembedded"], 2, "the refused call changed a font: {after}");
+    assert_eq!(after["status"], "applicable", "{after}");
+}
+
+/// A selection of one valid font and one ambiguous name is refused whole, so its dry run says it
+/// is not applicable and reports no effect, keeping the fonts it would have changed apart.
+#[test]
+fn a_mixed_selection_reports_no_effect_when_the_ambiguous_name_refuses_it() {
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("mixed.pdf"), ambiguous_fixture(false)).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let id = call(&mut a, "doc_open", json!({ "path": "mixed.pdf" }))["doc"].as_u64().unwrap();
+    let name = String::from_utf8_lossy(b"Foo\xFF").into_owned();
+    let mixed = json!({ "doc": id, "fonts": ["Bookish", name] });
+
+    let mut dry = mixed.clone();
+    dry["dry_run"] = json!(true);
+    let preview = call(&mut a, "doc_unembed_fonts", dry);
+    assert_eq!(preview["status"], "not-applicable", "{preview}");
+    assert_eq!(preview["ambiguous"], json!([name]), "{preview}");
+    assert_eq!(preview["unembedded"], 0, "{preview}");
+    assert_eq!(preview["bytes_freed"], 0, "{preview}");
+    assert_eq!(preview["loses_conformance"], json!([]), "a refused selection loses no conformance: {preview}");
+    assert_eq!(preview["candidate_unembedded"], 3, "{preview}");
+    assert!(preview["candidate_bytes_freed"].as_u64().unwrap() > 0, "{preview}");
+
+    let applied = a.call("doc_unembed_fonts", &mixed);
+    assert!(matches!(applied, Err(ToolError::Failed(_))), "the mixed selection must be refused whole: {applied:?}");
+    let after = call(&mut a, "doc_unembed_fonts", json!({ "doc": id, "dry_run": true, "fonts": ["Bookish"] }));
+    assert_eq!(after["status"], "applicable", "{after}");
+    assert_eq!(after["unembedded"], 1, "the refused call changed the valid font: {after}");
 }

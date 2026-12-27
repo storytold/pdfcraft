@@ -392,6 +392,10 @@ fn a_name_two_fonts_share_as_text_changes_neither_font() {
     let both = Request { fonts: Some(vec![String::from_utf8_lossy(b"Foo\xFF").into_owned()]), keep_subset_tag: false };
     let preview = plan(&doc, &both);
     assert_eq!(preview.ambiguous, vec!["Foo\u{FFFD}".to_string()]);
+    assert!(!preview.applicable());
+    assert_eq!((preview.unembedded(), preview.bytes_freed), (0, 0), "a refused selection reports an effect");
+    assert_eq!(preview.candidates(), 2);
+    assert!(preview.candidate_bytes_freed > 0);
     assert!(matches!(unembed(&mut doc, &both), Err(OptimizeError::AmbiguousFontName(n)) if n == "Foo\u{FFFD}"));
     assert_eq!(saved(&doc), before, "a refused selection changed the document");
     assert!(dict(&doc, fa).contains(b"FontFile2") && dict(&doc, fb).contains(b"FontFile2"));
