@@ -60,6 +60,8 @@ const NARROW_CELL_CHARS: usize = 24;
 /// A column whose filled cells (at least [`MIN_ROWS`]) average this many words or more may be prose
 /// set beside a table, not cells.
 const SENTENCE_WORDS: f64 = 2.5;
+/// An item number is at most four characters in brackets with a full stop.
+const MAX_MARKER_PIECES: usize = 7;
 const MAX_COLUMNS: usize = 32;
 const MAX_ROWS: usize = 500;
 /// A first row whose gap to the second is this many times every other gap is set apart.
@@ -124,10 +126,19 @@ impl Chunk<'_> {
     /// Whether it is an item of a list with its bullet or number: `1. Bolt`, or `1.` and `Bolt`
     /// set close together.
     fn listed(&self) -> bool {
-        fn item<'t>(mut words: impl Iterator<Item = &'t str>) -> bool {
-            words.next().is_some_and(is_marker) && words.next().is_some()
-        }
-        item(self.text().split_whitespace()) || item(self.items.iter().flat_map(|i| i.text.split_whitespace()))
+        let text = self.text();
+        let mut words = text.split_whitespace();
+        (words.next().is_some_and(is_marker) && words.next().is_some()) || self.starts_with_marker()
+    }
+
+    /// Whether its first few text objects make up a bullet or an item number and others follow.
+    fn starts_with_marker(&self) -> bool {
+        let mut start = String::new();
+        let before_last = self.items.len().saturating_sub(1);
+        self.items.iter().take(before_last.min(MAX_MARKER_PIECES)).any(|item| {
+            start.push_str(item.text);
+            is_marker(&start)
+        })
     }
 
     /// Whether it is only a bullet or an item number, drawn whole or in pieces.
@@ -1251,6 +1262,7 @@ mod tests {
             refusal(page(&[700.0, 686.0, 672.0].into_iter().zip(rows).map(line).collect::<String>(), ""))
         };
         assert_eq!(lists(2.78), LISTS, "each number beside its item");
+        assert_eq!(lists(0.5), LISTS, "each number tight against its item");
         assert_eq!(lists(20.0), LISTS, "each number in a column of its own");
     }
 

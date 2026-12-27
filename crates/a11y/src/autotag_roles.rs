@@ -236,7 +236,7 @@ impl Shown {
     fn show(&mut self, state: &State, bytes: &[u8]) {
         let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
         let size = (state.size * c.hypot(d)).abs();
-        // Text of no size draws nothing, whatever its font.
+        // Text of no size draws nothing, whatever its font, so it is not text the object shows.
         if size <= 0.0 {
             return;
         }
