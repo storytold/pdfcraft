@@ -87,6 +87,8 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    /// Current unbound choices come from the widgets. They are never serialized as overrides.
+    pub unbound_radios: BTreeMap<String, String>,
 }
 
 impl Overrides {
@@ -121,10 +123,43 @@ fn acroform(doc: &Document) -> Option<(Option<pdfcraft_cos::ObjRef>, Dict)> {
     Some((o.as_ref(), d))
 }
 
+/// Generated radio parents are top-level fields. Read the current choice before
+/// rebuilding the script tree or replacing the widgets in a layout pass.
+fn live_radio_choices(doc: &Document, fields: &[Object]) -> BTreeMap<String, String> {
+    let mut choices = BTreeMap::new();
+    let mut remaining = MAX_LIVE_FORM_BYTES;
+    let mut steps = MAX_FIELD_STEPS;
+    for obj in fields.iter().take(MAX_FORM_NODES).filter_map(Object::as_ref) {
+        let field = doc.get(obj);
+        let Some(d) = field.as_dict() else { continue };
+        if !matches!(d.get(crate::pdf::UNBOUND_KEY), Some(Object::Bool(true))) {
+            continue;
+        }
+        let Some(som) = d.get(crate::pdf::SOM_KEY).and_then(Object::as_string) else { continue };
+        for key in [b"Kids".as_slice(), b"Opt"] {
+            if let Some(array) = d.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_array().map(Vec::len)) {
+                let Some(left) = steps.checked_sub(array) else { return choices };
+                steps = left;
+            }
+        }
+        let som = som.to_text();
+        let state = d.name(b"V").map(crate::data::name_text);
+        let datum = crate::FieldDatum { obj, name: String::new(), data: crate::FieldData::Radio(None) };
+        let value = crate::radio_dataset_value(doc, &datum, &state);
+        let Some(left) = remaining.checked_sub(value.len() + som.len()) else { break };
+        remaining = left;
+        choices.insert(som, value);
+    }
+    choices
+}
+
 /// The overrides the document carries.
 pub fn overrides(doc: &Document) -> Overrides {
     let mut out = Overrides::default();
     let Some((_, acro)) = acroform(doc) else { return out };
+    if let Some(fields) = acro.get(b"Fields").map(|o| doc.resolve(o)) {
+        out.unbound_radios = live_radio_choices(doc, fields.as_array().map_or(&[], Vec::as_slice));
+    }
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
     let Some(d) = o.as_dict() else { return out };
     for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access)] {
@@ -267,13 +302,13 @@ impl Walker<'_> {
     /// The live node of field `f`, child `index` of `parent_som`, with its scripts recorded. In an
     /// exclusion group (`radio` is the group's selected value) its value is its on value when picked,
     /// else empty; elsewhere it is its data value (as saved, as scripts read it) or its template default.
-    fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<&str>) -> FormNode {
+    fn field(&mut self, f: &Field, parent_som: &str, index: usize, radio: Option<(&str, usize)>) -> FormNode {
         let som = child_som(parent_som, f.common.name.as_deref().or(Some("field")), index);
         let data_value = self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty());
         let value = match (radio, data_value) {
             // A radio button's value is its on value when the group picked it.
-            (Some(selected), _) => {
-                let on = f.items.first().cloned().unwrap_or_default();
+            (Some((selected, position)), _) => {
+                let on = f.radio_item(position);
                 if selected == on { on } else { String::new() }
             }
             (None, Some(v)) => f.saved_value(&Walker::as_scripts_read(f, &v)),
@@ -406,7 +441,7 @@ impl Walker<'_> {
                 }
                 Node::ExclGroup(g) => {
                     let som = child_som(parent_som, g.common.name.as_deref().or(Some("group")), sib);
-                    let selected = g.selection(self.data, self.tpl, &som);
+                    let selected = g.selection(self.data, self.tpl, &som, Some(self.ov));
                     self.push_events(&som, &g.scripts, None, None, None);
                     let fields: Vec<Node> = g.fields.iter().map(|f| Node::Field(Box::new(f.clone()))).collect();
                     let fsibs = SomIndices::of(&fields);
@@ -415,7 +450,7 @@ impl Walker<'_> {
                         if !self.take() {
                             break;
                         }
-                        children.push(self.field(f, &som, fsibs.at(fi), Some(selected.as_deref().unwrap_or(""))));
+                        children.push(self.field(f, &som, fsibs.at(fi), Some((selected.as_deref().unwrap_or(""), fi))));
                     }
                     out.push(FormNode {
                         name: g.common.name.clone().unwrap_or_else(|| "group".into()),

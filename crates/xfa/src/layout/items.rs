@@ -94,6 +94,7 @@ pub enum WidgetKind {
         round: bool,
     },
     Radio {
+        unbound: bool,
         group: String,
         on: String,
         round: bool,

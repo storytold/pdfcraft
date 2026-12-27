@@ -9912,6 +9912,20 @@ fn xfa_data_import_on_a_static_form_replaces_every_value_and_pictures_reach_its_
 /// those of the button now on. All as one undo step. A text field's click script doesn't run when
 /// its value changes.
 #[test]
+fn unbound_radio_click_reaches_scripts_without_writing_the_datasets() {
+    let xml = pdfcraft_xfa::fixtures::toggle_template()
+        .replace(r#"<exclGroup name="answer" layout="lr-tb">"#, r#"<exclGroup name="answer" layout="lr-tb"><bind match="none"/>"#);
+    let mut s = Session::new();
+    let id = s.open("choice.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xml)), None).unwrap();
+    s.apply(id, Edit::SetFieldValue { name: "answer".into(), value: FieldValue::Radio(Some("N".into())) }).unwrap();
+    let log = s.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap();
+    assert!(log.value[0].contains("group change N;no change;"), "{:?}", log.value);
+    let doc = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let data = pdfcraft_xfa::parse_datasets(&pdfcraft_xfa::read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert!(data.text_at(&pdfcraft_xfa::som_to_path("form.page1.answer")).is_none());
+}
+
+#[test]
 fn xfa_check_box_and_radio_button_clicks_run_their_click_scripts() {
     let bytes = Arc::new(pdfcraft_xfa::fixtures::shell(&pdfcraft_xfa::fixtures::toggle_template()));
     let mut s = Session::new();

@@ -740,7 +740,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let mut by_path: HashMap<pdfcraft_xfa::DataPath, Vec<String>> = HashMap::new();
             for (som, name) in &by_som {
-                by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                if !self.ov.unbound_radios.contains_key(som) {
+                    by_path.entry(pdfcraft_xfa::data_path(self.tpl, som)).or_default().push(name.clone());
+                }
             }
             for names in by_path.values_mut() {
                 names.sort();
@@ -811,7 +813,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         // A bound non-interactive field draws its data as text, with no widget to update: a new
         // value there is drawn only by laying the form out again.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
-        let names = self.widgets_at(&path);
+        let unbound = self.ov.unbound_radios.contains_key(som);
+        let names = if unbound { self.by_som().get(som).cloned().into_iter().collect() } else { self.widgets_at(&path) };
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
@@ -854,7 +857,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        if unbound {
+            if changed {
+                self.ov.unbound_radios.insert(som.to_string(), text);
+                self.invalidate();
+            }
+        } else if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
             self.value_op(som, path, text);
             changed = true;
         }
@@ -986,6 +994,10 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(info) = infos.get(name) else { continue };
             if matches!(info.kind, pdfcraft_forms::FieldKind::PushButton | pdfcraft_forms::FieldKind::Signature) {
+                continue;
+            }
+            if let Some(choice) = self.ov.unbound_radios.get_mut(som) {
+                *choice = data_text(info);
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);

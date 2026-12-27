@@ -2101,12 +2101,23 @@ fn unbound_radio_groups_use_their_default_and_leave_data_alone() {
         let data = parse_datasets(&xml).unwrap();
         let live = form_tree(&tpl, Some(&data), &Overrides::default());
         assert_eq!(live.root.children[0].value, "yes");
+        for (items, expected) in [("", "1"), ("<items><text> yes </text></items>", " yes ")] {
+            let case =
+                xml.replace("<items><text>yes</text></items>", items).replace("<value><text>yes", &format!("<value><text>{}", expected.trim()));
+            let (case, _) = parse(&case).unwrap();
+            let live = form_tree(&case, Some(&data), &Overrides::default());
+            assert_eq!(live.root.children[0].value, expected);
+            assert_eq!(live.root.children[0].children[0].value, expected);
+        }
         let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
         render_into(&mut doc).unwrap();
         let mut fields = field_data(&doc);
         let group = fields.iter_mut().find(|f| f.name == "pick").unwrap();
         assert_eq!(group.data, FieldData::Radio(Some("yes".into())));
         group.data = FieldData::Radio(Some("no".into()));
+        doc.update_dict(group.obj, |d| d.set(b"V".to_vec(), Object::name("no"))).unwrap();
+        let live = form_tree(&tpl, Some(&data), &overrides(&doc));
+        assert_eq!(live.root.children[0].value, "no");
         fields.iter_mut().find(|f| f.name == "answer").unwrap().data = FieldData::Text("new".into());
         let imported = read_values(&doc, &fields);
         assert!(!imported.iter().any(|(name, _)| name == "pick"));
@@ -2114,6 +2125,8 @@ fn unbound_radio_groups_use_their_default_and_leave_data_alone() {
         let saved = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
         let path = som_to_path("form[0].pick[0]");
         assert_eq!(saved.text_at(&path), data.text_at(&path));
+        rerender(&mut doc, &tpl).unwrap();
+        assert_eq!(field_data(&doc).iter().find(|f| f.name == "pick").unwrap().data, FieldData::Radio(Some("no".into())));
         assert_eq!(saved.text_at(&som_to_path("form[0].answer[0]")), Some("new"));
     }
 }

@@ -589,14 +589,23 @@ pub struct ExclGroup {
 impl ExclGroup {
     /// The first button whose template value equals its on item, as for a reset.
     pub(crate) fn default_selection(&self) -> Option<String> {
-        self.fields.iter().find_map(|f| {
-            let on = f.items.first().map(|s| s.trim()).filter(|s| !s.is_empty())?;
-            (f.value.plain()?.trim() == on).then(|| on.to_string())
+        self.fields.iter().enumerate().find_map(|(i, f)| {
+            let on = f.radio_item(i);
+            (f.value.plain()?.trim() == on.trim()).then_some(on)
         })
     }
 
-    pub(crate) fn selection(&self, data: Option<&crate::data::DataNode>, tpl: &Template, som: &str) -> Option<String> {
+    pub(crate) fn selection(
+        &self,
+        data: Option<&crate::data::DataNode>,
+        tpl: &Template,
+        som: &str,
+        ov: Option<&crate::script::Overrides>,
+    ) -> Option<String> {
         if self.data_unbound {
+            if let Some(value) = ov.and_then(|o| o.unbound_radios.get(som)) {
+                return (!value.is_empty()).then(|| value.clone());
+            }
             return self.default_selection();
         }
         data.and_then(|d| d.text_at(&crate::data::data_path(tpl, som))).map(|t| t.trim().to_string()).filter(|t| !t.is_empty())
@@ -708,6 +717,11 @@ pub struct Field {
 }
 
 impl Field {
+    /// An item-less radio button uses its one-based position in the group.
+    pub(crate) fn radio_item(&self, index: usize) -> String {
+        self.items.first().filter(|s| !s.trim().is_empty()).cloned().unwrap_or_else(|| (index + 1).to_string())
+    }
+
     /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
     /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
     pub(crate) fn binds_data(&self) -> bool {

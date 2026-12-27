@@ -278,6 +278,8 @@ pub(crate) fn xfa_after_data_change(doc: &mut pdfcraft_cos::Document, cx: &mut E
             let empty = match f.kind {
                 K::Text => FieldValue::Text(String::new()),
                 K::CheckBox => FieldValue::Check(false),
+                // An unbound group is absent from every import by design.
+                K::Radio if doc.get(f.obj).as_dict().is_some_and(|d| d.contains(pdfcraft_xfa::pdf::UNBOUND_KEY)) => continue,
                 K::Radio => FieldValue::Radio(None),
                 K::Combo | K::List => FieldValue::Choice(Vec::new()),
                 K::PushButton | K::Signature => continue,

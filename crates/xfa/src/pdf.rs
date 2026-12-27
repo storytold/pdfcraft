@@ -29,6 +29,8 @@ pub use strip::{Stripped, XfaShape, existing_layout, strip, xfa_shape};
 
 /// Private key on generated fields: the template's SOM path, so data can be put back.
 pub const SOM_KEY: &[u8] = b"PCSom";
+/// An exclusion group whose value lives only in the form.
+pub const UNBOUND_KEY: &[u8] = b"PCUnbound";
 /// Private key on the AcroForm: what laying the form out produced, so a reopened file is not
 /// laid out again.
 pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
@@ -281,6 +283,9 @@ impl Emitter<'_> {
         g.set(b"Kids".to_vec(), Object::Array(Vec::new()));
         let group_som = w.som.rsplit_once('.').map(|(g, _)| g.to_string()).unwrap_or_else(|| w.som.clone());
         g.set(SOM_KEY.to_vec(), Object::String(PdfString::text(&group_som)));
+        if matches!(w.kind, WidgetKind::Radio { unbound: true, .. }) {
+            g.set(UNBOUND_KEY.to_vec(), Object::Bool(true));
+        }
         let p = self.doc.add(Object::Dict(g));
         self.radio_groups.insert(group.to_string(), (p, Vec::new()));
         self.fields.push(p);
