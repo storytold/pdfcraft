@@ -127,6 +127,15 @@ pub struct CommentClip {
     pub count: usize,
 }
 
+/// A later copy takes precedence over pages in Create. Keep picture data in one place.
+#[derive(Clone, Debug)]
+pub(crate) enum NewerCopy {
+    Text(String),
+    Image,
+    #[cfg(not(target_arch = "wasm32"))]
+    File,
+}
+
 /// Copied pages: their document's name and bytes (as it was when copied) and the pages.
 #[derive(Clone)]
 pub struct PageClip {
@@ -146,7 +155,7 @@ pub struct PageClip {
     /// rather than newer text.
     pub(crate) clipboard_marker: String,
     /// Newer text, image or picture file copied inside PdfCraft since these pages were copied.
-    pub(crate) superseded_by_clip: Option<crate::create_ui::Clip>,
+    pub(crate) superseded_by_clip: Option<NewerCopy>,
 }
 
 impl std::fmt::Debug for PageClip {

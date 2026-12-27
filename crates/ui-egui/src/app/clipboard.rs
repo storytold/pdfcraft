@@ -145,7 +145,7 @@ impl PdfCraftApp {
             match done.result {
                 CopyStep::Done(text) if wanted && !text.is_empty() => {
                     if let Some(clip) = &mut self.page_clipboard {
-                        clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+                        clip.superseded_by_clip = Some(crate::state::NewerCopy::Text(text.clone()));
                     }
                     self.put_text(&text);
                 }
@@ -516,7 +516,7 @@ impl PdfCraftApp {
             return false;
         }
         if let Some(clip) = &mut self.page_clipboard {
-            clip.superseded_by_clip = Some(crate::create_ui::Clip::Text(text.clone()));
+            clip.superseded_by_clip = Some(crate::state::NewerCopy::Text(text.clone()));
         }
         let html = self
             .views

@@ -385,6 +385,18 @@ fn is_copied_image_name(name: &str) -> bool {
     !stem.is_empty() && digits(index) && digits(page)
 }
 
+/// Once pixels replace a file on the clipboard, discard only that copy, best effort.
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_clipboard_file(dir: &std::path::Path, name: &str) {
+    if !is_copied_image_name(name) || name.contains(['/', '\\']) || !std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let path = dir.join(name);
+    if std::fs::symlink_metadata(&path).is_ok_and(|m| m.is_file()) {
+        let _ = std::fs::remove_file(path);
+    }
+}
+
 /// Makes `dir` (a real folder, not a link, owned by us and private to us on Unix), removes the
 /// earlier copies PdfCraft wrote there, and writes `bytes` as a new file `name`. Links are never
 /// followed and nothing else in the folder is touched.
@@ -444,6 +456,16 @@ impl PdfCraftApp {
         true
     }
 
+    pub(crate) fn discard_copied_file(&mut self) {
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some((name, _)) = &self.last_copied_file
+            && let Some(dir) = clipboard_dir()
+        {
+            remove_clipboard_file(&dir, name);
+        }
+        self.last_copied_file = None;
+    }
+
     /// Copy Image in Original Format: image `index` on `page` as a file on the clipboard (JPEG
     /// as stored in the PDF, otherwise PNG).
     pub(crate) fn copy_page_image_file(&mut self, page: usize, index: usize) {
@@ -479,7 +501,7 @@ impl PdfCraftApp {
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
         self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
         if let Some(clip) = &mut self.page_clipboard {
-            clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(files));
+            clip.superseded_by_clip = Some(crate::state::NewerCopy::File);
         }
         Ok(())
     }
@@ -512,6 +534,24 @@ mod tests {
         assert!(!is_copied_image_name("Report p1 img2.pdf"));
         assert!(!is_copied_image_name(" p1 img2.png"));
         assert!(!is_copied_image_name("Report px img2.png"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn copying_pixels_removes_only_the_previous_clipboard_file() {
+        let root = tempfile::tempdir().unwrap();
+        let dir = root.path().join("Clipboard");
+        let name = "Report p1 img1.png";
+        let path = write_clipboard_file(&dir, name, b"old").unwrap();
+        let other = dir.join("Other p1 img1.png");
+        let outside = root.path().join(name);
+        std::fs::write(&other, b"other").unwrap();
+        std::fs::write(&outside, b"outside").unwrap();
+        super::remove_clipboard_file(&dir, "../Report p1 img1.png");
+        super::remove_clipboard_file(&dir, name);
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(other).unwrap(), b"other");
+        assert_eq!(std::fs::read(outside).unwrap(), b"outside");
     }
 
     #[test]
