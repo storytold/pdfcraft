@@ -60,8 +60,10 @@ let layer = visible_text_layer(&placed, &plan);          // visible text: the ed
   is left alone), then the opt-in steps —
   orientation (90°/180°/270° from projection-profile banding), deskew (± 5°, shear-scored,
   below 0.1° is a no-op), denoise (3×3 median on a page with grain or salt-and-pepper noise;
-  on a clean one isolated one-pixel specks only, and none under 300 dpi, where a decimal point
-  can be one pixel) and binarization (Sauvola, window 8, k 0.34; a page already in black and
+  specks of one or two pixels on a page with a few all over it, or the median again under
+  100 dpi; on a clean one isolated
+  one-pixel specks only, and none under 300 dpi, where a decimal point can be one pixel)
+  and binarization (Sauvola, window 8, k 0.34; a page already in black and
   white, blended edges included, is left alone, and not enlarged for it, unless many of its
   strokes are so thin that the render left them no black pixel).
   Every geometric step composes one exact affine `InverseTransform`, and callers map every

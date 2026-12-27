@@ -1682,7 +1682,7 @@ pub fn tools() -> Vec<ToolDef> {
                     "force_ocr": { "type": "boolean", "description": "Read pages and files even when the skip options would leave them alone (default false)." },
                     "auto_rotate": { "type": "boolean", "description": "Turn pages scanned sideways or upside down upright before reading (default false)." },
                     "deskew": { "type": "boolean", "description": "Straighten skewed text lines before reading (default false)." },
-                    "denoise": { "type": "boolean", "description": "Remove scan noise before reading: a 3×3 median filter on a noisy page; on a clean one only specks of a single pixel, so thin strokes stay. Under 300 dpi, where a decimal point can be one pixel, a clean page keeps its specks; at 300 dpi or more a one-pixel point goes with them (default false)." },
+                    "denoise": { "type": "boolean", "description": "Remove scan noise before reading: a 3×3 median filter on a noisy page; on a page with a few specks all over, those of one or two pixels (under 100 dpi, the median too); on a clean one only specks of a single pixel, so thin strokes stay. Under 300 dpi, where a decimal point can be one pixel, a clean page keeps its specks; at 300 dpi or more a one-pixel point goes with them. From 100 dpi a speckled page also loses points of two pixels and the end pixels of strokes one pixel wide (default false)." },
                     "binarize": { "type": "boolean", "description": "Sauvola binarization: ink to black, paper to white; a page already in black and white, its edges blended or not, is left as it is (default false)." },
                 }),
                 &["doc"],

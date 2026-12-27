@@ -23,8 +23,9 @@ pub struct PreprocessOptions {
     pub auto_rotate: bool,
     /// Straighten skewed text lines.
     pub deskew: bool,
-    /// Remove scan noise: a 3×3 median filter on a noisy page, isolated specks only on a clean one
-    /// scanned at 300 dpi or more (under that, a full stop can be a single pixel, and stays).
+    /// Remove scan noise: a 3×3 median filter on a noisy page, specks of one or two pixels on a
+    /// page with a few all over it (under 100 dpi the median too), and on a clean one isolated
+    /// pixels only, at 300 dpi or more (under that, a full stop can be a single pixel, and stays).
     pub denoise: bool,
     /// Sauvola binarization (window 8, k 0.34); a page already in black and white, blended
     /// edges included, is left alone.
@@ -68,10 +69,20 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     let (w, h) = (current.width as usize, current.height as usize);
     let gray = if options.denoise || options.binarize { grayscale(&current) } else { Vec::new() };
     let options = PreprocessOptions { binarize: options.binarize && !is_bilevel(&gray, w, h), ..*options };
-    let median = options.denoise && is_noisy(&gray, w, h);
-    // Under 300 dpi a lone pixel can be a decimal point or the dot of an "i", so it stays.
-    if options.denoise && !median && dpi >= 300.0 {
-        current = median3(&current, |x, y| is_speck(&gray, w, h, x, y, 0));
+    let noisy = options.denoise && is_noisy(&gray, w, h);
+    let speckled = options.denoise && !noisy && is_speckled(&gray, w, h);
+    // Under 100 dpi whole letters are drawn in strokes of one pixel, and taking two-pixel specks
+    // eats them: a speckled page gets the median there. The limit is 99 because a 100 dpi scan
+    // measures a little less when its page box was rounded up to whole points.
+    let median = noisy || (speckled && dpi < 99.0);
+    if options.denoise && !median {
+        // On a page speckled all over, specks of two pixels go as well, and with them the end
+        // pixels of strokes one pixel wide. On any other page under 300 dpi a lone pixel can be a
+        // decimal point or the dot of an "i", so it stays.
+        let alike = if speckled { Some(1) } else { (dpi >= 300.0).then_some(0) };
+        if let Some(alike) = alike {
+            current = median3(&current, |x, y| is_speck(&gray, w, h, x, y, alike));
+        }
     }
     drop(gray);
     // (a) DPI normalization: for the steps below, a scan under 300 dpi is enlarged by 300/src so
@@ -100,7 +111,7 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
         current = straightened;
         inverse = compose(&inverse, &back);
     }
-    // (d) Denoise: 3×3 median with edge clamping (opt-in; dimensions never change). A clean
+    // (d) Denoise: 3×3 median with edge clamping (opt-in; dimensions never change). Any other
     // page lost at most its specks, above: a median erases strokes one pixel wide.
     if median {
         current = median3(&current, |_, _| true);
@@ -507,6 +518,52 @@ fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
     }
     let specks = |alike: usize| (0..h).map(|y| (0..w).filter(|&x| is_speck(gray, w, h, x, y, alike)).count()).sum::<usize>();
     specks(0) * 100 >= gray.len() * 3 || specks(1) * 100 >= gray.len() * 7
+}
+
+/// Whether specks too few for [`is_noisy`] are spread all over the page, as dust on a scan is.
+///
+/// Counting them is not enough: small type full of decimal points has more lone pixels than a
+/// lightly speckled page. But points stay with the type, and dust also falls on the bare paper. So
+/// the page is cut into squares of 32 pixels, those with more strokes than specks are left out,
+/// and three in four of the others must hold specks. Specks on one pixel in 700 give about that.
+/// Fewer than 8 such squares, a small crop for instance, prove nothing. Nor do the dots of dotted
+/// lines and screens ([`in_line`]): a square counts when at least one speck in six is not one.
+fn is_speckled(gray: &[u8], w: usize, h: usize) -> bool {
+    const SIDE: usize = 32;
+    let grey = |x: usize, y: usize| gray.get(y * w + x).copied().unwrap_or(255);
+    let lone: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| is_speck(gray, w, h, x, y, 0))).collect();
+    let (mut bare, mut speckled) = (0usize, 0usize);
+    for top in (0..h).step_by(SIDE) {
+        for left in (0..w).step_by(SIDE) {
+            let square = || (top..(top + SIDE).min(h)).flat_map(move |y| (left..(left + SIDE).min(w)).map(move |x| (x, y)));
+            let paper = square().map(|(x, y)| grey(x, y)).max().unwrap_or(255);
+            let is_ink = |&(x, y): &(usize, usize)| paper - grey(x, y) >= 64;
+            let is_lone = |&(x, y): &(usize, usize)| lone.get(y * w + x) == Some(&true);
+            let ink = square().filter(is_ink).count();
+            let specks = square().filter(is_ink).filter(is_lone).count();
+            if specks * 2 >= ink {
+                bare += 1;
+                let dust = square().filter(is_ink).filter(is_lone).filter(|&(x, y)| !in_line(&lone, w, x, y)).count();
+                speckled += usize::from(specks > 0 && dust * 6 >= specks);
+            }
+        }
+    }
+    speckled >= 8 && speckled * 4 >= bare * 3
+}
+
+/// Whether the lone pixel at `x`, `y` is a dot of a dotted line or a screen: another one lies
+/// within 10 pixels, and one more just as far on the opposite side, give or take a pixel, since the
+/// dots of a slanted or curved line are not evenly spaced.
+fn in_line(lone: &[bool], w: usize, x: usize, y: usize) -> bool {
+    const REACH: isize = 10;
+    let at = |dx: isize, dy: isize| match (x.checked_add_signed(dx), y.checked_add_signed(dy)) {
+        (Some(nx), Some(ny)) => nx < w && lone.get(ny * w + nx) == Some(&true),
+        _ => false,
+    };
+    let offsets = (-REACH..=REACH).flat_map(|dy| (-REACH..=REACH).map(move |dx| (dx, dy)));
+    offsets
+        .filter(|&offset| offset != (0, 0))
+        .any(|(dx, dy)| at(dx, dy) && [(0, 0), (1, 0), (-1, 0), (0, 1), (0, -1)].iter().any(|(ex, ey)| at(ex - dx, ey - dy)))
 }
 
 /// Whether the pixel at `x`, `y` is a speck: darker than its neighbours, or lighter than them, by
@@ -1031,6 +1088,100 @@ mod tests {
         let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
         assert_eq!(p.image.width, 90);
         assert!(p.image.byte(40.0, 58.0, 0) < 128, "the point is still dark");
+    }
+
+    /// The same point in a small crop, away from its digits, is not a speckled page either.
+    #[test]
+    fn denoise_keeps_a_one_pixel_point_in_a_small_low_dpi_crop() {
+        let mut src = white(64, 32);
+        fill(&mut src, 20, 8, 2, 12);
+        fill(&mut src, 40, 19, 1, 1);
+        let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(p.image.byte(121.0, 58.0, 0) < 128, "the point is still dark");
+    }
+
+    /// A few points far from any stroke do not make a clean page under 300 dpi a speckled one.
+    #[test]
+    fn denoise_keeps_a_few_scattered_points_on_a_low_dpi_scan() {
+        let mut src = white(200, 240);
+        let points = || (0..12u32).map(|i| (10 + i * 53 % 180, 15 + i * 18));
+        for (x, y) in points() {
+            fill(&mut src, x, y, 1, 1);
+        }
+        let p = preprocess(src, 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(points().all(|(x, y)| p.image.byte(f64::from(x * 3 + 1), f64::from(y * 3 + 1), 0) < 128));
+    }
+
+    /// A clean table ruled all over in dotted lines, straight or on a slant, is only enlarged.
+    #[test]
+    fn denoise_leaves_a_table_in_dotted_lines_alone_on_a_low_dpi_scan() {
+        for slant in [0, 1] {
+            let mut src = white(320, 400);
+            for along in (0..300u32).step_by(4) {
+                for across in (20..380u32).step_by(20) {
+                    fill(&mut src, 10 + along, across + slant * along / 20, 1, 1);
+                }
+            }
+            for y in (28..380).step_by(60) {
+                for x in (30..90).step_by(6) {
+                    fill(&mut src, x, y, 1, 8); // letters
+                    fill(&mut src, x, y + 4, 3, 1);
+                }
+            }
+            let p = preprocess(src.clone(), 100.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(p.image.rgba == resize_bilinear(&src, 3.0).unwrap().rgba, "slant: {slant}");
+        }
+    }
+
+    /// A black-and-white scan under 300 dpi with a few specks all over loses them, touching ones
+    /// included, and keeps a stroke one pixel wide but for the pixel at each end.
+    #[test]
+    fn denoise_clears_a_lightly_speckled_low_dpi_scan() {
+        for per_mille in [3, 10] {
+            let mut src = white(200, 240);
+            fill(&mut src, 20, 10, 160, 1);
+            let mut seed = 7u64;
+            for y in 20..240 {
+                for x in 0..200 {
+                    seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                    if (seed >> 33) % 1000 < per_mille {
+                        fill(&mut src, x, y, 1, 1);
+                    }
+                }
+            }
+            // Dark pixels under the stroke.
+            let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 200.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            assert!(dark(&p.image, 30) * 10 < dark(&src, 20), "{per_mille}: {} from {}", dark(&p.image, 30), dark(&src, 20));
+            // The stroke is 30..270 once enlarged.
+            assert!((32..268).all(|x| p.image.byte(f64::from(x), 15.0, 0) < 128), "{per_mille}: the stroke is unbroken");
+        }
+    }
+
+    /// Under 100 dpi a lightly speckled page keeps the ends of strokes one pixel wide, which taking
+    /// its specks would eat. A 100 dpi scan whose page box was rounded up still loses its specks.
+    #[test]
+    fn denoise_keeps_the_ends_of_thin_strokes_on_a_speckled_72_dpi_scan() {
+        let mut src = white(200, 240);
+        for x in (20..180).step_by(10) {
+            fill(&mut src, x, 6, 1, 8);
+        }
+        let mut seed = 7u64;
+        for y in 20..240 {
+            for x in 0..200 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                if (seed >> 33) % 1000 < 3 {
+                    fill(&mut src, x, y, 1, 1);
+                }
+            }
+        }
+        let read = |dpi: f32| preprocess(src.clone(), dpi, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap().image;
+        let low = read(72.0);
+        // The middle of a source pixel once enlarged.
+        let mid = |i: u32| ((f64::from(i) + 0.5) * 300.0 / 72.0).floor();
+        assert!((20..180).step_by(10).all(|x| low.byte(mid(x), mid(6), 0) < 128 && low.byte(mid(x), mid(13), 0) < 128));
+        let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+        assert!(dark(&read(99.9), 60) * 10 < dark(&src, 20));
     }
 
     /// 300 dpi short by a rounding error is still 300 dpi: specks go and nothing is enlarged.
