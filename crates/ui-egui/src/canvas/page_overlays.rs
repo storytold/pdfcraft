@@ -521,10 +521,13 @@ pub(crate) struct PageOverlays<'a> {
     /// the theme, since they are drawn on the page.
     #[prop]
     paper: Color32,
-    /// Where the pointer is over the view, if anywhere: a 3D model's title and notice show only while it is over the
-    /// model, so they never hide a poster's artwork otherwise.
+    /// Where the reader points at the pages, if anywhere (see `model_pointer`): a 3D model's title and notice show only
+    /// while it is over the model's visible part, so they never hide a poster's artwork otherwise.
     #[prop]
     pointer: Option<egui::Pos2>,
+    /// The part of the screen that shows pages: a 3D model's mark stays inside it.
+    #[prop]
+    view: Rect,
 }
 
 impl<'a> PageOverlays<'a> {
@@ -553,6 +556,7 @@ impl<'a> PageOverlays<'a> {
             picked: None,
             paper: Color32::WHITE,
             pointer: None,
+            view: Rect::EVERYTHING,
         }
     }
 }
@@ -669,7 +673,8 @@ impl PageOverlays<'_> {
 
     /// Marks each 3D model on the page, so a page whose only content is a model (as SOLIDWORKS writes them, with a
     /// blank poster) doesn't look empty: an outline always, and, while the pointer is over the model, what it holds
-    /// and that it can't be shown. The text waits for the pointer because the poster may be artwork it would cover.
+    /// and that it can't be shown. The text waits for the pointer because the poster may be artwork it would cover, and
+    /// it is laid out in the part of the model that shows, so a page or view edge never cuts it.
     /// Its colours follow the page's paper, not the theme: they are data drawn on the page.
     fn paint_models_3d(&self, draw: &Draw<'_>) {
         let (accent, note) = model_mark_colours(self.paper);
@@ -679,13 +684,17 @@ impl PageOverlays<'_> {
             if !rect.is_finite() {
                 continue;
             }
-            // A model's box can reach past the crop box: nothing is drawn off the page.
-            draw.clipped(rect.intersect(self.xf.rect), |draw| {
+            // A model's box can reach past the crop box or the view: nothing is drawn off the page or outside the view.
+            let visible = rect.intersect(self.xf.rect).intersect(self.view);
+            if !visible.is_positive() {
+                continue;
+            }
+            draw.clipped(visible, |draw| {
                 let outline = PaintShape::Rect(rect, CornerRadius::same(2));
                 draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
                 // Too small for text, or the pointer is elsewhere (the poster stays uncovered): the outline alone
                 // says where the model is.
-                if rect.width() < 120.0 || rect.height() < 48.0 || !self.pointer.is_some_and(|p| rect.contains(p)) {
+                if visible.width() < 120.0 || visible.height() < 48.0 || !self.pointer.is_some_and(|p| visible.contains(p)) {
                     return;
                 }
                 let title = match model.format {
@@ -694,8 +703,8 @@ impl PageOverlays<'_> {
                     pdfcraft_render::Format3d::Unknown => tl!("3D model"),
                 };
                 let notice = tl!("PdfCraft can't show 3D models yet");
-                // Two centred lines, each elided to the outline's width rather than cut.
-                let line = rect.shrink2(Vec2::new(4.0, 0.0));
+                // Two centred lines, each elided to the visible part's width rather than cut.
+                let line = visible.shrink2(Vec2::new(4.0, 0.0));
                 let mid = line.center().y;
                 let upper = Rect::from_min_max(pos2(line.left(), mid - 24.0), pos2(line.right(), mid));
                 let lower = Rect::from_min_max(pos2(line.left(), mid), pos2(line.right(), mid + 24.0));
