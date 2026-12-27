@@ -804,7 +804,10 @@ impl DocView {
         let continuous = self.view.continuous;
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
+        // Only a reload or a save answers the notice that the file changed on disk.
+        let disk_changed = self.disk_changed;
         self.document_replaced(ctx, info);
+        self.disk_changed = disk_changed;
         self.view.continuous = continuous;
         self.imported_image_baseline = baseline;
         self.set_redaction_state(redactions);
