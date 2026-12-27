@@ -7434,13 +7434,13 @@ fn redacting_outside_a_box_past_the_reach_on_a_huge_page_keeps_the_box_through_t
     let dir = temp.path();
     // A crop box far larger than the strips' usual reach, with the kept box at x = 40000: the
     // strips beside it end at the kept box, not at the reach, so its word stays.
-    let content = "BT /F1 12 Tf 40000 100 Td (KEEPME) Tj ET BT /F1 12 Tf 60 100 Td (LEFTOUT) Tj ET \
-                   BT /F1 12 Tf 900000 100 Td (RIGHTOUT) Tj ET BT /F1 12 Tf 2000000 100 Td (PASTCROP) Tj ET";
+    let content = "BT /F1 12 Tf 40000 100000 Td (KEEPME) Tj ET BT /F1 12 Tf 60 100000 Td (LEFTOUT) Tj ET \
+                   BT /F1 12 Tf 180000 100000 Td (RIGHTOUT) Tj ET BT /F1 12 Tf 400000 100000 Td (PASTCROP) Tj ET";
     let stream = format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
     let bytes = pdf_of(&[
         "<< /Type /Catalog /Pages 2 0 R >>",
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
-        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000 1000000] /CropBox [0 0 1000000 1000000] \
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200000 200000] /CropBox [0 0 200000 200000] \
          /Contents 5 0 R /Resources << /Font << /F1 4 0 R >> >> >>",
         "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>",
         &stream,
@@ -7448,9 +7448,10 @@ fn redacting_outside_a_box_past_the_reach_on_a_huge_page_keeps_the_box_through_t
     std::fs::write(dir.join("source.pdf"), bytes).unwrap();
     let mut a = auto(dir);
     let doc = ok(&mut a, "doc_open", json!({ "path": "source.pdf" }))["doc"].as_u64().unwrap();
-    // View y runs down from the top of the 1000000-point crop: view [39990 999870 40100 999910]
-    // is user [39990 90 40100 130].
-    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [39990, 999870, 40100, 999910], "outside": true }));
+    // View y runs down from the top of the 200000-point crop: view [39990 99500 40100 100500] is
+    // the same box in user space. The strips beside it are 1000 points tall, so the drawing the
+    // apply checks them in, at most 4096 pixels long, has whole pixels in them.
+    ok(&mut a, "redact_mark", json!({ "doc": doc, "page": 1, "rect": [39990, 99500, 40100, 100500], "outside": true }));
     ok(&mut a, "redact_apply", json!({ "doc": doc }));
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "redacted.pdf", "full": true }));
     let drawn = first_page_drawn(&dir.join("redacted.pdf"));

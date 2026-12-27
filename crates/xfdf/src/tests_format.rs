@@ -230,6 +230,21 @@ fn an_outside_mark_with_an_indirect_kept_box_keeps_it_through_xfdf() {
     assert_eq!(named(&dst, "out").get(pdfcraft_annot::REDACT_KEEP_KEY), Some(&Object::Array(vec![])));
 }
 
+/// A copied mark whose own keys together are longer than import reads still carries its kept box.
+#[test]
+fn a_copied_outside_mark_with_oversized_keys_keeps_its_kept_box() {
+    let mut src = pages(1);
+    let mut mark = outside_mark([100.0, 90.0, 200.0, 130.0]);
+    mark.set(b"PCNote".to_vec(), Object::String(pdfcraft_cos::PdfString::literal(vec![b'x'; 64 * 1024])));
+    put(&mut src, mark);
+    let xml = export_xfdf_comments(&src, &[(0, 0)], "src.pdf");
+    let mut dst = pages(1);
+    import_comments(&mut dst, &xml, None, Some("copy"), Some([10.0, 20.0])).unwrap();
+    let d = named(&dst, "copy-1");
+    assert!(!d.contains(b"PCNote"), "the long key is what goes");
+    assert_eq!(f64s(&dst, d.get(pdfcraft_annot::REDACT_KEEP_KEY)), vec![110.0, 110.0, 210.0, 150.0]);
+}
+
 #[test]
 fn a_pasted_outside_mark_moves_its_kept_box_with_its_strips() {
     let mut src = pages(1);
