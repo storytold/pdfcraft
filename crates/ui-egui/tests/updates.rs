@@ -495,6 +495,14 @@ fn open_dialog(h: &mut Harness<'static, PdfCraftApp>, fake: &Fake) {
         }
         std::thread::sleep(std::time::Duration::from_millis(10));
     }
+    // The check is counted before its answer is delivered: wait until the dialog has taken the answer in.
+    for _ in 0..200 {
+        h.run_steps(2);
+        if h.query_by_label_contains("Checking for a newer version").is_none() {
+            break;
+        }
+        std::thread::sleep(std::time::Duration::from_millis(10));
+    }
     h.run_steps(4);
 }
 
