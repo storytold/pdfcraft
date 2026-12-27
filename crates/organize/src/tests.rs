@@ -2657,6 +2657,269 @@ fn deleting_pages_keeps_the_label_ranges_on_their_pages() {
     }
 }
 
+/// Six pages labelled "i, ii", "1, 2, 3", "A-1".
+fn labelled_six() -> Document {
+    use crate::{LabelRange, LabelStyle::*};
+    let mut d = flat_doc(6);
+    let ranges = [
+        LabelRange { start: 0, style: LowerRoman, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: Decimal, prefix: String::new(), first: 1 },
+        LabelRange { start: 5, style: Decimal, prefix: "A-".into(), first: 1 },
+    ];
+    crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["i", "ii", "1", "2", "3", "A-1"]);
+    d
+}
+
+/// The label of each of `pages` (in order) in `doc` now.
+fn labels_of_pages(doc: &Document, pages: &[ObjRef]) -> Vec<String> {
+    let labels = crate::page_labels(doc).unwrap();
+    let now: Vec<ObjRef> = crate::pages(doc).unwrap().iter().map(|p| p.obj).collect();
+    pages.iter().map(|p| now.iter().position(|n| n == p).and_then(|i| labels.get(i).cloned()).unwrap_or_default()).collect()
+}
+
+/// A blank page between the front matter and the body leaves the body starting at "1".
+#[test]
+fn inserting_a_blank_page_keeps_the_labels_of_the_pages_already_there() {
+    let mut d = labelled_six();
+    let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+    crate::insert_blank_page(&mut d, 2, 300.0, 400.0).unwrap();
+    assert_eq!(labels_of_pages(&d, &old), ["i", "ii", "1", "2", "3", "A-1"], "all labels now {:?}", crate::page_labels(&d).unwrap());
+}
+
+/// Insert Pages from File before the first page leaves every page already there its label.
+#[test]
+fn inserting_pages_from_a_file_keeps_the_labels_of_the_pages_already_there() {
+    let mut d = labelled_six();
+    let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+    crate::insert_file_pages(&mut d, &doc_b(), "cover", &[0], 0, FieldConflicts::Merge).unwrap();
+    assert_eq!(labels_of_pages(&d, &old), ["i", "ii", "1", "2", "3", "A-1"], "all labels now {:?}", crate::page_labels(&d).unwrap());
+}
+
+/// Inserting pages moves the label ranges with the pages they label, as deleting does: the ranges
+/// after the new pages keep their labels, and the new pages continue the range before them.
+#[test]
+fn inserting_pages_keeps_the_label_ranges_on_their_pages() {
+    for (at, expected) in [
+        (0, &["1", "i", "ii", "1", "2", "3", "A-1"][..]),
+        (2, &["i", "ii", "iii", "1", "2", "3", "A-1"]),
+        // In the middle of a range the range numbers on over the new page, as over a deleted one.
+        (3, &["i", "ii", "1", "2", "3", "4", "A-1"]),
+        (6, &["i", "ii", "1", "2", "3", "A-1", "A-2"]),
+    ] {
+        let mut d = labelled_six();
+        crate::insert_blank_page(&mut d, at, 300.0, 400.0).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), expected, "after a blank page at {at}");
+        assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), expected, "reopened after a blank page at {at}");
+    }
+    for (at, expected) in [
+        (0, &["1", "2", "i", "ii", "1", "2", "3", "A-1"][..]),
+        (2, &["i", "ii", "iii", "iv", "1", "2", "3", "A-1"]),
+        (99, &["i", "ii", "1", "2", "3", "A-1", "A-2", "A-3"]),
+    ] {
+        let mut d = labelled_six();
+        crate::insert_file_pages(&mut d, &doc_b(), "b", &[0, 1], at, FieldConflicts::Merge).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), expected, "after inserting a file at {at}");
+    }
+    let mut d = labelled_six();
+    crate::duplicate_pages(&mut d, &[0, 1], None).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["i", "ii", "iii", "iv", "1", "2", "3", "A-1"]);
+    let mut d = labelled_six();
+    crate::duplicate_pages(&mut d, &[5], Some(0)).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "i", "ii", "1", "2", "3", "A-1"]);
+}
+
+/// Pages that show their physical number (before the first range, or in one with no style and no
+/// prefix) keep it when pages are inserted before them.
+#[test]
+fn inserting_pages_keeps_the_numbers_of_pages_without_a_label() {
+    use crate::{LabelRange, LabelStyle::*};
+    let leading = [LabelRange { start: 2, style: LowerRoman, prefix: String::new(), first: 1 }];
+    let plain = [
+        LabelRange { start: 0, style: LowerRoman, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: None, prefix: String::new(), first: 1 },
+    ];
+    for (ranges, want, physical_at) in [(&leading[..], ["1", "2", "i", "ii"], 1), (&plain[..], ["i", "ii", "3", "4"], 3)] {
+        let make = || {
+            let mut d = flat_doc(4);
+            // Written as a file has it: an edit would label the first page.
+            let nums = ranges.iter().flat_map(|r| {
+                let mut label = Dict::new();
+                if r.style == LowerRoman {
+                    label.set(b"S".to_vec(), Object::name("r"));
+                }
+                [Object::Int(r.start as i64), Object::Dict(label)]
+            });
+            let mut tree = Dict::new();
+            tree.set(b"Nums".to_vec(), Object::Array(nums.collect()));
+            let tree = d.add(Object::Dict(tree));
+            d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+            assert_eq!(crate::page_labels(&d).unwrap(), want);
+            let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+            (d, old)
+        };
+        // Before the first page, and between two pages that show their physical number.
+        for at in [0, physical_at] {
+            let (mut d, old) = make();
+            crate::insert_blank_page(&mut d, at, 300.0, 400.0).unwrap();
+            assert_eq!(labels_of_pages(&d, &old), want, "after a blank page at {at}: {:?}", crate::page_labels(&d).unwrap());
+            assert_eq!(crate::page_labels(&full_roundtrip(&d)).unwrap(), crate::page_labels(&d).unwrap(), "reopened");
+            let (mut d, old) = make();
+            crate::insert_file_pages(&mut d, &doc_b(), "b", &[0, 1], at, FieldConflicts::Merge).unwrap();
+            assert_eq!(labels_of_pages(&d, &old), want, "after a file at {at}: {:?}", crate::page_labels(&d).unwrap());
+        }
+        // After the last page nothing moves, and no range is added.
+        let (mut d, old) = make();
+        let before = crate::page_label_ranges(&d);
+        crate::insert_blank_page(&mut d, 4, 300.0, 400.0).unwrap();
+        assert_eq!((labels_of_pages(&d, &old), crate::page_label_ranges(&d)), (want.map(String::from).to_vec(), before));
+    }
+}
+
+/// Inserting pages into a document without page labels doesn't give it any.
+#[test]
+fn inserting_pages_adds_no_labels_to_a_document_without_them() {
+    let mut d = flat_doc(3);
+    crate::insert_blank_page(&mut d, 0, 300.0, 400.0).unwrap();
+    crate::insert_file_pages(&mut d, &doc_b(), "b", &[0], 1, FieldConflicts::Merge).unwrap();
+    crate::duplicate_pages(&mut d, &[0], Some(0)).unwrap();
+    assert!(d.get(d.root().unwrap()).as_dict().unwrap().get(b"PageLabels").is_none());
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "2", "3", "4", "5", "6"]);
+}
+
+/// Labels never refuse an insert: a range whose label already shows the physical number (a Roman
+/// numeral past 1,024 bytes) or one the new pages carry past 32 bits still lets the pages in, and
+/// the other pages keep their labels.
+#[test]
+fn inserting_pages_is_never_refused_over_page_labels() {
+    use crate::{LabelRange, LabelStyle::*};
+    // Two pages: "r" from 1,025,000 (shown as "1"), then "1".
+    let roman = || {
+        let mut d = flat_doc(2);
+        let mut huge = Dict::new();
+        huge.set(b"S".to_vec(), Object::name("r"));
+        huge.set(b"St".to_vec(), Object::Int(1_025_000));
+        let mut body = Dict::new();
+        body.set(b"S".to_vec(), Object::name("D"));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(huge), Object::Int(1), Object::Dict(body)]));
+        let tree = d.add(Object::Dict(tree));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+        d
+    };
+    // Two pages: "4294967295", then "x1"; a page after the first numbers past u32::MAX.
+    let last_number = || {
+        let mut d = flat_doc(2);
+        let ranges = [
+            LabelRange { start: 0, style: Decimal, prefix: String::new(), first: u32::MAX },
+            LabelRange { start: 1, style: Decimal, prefix: "x".into(), first: 1 },
+        ];
+        crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+        d
+    };
+    for (make, at) in [(roman as fn() -> Document, 0), (roman, 1), (last_number, 1)] {
+        let mut d = make();
+        let old: Vec<ObjRef> = pages(&d).unwrap().iter().map(|p| p.obj).collect();
+        let second = labels_of_pages(&d, &old[1..]);
+        crate::insert_blank_page(&mut d, at, 300.0, 400.0).unwrap();
+        assert_eq!(labels_of_pages(&d, &old[1..]), second, "after a blank page at {at}: {:?}", crate::page_labels(&d).unwrap());
+        let mut d = make();
+        crate::insert_file_pages(&mut d, &doc_b(), "b", &[0], at, FieldConflicts::Merge).unwrap();
+        assert_eq!(labels_of_pages(&d, &old[1..]), second, "after a file at {at}: {:?}", crate::page_labels(&d).unwrap());
+        let mut d = make();
+        crate::duplicate_pages(&mut d, &[0], Some(at)).unwrap();
+    }
+}
+
+/// Labels never refuse a delete either: the ranges the document has (here a Roman numeral past
+/// 1,024 bytes, shown as the physical number) move back with their pages, including after an insert
+/// put pages inside them.
+#[test]
+fn deleting_pages_is_never_refused_over_page_labels() {
+    // `pages` pages: "r" from 1,025,000 on page 0, then "1, 2…" from `body`.
+    let roman = |pages: usize, body: i64| {
+        let mut d = flat_doc(pages);
+        let mut huge = Dict::new();
+        huge.set(b"S".to_vec(), Object::name("r"));
+        huge.set(b"St".to_vec(), Object::Int(1_025_000));
+        let mut decimal = Dict::new();
+        decimal.set(b"S".to_vec(), Object::name("D"));
+        let mut tree = Dict::new();
+        tree.set(b"Nums".to_vec(), Object::Array(vec![Object::Int(0), Object::Dict(huge), Object::Int(body), Object::Dict(decimal)]));
+        let tree = d.add(Object::Dict(tree));
+        d.update_dict(d.root().unwrap(), |c| c.set(b"PageLabels".to_vec(), Object::Ref(tree))).unwrap();
+        d
+    };
+    // Inserting a page at 1 and deleting it again gives back the labels the document had.
+    for insert in 0..3 {
+        let mut d = roman(2, 1);
+        let before = crate::page_labels(&d).unwrap();
+        match insert {
+            0 => drop(crate::insert_blank_page(&mut d, 1, 300.0, 400.0).unwrap()),
+            1 => drop(crate::insert_file_pages(&mut d, &doc_b(), "b", &[0], 1, FieldConflicts::Merge).unwrap()),
+            _ => crate::duplicate_pages(&mut d, &[0], Some(1)).unwrap(),
+        }
+        crate::delete_pages(&mut d, &[1]).unwrap();
+        assert_eq!(crate::page_labels(&d).unwrap(), before, "insert {insert}, then delete");
+    }
+    // A delete that moves a later range keeps that range's labels.
+    let mut d = roman(3, 2);
+    let last = pages(&d).unwrap()[2].obj;
+    let label = labels_of_pages(&d, &[last]);
+    crate::delete_pages(&mut d, &[1]).unwrap();
+    assert_eq!(labels_of_pages(&d, &[last]), label);
+}
+
+/// Number Pages checks only the labels it gives: a page it leaves alone whose label doesn't fit (here
+/// one an insert pushed past 32 bits) shows its physical number and doesn't refuse the edit.
+#[test]
+fn number_pages_is_not_refused_over_labels_it_leaves_alone() {
+    use crate::{LabelRange, LabelStyle::*};
+    let make = || {
+        let mut d = flat_doc(2);
+        let ranges = [
+            LabelRange { start: 0, style: Decimal, prefix: String::new(), first: u32::MAX },
+            LabelRange { start: 1, style: Decimal, prefix: "x".into(), first: 1 },
+        ];
+        crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+        // The second range moves to page 2, so the first now runs past the last 32-bit number.
+        crate::insert_blank_page(&mut d, 1, 300.0, 400.0).unwrap();
+        d
+    };
+    assert_eq!(crate::page_labels(&make()).unwrap(), ["4294967295", "2", "x1"]);
+    // Relabelling the last page, the first page, or the page before the one that doesn't fit.
+    let mut d = make();
+    crate::number_pages(&mut d, 2, 2, LowerRoman, "", 1).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["4294967295", "2", "i"]);
+    let mut d = make();
+    crate::number_pages(&mut d, 0, 0, Decimal, "", 1).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["1", "2", "x1"]);
+    // What the edit gives itself must still fit, and a refused edit changes nothing.
+    let mut d = make();
+    let before = d.modified_objects();
+    assert!(crate::number_pages(&mut d, 1, 2, Decimal, "", u32::MAX).is_err());
+    assert_eq!(d.modified_objects(), before);
+    crate::number_pages(&mut d, 2, 2, Decimal, "", u32::MAX).unwrap();
+    assert_eq!(crate::page_labels(&d).unwrap(), ["4294967295", "2", "4294967295"]);
+}
+
+/// Replace Pages borrows its copies only for what they show, so their brief stay at the end of
+/// the document doesn't move or check the labels: a range starting past the last page is fine.
+#[test]
+fn replacing_pages_ignores_the_labels_of_its_temporary_copies() {
+    use crate::{LabelRange, LabelStyle::*};
+    let mut d = flat_doc(1);
+    let ranges = [
+        LabelRange { start: 0, style: Decimal, prefix: String::new(), first: u32::MAX },
+        LabelRange { start: 1, style: Decimal, prefix: String::new(), first: 1 },
+        LabelRange { start: 2, style: LowerRoman, prefix: String::new(), first: 1 },
+    ];
+    crate::set_page_label_ranges(&mut d, &ranges).unwrap();
+    crate::replace_pages(&mut d, &[0], &doc_b(), &[0]).unwrap();
+    assert_eq!(crate::page_label_ranges(&d), ranges);
+    assert_eq!(crate::page_labels(&d).unwrap(), ["4294967295"]);
+}
+
 #[test]
 fn extracting_splitting_and_combining_preserve_page_labels() {
     use crate::{
