@@ -384,12 +384,13 @@ fn extract_and_delete_deletes_the_pages_only_after_their_files_are_written() {
 /// file the same name. The first file is then the only place its page is left: it is kept.
 #[test]
 fn extract_and_delete_keeps_the_file_an_earlier_run_wrote() {
+    // Looking for a free name reads the real disk too, so the folder is one of the test's own.
+    let dir = scratch("extract-again");
     let mut h = harness(&[3]);
-    let dir = std::path::Path::new("/out");
     for left in [2, 1] {
         open_extract(&mut h, Extract { pages: Some("1"), separate: true, delete: true, ..Default::default() });
         confirm_extract(&mut h);
-        h.answer(Picked::Paths(vec![dir.into()]));
+        h.answer(Picked::Paths(vec![dir.clone()]));
         assert_eq!(pages(h.state(), 0), left, "the extracted page is deleted");
     }
     let text = |path: &std::path::Path| {
@@ -400,6 +401,7 @@ fn extract_and_delete_keeps_the_file_an_earlier_run_wrote() {
     let texts: Vec<String> = files_written(&h).iter().map(|path| text(path)).collect();
     assert_eq!(texts.len(), 2, "each run has a file of its own");
     assert!(texts.contains(&"Page 1".to_string()) && texts.contains(&"Page 2".to_string()), "both pages are kept: {texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// #737: Extract pages names the files after the name typed in the dialog, which starts out
@@ -630,12 +632,13 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
 fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_folder() {
     // The document has three pages, so text for a tenth page is refused.
     for (page, refused) in [(0, false), (9, true)] {
+        let dir = scratch("extract-typed");
         let mut h = harness(&[3]);
         open_extract(&mut h, Extract { separate: true, delete: true, ..Default::default() });
         confirm_extract(&mut h);
         type_text_box(&mut h, page);
-        h.answer(Picked::Paths(vec!["/out".into()]));
-        assert!(h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
+        h.answer(Picked::Paths(vec![dir.clone()]));
+        assert!(h.files.file(&dir.join("doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
         assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
         // "Wrote 1 file" and, if the text is refused, the refusal come before the message about
         // the pages, so the newest card alone doesn't show that all of them are there.
@@ -650,6 +653,7 @@ fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_fol
         } else {
             assert!(texts_of(h.state(), 0)[0].contains("Typed"), "the text is in the document");
         }
+        let _ = std::fs::remove_dir_all(&dir);
     }
 }
 
