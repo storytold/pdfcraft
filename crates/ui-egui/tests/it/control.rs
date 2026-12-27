@@ -461,7 +461,7 @@ fn control_quit_preserves_dirty_documents_and_cancel_keeps_them_open() {
     assert!(!close_requested(&h));
 }
 
-/// `ui.set` also reaches an open Preferences window, which would put its own value back otherwise.
+/// `ui.set` and applied settings also reach an open Preferences window, which would put its own value back otherwise.
 #[test]
 fn control_sets_ask_before_closing_several_while_preferences_is_open() {
     let (mut h, c) = harness();
@@ -471,6 +471,13 @@ fn control_sets_ask_before_closing_several_while_preferences_is_open() {
         ok(&mut h, &c, "ui.set", json!({"key": "ask_before_closing_several", "value": on.to_string()}));
         h.run_steps(5);
         assert_eq!(h.state().ask_before_closing_several, on);
+    }
+    for on in [true, false] {
+        let mut settings = h.state().settings_snapshot();
+        settings.layout.ask_before_closing_several = Some(on);
+        h.state_mut().apply_settings(&settings);
+        h.run_steps(5);
+        assert_eq!(h.state().ask_before_closing_several, on, "applied settings");
     }
 }
 

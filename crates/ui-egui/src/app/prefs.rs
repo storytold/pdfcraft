@@ -377,6 +377,7 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.ask_before_closing_several {
             self.ask_before_closing_several = on;
+            self.sync_open_ask_before_closing_several();
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
