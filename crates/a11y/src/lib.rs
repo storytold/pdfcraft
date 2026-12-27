@@ -25,6 +25,7 @@ mod layout_table;
 pub mod pdfua;
 mod report;
 mod structure;
+mod structure_table;
 mod structure_types;
 mod tags;
 mod untagged;
@@ -718,13 +719,21 @@ pub fn check(doc: &Document, options: &Options) -> Report {
         None => (0..pages.len()).collect(),
     };
     let scan = content::Scan::run(doc, &pages, &page_list);
-    check_scanned(doc, options, &pages, &page_list, &scan)
+    check_scanned(doc, options, &pages, &page_list, &scan, structure::is_standard)
 }
 
-/// The full check, given the document's pages, the pages to check and their content already read.
-pub(crate) fn check_scanned(doc: &Document, options: &Options, pages: &[pdfcraft_model::Page], page_list: &[usize], scan: &content::Scan) -> Report {
+/// The full check, given the document's pages, the pages to check, their content already read and
+/// which structure types need no role map.
+pub(crate) fn check_scanned(
+    doc: &Document,
+    options: &Options,
+    pages: &[pdfcraft_model::Page],
+    page_list: &[usize],
+    scan: &content::Scan,
+    standard: fn(&[u8]) -> bool,
+) -> Report {
     let tagged = structure::has_struct_tree(doc);
-    let mut tree_rules = structure::run(doc, pages, &options.rules);
+    let mut tree_rules = structure::run(doc, pages, &options.rules, standard);
     let mut figure_bounds: Option<HashMap<pdfcraft_cos::ObjRef, (usize, [f64; 4])>> = None;
     let mut results = Vec::with_capacity(32);
     for rule in Rule::ALL {

@@ -16,9 +16,10 @@ use std::sync::Arc;
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
-use crate::content;
+use crate::structure_table::Table;
 pub(crate) use crate::structure_types::{Kind, is_standard, is_standard_1_7, kind_of};
 use crate::{Finding, MAX_FINDINGS, Rule};
+use crate::{alt, content};
 
 /// Why a table's rows are irregular; `{min}` and `{max}` are the narrowest and widest row.
 const IRREGULAR: &str = "rows have between {min} and {max} columns";
@@ -37,7 +38,7 @@ const MAX_CLASSES: usize = 16;
 /// Attribute dictionaries read from one array at most.
 const MAX_ATTR_DICTS: usize = 64;
 
-/// Role map entries followed at most to find a standard type.
+/// Role map entries followed at most to find a standard type, outside [`walk_with`].
 pub(crate) const MAX_ROLE_STEPS: usize = 256;
 
 /// A span (ColSpan or RowSpan) counts as at most this many columns or rows.
@@ -157,20 +158,34 @@ pub(crate) fn role_map(doc: &Document) -> Dict {
     struct_root(doc).and_then(|root| root.as_dict()?.get(b"RoleMap").map(|o| doc.resolve(o))).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 
-/// Walks the structure tree in document order, telling `v` about each element.
-pub(crate) fn walk<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V) {
-    walk_with(doc, pages, v, is_standard);
+/// The role map as a table of names, so that following a chain costs one lookup a step.
+pub(crate) fn role_names(doc: &Document) -> HashMap<Vec<u8>, Vec<u8>> {
+    role_map(doc).iter().filter_map(|(k, v)| doc.resolve(v).as_name().map(|v| (k.clone(), v.to_vec()))).collect()
 }
 
-/// [`walk`], with `standard` telling which types need no role map. Returns false when structure
-/// nested deeper than the walk reads was left unread.
+/// Walks the structure tree in document order, telling `v` about each element. `standard` tells
+/// which types need no role map. Returns false when some structure was left unread: nested deeper
+/// than the walk reads, or an array of kids shared between elements.
 pub(crate) fn walk_with<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V, standard: fn(&[u8]) -> bool) -> bool {
     let Some(root) = struct_root(doc) else { return true };
-    let role_map = role_map(doc);
+    let role_map = role_names(doc);
     let class_map = root.as_dict().and_then(|d| d.get(b"ClassMap")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let page_index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
-    let mut w =
-        Walker { doc, role_map, class_map, standard, cut: false, page_index, seen: HashSet::new(), frames: Vec::new(), tasks: Vec::new(), opened: 0 };
+    let mut w = Walker {
+        doc,
+        pages,
+        role_map,
+        ends: HashMap::new(),
+        class_map,
+        standard,
+        cut: false,
+        page_index,
+        page_streams: HashMap::new(),
+        seen: HashSet::new(),
+        frames: Vec::new(),
+        tasks: Vec::new(),
+        opened: 0,
+    };
     if root.as_dict().is_some_and(|d| d.contains(b"K")) {
         w.tasks.push(Task::Node { loc: Loc { owner: root, path: vec![Step::K] }, depth: 0, page: None });
     }
@@ -227,13 +242,18 @@ enum Task {
 /// The state of a walk: what is open, what is still to read and what has been read.
 struct Walker<'a> {
     doc: &'a Document,
-    role_map: Dict,
+    pages: &'a [Page],
+    role_map: HashMap<Vec<u8>, Vec<u8>>,
+    /// Where the role-map chain of each type followed so far ends.
+    ends: HashMap<Vec<u8>, Arc<Vec<u8>>>,
     /// The root's /ClassMap: attribute classes by name.
     class_map: Dict,
     standard: fn(&[u8]) -> bool,
-    /// Structure below `MAX_DEPTH` was left unread.
+    /// Structure below `MAX_DEPTH`, or a kids array reached again, was left unread.
     cut: bool,
     page_index: HashMap<ObjRef, usize>,
+    /// The streams each page looked at so far names as its content.
+    page_streams: HashMap<usize, HashSet<ObjRef>>,
     /// Indirect kids already read. A kid reached again (a shared kid, or a cycle) is skipped, so a
     /// kid counts once, where it first appears.
     seen: HashSet<ObjRef>,
@@ -271,24 +291,38 @@ impl Walker<'_> {
             Object::Array(items) if !items.is_empty() => {
                 self.tasks.push(Task::Items { loc: loc.clone(), next: 0, len: items.len(), depth: depth + 1, page });
             }
-            Object::Int(mcid) => {
-                self.mark_content(true);
-                v.marked_content(&self.frames, page, *mcid);
-            }
+            Object::Int(mcid) => self.mcid(*mcid, page, v),
             Object::Ref(r) => self.reference(*r, depth, page, v),
             Object::Dict(_) => self.dict(loc, depth, page, None, v),
             _ => {}
         }
     }
 
-    /// An indirect kid, read unless it has been read before.
+    /// Marked content `mcid` of the page's own content stream.
+    fn mcid<V: Visitor>(&mut self, mcid: i64, page: Option<usize>, v: &mut V) {
+        self.mark_content(true);
+        v.marked_content(&self.frames, page, mcid);
+    }
+
+    /// An indirect kid (an element, a content item, or an array of them). An element is read
+    /// unless it has been read before. An array reached again is left unread, and the walk says so:
+    /// its items may be content of this element too.
     fn reference<V: Visitor>(&mut self, r: ObjRef, depth: usize, page: Option<usize>, v: &mut V) {
-        if !self.seen.insert(r) {
+        let target = self.doc.get(r);
+        if let Object::Int(mcid) = &*target {
+            self.mcid(*mcid, page, v);
             return;
         }
-        let target = self.doc.get(r);
-        if target.as_dict().is_some() {
-            self.dict(&Loc { owner: target, path: Vec::new() }, depth, page, Some(r), v);
+        let array = target.as_array().is_some();
+        if !self.seen.insert(r) {
+            self.cut |= array;
+            return;
+        }
+        let loc = Loc { owner: target, path: Vec::new() };
+        if array {
+            self.node(&loc, depth, page, v);
+        } else {
+            self.dict(&loc, depth, page, Some(r), v);
         }
     }
 
@@ -297,30 +331,8 @@ impl Walker<'_> {
     fn dict<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, object: Option<ObjRef>, v: &mut V) {
         let Some(d) = loc.value().and_then(|o| o.as_dict()) else { return };
         match d.name(b"Type") {
-            Some(b"MCR") => {
-                self.mark_content(true);
-                let mcid = d.get(b"MCID").map(|m| self.doc.resolve(m)).and_then(|m| m.as_int());
-                if d.contains(b"Stm") {
-                    if let Some(parent) = self.frames.last_mut() {
-                        parent.foreign = true;
-                    }
-                } else if let Some(mcid) = mcid {
-                    v.marked_content(&self.frames, self.page_of(d).or(page), mcid);
-                }
-                return;
-            }
-            Some(b"OBJR") => {
-                self.mark_content(false);
-                let obj = d.get(b"Obj").and_then(Object::as_ref);
-                let annotation = obj.is_some_and(|o| self.doc.get(o).as_dict().is_some_and(|a| a.contains(b"Subtype") && a.contains(b"Rect")));
-                if annotation && let Some(parent) = self.frames.last_mut() {
-                    parent.annot = true;
-                }
-                if let Some(obj) = obj {
-                    v.object_reference(&self.frames, obj);
-                }
-                return;
-            }
+            Some(b"MCR") => return self.content_reference(d, page, v),
+            Some(b"OBJR") => return self.object_reference(d, v),
             _ => {}
         }
         let Some(s) = d.name(b"S") else { return };
@@ -373,6 +385,48 @@ impl Walker<'_> {
         }
     }
 
+    /// A marked-content reference (MCR) in the open element. One whose /Stm names a stream other
+    /// than its page's content is another stream's, and not told to the visitor.
+    fn content_reference<V: Visitor>(&mut self, d: &Dict, page: Option<usize>, v: &mut V) {
+        self.mark_content(true);
+        let page = self.page_of(d).or(page);
+        if alt::mcr_stm(d).is_some_and(|stm| self.other_stream(stm, page)) {
+            if let Some(parent) = self.frames.last_mut() {
+                parent.foreign = true;
+            }
+        } else if let Some(mcid) = d.get(b"MCID").map(|m| self.doc.resolve(m)).and_then(|m| m.as_int()) {
+            v.marked_content(&self.frames, page, mcid);
+        }
+    }
+
+    /// Whether `stm`, a /Stm, is something other than the content of `page`. With no page known,
+    /// a stream that isn't a form XObject may be any page's content, so it doesn't count as other.
+    fn other_stream(&mut self, stm: ObjRef, page: Option<usize>) -> bool {
+        match page {
+            Some(p) => {
+                let (doc, pages) = (self.doc, self.pages);
+                !self.page_streams.entry(p).or_insert_with(|| alt::page_streams(doc, pages.get(p).map(|x| &x.dict))).contains(&stm)
+            }
+            None => match &*self.doc.get(stm) {
+                Object::Stream(s) => s.dict.name(b"Subtype") == Some(b"Form"),
+                _ => true,
+            },
+        }
+    }
+
+    /// An object reference (OBJR) in the open element.
+    fn object_reference<V: Visitor>(&mut self, d: &Dict, v: &mut V) {
+        self.mark_content(false);
+        let obj = d.get(b"Obj").and_then(Object::as_ref);
+        let annotation = obj.is_some_and(|o| self.doc.get(o).as_dict().is_some_and(|a| a.contains(b"Subtype") && a.contains(b"Rect")));
+        if annotation && let Some(parent) = self.frames.last_mut() {
+            parent.annot = true;
+        }
+        if let Some(obj) = obj {
+            v.object_reference(&self.frames, obj);
+        }
+    }
+
     /// The innermost element has no more kids: report it, and pass its content up to its parent.
     fn close<V: Visitor>(&mut self, v: &mut V) {
         let Some(frame) = self.frames.pop() else { return };
@@ -400,19 +454,32 @@ impl Walker<'_> {
         d.get(key).map(|o| self.doc.resolve(o)).and_then(|o| o.as_string().map(|s| !s.to_text().trim().is_empty())).unwrap_or(false)
     }
 
-    /// The standard type of `ty`, following the role map (a bounded number of steps).
-    fn standard(&self, ty: &[u8]) -> Vec<u8> {
-        let mut t = ty.to_vec();
-        for _ in 0..MAX_ROLE_STEPS {
-            if (self.standard)(&t) {
-                return t;
+    /// The standard type of `ty`: where its role-map chain ends, however long it is. In a chain
+    /// that leads round in a circle, the type that closes it. Every type passed is remembered, so
+    /// each role-map entry is followed once.
+    fn standard(&mut self, ty: &[u8]) -> Vec<u8> {
+        let mut path: Vec<&Vec<u8>> = Vec::new();
+        let mut on_path: HashSet<&Vec<u8>> = HashSet::new();
+        let start = ty.to_vec();
+        let mut t = &start;
+        let end = loop {
+            if (self.standard)(t) {
+                break Arc::new(t.clone());
             }
-            match self.role_map.get(&t).map(|o| self.doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec)) {
-                Some(n) if n != t => t = n,
-                _ => break,
+            if let Some(end) = self.ends.get(t) {
+                break end.clone();
             }
-        }
-        t
+            if !on_path.insert(t) {
+                break Arc::new(t.clone());
+            }
+            path.push(t);
+            match self.role_map.get(t) {
+                Some(next) => t = next,
+                None => break Arc::new(t.clone()),
+            }
+        };
+        self.ends.extend(path.into_iter().map(|t| (t.clone(), end.clone())));
+        end.to_vec()
     }
 
     /// The attribute dictionaries of an element: those its /A entry holds, then those of the
@@ -489,110 +556,6 @@ pub(crate) fn worded(e: &Frame, what: &'static str, extra: Vec<(&'static str, St
 /// A finding whose `{what}` wording has no holes of its own.
 pub(crate) fn finding(e: &Frame, what: &'static str) -> Finding {
     worded(e, what, Vec::new())
-}
-
-/// Columns `start..end` that a row span covers, with the rows still to come after this one.
-#[derive(Clone, Copy, Debug)]
-struct Run {
-    start: usize,
-    end: usize,
-    rows: usize,
-}
-
-/// The end of the run that covers `col`, if one does. `cursor` is the first run that can still
-/// cover a column from `col` on, so callers must ask for columns in non-decreasing order.
-fn covered_end(carry: &[Run], cursor: &mut usize, col: usize) -> Option<usize> {
-    while carry.get(*cursor).is_some_and(|r| r.end <= col) {
-        *cursor += 1;
-    }
-    carry.get(*cursor).filter(|r| r.start <= col).map(|r| r.end)
-}
-
-/// The runs that reach into the next row: `carry` one row shorter, merged with this row's `row`
-/// runs. A column takes the longer of the two. Both inputs are sorted and disjoint.
-fn carry_into_next_row(carry: &[Run], row: &[Run]) -> Vec<Run> {
-    let mut points: Vec<usize> = carry.iter().chain(row).flat_map(|r| [r.start, r.end]).collect();
-    points.sort_unstable();
-    points.dedup();
-    let mut out: Vec<Run> = Vec::new();
-    let (mut a, mut b) = (0, 0);
-    for pair in points.windows(2) {
-        let &[from, to] = pair else { continue };
-        while carry.get(a).is_some_and(|r| r.end <= from) {
-            a += 1;
-        }
-        while row.get(b).is_some_and(|r| r.end <= from) {
-            b += 1;
-        }
-        let before = carry.get(a).filter(|r| r.start <= from).map_or(0, |r| r.rows.saturating_sub(1));
-        let here = row.get(b).filter(|r| r.start <= from).map_or(0, |r| r.rows);
-        let rows = before.max(here);
-        if rows == 0 {
-            continue;
-        }
-        match out.last_mut() {
-            Some(last) if last.end == from && last.rows == rows => last.end = to,
-            _ => out.push(Run { start: from, end: to, rows }),
-        }
-    }
-    out
-}
-
-/// A table that is open: the widths of its rows, and the spans that reach into later rows.
-struct Table {
-    /// Its position among the open elements: the number of elements around it.
-    depth: usize,
-    /// A header cell (TH) is in one of its rows.
-    has_th: bool,
-    /// The narrowest and the widest row so far, in columns.
-    range: Option<(usize, usize)>,
-    /// Columns that spans from earlier rows still cover. Sorted and disjoint.
-    carry: Vec<Run>,
-    /// The current row: the column its next cell may start in, the cursor into `carry`, and the
-    /// spans its cells start (these carry into the next row).
-    col: usize,
-    cursor: usize,
-    starts: Vec<Run>,
-}
-
-impl Table {
-    fn new(depth: usize) -> Table {
-        Table { depth, has_th: false, range: None, carry: Vec::new(), col: 0, cursor: 0, starts: Vec::new() }
-    }
-
-    fn start_row(&mut self) {
-        self.col = 0;
-        self.cursor = 0;
-        self.starts.clear();
-    }
-
-    /// Places a cell in the current row, at the first column that no earlier row covers.
-    fn place(&mut self, col_span: usize, row_span: usize) {
-        let mut start = self.col;
-        while let Some(end) = covered_end(&self.carry, &mut self.cursor, start) {
-            start = end;
-        }
-        let end = start.saturating_add(col_span);
-        if row_span > 1 {
-            self.starts.push(Run { start, end, rows: row_span.saturating_sub(1) });
-        }
-        self.col = end;
-    }
-
-    /// Ends the current row. Its width is where its cells end, plus any span from earlier rows
-    /// that runs on past them.
-    fn end_row(&mut self) {
-        let mut width = self.col;
-        while let Some(end) = covered_end(&self.carry, &mut self.cursor, width) {
-            width = end;
-        }
-        self.range = Some(match self.range {
-            None => (width, width),
-            Some((narrow, wide)) => (narrow.min(width), wide.max(width)),
-        });
-        self.carry = carry_into_next_row(&self.carry, &self.starts);
-        self.starts.clear();
-    }
 }
 
 /// One rule's findings during the walk: how many there are, and the first `MAX_FINDINGS` of them
@@ -778,82 +741,15 @@ impl Visitor for Checks {
     }
 }
 
-/// Evaluates the structure rules in `selected` in one walk of the tree. Each rule's result is its
+/// Evaluates the structure rules in `selected` in one walk of the tree, in which `standard` tells
+/// which types need no role map. Each rule's result is its
 /// first `MAX_FINDINGS` findings in document order, and the total number of findings.
-pub(crate) fn run(doc: &Document, pages: &[Page], selected: &BTreeSet<Rule>) -> BTreeMap<Rule, (Vec<Finding>, usize)> {
+pub(crate) fn run(doc: &Document, pages: &[Page], selected: &BTreeSet<Rule>, standard: fn(&[u8]) -> bool) -> BTreeMap<Rule, (Vec<Finding>, usize)> {
     let found: BTreeMap<Rule, Found> = RULES.into_iter().filter(|r| selected.contains(r)).map(|r| (r, Found::default())).collect();
     if found.is_empty() {
         return BTreeMap::new();
     }
     let mut checks = Checks { found, heading: 0, tables: Vec::new() };
-    walk(doc, pages, &mut checks);
+    walk_with(doc, pages, &mut checks, standard);
     checks.found.into_iter().map(|(rule, found)| (rule, found.into_result())).collect()
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-
-    /// The column-by-column computation that the check used before it streamed: each row's width,
-    /// as the (narrowest, widest) range over the rows. Rows are lists of (ColSpan, RowSpan).
-    fn dense_range(rows: &[Vec<(usize, usize)>]) -> Option<(usize, usize)> {
-        let mut carry: Vec<usize> = Vec::new();
-        let mut widths = Vec::new();
-        for row in rows {
-            let mut col = 0;
-            let mut next: Vec<usize> = carry.iter().map(|n| n.saturating_sub(1)).collect();
-            for &(cs, rs) in row {
-                while col < carry.len() && carry[col] > 0 {
-                    col += 1;
-                }
-                if next.len() < col + cs {
-                    next.resize(col + cs, 0);
-                }
-                for n in next.iter_mut().skip(col).take(cs) {
-                    *n = (*n).max(rs - 1);
-                }
-                col += cs;
-            }
-            while col < carry.len() && carry[col] > 0 {
-                col += 1;
-            }
-            widths.push(col);
-            carry = next;
-        }
-        Some((*widths.iter().min()?, *widths.iter().max()?))
-    }
-
-    /// A small deterministic generator, so the random tables are the same on every run.
-    struct Lcg(u64);
-
-    impl Lcg {
-        fn below(&mut self, n: usize) -> usize {
-            self.0 = self.0.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1_442_695_040_888_963_407);
-            ((self.0 >> 33) as usize) % n
-        }
-    }
-
-    #[test]
-    fn spans_carry_into_later_rows_like_the_dense_computation() {
-        let mut rng = Lcg(7);
-        for _ in 0..4_000 {
-            let mut rows = Vec::new();
-            for _ in 0..1 + rng.below(6) {
-                let mut row = Vec::new();
-                for _ in 0..rng.below(6) {
-                    row.push((1 + rng.below(12), 1 + rng.below(5)));
-                }
-                rows.push(row);
-            }
-            let mut table = Table::new(0);
-            for row in &rows {
-                table.start_row();
-                for &(cs, rs) in row {
-                    table.place(cs, rs);
-                }
-                table.end_row();
-            }
-            assert_eq!(table.range, dense_range(&rows), "{rows:?}");
-        }
-    }
 }

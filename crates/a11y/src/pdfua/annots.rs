@@ -84,12 +84,12 @@ impl Annot<'_> {
         }
     }
 
-    /// A form field widget; a field already reported through another widget is skipped.
+    /// A form field widget. Each widget is judged on its own; a field with several that fail is
+    /// reported once.
     fn widget(&self, c: &mut Collected, fields_seen: &mut HashSet<ObjRef>) {
         self.tagged_as(c, "28-010", b"Form", ("Form field on page {p} isn't tagged", Vec::new()));
         // The field is the widget when it has a name, else its parent.
         let field = if self.dict.contains(b"T") { self.obj } else { self.dict.get(b"Parent").and_then(Object::as_ref) };
-        let first = field.is_none_or(|f| fields_seen.insert(f));
         let field_dict = field.and_then(|f| self.doc.get(f).as_dict().cloned()).unwrap_or_else(|| self.dict.clone());
         let tooltip = content::text_of(self.doc, &field_dict, b"TU").is_some();
         let name = ("{}", field.map(|f| content::full_name(self.doc, f)).unwrap_or_default());
@@ -97,7 +97,7 @@ impl Annot<'_> {
         if tooltip && self.lang_missing() {
             c.add("11-005", self.place("Field \"{}\" on page {p}: its description has no language (Lang)", vec![name.clone()]));
         }
-        if first && !tooltip && !self.has_alt() {
+        if !tooltip && !self.has_alt() && field.is_none_or(|f| fields_seen.insert(f)) {
             c.add("28-005", self.place("Field \"{}\" on page {p} has no description (TU), and its tag no alternate text", vec![name.clone()]));
         }
     }
@@ -155,9 +155,6 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], owners: &HashMap<ObjRe
             let a = Annot { doc, dict, obj: *obj, page: p, owner, doc_lang };
             let hidden = dict.get(b"F").and_then(|f| doc.resolve(f).as_int()).is_some_and(|f| f & 2 != 0) || !shows_on(doc, dict, crop);
             let subtype = dict.name(b"Subtype").unwrap_or(b"");
-            if subtype == b"FileAttachment" {
-                a.file_attachment(c);
-            }
             match subtype {
                 b"TrapNet" | b"PrinterMark" if hidden => {}
                 b"TrapNet" => c.add("28-007", a.place("Page {p} has a trap network annotation (TrapNet)", Vec::new())),
@@ -167,11 +164,16 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], owners: &HashMap<ObjRe
                     }
                 }
                 // Popups belong to their parent annotation and are not tagged; hidden ones, and
-                // ones with no area on the page, are not presented at all.
+                // ones with no area on the page, are not presented at all. Checkpoint 28 exempts
+                // them from every one of its conditions.
                 b"Popup" => {}
                 _ if hidden => {}
                 b"Widget" => a.widget(c, &mut fields_seen),
                 b"Link" => a.link(c),
+                b"FileAttachment" => {
+                    a.file_attachment(c);
+                    a.other(c);
+                }
                 _ => a.other(c),
             }
         }

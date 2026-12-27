@@ -6,7 +6,6 @@ use std::collections::BTreeSet;
 use pdfcraft_cos::{Dict, Object};
 
 use super::checks::{NO_LANGUAGE, security};
-use super::xmp::{config_requires_dynamic_render, declared_in, dynamic_render_required, xmp_has_language, xmp_value};
 use super::*;
 use crate::tests::{pdf, stream};
 
@@ -96,6 +95,11 @@ fn ids(list: &[&'static str]) -> BTreeSet<&'static str> {
     list.iter().copied().collect()
 }
 
+/// A metadata stream holding `xmp`.
+fn metadata(xmp: &str) -> String {
+    format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len())
+}
+
 #[test]
 fn a_conforming_file_fails_no_checked_condition_and_leaves_the_rest_to_a_person() {
     let r = verified(&ua());
@@ -116,8 +120,11 @@ fn metadata_identification_and_title() {
     assert_eq!(failed(&verified(&objs)), ids(&["06-001", "06-002", "06-003"]));
 
     let packet = |description: &str| {
-        let xmp = format!("<x:xmpmeta><rdf:RDF><rdf:Description {description}</rdf:Description></rdf:RDF></x:xmpmeta>");
-        format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len())
+        metadata(&format!(
+            "<x:xmpmeta xmlns:x=\"adobe:ns:meta/\"><rdf:RDF xmlns:rdf=\"http://www.w3.org/1999/02/22-rdf-syntax-ns#\" \
+             xmlns:dc=\"http://purl.org/dc/elements/1.1/\" xmlns:pdfuaid=\"http://www.aiim.org/pdfua/ns/id/\">\
+             <rdf:Description {description}</rdf:Description></rdf:RDF></x:xmpmeta>"
+        ))
     };
     let mut objs = ua();
     objs[METADATA] = packet("rdf:about=\"\"><dc:title><rdf:Alt><rdf:li xml:lang=\"x-default\">Report</rdf:li></rdf:Alt></dc:title>");
@@ -215,6 +222,7 @@ fn the_role_map_reaches_pdf_1_7_standard_types() {
     assert_eq!(
         messages(&r, "02-001"),
         [
+            "Structure type Again doesn't map to a standard type",
             "Structure type Custom doesn't map to a standard type",
             "Structure type Loop doesn't map to a standard type",
             "Structure type Title doesn't map to a standard type"
@@ -229,7 +237,8 @@ fn the_role_map_reaches_pdf_1_7_standard_types() {
 #[test]
 fn only_the_entries_of_a_role_map_circle_are_named_circular() {
     // A and Z lead into the circle Loop → Again → Loop without being part of it: 02-003 names
-    // Loop and Again, whichever order the map lists them in, and A and Z still fail 02-001.
+    // Loop and Again, whichever order the map lists them in, and A and Z still fail 02-001,
+    // as the two in the circle do, whether or not an element uses them.
     let kids = "<< /S /H1 /Pg 3 0 R /K 0 >> << /S /Figure /Alt (x) /K 1 >> << /S /A /K 2 >> << /S /P /K 3 >> \
                 << /S /Z >> << /S /Link /K << /Type /OBJR /Obj 10 0 R >> >> << /S /Form /K << /Type /OBJR /Obj 11 0 R >> >>";
     for role_map in ["/A /Loop /Loop /Again /Again /Loop /Z /Again", "/Loop /Again /Again /Loop /Z /Again /A /Loop"] {
@@ -242,7 +251,7 @@ fn only_the_entries_of_a_role_map_circle_are_named_circular() {
         assert_eq!(circles, ["Role map entry Again leads round in a circle", "Role map entry Loop leads round in a circle"], "{role_map}");
         assert_eq!(
             messages(&r, "02-001"),
-            ["Structure type A doesn't map to a standard type", "Structure type Z doesn't map to a standard type"],
+            ["A", "Again", "Loop", "Z"].map(|t| format!("Structure type {t} doesn't map to a standard type")),
             "{role_map}"
         );
     }
@@ -262,7 +271,7 @@ fn long_role_map_chains_are_followed_to_their_end_once() {
     objs[TREE_ROOT] = format!("<< /Type /StructTreeRoot /K 7 0 R /RoleMap << {} >> >>", chain("T0"));
     let r = verified(&objs);
     assert_eq!(failed(&r), ids(&["02-001", "02-003"]));
-    assert_eq!(messages(&r, "02-001"), ["Structure type T0 doesn't map to a standard type"]);
+    assert_eq!(messages(&r, "02-001").first().map(String::as_str), Some("Structure type T0 doesn't map to a standard type"));
     assert_eq!(messages(&r, "02-003").last().map(String::as_str), Some(format!("… and {} more", n + 1 - MAX_FINDINGS).as_str()));
 }
 
@@ -518,7 +527,6 @@ fn tables_and_lists_hold_only_the_kids_iso_32000_allows() {
             "Table element on page 1: rows both directly in it and in THead, TBody or TFoot",
             "Caption element on page 1: not the first or last child of its table",
             "P element on page 1: not allowed directly inside Table",
-            "Table element on page 1: rows have between 1 and 2 columns",
         ])
     );
     assert_eq!(
@@ -693,35 +701,8 @@ fn malformed_structures_end_without_hanging() {
     objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R /RoleMap << /Self /Self >> >>".into();
     objs.push("<< /Kids [15 0 R 15 0 R] /Names [(a)] >>".into());
     let r = verified(&objs);
-    assert_eq!(failed(&r), ids(&["02-003"]));
-}
-
-#[test]
-fn xmp_properties_are_read_in_either_form() {
-    let x = "<rdf:Description pdfuaid:part=\"1\" xpdfuaid:rev='9' dc:x='a &amp; b'><dc:title xml:lang=\"en\"><rdf:Alt><rdf:li xml:lang=\"x-default\">Árbol &lt;1&gt;</rdf:li></rdf:Alt></dc:title><pdfuaid:rev>2024</pdfuaid:rev><dc:titles>no</dc:titles>";
-    assert_eq!(xmp_value(x, "pdfuaid:part").as_deref(), Some("1"));
-    assert_eq!(xmp_value(x, "dc:x").as_deref(), Some("a & b"));
-    assert_eq!(xmp_value(x, "pdfuaid:rev").as_deref(), Some("2024"), "the attribute of a longer name doesn't count");
-    assert_eq!(xmp_value(x, "dc:title").as_deref(), Some("Árbol <1>"));
-    assert_eq!(xmp_value(x, "dc:description"), None);
-    // Unterminated values and elements are not read past the end.
-    for broken in ["pdfuaid:part=\"1", "<dc:title>", "<dc:title><rdf:li>é", " pdfuaid:part='", "<dc:title"] {
-        let _ = xmp_value(broken, "pdfuaid:part");
-        let _ = xmp_value(broken, "dc:title");
-        assert!(!xmp_has_language(broken));
-    }
-    assert!(xmp_has_language(x));
-    assert!(!xmp_has_language("<rdf:li xml:lang=\"x-default\">a</rdf:li><x xml:lang=>"));
-}
-
-#[test]
-fn dynamic_render_is_read_from_its_element_only() {
-    assert!(dynamic_render_required("<dynamicRender>required</dynamicRender>"));
-    assert!(dynamic_render_required("<dynamicRender xmlns=\"x\"> required\n</dynamicRender>"));
-    assert!(!dynamic_render_required("<dynamicRender>forbidden</dynamicRender>"));
-    assert!(!dynamic_render_required("<dynamicRenderX>required</dynamicRenderX>"));
-    assert!(!dynamic_render_required("<dynamicRender"));
-    assert!(!dynamic_render_required("<dynamicRender/>required"), "a closed element has no value");
+    assert_eq!(failed(&r), ids(&["02-001", "02-003"]));
+    assert_eq!(outcome(&r, "25-001"), Outcome::NotChecked, "what the XFA entry holds is not known");
 }
 
 #[test]
@@ -768,32 +749,6 @@ fn the_checks_and_the_table_agree() {
 }
 
 const FIGURE: &str = "<< /S /Figure /Pg 3 0 R /Alt (A red square) /K 1 >>";
-
-#[test]
-fn xmp_part_is_read_under_any_prefix_and_spacing() {
-    let ns = "xmlns:ua=\"http://www.aiim.org/pdfua/ns/id/\"";
-    assert_eq!(declared_in(&format!("<rdf:Description {ns} ua:part=\"2\">")), Some(2));
-    assert_eq!(declared_in(&format!("<rdf:Description {ns}><ua:part>2</ua:part>")), Some(2));
-    assert_eq!(declared_in("<rdf:Description pdfuaid:part = \"1\">"), Some(1));
-    assert_eq!(declared_in("<rdf:Description xmlns:other=\"urn:x\" other:part=\"1\">"), None);
-}
-
-#[test]
-fn a_metadata_language_must_be_a_language_tag() {
-    assert!(xmp_has_language("<rdf:li xml:lang=\"en-CA\">a</rdf:li>"));
-    assert!(!xmp_has_language("<rdf:li xml:lang=\"x-default\">a</rdf:li>"));
-    assert!(!xmp_has_language("<rdf:li xml:lang=\"not a tag!\">a</rdf:li>"));
-    assert!(xmp_has_language("<rdf:li xml:lang = 'fr'>a</rdf:li>"));
-}
-
-#[test]
-fn dynamic_render_counts_only_in_the_acrobat7_config() {
-    let on = "<dynamicRender>required</dynamicRender>";
-    assert!(config_requires_dynamic_render(&format!("<config><acrobat><acrobat7>{on}</acrobat7></acrobat></config>")));
-    assert!(!config_requires_dynamic_render(&format!("<datasets>{on}</datasets>")));
-    assert!(!config_requires_dynamic_render(&format!("<config><present>{on}</present></config>")));
-    assert!(!config_requires_dynamic_render(&format!("<config><acrobat><acrobat7><!-- {on} --></acrobat7></acrobat></config>")));
-}
 
 #[test]
 fn an_unreadable_xfa_packet_leaves_the_condition_undecided() {
@@ -921,16 +876,6 @@ fn a_structure_tree_cut_short_is_not_a_pass() {
 }
 
 #[test]
-fn a_long_run_of_open_dynamic_render_tags_is_read_in_one_pass() {
-    let xml = format!("{}>required</dynamicRender>", "<dynamicRender ".repeat(100_000));
-    let start = std::time::Instant::now();
-    assert!(super::xmp::dynamic_render_required(&xml));
-    let none = format!("{}>", "<dynamicRender ".repeat(100_000));
-    assert!(!super::xmp::dynamic_render_required(&none));
-    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
-}
-
-#[test]
 fn the_declared_part_is_read_within_limits() {
     assert_eq!(declared_part(&pdf(&ua(), "/Info 8 0 R")), Some(1));
     let mut objs = ua();
@@ -969,4 +914,219 @@ fn content_in_another_stream_counts_as_text_without_a_language() {
     add_kid(&mut objs, "<< /S /P /Pg 3 0 R /K [ 1 << /Type /MCR /Stm 15 0 R /MCID 0 >> ] >>");
     objs.push(stream("BT ET"));
     assert!(without_language(&objs).contains(&"P".to_string()));
+}
+
+/// `ua()` with a third annotation, object 15, held by a kid `tag` of the Document element.
+fn with_annotation(annotation: &str, tag: &str) -> Vec<String> {
+    let mut objs = ua();
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    add_kid(&mut objs, tag);
+    objs.push(annotation.into());
+    objs
+}
+
+#[test]
+fn every_widget_of_a_field_is_judged_by_its_own_tag() {
+    // A field without a tooltip (TU) with two widgets: each needs an Alt on the tag around it.
+    let form = |alt: &str, obj: u32| format!("<< /S /Form {alt} /Pg 3 0 R /K << /Type /OBJR /Obj {obj} 0 R >> >>");
+    let widgets = |first: &str, second: &str| {
+        let widget = "<< /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [20 90 40 110] /StructParent 3 >>";
+        let mut objs = with_annotation(widget, &form(second, 15));
+        objs[FIELD] = objs[FIELD].replace("/TU (Your name) ", "");
+        objs[DOCUMENT] = objs[DOCUMENT].replace(&form("", 11).replace("  ", " "), &form(first, 11));
+        verified(&objs)
+    };
+    let alt = "/Alt (Your name)";
+    assert!(failed(&widgets(alt, alt)).is_empty(), "{:?}", failed(&widgets(alt, alt)));
+    assert_eq!(failed(&widgets(alt, "")), ids(&["28-005"]), "the second widget");
+    assert_eq!(failed(&widgets("", alt)), ids(&["28-005"]), "the first widget");
+    assert_eq!(messages(&widgets("", ""), "28-005").len(), 1, "one finding a field");
+}
+
+#[test]
+fn a_file_attachment_that_is_not_shown_is_exempt() {
+    let attached = |entries: &str| {
+        let annotation = format!(
+            "<< /Type /Annot /Subtype /FileAttachment {entries} /Contents (x) /StructParent 3 /FS << /Type /Filespec /F (a.csv) /EF << /F 14 0 R >> >> >>"
+        );
+        failed(&verified(&with_annotation(&annotation, "<< /S /Annot /Pg 3 0 R /K << /Type /OBJR /Obj 15 0 R >> >>")))
+    };
+    assert_eq!(attached("/Rect [20 90 40 110]"), ids(&["28-016"]));
+    assert!(!attached("/Rect [20 90 40 110] /F 2").contains("28-016"), "hidden");
+    assert!(!attached("/Rect [900 900 920 920]").contains("28-016"), "outside the crop box");
+}
+
+#[test]
+fn kids_behind_references_are_read() {
+    // The Document's kids, and a cell's marked content, each behind a reference.
+    let mut objs = ua();
+    let kids = objs[DOCUMENT].split_once("/K ").map(|(_, k)| k.trim_end_matches(" >>").to_string()).unwrap();
+    objs[DOCUMENT] = "<< /S /Document /Pg 3 0 R /K 15 0 R >>".into();
+    let cells = kids.replace("/S /TD /K 3", "/S /TD /K 16 0 R").replace("/Column >> /K 2", "/Column >> /K 17 0 R");
+    objs.extend([cells, "3".into(), "[2]".into()]);
+    let r = verified(&objs);
+    assert!(failed(&r).is_empty(), "{:?}", r.with(Outcome::Failed).collect::<Vec<_>>());
+    assert_eq!(outcome(&r, "01-005"), Outcome::Passed);
+    // What is wrong in there is found.
+    objs[14] = objs[14].replace("/Alt (A red square)", "");
+    assert_eq!(failed(&verified(&objs)), ids(&["13-004"]));
+}
+
+#[test]
+fn a_kids_array_shared_or_circular_is_not_a_pass() {
+    let mut objs = ua();
+    add_kid(&mut objs, "<< /S /P /K 15 0 R >> << /S /P /K 15 0 R >>");
+    objs.push("[]".into());
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "13-004"), Outcome::NotChecked);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
+    objs[14] = "[15 0 R]".into();
+    assert_eq!(outcome(&verified(&objs), "13-004"), Outcome::NotChecked);
+}
+
+#[test]
+fn content_on_a_page_its_tag_does_not_name_is_undecided() {
+    // No element names a page for marked content 1.
+    let mut objs = ua();
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /Document /Pg 3 0 R", "<< /S /Document").replace(FIGURE, "<< /S /Figure /Alt (x) /K 1 >>");
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "01-005"), Outcome::NotChecked, "{:?}", messages(&r, "01-005"));
+    // Marked content nothing holds fails, whatever else is undecided.
+    objs[DOCUMENT] = objs[DOCUMENT].replace("/S /TD /K 3", "/S /TD");
+    assert_eq!(messages(&verified(&objs), "01-005"), ["Page 1: marked content 3 (MCID) isn't in the structure tree"]);
+    // With the page named, it passes.
+    assert_eq!(outcome(&verified(&ua()), "01-005"), Outcome::Passed);
+}
+
+#[test]
+fn a_reference_to_the_pages_own_content_stream_is_the_pages_content() {
+    let mut objs = ua();
+    let figure = |entries: &str| format!("<< /S /Figure /Alt (x) /K << /Type /MCR {entries} /MCID 1 >> >>");
+    let held = |entries: &str, objs: &[String]| {
+        let mut objs = objs.to_vec();
+        objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, &figure(entries));
+        verified(&objs)
+    };
+    assert!(failed(&held("/Stm 4 0 R", &objs)).is_empty(), "the page comes from the Document");
+    assert!(failed(&held("/Pg 3 0 R /Stm 4 0 R", &objs)).is_empty());
+    assert_eq!(outcome(&held("/Stm 4 0 R", &objs), "01-005"), Outcome::Passed);
+    // Another stream's marked content 1 isn't the page's.
+    assert_eq!(failed(&held("/Stm 14 0 R", &objs)), ids(&["01-005"]));
+    // With no page named, a page's content stream leaves it open.
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /Document /Pg 3 0 R", "<< /S /Document");
+    assert_eq!(outcome(&held("/Stm 4 0 R", &objs), "01-005"), Outcome::NotChecked);
+}
+
+#[test]
+fn a_circle_through_a_standard_type_is_circular() {
+    let mut objs = ua();
+    let map = |entries: &str| format!("<< /Type /StructTreeRoot /K 7 0 R /RoleMap << {entries} >> >>");
+    objs[TREE_ROOT] = map("/P /Custom /Custom /P /Lead /Custom");
+    let r = verified(&objs);
+    assert_eq!(failed(&r), ids(&["02-003", "02-004"]), "Custom and Lead do reach P");
+    let mut circles = messages(&r, "02-003");
+    circles.sort();
+    assert_eq!(circles, ["Role map entry Custom leads round in a circle", "Role map entry P leads round in a circle"]);
+    // A remapped standard type that leads nowhere again is no circle.
+    objs[TREE_ROOT] = map("/P /H1 /Custom /P");
+    assert_eq!(failed(&verified(&objs)), ids(&["02-004"]));
+    objs[TREE_ROOT] = map("/Custom /P");
+    assert!(failed(&verified(&objs)).is_empty());
+}
+
+#[test]
+fn a_role_map_entry_no_element_uses_must_reach_a_standard_type() {
+    let mut objs = ua();
+    objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R /RoleMap << /Unused /Nowhere /Fine /P >> >>".into();
+    assert_eq!(messages(&verified(&objs), "02-001"), ["Structure type Unused doesn't map to a standard type"]);
+}
+
+#[test]
+fn an_irregular_table_is_allowed() {
+    let mut objs = ua();
+    let row = "<< /S /TR /K [ << /S /TD /K 3 >>";
+    objs[DOCUMENT] = objs[DOCUMENT].replace(row, &format!("{row} << /S /TD >>"));
+    let r = verified(&objs);
+    assert!(failed(&r).is_empty(), "{:?}", messages(&r, "09-004"));
+    // A kid no row may hold still fails.
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /TD >>", "<< /S /P >>");
+    assert_eq!(failed(&verified(&objs)), ids(&["09-004"]));
+}
+
+#[test]
+fn a_formula_needs_an_alt_of_its_own() {
+    let formula = |kid: &str| {
+        let mut objs = ua();
+        add_kid(&mut objs, kid);
+        failed(&verified(&objs))
+    };
+    assert!(formula("<< /S /Formula /Alt (x squared) >>").is_empty());
+    assert_eq!(formula("<< /S /Formula >>"), ids(&["17-002"]));
+    assert_eq!(formula("<< /S /Formula /ActualText (x2) >>"), ids(&["17-002"]), "actual text isn't Alt");
+    assert_eq!(formula("<< /S /Sect /Alt (Maths) /K << /S /Formula >> >>"), ids(&["17-002"]), "an ancestor's Alt isn't its own");
+}
+
+#[test]
+fn types_are_read_by_the_standard_of_the_part_checked() {
+    // Title is standard in PDF 2.0 only: in PDF/UA-1 the role map says what it is.
+    let mut objs = ua();
+    objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R /RoleMap << /Title /TR /Cell /TD >> >>".into();
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /TR /K [ << /S /TD /K 3 >> ] >>", "<< /S /Title /K [ << /S /Cell /K 3 >> ] >>");
+    assert!(failed(&verified(&objs)).is_empty(), "a Title that is a TR may hold a TD");
+    // A Title mapped to Figure is a Figure in PDF/UA-1 only.
+    let mut objs = ua();
+    objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R /RoleMap << /Title /Figure >> >>".into();
+    objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, "<< /S /Title /Pg 3 0 R /K 1 >>");
+    assert_eq!(failed(&verified(&objs)), ids(&["13-004"]));
+    let ua2 = |objs: &[String]| failed(&verify(&pdf(objs, "/Info 8 0 R"), Part::Ua2)).contains("13-004");
+    assert!(!ua2(&objs), "PDF 2.0's own Title needs no alternate text");
+    objs[DOCUMENT] = objs[DOCUMENT].replace("/S /Title", "/S /Figure");
+    assert!(ua2(&objs), "a Figure does");
+}
+
+#[test]
+fn a_role_chain_of_any_length_is_followed() {
+    let mut objs = ua();
+    let chain = |last: &str| {
+        let map = (0..1000).map(|i| format!("/T{i} /T{}", i + 1)).collect::<Vec<_>>().join(" ");
+        format!("<< /Type /StructTreeRoot /K 7 0 R /RoleMap << {map} /T1000 /{last} >> >>")
+    };
+    objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, "<< /S /T0 /Pg 3 0 R /K 1 >>");
+    objs[TREE_ROOT] = chain("Figure");
+    assert_eq!(failed(&verified(&objs)), ids(&["13-004"]));
+    objs[TREE_ROOT] = chain("P");
+    assert!(failed(&verified(&objs)).is_empty());
+}
+
+#[test]
+fn metadata_that_cannot_be_read_is_undecided() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    for broken in [metadata(&XMP_UA1.replace("</rdf:RDF>", "")), "<< /Filter /NoSuchFilter /Length 4 >>\nstream\nzzzz\nendstream".into()] {
+        objs[METADATA] = broken;
+        let r = verified(&objs);
+        for id in ["06-002", "06-003", "11-006"] {
+            assert_eq!(outcome(&r, id), Outcome::NotChecked, "{id}");
+        }
+        assert_eq!(outcome(&r, "06-001"), Outcome::Passed, "there is a metadata stream");
+        assert_eq!(r.declared, None);
+    }
+}
+
+#[test]
+fn an_xfa_form_that_cannot_be_read_is_undecided() {
+    let xfa = |entry: &str, body: &str| {
+        let mut objs = ua();
+        objs[CATALOG] = objs[CATALOG].replace("/Metadata 9 0 R", &format!("/Metadata 9 0 R /AcroForm << /Fields [] /XFA {entry} >>"));
+        objs.push(stream(body));
+        outcome(&verified(&objs), "25-001")
+    };
+    let config = |value: &str| format!("<config><acrobat><acrobat7><dynamicRender>{value}</dynamicRender></acrobat7></acrobat></config>");
+    assert_eq!(xfa("[(template) 14 0 R (config) 15 0 R]", &config("required")), Outcome::Failed);
+    assert_eq!(xfa("[(template) 14 0 R (config) 15 0 R]", &config("forbidden")), Outcome::Passed);
+    assert_eq!(xfa("[(template) 14 0 R]", ""), Outcome::Passed, "no configuration asks for nothing");
+    assert_eq!(xfa("15 0 R", &format!("<xdp>{}</xdp>", config("required"))), Outcome::Failed);
+    assert_eq!(xfa("15 0 R", "<config><acrobat>"), Outcome::NotChecked);
+    assert_eq!(xfa("[(config)]", ""), Outcome::NotChecked);
+    assert_eq!(xfa("[(config) 42]", ""), Outcome::NotChecked);
 }

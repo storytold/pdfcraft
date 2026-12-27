@@ -7,8 +7,8 @@
 //! a report without failures still leaves the manual and unchecked conditions to someone.
 //!
 //! The checks read the document only. Several are the Accessibility Checker's own rules, whose
-//! findings are failure conditions as they stand (untagged content, figures without alternate
-//! text, table and list nesting, heading levels, Unicode mapping); the rest are PDF/UA's own.
+//! findings are failure conditions as they stand (untagged content, table and list nesting,
+//! heading levels, Unicode mapping); the rest are PDF/UA's own.
 //!
 //! PDF/UA-2 (ISO 14289-2, on PDF 2.0) is checked where it comes cheaply: its identification, the
 //! PDF version, and the PDF/UA-1 conditions whose requirement PDF/UA-2 keeps unchanged. The others
@@ -268,7 +268,7 @@ impl Collected {
 /// The PDF/UA part the document's metadata declares, read within the verifier's limits.
 pub fn declared_part(doc: &Document) -> Option<u8> {
     let cat = crate::content::catalog(doc);
-    xmp::metadata(doc, &cat).as_deref().and_then(xmp::declared_in)
+    xmp::Metadata::read(doc, &cat).declared()
 }
 
 /// Verify `doc` against `part` of PDF/UA.

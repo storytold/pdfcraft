@@ -8,7 +8,7 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
-use super::xmp::{NS_DC, NS_PDFUA, declared_in, metadata, xfa_requires_dynamic_render, xmp_has_language, xmp_property};
+use super::xmp::{Metadata, Packet, xfa_requires_dynamic_render};
 use super::{Collected, Part};
 use crate::content::{self, Scan};
 use crate::structure::{self, FIRST_HEADING, Found, Frame, Kind, Visitor};
@@ -18,14 +18,14 @@ use crate::{Finding, MAX_FINDINGS, Options, Rule, RuleResult, Status};
 /// The Accessibility Checker rules whose findings are a failure condition as they stand. The
 /// Checker's Lbl and LBody rule is not among them: it also wants every Lbl in a list item, while
 /// ISO 32000 lets a label stand in a table of contents entry or a heading too. [`Tree`] checks
-/// LBody alone.
-const FROM_CHECKER: [(Rule, &str); 7] = [
+/// LBody alone. Nor is its rule on irregular tables, which PDF/UA-1 doesn't prohibit (Matterhorn
+/// Protocol 1.1, checkpoint 01, note 3), or its rule on a Formula's alternate text, which takes
+/// actual text and an enclosing element's text too: 17-002 wants the Formula's own Alt.
+const FROM_CHECKER: [(Rule, &str); 5] = [
     (Rule::TaggedContent, "01-005"),
     (Rule::CharacterEncoding, "10-001"),
-    (Rule::OtherElementsAltText, "17-002"),
     (Rule::TableRows, "09-004"),
     (Rule::TableCells, "09-004"),
-    (Rule::TableRegularity, "09-004"),
     (Rule::ListItems, "09-005"),
 ];
 
@@ -56,13 +56,14 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     let cat = content::catalog(doc);
     let cat_lang = content::text_of(doc, &cat, b"Lang");
     let doc_lang = cat_lang.as_deref().is_some_and(content::is_language_tag);
-    let xmp = metadata(doc, &cat);
-    let declared = xmp.as_deref().and_then(declared_in);
+    let xmp = Metadata::read(doc, &cat);
+    let declared = xmp.declared();
+    let standard = standard_types(part);
 
     // The checker's rules, read as failure conditions.
     let mut rules: BTreeSet<Rule> = FROM_CHECKER.iter().map(|(rule, _)| *rule).collect();
     rules.insert(Rule::HeadingNesting);
-    let report = crate::check_scanned(doc, &Options { rules, pages: None }, &pages, &all, &scan);
+    let report = crate::check_scanned(doc, &Options { rules, pages: None }, &pages, &all, &scan, standard);
     for RuleResult { rule, findings, status } in report.results {
         if rule == Rule::HeadingNesting {
             for f in findings {
@@ -82,8 +83,8 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     if !structure::has_struct_tree(doc) && scan.painted && !c.failed("01-005") {
         c.add("01-005", Finding::plain(None, "The document isn't tagged, so none of its content is"));
     }
-    document(doc, part, &cat, xmp.as_deref(), declared, c);
-    let tree = Tree::run(doc, &pages, &scan, doc_lang, part);
+    document(doc, part, &cat, &xmp, declared, c);
+    let tree = Tree::run(doc, &pages, &scan, doc_lang, standard);
     if !scan.incomplete.is_empty() {
         // Content past the decode budget was not read.
         SCAN_IDS.iter().for_each(|id| c.unsure(id));
@@ -101,7 +102,7 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
             let shown: String = l.chars().take(64).collect();
             c.add("11-001", Finding::worded(None, "The document's language (Lang) {} isn't a language tag", vec![("{}", shown)]));
         }
-        language(doc, &cat, xmp.as_deref(), scan.unlabelled_text && cat_lang.is_none(), any_lang, &found, c);
+        language(doc, &cat, &xmp, scan.unlabelled_text && cat_lang.is_none(), any_lang, &found, c);
     }
     super::roles::role_map(doc, &raw_types, c);
     for (id, found) in found {
@@ -118,6 +119,14 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     declared
 }
 
+/// Tells which structure types are standard in the PDF version `part` is based on.
+fn standard_types(part: Part) -> fn(&[u8]) -> bool {
+    match part {
+        Part::Ua1 => is_standard_1_7,
+        Part::Ua2 => structure::is_standard,
+    }
+}
+
 pub(super) fn pdf_name(n: &[u8]) -> String {
     String::from_utf8_lossy(n).into_owned()
 }
@@ -127,32 +136,20 @@ pub(super) fn dict_at(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
 }
 
 /// The document-level conditions: metadata, identification, viewer preferences, Tagged PDF.
-fn document(doc: &Document, part: Part, cat: &Dict, xmp: Option<&str>, declared: Option<u8>, c: &mut Collected) {
-    if xmp.is_none() {
-        c.add("06-001", Finding::plain(None, "The catalog has no metadata stream (XMP)"));
-    }
+fn document(doc: &Document, part: Part, cat: &Dict, xmp: &Metadata, declared: Option<u8>, c: &mut Collected) {
     let identification = match part {
         Part::Ua1 => "06-002",
         Part::Ua2 => "ua2-identification",
     };
-    match declared {
-        None => c.add(identification, Finding::plain(None, "The metadata doesn't identify the file as PDF/UA (pdfuaid:part)")),
-        Some(n) if n != part.number() => c.add(
-            identification,
-            Finding::worded(
-                None,
-                "The metadata identifies the file as PDF/UA-{n}, not PDF/UA-{want}",
-                vec![("{n}", n.to_string()), ("{want}", part.number().to_string())],
-            ),
-        ),
-        Some(_) => {}
+    match xmp {
+        Metadata::Missing => {
+            c.add("06-001", Finding::plain(None, "The catalog has no metadata stream (XMP)"));
+            identified(part, None, declared, identification, c);
+        }
+        Metadata::Unreadable => [identification, "06-003"].iter().for_each(|id| c.unsure(id)),
+        Metadata::Packet(packet) => identified(part, Some(packet), declared, identification, c),
     }
     if part == Part::Ua2 {
-        // PDF/UA-2 also names the revision of the standard, as a year.
-        let rev = xmp.and_then(|x| xmp_property(x, NS_PDFUA, "pdfuaid", "rev"));
-        if !rev.as_deref().map(str::trim).is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
-            c.add("ua2-identification", Finding::plain(None, "The metadata has no PDF/UA revision year (pdfuaid:rev)"));
-        }
         let version = pdf_version(doc, cat);
         if version < (2, 0) {
             c.add(
@@ -160,9 +157,6 @@ fn document(doc: &Document, part: Part, cat: &Dict, xmp: Option<&str>, declared:
                 Finding::worded(None, "The file is PDF {v}, not PDF 2.0", vec![("{v}", format!("{}.{}", version.0, version.1))]),
             );
         }
-    }
-    if xmp.and_then(|x| xmp_property(x, NS_DC, "dc", "title")).is_none_or(|t| t.trim().is_empty()) {
-        c.add("06-003", Finding::plain(None, "The metadata has no title (dc:title)"));
     }
     match dict_at(doc, cat, b"ViewerPreferences").and_then(|v| v.get(b"DisplayDocTitle").map(|x| doc.resolve(x))) {
         None => c.add("07-001", Finding::plain(None, "The viewer preferences have no DisplayDocTitle entry")),
@@ -179,6 +173,30 @@ fn document(doc: &Document, part: Part, cat: &Dict, xmp: Option<&str>, declared:
     }
     if flag(b"Suspects") {
         c.add("08-003", Finding::plain(None, "MarkInfo Suspects is true: the tags are marked as unreliable"));
+    }
+}
+
+/// What the metadata has to say: the PDF/UA part (and for PDF/UA-2 the revision year) under the
+/// condition `id`, and a title.
+fn identified(part: Part, xmp: Option<&Packet>, declared: Option<u8>, id: &'static str, c: &mut Collected) {
+    match declared {
+        None => c.add(id, Finding::plain(None, "The metadata doesn't identify the file as PDF/UA (pdfuaid:part)")),
+        Some(n) if n != part.number() => c.add(
+            id,
+            Finding::worded(
+                None,
+                "The metadata identifies the file as PDF/UA-{n}, not PDF/UA-{want}",
+                vec![("{n}", n.to_string()), ("{want}", part.number().to_string())],
+            ),
+        ),
+        Some(_) => {}
+    }
+    let rev = xmp.and_then(|x| x.property("pdfuaid:rev"));
+    if part == Part::Ua2 && !rev.is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
+        c.add(id, Finding::plain(None, "The metadata has no PDF/UA revision year (pdfuaid:rev)"));
+    }
+    if xmp.and_then(|x| x.property("dc:title")).is_none() {
+        c.add("06-003", Finding::plain(None, "The metadata has no title (dc:title)"));
     }
 }
 
@@ -201,7 +219,7 @@ fn pdf_version(doc: &Document, cat: &Dict) -> (u32, u32) {
 fn language(
     doc: &Document,
     cat: &Dict,
-    xmp: Option<&str>,
+    xmp: &Metadata,
     unlabelled_text: bool,
     any_lang: bool,
     found: &BTreeMap<&'static str, Found>,
@@ -219,8 +237,12 @@ fn language(
     if bookmarks {
         c.add("11-003", Finding::plain(None, "The bookmarks have no language: the document sets none (Lang)"));
     }
-    if xmp.is_some_and(|x| !xmp_has_language(x)) {
-        c.add("11-006", Finding::plain(None, "The metadata has no language: the document sets none (Lang) and the metadata no xml:lang"));
+    match xmp {
+        Metadata::Packet(x) if !x.has_language() => {
+            c.add("11-006", Finding::plain(None, "The metadata has no language: the document sets none (Lang) and the metadata no xml:lang"));
+        }
+        Metadata::Unreadable => c.unsure("11-006"),
+        Metadata::Packet(_) | Metadata::Missing => {}
     }
 }
 
@@ -304,7 +326,7 @@ struct Tree<'a> {
 }
 
 impl<'a> Tree<'a> {
-    fn run(doc: &Document, pages: &[Page], scan: &'a Scan, doc_lang: bool, part: Part) -> Tree<'a> {
+    fn run(doc: &Document, pages: &[Page], scan: &'a Scan, doc_lang: bool, standard: fn(&[u8]) -> bool) -> Tree<'a> {
         let mut tree = Tree {
             scan,
             doc_lang,
@@ -320,10 +342,6 @@ impl<'a> Tree<'a> {
             claimed: HashSet::new(),
             complete: true,
         };
-        let standard = match part {
-            Part::Ua1 => is_standard_1_7,
-            Part::Ua2 => structure::is_standard,
-        };
         tree.complete = structure::walk_with(doc, pages, &mut tree, standard);
         if tree.plain_heading && tree.numbered_heading {
             tree.add("14-007", 0, || Finding::plain(None, "The document uses both H and numbered headings (H1–H6)"));
@@ -335,16 +353,22 @@ impl<'a> Tree<'a> {
         self.found.entry(id).or_default().add(index, make);
     }
 
-    /// Marked content of a page's own stream that no structure element holds is not tagged.
+    /// Marked content of a page's own stream that no structure element holds is not tagged. When an
+    /// element holds content with that number on a page it doesn't name, the check is undecided:
+    /// it may be this content or another page's.
     fn orphans(&self, scan: &Scan, c: &mut Collected) {
         if !self.complete {
             return;
         }
         let loose: HashSet<i64> = self.claimed.iter().filter(|(p, _)| p.is_none()).map(|(_, m)| *m).collect();
         for (p, mcids) in &scan.mcid_text {
-            let mut orphans: Vec<i64> = mcids.keys().copied().filter(|m| !self.claimed.contains(&(Some(*p), *m)) && !loose.contains(m)).collect();
+            let mut orphans: Vec<i64> = mcids.keys().copied().filter(|m| !self.claimed.contains(&(Some(*p), *m))).collect();
             orphans.sort_unstable();
             for m in orphans {
+                if loose.contains(&m) {
+                    c.unsure("01-005");
+                    continue;
+                }
                 let values = vec![("{p}", (p + 1).to_string()), ("{n}", m.to_string())];
                 c.add("01-005", Finding::worded(Some(*p), "Page {p}: marked content {n} (MCID) isn't in the structure tree", values));
             }
@@ -411,6 +435,23 @@ impl<'a> Tree<'a> {
             self.add(id, e.index, || f);
         }
     }
+
+    /// The types a Ruby, a Warichu (ISO 32000-1 §14.8.4.4) and a TOC may hold directly.
+    fn only_kids(&mut self, parent: &[u8], e: &Frame) {
+        let ty = e.ty.as_slice();
+        match parent {
+            b"Ruby" if !matches!(ty, b"RB" | b"RT" | b"RP") => {
+                self.add("09-007", e.index, || structure::finding(e, "not allowed directly in a Ruby"));
+            }
+            b"Warichu" if !matches!(ty, b"WT" | b"WP") => {
+                self.add("09-008", e.index, || structure::finding(e, "not allowed directly in a Warichu"));
+            }
+            b"TOC" if !matches!(ty, b"TOC" | b"TOCI" | b"Caption") => {
+                self.add("09-006", e.index, || structure::finding(e, "not allowed directly in a TOC"));
+            }
+            _ => {}
+        }
+    }
 }
 
 impl Visitor for Tree<'_> {
@@ -455,22 +496,15 @@ impl Visitor for Tree<'_> {
             },
             _ => {}
         }
-        // The kids of Ruby and Warichu (ISO 32000-1 §14.8.4.4).
-        match parent_ty {
-            Some(b"Ruby") if !matches!(e.ty.as_slice(), b"RB" | b"RT" | b"RP") => {
-                self.add("09-007", e.index, || structure::finding(e, "not allowed directly in a Ruby"));
-            }
-            Some(b"Warichu") if !matches!(e.ty.as_slice(), b"WT" | b"WP") => {
-                self.add("09-008", e.index, || structure::finding(e, "not allowed directly in a Warichu"));
-            }
-            _ => {}
+        if let Some(ty) = parent_ty {
+            self.only_kids(ty, e);
         }
         // A figure's alternate text is its own: one on an element above it doesn't count.
         if e.kind == Kind::Figure && !e.alt {
             self.add("13-004", e.index, || structure::finding(e, "no alternate text"));
         }
-        if parent_ty == Some(b"TOC") && !matches!(e.ty.as_slice(), b"TOC" | b"TOCI" | b"Caption") {
-            self.add("09-006", e.index, || structure::finding(e, "not allowed directly in a TOC"));
+        if e.kind == Kind::Formula && !e.alt_entry {
+            self.add("17-002", e.index, || structure::finding(e, "no alternate text"));
         }
         match e.kind {
             Kind::Heading(_) => self.numbered_heading = true,
