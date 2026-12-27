@@ -18168,8 +18168,8 @@ fn a_measurement_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
     assert!(said.len() == 1 && said[0].contains("\"tilted\"") && !said[0].contains("\"fine\""), "{log:?}");
 }
 
-/// An angle needs no scale, but one that comes with a scale the measuring tools refuse isn't
-/// measured: it is said in the repair log, and an angle without a scale is not.
+/// An angle needs no scale: one that comes with a scale the measuring tools refuse is still measured.
+/// The refused scale is said in the repair log, and an angle without a scale is not.
 #[test]
 fn an_angle_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
     let unit = "[&lt;&lt; /U (m) /C 1 &gt;&gt;]";
@@ -18184,7 +18184,8 @@ fn an_angle_imported_with_an_unreadable_scale_is_said_in_the_repair_log() {
     let (mut s, id) = session_with(1);
     s.apply(id, Edit::ImportData { name: "plan.xfdf".into(), bytes: Arc::new(xfdf.into_bytes()) }).unwrap();
     let listing = s.get(id).unwrap().measurements().unwrap();
-    assert_eq!((listing.measurements.len(), listing.unsupported.len()), (1, 1), "{listing:?}");
+    assert_eq!((listing.measurements.len(), listing.unsupported.len()), (2, 0), "{listing:?}");
+    assert!(listing.measurements.iter().all(|m| (m.reading.value - 90.0).abs() < 1e-6), "{listing:?}");
     let log = s.get(id).unwrap().repair_log();
     let said: Vec<_> = log.iter().filter(|l| l.contains("1 measurement without a scale")).collect();
     assert!(said.len() == 1 && said[0].contains("\"tilted\"") && !said[0].contains("\"fine\""), "{log:?}");

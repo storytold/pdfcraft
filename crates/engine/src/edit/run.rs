@@ -319,7 +319,8 @@ fn note_rejected(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Repor
 }
 
 /// The measurements an import took without a scale, or with one the measuring tools refuse, in the
-/// repair log as one line of their own: they came in as comments, but measure nothing.
+/// repair log as one line of their own: they came in as comments, but measure nothing (an angle
+/// still reads in degrees).
 fn note_without_scale(doc: &mut pdfcraft_cos::Document, report: &pdfcraft_xfdf::Report) {
     let unreadable = |r: pdfcraft_cos::ObjRef| {
         let held = doc.get(r);

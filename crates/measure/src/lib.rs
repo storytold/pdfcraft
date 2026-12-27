@@ -653,9 +653,14 @@ fn read_measurement(
     index: usize,
     scales: &mut Scales,
 ) -> Result<Measurement> {
-    // An angle saved without `/Measure` takes its decimal mark from the scale in force at its first
-    // point when it is read, which a viewport added since can change.
-    let saved = if kind == Kind::Angle && !d.contains(b"Measure") { None } else { Some(scale_of(doc, d, scales)?) };
+    // An angle needs no scale: saved without `/Measure`, or with one that can't be read, it takes its
+    // decimal mark from the scale in force at its first point when it is read, which a viewport
+    // added since can change.
+    let saved = match scale_of(doc, d, scales) {
+        Ok(scale) => Some(scale),
+        Err(_) if kind == Kind::Angle => None,
+        Err(e) => return Err(e),
+    };
     let points = vertices(doc, d, kind)?;
     let scale = match saved {
         Some(scale) => scale,
@@ -721,15 +726,15 @@ pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut circle::Fits, work
 }
 /// The work reading `d` as a measurement does, charged before it runs: an area's boundary check
 /// compares every pair of edges; a radius or diameter fits its points twice (checking, then
-/// measuring); an angle without `/Measure` looks up its scale among the page's viewports; other
-/// kinds read their vertices once.
+/// measuring); an angle may look up its scale among the page's viewports; other kinds read their
+/// vertices once.
 pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
     let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
     let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
     match kind {
         Kind::Area => n.saturating_mul(n),
         Kind::Radius | Kind::Diameter => circle::fit_work(n.max(1)).saturating_mul(2),
-        Kind::Angle if !d.contains(b"Measure") => n.max(1).saturating_add(MAX_VIEWPORTS),
+        Kind::Angle => n.max(1).saturating_add(MAX_VIEWPORTS),
         _ => n.max(1),
     }
 }
