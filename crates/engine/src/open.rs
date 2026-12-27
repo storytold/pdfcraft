@@ -6,7 +6,7 @@ use hayro_syntax::{
     Pdf,
     object::{Dict as RenderDict, MaybeRef, ObjectIdentifier, Stream as RenderStream},
 };
-use pdfcraft_cos::{Dict, Object, SaveOptions, Stream, write_incremental};
+use pdfcraft_cos::{Object, SaveOptions, Stream, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
 use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
@@ -450,8 +450,10 @@ impl Session {
 fn recover_direct_page_contents(source: &pdfcraft_cos::Document, password: Option<&str>) -> Option<pdfcraft_cos::Document> {
     let candidates: Vec<_> = pdfcraft_model::pages(source)
         .into_iter()
-        .filter(|page| matches!(page.dict.get(b"Contents"), Some(Object::Dict(_))))
-        .map(|page| page.obj)
+        .filter_map(|page| match page.dict.get(b"Contents") {
+            Some(Object::Dict(entries)) => Some((page.obj, entries.clone())),
+            _ => None,
+        })
         .collect();
     if candidates.is_empty() {
         return None;
@@ -459,15 +461,17 @@ fn recover_direct_page_contents(source: &pdfcraft_cos::Document, password: Optio
     let reader = Pdf::new_with_password(source.bytes().clone(), password.unwrap_or_default()).ok()?;
     let mut repaired = source.clone();
     let mut count = 0;
-    for page in candidates {
+    for (page, entries) in candidates {
         let Ok(number) = i32::try_from(page.num) else { continue };
         let id = ObjectIdentifier::new(number, i32::from(page.generation));
         let Some(dict) = reader.xref().get::<RenderDict<'_>>(id) else { continue };
         let Some(MaybeRef::NotRef(stream)) = dict.get_raw::<RenderStream<'_>>(b"Contents") else { continue };
-        let decoded = stream.decoded().ok()?;
-        let content = repaired.add(Stream::flate(Dict::new(), &decoded));
-        repaired.update_dict(page, |dict| dict.set(b"Contents".to_vec(), Object::Ref(content))).ok()?;
-        count += 1;
+        // The stored bytes move as they are, with their filters: a decoder stops at its size limit without an error,
+        // and a stream that does not decode must not cost the other pages their repair.
+        let content = repaired.add(Object::Stream(Stream::from_raw(entries, stream.raw_data().into_owned())));
+        if repaired.update_dict(page, |dict| dict.set(b"Contents".to_vec(), Object::Ref(content))).is_ok() {
+            count += 1;
+        }
     }
     if count == 0 {
         return None;
