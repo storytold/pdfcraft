@@ -249,7 +249,7 @@ impl Automation {
                 if tables.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
             ),
             format_args!(
-                "{} more were left as paragraphs (listed in tables_to_review with the reason{}).",
+                "{} more were not tagged as tables (listed in tables_to_review with the reason{}).",
                 review.len(),
                 if review.len() > MAX_TABLES_LISTED { format!(", first {MAX_TABLES_LISTED}") } else { String::new() },
             ),

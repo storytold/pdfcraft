@@ -588,13 +588,15 @@ pub fn autotag_text(doc: &mut Document) -> Result<AutoTagResult, AutoTagError> {
     let tables: Vec<_> = plans.iter().zip(&running).map(|(p, edges)| tabled(p, edges)).collect();
     let cells: Vec<_> = tables.iter().map(|candidates| autotag_tables::tabled(candidates)).collect();
     // Neither pagination artifacts nor table cells contribute to body style or heading levels.
-    let tagged: Vec<Evidence> = plans
-        .iter()
-        .zip(&running)
-        .zip(&cells)
-        .flat_map(|((p, edges), cells)| non_running(p, edges).enumerate().filter(move |(i, _)| !cells.contains(i)).map(|(_, e)| e.clone()))
-        .collect();
-    let mut roles = autotag_roles::roles(&tagged).into_iter();
+    let texts = |in_tables: bool| -> Vec<Evidence> {
+        let pages = plans.iter().zip(&running).zip(&cells);
+        pages
+            .flat_map(|((p, edges), cells)| {
+                non_running(p, edges).enumerate().filter(move |(i, _)| cells.contains(i) == in_tables).map(|(_, e)| e.clone())
+            })
+            .collect()
+    };
+    let mut roles = autotag_roles::roles_beside(&texts(false), &texts(true)).into_iter();
     let mut next = doc.clone();
     let catalog = next.root().ok_or(AutoTagError::NoCatalog)?;
     let (root, document) = (next.add(Object::Null), next.add(Object::Null));

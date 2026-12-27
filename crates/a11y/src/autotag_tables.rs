@@ -11,15 +11,21 @@
 //! table when it has at least two columns, no row has two chunks in one column, every column holds
 //! text in at least two rows, in each column at least two cells and at least half of them share a
 //! left edge, a right edge or a centre to within [`ALIGN_EM`] font sizes, each column's cells
-//! average at most [`MAX_MEAN_CELL_CHARS`] characters, and no other text lies among its rows (a
-//! wrapped line, or text whose place is unknown, drawn between its cells); otherwise it stays
-//! paragraphs and is reported for review (as does a wordy column, below). A column of prose lines set on the rows' baselines beside
+//! average at most [`MAX_MEAN_CELL_CHARS`] characters, and no other text lies among its rows: wrapped
+//! text inside their bounds, or at their heights and drawn between its cells or starting on two or
+//! more, and at least half, of their baselines, or text whose place is unknown drawn between its cells. Otherwise it is
+//! not tagged as a table and is reported for review (as is a wordy column, below). A column of prose lines set on the rows' baselines beside
 //! a table therefore keeps the whole block paragraphs. Prose lines short enough to stay within the
 //! limit and left-aligned on those baselines look like cells, so a column whose cells average
 //! [`SENTENCE_WORDS`] words or more is skipped as possible prose and reported for review, unless
-//! the first row is a bold header; columns whose cells average under [`SENTENCE_WORDS`] words are unaffected.
-//! Two columns, one holding only bullets or item numbers, are a list, and lines of text in columns set less
-//! than [`NARROW_GUTTER_EM`] font sizes apart, in two or more columns, are columns of prose; both stay paragraphs.
+//! the first row is a bold header and the cells under it average fewer words in some column: bold
+//! subheadings over columns of prose are no header. Columns averaging under [`SENTENCE_WORDS`]
+//! words are unaffected. Scripts that do not space words are counted by their characters.
+//! Two columns, one holding only bullets or item numbers, are a list, as are columns that are all
+//! lists side by side, and lines of text in columns set less than [`NARROW_GUTTER_EM`] font sizes
+//! apart, in two or more columns, are columns of prose; none is tagged as a table.
+//! Columns that may be two tables on shared baselines are reported too: the first row repeats the
+//! same labels, or the columns on the left are drawn row by row before any on the right.
 //! The first row is a header row when it is bold and the others are not, or when it is set apart
 //! by a gap at least [`APART_RATIO`] times every other row gap. Ruling lines are not read, and
 //! cells that span rows or columns are not recognised.
@@ -71,7 +77,8 @@ pub(crate) struct Candidate {
 }
 
 #[derive(Clone, Copy)]
-struct Item {
+struct Item<'a> {
+    text: &'a str,
     index: usize,
     x0: f64,
     x1: f64,
@@ -82,24 +89,68 @@ struct Item {
     printed: usize,
     /// Words shown.
     words: usize,
-    /// The whole text is a bullet or an item number.
-    marker: bool,
     bold: bool,
 }
 
-struct Chunk {
+struct Chunk<'a> {
     x0: f64,
     x1: f64,
-    items: Vec<Item>,
+    items: Vec<Item<'a>>,
 }
 
-struct Row {
+impl Chunk<'_> {
+    fn sum(&self, of: fn(&Item) -> usize) -> usize {
+        self.items.iter().fold(0, |n, i| n.saturating_add(of(i)))
+    }
+
+    /// Whether it is an item of a list with its bullet or number: `1. Bolt`, or `1.` and `Bolt`
+    /// set close together.
+    fn listed(&self) -> bool {
+        let mut words = self.items.iter().flat_map(|i| i.text.split_whitespace());
+        words.next().is_some_and(is_marker) && words.next().is_some()
+    }
+}
+
+struct Row<'a> {
     y: f64,
     size: f64,
-    chunks: Vec<Chunk>,
+    chunks: Vec<Chunk<'a>>,
 }
 
-impl Row {
+/// What one column's filled cells hold.
+#[derive(Clone)]
+struct Column {
+    /// Each filled cell's left and right edge.
+    edges: Vec<(f64, f64)>,
+    chars: usize,
+    printed: usize,
+    words: usize,
+    /// Words, and filled cells, below the first row.
+    under: (usize, usize),
+    /// Every cell is only a bullet or an item number.
+    markers: bool,
+    /// Every cell is a whole item of a list.
+    listed: bool,
+}
+
+impl Column {
+    const EMPTY: Self = Self { edges: Vec::new(), chars: 0, printed: 0, words: 0, under: (0, 0), markers: true, listed: true };
+
+    fn add(&mut self, chunk: &Chunk, first_row: bool) {
+        let words = chunk.sum(|i| i.words);
+        self.edges.push((chunk.x0, chunk.x1));
+        self.chars = self.chars.saturating_add(chunk.sum(|i| i.chars));
+        self.printed = self.printed.saturating_add(chunk.sum(|i| i.printed));
+        self.words = self.words.saturating_add(words);
+        if !first_row {
+            self.under = (self.under.0.saturating_add(words), self.under.1.saturating_add(1));
+        }
+        self.markers &= chunk.items.iter().all(|i| is_marker(i.text));
+        self.listed &= chunk.listed();
+    }
+}
+
+impl Row<'_> {
     fn span(&self) -> (f64, f64) {
         self.chunks.iter().fold((f64::INFINITY, f64::NEG_INFINITY), |(lo, hi), c| (lo.min(c.x0), hi.max(c.x1)))
     }
@@ -108,9 +159,10 @@ impl Row {
 /// The table candidates among one page's text objects, top to bottom.
 pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<Candidate> {
     let (mut items, mut others) = (Vec::new(), Vec::new());
-    for (index, e) in objects.into_iter().enumerate().filter(|(_, e)| e.chars > 0 || e.unmapped) {
+    for (index, e) in objects.into_iter().enumerate().filter(|(_, e)| e.paints()) {
         match e.place.filter(|_| e.lines == 1 && e.size > 0.0) {
             Some([x0, y, x1, _]) => items.push(Item {
+                text: &e.text,
                 index,
                 x0,
                 x1,
@@ -118,8 +170,7 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
                 size: e.size,
                 chars: e.chars,
                 printed: e.text.trim().chars().count(),
-                words: e.text.split_whitespace().count(),
-                marker: is_marker(&e.text),
+                words: words(&e.text),
                 bold: e.bold,
             }),
             None => others.push((index, e.place)),
@@ -141,6 +192,21 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
     }
     flush(&mut block, &others, &mut out);
     out
+}
+
+/// The words in `text`. In scripts written without spaces between words, three ideographs or kana,
+/// or six letters of a South-East Asian script, count as one.
+fn words(text: &str) -> usize {
+    let sixths = |c: char| match c {
+        '\u{3005}'..='\u{3007}' | '\u{3041}'..='\u{30FF}' | '\u{3400}'..='\u{4DBF}' | '\u{4E00}'..='\u{9FFF}' => 2,
+        '\u{F900}'..='\u{FAFF}' | '\u{FF66}'..='\u{FF9F}' | '\u{20000}'..='\u{3FFFF}' => 2,
+        '\u{E00}'..='\u{EFF}' | '\u{1000}'..='\u{109F}' | '\u{1780}'..='\u{17FF}' => 1,
+        _ => 0usize,
+    };
+    text.split_whitespace().fold(0usize, |n, word| {
+        let unspaced = word.chars().fold(0usize, |n, c| n.saturating_add(sixths(c)));
+        n.saturating_add((unspaced.saturating_add(3) / 6).max(1))
+    })
 }
 
 /// Whether `text` is only a bullet or an item number such as `1.`, `a)` or `(iv)`. A `#` or `No.`
@@ -166,7 +232,7 @@ fn shares_column(block: &[&Row], row: &Row) -> bool {
 }
 
 /// Text lines top to bottom, each split into chunks at gaps of a gutter's width.
-fn rows(mut items: Vec<Item>) -> Vec<Row> {
+fn rows(mut items: Vec<Item<'_>>) -> Vec<Row<'_>> {
     items.sort_by(|a, b| b.y.total_cmp(&a.y).then(a.x0.total_cmp(&b.x0)));
     let mut lines: Vec<Vec<Item>> = Vec::new();
     for item in items {
@@ -217,14 +283,20 @@ fn flush(block: &mut Vec<&Row>, others: &[(usize, Option<[f64; 4]>)], out: &mut 
 }
 
 /// Whether text that is not a cell would be read out of place: a wrapped text object inside the
-/// rows' bounds, or one whose place is unknown drawn between the first and last cell.
+/// rows' bounds, or at their heights and either drawn between the first and last cell or, with
+/// others, starting on at least two and at least half of the rows' baselines (a column of wrapped
+/// cells); or one whose place is unknown drawn between the first and last cell.
 fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option<[f64; 4]>)]) -> bool {
     let indices = || block.iter().flat_map(|r| r.chunks.iter().flat_map(|c| c.items.iter().map(|i| i.index)));
     let (Some(first), Some(last)) = (indices().min(), indices().max()) else { return false };
-    others.iter().any(|&(index, place)| match place {
-        Some([a0, b0, a1, b1]) => a1 > x0 && a0 < x1 && b1 >= y0 && b0 <= y1,
-        None => index > first && index < last,
-    })
+    let between = |index: usize| index > first && index < last;
+    let among = others.iter().any(|&(index, place)| match place {
+        Some([a0, b0, a1, b1]) => b1 >= y0 && b0 <= y1 && (between(index) || (a1 > x0 && a0 < x1)),
+        None => between(index),
+    });
+    let starts = |r: &&&Row| others.iter().any(|(_, place)| place.is_some_and(|p| (p[3] - r.y).abs() <= ALIGN_EM * r.size));
+    let wrapped = block.iter().filter(starts).count();
+    among || (wrapped >= 2 && wrapped.saturating_mul(2) >= block.len())
 }
 
 /// The block's columns and cells, or why it is not a table.
@@ -254,66 +326,119 @@ fn grid(rows: &[&Row]) -> Result<Grid, &'static str> {
         return Err("it has more than 32 columns");
     }
     let mut cells = vec![vec![Vec::new(); columns.len()]; rows.len()];
-    // Per column: each filled cell's left and right edge, and the characters of its cells.
-    let (mut edges, mut chars) = (vec![Vec::new(); columns.len()], vec![0usize; columns.len()]);
-    let (mut printed, mut markers) = (vec![0usize; columns.len()], vec![true; columns.len()]);
-    let mut words = vec![0usize; columns.len()];
-    for (row, out) in rows.iter().zip(cells.iter_mut()) {
-        let mut spans: Vec<Option<(f64, f64)>> = vec![None; columns.len()];
+    let mut held = vec![Column::EMPTY; columns.len()];
+    for (at, (row, out)) in rows.iter().zip(cells.iter_mut()).enumerate() {
         for chunk in &row.chunks {
             let column = columns.iter().position(|c| chunk.x0 >= c.0 && chunk.x1 <= c.1).ok_or("a cell crosses two columns")?;
-            let (Some(cell), Some(span), Some(count)) = (out.get_mut(column), spans.get_mut(column), chars.get_mut(column)) else {
+            let (Some(cell), Some(held)) = (out.get_mut(column), held.get_mut(column)) else {
                 return Err("a cell crosses two columns");
             };
-            if span.is_some() {
+            if !cell.is_empty() {
                 // A wider cell in another row spans both: cells that span columns are not read.
                 return Err("a row has two cells in one column");
             }
-            *span = Some((chunk.x0, chunk.x1));
             cell.extend(chunk.items.iter().map(|i| i.index));
-            *count = count.saturating_add(chunk.items.iter().fold(0, |n, i| n.saturating_add(i.chars)));
-            if let (Some(p), Some(m)) = (printed.get_mut(column), markers.get_mut(column)) {
-                *p = p.saturating_add(chunk.items.iter().fold(0, |n, i| n.saturating_add(i.printed)));
-                *m &= chunk.items.iter().all(|i| i.marker);
-            }
-            if let Some(w) = words.get_mut(column) {
-                *w = w.saturating_add(chunk.items.iter().fold(0, |n, i| n.saturating_add(i.words)));
-            }
+            held.add(chunk, at == 0);
         }
-        for (column, span) in edges.iter_mut().zip(spans) {
-            column.extend(span);
-        }
-    }
-    if edges.iter().any(|e| e.len() < 2) {
-        return Err("a column has text in only one row");
-    }
-    if !edges.iter().all(|e| aligned(e, ALIGN_EM * median)) {
-        return Err("its columns do not line up from row to row");
-    }
-    if chars.iter().zip(&edges).any(|(&n, e)| n > MAX_MEAN_CELL_CHARS.saturating_mul(e.len())) {
-        return Err("its cells hold running text");
-    }
-    if columns.len() == 2 && markers.iter().any(|&m| m) {
-        return Err("a column of bullets or item numbers beside one of text is a list");
     }
     let extents: Vec<(f64, f64)> = columns.iter().map(|c| (c.0, c.1)).collect();
-    if narrow_prose(&extents, &printed, &edges, median) {
-        return Err("its columns are lines of text set close together");
+    match not_a_table(rows, &cells, &extents, &held, median) {
+        Some(reason) => Err(reason),
+        None => Ok(Grid { rows: cells, header: header(rows) }),
     }
-    if !bold_header(rows) && words.iter().zip(&edges).any(|(&w, e)| e.len() >= MIN_ROWS && w as f64 >= SENTENCE_WORDS * e.len() as f64) {
-        return Err("a column of sentence-like lines may be prose beside the table");
+}
+
+/// Why rows whose cells fall into `columns`, between `extents`, are not one table, if they are not.
+fn not_a_table(rows: &[&Row], cells: &[Vec<Vec<usize>>], extents: &[(f64, f64)], columns: &[Column], median: f64) -> Option<&'static str> {
+    if columns.iter().any(|c| c.edges.len() < 2) {
+        return Some("a column has text in only one row");
     }
-    Ok(Grid { rows: cells, header: header(rows) })
+    if !columns.iter().all(|c| aligned(&c.edges, ALIGN_EM * median)) {
+        return Some("its columns do not line up from row to row");
+    }
+    if columns.iter().any(|c| c.chars > MAX_MEAN_CELL_CHARS.saturating_mul(c.edges.len())) {
+        return Some("its cells hold running text");
+    }
+    if columns.len() == 2 && columns.iter().any(|c| c.markers) {
+        return Some("a column of bullets or item numbers beside one of text is a list");
+    }
+    if lists(columns) {
+        return Some("its columns are lists set side by side");
+    }
+    if narrow_prose(extents, columns, median) {
+        return Some("its columns are lines of text set close together");
+    }
+    if wordy(columns, bold_header(rows)) {
+        return Some("a column of sentence-like lines may be prose beside the table");
+    }
+    if repeats_labels(rows, columns.len()) || drawn_in_halves(cells, columns.len()) {
+        return Some("it may be two tables side by side");
+    }
+    None
+}
+
+/// Whether the columns are all lists: each holds whole items, or bullets or item numbers with the
+/// items' text in the column after it.
+fn lists(columns: &[Column]) -> bool {
+    let mut rest = columns;
+    loop {
+        rest = match rest {
+            [] => return true,
+            [mark, text, after @ ..] if mark.markers && !text.markers => after,
+            [items, after @ ..] if items.listed => after,
+            _ => return false,
+        };
+    }
+}
+
+/// Whether a column may be prose: its cells average [`SENTENCE_WORDS`] words. Under a bold first
+/// row only when every column's do.
+fn wordy(columns: &[Column], bold_header: bool) -> bool {
+    let sentences = |words: usize, cells: usize| words as f64 >= SENTENCE_WORDS * cells as f64;
+    if bold_header {
+        return columns.iter().all(|c| c.under.1 > 0 && sentences(c.under.0, c.under.1));
+    }
+    columns.iter().any(|c| c.edges.len() >= MIN_ROWS && sentences(c.words, c.edges.len()))
+}
+
+/// Whether the first row fills every column and says the same two or more labels over again, as
+/// two tables with the same columns do.
+fn repeats_labels(rows: &[&Row], columns: usize) -> bool {
+    let Some(first) = rows.first().filter(|r| r.chunks.len() == columns) else { return false };
+    let labels: Vec<String> =
+        first.chunks.iter().map(|c| c.items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(" ").to_lowercase()).collect();
+    let worded = labels.iter().any(|l| l.chars().any(char::is_alphabetic));
+    worded && (2..=columns / 2).any(|n| columns.is_multiple_of(n) && labels.iter().zip(labels.iter().skip(n)).all(|(a, b)| a == b))
+}
+
+/// Whether the text of some two or more columns on the left is all drawn before the text of the
+/// two or more to their right, though the left ones are not drawn column by column: one table is
+/// drawn row by row across, or column by column throughout.
+fn drawn_in_halves(cells: &[Vec<Vec<usize>>], columns: usize) -> bool {
+    // The first and last text object of each column.
+    let mut drawn = vec![(usize::MAX, 0usize); columns];
+    for row in cells {
+        for (span, cell) in drawn.iter_mut().zip(row) {
+            for &index in cell {
+                *span = (span.0.min(index), span.1.max(index));
+            }
+        }
+    }
+    let before = |left: &[(usize, usize)], right: &[(usize, usize)]| left.iter().map(|s| s.1).max() < right.iter().map(|s| s.0).min();
+    (2..columns.saturating_sub(1)).any(|at| {
+        let Some((left, right)) = drawn.split_at_checked(at) else { return false };
+        before(left, right) && !left.windows(2).all(|w| w.split_at_checked(1).is_some_and(|(a, b)| before(a, b)))
+    })
 }
 
 /// Whether every gutter between neighbouring columns, measured between the widest line of each, is
 /// under [`NARROW_GUTTER_EM`] font sizes and at least two columns' cells average more than
 /// [`NARROW_CELL_CHARS`] printed characters: lines of prose in columns, not cells. Short last lines
 /// of paragraphs do not widen a gutter.
-fn narrow_prose(extents: &[(f64, f64)], printed: &[usize], edges: &[Vec<(f64, f64)>], median: f64) -> bool {
+fn narrow_prose(extents: &[(f64, f64)], columns: &[Column], median: f64) -> bool {
     let limit = NARROW_GUTTER_EM * median;
     let gaps_narrow = extents.windows(2).all(|w| w.first().zip(w.get(1)).is_some_and(|(a, b)| b.0 - a.1 < limit));
-    gaps_narrow && printed.iter().zip(edges).filter(|&(&n, e)| n > NARROW_CELL_CHARS.saturating_mul(e.len())).count() >= 2
+    gaps_narrow && columns.iter().filter(|c| c.printed > NARROW_CELL_CHARS.saturating_mul(c.edges.len())).count() >= 2
 }
 
 /// Whether at least two of a column's cells, and at least half of them, share a left edge, a
@@ -1001,5 +1126,168 @@ mod tests {
         assert_eq!(kinds(&doc), table(&expected));
         let scopes: Vec<_> = tags(&doc).into_iter().filter(|t| t.kind == "TH").map(|t| t.scope).collect();
         assert_eq!(scopes, vec![Some("Column".to_string()); 2]);
+    }
+
+    /// The reason the only candidate block on a page drawing `content` is not a table; applying
+    /// auto-tag must write no table either.
+    fn refusal(mut doc: Document) -> Option<&'static str> {
+        let found = table_candidates(&doc).unwrap();
+        assert_eq!(found.len(), 1, "one block is listed");
+        autotag_text(&mut doc).unwrap();
+        assert_eq!(kinds(&doc).iter().any(|k| k == "Table"), found[0].not_a_table.is_none());
+        found[0].not_a_table
+    }
+
+    const WORDY: Option<&str> = Some("a column of sentence-like lines may be prose beside the table");
+    const LISTS: Option<&str> = Some("its columns are lists set side by side");
+    const HALVES: Option<&str> = Some("it may be two tables side by side");
+
+    #[test]
+    fn prose_whose_words_are_spaced_by_moving_the_text_is_not_a_table() {
+        let tj = |x: f64, y: f64| format!("BT /F1 10 Tf {x} {y} Td [(the) -300 (quick) -300 (brown) -300 (fox) -300 (ran)] TJ ET ");
+        let td = |x: f64, y: f64| format!("BT /F1 10 Tf {x} {y} Td (the) Tj 17 0 Td (quick) Tj 28 0 Td (brown) Tj 30 0 Td (fox) Tj ET ");
+        for line in [&tj as &dyn Fn(f64, f64) -> String, &td] {
+            let content: String = (0..5).map(|n| 700.0 - 14.0 * f64::from(n)).map(|y| [line(72.0, y), line(230.0, y)].concat()).collect();
+            assert_eq!(refusal(page(&content, "")), WORDY);
+        }
+    }
+
+    #[test]
+    fn prose_in_a_script_without_word_spaces_is_not_a_table_but_its_short_labels_are_cells() {
+        let cmap = "begincmap 1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfrange <4E00> <4EFF> <4E00> endbfrange endcmap";
+        let columns = |ideographs: usize| {
+            let text: String = (0..ideographs).map(|i| format!("{:04X}", 0x4E00 + i)).collect();
+            let line = |x: f64, y: f64| format!("BT /F1 10 Tf {x} {y} Td <{text}> Tj ET ");
+            let content: String = (0..5).map(|n| 700.0 - 14.0 * f64::from(n)).map(|y| [line(72.0, y), line(292.0, y)].concat()).collect();
+            pdf(
+                &[
+                    "<< /Type /Catalog /Pages 2 0 R >>".into(),
+                    "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+                    "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>".into(),
+                    stream(&content),
+                    "<< /Type /Font /Subtype /Type0 /BaseFont /House /Encoding /Identity-H /DescendantFonts [6 0 R] /ToUnicode 7 0 R >>".into(),
+                    "<< /Type /Font /Subtype /CIDFontType2 /BaseFont /House /CIDSystemInfo << /Registry (Adobe) /Ordering (Identity) /Supplement 0 >> /DW 1000 >>".into(),
+                    stream(cmap),
+                ],
+                "",
+            )
+        };
+        assert_eq!(refusal(columns(20)), WORDY);
+        assert_eq!(refusal(columns(4)), None);
+    }
+
+    #[test]
+    fn bold_subheadings_over_two_columns_of_prose_are_not_a_header_row() {
+        let mut content = row("F2", 714.0, &[72.0, 250.0], &["Introduction", "Methods"]);
+        for n in 0..5 {
+            content += &row("F1", 700.0 - 14.0 * f64::from(n), &[72.0, 250.0], &["a short line of prose here", "and one more line of it now"]);
+        }
+        assert_eq!(refusal(page(&content, "")), WORDY);
+    }
+
+    #[test]
+    fn lists_side_by_side_are_not_a_table_but_numbered_rows_of_data_are() {
+        let rows = |xs: &[f64], rows: [&[&str]; 3]| -> Document {
+            let content: String = [700.0, 686.0, 672.0].iter().zip(rows).map(|(&y, texts)| row("F1", y, xs, texts)).collect();
+            page(&content, "")
+        };
+        let apart = [72.0, 95.0, 300.0, 323.0];
+        let numbers = rows(&apart, [&["1.", "Alpha", "4.", "Delta"], &["2.", "Beta", "5.", "Eta"], &["3.", "Gamma", "6.", "Zeta"]]);
+        assert_eq!(refusal(numbers), LISTS);
+        let whole = rows(&[72.0, 300.0], [&["1. Alpha", "4. Delta"], &["2. Beta", "5. Eta"], &["3. Gamma", "6. Zeta"]]);
+        assert_eq!(refusal(whole), LISTS, "each item one text object");
+        let data = rows(&apart, [&["1.", "Bolt", "12", "Zinc"], &["2.", "Nut", "7", "Steel"], &["3.", "Pin", "30", "Brass"]]);
+        assert_eq!(refusal(data), None);
+    }
+
+    #[test]
+    fn a_column_of_wrapped_cells_beside_the_others_keeps_the_rows_together() {
+        let cells = |n: usize| row("F1", 700.0 - 24.0 * n as f64, &[72.0, 160.0], &[["Bolt", "Nut", "Washer"][n], ["12", "7", "30"][n]]);
+        let wrapped = |n: usize| format!("BT /F1 10 Tf 12 TL 250 {} Td (Zinc plated, for) Tj T* (outdoor use {n}) Tj ET ", 700.0 - 24.0 * n as f64);
+        let intruded = Some("other text lies among its rows");
+        let by_row: String = (0..3).map(|n| [cells(n), wrapped(n)].concat()).collect();
+        assert_eq!(refusal(page(&by_row, "")), intruded);
+        let by_column: String = (0..3).map(cells).chain((0..3).map(wrapped)).collect();
+        assert_eq!(refusal(page(&by_column, "")), intruded, "drawn after every other cell");
+        let once = [cells(0), wrapped(0), cells(1), cells(2)].concat();
+        assert_eq!(refusal(page(&once, "")), intruded, "one wrapped cell, drawn with its row");
+        // One paragraph beside the rows, drawn after them, is not a column of cells.
+        let beside: String = (0..3).map(cells).chain([wrapped(1)]).collect();
+        assert_eq!(refusal(page(&beside, "")), None);
+    }
+
+    #[test]
+    fn a_title_over_a_table_with_little_other_text_is_a_heading() {
+        let rows: String = [("Apple", "12"), ("Pear", "7"), ("Plum", "30")]
+            .iter()
+            .zip([700.0, 686.0, 672.0])
+            .map(|((a, b), y)| row("F1", y, &[72.0, 200.0], &[a, b]))
+            .collect();
+        let first = |title: &str| {
+            let mut doc = page(&[title, &rows].concat(), "");
+            autotag_text(&mut doc).unwrap();
+            kinds(&doc).swap_remove(1)
+        };
+        assert_eq!(first("BT /F1 18 Tf 72 740 Td (Price list) Tj ET "), "H1", "larger than the cells");
+        assert_eq!(first("BT /F2 10 Tf 72 740 Td (Price list) Tj ET "), "H1", "bold over cells that are not");
+        assert_eq!(first("BT /F1 10 Tf 72 740 Td (Price list) Tj ET "), "P", "set like the cells");
+    }
+
+    #[test]
+    fn a_superscript_leaves_its_cell_in_the_table() {
+        let marked = |rise: f64| {
+            let content = [
+                row("F1", 700.0, &XS, &["Apples", "12", "Red"]),
+                format!("BT /F1 10 Tf 72 686 Td (Pears) Tj /F1 6 Tf {rise} Ts (1) Tj 0 Ts ET "),
+                row("F1", 686.0, &XS[1..], &["7", "Green"]),
+                row("F1", 672.0, &XS, &["Plums", "30", "Purple"]),
+            ];
+            refusal(page(&content.concat(), ""))
+        };
+        assert_eq!(marked(4.0), None);
+        assert_eq!(marked(-2.0), None, "a subscript");
+        assert_eq!(marked(14.0), Some("other text lies among its rows"), "raised to the line above");
+    }
+
+    #[test]
+    fn text_too_large_to_measure_drawn_among_the_rows_keeps_them_from_being_a_table() {
+        let rows = [
+            row("F1", 700.0, &XS, &["Apples", "12", "Red"]),
+            row("F1", 686.0, &XS, &["Pears", "7", "Green"]),
+            row("F1", 672.0, &XS, &["Plums", "30", "Purple"]),
+        ];
+        let with = |text: &str| refusal(page(&[&rows[0], text, &rows[1], &rows[2]].concat(), ""));
+        assert_eq!(with("BT /F1 2000000 Tf 72 400 Td (Huge) Tj ET "), Some("other text lies among its rows"));
+        assert_eq!(with("BT /F1 2000000 Tf 3 Tr 72 400 Td (Huge) Tj 0 Tr ET "), None, "invisible");
+        assert_eq!(with("BT /F1 0 Tf 72 400 Td (None) Tj ET "), None, "no size");
+    }
+
+    #[test]
+    fn two_tables_on_shared_baselines_are_refused_and_listed_for_review() {
+        let xs = [72.0, 200.0, 330.0, 440.0];
+        let ys = [700.0, 686.0, 672.0];
+        let same: String = ys.iter().map(|&y| row("F1", y, &xs, &["Cell"; 4])).collect();
+        assert_eq!(refusal(page(&same, "")), HALVES, "the same labels twice");
+        let headed = [
+            row("F2", 714.0, &xs, &["Item", "Qty", "Item", "Qty"]),
+            row("F1", 700.0, &xs, &["Bolt", "1", "Pin", "4"]),
+            row("F1", 686.0, &xs, &["Nut", "2", "Cap", "5"]),
+        ];
+        assert_eq!(refusal(page(&headed.concat(), "")), HALVES, "the same header twice");
+        let left = [["Bolt", "1"], ["Nut", "2"], ["Pin", "3"]];
+        let right = [["Red", "4"], ["Blue", "5"], ["Green", "6"]];
+        let half = |xs: &[f64], cells: &[[&str; 2]; 3]| -> String { ys.iter().zip(cells).map(|(&y, texts)| row("F1", y, xs, texts)).collect() };
+        assert_eq!(refusal(page(&[half(&xs[..2], &left), half(&xs[2..], &right)].concat(), "")), HALVES, "one drawn after the other");
+    }
+
+    #[test]
+    fn four_columns_with_a_wide_gap_in_the_middle_are_one_table() {
+        let xs = [72.0, 120.0, 400.0, 460.0];
+        let cells = [["Bolt", "1", "Red", "4"], ["Nut", "2", "Blue", "5"], ["Pin", "3", "Green", "6"]];
+        let ys = [700.0, 686.0, 672.0];
+        let by_row: String = ys.iter().zip(&cells).map(|(&y, texts)| row("F1", y, &xs, texts)).collect();
+        assert_eq!(refusal(page(&by_row, "")), None);
+        let by_column: String = (0..4).flat_map(|c| (0..3).map(move |r| cell("F1", xs[c], ys[r], cells[r][c]))).collect();
+        assert_eq!(refusal(page(&by_column, "")), None, "drawn column by column");
     }
 }
