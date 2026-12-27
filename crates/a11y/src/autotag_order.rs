@@ -314,21 +314,23 @@ fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Ev
 }
 
 /// Takes from `block` the rows above its first row of [`MIN_TABLE_RUNS`] runs and below its last,
-/// and returns them: those above, then those below. Rows of short runs only, right up against those
-/// rows, stay: they are the table's title or total, not prose.
+/// and returns them: those above, then those below. A row of two short runs right against those
+/// rows stays: it is the table's title or total, not prose.
 fn beside_table(block: &mut Vec<Vec<Unit>>, objects: &[Evidence]) -> (Vec<Vec<Unit>>, Vec<Vec<Unit>>) {
     let wide = |row: &Vec<Unit>| runs(row).count() >= MIN_TABLE_RUNS;
-    let short = |row: &Vec<Unit>| {
-        runs(row).all(|run| {
+    // A title or total row is two runs, each short: more runs are a row of the table, and wider ones are prose.
+    let title_like = |row: &Vec<Unit>| {
+        let short = |run: &[Unit]| {
             run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i)).fold(0usize, |n, e| n.saturating_add(e.chars)) <= NARROW_CELL_CHARS
-        })
+        };
+        runs(row).count() == 2 && runs(row).all(short)
     };
     let mut first = block.iter().position(wide).unwrap_or(0).min(block.len());
-    while first > 0 && block.get(first - 1).is_some_and(short) {
+    if first.checked_sub(1).and_then(|k| block.get(k)).is_some_and(title_like) {
         first -= 1;
     }
     let mut end = block.iter().rposition(wide).map_or(block.len(), |i| i.saturating_add(1)).min(block.len());
-    while block.get(end).is_some_and(short) {
+    if block.get(end).is_some_and(title_like) {
         end += 1;
     }
     let below = block.split_off(end);
