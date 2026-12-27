@@ -514,7 +514,8 @@ pub enum Edit {
         standard: Standard,
     },
     /// PDF Optimizer: take the programs out of the fonts named (by `/BaseFont`, with or without
-    /// the subset tag), or of every font a substitute can stand in for.
+    /// the subset tag), or of every font a substitute can stand in for. A name that fits fonts whose names differ in
+    /// bytes that are not text is refused before anything changes.
     UnembedFonts {
         fonts: Option<Vec<String>>,
         keep_subset_tag: bool,

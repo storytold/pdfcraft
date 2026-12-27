@@ -51,7 +51,7 @@ const NONSYMBOLIC: i64 = 1 << 5;
 pub struct Request {
     /// The fonts by `/BaseFont`, with or without its subset tag (case-sensitive); `None` for every
     /// font that can be unembedded. A name that fits fonts whose names differ in bytes that are not
-    /// UTF-8 is refused (see [`Plan::ambiguous`]).
+    /// text is refused (see [`Plan::ambiguous`]).
     pub fonts: Option<Vec<String>>,
     /// Leave subset tags on the names.
     pub keep_subset_tag: bool,
