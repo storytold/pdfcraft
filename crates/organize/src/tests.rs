@@ -2276,6 +2276,61 @@ fn a_bookmark_action_too_long_to_copy_does_not_stop_the_later_ones() {
     }
 }
 
+/// A link to a place in another file that can be used, but whose text does not fit, is left out whole,
+/// and not opened at the file's default view. A place that can't be used takes none of the room.
+#[test]
+fn a_place_that_does_not_fit_leaves_the_whole_link_out() {
+    // Object 8 is a string of 3.5 MiB, which is no place that can be used where it is the page number,
+    // and object 9 one of 1.5 MiB.
+    let src = outline_with(&[
+        "<< /Title (Invalid) /Parent 3 0 R /Next 6 0 R /A << /S /GoToR /F (a.pdf) /D [8 0 R /Fit] >> >>",
+        "<< /Title (Big) /Parent 3 0 R /Next 7 0 R /A << /S /URI /URI 9 0 R >> >>",
+        "<< /Title (Place) /Parent 3 0 R /A << /S /GoToR /F (a.pdf) /D 8 0 R >> >>",
+        &format!("({})", "a".repeat(7 << 19)),
+        &format!("({})", "a".repeat(3 << 19)),
+    ]);
+    let out = combine(&[("S", &src)]).unwrap();
+    let marks = bookmarks(&out);
+    let action = |title: &str| {
+        let item = out.get(marks.iter().find(|b| b.title == title).unwrap().obj);
+        item.as_dict().unwrap().get(b"A").map(|a| out.resolve(a).as_dict().cloned().unwrap())
+    };
+    let invalid = action("Invalid").expect("the file link stays");
+    assert!(invalid.contains(b"F") && !invalid.contains(b"D"));
+    assert!(action("Big").is_some(), "what the unusable place did not take is left");
+    assert!(action("Place").is_none(), "the file is not opened at another place than the source's");
+}
+
+/// The room for the text of bookmark actions goes to the actions that stay: a bookmark that is left
+/// out, because its page was not copied, takes none of it. Extract Pages keeps no bookmark actions.
+#[test]
+fn bookmarks_left_out_take_no_room_and_extract_pages_keeps_no_actions() {
+    // Objects 9 and 10 are two long strings, each over half of the room.
+    let long = format!("({})", "a".repeat(3 << 20));
+    let items = [
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 3 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 300 400] >>".to_string(),
+        "<< /Type /Outlines /First 6 0 R /Count 3 >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Type /Page /Parent 2 0 R >>".to_string(),
+        "<< /Title (Left out) /Parent 3 0 R /Next 7 0 R /A << /S /URI /URI 9 0 R >> >>".to_string(),
+        "<< /Title (Parent) /Parent 3 0 R /First 8 0 R /Last 8 0 R /Count 1 /A << /S /URI /URI 10 0 R >> >>".to_string(),
+        "<< /Title (Child) /Parent 7 0 R /Dest [4 0 R /Fit] >>".to_string(),
+        long.clone(),
+        long,
+    ];
+    let src = open(build(&items, "/Root 1 0 R"));
+    let has_action = |out: &Document| {
+        let mark = bookmarks(out).into_iter().find(|b| b.title == "Parent").expect("kept for its child");
+        out.get(mark.obj).as_dict().is_some_and(|d| d.contains(b"A"))
+    };
+    assert!(!bookmarks(&extract_pages(&src, &[0]).unwrap()).iter().any(|b| b.title == "Left out"));
+    assert!(!has_action(&extract_pages(&src, &[0]).unwrap()));
+    assert!(!has_action(&extract_pages(&src, &[0, 1]).unwrap()));
+    let some = crate::combine_grouped(&[(0, "S", &src, Some(&[0]))]).unwrap();
+    assert!(has_action(&some), "the bookmark left out took none of the room");
+}
+
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,
 /// named (resolved), and a GoTo action's.
 #[test]

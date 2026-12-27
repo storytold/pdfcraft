@@ -16,7 +16,7 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge)?;
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     // The bookmarks of these pages come along, mapped to the copies (#4020).
-    let outline = kept_bookmarks(source_outline(src, imported.page_map));
+    let outline = kept_bookmarks(source_outline(src, imported.page_map, false));
     if !outline.is_empty() {
         let root = crate::outline::container(&mut out, &[])?;
         if let Some((first, last, _)) = write_outline_level(&mut out, root, &outline)? {
@@ -212,7 +212,7 @@ impl Combiner {
             self.tags.drop_claim();
         }
         if let Some(first) = imported.pages.first() {
-            let outline = source_outline(src, imported.page_map);
+            let outline = source_outline(src, imported.page_map, true);
             self.marks.push(Mark { title: title.to_string(), page: *first, outline });
         }
         // Attachments belong to the whole file: they come along with all of its pages, not with a
@@ -332,7 +332,7 @@ pub fn combine_grouped_with(runs: &[Run<'_>], conflicts: FieldConflicts) -> Resu
             tags.drop_claim();
         }
         if let Some(first) = imported.pages.first() {
-            marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map) });
+            marks.push(Mark { title: file.title.to_string(), page: *first, outline: source_outline(file.src, imported.page_map, true) });
         }
         // Attachments come along with all of a file's pages, not with a selection of them.
         if whole {

@@ -109,17 +109,22 @@ pub(super) struct OutlineNode {
     flags: Option<Object>,
     dest: Option<Object>,
     action: Option<Object>,
+    /// The source's action, until it is read (see [`add_actions`]).
+    pending: Option<Object>,
     open: bool,
     children: Vec<OutlineNode>,
 }
 
-/// The most text, in bytes, one source's bookmarks bring in their actions. Bookmarks can share one
-/// address that the file holds once, and each gets its own copy here.
+/// The most text, in bytes, one source's bookmarks bring in their actions: only the actions of
+/// bookmarks that stay count. Bookmarks can share one address that the file holds once, and each
+/// gets its own copy here.
 const MAX_ACTION_TEXT: usize = 4 << 20;
 
 /// The bookmarks of `src`, with destinations mapped through `pages` (source page to copied page). They
-/// are read while `src` is at hand, so the source itself need not be kept.
-pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> Vec<OutlineNode> {
+/// are read while `src` is at hand, so the source itself need not be kept. With `actions`, a bookmark
+/// that opens a web address or another file keeps that (see [`outside_action`]): Combine and Insert
+/// Pages from File ask for it, Extract Pages and Split do not, and keep titles and destinations only.
+pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>, actions: bool) -> Vec<OutlineNode> {
     let first = src
         .root()
         .and_then(|r| src.get(r).as_dict().cloned())
@@ -130,11 +135,26 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
     let whole = crate::page_count(src).is_ok_and(|n| copied >= n);
     let mapper = Copier::new(src, HashMap::new(), pages);
     let mut budget = 10_000usize;
-    let mut room = MAX_ACTION_TEXT;
-    let outline = outline_level(&mapper, first, 0, &mut budget, &mut room);
+    let outline = outline_level(&mapper, first, 0, &mut budget, actions);
     // Of some of the pages, only the bookmarks that lead to a copied page and those above them:
     // the others would carry their titles along into a file without their pages.
-    if whole { outline } else { kept_bookmarks(outline) }
+    let mut outline = if whole { outline } else { kept_bookmarks(outline) };
+    // After that, so the room for text goes to the actions that stay, not to those of bookmarks that
+    // are left out.
+    let mut room = MAX_ACTION_TEXT;
+    add_actions(src, &mut outline, &mut room);
+    outline
+}
+
+/// Read the pending actions of `nodes` and of the bookmarks under them, in order, each taking its text
+/// from `room` (see [`outside_action`]). [`outline_level`] already bounds the depth.
+fn add_actions(src: &Document, nodes: &mut [OutlineNode], room: &mut usize) {
+    for node in nodes {
+        if let Some(action) = node.pending.take() {
+            node.action = outside_action(src, &action, room);
+        }
+        add_actions(src, &mut node.children, room);
+    }
 }
 
 /// A bookmark's action when it opens a web address (URI) or another file (GoToR), rebuilt from plain
@@ -145,8 +165,9 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
 ///
 /// Nothing is copied before the action is known to stay, since many bookmarks can share one that
 /// stays behind: its values are looked at where they are (see [`follow`]), and their strings and
-/// names are measured against `room` (the text still allowed, see [`text_len`]). An action that
-/// doesn't fit is left out whole, and one that is left out leaves `room` as it was.
+/// names, and those of a GoToR's place, are measured against `room` (the text still allowed, see
+/// [`text_len`]). An action that doesn't fit is left out whole, a place that can be used included,
+/// and one that is left out leaves `room` as it was.
 fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<Object> {
     const ACTION: [&[u8]; 5] = [b"S", b"FS", b"URI", b"IsMap", b"NewWindow"];
     const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
@@ -168,7 +189,7 @@ fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<O
         (None, None) => 0,
     };
     // Before the text is looked at, so one too long is not even read through.
-    let left = room.checked_sub(entries_len(&entries).saturating_add(file_len))?;
+    let mut left = room.checked_sub(entries_len(&entries).saturating_add(file_len))?;
     let usable = match (&spec, &file) {
         (Some(spec), _) => has_text(entry(spec, b"UF")) || has_text(entry(spec, b"F")),
         (None, Some(name)) => has_text(Some(name)),
@@ -177,6 +198,20 @@ fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<O
     if !usable {
         return None;
     }
+    // A GoToR's place, decided before anything is copied. One that can't be used leaves the file to
+    // open at its default view; a usable one that doesn't fit leaves the whole action out, since
+    // the link would otherwise open somewhere else than the source's.
+    let dest = match action.get(b"D").filter(|_| remote) {
+        Some(d) => match remote_dest(src, d, left) {
+            Place::Usable(dest, len) => {
+                left -= len;
+                Some(dest)
+            }
+            Place::Unusable => None,
+            Place::TooLong => return None,
+        },
+        None => None,
+    };
     *room = left;
     let mut out = copy_entries(&entries);
     if let Some(file) = &file {
@@ -185,47 +220,56 @@ fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<O
             None => Object::clone(file),
         };
         out.set(b"F".to_vec(), file);
-        // Without a usable place the file still opens.
-        if let Some(dest) = action.get(b"D").and_then(|d| remote_dest(src, d, room)) {
-            out.set(b"D".to_vec(), dest);
-        }
+    }
+    if let Some(dest) = dest {
+        out.set(b"D".to_vec(), dest);
     }
     Some(Object::Dict(out))
 }
 
+/// What a GoToR's `/D` comes to (see [`remote_dest`]).
+enum Place {
+    /// The place to write, and the bytes of text it takes of the room.
+    Usable(Object, usize),
+    /// Nothing that can be used: the file opens at its default view.
+    Unusable,
+    /// A place that can be used, but whose text is more than the room left.
+    TooLong,
+}
+
 /// Where a GoToR goes in its file: a name, or an array of a page number, a type and that type's
 /// numbers (ISO 32000-2 §12.3.2.2), any of which but `/FitR`'s may be null or left off. Entries past
-/// them are dropped. `None` for anything else, such as an array that names a page object, which could
-/// only be a page of `src`, and for a place whose text no longer fits in `room`, which is then as it
-/// was.
-fn remote_dest(src: &Document, dest: &Object, room: &mut usize) -> Option<Object> {
+/// them are dropped. Anything else is [`Place::Unusable`], such as an array that names a page object,
+/// which could only be a page of `src`. A place that is usable but whose text is more than the `room`
+/// left is [`Place::TooLong`], and is not copied. Nothing is taken from `room` here.
+fn remote_dest(src: &Document, dest: &Object, room: usize) -> Place {
     let dest = follow(src, dest);
     let Some(a) = dest.as_array() else {
-        let left = room.checked_sub(text_len(&dest))?;
         let named = match &*dest {
             Object::Name(n) => !n.is_empty(),
             other => has_text(Some(other)),
         };
-        if !named {
-            return None;
-        }
-        *room = left;
-        return Some(Object::clone(&dest));
+        return match (named, text_len(&dest)) {
+            (false, _) => Place::Unusable,
+            (true, len) if len > room => Place::TooLong,
+            (true, len) => Place::Usable(Object::clone(&dest), len),
+        };
     };
-    let page = follow(src, a.first()?);
+    let (Some(page), Some(kind)) = (a.first().map(|p| follow(src, p)), a.get(1).map(|k| follow(src, k))) else {
+        return Place::Unusable;
+    };
     if !matches!(*page, Object::Int(n) if n >= 0) {
-        return None;
+        return Place::Unusable;
     }
-    let kind = follow(src, a.get(1)?);
-    let (count, rectangle) = match kind.as_name()? {
-        b"Fit" | b"FitB" => (0, false),
-        b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => (1, false),
-        b"XYZ" => (3, false),
-        b"FitR" => (4, true),
-        _ => return None,
+    let (count, rectangle) = match kind.as_name() {
+        Some(b"Fit" | b"FitB") => (0, false),
+        Some(b"FitH" | b"FitBH" | b"FitV" | b"FitBV") => (1, false),
+        Some(b"XYZ") => (3, false),
+        Some(b"FitR") => (4, true),
+        _ => return Place::Unusable,
     };
     if rectangle && a.len() < 2 + count {
-        return None;
+        return Place::Unusable;
     }
     let mut out = vec![Object::clone(&page), Object::clone(&kind)];
     for v in a.iter().skip(2).take(count) {
@@ -233,12 +277,12 @@ fn remote_dest(src: &Document, dest: &Object, room: &mut usize) -> Option<Object
         match *v {
             Object::Int(_) | Object::Real(_) => {}
             Object::Null if !rectangle => {}
-            _ => return None,
+            _ => return Place::Unusable,
         }
         out.push(Object::clone(&v));
     }
-    *room = room.checked_sub(text_len(&kind))?;
-    Some(Object::Array(out))
+    let len = text_len(&kind);
+    if len > room { Place::TooLong } else { Place::Usable(Object::Array(out), len) }
 }
 
 /// Whether `value` is a string with text in it.
@@ -324,9 +368,9 @@ pub(super) fn kept_bookmarks(nodes: Vec<OutlineNode>) -> Vec<OutlineNode> {
 }
 
 /// One level of bookmarks from `first` (its siblings), each with its children. Cycle- and size-safe:
-/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels. An action whose text no
-/// longer fits in the `room` left for the actions' text stays behind (see [`outside_action`]).
-fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut usize, room: &mut usize) -> Vec<OutlineNode> {
+/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels. With `actions`, the
+/// action of a bookmark without a destination is kept for [`add_actions`], which reads it.
+fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut usize, actions: bool) -> Vec<OutlineNode> {
     if depth > 32 {
         return Vec::new();
     }
@@ -350,10 +394,10 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
             is_goto.then(|| a.get(b"D").cloned()).flatten()
         });
         let dest = target.and_then(|t| m.map_dest(&t));
-        let action = item.get(b"A").filter(|_| dest.is_none()).and_then(|a| outside_action(m.src, a, room));
+        let pending = item.get(b"A").filter(|_| actions && dest.is_none()).cloned();
         let open = item.get(b"Count").and_then(|c| m.src.resolve(c).as_int()).is_some_and(|c| c > 0);
-        let children = outline_level(m, item.reference(b"First"), depth + 1, budget, room);
-        made.push(OutlineNode { title, colour, flags, dest, action, open, children });
+        let children = outline_level(m, item.reference(b"First"), depth + 1, budget, actions);
+        made.push(OutlineNode { title, colour, flags, dest, action: None, pending, open, children });
     }
     made
 }
@@ -544,7 +588,7 @@ mod tests {
             "/GoTo",
             "1",
         ]);
-        let nodes = source_outline(&src, HashMap::from([(ObjRef::new(3, 0), ObjRef::new(3, 0))]));
+        let nodes = source_outline(&src, HashMap::from([(ObjRef::new(3, 0), ObjRef::new(3, 0))]), true);
         assert_eq!(nodes.len(), 1);
         assert!(nodes[0].dest.is_some());
         assert!(nodes[0].open);

@@ -143,7 +143,7 @@ pub fn insert_file_pages(
     let imported = import_pages_mapped(dst, src, src_pages, at, conflicts)?;
     let created = added_objects(dst, &before);
     crate::dedupe::dedupe_resources(dst, &created, true);
-    let outline = source_outline(src, imported.page_map);
+    let outline = source_outline(src, imported.page_map, true);
     if let Some(first) = imported.pages.first()
         && !outline.is_empty()
     {
