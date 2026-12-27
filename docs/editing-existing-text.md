@@ -140,7 +140,7 @@ newline. Every Unicode row break starts a new row: U+2028 LINE SEPARATOR, U+2029
 SEPARATOR, U+0085 NEXT LINE, the vertical tab, the form feed and the information separators
 (U+001C to U+001E), alongside the carriage return and the newline. These move the text down a
 row rather than being looked up in a font, so a paste no longer fails because no face has an
-outline for them. Other white space is still written as one space.
+outline for them. Other control white space such as a tab is still written as one space, and so is any other white space except U+3000 in the single-style rewrite.
 
 Select text within the editor before changing size, colour, font, underline or spacing to
 format that selection. Automation supports up to 1024 disjoint UTF-8 byte ranges with the
@@ -167,7 +167,7 @@ For headless editing, use `text_font_files` → `text_font_import` → `text_fon
 resource to `text_edit.font_resource`. `text_edit.ranges` holds selected range formatting.
 `text_edit_layout` accepts resource/ranges too and measures a draft without applying it;
 its `draft_text` says which draft the ranges were measured against (when copying is allowed).
-An explicit `text` is used verbatim, including with `width` (a tab is written as one space). Without `width`, a mixed-style
+An explicit `text` is used verbatim, including with `width` (a tab is written as one space, and the single-style rewrite also writes any other white space except U+3000 as one space). Without `width`, a mixed-style
 paragraph's own joined text still keeps its `editor_text` rows, so ranges use those rows' offsets;
 `draft_text` reports the draft actually measured. Pass the paragraph's `editor_text` to keep its
 visual row coordinates, or omit `text` for the default draft. For a mixed-style paragraph the
