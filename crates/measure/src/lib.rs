@@ -726,15 +726,15 @@ pub(crate) fn saved_kind(doc: &Document, d: &Dict, fits: &mut circle::Fits, work
 }
 /// The work reading `d` as a measurement does, charged before it runs: an area's boundary check
 /// compares every pair of edges; a radius or diameter fits its points twice (checking, then
-/// measuring); an angle may look up its scale among the page's viewports; other kinds read their
-/// vertices once.
+/// measuring); an angle without `/Measure` looks up its scale among the page's viewports; other
+/// kinds read their vertices once.
 pub(crate) fn geometry_work(doc: &Document, d: &Dict, kind: Kind) -> usize {
     let vertices = d.get(vertex_key(kind)).map(|v| doc.resolve(v));
     let n = vertices.as_deref().and_then(Object::as_array).map_or(0, |a| a.len() / 2).min(MAX_POINTS);
     match kind {
         Kind::Area => n.saturating_mul(n),
         Kind::Radius | Kind::Diameter => circle::fit_work(n.max(1)).saturating_mul(2),
-        Kind::Angle => n.max(1).saturating_add(MAX_VIEWPORTS),
+        Kind::Angle if !d.contains(b"Measure") => n.max(1).saturating_add(MAX_VIEWPORTS),
         _ => n.max(1),
     }
 }
@@ -784,6 +784,10 @@ pub fn list(doc: &Document) -> Listing {
                 continue;
             }
             work = work.saturating_add(geometry_work(doc, d, kind));
+            // An angle whose scale can't be read looks one up among the page's viewports too.
+            if kind == Kind::Angle && d.contains(b"Measure") && scale_of(doc, d, &mut scales).is_err() {
+                work = work.saturating_add(MAX_VIEWPORTS);
+            }
             if work > MAX_LISTED_WORK {
                 out.truncated = true;
                 return out;
