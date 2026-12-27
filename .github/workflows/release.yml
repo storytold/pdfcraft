@@ -12,9 +12,7 @@
 #   * the portable zip is the managed package the in-app updater and the Action1 script understand (BUILD-018): the
 #     four programs and bdf-package.json. package.ps1 builds it with `cargo xtask portable-package` and tests that exact
 #     file (test-portable-package.ps1): contents, programs, trust, a deployment of it; this workflow asserts the artifact;
-#   * the update trust root is the repository VARIABLE BDF_UPDATE_PUBKEY (a public key, not a secret). Without it the
-#     build carries no trust root, every update is refused, and the package says so (check_state not_configured): that is
-#     what an unconfigured run produces, and the artifact is labelled accordingly;
+#   * uses the same public update key for packaging and release verification, defaulting to the one shipped with v0.8.1;
 #   * keeps the result as a workflow artifact with SHA256SUMS.txt, labelled unsigned.
 # A signed release job, a GitHub Release and other platforms come back as separate, reviewed work once a
 # signing identity and a distribution endpoint exist; until then package qualification is pending, not
@@ -27,8 +25,7 @@ on:
       sign_release:
         description: >-
           Also sign the portable package's release information (bdf-update.json) with the update signing key kept in the
-          BDF_UPDATE_SIGNING_KEY secret. Produces an artifact only: nothing is published. Needs the secret and the
-          BDF_UPDATE_PUBKEY variable; runs on main only.
+          BDF_UPDATE_SIGNING_KEY secret. Produces an artifact only: nothing is published. Runs on main only.
         type: boolean
         default: false
   pull_request:
@@ -50,6 +47,8 @@ permissions:
 env:
   CARGO_TERM_COLOR: always
   CARGO_INCREMENTAL: 0
+  # Public verification key only. The signing secret stays in the protected signing step.
+  BDF_UPDATE_PUBKEY: ${{ vars.BDF_UPDATE_PUBKEY || '04dd892df22e671b2b3553c9e657534ea80c75d7bbc74adfc66ac705f1966971bd9df81a93e7f9ebc15bc93bc1c0b7f2b5a2df7b29fba1da496b4d673e889ee128' }}
 
 jobs:
   windows-x64:
@@ -84,21 +83,22 @@ jobs:
       - name: Install WiX (hash-checked, from a source that offers nothing else)
         shell: pwsh
         run: ./packaging/windows/install-wix.ps1
-      - name: Say which update trust this build carries
+      - name: Check the public update key
         shell: pwsh
-        env:
-          BDF_UPDATE_PUBKEY: ${{ vars.BDF_UPDATE_PUBKEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:BDF_UPDATE_PUBKEY)) {
-            Write-Output '::notice title=No update trust root::BDF_UPDATE_PUBKEY is not set, so this package cannot verify or install updates (it says so itself). Set the repository variable to the release public key to build a package that can.'
+            if ($env:GITHUB_REF -eq 'refs/heads/main') { throw 'A main build requires a public update key.' }
+            Write-Output '::warning::No public update key. Do not distribute this build.'
           } else {
-            Write-Output 'BDF_UPDATE_PUBKEY is set: the package is built to trust updates signed by that key.'
+            $public = $env:BDF_UPDATE_PUBKEY.Trim()
+            if ($public -notmatch '^04[0-9a-fA-F]{128}$') { throw 'Invalid public update key format.' }
+            $id = [Convert]::ToHexString([Security.Cryptography.SHA256]::HashData([Convert]::FromHexString($public)))
+            Write-Output "Public update key SHA256: $id"
           }
       - name: Build and package (unsigned)
         shell: pwsh
         env:
           DIST: ${{ github.workspace }}\dist\x64
-          BDF_UPDATE_PUBKEY: ${{ vars.BDF_UPDATE_PUBKEY }}
         run: ./packaging/windows/package.ps1 -Arch x64
       - name: Assert the artifact is what the updater and the deployment script expect
         shell: pwsh
@@ -132,7 +132,7 @@ jobs:
           retention-days: 14
 
   # Owner activation, off by default, publishes nothing. When the update signing key is held as the secret
-  # BDF_UPDATE_SIGNING_KEY and the matching public key as the variable BDF_UPDATE_PUBKEY, a manual run on main with
+  # BDF_UPDATE_SIGNING_KEY and matches the configured public key, a manual run on main with
   # `sign_release` set signs the release information of the package the job above built, and checks it the way the app
   # will.
   #
@@ -175,10 +175,9 @@ jobs:
         shell: pwsh
         env:
           BDF_UPDATE_SIGNING_KEY: ${{ secrets.BDF_UPDATE_SIGNING_KEY }}
-          BDF_UPDATE_PUBKEY: ${{ vars.BDF_UPDATE_PUBKEY }}
         run: |
           if ([string]::IsNullOrWhiteSpace($env:BDF_UPDATE_SIGNING_KEY) -or [string]::IsNullOrWhiteSpace($env:BDF_UPDATE_PUBKEY)) {
-            throw 'Signing needs the secret BDF_UPDATE_SIGNING_KEY and the variable BDF_UPDATE_PUBKEY (see docs/releasing.md). Nothing was signed.'
+            throw 'Signing needs the secret BDF_UPDATE_SIGNING_KEY and a public update key (see docs/releasing.md). Nothing was signed.'
           }
           # Out of the process environment at once, so no program started below can inherit it.
           $key = $env:BDF_UPDATE_SIGNING_KEY.Trim()
