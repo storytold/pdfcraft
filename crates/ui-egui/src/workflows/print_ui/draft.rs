@@ -813,7 +813,7 @@ mod private_driver_tests {
         let mut draft = on_a4();
         draft.orientation = Orientation::Portrait;
         properties(&mut draft, Some(WIDE_A3), Some((LETTER.1, LETTER.0)));
-        assert_eq!(draft.paper_size(), (LETTER.1, LETTER.0));
+        assert_eq!(draft.paper_size(), LETTER);
         assert_eq!(draft.orientation, Orientation::Portrait, "landscape is what Properties opened on, not a choice");
     }
 
