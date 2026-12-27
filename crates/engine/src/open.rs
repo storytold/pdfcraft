@@ -9,7 +9,6 @@ use hayro_syntax::{
 use pdfcraft_cos::{Object, SaveOptions, Stream, write_incremental};
 use pdfcraft_render::{DocInfo, OpenError, RenderConfig, RenderPool, inspect};
 
-use crate::doc_state::writable;
 use crate::history::{AsOpened, Editor, Keys, TextBlocksCache};
 use crate::{
     AppearanceCache, DocId, Document, Session, StatusCaptions, TrustStore, XFA_SCRIPTS_OFF, XfaLayout, display_bytes, display_config,
@@ -164,18 +163,22 @@ impl Session {
         };
         let mut bytes = bytes;
         let mut info = info;
-        // As when saving (`mark_saved`), the revision holds no Password-field values; the open document keeps them.
-        if let Ok(Ok(source)) = &cos
+        // An XFA form is left alone: the steps below write what it holds, and a repair would become part of that. A document
+        // with Password-field values keeps the repair in memory, so that every save goes through `writable`.
+        if info.xfa.is_none()
+            && let Ok(Ok(source)) = &cos
             && let Some(repaired) = recover_direct_page_contents(source, render_password.as_deref())
             && !pdfcraft_sign::pdf::list(source, &bytes, &context.trust).iter().any(|s| s.signed)
-            && let Ok(stored) = writable(&repaired)
-            && let Ok((repaired_bytes, repaired_info, mut repaired_cos)) = rebase(&stored)
-            && same_pages(&info.pages, &repaired_info.pages)
-            && pdfcraft_forms::restore_password_values(&mut repaired_cos, &pdfcraft_forms::password_values(source)).is_ok()
         {
-            bytes = repaired_bytes;
-            info = repaired_info;
-            cos = Ok(Ok(repaired_cos));
+            if pdfcraft_forms::has_password_values(&repaired) {
+                cos = Ok(Ok(repaired));
+            } else if let Ok((repaired_bytes, repaired_info, repaired_cos)) = rebase(&repaired)
+                && same_pages(&info.pages, &repaired_info.pages)
+            {
+                bytes = repaired_bytes;
+                info = repaired_info;
+                cos = Ok(Ok(repaired_cos));
+            }
         }
         // The file as read, for its signatures: opening an XFA form may append revisions below.
         let as_read = match (&info.xfa, &cos) {

@@ -14,7 +14,7 @@ fn direct_contents() -> Arc<Vec<u8>> {
              3 0 obj\n<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [5 0 R] /Resources << /Font << /F1 4 0 R >> >> \
              /Contents << /Length {} >>\nstream\n{CONTENT}\nendstream\n>>\nendobj\n\
              4 0 obj\n<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>\nendobj\n\
-             5 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /Ff 8192 /V (typed) /Rect [50 20 150 40] /P 3 0 R >>\nendobj\n\
+             5 0 obj\n<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /Ff 8193 /V (typed) /Rect [50 20 150 40] /P 3 0 R >>\nendobj\n\
              trailer\n<< /Size 6 /Root 1 0 R >>\n%%EOF\n",
             CONTENT.len()
         )
@@ -47,7 +47,8 @@ fn an_edit_keeps_content_written_inside_the_page() {
     assert_eq!(words(saved), before);
 }
 
-/// The repair made on opening is a write like any other: a save without edits holds no Password-field value.
+/// The repair made on opening is a write like any other: a save without edits holds no Password-field value. The open
+/// document keeps it, also in a read-only field.
 #[test]
 fn a_repaired_page_does_not_keep_a_password_value_in_the_saved_file() {
     let bytes = direct_contents();
@@ -55,5 +56,6 @@ fn a_repaired_page_does_not_keep_a_password_value_in_the_saved_file() {
     assert!(!typed(&bytes).is_empty(), "the file holds a value");
     let mut session = Session::new();
     let id = session.open("page.pdf", None, bytes, None).expect("opens");
+    assert_eq!(session.get(id).expect("open").form[0].value, ["typed"]);
     assert!(typed(&session.save_bytes(id).expect("saves")).is_empty());
 }
