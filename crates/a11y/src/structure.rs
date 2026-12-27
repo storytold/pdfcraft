@@ -364,7 +364,10 @@ impl Walker<'_> {
         let lang = content::text_of(self.doc, d, b"Lang").map(|l| content::is_language_tag(&l));
         let ty = self.standard(s);
         let kind = kind_of(&ty);
-        let attrs = if matches!(kind, Kind::Table | Kind::Td | Kind::Th) { self.attr_dicts(d) } else { Vec::new() };
+        let (attrs, capped) = if matches!(kind, Kind::Table | Kind::Td | Kind::Th) { self.attr_dicts(d) } else { (Vec::new(), false) };
+        if capped {
+            self.cut_here(v);
+        }
         let id = if ty.as_slice() == b"Note" {
             d.get(b"ID").map(|o| self.doc.resolve(o)).and_then(|o| o.as_string().map(|s| s.bytes.clone())).filter(|id| !id.is_empty())
         } else {
@@ -384,7 +387,11 @@ impl Walker<'_> {
             lang: lang == Some(true),
             bad_lang: lang == Some(false),
             summary: attr_int(&attrs, b"Summary").is_some(),
-            scope: attrs.iter().any(|a| a.as_dict().is_some_and(|a| a.get(b"Scope").is_some_and(|s| self.doc.resolve(s).as_name().is_some()))),
+            scope: attrs.iter().any(|a| {
+                a.as_dict().is_some_and(|a| {
+                    a.get(b"Scope").is_some_and(|s| self.doc.resolve(s).as_name().is_some_and(|n| matches!(n, b"Row" | b"Column" | b"Both")))
+                })
+            }),
             headers: attrs.iter().any(|a| {
                 a.as_dict().is_some_and(|a| a.get(b"Headers").is_some_and(|h| self.doc.resolve(h).as_array().is_some_and(|h| !h.is_empty())))
             }),
@@ -519,32 +526,38 @@ impl Walker<'_> {
     }
 
     /// The attribute dictionaries of an element: those its /A entry holds, then those of the
-    /// classes its /C names (ISO 32000-1 §14.7.5), so a direct attribute wins.
-    fn attr_dicts(&self, d: &Dict) -> Vec<Arc<Object>> {
-        let mut held = self.dicts_in(d.get(b"A"));
+    /// classes its /C names (ISO 32000-1 §14.7.5), so a direct attribute wins. Also whether some
+    /// were left unread for a cap.
+    fn attr_dicts(&self, d: &Dict) -> (Vec<Arc<Object>>, bool) {
+        let (mut held, mut capped) = self.dicts_in(d.get(b"A"));
         let classes = match d.get(b"C").map(|o| self.doc.resolve(o)) {
             Some(c) => match &*c {
-                Object::Array(items) => items.iter().take(MAX_CLASSES).map(|x| self.doc.resolve(x)).collect(),
+                Object::Array(items) => {
+                    capped |= items.len() > MAX_CLASSES;
+                    items.iter().take(MAX_CLASSES).map(|x| self.doc.resolve(x)).collect()
+                }
                 _ => vec![c.clone()],
             },
             None => Vec::new(),
         };
         for class in &classes {
             if let Some(name) = class.as_name() {
-                held.extend(self.dicts_in(self.class_map.get(name)));
+                let (more, over) = self.dicts_in(self.class_map.get(name));
+                held.extend(more);
+                capped |= over;
             }
         }
-        held
+        (held, capped)
     }
 
-    /// The dictionaries `o` is, or holds when it is an array.
-    fn dicts_in(&self, o: Option<&Object>) -> Vec<Arc<Object>> {
-        let Some(a) = o.map(|o| self.doc.resolve(o)) else { return Vec::new() };
-        let held: Vec<Arc<Object>> = match &*a {
-            Object::Array(items) => items.iter().take(MAX_ATTR_DICTS).map(|x| self.doc.resolve(x)).collect(),
-            _ => vec![a.clone()],
+    /// The dictionaries `o` is, or holds when it is an array, and whether the cap left some unread.
+    fn dicts_in(&self, o: Option<&Object>) -> (Vec<Arc<Object>>, bool) {
+        let Some(a) = o.map(|o| self.doc.resolve(o)) else { return (Vec::new(), false) };
+        let (held, capped): (Vec<Arc<Object>>, bool) = match &*a {
+            Object::Array(items) => (items.iter().take(MAX_ATTR_DICTS).map(|x| self.doc.resolve(x)).collect(), items.len() > MAX_ATTR_DICTS),
+            _ => (vec![a.clone()], false),
         };
-        held.into_iter().filter(|x| x.as_dict().is_some()).collect()
+        (held.into_iter().filter(|x| x.as_dict().is_some()).collect(), capped)
     }
 }
 

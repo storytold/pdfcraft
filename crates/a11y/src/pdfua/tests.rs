@@ -1375,3 +1375,52 @@ fn an_entry_set_to_null_is_no_entry() {
     objs.push("<< /Type /Annot /Subtype /FileAttachment /Rect [20 90 40 110] /Contents (x) /StructParent 3 /FS << /Type /Filespec /F (a.txt) /EF null >> >>".into());
     assert!(!failed(&verified(&objs)).contains("28-016"));
 }
+
+#[test]
+fn attribute_dictionaries_past_the_cap_leave_a_table_undecided() {
+    let dicts = "<< /O /List >> ".repeat(70);
+    let build = |cell: &str| {
+        with_kids(&format!(
+            "<< /S /H1 /K 0 >> << /S /Figure /Alt (x) /K 1 >> << /S /Table /K [ << /S /TR /K [ << /S /TH /K 2 >> ] >> \
+             << /S /TR /K [ << /S /TD {cell} /K 3 >> ] >> ] >>"
+        ))
+    };
+    let r = verified(&build(&format!("/A [ {dicts} << /O /Table /Headers [(h1)] >> ]")));
+    assert_eq!(outcome(&r, "15-003"), Outcome::NotChecked);
+    // Read whole, the same table is failed.
+    let r = verified(&build("/A [ << /O /List >> ]"));
+    assert_eq!(outcome(&r, "15-003"), Outcome::Failed);
+}
+
+#[test]
+fn a_scope_that_is_no_scope_does_not_make_a_header() {
+    let r = verified(&with_kids(
+        "<< /S /H1 /K 0 >> << /S /Figure /Alt (x) /K 1 >> << /S /Table /K [ << /S /TR /K [ << /S /TH /A << /O /Table /Scope /Foo >> /K 2 >> ] >> \
+         << /S /TR /K [ << /S /TD /K 3 >> ] >> ] >>",
+    ));
+    assert_eq!(outcome(&r, "15-003"), Outcome::Failed);
+}
+
+#[test]
+fn null_marks_in_optional_content_and_printer_marks_are_no_marks() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace(
+        "/Metadata 9 0 R",
+        "/Metadata 9 0 R /OCProperties << /OCGs [] /D << /Name (View) /AS null >> /Configs [ << /Name (Print) /AS null >> ] >>",
+    );
+    assert!(!failed(&verified(&objs)).contains("20-003"));
+    let mut objs = with_annotation("<< /Type /Annot /Subtype /PrinterMark /Rect [20 90 40 110] /StructParent null >>", "<< /S /P /K 16 0 R >>");
+    objs.push("[]".into());
+    assert_eq!(outcome(&verified(&objs), "28-017"), Outcome::Passed);
+}
+
+#[test]
+fn text_an_element_may_hold_on_another_page_leaves_its_language_undecided() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /Document", "<< /S /Document /Lang (en)", 1);
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /P << /MCID 9 >> BDC BT /F1 12 Tf 20 20 Td (maybe) Tj ET EMC"));
+    add_kid(&mut objs, "<< /S /P /Pg 99 0 R /K 9 >>");
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "11-001"), Outcome::NotChecked);
+}

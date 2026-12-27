@@ -102,7 +102,7 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     if structure::has_struct_tree(doc) {
         tree.orphans(&scan, c);
     }
-    let uncovered = tree.unclaimed_text();
+    let (uncovered, uncertain) = tree.unclaimed_text();
     let Tree { found, raw_types, types_capped, owners, any_lang, complete, .. } = tree;
     if !doc_lang {
         // A language that isn't a language tag is no language; the finding says which it is.
@@ -114,6 +114,8 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
         // A language on some tag covers that tag's text only, not text the tags don't hold.
         if any_lang && uncovered && cat_lang.is_none() {
             c.add("11-001", Finding::plain(None, UNTAGGED_NO_LANGUAGE));
+        } else if any_lang && uncertain && cat_lang.is_none() {
+            c.unsure("11-001");
         }
     }
     super::roles::role_map(doc, &raw_types, !types_capped, c);
@@ -382,17 +384,27 @@ impl<'a> Tree<'a> {
 
     /// Text outside the structure tree that no language covers: outside every tagged sequence, or
     /// in marked content no element holds. What an unread part of the tree may hold is not counted.
-    fn unclaimed_text(&self) -> bool {
+    /// The second value is true when an element holds that number on a page it doesn't name, so
+    /// the text may be that element's.
+    fn unclaimed_text(&self) -> (bool, bool) {
         if self.scan.loose_unlabelled {
-            return true;
+            return (true, false);
+        }
+        if !self.complete {
+            return (false, false);
         }
         let loose: HashSet<i64> = self.claimed.iter().filter(|(p, _)| p.is_none()).map(|(_, m)| *m).collect();
-        self.complete
-            && self
-                .scan
-                .mcid_text
-                .iter()
-                .any(|(p, mcids)| mcids.iter().any(|(m, t)| t.text && t.unlabelled && !self.claimed.contains(&(Some(*p), *m)) && !loose.contains(m)))
+        let (mut found, mut unsure) = (false, false);
+        for (p, mcids) in &self.scan.mcid_text {
+            for (m, _) in mcids.iter().filter(|(m, t)| t.text && t.unlabelled && !self.claimed.contains(&(Some(*p), **m))) {
+                if loose.contains(m) {
+                    unsure = true;
+                } else {
+                    found = true;
+                }
+            }
+        }
+        (found, unsure)
     }
 
     fn add(&mut self, id: &'static str, index: usize, make: impl FnOnce() -> Finding) {
@@ -691,7 +703,7 @@ fn document_objects(doc: &Document, cat: &Dict, c: &mut Collected) {
             if unnamed(&d) {
                 c.add("20-002", Finding::plain(None, "The default optional content configuration (D) has no Name"));
             }
-            if d.contains(b"AS") {
+            if content::present(doc, &d, b"AS") {
                 c.add("20-003", Finding::plain(None, "An optional content configuration has an AS entry"));
             }
         }
@@ -701,7 +713,7 @@ fn document_objects(doc: &Document, cat: &Dict, c: &mut Collected) {
             if unnamed(&d) {
                 c.add("20-001", Finding::worded(None, "Optional content configuration {n} has no Name", vec![("{n}", (i + 1).to_string())]));
             }
-            if d.contains(b"AS") {
+            if content::present(doc, &d, b"AS") {
                 c.add("20-003", Finding::plain(None, "An optional content configuration has an AS entry"));
             }
         }

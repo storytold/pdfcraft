@@ -186,7 +186,7 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], (owners, complete): (&
                 b"TrapNet" | b"PrinterMark" if hidden => {}
                 b"TrapNet" => c.add("28-007", a.place("Page {p} has a trap network annotation (TrapNet)", Vec::new())),
                 b"PrinterMark" => {
-                    if owner.is_some() || dict.contains(b"StructParent") {
+                    if owner.is_some() || content::present(doc, dict, b"StructParent") {
                         c.add("28-017", a.place("Printer's mark annotation on page {p} is in the structure tree", Vec::new()));
                     } else if !complete {
                         c.unsure("28-017");
