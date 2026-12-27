@@ -908,13 +908,61 @@ fn a_long_role_chain_still_reaches_figure() {
 }
 
 #[test]
-fn content_in_another_stream_counts_as_text_without_a_language() {
+fn content_in_another_stream_leaves_its_language_undecided() {
     let mut objs = ua();
     objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
     objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /H1 /Pg 3 0 R", "<< /S /H1 /Lang (en) /Pg 3 0 R", 1);
     add_kid(&mut objs, "<< /S /P /Pg 3 0 R /K [ 1 << /Type /MCR /Stm 15 0 R /MCID 0 >> ] >>");
     objs.push(stream("BT ET"));
-    assert!(without_language(&objs).contains(&"P".to_string()));
+    all_but_p_have_a_language(&mut objs);
+    let r = verified(&objs);
+    assert!(!failed(&r).contains("11-001"), "{:?}", messages(&r, "11-001"));
+    assert_eq!(outcome(&r, "11-001"), Outcome::NotChecked);
+}
+
+#[test]
+fn marked_content_that_was_not_read_is_not_failed_for_its_language() {
+    // Another tag sets a language; the P tag holds marked content on a page whose stream can't be read.
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /H1 /Pg 3 0 R", "<< /S /H1 /Lang (en) /Pg 3 0 R", 1);
+    add_kid(&mut objs, "<< /S /P /Pg 3 0 R /K 7 >>");
+    all_but_p_have_a_language(&mut objs);
+    let r = verified(&objs);
+    assert!(!failed(&r).contains("11-001"), "{:?}", messages(&r, "11-001"));
+    assert_eq!(outcome(&r, "11-001"), Outcome::NotChecked);
+    // Text that was read stays failed.
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /P << /MCID 7 >> BDC BT /F1 12 Tf 20 20 Td (read) Tj ET EMC"));
+    assert_eq!(without_language(&objs), ["P"]);
+}
+
+#[test]
+fn artifact_text_in_marked_content_needs_no_language() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /Document", "<< /S /Document /Lang (en)", 1);
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /P << /MCID 9 >> BDC /Artifact BMC BT /F1 12 Tf 20 20 Td (footer) Tj ET EMC EMC"));
+    let r = verified(&objs);
+    assert!(!failed(&r).contains("11-001"), "{:?}", messages(&r, "11-001"));
+    assert_eq!(outcome(&r, "11-001"), Outcome::Passed);
+    // The marked content is still in no element.
+    assert!(failed(&r).contains("01-005"));
+}
+
+#[test]
+fn artifact_text_in_a_tags_marked_content_does_not_fail_that_tag() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /H1 /Pg 3 0 R", "<< /S /H1 /Lang (en) /Pg 3 0 R", 1);
+    add_kid(&mut objs, "<< /S /P /Pg 3 0 R /K 9 >>");
+    all_but_p_have_a_language(&mut objs);
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /P << /MCID 9 >> BDC /Artifact BMC BT /F1 12 Tf 20 20 Td (footer) Tj ET EMC EMC"));
+    assert_eq!(without_language(&objs), Vec::<String>::new());
+}
+
+/// `objs` with a language on every tag but the added P, so only that tag can fail 11-001.
+fn all_but_p_have_a_language(objs: &mut [String]) {
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /TH ", "<< /S /TH /Lang (en) ").replace("<< /S /TD ", "<< /S /TD /Lang (en) ");
 }
 
 /// `ua()` with a third annotation, object 15, held by a kid `tag` of the Document element.

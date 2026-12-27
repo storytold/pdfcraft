@@ -103,6 +103,9 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
         tree.orphans(&scan, c);
     }
     let (uncovered, uncertain) = tree.unclaimed_text();
+    if tree.language_unread {
+        c.unsure("11-001");
+    }
     let Tree { found, raw_types, types_capped, owners, any_lang, complete, .. } = tree;
     if !doc_lang {
         // A language that isn't a language tag is no language; the finding says which it is.
@@ -328,6 +331,8 @@ struct Tree<'a> {
     owners: HashMap<ObjRef, Owner>,
     /// Some element sets a language.
     any_lang: bool,
+    /// An element with no language holds marked content that was not read.
+    language_unread: bool,
     open: Vec<Open>,
     tables: Vec<Heads>,
     note_ids: HashSet<Vec<u8>>,
@@ -352,6 +357,7 @@ impl<'a> Tree<'a> {
             notes_capped: false,
             owners: HashMap::new(),
             any_lang: false,
+            language_unread: false,
             open: Vec::new(),
             tables: Vec::new(),
             note_ids: HashSet::new(),
@@ -589,11 +595,14 @@ impl Visitor for Tree<'_> {
         // property list around the text (ISO 32000-1 §14.9.2.1). Marked content without text
         // needs none, and a tag that only holds an annotation (OBJR) is checked under 11-004 and
         // 11-005, with the annotation. Marked content the walk couldn't look at (in another
-        // stream, or not found) counts as text without a language.
+        // stream, or not found) leaves 11-001 undecided.
         let unread = open.unread || e.foreign || (e.marked && open.told == 0);
-        if !self.doc_lang && !open.lang && (open.unlabelled_text || unread) {
+        if !self.doc_lang && !open.lang && open.unlabelled_text {
             let what = if e.bad_lang { "its language (Lang) isn't a language tag" } else { "no language (Lang) on it, above it or on the document" };
             self.add("11-001", e.index, || structure::finding(e, what));
+        } else if !self.doc_lang && !open.lang && unread {
+            // Text that was not read may or may not need a language: undecided, not failed.
+            self.language_unread = true;
         }
         if e.kind == Kind::Table && open.bare_rows && open.row_groups {
             self.add("09-004", e.index, || structure::finding(e, "rows both directly in it and in THead, TBody or TFoot"));

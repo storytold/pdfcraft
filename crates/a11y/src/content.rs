@@ -180,7 +180,8 @@ impl Walk<'_> {
                     untagged += usize::from(!inside);
                     self.scan.unlabelled_text |= !within.lang && !within.artifact;
                     self.scan.loose_unlabelled |= !within.lang && !within.covered();
-                    if let Some(m) = within.mcid {
+                    // Artifact text needs no language: it is not content for a reader.
+                    if let Some(m) = within.mcid.filter(|_| !within.artifact) {
                         let seen = self.scan.mcid_text.entry(self.page).or_default().entry(m).or_default();
                         seen.text = true;
                         seen.unlabelled |= !within.lang;
