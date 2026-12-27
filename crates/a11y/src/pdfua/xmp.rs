@@ -193,6 +193,9 @@ pub(super) fn dynamic_render_required(xml: &str) -> bool {
             if body.split('<').next().is_some_and(|value| value.trim() == "required") {
                 return true;
             }
+            // Resume after this tag's `>`, so each byte is scanned once however many openings repeat.
+            rest = body;
+            continue;
         }
         rest = after;
     }

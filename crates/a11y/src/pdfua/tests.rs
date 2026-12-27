@@ -921,6 +921,16 @@ fn a_structure_tree_cut_short_is_not_a_pass() {
 }
 
 #[test]
+fn a_long_run_of_open_dynamic_render_tags_is_read_in_one_pass() {
+    let xml = format!("{}>required</dynamicRender>", "<dynamicRender ".repeat(100_000));
+    let start = std::time::Instant::now();
+    assert!(super::xmp::dynamic_render_required(&xml));
+    let none = format!("{}>", "<dynamicRender ".repeat(100_000));
+    assert!(!super::xmp::dynamic_render_required(&none));
+    assert!(start.elapsed() < std::time::Duration::from_secs(3), "{:?}", start.elapsed());
+}
+
+#[test]
 fn the_declared_part_is_read_within_limits() {
     assert_eq!(declared_part(&pdf(&ua(), "/Info 8 0 R")), Some(1));
     let mut objs = ua();

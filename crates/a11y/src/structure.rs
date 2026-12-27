@@ -34,6 +34,9 @@ const MAX_DEPTH: usize = 256;
 /// Classes of one element read at most.
 const MAX_CLASSES: usize = 16;
 
+/// Attribute dictionaries read from one array at most.
+const MAX_ATTR_DICTS: usize = 64;
+
 /// Role map entries followed at most to find a standard type.
 pub(crate) const MAX_ROLE_STEPS: usize = 256;
 
@@ -418,12 +421,12 @@ impl Walker<'_> {
         let mut held = self.dicts_in(d.get(b"A"));
         let classes = match d.get(b"C").map(|o| self.doc.resolve(o)) {
             Some(c) => match &*c {
-                Object::Array(items) => items.iter().map(|x| self.doc.resolve(x)).collect(),
+                Object::Array(items) => items.iter().take(MAX_CLASSES).map(|x| self.doc.resolve(x)).collect(),
                 _ => vec![c.clone()],
             },
             None => Vec::new(),
         };
-        for class in classes.iter().take(MAX_CLASSES) {
+        for class in &classes {
             if let Some(name) = class.as_name() {
                 held.extend(self.dicts_in(self.class_map.get(name)));
             }
@@ -435,7 +438,7 @@ impl Walker<'_> {
     fn dicts_in(&self, o: Option<&Object>) -> Vec<Arc<Object>> {
         let Some(a) = o.map(|o| self.doc.resolve(o)) else { return Vec::new() };
         let held: Vec<Arc<Object>> = match &*a {
-            Object::Array(items) => items.iter().map(|x| self.doc.resolve(x)).collect(),
+            Object::Array(items) => items.iter().take(MAX_ATTR_DICTS).map(|x| self.doc.resolve(x)).collect(),
             _ => vec![a.clone()],
         };
         held.into_iter().filter(|x| x.as_dict().is_some()).collect()
