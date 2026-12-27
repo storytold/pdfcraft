@@ -263,6 +263,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         .select(SelectMode::Single)
         .activate(ActivateOn::Click)
         .rename(editable)
+        .deletable(editable)
         .selection(Bind::bound(&mut held))
         .empty(tl!("No matches."))
         .filter(&query, row_key);
@@ -312,6 +313,8 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
                     }
                 }
             }
+            // Delete or Backspace on the focused bookmark; the list is single-select, so it names one.
+            CollectionEvent::Delete(paths) => result.bookmark = paths.into_iter().next().map(BmAction::Delete),
             CollectionEvent::ContextMenu(request) if editable => target = Some(request.key),
             _ => {}
         }
