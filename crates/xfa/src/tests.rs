@@ -2043,6 +2043,14 @@ fn saving_a_note_preserves_a_neutral_check_box_until_it_is_checked() {
 </subform></template>
 <xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><answer>Pending</answer><note>old</note></form></xfa:data></xfa:datasets>
 </xdp:xdp>"#;
+    let warns = |input: &str| {
+        let mut doc = Document::open(Arc::new(shell(input))).unwrap();
+        render_into(&mut doc).unwrap().warnings.iter().any(|w| w.contains("neutral value"))
+    };
+    let ordinary = xml.replace("<answer>Pending</answer>", "<answer>No</answer>");
+    assert!(!warns(&ordinary));
+    assert!(warns(&ordinary.replace("<checkButton/>", r#"<checkButton allowNeutral="1"/>"#)));
+    assert!(warns(xml));
     let mut doc = Document::open(Arc::new(shell(xml))).unwrap();
     render_into(&mut doc).unwrap();
     let mut fields = field_data(&doc);
