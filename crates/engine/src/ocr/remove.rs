@@ -80,10 +80,24 @@ impl RemoveReport {
 #[derive(Clone, Debug)]
 pub struct RecognizedTextPages {
     doc: DocId,
-    generation: u64,
+    /// The document's content and edit generations: a change to the pages, or a save that replaced
+    /// the object graph the cached pages refer into.
+    generation: (u64, u64),
     /// `None` when they can't be read as shown: there is no editor, or the page tree is damaged
     /// and leads to other pages.
     pages: Option<Vec<pdfcraft_model::Page>>,
+}
+
+fn stamp(doc: &crate::Document) -> (u64, u64) {
+    (doc.content_generation(), doc.edit_generation())
+}
+
+impl RecognizedTextPages {
+    /// Whether `session` still holds the document in the state these pages were found in, so
+    /// [`Session::recognized_text_on`] answers from them rather than refusing.
+    pub fn is_current(&self, session: &Session) -> bool {
+        session.get(self.doc).is_some_and(|d| stamp(d) == self.generation)
+    }
 }
 
 impl Session {
@@ -91,14 +105,14 @@ impl Session {
     pub fn recognized_text_pages(&self, id: DocId) -> Result<RecognizedTextPages, EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         let pages = doc.editor.as_ref().map(|e| pdfcraft_model::pages(&e.cos)).filter(|walked| walked.len() == doc.info.pages.len());
-        Ok(RecognizedTextPages { doc: id, generation: doc.content_generation(), pages })
+        Ok(RecognizedTextPages { doc: id, generation: stamp(doc), pages })
     }
 
     /// What removing would do to `page` (0-based) of `pages`. A page that can't be read counts as
     /// refused, never as clear: one past the end, and every page of a document closed or changed
     /// since `pages` was made, without an editor, or whose page tree is damaged.
     pub fn recognized_text_on(&self, pages: &RecognizedTextPages, page: usize) -> PageOutcome {
-        let doc = self.get(pages.doc).filter(|d| d.content_generation() == pages.generation);
+        let doc = self.get(pages.doc).filter(|d| stamp(d) == pages.generation);
         let Some((editor, found)) = doc.and_then(|d| d.editor.as_ref()).zip(pages.pages.as_ref().and_then(|all| all.get(page))) else {
             return PageOutcome::Refused;
         };
