@@ -242,6 +242,7 @@ pub(crate) fn tool_selects_text(tool: QuickTool, preparing: bool) -> bool {
         | QuickTool::CustomStamp(_)
         | QuickTool::Link
         | QuickTool::SignArea { .. }
+        | QuickTool::Model3d
         | QuickTool::MarqueeZoom
         | QuickTool::Snapshot => false,
     }
@@ -429,7 +430,11 @@ pub(crate) fn page_tool<'a>(
             None => Arm::Hand(hand(session, cx.navigation)),
         },
         QuickTool::Link => Arm::Area(Box::new(LinkTool::new(session, cx.pages, cx.info, *press))),
-        QuickTool::SignArea { certify } => Arm::SignArea(SignAreaTool::new(certify, &mut session.box_drag, cx.pages, cx.rotation, cx.info)),
+        QuickTool::SignArea { certify } => {
+            let command = if certify { "the Certify command" } else { "the Digitally Sign command" };
+            Arm::SignArea(SignAreaTool::new(command, &mut session.box_drag, cx.pages, cx.rotation, cx.info))
+        }
+        QuickTool::Model3d => Arm::SignArea(SignAreaTool::new("the Add 3D Model command", &mut session.box_drag, cx.pages, cx.rotation, cx.info)),
         QuickTool::Snapshot => Arm::Snapshot(SnapshotTool::new(&mut session.box_drag, cx.pages, cx.rotation, size)),
     };
     PageTool {

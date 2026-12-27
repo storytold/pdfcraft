@@ -237,7 +237,7 @@ impl PdfCraftApp {
     }
 
     /// [`Self::apply_edit`], returning why it failed (already shown to the user).
-    fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
+    pub(crate) fn try_apply_edit(&mut self, ctx: &egui::Context, edit: Edit) -> Result<(), pdfcraft_engine::EditError> {
         let Some((i, _)) = self.active_ids() else { return Err(pdfcraft_engine::EditError::NoDocument) };
         self.try_apply_edit_at(ctx, i, edit)
     }
