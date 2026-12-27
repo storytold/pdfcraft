@@ -20,10 +20,12 @@
 //!   a gutter that fails is dropped and the rest are checked again.
 //! - **Spanners.** Text that overlaps two columns, such as a title, splits the page into bands and
 //!   keeps its place between them, together with anything else on its line. So does a running head
-//!   or foot: one line of small text set apart from the rest ([`HEAD_GAP_EM`]).
+//!   or foot: one or two lines of small text over one column, set apart from the rest
+//!   ([`HEAD_GAP_EM`]).
 //!
-//! A page whose columns are already drawn one after the other, in either direction, or with any
-//! text whose position is not known, keeps content order.
+//! A page whose columns are already drawn one after the other, in either direction, keeps content
+//! order; one or two lines set apart ([`APART_EM`]) at its top or bottom do not count against that.
+//! So does a page with any text whose position is not known.
 
 use crate::autotag_roles::Evidence;
 use crate::autotag_tables::{Candidate, NARROW_CELL_CHARS, ROW_GAP_EM, is_marker};
@@ -49,9 +51,12 @@ const MIN_CELL_ROWS: usize = 3;
 /// Fewer lines than this, drawn row by row across a gutter, are as likely wordy labels and values
 /// as columns.
 const MIN_PROSE_ROWS: usize = 6;
-/// A line of body-size text or smaller, further than this many body ems above or below everything
-/// else, is a running head or foot.
-const HEAD_GAP_EM: f64 = 2.0;
+/// The one or two outermost lines, further than this many body ems from everything else, do not
+/// say in which order the columns are drawn.
+const APART_EM: f64 = 2.0;
+/// Such lines are a running head or foot when they are further than this many body ems away, more
+/// than a blank line between paragraphs, and hold body-size text or smaller over one column only.
+const HEAD_GAP_EM: f64 = 3.0;
 /// A column is at least this many body ems wide: a few words a line. Narrower runs are lists of
 /// labels or numbers whose content order is as good as any.
 const MIN_COLUMN_EM: f64 = 8.0;
@@ -107,10 +112,14 @@ pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Optio
     let columns = columns(&units, em)?;
     let tolerance = em * LINE_EM;
     units.sort_by_key(Unit::first);
-    let (head, foot) = (apart(&units, em, |u| u.high), apart(&units, em, |u| -u.low));
-    let place = |u: &Unit| column_of(&columns, u, tolerance).filter(|_| u.high < head && -u.low < foot);
-    let placed: Vec<(Option<usize>, &Unit)> = units.iter().map(|u| (place(u), u)).collect();
-    let drawn = || placed.iter().filter_map(|p| p.0);
+    let up = |u: &Unit| u.high;
+    let down = |u: &Unit| -u.low;
+    let within = |u: &Unit| column_of(&columns, u, tolerance);
+    let running = |outer: &[&Unit]| outer.iter().all(|u| u.size <= em && within(u) == outer.first().and_then(|f| within(f)));
+    let (head, foot) = (outermost(&units, em, HEAD_GAP_EM, up, running), outermost(&units, em, HEAD_GAP_EM, down, running));
+    let (top, bottom) = (outermost(&units, em, APART_EM, up, |_| true), outermost(&units, em, APART_EM, down, |_| true));
+    let placed: Vec<(Option<usize>, &Unit)> = units.iter().map(|u| (within(u).filter(|_| up(u) < head && down(u) < foot), u)).collect();
+    let drawn = || placed.iter().filter(|(_, u)| up(u) < top && down(u) < bottom).filter_map(|p| p.0);
     if drawn().is_sorted() || drawn().is_sorted_by(|a, b| a >= b) {
         return None;
     }
@@ -136,13 +145,25 @@ pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Optio
     Some(order.into_iter().map(|(_, i)| i).collect())
 }
 
-/// How far along `at` a unit counts as a running head (or foot, with `at` pointing down): infinite
-/// when the outermost line is not one.
-fn apart(units: &[Unit], em: f64, at: impl Fn(&Unit) -> f64) -> f64 {
-    let edge = units.iter().map(&at).fold(f64::NEG_INFINITY, f64::max) - em * LINE_EM;
-    let rest = units.iter().map(&at).filter(|&a| a < edge).fold(f64::NEG_INFINITY, f64::max);
-    let small = units.iter().filter(|u| at(u) >= edge).all(|u| u.lines == 1 && u.size <= em);
-    if small && edge - rest > (HEAD_GAP_EM - LINE_EM) * em { edge } else { f64::INFINITY }
+/// How far out along `at` the page's one or two outermost lines start, when they are more than
+/// `gap` ems from everything else and `fits` accepts them; infinite otherwise.
+fn outermost(units: &[Unit], em: f64, gap: f64, at: impl Fn(&Unit) -> f64, fits: impl Fn(&[&Unit]) -> bool) -> f64 {
+    let mut sorted: Vec<&Unit> = units.iter().collect();
+    sorted.sort_by(|a, b| at(b).total_cmp(&at(a)));
+    let mut lines = 1i64;
+    for (i, pair) in sorted.windows(2).enumerate() {
+        let [outer, next] = pair else { break };
+        let step = at(outer) - at(next);
+        if step > gap * em {
+            let accepted = sorted.get(..=i).is_some_and(|run| run.iter().all(|u| u.lines == 1) && fits(run));
+            return if accepted { at(outer) } else { f64::INFINITY };
+        }
+        lines = lines.saturating_add(i64::from(step > LINE_EM * em));
+        if lines >= MIN_COLUMN_LINES {
+            break;
+        }
+    }
+    f64::INFINITY
 }
 
 /// Whether `order` lists each of `0..len` once.
@@ -254,7 +275,7 @@ fn rows(mut singles: Vec<Unit>) -> Vec<Vec<Unit>> {
 /// Whether `unit` shares the baseline of the largest text on `line`, or is a mark raised or lowered
 /// from it. A mark stands clear of the text it belongs to; a smaller line under a title does not.
 fn on_line(line: &[Unit], unit: &Unit) -> bool {
-    line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).is_some_and(|base| {
+    line.iter().rev().max_by(|a, b| a.size.total_cmp(&b.size)).is_some_and(|base| {
         let (away, small) = ((base.high - unit.high).abs(), LINE_EM * base.size.min(unit.size));
         let clear = unit.x0.max(base.x0) >= unit.x1.min(base.x1) - small;
         away <= small || (clear && away <= LINE_EM * base.size.max(unit.size))
@@ -792,7 +813,8 @@ mod tests {
     fn labels_and_values_drawn_row_by_row_keep_each_value_with_its_label() {
         assert_eq!(read(&sheet(&DETAILS, 700.0, 14.0)), across(&DETAILS));
         // Too far apart to be one block.
-        assert_eq!(read(&sheet(&DETAILS, 700.0, 40.0)), across(&DETAILS));
+        let spread = [DETAILS, DETAILS].concat();
+        assert_eq!(read(&sheet(&spread, 700.0, 40.0)), across(&spread));
         // Under columns of prose.
         let content = [interleaved(16), sheet(&DETAILS, 420.0, 14.0)].concat();
         assert_eq!(read(&content), [column("Left", 16), column("Right", 16), across(&DETAILS)].concat());
@@ -805,6 +827,7 @@ mod tests {
             ("Address where the goods are to be delivered:", "12 Long Street, Springfield, second floor"),
             ("Name of the person who will sign for them:", "Any member of the staff at the front desk"),
         ];
+        let rows = [rows, rows].concat();
         assert_eq!(read(&sheet(&rows, 700.0, 14.0)), across(&rows));
     }
 
@@ -838,6 +861,27 @@ mod tests {
         // Drawn column by column, and row by row with the foot first.
         assert_eq!(read(&[head.clone(), left, right, foot.clone()].concat()), expected);
         assert_eq!(read(&[foot, head, interleaved(8)].concat()), expected);
+    }
+
+    #[test]
+    fn lines_set_apart_do_not_count_against_columns_drawn_in_turn() {
+        let set = |x: f64, name: &str| (1..=8).map(|n| line("F1", 10.0, x, 720.0 - 14.0 * n as f64, &prose(name, n))).collect::<String>();
+        let columns = [set(72.0, "Left"), set(320.0, "Right")].concat();
+        let body = [column("Left", 8), column("Right", 8)].concat();
+        // A head larger than the body, and one no further away than a paragraph.
+        for (size, y) in [(12.0, 750.0), (9.0, 728.0)] {
+            let content = [line("F1", size, 400.0, y, "The News"), columns.clone()].concat();
+            assert_eq!(read(&content), [strings(&["The News"]), body.clone()].concat());
+        }
+        let foot = [line("F1", 9.0, 72.0, 560.0, "Printed in Springfield"), line("F1", 9.0, 72.0, 548.0, "Page 12")].concat();
+        assert_eq!(read(&[columns, foot].concat()), [body, strings(&["Printed in Springfield", "Page 12"])].concat());
+    }
+
+    #[test]
+    fn first_lines_set_apart_in_both_columns_stay_in_them() {
+        let first = [line("F1", 10.0, 72.0, 740.0, &prose("Left", 0)), line("F1", 10.0, 320.0, 740.0, &prose("Right", 0))].concat();
+        let expected = [vec![prose("Left", 0)], column("Left", 8), vec![prose("Right", 0)], column("Right", 8)].concat();
+        assert_eq!(read(&[first, interleaved(8)].concat()), expected);
     }
 
     #[test]
