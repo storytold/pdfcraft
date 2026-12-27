@@ -36,12 +36,8 @@ Windows downloads (a portable ZIP and an MSI) are published on the
 build updates itself from the same page, and checks every update against the project's own
 update key before installing it ([how updates work](docs/bdf-portable-updates.md)).
 
-Releases are not yet code-signed. BDF has applied for free code signing from
-[SignPath.io](https://signpath.io) (certificate by the [SignPath Foundation](https://signpath.org));
-once that is approved, this section will say so. Until then Windows SmartScreen may show
-"Windows protected your PC" for a new download: choose *More info*, then *Run anyway*.
-Which files will be signed, who approves a signing request and what BDF sends over the network
-are in the [code signing policy](docs/code-signing-policy.md).
+BDF is not code-signed. The SignPath application was not approved. Windows SmartScreen
+may warn you when you open a download. [How BDF verifies updates](docs/code-signing-policy.md).
 
 ## Build and contribute
 
