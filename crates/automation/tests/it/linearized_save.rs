@@ -1,4 +1,4 @@
-//! `doc_save` with `linearize`: a Fast Web View file, end to end through the tool.
+//! `doc_save` with `linearize`: a linearized file, end to end through the tool.
 
 use std::path::{Path, PathBuf};
 

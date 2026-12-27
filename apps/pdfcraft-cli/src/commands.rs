@@ -185,7 +185,7 @@ fn page_list(s: &str) -> Result<Vec<usize>, String> {
 const EDIT_OPTIONS: &str = "--out, --password, --full, --linearize, --rotate, --delete, --move, --insert-blank, --title, --author";
 
 /// Apply page and metadata edits through the engine and save (incrementally unless `--full`;
-/// `--linearize` is a full rewrite laid out for Fast Web View).
+/// `--linearize` is a full rewrite laid out for web viewing).
 ///
 /// Every argument is parsed before the file is opened: an option this command does not know
 /// (a typo like `--rotat`) is an error, not something to skip — skipping it would write an
@@ -298,7 +298,7 @@ pub(crate) fn edit(args: &[String]) -> Result<(), CliError> {
 }
 
 /// The bytes `edit` writes: an incremental update, a full rewrite, or a full rewrite laid out for
-/// Fast Web View.
+/// web viewing.
 fn saved_bytes(
     session: &pdfcraft_engine::Session,
     id: pdfcraft_engine::DocId,

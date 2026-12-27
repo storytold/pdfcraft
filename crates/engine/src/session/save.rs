@@ -45,7 +45,7 @@ impl Session {
         self.rewrite_bytes(id, write_full)
     }
 
-    /// A full rewrite laid out for Fast Web View (a linearized file, ISO 32000-2 Annex F). A signed
+    /// A full rewrite laid out for web viewing (a linearized file, ISO 32000-2 Annex F). A signed
     /// document is refused, as for [`Self::save_full_bytes`]. The file has classic
     /// cross-reference tables and no object streams. Check the bytes with [`Self::check_save`]
     /// before writing them and call `mark_saved` after: a later Save appends to them, and the

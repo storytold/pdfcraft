@@ -1,4 +1,4 @@
-//! Fast Web View: a linearized save is a full rewrite that reopens as the same document, and
+//! Web viewing: a linearized save is a full rewrite that reopens as the same document, and
 //! later saves do not claim to be linearized.
 
 use std::sync::Arc;

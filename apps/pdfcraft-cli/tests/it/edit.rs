@@ -92,7 +92,7 @@ fn the_documented_options_still_edit_and_save() {
     }
 }
 
-/// `--linearize` writes a Fast Web View file: the first object declares the file's length, and
+/// `--linearize` writes a linearized file: the first object declares the file's length, and
 /// the file reopens with its page. Without it the output is not linearized.
 #[test]
 fn linearize_writes_a_fast_web_view_file_that_reopens() {

@@ -222,7 +222,7 @@ pub fn tools() -> Vec<ToolDef> {
         t(
             "doc_save",
             "Save a document",
-            "Save to its own file (an incremental update, which keeps signatures valid) or to a new path (a full rewrite). The write is atomic. `incremental` in the result says whether the bytes written start with the document's file as it was opened or last saved (the file at `path` is not read again to compare): a file whose damage was repaired on opening is rewritten in full on its first save, except a signed one saved with no changes, which keeps its bytes. flatten_fill_sign bakes Fill & Sign text, marks and signatures into the page first and removes those annotations; other comments and form fields stay. Omit it, or pass false, to leave them editable. linearize writes a full rewrite laid out for Fast Web View (ISO 32000-2 Annex F: the first page can show before the rest of the file arrives over a network), with classic cross-reference tables and no object streams, so the file is larger than an ordinary full save; the result then carries `linearized: true`. A signed document is refused, as for any full rewrite. A later save in place that has changes to write appends an update, and the file is then no longer linearized: save with linearize again to restore it.",
+            "Save to its own file (an incremental update, which keeps signatures valid) or to a new path (a full rewrite). The write is atomic. `incremental` in the result says whether the bytes written start with the document's file as it was opened or last saved (the file at `path` is not read again to compare): a file whose damage was repaired on opening is rewritten in full on its first save, except a signed one saved with no changes, which keeps its bytes. flatten_fill_sign bakes Fill & Sign text, marks and signatures into the page first and removes those annotations; other comments and form fields stay. Omit it, or pass false, to leave them editable. linearize writes a full rewrite laid out for web viewing (linearized, ISO 32000-2 Annex F: the first page can show before the rest of the file arrives over a network), with classic cross-reference tables and no object streams, so the file is larger than an ordinary full save; the result then carries `linearized: true`. A signed document is refused, as for any full rewrite. A later save in place that has changes to write appends an update, and the file is then no longer linearized: save with linearize again to restore it.",
         )
         .destructive()
         .cmd("file.save")
@@ -232,7 +232,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "path": { "type": "string", "description": "Save as this file. Omit to save in place." },
                 "full": { "type": "boolean", "description": "Force a full rewrite (or, with false, an incremental update)." },
                 "flatten_fill_sign": { "type": "boolean", "description": "Bake Fill & Sign marks into the page before writing. Default false." },
-                "linearize": { "type": "boolean", "description": "Write a full rewrite laid out for Fast Web View (linearized). Default false; not with full: false." }
+                "linearize": { "type": "boolean", "description": "Write a full rewrite laid out for web viewing (linearized). Default false; not with full: false." }
             }),
             &["doc"],
         )),
