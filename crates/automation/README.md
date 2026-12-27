@@ -39,11 +39,19 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 - Pages and positions are **1-based**. Rectangles are PDF points with the origin at the top-left of the displayed page.
 - Unknown arguments are rejected, so typos fail loudly.
 - Tools that change a document return its summary (`doc`, `pages`, `dirty`, `undo`, `redo`, …).
-- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha. The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by PdfCraft, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
+- `comment_image_preview` returns JSON and a PNG: `layer: "background"` (the default) gives the page without the selected image signature/initials; `layer: "image"` gives its embedded image with alpha (refused when the document's security doesn't allow copying). The metadata supplies its displayed rectangle, document rotation, `image_rotation` (how far clockwise the image is shown turned: 0 for one placed by PdfCraft, which keeps it upright as displayed) and annotation opacity. Each result can be saved with the CLI's `--out`. Cache the background and transform the image for live movement/resizing; `comment_edit` commits the final geometry in one undo step. Previewing never changes the document.
 - For proportional image signature resizing, use the embedded image layer's width/height ratio rather than a previously stretched annotation rectangle. The GUI preserves this ratio at corners with the opposite corner anchored; edge midpoint handles change only their own axis. `comment_edit` accepts the resulting rectangle.
 - `doc_close` refuses to drop unsaved changes unless `discard_changes: true`. `doc_save` writes atomically, incrementally in place, and in full for a new path. Atomic output writes call `sync_all` on the staging file before replacing the destination. A write or sync error leaves the destination intact, removes staging and leaves the document dirty for retry. A filesystem that does not support syncing returns an error; there is no unsynced fallback. This flushes file contents, but does not guarantee persistence of the parent-directory rename across power loss.
 - With a root set, every read and write path must resolve inside it (symlinks and `..` included). Relative paths resolve inside the root, and `..` is resolved by name before the check. Every path outside the root gets the same refusal (`<path> is outside the allowed directory <root>`), whether or not it exists, so a confined agent can't probe the rest of the disk; on Windows another network share or device path (`\\host\share`, `\\?\UNC\…`, `\\.\…`) is refused without being contacted. "Not found" and other filesystem errors are reported only for paths inside the root. Tools that write several files into a folder name them after the document or input file, with separators, colons and control characters replaced by `_`, so a name can't lead them out of the folder. The root itself must be a folder.
 - `Automation::with_automation_roots` holds a read folder and a write folder (`pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, see [docs/mcp.md](../../docs/mcp.md)). Reads must lie inside the read root and writes inside the write root, links followed. A root left out grants none of its access. Refusals read `automation path rejected: outside the read root <root>: <path>`. As with a root set, on Windows a path on another network share or device path is refused with that refusal without being contacted (#4003). It applies on top of `with_root`.
+
+## Reduce File Size
+
+`doc_reduce` accepts an optional `quality` of `screen` (the default) or `print`. Screen uses the
+standard reduction settings. Print reduces supported unmasked JPEGs to 300 ppi above 450 ppi
+at JPEG quality 85 and keeps lossless graphics and masked images at their original resolution
+and samples. The tool writes the destination only when the output is smaller and leaves the
+open document unchanged.
 
 ## Text search and cache limits
 
@@ -90,6 +98,13 @@ it always does.
 semantics; they never silently act on partial text.
 
 ## Shared field properties
+
+`form_add_field_table` accepts `source_field` and the optional 1-based `source_widget` to create
+independent copies of an existing text field or check box instead of blank text fields. Each copy
+starts with the source's value and properties but has its own name and can be filled independently.
+Radio groups, signatures, choice fields, buttons and check boxes whose widgets export different
+values are not supported by this option yet. The grid is one undoable edit and any invalid cell or
+name refuses the entire operation.
 
 For an individual push button, `form_set_props` also edits its visible normal label:
 
@@ -250,10 +265,22 @@ the first reason a group was left as it was) or the page is out of range.
 
 ### Superscript and subscript normalization
 
-`text_script` changes characters to their Unicode superscript or subscript forms; it does not
-change the font size or baseline. For characters that have such forms, uniformly plain text
-toggles to the requested script, and uniformly scripted text toggles back to plain text.
-Characters without a matching form stay unchanged and do not determine the selection's state.
+`text_script` takes `mode`: `rise` (the default) or `characters`.
+
+By default (`rise`) the text keeps its characters and font. Its runs are drawn smaller
+(`size_ratio`, default 0.6 of the size around them) on a raised or lowered baseline by text rise
+(`superscript_rise`, default 0.34 of that size, and `subscript_drop`, default 0.18), so Find, copy
+and extraction still read the plain characters. Text whose every run is already in that script goes
+back to the baseline at the size around it. A raise or drop under 0.01 is refused when it would
+raise text (clearing takes any value), and so is text too small to read as off the baseline. The
+paragraph is refused, and left unchanged, when any of its runs is hidden text (rendering mode 3,
+an OCR layer), in either mode: the rewrite would draw it over the scan.
+
+With `mode: "characters"` it instead changes characters to their Unicode superscript or subscript
+forms; it does not change the font size or baseline. For characters that have such forms,
+uniformly plain text toggles to the requested script, and uniformly scripted text toggles back to
+plain text. Characters without a matching form stay unchanged and do not determine the
+selection's state.
 
 A selection mixing plain and target-script characters normalizes to the requested script.
 For example, subscript changes `H₂2` to `H₂₂`, then to `H22` on the next call; superscript
@@ -312,9 +339,9 @@ with an error, and the annotation's own views, lighting and render modes are not
 
 ## Viewer navigation history
 
-A running PdfCraft instance launched with `--control FILE` exposes its per-tab history through
-`pdfcraft-cli ui --control FILE command id=view.previous_view` and
-`pdfcraft-cli ui --control FILE command id=view.next_view`. `commands` reports whether each action
+A running PdfCraft instance launched with `--control PORT` exposes its per-tab history through
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.previous_view` and
+`pdfcraft-cli ui --control PORT --control-token-file FILE command id=view.next_view`. `commands` reports whether each action
 is enabled for the active document. These are the same actions as the rail buttons, View → Page
 navigation, and Ctrl+[ / Ctrl+] (⌘[ / ⌘] on macOS).
 
