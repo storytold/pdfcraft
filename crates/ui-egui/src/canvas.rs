@@ -2011,7 +2011,7 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
 
     find_bar(view, info.pages.len(), rect, tool == QuickTool::EditText && can_modify, ui);
     // The clipboard is read on invocation. Editing inserts page content; viewing inserts a comment.
-    let can_paste_image = if preparing || editing_content || app.mode == crate::Mode::Edit { can_modify } else { allowed };
+    let can_paste_image = if app.paste_image_as_stamp() { allowed } else { can_modify };
     let doc = app.session.get(doc_id)?;
     let info = &doc.info;
     let view = &mut app.views[index];

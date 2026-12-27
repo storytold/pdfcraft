@@ -1433,6 +1433,11 @@ impl crate::PdfCraftApp {
             || matches!(self.quick_tool, crate::QuickTool::AddText | crate::QuickTool::EditText)
     }
 
+    /// The page menu and the paste action must ask for the same permission.
+    pub(crate) fn paste_image_as_stamp(&self) -> bool {
+        !self.is_preparing() && self.mode != crate::Mode::Edit && !self.editing_page_content()
+    }
+
     /// Whether there is an image on the clipboard (or, on the web, in the in-app copy) ready to
     /// paste. Text on the clipboard wins over an image copied before it.
     // PLAN: reading the clipboard takes `&mut` (`Clipboard::has`, `read_image`), so this takes `&mut self`;
@@ -1514,7 +1519,7 @@ impl crate::PdfCraftApp {
         let Some((i, id)) = self.active_ids() else {
             return false;
         };
-        let as_stamp = self.mode != crate::Mode::Edit && !self.editing_page_content();
+        let as_stamp = self.paste_image_as_stamp();
         let Some(doc) = self.session.get(id) else { return false };
         let allowed = if as_stamp { doc.allows_annotation() } else { doc.allows_modification() };
         if !allowed {
@@ -1775,6 +1780,18 @@ mod tests {
         let image = egui::ColorImage::from_rgba_unmultiplied([1, 1], &[255, 0, 0, 128]);
         assert!(app.paste_received_image(&egui::Context::default(), 0, &image));
         assert_eq!(app.last_copied_image.unwrap().2, vec![255, 0, 0, 128]);
+    }
+
+    #[test]
+    fn preparing_a_form_pastes_page_content() {
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.create_blank();
+        app.quick_tool = crate::QuickTool::Field(crate::prepare::FieldTool::Text);
+        let image = egui::ColorImage::filled([2, 2], egui::Color32::RED);
+        assert!(app.paste_received_image(&egui::Context::default(), 0, &image));
+        let doc = app.session.get(app.views[0].id).unwrap();
+        assert_eq!(doc.page_images(0).len(), 1);
+        assert!(doc.info.annotations.iter().all(|a| a.subtype != "Stamp"));
     }
 
     #[test]
