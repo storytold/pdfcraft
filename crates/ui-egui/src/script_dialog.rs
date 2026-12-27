@@ -463,6 +463,7 @@ impl PdfCraftApp {
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
                             self.refresh_tab_in_use(ctx, id);
+                            self.redraw_for_layers(id, &out.layers);
                             let mut out = click_output(out);
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
@@ -720,6 +721,11 @@ mod link_script_tests {
             "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
             format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
         ];
+        pdf_of(&objs)
+    }
+
+    /// A PDF of the objects `objs`, numbered from 1; the first is its catalog.
+    fn pdf_of(objs: &[String]) -> Vec<u8> {
         let mut pdf = b"%PDF-1.7\n".to_vec();
         let mut offsets = Vec::new();
         for (i, o) in objs.iter().enumerate() {
@@ -833,6 +839,74 @@ mod link_script_tests {
         assert_eq!((app.views[0].current(), app.views[1].current()), (0, 1), "only the starting pane turned");
     }
 
+    /// A Fill & Sign box with text typed in it, not applied yet.
+    fn typed_text() -> crate::fill_sign::TypeBox {
+        crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: "Typed text".into(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+        }
+    }
+
+    /// A script that only turns a layer off is no edit of the document: both panes draw their pages again all the same,
+    /// and text typed in the other pane stays.
+    #[test]
+    fn a_layer_a_script_turns_off_is_redrawn_in_both_panes() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let layered = pdf_of(&[
+            "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [4 0 R] /D << /Order [4 0 R] >> >> >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+            "<< /Type /Page /Parent 2 0 R >>".into(),
+            "<< /Type /OCG /Name (Red) >>".into(),
+        ]);
+        app.open_bytes(ctx, "layers.pdf", None, layered).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.views[0].session.fill_text = Some(typed_text());
+        app.start_ui_script(id, "this.getOCGs()[0].state = false;", None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(!app.session.get(id).unwrap().info.layers[0].visible, "the script turned the layer off");
+        assert!(app.both_panes_refreshed(ctx));
+        assert!(app.views[0].session.fill_text.is_some(), "the text typed in the other pane stays");
+    }
+
+    /// A script that turns the page of its pane and prints offers that page as the current one, even when the reader
+    /// has since activated the other pane of the same document.
+    #[test]
+    fn a_script_prints_from_the_pane_it_started_in() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.printer_source = Some(std::sync::Arc::new(Vec::new));
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        // As the user adds a page, so that the first pane knows it has two.
+        assert!(app.apply_edit(ctx, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+        app.split_with_text_read(ctx);
+        // Adding the page went to it: both panes start from the first one.
+        app.views.iter_mut().for_each(|v| v.go_to_page(0));
+        assert_eq!((app.views[0].current(), app.views[1].current()), (0, 0));
+        app.active = Some(0);
+        app.start_ui_script(id, "this.pageNum = 1; this.print();", None, None);
+        app.active = Some(1);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.dialogs.is_open::<craft::print::ui::HostedPrint>());
+        assert_eq!(app.print_draft.current_page, 1, "the page the script went to");
+        assert_eq!((app.active, app.views[1].current()), (Some(0), 0), "in the pane it started in, not the other one");
+    }
+
     /// A script that only reads the document leaves the other pane alone: text typed there and not applied yet stays.
     #[test]
     fn a_script_that_changes_nothing_keeps_the_text_typed_in_the_other_pane() {
@@ -841,15 +915,7 @@ mod link_script_tests {
         app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
         let id = app.active_ids().unwrap().1;
         app.split_with_text_read(ctx);
-        app.views[0].session.fill_text = Some(crate::fill_sign::TypeBox {
-            page: 0,
-            at: [30.0, 100.0],
-            text: "Typed text".into(),
-            size: 10.0,
-            color: [0.0; 3],
-            border: crate::fill_sign::TextBorder::NONE,
-            focus: false,
-        });
+        app.views[0].session.fill_text = Some(typed_text());
         app.start_ui_script(id, "var read = getField('log').value;", None, None);
         let deadline = Instant::now() + Duration::from_secs(10);
         while app.script_pending.is_some() && Instant::now() < deadline {

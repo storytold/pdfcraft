@@ -203,6 +203,17 @@ impl PdfCraftApp {
         Some(view)
     }
 
+    /// A script turned `layers` of document `id` on or off, which is no edit of it: every tab of the document draws its
+    /// pages again. Text being typed there stays.
+    pub(crate) fn redraw_for_layers(&mut self, id: DocId, layers: &[(usize, bool)]) {
+        if layers.is_empty() {
+            return;
+        }
+        for view in self.views.iter_mut().filter(|v| v.id == id) {
+            view.invalidate_content();
+        }
+    }
+
     /// Splits the active document, the second pane in use, with text read in both panes, which a refresh drops
     /// ([`Self::both_panes_refreshed`]).
     #[cfg(test)]

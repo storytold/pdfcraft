@@ -129,7 +129,7 @@ impl PdfCraftApp {
     }
 
     /// [`Self::handle_js`] for a click script started in the view with key `origin` ([`crate::DocView::view_key`]):
-    /// its page, zoom, focus and highlight requests go to that view, not to the tab in use now.
+    /// its page, zoom, focus, highlight and print requests go to that view, not to the tab in use now.
     pub(crate) fn handle_js_from(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, origin: u64) {
         self.handle_js_as(ctx, id, out, true, Some(origin));
     }
@@ -144,8 +144,8 @@ impl PdfCraftApp {
     /// the key of the view the script was started in, when it has one still showing document `id`.
     fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool, origin: Option<u64>) {
         let view = self.asking_tab(id);
-        // Where the script's own requests (page, zoom, focus, highlight) land: the view it started in, else the tab in
-        // use.
+        // Where the script's own requests (page, zoom, focus, highlight, print) land: the view it started in, else the
+        // tab in use.
         let target = origin.and_then(|key| self.tab_with_key(key)).filter(|&i| self.views.get(i).is_some_and(|v| v.id == id)).or(view);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
@@ -184,8 +184,9 @@ impl PdfCraftApp {
         for r in out.requests {
             match r {
                 Request::Print => {
-                    if let Some(i) = view {
-                        // The print dialog reads the active document throughout its lifetime.
+                    if let Some(i) = target {
+                        // The print dialog reads the active document throughout its lifetime, and the page and the
+                        // selected pages of its tab: the one whose page the script turned.
                         // Keep the source selected; restoring the comparison tab would retarget it.
                         self.active = Some(i);
                         self.open_print();
