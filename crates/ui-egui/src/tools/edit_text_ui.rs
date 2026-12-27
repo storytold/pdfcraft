@@ -2230,6 +2230,11 @@ mod tests {
         let id = app.views[0].id;
         type_note(&mut app);
         assert!(app.session.get(id).unwrap().can_redo().is_none());
+        let ed = app.views[0].session.line_editor.as_mut().unwrap();
+        let mut now = ed.typed();
+        ed.history.record(EditKind::Typed, now.clone());
+        assert!(ed.history.step(&mut now, Step::Undo) && ed.history.can_redo());
+        assert!(!app.open_box_can_redo(), "Redo goes to the text box, which has none");
         app.undo(&ctx);
         assert_eq!(note(&app), Some(""));
         assert!(app.open_box_can_redo(), "the menu offers it");

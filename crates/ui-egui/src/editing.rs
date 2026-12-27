@@ -696,7 +696,7 @@ impl PdfCraftApp {
         let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return false };
         let text_box = view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo());
         match &view.session.line_editor {
-            Some(ed) => ed.history.can_redo() || (ed.is_lost() && text_box),
+            Some(ed) => (ed.history.can_redo() && !self.lost_paragraph_waits(false)) || (ed.is_lost() && text_box),
             None => text_box,
         }
     }
