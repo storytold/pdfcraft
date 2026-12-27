@@ -14,29 +14,37 @@ pub enum Content {
 
 /// Paragraph text as `TextBlock::text` joins rows: whitespace runs vanish and a hyphen at the end
 /// of a row is dropped at the row break. A same-row hyphen, including a separate `-` token, stays.
-fn comparable_paragraph_text(text: &str) -> String {
+pub(crate) fn comparable_paragraph_text(text: &str) -> String {
     comparable_text(text, true)
 }
 
 /// Like [`comparable_paragraph_text`] but keeps a hyphen that ends a row: an inline hyphen that
 /// wraps at a layout row break is dropped from `TextBlock::text`, while the draft still has it.
-fn comparable_paragraph_text_preserving_hyphens(text: &str) -> String {
+pub(crate) fn comparable_paragraph_text_preserving_hyphens(text: &str) -> String {
     comparable_text(text, false)
 }
 
 fn comparable_text(text: &str, drop_row_end_hyphen: bool) -> String {
     let row_break = |c: char| matches!(c, '\n' | '\r' | '\u{000B}' | '\u{000C}' | '\u{0085}' | '\u{001C}'..='\u{001E}' | '\u{2028}' | '\u{2029}');
+    // Grouping trims rows by this rule and keeps an ideographic space (U+3000): a hyphen followed
+    // by one is not the end of its row, so the break after it joins without dropping the hyphen.
+    let separator = |c: char| c.is_whitespace() && c != '\u{3000}';
     let mut out = String::new();
+    // Whether the last row that had words ended in a hyphen.
+    let mut row_ends_in_hyphen = false;
     for (index, row) in text.split(row_break).enumerate() {
         let mut wrote = false;
         for word in row.split_whitespace() {
             if !wrote {
-                if drop_row_end_hyphen && index > 0 && out.ends_with('-') {
+                if drop_row_end_hyphen && index > 0 && row_ends_in_hyphen {
                     out.pop();
                 }
                 wrote = true;
             }
             out.push_str(word);
+        }
+        if wrote {
+            row_ends_in_hyphen = row.trim_end_matches(separator).ends_with('-');
         }
     }
     out

@@ -177,7 +177,9 @@ and turned text without `font_resource`: those also select the single-style rewr
 breaks; pass the paragraph's `editor_text` as `text` to preserve its visual rows (including for
 a no-width colour edit of turned, Hebrew or visual-order Indic text). Some formatting of that
 text is refused rather than rewritten: Hebrew text with `ranges` or `font_resource`, turned text
-with `ranges`, and turned visual-order Indic text with `font_resource`; passing `editor_text` as
+with `ranges`, visual-order Indic text (upright or turned) with `ranges`, turned visual-order
+Indic text with `font_resource`, and vertical text (a vertical-writing font encoding, even when
+its text matrix is upright) with `ranges` or `font_resource`; passing `editor_text` as
 `text` does not avoid these refusals. Other turned text with `font_resource` takes the styled
 rewrite in the displayed page's axes, which refuses it unless the text is upright on the
 displayed page. For a single-style
@@ -185,7 +187,7 @@ paragraph with no `text`, `width` or `ranges`, `text_edit_layout` selects `edito
 `align` is given without `aligns` (then it selects the joined text; with `aligns`, which takes
 precedence, it selects `editor_text`), while `text_edit` selects the joined text
 unless `aligns` is given (then it selects `editor_text`); an upright single-style paragraph with
-a valid `font_resource` and no `width`, `align` or `aligns` instead takes the styled rewrite,
+a valid `font_resource` (vertical text is refused instead) and no `width`, `align` or `aligns` takes the styled rewrite,
 which replaces the selected joined text with `editor_text` rather than rewrapping it, unless the
 paragraph is visual-order Indic text: that keeps the single-style rewrite, whose joined text can
 rewrap its rows, so pass its `editor_text` as `text` to keep them. The same
@@ -196,7 +198,9 @@ edited without `font` or `bold`, then takes the styled rewrite, whose no-text, n
 `editor_text` (the rows are kept, not rejoined); callers who need the original rows should pass
 `editor_text` as `text`. The joined
 text can rewrap the rows, so callers who need the original rows with `align` can pass
-`editor_text` explicitly as `text`, and can pass the measured `draft_text` as `text` to
+`editor_text` explicitly as `text` (except with `align` `justify` on an upright paragraph of
+several rows and no `font` or `bold` change: its `editor_text` holds row breaks, which selects
+the styled rewrite, and that refuses justification), and can pass the measured `draft_text` as `text` to
 `text_edit` to preserve the previewed draft and its row breaks. When `width` is given with `ranges`, no `text`, and no `aligns`, both
 `text_edit_layout` and `text_edit` use the legacy range draft (`draft_text` reports it), unless
 that draft equals the paragraph's joined text: then they fall back to `editor_text` instead; `width`

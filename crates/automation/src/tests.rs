@@ -776,3 +776,15 @@ fn a_target_step_that_does_not_reopen_keeps_the_copy_that_did() {
     assert_eq!(checked.first(), Some(&900), "the larger copy was not checked: {checked:?}");
     assert_eq!(climbed.bytes.len(), 900);
 }
+
+/// A row break after a hyphen joins the rows without it, but a hyphen followed by an ideographic
+/// space ends no row: grouping keeps it, so the comparison must too.
+#[test]
+fn a_hyphen_before_an_ideographic_space_is_not_a_row_end() {
+    use crate::dispatch::{comparable_paragraph_text, comparable_paragraph_text_preserving_hyphens};
+    assert_eq!(comparable_paragraph_text("a-\nb"), "ab");
+    assert_eq!(comparable_paragraph_text("a- \nb"), "ab");
+    assert_eq!(comparable_paragraph_text("a-\u{3000}\nb"), "a-b");
+    assert_eq!(comparable_paragraph_text("a-\u{3000}\nb"), comparable_paragraph_text("a-\u{3000} b"));
+    assert_eq!(comparable_paragraph_text_preserving_hyphens("a-\nb"), "a-b");
+}
