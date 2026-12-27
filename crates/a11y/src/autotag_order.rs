@@ -299,7 +299,7 @@ fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Ev
     } else if tabular(block, objects) {
         // Only the rows from the first to the last of the table's: lines above or below it that
         // are not its rows are judged on their own, so they are still read down their columns.
-        let (mut above, mut below) = beside_table(block);
+        let (mut above, mut below) = beside_table(block, objects);
         settle(&mut above, spread, objects, out, loose);
         flush(spread, objects, out, loose);
         join(block, out);
@@ -314,11 +314,23 @@ fn settle(block: &mut Vec<Vec<Unit>>, spread: &mut Vec<Vec<Unit>>, objects: &[Ev
 }
 
 /// Takes from `block` the rows above its first row of [`MIN_TABLE_RUNS`] runs and below its last,
-/// and returns them: those above, then those below.
-fn beside_table(block: &mut Vec<Vec<Unit>>) -> (Vec<Vec<Unit>>, Vec<Vec<Unit>>) {
+/// and returns them: those above, then those below. Rows of short runs only, right up against those
+/// rows, stay: they are the table's title or total, not prose.
+fn beside_table(block: &mut Vec<Vec<Unit>>, objects: &[Evidence]) -> (Vec<Vec<Unit>>, Vec<Vec<Unit>>) {
     let wide = |row: &Vec<Unit>| runs(row).count() >= MIN_TABLE_RUNS;
-    let first = block.iter().position(wide).unwrap_or(0).min(block.len());
-    let end = block.iter().rposition(wide).map_or(block.len(), |i| i.saturating_add(1)).min(block.len());
+    let short = |row: &Vec<Unit>| {
+        runs(row).all(|run| {
+            run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i)).fold(0usize, |n, e| n.saturating_add(e.chars)) <= NARROW_CELL_CHARS
+        })
+    };
+    let mut first = block.iter().position(wide).unwrap_or(0).min(block.len());
+    while first > 0 && block.get(first - 1).is_some_and(short) {
+        first -= 1;
+    }
+    let mut end = block.iter().rposition(wide).map_or(block.len(), |i| i.saturating_add(1)).min(block.len());
+    while block.get(end).is_some_and(short) {
+        end += 1;
+    }
     let below = block.split_off(end);
     let above = block.drain(..first).collect();
     (above, below)
@@ -1415,6 +1427,29 @@ mod tests {
             .map(String::from)
             .into_iter()
             .chain((1..=4).flat_map(|n| [format!("Item {n}"), format!("Cotton twill {n}"), format!("Qty {n}0")]))
+            .chain(["Total", "1,234"].map(String::from))
+            .collect();
+        assert_eq!(read(&content), [column("Left", 36), column("Right", 36), expected].concat());
+    }
+
+    #[test]
+    fn a_two_run_title_and_total_stay_with_a_table_drawn_column_by_column() {
+        // The body is read as it is drawn, down each column. The title and total rows, drawn before and
+        // after it, stay in the table's place instead of falling between the prose columns.
+        let at = |y: f64, cells: &[(f64, String)]| cells.iter().map(|(x, text)| line("F1", 10.0, *x, y, text)).collect::<String>();
+        let down =
+            |x: f64, text: &dyn Fn(usize) -> String| (1..=4).map(|n| line("F1", 10.0, x, 190.0 - 14.0 * n as f64, &text(n))).collect::<String>();
+        let title = at(190.0, &[(72.0, "Supplies".to_string()), (340.0, "Quarter".to_string())]);
+        let total = at(120.0, &[(72.0, "Total".to_string()), (340.0, "1,234".to_string())]);
+        let body =
+            [down(72.0, &|n| format!("Item {n}")), down(190.0, &|n| format!("Cotton twill {n}")), down(340.0, &|n| format!("Qty {n}0"))].concat();
+        let content = [interleaved(36), title, body, total].concat();
+        let expected: Vec<_> = ["Supplies", "Quarter"]
+            .map(String::from)
+            .into_iter()
+            .chain((1..=4).map(|n| format!("Item {n}")))
+            .chain((1..=4).map(|n| format!("Cotton twill {n}")))
+            .chain((1..=4).map(|n| format!("Qty {n}0")))
             .chain(["Total", "1,234"].map(String::from))
             .collect();
         assert_eq!(read(&content), [column("Left", 36), column("Right", 36), expected].concat());
