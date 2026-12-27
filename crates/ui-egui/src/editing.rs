@@ -523,11 +523,9 @@ impl PdfCraftApp {
     /// Applying the typing first was a new edit, which dropped the document's Redo, and then the
     /// typing was taken back all at once. True when the box took the step.
     fn undo_in_page_box(&mut self) -> bool {
-        if self.lost_paragraph_waits(true) {
-            return false;
-        }
+        let waits = self.lost_paragraph_waits(true);
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| ed.has_unsaved_text()) {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|ed| !waits && ed.has_unsaved_text()) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Undo);
             if stepped {
                 ed.drop_pending_rise();
@@ -558,11 +556,9 @@ impl PdfCraftApp {
     /// doesn't have yet stays as it is, since applying it first is a new edit, which drops the
     /// document's Redo. True when the box took the step.
     fn redo_in_page_box(&mut self) -> bool {
-        if self.lost_paragraph_waits(false) {
-            return false;
-        }
+        let waits = self.lost_paragraph_waits(false);
         let Some(view) = self.active.and_then(|i| self.views.get_mut(i)) else { return false };
-        if let Some(ed) = view.session.line_editor.as_mut() {
+        if let Some(ed) = view.session.line_editor.as_mut().filter(|_| !waits) {
             let stepped = step_typing(&mut ed.history, &mut ed.text, &mut ed.selection, &mut ed.look.aligns, Step::Redo);
             if stepped {
                 ed.drop_pending_rise();
@@ -575,12 +571,16 @@ impl PdfCraftApp {
         false
     }
 
-    /// Whether the open paragraph is gone and the document has a step to take. The step is then the document's, not
-    /// the box's: it may bring the paragraph back, and what was typed must still be there.
+    /// Whether the open paragraph is gone, and an open text box or the document has a step to take. The step is then
+    /// theirs, the box's first, not the paragraph's: the document's may bring the paragraph back, and what was typed must
+    /// still be there.
     fn lost_paragraph_waits(&self, undo: bool) -> bool {
         let Some((i, id)) = self.active_ids() else { return false };
-        self.views.get(i).and_then(|v| v.session.line_editor.as_ref()).is_some_and(|ed| ed.is_lost())
-            && self.session.get(id).and_then(|d| if undo { d.can_undo() } else { d.can_redo() }).is_some()
+        let Some(view) = self.views.get(i) else { return false };
+        let text_box = view.session.content.draft.as_ref();
+        view.session.line_editor.as_ref().is_some_and(|ed| ed.is_lost())
+            && (text_box.is_some_and(|d| d.has_unapplied_typing() || (!undo && d.history.can_redo()))
+                || self.session.get(id).and_then(|d| if undo { d.can_undo() } else { d.can_redo() }).is_some())
     }
 
     /// [`Self::close_text_editors`] before Undo or Redo, except for a paragraph that is gone: it can't be applied, so
@@ -694,10 +694,11 @@ impl PdfCraftApp {
     /// menu by then, so unlike [`Self::page_box_can_redo`] this doesn't ask for it.
     pub(crate) fn open_box_can_redo(&self) -> bool {
         let Some(view) = self.active.and_then(|i| self.views.get(i)) else { return false };
-        if let Some(ed) = &view.session.line_editor {
-            return ed.history.can_redo();
+        let text_box = view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo());
+        match &view.session.line_editor {
+            Some(ed) => ed.history.can_redo() || (ed.is_lost() && text_box),
+            None => text_box,
         }
-        view.session.content.draft.as_ref().is_some_and(|d| d.history.can_redo())
     }
 
     /// Typing in a box on the page (a paragraph being edited, added text) that the page doesn't

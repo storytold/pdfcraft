@@ -2218,6 +2218,59 @@ mod tests {
         assert_eq!(paragraphs(&app, 0), [ALPHA, "Typed words"]);
     }
 
+    /// With the paragraph gone, Undo and Redo still step the typing in an added text box first, whether the document has
+    /// a Redo or not. Applied before the step instead, it would be a new edit, which drops the document's Redo.
+    #[test]
+    fn a_lost_paragraph_does_not_make_undo_or_redo_apply_a_text_box() {
+        let ctx = egui::Context::default();
+        let mut app = one_view(&ctx);
+        type_over(&mut app, 0, 0, 0, "Mine");
+        let theirs = Edit::EditTextBlock { page: 0, block: 0, text: "Theirs".into(), style: Default::default() };
+        assert!(app.apply_edit(&ctx, theirs));
+        let id = app.views[0].id;
+        type_note(&mut app);
+        assert!(app.session.get(id).unwrap().can_redo().is_none());
+        app.undo(&ctx);
+        assert_eq!(note(&app), Some(""));
+        assert!(app.open_box_can_redo(), "the menu offers it");
+        app.redo(&ctx);
+        assert_eq!(note(&app), Some("Note"));
+
+        app.views[0].session.content.draft = None;
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.undo(&ctx);
+        assert_eq!(open_in(&app, 0), Some((0, NO_PARAGRAPH, "Mine")));
+        type_note(&mut app);
+        for (undo, text) in [(false, "Note"), (true, ""), (false, "Note")] {
+            if undo {
+                app.undo(&ctx);
+            } else {
+                app.redo(&ctx);
+            }
+            assert_eq!(note(&app), Some(text));
+            assert!(app.session.get(id).unwrap().can_redo().is_some(), "the rotation can still be redone");
+        }
+
+        app.views[0].session.content.draft = None;
+        app.redo(&ctx);
+        assert_eq!(app.session.get(id).unwrap().info.pages[0].rotation, 90);
+        assert_eq!(open_in(&app, 0), Some((0, NO_PARAGRAPH, "Mine")));
+    }
+
+    /// Opens an added text box on the first page and types "Note" in it.
+    fn type_note(app: &mut crate::PdfCraftApp) {
+        let style = crate::content_ui::default_style();
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [20.0, 20.0, 120.0, 40.0], String::new(), style);
+        draft.text = "Note".into();
+        draft.history.record(EditKind::Typed, Typed::of("Note".into(), None, Vec::new()));
+        app.views[0].session.content.draft = Some(draft);
+    }
+
+    /// What is typed in the added text box.
+    fn note(app: &crate::PdfCraftApp) -> Option<&str> {
+        app.views[0].session.content.draft.as_ref().map(|d| d.text.as_str())
+    }
+
     /// Save As writes the file in full, with other object numbers. A paragraph open with nothing typed yet stays open,
     /// and what is typed after that goes in it, not in the same words on another page.
     #[test]
