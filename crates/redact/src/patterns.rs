@@ -685,9 +685,10 @@ pub const MAX_WORDS: usize = 1000;
 /// The most characters an entry keeps.
 pub const MAX_WORD_CHARS: usize = 256;
 
-/// The entries of a word list as written: each line trimmed, without the empty ones.
+/// The entries of a word list as written: each line (ended by LF, CR or CRLF) trimmed, without the
+/// empty ones.
 fn word_entries(text: &str) -> impl Iterator<Item = &str> {
-    text.lines().map(str::trim).filter(|l| !l.is_empty())
+    text.split(['\n', '\r']).map(str::trim).filter(|l| !l.is_empty())
 }
 
 /// A word list from text with one word or phrase per line: trimmed, without empty lines or
@@ -720,6 +721,7 @@ mod tests {
         let list = word_list(&many);
         assert_eq!((list.len(), list.last().map(String::as_str)), (MAX_WORDS, Some("w999")));
         assert!(word_list("").is_empty());
+        assert_eq!(word_list("Ada\rprivate\r\nJohn"), ["Ada", "private", "John"]);
         // A list that is cut says so; repeats and empty lines don't count.
         assert!(!word_list_fits(&many) && !word_list_fits(&long));
         let full: String = (0..MAX_WORDS).map(|i| format!("w{i}\n\nw0\n")).collect();
