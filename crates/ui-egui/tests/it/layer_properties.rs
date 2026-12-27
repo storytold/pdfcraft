@@ -416,3 +416,28 @@ fn a_press_on_the_highlighted_row_that_drags_away_leaves_its_layer_alone() {
     h.run_steps(3);
     assert_eq!(shown(&h), [true, true], "a drag from the highlighted row changed visibility");
 }
+
+#[test]
+fn a_click_on_a_row_after_the_lead_went_elsewhere_flips_it_again() {
+    let mut h = harness();
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true]);
+    // A right press on Red moves the lead there; the menu is dismissed without choosing.
+    press_and_release(&mut h, "Red", egui::PointerButton::Secondary, 2);
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+    assert_eq!(shown(&h), [true, true]);
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, false], "Green was not the highlighted row, so the click flips it");
+}
+
+#[test]
+fn passing_over_another_row_between_two_clicks_does_not_make_the_second_a_new_pick() {
+    let mut h = harness();
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true]);
+    h.event(egui::Event::PointerMoved(row_centre(&h, "Red")));
+    h.run_steps(3);
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true], "the pointer visiting Red selected nothing");
+}

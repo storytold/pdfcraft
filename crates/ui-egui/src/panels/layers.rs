@@ -83,7 +83,9 @@ impl ItemSource<usize> for Order<'_> {
 /// the rows under it and does nothing.
 pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_>) -> PanelResult {
     let mut result = PanelResult::default();
+    let pick_id = ui.scope_id().with("layer-last-pick");
     let Some((_, id)) = app.active_ids() else { return result };
+    let app_lead = app.layers_ui.lead;
     let lead = app.layers_ui.lead.filter(|(lead_doc, _)| *lead_doc == id).map(|(_, layer)| layer);
     let Some(doc) = app.session.get(id) else { return result };
     let info = &doc.info;
@@ -131,6 +133,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
                 }
             }
         });
+    forget_pick_when_the_lead_moved(ui, pick_id, app_lead);
     let mut opened = None;
     // A right or middle press picks the row it lands on, on the press frame, and its release can pick again on a
     // later one: the pick selects the row for its menu but is not a click, so it must not flip the layer.
@@ -158,7 +161,6 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     // picks the row like any click, so it flips; the second opens the properties and puts the layer back.
     let now = ui.input(|i| i.time);
     let flip_id = ui.scope_id().with("layer-first-click-flip");
-    let pick_id = ui.scope_id().with("layer-last-pick");
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
@@ -184,8 +186,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
         result.layer_lead = Some(layer);
         // A press on the row the last pick already chose (a second click, or a press that becomes a drag) keeps it.
         let picked = info.layers.get(layer).map(|l| (id, l.id));
-        let again = picked.is_some() && ui.data(|d| d.get_temp::<Option<(pdfcraft_engine::DocId, (u32, u16))>>(pick_id)).flatten() == picked;
-        ui.data_mut(|d| d.insert_temp(pick_id, picked));
+        let again = picked.is_some() && repeat_pick(ui, pick_id, picked);
         if !other_button && !again && !order.locked(key) {
             result.layer = Some((layer, !order.visible(key)));
             ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: order.visible(key), at: now }));
@@ -214,6 +215,23 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
         }
     }
     result
+}
+
+type Pick = Option<(pdfcraft_engine::DocId, (u32, u16))>;
+
+/// Whether `picked` is the layer the last pick chose; remembers it as the last pick.
+fn repeat_pick(ui: &egui::Ui, id: egui::Id, picked: Pick) -> bool {
+    let before = ui.data(|d| d.get_temp::<Pick>(id)).flatten();
+    ui.data_mut(|d| d.insert_temp(id, picked));
+    before == picked
+}
+
+/// The last pick stands only while the lead is still on its layer: a lead that moved elsewhere (a merge, a delete, a
+/// pick in another document) makes the next press on that layer a new pick.
+fn forget_pick_when_the_lead_moved(ui: &egui::Ui, id: egui::Id, lead: Pick) {
+    if ui.data(|d| d.get_temp::<Pick>(id)).flatten().is_some_and(|picked| Some(picked) != lead) {
+        ui.data_mut(|d| d.remove::<Pick>(id));
+    }
 }
 
 /// The row that shows the layer with object `id`.
