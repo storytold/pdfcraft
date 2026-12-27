@@ -273,6 +273,8 @@ pub struct PdfCraftApp {
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
     pub views: Vec<DocView>,
+    /// The last pass that drew the Pages panel, for any document: switching or closing tabs doesn't open it again.
+    pub(crate) pages_panel_pass: u64,
     pub(crate) closed_tabs: Vec<String>,
     /// Browser-styled tab groups for document tabs.
     pub tab_groups: Vec<tab_group::TabGroup>,
@@ -622,6 +624,8 @@ pub struct PdfCraftApp {
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
     /// Original values and document revision for the editable Properties tabs.
     pub(crate) props_session: Option<properties_session::Draft>,
+    /// The rows of Properties ▸ Fonts, read by the dialog each pass: the fonts are read when that tab is shown.
+    pub(crate) props_fonts: std::sync::Arc<std::sync::Mutex<Vec<craft::ui::patterns::form_dialogs::PropertyRow>>>,
     /// Summarize Comments: sort order.
     pub summary_sort: pdfcraft_engine::SummarySort,
     /// The Summarize Comments dialog, while it is open.
@@ -855,6 +859,9 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// The picture each page placed on the print preview's sheet is drawn with, last pass. Tests read it to check that
+    /// a document's preview shows its own pages (#9169).
+    pub print_preview_pictures: Vec<Option<egui::TextureId>>,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
     /// PDF font resource names are local to a document and page.

@@ -315,6 +315,18 @@ foreach ($exit in @(@('InstallComplete', '-1'), @('InstallCancelled', '-2'), @('
 }
 $title = Read-Row 'SELECT `Text` FROM `Control` WHERE `Dialog_` = ''InstallComplete'' AND `Control` = ''Title''' 1
 if ($title[0] -notmatch 'completed successfully') { throw 'Success dialog does not confirm completion' }
+# On failure show one recovery path, depending on whether Windows Installer has a log.
+foreach ($hint in @(@('FailureLog', 'MsiLogFileLocation', 'NOT MsiLogFileLocation', '[MsiLogFileLocation]'),
+                    @('CaptureLog', 'NOT MsiLogFileLocation', 'MsiLogFileLocation', '/L*V'))) {
+  $control = " WHERE ``Dialog_`` = 'InstallFailed' AND ``Control_`` = '$($hint[0])'"
+  foreach ($action in @('Show', 'Hide')) {
+    $row = Read-Row ('SELECT `Condition` FROM `ControlCondition`' + $control + " AND ``Action`` = '$action'") 1
+    $expected = if ($action -eq 'Show') { $hint[1] } else { $hint[2] }
+    Assert-Equal $row[0] $expected "$($hint[0]) $action condition"
+  }
+  $row = Read-Row "SELECT ``Text`` FROM ``Control`` WHERE ``Dialog_`` = 'InstallFailed' AND ``Control`` = '$($hint[0])'" 1
+  if (-not $row[0].Contains($hint[3])) { throw "Missing setup failure details for $($hint[0])" }
+}
 # OCR models (#103): installed into models\ beside pdfcraft.exe, where the app looks for them.
 $modelsDir = Read-Row 'SELECT `Directory_Parent`, `DefaultDir` FROM `Directory` WHERE `Directory` = ''ModelsFolder''' 2
 Assert-Equal $modelsDir[0] 'INSTALLFOLDER' 'OCR models folder parent'
