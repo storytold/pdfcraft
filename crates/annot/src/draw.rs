@@ -33,7 +33,7 @@ pub(crate) fn redraw_or_restore(doc: &mut Document, r: ObjRef, before: Dict) -> 
 pub(crate) fn draw_appearance(doc: &mut Document, r: ObjRef) -> Result<(), AnnotError> {
     let d = annot_dict(doc, r);
     let subtype = String::from_utf8_lossy(d.name(b"Subtype").unwrap_or_default()).into_owned();
-    let page = appearance::is_drawn_from_points(&d).then(|| page_box_listing(doc, r)).flatten();
+    let page = is_drawn_from_points(doc, &d).then(|| page_box_listing(doc, r)).flatten();
     let direct = with_direct_values(doc, &d);
     let Some(stream) = build_appearance(doc, &d, &direct, page) else { return Err(AnnotError::Unsupported(subtype)) };
     let built = Built::new(stream, &direct);
@@ -50,10 +50,33 @@ pub(crate) fn can_draw(doc: &Document, d: &Dict) -> bool {
 /// [`store_built`], [`draw_appearance`] in two halves, so an edit can refuse before it changes
 /// anything. `None` when it can't be drawn.
 pub(crate) fn build_listed_by(doc: &Document, d: &Dict, page: ObjRef) -> Option<Built> {
-    let crop = appearance::is_drawn_from_points(d).then(|| page_with_inherited_boxes(doc, page).crop(doc));
+    let crop = is_drawn_from_points(doc, d).then(|| page_with_inherited_boxes(doc, page).crop(doc));
     let direct = with_direct_values(doc, d);
     let stream = build_appearance(doc, d, &direct, crop)?;
     Some(Built::new(stream, &direct))
+}
+
+/// Whether `d` is drawn through points of its own ([`appearance::is_drawn_from_points`]), so its
+/// drawing needs the page's visible region, read as [`build_appearance`] reads it: the builder
+/// draws from [`with_direct_values`], so a `/Subtype` or a callout's `/IT` given by reference
+/// (`/IT 6 0 R`, ISO 32000-2 §7.3.10) counts as written directly, or a leader line the builder
+/// draws past `/Rect` is clipped to it (#10237). Only those names are followed; `/CL` is read for
+/// being there, as the check reads it.
+fn is_drawn_from_points(doc: &Document, d: &Dict) -> bool {
+    let indirect = |key: &[u8]| matches!(d.get(key), Some(Object::Ref(_)));
+    if !indirect(b"Subtype") && !indirect(b"IT") {
+        return appearance::is_drawn_from_points(d);
+    }
+    let mut read = Dict::new();
+    for key in [b"Subtype".as_slice(), b"IT"] {
+        if let Some(name) = d.get(key).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec)) {
+            read.set(key, Object::Name(name));
+        }
+    }
+    if let Some(cl) = d.get(b"CL") {
+        read.set(b"CL".as_slice(), cl.clone());
+    }
+    appearance::is_drawn_from_points(&read)
 }
 
 /// Store an appearance [`build_listed_by`] built from `d` on the annotation `r`.
@@ -270,9 +293,11 @@ pub(crate) struct Built {
     missing: Option<char>,
     /// A note's or attachment's `/Rect`, as written.
     rect: Option<Vec<f64>>,
-    /// Points (/QuadPoints, /L, /Vertices, /InkList) past /Rect: its appearance covers them, so
-    /// /Rect does too.
+    /// Points (/QuadPoints, /L, /Vertices, /InkList, a callout's /CL) past /Rect: its appearance
+    /// covers them, so /Rect does too.
     markup_rect: Option<[f64; 4]>,
+    /// A callout's /RD for that wider /Rect, so its text box stays where it was.
+    callout_rd: Option<[f64; 4]>,
 }
 
 impl Built {
@@ -281,8 +306,13 @@ impl Built {
         let rect = matches!(direct.name(b"Subtype"), Some(b"Text" | b"FileAttachment"))
             .then(|| direct.get(b"Rect")?.as_array()?.iter().map(|o| o.as_f64()).collect::<Option<Vec<f64>>>())
             .flatten();
-        let markup_rect = appearance::widened_rect(direct, &stream);
-        Built { stream, missing, rect, markup_rect }
+        let mut markup_rect = appearance::widened_rect(direct, &stream);
+        let callout_rd = markup_rect.and_then(|r| appearance::widened_rd(direct, r));
+        // A callout's /Rect grows only with its /RD, or its text box would move.
+        if direct.name(b"Subtype") == Some(b"FreeText") && callout_rd.is_none() {
+            markup_rect = None;
+        }
+        Built { stream, missing, rect, markup_rect, callout_rd }
     }
 }
 
@@ -290,7 +320,7 @@ impl Built {
 fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Result<(), AnnotError> {
     // `missing`: characters the standard fonts can't draw came out as `?`; the annotation is
     // marked with the first.
-    let Built { mut stream, missing, rect, markup_rect } = built;
+    let Built { mut stream, missing, rect, markup_rect, callout_rd } = built;
     // A text box's Thai glyphs are streams of their own.
     pdfcraft_fonts::shaped_text::store_streams(doc, &mut stream.dict);
     let ap = doc.add(Object::Stream(stream));
@@ -311,6 +341,9 @@ fn apply_appearance(doc: &mut Document, r: ObjRef, d: &Dict, built: Built) -> Re
         d.set(b"AP".to_vec(), Object::Dict(apd));
         if let Some(rect) = icon_rect.or(markup_rect) {
             d.set(b"Rect".to_vec(), num_array(&rect));
+        }
+        if let Some(rd) = callout_rd {
+            d.set(b"RD".to_vec(), num_array(&rd));
         }
         d.remove(b"AS");
         pdfcraft_fonts::set_undrawn_mark(d, missing);
@@ -411,7 +444,7 @@ pub fn with_missing_appearances_cached(doc: &Document, cache: &mut AppearanceCac
             if has_normal {
                 continue;
             }
-            let crop = appearance::is_drawn_from_points(&d)
+            let crop = is_drawn_from_points(doc, &d)
                 .then(|| crops.get_or_insert_with(|| pdfcraft_model::pages(doc).iter().map(|p| (p.obj, p.crop(doc))).collect()).get(&page).copied())
                 .flatten();
             if let Some(built) = cache.get(r, crop) {

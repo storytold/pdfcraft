@@ -304,6 +304,17 @@ impl XHost {
         }
     }
 
+    /// A fixed notice from the host itself, kept in the console without a charge to the run's byte
+    /// budget, so it cannot displace an effect or text a script's own calls would have kept; only
+    /// the console's line limit applies.
+    pub(crate) fn notice(&mut self, line: &'static str) {
+        if self.console.len() >= MAX_CONSOLE {
+            self.dropped_console += 1;
+        } else {
+            self.console.push(line.into());
+        }
+    }
+
     /// What the limits left out.
     pub(crate) fn notes(&self) -> Vec<String> {
         let mut out = Vec::new();

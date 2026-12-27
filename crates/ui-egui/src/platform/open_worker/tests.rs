@@ -670,11 +670,44 @@ fn a_new_file_from_the_os_brings_the_window_forward_before_it_is_prepared() {
     rig.h.step();
     let commands: Vec<egui::ViewportCommand> = rig.h.output().viewport_output.values().flat_map(|output| output.commands.clone()).collect();
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    #[cfg(not(target_os = "windows"))]
     assert!(commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+    #[cfg(target_os = "windows")]
+    {
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+        assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)), "{commands:?}");
+    }
     assert_eq!(rig.tabs(), 1, "the file is still being prepared");
     rig.release();
     assert_eq!(rig.tabs(), 2);
     assert_eq!(rig.active_name(), Some(file.name()), "the new document is the selected tab");
+}
+
+/// On Windows the app raises its own window for a file from the OS: the focus command would have
+/// winit press Left Alt for the whole system and fire other programs' shortcuts (#10340).
+/// If the raiser misses the window, request attention without synthesizing a key.
+#[cfg(target_os = "windows")]
+#[test]
+fn a_file_from_the_os_raises_the_window_without_the_focus_command() {
+    use std::sync::atomic::{AtomicUsize, Ordering};
+    for found in [true, false] {
+        let mut rig = Rig::new();
+        let raised = Arc::new(AtomicUsize::new(0));
+        let counter = raised.clone();
+        rig.h.state_mut().raise_window = Some(Box::new(move || {
+            counter.fetch_add(1, Ordering::SeqCst);
+            found
+        }));
+        let file = TempFile::new("os-raise", "pdf", &fixture(2));
+        rig.intake.open(vec![file.0.clone()]);
+        rig.h.step();
+        let commands: Vec<egui::ViewportCommand> = rig.h.output().viewport_output.values().flat_map(|output| output.commands.clone()).collect();
+        assert_eq!(raised.load(Ordering::SeqCst), 1, "the app raises its window once");
+        assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "found {found}: {commands:?}");
+        let attention = egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational);
+        assert_eq!(commands.contains(&attention), !found, "found {found}: {commands:?}");
+    }
 }
 
 #[test]
@@ -714,10 +747,15 @@ fn file_open_converts_an_office_document_on_the_worker() {
 fn synthetic_docx() -> Vec<u8> {
     let mut writer = craft::zip::Writer::new();
     {
+        // The package relationship tells the importer which part is the main document.
         for (name, body) in [
             (
                 "[Content_Types].xml",
-                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+                "<Types xmlns=\"http://schemas.openxmlformats.org/package/2006/content-types\"><Default Extension=\"rels\" ContentType=\"application/vnd.openxmlformats-package.relationships+xml\"/><Default Extension=\"xml\" ContentType=\"application/xml\"/><Override PartName=\"/word/document.xml\" ContentType=\"application/vnd.openxmlformats-officedocument.wordprocessingml.document.main+xml\"/></Types>",
+            ),
+            (
+                "_rels/.rels",
+                "<Relationships xmlns=\"http://schemas.openxmlformats.org/package/2006/relationships\"><Relationship Id=\"rId1\" Type=\"http://schemas.openxmlformats.org/officeDocument/2006/relationships/officeDocument\" Target=\"word/document.xml\"/></Relationships>",
             ),
             (
                 "word/document.xml",
@@ -728,4 +766,54 @@ fn synthetic_docx() -> Vec<u8> {
         }
     }
     writer.finish().expect("finish zip")
+}
+
+#[test]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+fn a_relative_link_is_parked_for_consent_without_being_read() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-open-relative-consent-{}", std::process::id()));
+    let up_two = dir.parent().and_then(std::path::Path::parent).expect("the temp folder is at least two levels deep");
+    // A rooted spec without a drive lands on the source's own root: `/` on Unix, its drive on Windows.
+    let root = dir.ancestors().last().expect("an absolute temp folder has a root");
+    let cases = [
+        ("sub/../target.pdf", dir.join("target.pdf")),
+        ("../../secret.pdf", up_two.join("secret.pdf")),
+        (r"\Users\v\x.pdf", root.join("Users").join("v").join("x.pdf")),
+    ];
+    for (spec, resolved) in cases {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::new(&ctx);
+        app.open_bytes(&ctx, "source.pdf", Some(dir.join("source.pdf").to_string_lossy().into_owned()), fixture(1)).expect("source document");
+        let source = app.views[0].id;
+        app.open_remote_link(source, spec.into(), pdfcraft_render::RemoteDestination::Default);
+        // `schedule_open` queues on this same call, so a read at click time would already show here.
+        assert!(app.pending_opens.is_empty(), "{spec}: nothing is read before the user answers");
+        assert!(app.posted_notices.is_empty(), "{spec}: the spec is not refused before the prompt");
+        let pending = app.pending_remote_link.as_ref().unwrap_or_else(|| panic!("{spec}: a relative target asks first"));
+        assert_eq!(pending.path, resolved, "{spec}");
+    }
+}
+
+/// `C:x.pdf` is relative to the current folder of drive C. Windows resolves it next to a source on
+/// that drive, so it asks first like any relative spec; elsewhere it is not a local path at all.
+#[test]
+#[allow(clippy::expect_used, clippy::panic, clippy::unwrap_used)]
+fn a_drive_relative_link_is_never_opened_without_consent() {
+    let dir = std::env::temp_dir().join(format!("pdfcraft-open-drive-relative-consent-{}", std::process::id()));
+    let ctx = egui::Context::default();
+    let mut app = PdfCraftApp::new(&ctx);
+    app.open_bytes(&ctx, "source.pdf", Some(dir.join("source.pdf").to_string_lossy().into_owned()), fixture(1)).expect("source document");
+    let source = app.views[0].id;
+    let drive = if cfg!(windows) { dir.to_string_lossy().chars().next().expect("a drive letter") } else { 'C' };
+    app.open_remote_link(source, format!("{drive}:x.pdf"), pdfcraft_render::RemoteDestination::Default);
+    assert!(app.pending_opens.is_empty(), "nothing is read before the user answers");
+    #[cfg(windows)]
+    assert_eq!(app.pending_remote_link.as_ref().expect("a drive-relative target asks first").path, dir.join("x.pdf"));
+    #[cfg(not(windows))]
+    {
+        assert!(app.pending_remote_link.is_none());
+        assert_eq!(app.posted_notices.len(), 1, "the spec is refused");
+        let toast = format!("{:?}", app.posted_notices);
+        assert!(toast.contains("only local document paths are supported"), "{toast}");
+    }
 }
