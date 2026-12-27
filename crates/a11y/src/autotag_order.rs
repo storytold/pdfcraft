@@ -1324,4 +1324,20 @@ mod tests {
             .collect();
         assert_eq!(read(&content), [column("Left", 11), column("Right", 9)].concat());
     }
+
+    #[test]
+    fn three_prose_columns_with_ragged_ends_still_read_down_each_column() {
+        // The longer columns end under rows of three runs: a line there is not a wrapped cell.
+        let rows = [9usize, 8, 6];
+        let text = |name: &str, n: usize| format!("{name} {n} holds a longer line of running prose");
+        let content: String = (1..=9)
+            .map(|n| {
+                let y = 720.0 - 10.0 * n as f64;
+                let side = |x: f64, name: &str, count: usize| if n <= count { line("F1", 7.0, x, y, &text(name, n)) } else { String::new() };
+                [side(72.0, "West", rows[0]), side(240.0, "Mid", rows[1]), side(408.0, "East", rows[2])].concat()
+            })
+            .collect();
+        let names = |name: &str, count: usize| (1..=count).map(|n| text(name, n)).collect::<Vec<_>>();
+        assert_eq!(read(&content), [names("West", 9), names("Mid", 8), names("East", 6)].concat());
+    }
 }
