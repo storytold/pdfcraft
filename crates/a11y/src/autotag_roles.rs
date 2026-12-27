@@ -839,4 +839,36 @@ mod tests {
         assert_eq!((found[0].chars, found[0].extent), (30, None));
         assert_eq!(rounded(found[1].extent), Some([72.0, 760.0, 432.0, 772.0]));
     }
+
+    #[test]
+    fn text_that_ends_as_a_sentence_in_any_script_is_not_a_title() {
+        let ends = |text: &str| !title_like(&Evidence { text: text.into(), lines: 1, ..Evidence::default() });
+        for text in [
+            "In stock.",
+            "In stock?",
+            "In stock!",
+            "In stock:",
+            "In stock;",
+            "In stock,",
+            "In stock\u{2026}",
+            "\u{54C1}\u{3002}",
+            "\u{54C1}\u{FF0E}",
+            "\u{54C1}\u{FF01}",
+            "\u{54C1}\u{FF1F}",
+            "\u{54C1}\u{FF1A}",
+            "\u{54C1}\u{FF1B}",
+            "\u{54C1}\u{FF0C}",
+            "\u{54C1}\u{3001}",
+            "\u{645}\u{61F}",
+            "\u{645}\u{6D4}",
+            "\u{915}\u{964}",
+            "(see below.) ",
+            "\u{201C}Sold.\u{201D}",
+        ] {
+            assert!(ends(text), "{text}");
+        }
+        for text in ["In stock", "Parts (in stock)", "\u{201C}Sold\u{201D}", "\u{54C1}"] {
+            assert!(!ends(text), "{text}");
+        }
+    }
 }

@@ -116,7 +116,7 @@ impl Chunk<'_> {
                 text.push(' ');
             }
             text.push_str(item.text);
-            end = if end.is_finite() { end.max(item.x1) } else { item.x1 };
+            end = item.x1;
         }
         text
     }
@@ -303,7 +303,7 @@ fn flush(block: &mut Vec<&Row>, others: &[(usize, Option<[f64; 4]>)], out: &mut 
 /// the rows' bounds, or at their heights and drawn between the first and last cell; text whose place
 /// is unknown, drawn between the first and last cell; or a column of wrapped cells beside the rows.
 /// Such a column is wrapped objects that each stand at one row's baseline, for at least half of the
-/// rows, no further from them than [`WRAPPED_GAPS`] times their widest gap or [`WRAPPED_EM`].
+/// rows, no further from them than [`WRAPPED_GAPS`] times their widest gap or [`WRAPPED_EM`], whichever is more.
 fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option<[f64; 4]>)]) -> bool {
     let indices = || block.iter().flat_map(|r| r.chunks.iter().flat_map(|c| c.items.iter().map(|i| i.index)));
     let (Some(first), Some(last)) = (indices().min(), indices().max()) else { return false };
@@ -1314,6 +1314,9 @@ mod tests {
         let line = |style: &str, y: f64, text: &str| format!("BT /{style} Tf 72 {y} Td ({text}) Tj ET ");
         let two = [line("F2 18", 765.0, "Annual report"), line("F2 14", 740.0, "Parts in stock")].concat();
         assert_eq!(headings(&two), 2, "a title and a second one below it");
+        let alone = |text: &str| headings(&line("F1 11", 740.0, text));
+        assert_eq!(["Parts \\(in stock\\)", "Parts"].map(alone), [1, 1]);
+        assert_eq!(["\\(see below.\\)", "In stock:", "Is it in stock?"].map(alone), [0, 0, 0]);
     }
 
     #[test]
