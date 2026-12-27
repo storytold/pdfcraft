@@ -296,6 +296,7 @@ impl PdfCraftApp {
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
+            pages_panel_pass: 0,
             closed_tabs: Vec::new(),
             tab_groups: Vec::new(),
             next_group_id: 1,

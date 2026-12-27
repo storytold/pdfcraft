@@ -2725,6 +2725,75 @@ fn links_resolve_relative_addresses_and_report_their_quad_points() {
     assert_eq!(info["links"][0]["target"]["uri"], "https://example.com/base/page.html", "{info}");
 }
 
+/// `doc_info` spells a named action `menu`, as `form_fields` spells a button's, and reports the
+/// hide and reset-form actions a link chains (ISO 32000-2 §12.6.4.11, 12.6.4.12, 12.7.6.3).
+#[test]
+fn doc_info_reports_named_hide_and_reset_form_link_actions() {
+    let dir = workdir("link-named-actions");
+    let objs: Vec<&str> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 700 300 716] /Border [0 0 0] /A << /S /Named /N /NextPage /Next [<< /S /Hide /T (a) >> << /S /ResetForm /Fields [(b)] /Flags 1 >>] >> >>",
+    ];
+    let mut pdf = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{} 0 obj
+{o}
+endobj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        pdf.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    std::fs::write(dir.join("named.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "named.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let link = &info["links"][0];
+    assert_eq!(link["target"], json!({ "menu": "NextPage" }), "{info}");
+    assert_eq!(link["next"], json!([{ "hide": ["a"] }, { "reset_form": ["b"], "exclude": true }]), "{info}");
+}
+
 /// Once inspection's text budget is spent, a relative address stays raw, and the viewer opens it
 /// as written: `link_list` reports that address, not a second resolution against `/URI /Base`.
 #[test]
@@ -18325,6 +18394,36 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
         assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
         assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
     }
+}
+
+/// Once page 1 is extracted and deleted, the next page is page 1: its file must not replace the
+/// first one, the only copy left. If a page can't be written, no page is deleted and no file is left.
+#[test]
+fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
+    let dir = workdir("extract-separate-again");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": doc, "pages": [1], "separate": true, "delete": true, "out_dir": "parts" });
+    for text in ["Page 1", "Page 2"] {
+        let written = ok(&mut a, "page_extract", args.clone())["files"][0].as_str().unwrap().to_string();
+        let part = ok(&mut a, "doc_open", json!({ "path": written }))["doc"].as_u64().unwrap();
+        assert_eq!(page_text(&mut a, part), [text], "the result names the file that was written");
+    }
+    assert_eq!(std::fs::read_dir(dir.join("parts")).unwrap().count(), 2, "both files are kept");
+
+    // The second page has no free name left.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    let full = dir.join("full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("b-page2.pdf"), "keep").unwrap();
+    for n in 2..10_000 {
+        std::fs::write(full.join(format!("b-page2 ({n}).pdf")), "").unwrap();
+    }
+    let args = json!({ "doc": doc, "subset": "all", "separate": true, "delete": true, "out_dir": "full" });
+    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Failed(ref message)) if message.contains("no unused output name")));
+    assert!(!full.join("b-page1.pdf").exists(), "the file of the first page is removed");
+    assert_eq!(std::fs::read_to_string(full.join("b-page2.pdf")).unwrap(), "keep");
+    assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty, "no page is deleted");
 }
 
 /// Deleting pages must keep the extracted copy, regardless of how the pages were selected.
