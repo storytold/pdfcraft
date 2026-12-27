@@ -2431,6 +2431,22 @@ fn the_eraser_keeps_the_dots_it_does_not_touch() {
     assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
 }
 
+/// An erase whose redraw is refused (a drawing with no stroke colour) leaves the drawing as it was.
+#[test]
+fn a_refused_erase_leaves_the_drawing_unchanged() {
+    let mut doc = fixture();
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![[300.0, 600.0]]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let (_, r) = crate::lookup::annot_ref(&mut doc, 0, i).unwrap();
+    doc.update_dict(r, |d| {
+        d.remove(b"C");
+    })
+    .unwrap();
+    let before = list(&doc, 0)[i].clone();
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).is_err());
+    assert_eq!(list(&doc, 0)[i], before);
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {

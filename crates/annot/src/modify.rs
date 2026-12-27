@@ -2,7 +2,7 @@ use super::create::{
     CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
-use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
+use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
@@ -1801,6 +1801,7 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
         d.set(b"Rect".to_vec(), num_array(&rect));
         touch(d, meta);
     })?;
-    set_appearance(doc, r)?;
+    // A refused redraw (a drawing with no stroke colour) puts the old strokes and rectangle back.
+    redraw_or_restore(doc, r, d)?;
     Ok(true)
 }
