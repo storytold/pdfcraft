@@ -1,7 +1,7 @@
 use super::annotations::{
     FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
 };
-use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
+use super::model::{Attachment, AttachmentSource, FontInfo, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
@@ -104,6 +104,37 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
         info.warnings.push(UNLINKED_UPDATE.into());
     }
     Ok(info)
+}
+
+/// The fonts [`inspect`] lists and those only form XObjects name, for a file `inspect` found
+/// `pages` pages in; `None` when its structure can't be read. Kept apart from `inspect`: telling a
+/// form from an image reads the whole object, which in an encrypted file decrypts every image.
+pub fn inspect_fonts(bytes: Arc<Vec<u8>>, password: Option<&str>, pages: usize) -> Option<Vec<FontInfo>> {
+    let lazy = catch_unwind(AssertUnwindSafe(|| {
+        let doc = LazyStructure::new(bytes.clone(), password).ok()?;
+        let inspector = Inspector::new(&doc);
+        let mut fonts = Vec::new();
+        inspector.fonts(&mut fonts);
+        // As in `inspect`, the fallback reads a file this reader can't read the pages of. A damaged
+        // font only a form names comes after this check: it is left out, and the rest is kept.
+        if inspector.page_index.len() != pages || doc.failed() {
+            return None;
+        }
+        inspector.form_fonts(&mut fonts);
+        Some(fonts)
+    }));
+    lazy.ok().flatten().or_else(|| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let doc = Document::load_mem_with_options(&bytes, load_options(password)).ok()?;
+            let inspector = Inspector::new(&doc);
+            let mut fonts = Vec::new();
+            inspector.fonts(&mut fonts);
+            inspector.form_fonts(&mut fonts);
+            Some(fonts)
+        }))
+        .ok()
+        .flatten()
+    })
 }
 
 /// The warning for a file whose pages were found by rebuilding its cross-reference data because its
