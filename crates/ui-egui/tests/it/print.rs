@@ -103,7 +103,7 @@ pub(crate) fn harness_with_settings(settings: Option<String>) -> Rig {
 }
 
 /// The app started again on the preferences `saved` left, as the settings store hands them back, with the form open.
-fn harness_restarted(saved: pdfcraft_ui_egui::settings::PdfCraftSettings) -> Rig {
+pub(crate) fn harness_restarted(saved: pdfcraft_ui_egui::settings::PdfCraftSettings) -> Rig {
     rig_on(saves(1), move |app| {
         app.apply_settings(&saved);
         app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
@@ -264,6 +264,11 @@ impl Rig {
         self.set("custom_width", json!(width));
         self.set("custom_height", json!(length));
         self.action("custom.add");
+    }
+
+    /// What the `i`-th scripted Save wrote.
+    pub(crate) fn saved_bytes(&self, i: usize) -> Vec<u8> {
+        self.saved(i).to_vec()
     }
 
     /// What the `i`-th scripted Save wrote.

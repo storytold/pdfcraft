@@ -25,6 +25,8 @@ pub(super) struct SheetInput<'a> {
     pub d: &'a PrintDraft,
     /// The document's page sizes.
     pub sizes: &'a [(f64, f64)],
+    /// The page sizes with the room printer's marks add, when marks print; the sheets are laid out on these.
+    pub marked: Option<&'a [(f64, f64)]>,
     /// The document's page labels.
     pub labels: &'a [String],
     /// What the draft says to print, or why it can't.
@@ -47,7 +49,7 @@ pub(super) fn build(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> (PrintSheet, Option<PanePager>) {
-    let SheetInput { d, sizes: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
+    let SheetInput { d, sizes: _, marked: _, labels: _, settings, sheets, too_much_creep, paper_px: _ } = input;
     let count = sheets.len();
     let pager =
         PanePager { shown: d.sheet + 1, count, shown_label: None, back: d.sheet > 0, next: d.sheet + 1 < count, unit: PagerUnit::Sheet, keys: None };
@@ -72,7 +74,7 @@ fn shown_sheet(
     source: &dyn ThumbSource<PrintPage>,
     ctx: &egui::Context,
 ) -> PrintSheet {
-    let SheetInput { d, sizes, labels, paper_px, .. } = input;
+    let SheetInput { d, sizes, marked, labels, paper_px, .. } = input;
     let ppp = ctx.pixels_per_point();
     let on_sheet: Vec<usize> = shown.placed.iter().map(|p| p.page).collect();
     // The preview drew its page box in physical pixels; the rasters are sized from it in points.
@@ -98,7 +100,16 @@ fn shown_sheet(
             if !(dw > 0.0 && dh > 0.0) {
                 return None;
             }
-            let [x0, y0, x1, y1] = pl.clip;
+            // A marked page is the page centred in the room the marks add: the picture covers the page only.
+            let (ox, oy) =
+                marked.and_then(|m| m.get(pl.page)).map_or((0.0, 0.0), |&(mw, mh)| (((mw - dw) / 2.0).max(0.0), ((mh - dh) / 2.0).max(0.0)));
+            let [x0, y0, x1, y1] = {
+                let [a, b, c, e] = pl.clip;
+                [a.max(ox), b.max(oy), c.min(ox + dw), e.min(oy + dh)]
+            };
+            if x1 <= x0 || y1 <= y0 {
+                return None;
+            }
             // The picture's top-left, top-right, bottom-right and bottom-left, turned with the placement.
             let corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)].map(|(x, y)| {
                 let (sx, sy) = pl.matrix.apply(x, y);
@@ -107,7 +118,8 @@ fn shown_sheet(
             let mut page = SheetPage::new(corners, (pl.page + 1).to_string());
             if let Some(texture) = states.get(&pl.page).and_then(TextureState::shown) {
                 // Texture y runs down from the page top.
-                let uv = Rect::from_min_max(pos2((x0 / dw) as f32, (1.0 - y1 / dh) as f32), pos2((x1 / dw) as f32, (1.0 - y0 / dh) as f32));
+                let (u0, v0, u1, v1) = (x0 - ox, y0 - oy, x1 - ox, y1 - oy);
+                let uv = Rect::from_min_max(pos2((u0 / dw) as f32, (1.0 - v1 / dh) as f32), pos2((u1 / dw) as f32, (1.0 - v0 / dh) as f32));
                 page = page.picture(texture.id, uv);
             }
             Some(page)
@@ -120,6 +132,9 @@ fn shown_sheet(
     let borders = shown.borders.iter().map(|b| Rect::from_two_pos(to_paper(b[0], b[1]), to_paper(b[2], b[3]))).collect();
     let cuts = shown.lines.iter().map(|l| [to_paper(l[0], l[1]), to_paper(l[2], l[3])]).collect();
     let mut notes = Vec::new();
+    if marked.is_some() {
+        notes.push(lbl(tl!("Printer's marks add room around each page. The marks themselves are not drawn in this preview.")));
+    }
     if d.handling == Handling::Size
         && let Some(p) = shown.placed.first()
     {

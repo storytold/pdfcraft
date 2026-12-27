@@ -272,7 +272,10 @@ impl PdfCraftApp {
         // The layout, once per pass; the sheet index is clamped here.
         let d = &mut self.print_draft;
         let settings_result = d.settings(sizes.len(), &labels);
-        let laid = settings_result.as_ref().ok().map(|s| print::layout(&sizes, s));
+        // With printer's marks the sheets are laid out on the pages the marks widen.
+        let marked = settings_result.as_ref().ok().and_then(|s| self.marked_sizes(id, &s.pages));
+        let d = &mut self.print_draft;
+        let laid = settings_result.as_ref().ok().map(|s| print::layout(marked.as_deref().unwrap_or(&sizes), s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();
@@ -284,6 +287,7 @@ impl PdfCraftApp {
         let input = SheetInput {
             d: &self.print_draft,
             sizes: &sizes,
+            marked: marked.as_deref(),
             labels: &labels,
             settings: &settings_result,
             sheets: &sheets,

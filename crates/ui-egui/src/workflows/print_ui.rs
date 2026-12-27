@@ -16,10 +16,12 @@ use crate::PdfCraftApp;
 mod body;
 mod dialog;
 mod draft;
+mod marks;
 mod setups;
 mod sheet;
 
 pub use draft::{CUSTOM_SCALE, Handling, IMAGE_DPI, PrintDraft, Which};
+pub use marks::MarkChoices;
 pub use setups::PrinterSetup;
 pub(crate) use setups::{from_json as setups_from_json, to_json as setups_to_json};
 
@@ -555,6 +557,8 @@ impl PdfCraftApp {
             return Err(tl!("A form field has text that can't be kept yet.").to_string());
         }
         let Some((_, id)) = self.active_ids() else { return Err(tl!("There is no document to print.").to_string()) };
+        // Marks that can't fit are refused before the Will Print script changes anything.
+        self.check_marks_before_print(id)?;
         // A form's Will Print script runs first: what it changes is printed.
         if self.session.get(id).is_some_and(|d| d.allows_printing()) {
             let before = self.session.get(id).map(|d| d.edit_generation());
@@ -567,15 +571,18 @@ impl PdfCraftApp {
         }
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
+        let (name, count) = (doc.name.clone(), doc.info.pages.len());
+        let page_sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
         // `settings` words its errors for the person already.
-        let settings = self.print_draft.settings(doc.info.pages.len(), &labels)?;
-        let name = doc.name.clone();
-        let bytes = self.session.print_pdf(id, &settings).map_err(|e| e.to_string())?;
+        let settings = self.print_draft.settings(count, &labels)?;
+        let marks = self.dialog_marks(id);
+        // The sheets run the way the marked pages do: the marks can turn a page landscape.
+        let sizes = self.marked_sizes(id, &settings.pages).unwrap_or(page_sizes);
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
             Some(printer) if printer == crate::web_print::BROWSER_PRINTER => {
-                let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
                 let sheets = print::layout(&sizes, &settings).map_err(|e| e.to_string())?;
                 self.print_in_browser(name, bytes, sheets.iter().map(|s| s.size).collect())
             }
@@ -583,7 +590,6 @@ impl PdfCraftApp {
                 let mut job = self.print_draft.job(&name);
                 // CUPS is told which way the sheets run (#2713), unless a driver choice already
                 // says; Windows' print ticket already is.
-                let sizes: Vec<(f64, f64)> = doc.info.pages.iter().map(|p| (f64::from(p.width), f64::from(p.height))).collect();
                 if let Ok(sheets) = print::layout(&sizes, &settings) {
                     print::add_cups_orientation(&mut job.options, &sheets);
                 }

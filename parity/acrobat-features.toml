@@ -8814,8 +8814,8 @@ milestone = "M11"
 status = "partial"
 commands = []
 tools = ["doc_print"]
-evidence = ["crates/engine/src/tests/print_marks.rs::printer_marks_go_on_the_printed_sheets_and_not_the_document", "crates/automation/tests/it/automation.rs::printing_with_printer_marks_through_tools"]
-notes = "doc_print marks (all, trim, bleed, registration, color_bars, page_info) and marks_weight: the marks of Add printer marks, drawn around each printed page on the print copy only, so the document is never changed; marks it already has print once. With a one-page-a-sheet layout (fit, actual, shrink, custom); the page is widened for them, so fit shrinks it to make room. Still missing against Acrobat: the Print dialog's Marks and Bleeds panel (headless only), the mark styles, and printing them with Print as image or app-managed colour (refused, as those print pages as pictures)."
+evidence = ["crates/engine/src/tests/print_marks.rs::printer_marks_go_on_the_printed_sheets_and_not_the_document", "crates/automation/tests/it/automation.rs::printing_with_printer_marks_through_tools", "crates/ui-egui/tests/it/print_marks.rs::marks_ticked_in_the_dialog_are_printed"]
+notes = "doc_print marks (all, trim, bleed, registration, color_bars, page_info) and marks_weight: the marks of Add printer marks, drawn around each printed page on the print copy only, so the document is never changed; marks it already has print once. With a one-page-a-sheet layout (fit, actual, shrink, custom); the page is widened for them, so fit shrinks it to make room. The Print dialog has a Printer's marks section (collapsed, off by default): the kinds and the line weight, saved with the other print settings; it is switched off with the reason for Area, the layouts that are not one page a sheet, Print as image or black-only, and low-resolution-only documents. Its preview shows the room the marks add and the shrink that causes, not the marks themselves. Still missing against Acrobat: the mark styles, and printing them with Print as image or app-managed colour (refused, as those print pages as pictures)."
 
 [[feature]]
 id = "print.trap-presets"

@@ -180,6 +180,7 @@ impl PdfCraftApp {
             custom_scale: Some(d.custom_scale),
             size: Some(print_names::size_mode(d.size).to_string()),
             comments_forms: Some(print_names::content(d.content).to_string()),
+            marks: json_text(&d.marks.to_json()),
             binding: Some(print_names::binding(d.binding).to_string()),
             as_image: Some(d.as_image),
             black_only: Some(d.black_only),
@@ -479,6 +480,9 @@ impl PdfCraftApp {
         }
         if let Some(content) = p.comments_forms.as_deref().and_then(print_names::parse_content) {
             draft.content = content;
+        }
+        if let Some(marks) = parsed(&p.marks).and_then(|v| print_ui::MarkChoices::from_json(&v)) {
+            draft.marks = marks;
         }
         // A booklet's binding side, as Acrobat keeps it (#2707).
         if let Some(binding) = p.binding.as_deref().and_then(print_names::parse_binding) {
