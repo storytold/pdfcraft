@@ -18,8 +18,11 @@ pub(super) const WORD_GAP: f32 = 0.15;
 pub(super) const CELL_GAP: f32 = 3.0;
 
 /// A glyph with its writing direction to the nearest quarter turn (right, down, left, up) and as
-/// a unit vector, and the glyph ID of its outline when it has one.
-pub(super) type Drawn = (usize, [f64; 2], TextGlyph, Option<u32>);
+/// a unit vector, and the font and glyph ID of its outline when it has one.
+pub(super) type Drawn = (usize, [f64; 2], TextGlyph, Option<OutlineId>);
+
+/// A glyph ID with the cache key of its font: glyph IDs of different fonts cannot be compared.
+pub(super) type OutlineId = (u128, u32);
 
 pub(super) struct TextDevice {
     /// Every glyph in content order.
@@ -651,7 +654,7 @@ impl<'a> Device<'a> for TextDevice {
         let length = dx.hypot(dy);
         let direction = if length.is_finite() && length > 0.0 { [dx / length, dy / length] } else { [1.0, 0.0] };
         let id = match glyph {
-            Glyph::Outline(g) => Some(g.glyph_id().to_u32()),
+            Glyph::Outline(g) => Some((g.font_cache_key(), g.glyph_id().to_u32())),
             Glyph::Type3(_) => None,
         };
         // A glyph whose Unicode is several characters (a ligature such as "ffi") stays one glyph

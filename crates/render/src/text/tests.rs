@@ -134,6 +134,13 @@ fn overlapping_glyphs_of_different_shapes_are_not_a_redraw() {
     assert_eq!(text("a) Tj 1 0 Td (a"), 1);
 }
 
+/// Glyph IDs are only comparable within one font: a letter doubled in another font, with another ID there, is still
+/// read once.
+#[test]
+fn a_letter_doubled_in_another_font_is_read_once() {
+    assert_eq!(page_text("BT /F1 12 Tf 40 300 Td (l) Tj /F2 12 Tf 0.3 0 Td (l) Tj ET").trim(), "l");
+}
+
 #[test]
 fn a_ligature_is_one_glyph_in_every_writing_direction() {
     // "o", one glyph for "ffi", "c", "e": "office", turned 0°, 90°, 180° and 270°. The same

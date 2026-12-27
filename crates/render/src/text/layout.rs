@@ -1,4 +1,4 @@
-use super::device::{DIRECTION_TOLERANCE, Drawn, WORD_GAP};
+use super::device::{DIRECTION_TOLERANCE, Drawn, OutlineId, WORD_GAP};
 use super::order::{
     NONE, REDRAW_CANDIDATES, Run, SAME_LINE_GAP, Scratch, Seg, fingerprint, ink_of, is_script_on, mark_barcode_rows, measure_cluster_gaps,
     place_glyphs, redraws, restarts_run, reverse_rtl, same_line,
@@ -241,7 +241,7 @@ fn text_hash(text: &str) -> u64 {
 }
 
 /// Marks glyphs retained after the bounded near and far redraw checks.
-fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<u32>) -> Vec<bool> {
+fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<OutlineId>) -> Vec<bool> {
     // Drop "fake bold" duplicates: the same character redrawn at (almost) the same place. A redraw
     // also overlaps most of its own width: a narrow letter in condensed text (80 Tz and below) sits
     // closer than a fifth of its height to its double, as the second "l" of "Alle" (#1467), and
@@ -286,12 +286,12 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Op
         let same = |j: usize| {
             let p = &glyphs[j];
             // ToUnicode can give two shapes the same text, as a raised Arabic mark and its base letter: overlapping
-            // boxes of different glyphs are not a redraw.
+            // boxes of different glyphs of one font are not a redraw.
             keep[j]
                 && p.text == g.text
                 && (p.rect[0] - g.rect[0]).abs() < dx
                 && (p.rect[1] - g.rect[1]).abs() < h * 0.2
-                && (p.rect == g.rect || id.zip(outline_id(j)).is_none_or(|(a, b)| a == b))
+                && (p.rect == g.rect || id.zip(outline_id(j)).is_none_or(|(a, b)| a.0 != b.0 || a.1 == b.1))
         };
         // The last kept glyph is checked too: copies of it drawn more than four times in a row
         // are all past the window, and the far check is skipped for a glyph that follows it.
@@ -335,7 +335,7 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Op
 }
 
 /// [`layout`] as the reading order of indices into `glyphs`, with each one's line and word gap.
-fn arrange(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<u32>) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
+fn arrange(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Option<OutlineId>) -> (Vec<usize>, Vec<u32>, Vec<bool>) {
     let keep = glyphs_without_redraws(glyphs, outline_id);
     let kept: Vec<usize> = (0..glyphs.len()).filter(|i| keep[*i]).collect();
     let glyphs: Vec<&TextGlyph> = kept.iter().map(|i| &glyphs[*i]).collect();
