@@ -450,14 +450,14 @@ fn a_control_character_keeps_the_advance_the_file_gives_it() {
 fn a_very_fine_logical_unit_keeps_its_text_scale() {
     let mut item = text("A", face("Arial", 400, false), vec![]);
     if let Item::Text(t) = &mut item {
-        t.transform = [0.00001, 0.0, 0.0, 0.00001, 20.0, 30.0];
+        t.transform = [0.000004, 0.0, 0.0, 0.000004, 20.0, 30.0];
         t.font.height = -1000.0;
     }
     let (doc, root, _) = import_items(vec![item]);
     let c = content(&doc, root);
     let tm = c.lines().find(|l| l.ends_with(" Tm")).expect("a Tm line").to_string();
     let n: Vec<f64> = tm.split_whitespace().filter_map(|t| t.parse().ok()).collect();
-    assert!((n[0] - 0.00001).abs() < 1e-9 && (n[3] + 0.00001).abs() < 1e-9, "{tm}");
+    assert!((n[0] - 0.000004).abs() < 1e-9 && (n[3] + 0.000004).abs() < 1e-9, "{tm}");
 }
 
 #[test]
