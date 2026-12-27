@@ -1400,6 +1400,27 @@ mod tests {
     }
 
     #[test]
+    fn a_table_with_a_two_column_title_and_total_row_is_read_in_the_order_it_is_drawn() {
+        // A guard, not a regression proof: rows at the table's edges have two runs, not three, and
+        // are read in the order they are drawn, as they were before prose was set apart from tables.
+        let at = |y: f64, cells: &[(f64, String)]| cells.iter().map(|(x, text)| line("F1", 10.0, *x, y, text)).collect::<String>();
+        let three = |n: usize| {
+            let y = 190.0 - 14.0 * n as f64;
+            at(y, &[(72.0, format!("Item {n}")), (190.0, format!("Cotton twill {n}")), (340.0, format!("Qty {n}0"))])
+        };
+        let title = at(190.0, &[(72.0, "Supplies".to_string()), (340.0, "Quarter".to_string())]);
+        let total = at(120.0, &[(72.0, "Total".to_string()), (340.0, "1,234".to_string())]);
+        let content = [interleaved(36), title, (1..=4).map(three).collect(), total].concat();
+        let expected: Vec<_> = ["Supplies", "Quarter"]
+            .map(String::from)
+            .into_iter()
+            .chain((1..=4).flat_map(|n| [format!("Item {n}"), format!("Cotton twill {n}"), format!("Qty {n}0")]))
+            .chain(["Total", "1,234"].map(String::from))
+            .collect();
+        assert_eq!(read(&content), [column("Left", 36), column("Right", 36), expected].concat());
+    }
+
+    #[test]
     fn prose_above_a_table_drawn_column_by_column_is_still_read_down_its_columns() {
         // The table's rows are not drawn in turn, so only its own rows make it one: not the prose
         // joined to them by their spacing.
