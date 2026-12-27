@@ -438,20 +438,8 @@ fn main() -> eframe::Result {
             Err(e) => log::warn!("no log file: {e}"),
         }
     }
-    // File Explorer's Print verb (#1695): print without a window, and open only the files that
-    // couldn't be printed that way, with the Print dialog. When every file printed, no window.
     let files = if print && !files.is_empty() {
-        let leftover = print_verb::run(&files, saved_javascript());
-        if !skipped.is_empty() {
-            // No window may follow to show the notice the window gives.
-            log::warn!("not printed because the name is not UTF-8: {}", skipped.join(", "));
-        }
-        if leftover.is_empty() {
-            return Ok(());
-        }
-        // Each file gets its own Print dialog once it is open (a file that asks for a password
-        // too, after it is entered), one after another.
-        options.extend(single_instance::absolute(&leftover).into_iter().map(|f| ("print-file".to_string(), f)));
+        let Some(leftover) = print_unattended(&files, &skipped, &mut options) else { return Ok(()) };
         leftover
     } else {
         files
@@ -572,6 +560,24 @@ fn main() -> eframe::Result {
         start_failure::report(e);
     }
     final_result
+}
+
+/// File Explorer's Print verb (#1695): prints `files` without a window and returns the ones that
+/// couldn't be printed that way, to open with the Print dialog; `None` when every file printed, so
+/// no window opens.
+fn print_unattended(files: &[String], skipped: &[String], options: &mut Vec<(String, String)>) -> Option<Vec<String>> {
+    let leftover = print_verb::run(files, saved_javascript());
+    if !skipped.is_empty() {
+        // No window may follow to show the notice the window gives.
+        log::warn!("not printed because the name is not UTF-8: {}", skipped.join(", "));
+    }
+    if leftover.is_empty() {
+        return None;
+    }
+    // Each file gets its own Print dialog once it is open (a file that asks for a password too,
+    // after it is entered), one after another.
+    options.extend(single_instance::absolute(&leftover).into_iter().map(|f| ("print-file".to_string(), f)));
+    Some(leftover)
 }
 
 fn startup_stage(start: std::time::Instant, stage: &str) {
