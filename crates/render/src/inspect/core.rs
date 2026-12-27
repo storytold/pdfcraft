@@ -1,5 +1,7 @@
-use super::annotations::{FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_LINK_ATTACHMENT_TEXT_BYTES};
-use super::model::{Attachment, AttachmentSource, PageInfo, Portfolio, PortfolioView, Xfa};
+use super::annotations::{
+    FieldWalk, MAX_ANNOTATION_NAME_INDEX_BYTES, MAX_DOCUMENT_CHAIN_ACTIONS, MAX_FIELD_REFERENCE_STEPS, MAX_LINK_ATTACHMENT_TEXT_BYTES,
+};
+use super::model::{Attachment, AttachmentSource, FontInfo, PageInfo, Portfolio, PortfolioView, Xfa};
 use super::navigation::text_string;
 use super::{
     Arc, AssertUnwindSafe, Dictionary, DocInfo, Document, HashMap, HashSet, LazyStructure, LoadOptions, Object, ObjectId, OnceCell, OpenError,
@@ -168,6 +170,37 @@ pub fn inspect(bytes: Arc<Vec<u8>>, password: Option<&str>) -> Result<DocInfo, O
     Ok(info)
 }
 
+/// The fonts [`inspect`] lists and those only form XObjects name, for a file `inspect` found
+/// `pages` pages in; `None` when its structure can't be read. Kept apart from `inspect`: telling a
+/// form from an image reads the whole object, which in an encrypted file decrypts every image.
+pub fn inspect_fonts(bytes: Arc<Vec<u8>>, password: Option<&str>, pages: usize) -> Option<Vec<FontInfo>> {
+    let lazy = catch_unwind(AssertUnwindSafe(|| {
+        let doc = LazyStructure::new(bytes.clone(), password).ok()?;
+        let inspector = Inspector::new(&doc);
+        let mut fonts = Vec::new();
+        inspector.fonts(&mut fonts);
+        // As in `inspect`, the fallback reads a file this reader can't read the pages of. A damaged
+        // font only a form names comes after this check: it is left out, and the rest is kept.
+        if inspector.page_index.len() != pages || doc.failed() {
+            return None;
+        }
+        inspector.form_fonts(&mut fonts);
+        Some(fonts)
+    }));
+    lazy.ok().flatten().or_else(|| {
+        catch_unwind(AssertUnwindSafe(|| {
+            let doc = Document::load_mem_with_options(&bytes, load_options(password)).ok()?;
+            let inspector = Inspector::new(&doc);
+            let mut fonts = Vec::new();
+            inspector.fonts(&mut fonts);
+            inspector.form_fonts(&mut fonts);
+            Some(fonts)
+        }))
+        .ok()
+        .flatten()
+    })
+}
+
 /// The warning for a file whose pages were found by rebuilding its cross-reference data because its
 /// last update has no `/Prev` (ISO 32000-2 §7.5.6, §7.5.8.2).
 const UNLINKED_UPDATE: &str =
@@ -223,6 +256,14 @@ pub(super) struct Inspector<'a> {
     /// The first page widget naming each field as its `/Parent`, built when a field has no widget
     /// among its `/Kids`.
     pub(super) parent_widgets: OnceCell<HashMap<ObjectId, ObjectId>>,
+    /// What is left of [`MAX_DOCUMENT_CHAIN_ACTIONS`]: the `/Next` actions all links of the
+    /// document may read together, which many links can share one long chain of.
+    pub(super) chain_budget: Cell<usize>,
+    /// What is left of [`MAX_FIELD_REFERENCE_STEPS`]: the dictionaries all hide and reset-form
+    /// actions of the document may visit together to name the fields they reference.
+    pub(super) field_walk_budget: Cell<usize>,
+    /// Set when either of the two work budgets above ran out, so a link lost actions to it.
+    pub(super) link_work_limit_hit: Cell<bool>,
 }
 
 /// Bytes of field and layer text one inspection reads and keeps together.
@@ -243,6 +284,9 @@ impl<'a> Inspector<'a> {
             field_text: MAX_FIELD_TEXT_BYTES.into(),
             field_actions: false.into(),
             parent_widgets: OnceCell::new(),
+            chain_budget: Cell::new(MAX_DOCUMENT_CHAIN_ACTIONS),
+            field_walk_budget: Cell::new(MAX_FIELD_REFERENCE_STEPS),
+            link_work_limit_hit: Cell::new(false),
         };
         let mut named = HashMap::new();
         if let Some(tree) =

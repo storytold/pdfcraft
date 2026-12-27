@@ -3181,6 +3181,29 @@ fn a_secured_form_shows_its_form_notice_and_its_security() {
 }
 
 #[test]
+fn disabled_field_commands_identify_the_missing_fields() {
+    let mut h = harness(1, |_| {});
+    for id in ["form.tab_order.row", "form.tab_order.column", "form.tab_order.structure", "form.field.properties"] {
+        assert!(!h.execute(id));
+        h.run_steps(3);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields."), "{id}");
+    }
+    assert!(!h.execute("form.flatten"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields to flatten"));
+}
+
+#[test]
+fn disabled_field_commands_explain_a_change_restriction() {
+    let mut h = harness(1, |app| {
+        app.open_bytes(&egui::Context::default(), "locked.pdf", None, protected("", "owner", -1 ^ 8)).unwrap();
+    });
+    assert!(!h.execute("form.tab_order.row"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow this change"));
+}
+
+#[test]
 fn restricted_documents_show_a_notice_and_block_page_changes() {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -11934,9 +11957,14 @@ fn a_paragraph_selected_by_its_frame_deletes_with_one_key() {
         assert!(h.query_all_by_label_contains("object selected").next().is_none(), "the deleted paragraph is no longer selected");
         assert_eq!(h.state().session.get(id).unwrap().text_blocks(1)[0].text, "Page 2", "the next page keeps its text");
         assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 2, "Delete removed the paragraph, not a page");
-        assert!(h.execute("edit.undo"));
-        h.run_steps(2);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Undo Delete text").click();
+        h.run_steps(3);
         assert_eq!(blocks(&h).iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Page 1"], "undo restores it");
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Redo Delete text").click();
+        h.run_steps(3);
+        assert!(blocks(&h).is_empty(), "redo deletes the paragraph again");
     }
 }
 
