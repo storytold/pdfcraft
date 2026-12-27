@@ -84,8 +84,9 @@ fn queue_default(
 #[cfg(windows)]
 /// Resolve an unspecified duplex setting from the selected Windows printer immediately
 /// before submission. An unnamed printer is resolved to the system default and pinned to
-/// the returned job. Explicit choices and settings chosen in this printer's Properties window bypass the driver lookup. Lookup failures are logged
-/// and leave duplex unspecified; a settings failure retains the resolved queue.
+/// the returned job. Explicit choices and settings chosen in this printer's Properties
+/// window bypass the driver lookup. Lookup failures are logged and leave duplex
+/// unspecified; a settings failure retains the resolved queue.
 pub(super) fn job(job: &Job) -> Cow<'_, Job> {
     resolve(job, |selected| {
         let failed = |e| PrintError::Spool(format!("could not read the printer's two-sided default: {e}"));
