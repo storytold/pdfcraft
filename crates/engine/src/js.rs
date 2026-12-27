@@ -1005,6 +1005,7 @@ impl Session {
             return Ok(None);
         }
         let mut out = JsOutput::default();
+        let mut removed = Vec::new();
         let mut run = crate::xfa::XfaRun {
             page_count: doc.info.pages.len(),
             out: &mut out,
@@ -1014,10 +1015,12 @@ impl Session {
             time_scale,
             answers: Default::default(),
             relaid: false,
+            instances_removed: &mut removed,
         };
         let entered = crate::guard(|| crate::xfa::keystroke(cos, &tpl, &som, ks, &mut run))
             .unwrap_or_else(|m| Err(format!("the form's scripts failed unexpectedly ({m})")));
         let ran_away = run.ran_away;
+        doc.record_xfa_removals(removed);
         doc.js_output.append(out);
         if ran_away {
             doc.xfa_template = None;
