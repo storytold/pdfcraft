@@ -401,7 +401,11 @@ impl PdfCraftApp {
         let Some(mut pending) = self.script_pending.take() else { return };
         // An XFA click reads no view state, so scrolling or zooming while it runs leaves it be.
         let xfa = pending.run.is_xfa();
-        let unmoved = |v: &crate::DocView| v.view_key() == pending.view && v.zoom() == pending.zoom && v.current() == pending.page;
+        let started_in = |v: &crate::DocView| v.view_key() == pending.view;
+        // When the tab it was started in is gone (split view ended), another tab at the same place stands in for it.
+        let gone = !self.views.iter().any(started_in);
+        let stands = |v: &crate::DocView| if gone { v.id == pending.run.id } else { started_in(v) };
+        let unmoved = |v: &crate::DocView| stands(v) && v.zoom() == pending.zoom && v.current() == pending.page;
         let current = (self.active_ids().is_some_and(|(_, id)| id == pending.run.id)
             || self.compare.as_ref().is_some_and(|c| {
                 c.side_by_side
@@ -827,6 +831,28 @@ mod link_script_tests {
         app.active = Some(1);
         app.handle_js_from(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() }, origin);
         assert_eq!((app.views[0].current(), app.views[1].current()), (0, 1), "only the starting pane turned");
+    }
+
+    /// Ending split view closes the pane a script was started in: the other pane, on the same page at the same zoom,
+    /// takes the result, and the document's script variables are kept.
+    #[test]
+    fn a_script_whose_pane_closes_ends_in_the_other_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.start_ui_script(id, "var kept = 42; this.pageNum = 1;", None, None);
+        app.unsplit();
+        assert_eq!(app.views.len(), 1, "the second pane closed");
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert_eq!(app.views[0].current(), 1, "the pane left turns the page");
+        assert_eq!(app.session.run_javascript(id, "kept", None).unwrap().result.as_deref(), Some("42"));
     }
 
     /// The view as the link's click left it (here, another page) is the one its script is checked
