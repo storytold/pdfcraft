@@ -886,6 +886,10 @@ fn autotag_apply_tags_borderless_tables_and_lists_ragged_blocks_for_review() {
     }
     expected.extend(["P"; 6]);
     assert_eq!(types, expected, "{applied}");
+    // The table is found by its page, not only its cells.
+    let on_page = |page: u32| ok(&mut a, "accessibility_tags", json!({ "doc": doc, "pages": [page], "types": ["Table", "TR"] }));
+    let found = [1, 2].map(on_page).map(|t| t["tags"].as_array().unwrap().len());
+    assert_eq!(found, [5, 0], "a table and its four rows, all on page 1");
     let table = &applied["tables"][0];
     assert_eq!((table["page"].as_u64(), table["rows"].as_u64(), table["columns"].as_u64()), (Some(1), Some(4), Some(3)));
     assert_eq!(table["header_row"], true);

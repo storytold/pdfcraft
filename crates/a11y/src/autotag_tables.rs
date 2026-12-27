@@ -35,7 +35,7 @@ use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
-use crate::autotag_roles::Evidence;
+use crate::autotag_roles::{Evidence, WORD_GAP_EM};
 
 const MIN_ROWS: usize = 3;
 /// A gap between two text objects on one line this many font sizes wide separates two cells.
@@ -44,6 +44,9 @@ const GUTTER_EM: f64 = 1.0;
 pub(crate) const ROW_GAP_EM: f64 = 2.5;
 /// Cell edges this many font sizes apart or less are aligned.
 pub(crate) const ALIGN_EM: f64 = 0.25;
+/// How far a column of wrapped cells may stand from the rows, as a multiple of the widest gap between
+/// two cells of a row: a narrower cell than usual leaves a wider gap.
+const WRAPPED_GAPS: f64 = 1.5;
 /// A column whose cells average more characters than this is prose.
 pub(crate) const MAX_MEAN_CELL_CHARS: usize = 30;
 /// Columns of lines set closer together than this many font sizes, with spaces in their text,
@@ -88,8 +91,6 @@ struct Item<'a> {
     chars: usize,
     /// Characters shown, spaces included.
     printed: usize,
-    /// Words shown.
-    words: usize,
     bold: bool,
 }
 
@@ -102,6 +103,20 @@ struct Chunk<'a> {
 impl Chunk<'_> {
     fn sum(&self, of: fn(&Item) -> usize) -> usize {
         self.items.iter().fold(0, |n, i| n.saturating_add(of(i)))
+    }
+
+    /// Its text, with a space where a gap between two text objects separates words.
+    fn text(&self) -> String {
+        let mut text = String::new();
+        let mut end = f64::INFINITY;
+        for item in &self.items {
+            if item.x0 - end >= WORD_GAP_EM * item.size {
+                text.push(' ');
+            }
+            text.push_str(item.text);
+            end = item.x1;
+        }
+        text
     }
 
     /// Whether it is an item of a list with its bullet or number: `1. Bolt`, or `1.` and `Bolt`
@@ -138,7 +153,7 @@ impl Column {
     const EMPTY: Self = Self { edges: Vec::new(), chars: 0, printed: 0, words: 0, under: (0, 0), markers: true, listed: true };
 
     fn add(&mut self, chunk: &Chunk, first_row: bool) {
-        let words = chunk.sum(|i| i.words);
+        let words = words(&chunk.text());
         self.edges.push((chunk.x0, chunk.x1));
         self.chars = self.chars.saturating_add(chunk.sum(|i| i.chars));
         self.printed = self.printed.saturating_add(chunk.sum(|i| i.printed));
@@ -171,7 +186,6 @@ pub(crate) fn find<'a>(objects: impl IntoIterator<Item = &'a Evidence>) -> Vec<C
                 size: e.size,
                 chars: e.chars,
                 printed: e.text.trim().chars().count(),
-                words: words(&e.text),
                 bold: e.bold,
             }),
             None => others.push((index, e.place)),
@@ -221,8 +235,8 @@ fn is_marker(text: &str) -> bool {
     }
     let body = t.trim_start_matches('(').trim_end_matches(['.', ')']);
     let letter = body.chars().count() == 1 && body.chars().all(char::is_alphabetic);
-    let roman = !body.is_empty() && body.chars().all(|c| "ivxIVX".contains(c));
-    t != body && body.chars().count() <= 4 && (body.chars().all(|c| c.is_ascii_digit()) || letter || roman)
+    let roman = body.chars().all(|c| "ivxIVX".contains(c));
+    t != body && (1..=4).contains(&body.chars().count()) && (body.chars().all(|c| c.is_ascii_digit()) || letter || roman)
 }
 
 /// Whether a chunk of `row` overlaps a chunk of `block`, or comes within a gutter of one: a row
@@ -283,10 +297,11 @@ fn flush(block: &mut Vec<&Row>, others: &[(usize, Option<[f64; 4]>)], out: &mut 
     block.clear();
 }
 
-/// Whether text that is not a cell would be read out of place: a wrapped text object inside the
-/// rows' bounds, or at their heights and drawn between the first and last cell; wrapped objects
-/// that each stand at one row's baseline, for at least half of the rows (a column
-/// of wrapped cells); or one whose place is unknown drawn between the first and last cell.
+/// Whether text that is not a cell would be read out of place. That is a wrapped text object inside
+/// the rows' bounds, or at their heights and drawn between the first and last cell; text whose place
+/// is unknown, drawn between the first and last cell; or a column of wrapped cells beside the rows.
+/// Such a column is wrapped objects that each stand at one row's baseline, for at least half of the
+/// rows, no further from them than [`WRAPPED_GAPS`] times their widest gap.
 fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option<[f64; 4]>)]) -> bool {
     let indices = || block.iter().flat_map(|r| r.chunks.iter().flat_map(|c| c.items.iter().map(|i| i.index)));
     let (Some(first), Some(last)) = (indices().min(), indices().max()) else { return false };
@@ -296,8 +311,10 @@ fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option
         None => between(index),
     });
     // The one row whose baseline the object stands at; a paragraph beside several rows, or none, has none.
+    let gap = block.iter().flat_map(|r| r.chunks.windows(2)).filter_map(|w| w.split_first()?.1.first().zip(w.first()));
+    let reach = WRAPPED_GAPS * gap.map(|(right, left)| right.x0 - left.x1).fold(0.0, f64::max);
     let beside = |&(_, place): &(usize, Option<[f64; 4]>)| {
-        let [_, b0, _, b1] = place?;
+        let [_, b0, _, b1] = place.filter(|&[a0, _, a1, _]| a0 <= x1 + reach && a1 >= x0 - reach)?;
         let mut at = block.iter().enumerate().filter(|(_, r)| r.y >= b0 - ALIGN_EM * r.size && r.y <= b1 + ALIGN_EM * r.size);
         at.next().filter(|_| at.next().is_none()).map(|(i, _)| i)
     };
@@ -565,6 +582,7 @@ pub(crate) fn write(next: &mut Document, parent: ObjRef, page: ObjRef, grid: &Gr
         rows.push(Object::Ref(tr));
     }
     let mut table_element = element("Table", parent);
+    table_element.set(b"Pg".to_vec(), Object::Ref(page));
     table_element.set(b"K".to_vec(), Object::Array(rows));
     next.set(table, table_element);
     Ok(Written { table, cells })
@@ -1228,6 +1246,61 @@ mod tests {
         assert_eq!(with(&[long(y(0)), long(y(1))]), None, "each beside several rows");
         let many: Vec<String> = (0..5).map(cells).chain([wrapped(340.0, y(0)), wrapped(340.0, y(3))]).collect();
         assert_eq!(refused(&many), None, "beside under half of the rows");
+    }
+
+    #[test]
+    fn a_table_and_its_rows_name_their_page() {
+        let rows: String = [700.0, 686.0, 672.0].map(|y| row("F1", y, &XS, &["Apples", "12", "Red"])).concat();
+        let mut doc = page(&rows, "");
+        autotag_text(&mut doc).unwrap();
+        let placed: Vec<_> = tags(&doc).iter().filter(|t| t.kind == "Table" || t.kind == "TR").map(|t| t.page).collect();
+        assert_eq!(placed, [Some(0); 4]);
+    }
+
+    #[test]
+    fn notes_far_from_a_table_do_not_refuse_it() {
+        let y = |n: usize| 700.0 - 24.0 * n as f64;
+        let note = |n: usize| format!("BT /F1 10 Tf 12 TL 500 {} Td (See the) Tj T* (appendix) Tj ET ", y(n));
+        let cells: String = (0..3).map(|n| row("F1", y(n), &[72.0, 200.0], &[["Bolt", "Nut", "Washer"][n], ["12", "7", "30"][n]])).collect();
+        assert_eq!(refusal(page(&[note(0), note(1), cells].concat(), "")), None);
+    }
+
+    #[test]
+    fn a_word_drawn_in_pieces_is_one_word() {
+        let table = |pieces: [f64; 3]| {
+            let rows = (0..3).map(|n| {
+                let y = 700.0 - 14.0 * n as f64;
+                row("F1", y, &[72.0, pieces[1], pieces[2], 200.0], &["A", "pp", "le", "12"]).replace("(12)", &format!("({n})"))
+            });
+            refusal(page(&rows.collect::<String>(), ""))
+        };
+        // Helvetica advances "A" by 6.67 and "pp" by 11.12.
+        assert_eq!(table([72.0, 78.67, 89.79]), None);
+        assert_eq!(table([72.0, 82.0, 96.0]), Some("a column of sentence-like lines may be prose beside the table"));
+    }
+
+    #[test]
+    fn cells_of_only_dots_or_brackets_are_not_item_numbers() {
+        for empty in ["...", "()"] {
+            let rows: String =
+                [("Apple", 700.0), ("Pear", 686.0), ("Plum", 672.0)].map(|(name, y)| row("F1", y, &[72.0, 200.0], &[empty, name])).concat();
+            assert_eq!(refusal(page(&rows, "")), None, "{empty}");
+        }
+    }
+
+    #[test]
+    fn a_short_introduction_over_a_table_in_small_type_is_a_paragraph() {
+        let rows: String = [("Apple", 700.0), ("Pear", 688.0), ("Plum", 676.0)].map(|(name, y)| row("F1", y, &[72.0, 200.0], &[name, "12"])).concat();
+        let headings = |above: &str| {
+            let mut doc = page(&[above, &rows.replace("/F1 10 Tf", "/F1 8 Tf")].concat(), "");
+            autotag_text(&mut doc).unwrap();
+            kinds(&doc).into_iter().filter(|k| k.starts_with('H')).count()
+        };
+        let intro = "BT /F1 11 Tf 72 740 Td 13 TL (These are the parts in stock, with) Tj T* (the number of each.) Tj ET ";
+        let by_line = "BT /F1 11 Tf 72 740 Td (These are the parts in stock, with) Tj ET BT /F1 11 Tf 72 727 Td (the number of each.) Tj ET ";
+        assert_eq!(headings(intro), 0);
+        assert_eq!(headings(by_line), 0, "one text object for each line");
+        assert_eq!(headings(&["BT /F1 18 Tf 72 765 Td (Price list) Tj ET ", intro].concat()), 1, "only the title");
     }
 
     #[test]

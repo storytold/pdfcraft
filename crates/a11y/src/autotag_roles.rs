@@ -32,7 +32,7 @@ const MAX_SAVED: usize = 64;
 /// Distinct fonts measured per document; text in any further font counts as unstyled.
 const MAX_FONTS: usize = 256;
 /// Shown strings this many font sizes apart or more on one line are separate words.
-const WORD_GAP_EM: f64 = 0.2;
+pub(crate) const WORD_GAP_EM: f64 = 0.2;
 /// Text raised or lowered by at most this many of its object's font sizes is a superscript or
 /// subscript on the line, not text placed elsewhere.
 const MAX_RISE_EM: f64 = 0.7;
@@ -92,17 +92,22 @@ pub(crate) fn roles_beside(objects: &[Evidence], cells: &[Evidence]) -> Vec<&'st
     let Some((body, body_bold)) = body_style(objects) else { return vec!["P"; objects.len()] };
     let little = objects.iter().fold(0usize, |n, e| n.saturating_add(e.chars)) <= MAX_CHARS;
     let cell_style = body_style(cells).filter(|_| little);
+    // Only the largest style outside the tables is compared with their cells, and only when no text
+    // set in it reads as a sentence or a paragraph.
+    let style = |e: &Evidence| (half_points(e.size), e.bold);
+    let largest = objects.iter().filter(|e| e.chars > 0).map(style).max();
+    let title = largest.filter(|&top| objects.iter().filter(|e| e.chars > 0 && style(e) == top).all(title_like));
     let candidate = |e: &Evidence| {
         let fits = e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
         let by_size = e.size >= body * HEADING_SIZE_RATIO;
         let by_weight = e.bold && !body_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= body * WEIGHT_SIZE_RATIO;
-        let over_cells = cell_style.is_some_and(|(cell, cell_bold)| {
+        let over_cells = cell_style.filter(|_| title == Some(style(e))).is_some_and(|(cell, cell_bold)| {
             let by_weight = e.bold && !cell_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= cell * WEIGHT_SIZE_RATIO;
             e.size >= cell * CELL_SIZE_RATIO || by_weight
         });
         fits && (by_size || by_weight || over_cells)
     };
-    let mut styles: Vec<(i64, bool)> = objects.iter().filter(|e| candidate(e)).map(|e| (half_points(e.size), e.bold)).collect();
+    let mut styles: Vec<(i64, bool)> = objects.iter().filter(|e| candidate(e)).map(style).collect();
     styles.sort_by(|a, b| b.cmp(a));
     styles.dedup();
     let ranks: HashMap<(i64, bool), usize> = styles.into_iter().enumerate().map(|(rank, style)| (style, rank)).collect();
@@ -113,12 +118,17 @@ pub(crate) fn roles_beside(objects: &[Evidence], cells: &[Evidence]) -> Vec<&'st
             if !candidate(e) {
                 return "P";
             }
-            let rank = ranks.get(&(half_points(e.size), e.bold)).copied().unwrap_or(0);
+            let rank = ranks.get(&style(e)).copied().unwrap_or(0);
             let level = rank.saturating_add(1).min(previous.saturating_add(1)).min(HEADINGS.len());
             previous = level;
             HEADINGS.get(level.saturating_sub(1)).copied().unwrap_or("P")
         })
         .collect()
+}
+
+/// Whether an object's text could be a title: one or two lines that do not end as a sentence does.
+fn title_like(e: &Evidence) -> bool {
+    e.lines <= MAX_WEIGHT_LINES && !e.text.trim_end().ends_with(['.', '?', '!', ':', ';', ',', '\u{3002}'])
 }
 
 fn half_points(size: f64) -> i64 {
