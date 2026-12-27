@@ -355,6 +355,7 @@ impl<'a> Inspector<'a> {
                 })
             });
             let modified_pdf = self.text(d, b"M");
+            let flags = d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0);
             let annotation = Annotation {
                 page,
                 subtype,
@@ -371,9 +372,15 @@ impl<'a> Inspector<'a> {
                 rect,
                 color,
                 index,
-                state: state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref()),
+                // Visible standalone notes remain ordinary comments; hidden state records can
+                // have lost their /IRT (e.g. when discarding the attachment they answered).
+                state: if d.get(b"IRT").is_ok_and(|o| o.as_reference().is_ok()) || flags & 2 != 0 {
+                    state_or_default(self.text(d, b"State"), self.text(d, b"StateModel").as_deref())
+                } else {
+                    None
+                },
                 quads,
-                locked: d.get(b"F").ok().and_then(|f| self.resolve(f).as_i64().ok()).unwrap_or(0) & 128 != 0,
+                locked: flags & 128 != 0,
                 intent: self.name(d, b"IT"),
                 fill_sign,
                 no_rotate: d.get(b"F").is_ok_and(|f| draw_flags(self.resolve(f)) & 16 != 0),

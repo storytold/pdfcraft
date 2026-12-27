@@ -3831,6 +3831,67 @@ fn comment_edits_refresh_the_list_exactly_as_a_full_inspection_would() {
     assert!(d.info.annotations.iter().any(|a| a.locked));
 }
 
+/// A synthetic PDF with standalone state metadata still has a selectable note, while its
+/// real review reply is hidden and the next review change continues that reply's chain.
+#[test]
+fn standalone_note_with_state_metadata_remains_a_comment() {
+    use pdfcraft_cos::{Dict, Document, ObjRef, Object, PdfString};
+
+    let mut cos = Document::open(Arc::new(fixture(1))).unwrap();
+    let note = |name: &str, author: &str| {
+        let mut d = Dict::new();
+        d.set(b"Type".to_vec(), Object::name("Annot"));
+        d.set(b"Subtype".to_vec(), Object::name("Text"));
+        d.set(b"Rect".to_vec(), Object::Array([10, 20, 30, 40].into_iter().map(Object::Int).collect()));
+        d.set(b"NM".to_vec(), PdfString::text(name));
+        d.set(b"T".to_vec(), PdfString::text(author));
+        d.set(b"StateModel".to_vec(), PdfString::text("Review"));
+        d
+    };
+    let top = cos.add(Object::Dict(note("note", "Ann")));
+    let mut reply = note("status", "Bob");
+    reply.set(b"IRT".to_vec(), Object::Ref(top));
+    reply.set(b"F".to_vec(), Object::Int(30));
+    let reply = cos.add(Object::Dict(reply));
+    let unlisted = cos.add(Object::Dict(note("unlisted", "Ann")));
+    let mut orphan = note("orphan-status", "Bob");
+    orphan.set(b"IRT".to_vec(), Object::Ref(unlisted));
+    orphan.set(b"F".to_vec(), Object::Int(30));
+    let orphan = cos.add(Object::Dict(orphan));
+    // Discarding a file attachment strips the reply's IRT, but leaves the Hidden flag and state.
+    let mut detached = note("detached-status", "Bob");
+    detached.set(b"State".to_vec(), PdfString::text("Accepted"));
+    detached.set(b"F".to_vec(), Object::Int(30));
+    let detached = cos.add(Object::Dict(detached));
+    let entries = [top, reply, orphan, detached].into_iter().map(Object::Ref).collect();
+    cos.update_dict(ObjRef::new(4, 0), |d| d.set(b"Annots".to_vec(), Object::Array(entries))).unwrap();
+    let bytes = Arc::new(pdfcraft_cos::write_full(&cos, &Default::default()).unwrap());
+    let check = |all: &[pdfcraft_render::Annotation], expected| {
+        let top = all.iter().find(|a| a.index == 0).unwrap();
+        let state_reply = all.iter().find(|a| a.index == 1).unwrap();
+        assert!(top.is_comment(), "the standalone note is visible");
+        assert!(!state_reply.is_comment(), "the linked default state remains hidden");
+        assert_eq!(state_reply.state.as_deref(), Some("None"));
+        let orphan = all.iter().find(|a| a.index == 2).unwrap();
+        assert!(!orphan.is_comment(), "a real state reply with an unlisted parent remains hidden");
+        let detached = all.iter().find(|a| a.index == 3).unwrap();
+        assert!(!detached.is_comment(), "a hidden status whose IRT was removed must not become a comment");
+        assert_eq!(detached.state.as_deref(), Some("Accepted"));
+        assert_eq!(pdfcraft_render::ReviewStates::new(all).statuses(top), [("Bob", expected)]);
+    };
+    check(&pdfcraft_render::inspect(bytes.clone(), None).unwrap().annotations, "None");
+    check(&crate::comments::comment_list(&cos), "None");
+
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("standalone-state.pdf", None, bytes, None).unwrap();
+    s.apply(id, Edit::SetAnnotationStatus { page: 0, index: 0, state: ReviewState::Accepted, author: "Bob".into() }).unwrap();
+    let d = s.get(id).unwrap();
+    let all = &d.info.annotations;
+    check(all, "Accepted");
+    assert_eq!(all.iter().find(|a| a.index == 4).unwrap().parent, Some((0, 1)), "the next status replies to the prior one");
+    check(&pdfcraft_render::inspect(d.bytes.clone(), None).unwrap().annotations, "Accepted");
+}
+
 #[test]
 fn form_edits_refresh_field_values_without_a_full_inspection() {
     let mut s = Session::new();
