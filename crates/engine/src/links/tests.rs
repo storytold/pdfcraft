@@ -277,8 +277,9 @@ fn email_links_may_not_ask_for_a_local_file() {
     }
 }
 
-/// Windows puts the address into the email app's command line, so nothing in it may end the
-/// argument it stands in, and the message it describes must not change.
+/// Windows puts the address into the email app's command line, so the address handed over holds no
+/// quote, backslash or other delimiter, and the message it describes does not change. Only that
+/// string is checked: how Windows and the email app take it is a manual check.
 #[test]
 fn an_email_address_cannot_leave_its_command_line_argument() {
     use super::{document_url, mail_handler_address, percent_decode};
