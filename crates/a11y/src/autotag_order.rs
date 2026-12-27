@@ -11,7 +11,8 @@
 //! - **Rows of cells.** Lines of two or more pieces that the page draws row by row are labels and
 //!   values rather than columns when one side holds short text ([`reads_across`]). A block of
 //!   them moves as one unit, and a page made of them keeps content order. So does a page of fewer
-//!   than [`MIN_PROSE_ROWS`] such lines, whatever they hold.
+//!   than [`MIN_PROSE_ROWS`] such lines, whatever they hold, unless paragraphs drawn whole and side
+//!   by side have more lines ([`stacked_lines`]).
 //! - **Gutters.** A gutter is a vertical band at least [`GUTTER_EM`] wide that at most a fifth of
 //!   the lines cross ([`LOW_SHARE`]). A shorter column standing in such a band has a gutter on
 //!   each side of its own.
@@ -108,7 +109,7 @@ impl Unit {
 pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Option<Vec<usize>> {
     let em = body_size(objects)?;
     let (mut units, singles) = units(objects, tables)?;
-    units.extend(pieces(singles, objects)?);
+    units.extend(pieces(singles, stacked_lines(&units, objects), objects)?);
     let columns = columns(&units, em)?;
     let tolerance = em * LINE_EM;
     units.sort_by_key(Unit::first);
@@ -205,11 +206,41 @@ fn units(objects: &[Evidence], tables: &[Candidate]) -> Option<(Vec<Unit>, Vec<U
     Some((whole, singles))
 }
 
+/// The lines of paragraphs drawn as whole text objects side by side, counted on the side with
+/// fewer. A block with nothing beside it, or with lines too short for prose, such as an address,
+/// says nothing about columns.
+fn stacked_lines(units: &[Unit], objects: &[Evidence]) -> usize {
+    let prose = |e: &Evidence| e.lines > 1 && e.chars > NARROW_CELL_CHARS.saturating_mul(e.lines);
+    let whole = |u: &&Unit| matches!(u.members.as_slice(), &[i] if objects.get(i).is_some_and(prose));
+    let mut text: Vec<&Unit> = units.iter().filter(whole).collect();
+    text.sort_by(|a, b| b.high.total_cmp(&a.high));
+    let mut lowest = f64::INFINITY;
+    // Runs of paragraphs that overlap in height.
+    let mut bands: Vec<Vec<&Unit>> = Vec::new();
+    for unit in text {
+        match bands.last_mut() {
+            Some(band) if unit.high >= lowest => band.push(unit),
+            _ => {
+                bands.push(vec![unit]);
+                lowest = f64::INFINITY;
+            }
+        }
+        lowest = lowest.min(unit.low);
+    }
+    let fewer = |band: &Vec<&Unit>| {
+        let split = band.iter().map(|u| u.x1).fold(f64::INFINITY, f64::min);
+        let (left, right) =
+            band.iter().fold((0i64, 0i64), |(l, r), u| if u.x0 < split { (l.saturating_add(u.lines), r) } else { (l, r.saturating_add(u.lines)) });
+        left.min(right)
+    };
+    usize::try_from(bands.iter().map(fewer).fold(0i64, i64::saturating_add)).unwrap_or(0)
+}
+
 /// Single lines joined into pieces, with each block of labels and values as one unit. `None` when
-/// the page is mostly labels and values.
-fn pieces(singles: Vec<Unit>, objects: &[Evidence]) -> Option<Vec<Unit>> {
+/// the page, with its `stacked` lines in text objects of several, is mostly labels and values.
+fn pieces(singles: Vec<Unit>, stacked: usize, objects: &[Evidence]) -> Option<Vec<Unit>> {
     let rows = rows(singles);
-    let all = rows.len();
+    let all = rows.len().saturating_add(stacked);
     let (mut out, mut loose): (Vec<Unit>, Vec<Vec<Unit>>) = (Vec::new(), Vec::new());
     let mut block: Vec<Vec<Unit>> = Vec::new();
     for row in rows {
@@ -297,8 +328,14 @@ fn drawn_across(rows: &[Vec<Unit>]) -> bool {
     rows.len() >= MIN_CELL_ROWS && in_turn.saturating_mul(4) >= rows.len().saturating_mul(3)
 }
 
+/// The pieces of a line in runs, a new one after each gap of at least a gutter: a narrower gap is
+/// between words, not between a label and its value.
+fn runs(row: &[Unit]) -> impl Iterator<Item = &[Unit]> {
+    row.chunk_by(|a, b| b.x0 - a.x1 < GUTTER_EM * a.size.max(b.size))
+}
+
 /// Whether `rows` are labels and values, whose content order already reads across: they are
-/// [`drawn_across`], and either the pieces at one place in the row average no more than
+/// [`drawn_across`], and either the [`runs`] at one place in the row average no more than
 /// [`NARROW_CELL_CHARS`] characters, too short for a line of prose, or most rows open with a label
 /// ending in a colon.
 fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
@@ -306,18 +343,19 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
         return false;
     }
     let mut labels = 0usize;
-    // The characters and the number of the pieces at each place in a row.
+    // The characters and the number of the runs at each place in a row.
     let mut places: Vec<(usize, usize)> = Vec::new();
     for row in rows {
-        places.resize(places.len().max(row.len()), (0, 0));
-        for (piece, place) in row.iter().zip(&mut places) {
-            let text = || piece.members.iter().filter_map(|&i| objects.get(i)).map(|e| e.text.trim());
+        places.resize(places.len().max(runs(row).count()), (0, 0));
+        for (run, place) in runs(row).zip(&mut places) {
+            let text = || run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i)).map(|e| e.text.trim());
             *place = (text().fold(place.0, |n, t| n.saturating_add(t.chars().count())), place.1.saturating_add(1));
         }
-        let label = row.first().and_then(|p| p.members.last()).and_then(|&i| objects.get(i));
-        labels = labels.saturating_add(usize::from(label.is_some_and(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
+        // The value may stand closer to its label than a gutter.
+        let mut ends = runs(row).next().into_iter().flatten().filter_map(|p| objects.get(*p.members.last()?));
+        labels = labels.saturating_add(usize::from(ends.any(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
     }
-    let short = |&(chars, pieces): &(usize, usize)| pieces.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(pieces);
+    let short = |&(chars, cells): &(usize, usize)| cells.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(cells);
     places.iter().any(short) || labels.saturating_mul(2) > rows.len()
 }
 
@@ -818,6 +856,83 @@ mod tests {
         // Under columns of prose.
         let content = [interleaved(16), sheet(&DETAILS, 420.0, 14.0)].concat();
         assert_eq!(read(&content), [column("Left", 16), column("Right", 16), across(&DETAILS)].concat());
+    }
+
+    #[test]
+    fn a_few_single_lines_under_paragraphs_drawn_whole_are_read_in_their_columns() {
+        let paragraph = |x: f64, name: &str, rows: std::ops::RangeInclusive<usize>| {
+            let y = 720.0 - 14.0 * *rows.start() as f64;
+            let lines: String = rows.map(|n| format!("({}) Tj T* ", prose(name, n))).collect();
+            format!("BT /F1 10 Tf 14 TL {x} {y} Td {lines}ET ")
+        };
+        let both = |rows: std::ops::RangeInclusive<usize>| [paragraph(72.0, "Left", rows.clone()), paragraph(320.0, "Right", rows)].concat();
+        let last: String = (13..=15).flat_map(|n| both(n..=n).chars().collect::<Vec<_>>()).collect();
+        let text = read(&[both(1..=6), both(7..=12), last].concat()).join(" ");
+        let at: Vec<_> =
+            ["Left 1 ", "Left 7 ", "Left 13 ", "Left 14 ", "Left 15 ", "Right 1 ", "Right 7 ", "Right 13 "].map(|t| text.find(t)).to_vec();
+        assert!(at.iter().all(Option::is_some) && at.is_sorted(), "{at:?}");
+        // Paragraphs of unequal length, so that they overlap in turn.
+        let last: String = (16..=20).flat_map(|n| both(n..=n).chars().collect::<Vec<_>>()).collect();
+        let set = [(72.0, "Left", 1..=7), (320.0, "Right", 1..=4), (320.0, "Right", 5..=10), (72.0, "Left", 8..=15), (320.0, "Right", 11..=15)];
+        let set: String = set.into_iter().map(|(x, name, rows)| paragraph(x, name, rows)).collect();
+        let text = read(&[set, last].concat()).join(" ");
+        assert!(text.find("Left 20 ") < text.find("Right 1 "), "{text}");
+    }
+
+    #[test]
+    fn a_few_wordy_labels_under_addresses_keep_their_values() {
+        let rows = [
+            ("Primary contact at the supplier", "Maria Anne Lopez, Springfield office"),
+            ("Delivery address for the goods", "12 Long Street, Springfield, floor 2"),
+            ("Person who signs for the delivery", "Any staff member at the front desk"),
+            ("Place where the van can be left", "Behind the shop, beside the loading bay"),
+        ];
+        let address = |x: f64| {
+            let lines = ["Springfield Parts", "The Old Mill", "12 Long Street", "Springfield", "Second floor", "By the river"];
+            format!("BT /F1 10 Tf 14 TL {x} 780 Td {}ET ", lines.map(|l| format!("({l}) Tj T* ")).concat())
+        };
+        let paragraph = format!("BT /F1 10 Tf 14 TL 72 780 Td {}ET ", (1..=6).map(|n| format!("({}) Tj T* ", prose("Note", n))).collect::<String>());
+        for above in [address(72.0), [address(72.0), address(330.0)].concat(), paragraph] {
+            let order = read(&[above, sheet(&rows, 680.0, 14.0)].concat());
+            assert!(order.ends_with(&across(&rows)), "{order:?}");
+        }
+    }
+
+    #[test]
+    fn a_label_with_a_colon_close_to_its_value_is_still_a_label() {
+        let row = |n: usize| {
+            let y = 720.0 - 14.0 * n as f64;
+            // Helvetica advances "Name:" by 28.89, so the gap is 9 points: under a gutter.
+            [line("F1", 10.0, 72.0, y, "Name:"), line("F1", 10.0, 109.89, y, &prose("Left", n)), line("F1", 10.0, 330.0, y, &prose("Right", n))]
+                .concat()
+        };
+        let expected: Vec<_> = (1..=6).flat_map(|n| ["Name:".to_string(), prose("Left", n), prose("Right", n)]).collect();
+        assert_eq!(read(&(1..=6).map(row).collect::<String>()), expected);
+    }
+
+    #[test]
+    fn a_first_word_set_a_little_apart_is_not_a_label() {
+        let row = |n: usize| {
+            let y = 720.0 - 14.0 * n as f64;
+            // Helvetica advances "a" by 5.56, so the gap is 9 points: under a gutter.
+            [line("F1", 10.0, 72.0, y, "a"), line("F1", 10.0, 86.56, y, &prose("Left", n)), line("F1", 10.0, 320.0, y, &prose("Right", n))].concat()
+        };
+        let left = (1..=6).flat_map(|n| ["a".to_string(), prose("Left", n)]).collect();
+        assert_eq!(read(&(1..=6).map(row).collect::<String>()), [left, column("Right", 6)].concat());
+    }
+
+    #[test]
+    fn six_rows_of_short_lines_drawn_row_by_row_keep_content_order() {
+        // Nothing tells these from labels and values without colons.
+        let rows = [
+            ("we go down to the sea", "at six we eat our tea"),
+            ("in a red van we hired", "on a mat by the water"),
+            ("for a day in the sun", "and it is hot all day"),
+            ("with a hat for each", "so we sit in the shade"),
+            ("and a bag of bread", "of a tree on the hill"),
+            ("to eat by the rocks", "until it is time to go"),
+        ];
+        assert_eq!(read(&sheet(&rows, 700.0, 14.0)), across(&rows));
     }
 
     #[test]
