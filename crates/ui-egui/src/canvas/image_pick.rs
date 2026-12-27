@@ -397,11 +397,105 @@ fn remove_clipboard_file(dir: &std::path::Path, name: &str) {
     }
 }
 
-/// Separate windows can run in separate processes. A file being published by one must
-/// never share a path with another process's remembered copy, even for identical names.
+/// Keep a lock for as long as this path may still be needed. A new directory per
+/// offer preserves the original filename even when two copies have the same name.
 #[cfg(not(target_arch = "wasm32"))]
-fn process_clipboard_dir(root: &std::path::Path, pid: u32) -> std::path::PathBuf {
-    root.join(pid.to_string())
+pub(crate) struct ClipboardFile {
+    path: std::path::PathBuf,
+    _guard: std::fs::File,
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+impl ClipboardFile {
+    fn stage(root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<Self, String> {
+        use std::sync::atomic::{AtomicUsize, Ordering};
+        static NEXT: AtomicUsize = AtomicUsize::new(0);
+
+        ensure_clipboard_dir(root)?;
+        let dir = loop {
+            let serial = NEXT.fetch_add(1, Ordering::Relaxed);
+            let dir = root.join(format!("copy-{}-{serial}", std::process::id()));
+            match std::fs::create_dir(&dir) {
+                Ok(()) => break dir,
+                Err(e) if e.kind() == std::io::ErrorKind::AlreadyExists => continue,
+                Err(e) => return Err(e.to_string()),
+            }
+        };
+        let marker = dir.join(".active");
+        let guard = std::fs::File::create_new(&marker).map_err(|e| e.to_string())?;
+        let stage = || {
+            guard.try_lock().map_err(|e| e.to_string())?;
+            let path = write_clipboard_file(&dir, name, bytes)?;
+            Ok(Self { path, _guard: guard })
+        };
+        let result = stage();
+        if result.is_err() {
+            let _ = std::fs::remove_file(marker);
+            let _ = std::fs::remove_dir(dir);
+        }
+        result
+    }
+
+    fn retire(self) {
+        let path = &self.path;
+        if let Some(dir) = path.parent()
+            && let Some(root) = dir.parent()
+            && std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
+            && std::fs::symlink_metadata(dir).is_ok_and(|m| m.is_dir())
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
+        {
+            remove_clipboard_file(dir, name);
+            drop(self._guard);
+            let _ = std::fs::remove_file(dir.join(".active"));
+            let _ = std::fs::remove_dir(dir);
+        }
+    }
+}
+
+/// Sweep only after publishing a replacement. Locked copies include other
+/// windows' pending handoffs. An exited process releases its lock automatically.
+#[cfg(not(target_arch = "wasm32"))]
+fn sweep_clipboard_files(root: &std::path::Path) {
+    if !std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir()) {
+        return;
+    }
+    let digits = |s: &str| !s.is_empty() && s.bytes().all(|b| b.is_ascii_digit());
+    let Ok(entries) = std::fs::read_dir(root) else { return };
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let name = entry.file_name();
+        let Some(name) = name.to_str() else { continue };
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_file() {
+            remove_clipboard_file(root, name);
+        } else if kind.is_dir() && digits(name) {
+            // Previous versions used plain PID directories without a lock.
+            remove_old_images(&path);
+            let _ = std::fs::remove_dir(path);
+        } else if kind.is_dir() && name.strip_prefix("copy-").and_then(|s| s.split_once('-')).is_some_and(|(pid, n)| digits(pid) && digits(n)) {
+            let marker = path.join(".active");
+            if std::fs::symlink_metadata(&marker).is_ok_and(|m| m.is_file())
+                && let Ok(guard) = std::fs::File::options().read(true).write(true).open(&marker)
+                && guard.try_lock().is_ok()
+            {
+                remove_old_images(&path);
+                drop(guard);
+                let _ = std::fs::remove_file(marker);
+                let _ = std::fs::remove_dir(path);
+            }
+        }
+    }
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+fn remove_old_images(dir: &std::path::Path) {
+    if let Ok(entries) = std::fs::read_dir(dir) {
+        for entry in entries.flatten() {
+            if let Some(name) = entry.file_name().to_str() {
+                remove_clipboard_file(dir, name);
+            }
+        }
+    }
 }
 
 #[cfg(not(target_arch = "wasm32"))]
@@ -429,16 +523,6 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
         return Err("the file name is not valid".into());
     }
     ensure_clipboard_dir(dir)?;
-    // Only the latest copy needs to exist; older ones are removed (best effort). Only regular
-    // files with the copy's name pattern: links and anything else are left alone.
-    if let Ok(entries) = std::fs::read_dir(dir) {
-        for e in entries.flatten() {
-            let ours = e.file_name().to_str().is_some_and(is_copied_image_name);
-            if ours && e.file_type().is_ok_and(|t| t.is_file()) {
-                let _ = std::fs::remove_file(e.path());
-            }
-        }
-    }
     let path = dir.join(name);
     // `create_new` fails on anything already there, a link included, instead of following it.
     let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
@@ -468,16 +552,17 @@ impl PdfCraftApp {
     }
 
     pub(crate) fn discard_copied_file(&mut self) {
-        #[cfg(not(target_arch = "wasm32"))]
-        if let Some(path) = self.clipboard_file_path.take()
-            && let Some(dir) = path.parent()
-            && let Some(root) = dir.parent()
-            && std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
-            && let Some(name) = path.file_name().and_then(|s| s.to_str())
-        {
-            remove_clipboard_file(dir, name);
-        }
         self.last_copied_file = None;
+        // The Wayland window backend only queued an image command. Leave the
+        // file available until the next successful direct file publication.
+        #[cfg(any(target_os = "linux", test))]
+        if self.queued_clipboard_images {
+            return;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if let Some(file) = self.clipboard_file.take() {
+            file.retire();
+        }
     }
 
     /// Copy Image in Original Format: image `index` on `page` as a file on the clipboard (JPEG
@@ -516,11 +601,18 @@ impl PdfCraftApp {
 
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard_in(&mut self, root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), String> {
-        ensure_clipboard_dir(root)?;
-        let dir = process_clipboard_dir(root, std::process::id());
-        self.clipboard_file_path = Some(write_clipboard_file(&dir, name, bytes)?);
-        // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(self.clipboard_file_path.as_slice())]).map(|_| ()).map_err(|e| e.to_string())?;
+        use craft::platform::clipboard::Written;
+        let file = ClipboardFile::stage(root, name, bytes)?;
+        let written = self.clipboard.write(&[Flavor::files(std::slice::from_ref(&file.path))]);
+        match written {
+            Ok(Written::Written) => {}
+            other => {
+                file.retire();
+                return Err(other.err().map_or_else(|| "clipboard write was blocked".to_string(), |e| e.to_string()));
+            }
+        }
+        self.clipboard_file = Some(file);
+        sweep_clipboard_files(root);
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::state::NewerCopy::File);
         }
@@ -572,7 +664,7 @@ mod tests {
         let name = "Report p1 img1.png";
         app.put_file_on_clipboard_in(root.path(), name, &png).unwrap();
         app.last_copied_file = Some((name.into(), png));
-        let path = super::process_clipboard_dir(root.path(), std::process::id()).join(name);
+        let path = app.clipboard_file.as_ref().unwrap().path.clone();
 
         let mut pasted = craft::ui::runtime::commands::ClipContent::default();
         pasted.text = Some("new text".into());
@@ -591,16 +683,42 @@ mod tests {
     #[cfg(not(target_arch = "wasm32"))]
     fn copying_pixels_in_one_process_preserves_the_other_processes_pending_file() {
         let root = tempfile::tempdir().unwrap();
-        let first = super::process_clipboard_dir(root.path(), 1);
-        let second = super::process_clipboard_dir(root.path(), 2);
         let name = "Report p1 img1.png";
-        let old = write_clipboard_file(&first, name, b"first").unwrap();
-        let pending = write_clipboard_file(&second, name, b"second").unwrap();
-        assert_eq!(std::fs::read(&old).unwrap(), b"first");
-        super::remove_clipboard_file(&first, name);
-        assert!(!old.exists());
-        assert_eq!(std::fs::read(&pending).unwrap(), b"second");
-        assert_eq!(pending.file_name().unwrap(), name);
+        let old = super::ClipboardFile::stage(root.path(), name, b"first").unwrap();
+        let pending = super::ClipboardFile::stage(root.path(), name, b"second").unwrap();
+        super::sweep_clipboard_files(root.path());
+        let path = old.path.clone();
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        old.retire();
+        assert!(!path.exists());
+        assert_eq!(std::fs::read(&pending.path).unwrap(), b"second");
+        assert_eq!(pending.path.file_name().unwrap(), name);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn a_failed_replacement_preserves_the_previous_copy_and_a_success_reclaims_stale_files() {
+        use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+        let root = tempfile::tempdir().unwrap();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        let name = "Report p1 img1.png";
+        app.put_file_on_clipboard_in(root.path(), name, b"first").unwrap();
+        let path = app.clipboard_file.as_ref().unwrap().path.clone();
+        let legacy = write_clipboard_file(&root.path().join("123"), name, b"legacy").unwrap();
+        let abandoned = super::ClipboardFile::stage(root.path(), name, b"abandoned").unwrap().path;
+        assert!(app.put_file_on_clipboard_in(root.path(), "../bad.png", b"bad").is_err());
+        app.clipboard.set_synthetic(true);
+        assert!(app.put_file_on_clipboard_in(root.path(), name, b"blocked").is_err());
+        assert_eq!(std::fs::read(&path).unwrap(), b"first");
+        assert!(legacy.exists() && abandoned.exists());
+        app.clipboard.set_synthetic(false);
+        app.queued_clipboard_images = true;
+        app.discard_copied_file();
+        assert!(path.exists(), "queued output is not confirmation of publication");
+        app.put_file_on_clipboard_in(root.path(), name, b"second").unwrap();
+        assert!(!path.exists() && !legacy.exists() && !abandoned.exists());
+        assert_eq!(std::fs::read(&app.clipboard_file.as_ref().unwrap().path).unwrap(), b"second");
     }
 
     #[test]
@@ -629,8 +747,9 @@ mod tests {
         std::fs::create_dir_all(&dir).unwrap();
         std::fs::write(dir.join("keep.txt"), b"other").unwrap();
         std::fs::write(dir.join("Old p1 img1.png"), b"old").unwrap();
-        let path = write_clipboard_file(&dir, "New p2 img1.jpg", b"new").unwrap();
-        assert_eq!(std::fs::read(&path).unwrap(), b"new");
+        let file = super::ClipboardFile::stage(&dir, "New p2 img1.jpg", b"new").unwrap();
+        super::sweep_clipboard_files(&dir);
+        assert_eq!(std::fs::read(&file.path).unwrap(), b"new");
         assert!(dir.join("keep.txt").exists(), "files PdfCraft didn't write are kept");
         assert!(!dir.join("Old p1 img1.png").exists(), "the previous copy is removed");
         assert!(write_clipboard_file(&dir, "../escape p1 img1.png", b"x").is_err());

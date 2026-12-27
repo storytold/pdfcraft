@@ -68,6 +68,7 @@ impl PdfCraftApp {
     #[cfg(target_os = "linux")]
     pub fn use_wayland_clipboard(&mut self, ctx: &egui::Context) {
         self.clipboard = wayland::clipboard(ctx);
+        self.queued_clipboard_images = true;
     }
 
     /// Whether text and images may be copied out of document `id`; says why not when they may
@@ -97,6 +98,9 @@ impl PdfCraftApp {
             flavors.push(Flavor::new(RGBA8, data));
         }
         if !flavors.is_empty() {
+            if !self.clipboard.readable_any_time() {
+                self.clipboard.forget_ours();
+            }
             self.clipboard.offer_paste(flavors);
         }
     }

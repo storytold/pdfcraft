@@ -1860,6 +1860,38 @@ mod tests {
     }
 
     #[test]
+    fn create_does_not_reuse_a_pasted_image_or_an_image_superseded_by_text_or_files() {
+        use std::sync::Arc;
+        use std::sync::atomic::{AtomicUsize, Ordering};
+
+        use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
+
+        let pass = Arc::new(AtomicUsize::new(0));
+        let clock = pass.clone();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(EventClipboard::new(move || clock.load(Ordering::Relaxed) as u64, |_| Ok(0)));
+        app.create_blank();
+        let mut offered = craft::ui::runtime::commands::ClipContent::default();
+        offered.image = Some(egui::ColorImage::filled([1, 1], egui::Color32::GREEN).into());
+        app.paste_from_clipboard_at(&egui::Context::default(), 0, Some(&offered), None);
+        assert!(app.last_copied_image.is_some());
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "a paste is not an internal copy");
+
+        assert!(app.copy_page_image(0, 0));
+        assert!(app.put_text("newer text"));
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "a later text write supersedes the image");
+
+        assert!(app.copy_page_image(0, 0));
+        app.clipboard.offer_paste(vec![Flavor::files(&[std::env::temp_dir().join("newer.png")])]);
+        app.create_from_clipboard();
+        pass.store(1, Ordering::Relaxed);
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 1, "an expired file offer must not bring back the old image");
+    }
+
+    #[test]
     fn review_web_can_paste_an_internal_image_without_a_native_clipboard() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         app.create_blank();

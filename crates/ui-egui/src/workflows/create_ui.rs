@@ -5,7 +5,7 @@ use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
 use craft::host::{PickRequest, Picked, WriteIntent};
-use craft::platform::clipboard::TEXT;
+use craft::platform::clipboard::{ClipboardImage, TEXT};
 use craft::ui::contract::Bind;
 use craft::ui::dialog::{DialogResult, dialog_id};
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
@@ -196,6 +196,10 @@ impl PdfCraftApp {
         use crate::state::NewerCopy;
 
         let sys_clip = self.read_clipboard();
+        if !self.clipboard.readable_any_time() && sys_clip.is_some() {
+            // An offered item can disappear at the next frame. It still supersedes the old copy.
+            self.clipboard.forget_ours();
+        }
         let pages = self.page_clipboard.as_ref().filter(|c| c.matches_system_clip(&sys_clip));
         if let Some(clip) = pages
             && clip.superseded_by_clip.is_none()
@@ -212,8 +216,13 @@ impl PdfCraftApp {
             Some(NewerCopy::Text(text)) => Some(Clip::Text(text.clone())),
             // Only event-based clipboards need the in-app image. On desktop an empty read
             // must respect a cleared clipboard, even if Organize Pages still holds pages.
-            None | Some(NewerCopy::Image) if !self.clipboard.readable_any_time() => {
-                self.last_copied_image.as_ref().map(|(w, h, rgba)| Clip::Image { width: *w as usize, height: *h as usize, rgba: rgba.clone() })
+            None | Some(NewerCopy::Image) if sys_clip.is_none() && !self.clipboard.readable_any_time() => {
+                // Paste populates this cache too. The clipboard remembers only the last successful
+                // write, so an external paste or a newer text copy cannot supply stale pixels.
+                self.last_copied_image.as_ref().and_then(|(w, h, rgba)| {
+                    let image = ClipboardImage { width: *w, height: *h, rgba: rgba.clone() };
+                    self.clipboard.is_ours(&image).then_some(Clip::Image { width: *w as usize, height: *h as usize, rgba: image.rgba })
+                })
             }
             None => None,
             Some(NewerCopy::Image) => sys_clip.filter(|c| matches!(c, Clip::Image { .. })),
