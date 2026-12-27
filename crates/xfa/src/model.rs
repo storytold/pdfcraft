@@ -945,8 +945,10 @@ pub struct DrawnFields {
 }
 
 /// The fields at one SOM path that draw their data as text when non-interactive.
-#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub(crate) struct DrawnSom {
+    /// The data path they share, by name alone.
+    pub(crate) path: Vec<String>,
     /// How many there are.
     pub(crate) fields: usize,
     /// How many of them the template makes non-interactive.

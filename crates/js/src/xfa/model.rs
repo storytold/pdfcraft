@@ -70,6 +70,25 @@ pub struct XfaEvent {
     /// a message asks the user when the viewer can ask ([`crate::xfa_session::XfaSession::with_prompts`]),
     /// and otherwise gets its buttons' safe default.
     pub answers: Vec<Option<String>>,
+    /// The access changes the document can still take.
+    pub access_room: AccessRoom,
+}
+
+/// How many objects a document keeps an access change for, and those it already does. A change to
+/// one more is left out, and the script sees that it was.
+#[derive(Clone, Debug, PartialEq)]
+pub struct AccessRoom {
+    /// The most objects.
+    pub limit: usize,
+    /// The SOM paths of the objects that have one: setting theirs again always works.
+    pub held: std::sync::Arc<std::collections::HashSet<String>>,
+}
+
+impl Default for AccessRoom {
+    /// No limit.
+    fn default() -> Self {
+        AccessRoom { limit: usize::MAX, held: Default::default() }
+    }
 }
 
 /// About the document.

@@ -521,6 +521,9 @@ struct Runner<'a, 'b> {
     ov_dirty: bool,
     /// The data paths of fields the page draws as text, with `ov`'s access applied.
     drawn: pdfcraft_xfa::DrawnPaths<'a>,
+    /// The objects `ov` holds an access change for, as the scripts are told them; made again once
+    /// there is a new one.
+    access_held: Option<Arc<HashSet<String>>>,
     pending: Vec<pdfcraft_xfa::DataOp>,
     /// Field values to write, by name (the last wins).
     field_changes: std::collections::BTreeMap<String, Vec<String>>,
@@ -574,6 +577,7 @@ impl<'a, 'b> Runner<'a, 'b> {
             ov,
             ov_dirty: false,
             drawn,
+            access_held: None,
             pending: Vec::new(),
             field_changes: Default::default(),
             by_som: None,
@@ -979,17 +983,13 @@ impl<'a, 'b> Runner<'a, 'b> {
                     }
                 }
                 XfaEffect::SetAccess { som, access } => {
-                    // The document keeps only so many access changes: one more would change the
-                    // form in memory but not the one laid out and saved, nor the drawn paths.
-                    if !self.ov.access.contains_key(som) && self.ov.access.len() >= pdfcraft_xfa::MAX_OVERRIDES {
-                        let note = format!(
-                            "{som}: the form already holds {} access changes, the most it keeps; this one is ignored",
-                            pdfcraft_xfa::MAX_OVERRIDES
-                        );
-                        self.console([note]);
-                        continue;
+                    // The script was held to the access changes the document keeps
+                    // ([`pdfcraft_js::xfa::AccessRoom`]), so each of these is laid out and saved.
+                    let before = self.ov.access.insert(som.clone(), access.clone());
+                    if before.is_none() {
+                        self.access_held = None;
                     }
-                    if self.ov.access.insert(som.clone(), access.clone()).as_ref() != Some(access) {
+                    if before.as_ref() != Some(access) {
                         self.ov_dirty = true;
                         self.drawn.set_access(som, access);
                         self.changes.visibility += 1;
@@ -1073,12 +1073,15 @@ impl<'a, 'b> Runner<'a, 'b> {
         #[cfg(test)]
         self.check_live();
         let used = self.run.answers.used;
+        let held = self.access_held.get_or_insert_with(|| Arc::new(self.ov.access.keys().cloned().collect()));
+        let access_room = pdfcraft_js::xfa::AccessRoom { limit: pdfcraft_xfa::MAX_OVERRIDES, held: Arc::clone(held) };
         let event = XfaEvent {
             activity: ev.activity.clone(),
             target: ev.som.clone(),
             new_text: new_text.to_string(),
             prev_text: String::new(),
             answers: self.run.answers.given.get(used..).unwrap_or_default().to_vec(),
+            access_room,
         };
         let tpl = self.tpl;
         let root = match &self.js_root {
@@ -1323,7 +1326,8 @@ pub(crate) fn relayout_changed_text(
         Some(tpl) => std::borrow::Cow::Borrowed(tpl),
         None => std::borrow::Cow::Owned(pdfcraft_xfa::template_of(current).map_err(|e| e.to_string())?),
     };
-    let drawn = pdfcraft_xfa::DrawnPaths::new(&template, &pdfcraft_xfa::overrides(current));
+    // Read only for a change the cheaper checks don't settle.
+    let drawn = std::cell::LazyCell::new(|| pdfcraft_xfa::DrawnPaths::new(&template, &pdfcraft_xfa::overrides(current)));
     let reflow = changed.any(|som| {
         pdfcraft_xfa::field_grows_with_text(&template, &som)
             || pdfcraft_xfa::field_is_embedded(&template, &som)

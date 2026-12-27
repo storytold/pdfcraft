@@ -974,6 +974,41 @@ mod xfa_model {
         run_xfa(script, &ev, &doc, &form(), Limits::default())
     }
 
+    /// A script whose access change the document has no room for sees it left out, so nothing it
+    /// does next depends on a change that isn't kept (#10010). An object with a change already
+    /// takes another, and one the script changed first can be set again.
+    #[test]
+    fn a_script_sees_an_access_change_the_document_cannot_keep_left_out() {
+        let (price, qty) = ("form1[0].page1[0].price[0]", "form1[0].page1[0].qty[0]");
+        let run = |script: &str, formcalc: bool, held: &[&str], limit: usize| {
+            let held = std::sync::Arc::new(held.iter().map(|s| s.to_string()).collect());
+            let access_room = crate::xfa::AccessRoom { limit, held };
+            let ev = XfaEvent { activity: "click".into(), target: "form1[0].page1[0].go[0]".into(), access_room, ..Default::default() };
+            let (doc, form) = (XfaDoc::default(), form());
+            if formcalc {
+                crate::formcalc::run_formcalc(script, &ev, &doc, &form, Limits::default())
+            } else {
+                run_xfa(script, &ev, &doc, &form, Limits::default())
+            }
+        };
+        let access = |som: &str, access: &str| XfaEffect::SetAccess { som: som.into(), access: access.into() };
+        for (script, formcalc) in [
+            ("price.access = 'protected'; price.access = 'readOnly'; qty.access = 'readOnly'; qty.access + '|' + price.access;", false),
+            ("price.access = \"protected\"\nprice.access = \"readOnly\"\nqty.access = \"readOnly\"\nConcat(qty.access, \"|\", price.access)", true),
+        ] {
+            let seen = |o: &XfaOutcome| o.result.clone().unwrap_or_default();
+            let kept = run(script, formcalc, &[], 2);
+            assert_eq!((seen(&kept).as_str(), kept.effects), ("readOnly|readOnly", vec![access(price, "readOnly"), access(qty, "readOnly")]));
+            assert!(kept.notes.is_empty(), "{:?}", kept.notes);
+            let full = run(script, formcalc, &[], 1);
+            assert!(!seen(&full).starts_with("readOnly") && seen(&full).ends_with("|readOnly"), "{full:?}");
+            assert_eq!(full.effects, vec![access(price, "readOnly")]);
+            assert!(!full.notes.is_empty(), "the script is told what was left out");
+            let held = run(script, formcalc, &[qty], 1);
+            assert_eq!(held.effects, vec![access(qty, "readOnly")], "only an object that has a change already takes one");
+        }
+    }
+
     /// A calculate script finds its siblings by name and yields its last expression, and a
     /// value it sets comes back as an effect.
     #[test]

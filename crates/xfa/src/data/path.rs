@@ -1,3 +1,5 @@
+use std::collections::HashMap;
+
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
 fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
@@ -106,6 +108,77 @@ pub fn data_path(tpl: &Template, som: &str) -> DataPath {
         }
     }
     out
+}
+
+/// The names of the data paths [`data_path`] gives, for many objects of one template: the children
+/// of each container are read once, so a path costs a lookup for each of its segments, not a scan
+/// of the siblings.
+pub(crate) struct NamePaths<'t> {
+    tpl: &'t Template,
+    /// What each name means among a container's children ([`named`]), by the children's address.
+    levels: HashMap<*const Node, HashMap<&'t str, &'t Node>>,
+}
+
+impl<'t> NamePaths<'t> {
+    pub(crate) fn new(tpl: &'t Template) -> Self {
+        NamePaths { tpl, levels: HashMap::new() }
+    }
+
+    /// The names of `data_path(tpl, som)`.
+    pub(crate) fn of(&mut self, som: &str) -> Vec<String> {
+        let mut out = Vec::new();
+        let mut level: Option<&'t [Node]> = None;
+        for (i, (name, _)) in som_to_path(som).into_iter().enumerate() {
+            let (next, area) = match level {
+                None if i == 0 && self.tpl.root.common.name.as_deref() == Some(name.as_str()) => (Some(self.tpl.root.children.as_slice()), false),
+                None => (None, false),
+                Some(children) => match self.named(children, &name) {
+                    Some(Node::Subform(sf)) => (Some(sf.children.as_slice()), false),
+                    Some(Node::Area(a)) => (Some(a.children.as_slice()), true),
+                    _ => (None, false),
+                },
+            };
+            level = next;
+            // What an area holds binds under the area's parent.
+            if !area {
+                out.push(name);
+            }
+        }
+        out
+    }
+
+    /// [`named`] among `children`.
+    fn named(&mut self, children: &'t [Node], name: &str) -> Option<&'t Node> {
+        self.levels
+            .entry(children.as_ptr())
+            .or_insert_with(|| {
+                let mut names = HashMap::new();
+                index_names(children, &mut names, 0);
+                names
+            })
+            .get(name)
+            .copied()
+    }
+}
+
+/// Adds what each name finds among `nodes` to `names`, in the order [`named`] looks: the nodes
+/// themselves, then what each unnamed subform or area holds. What a name already means stays.
+fn index_names<'t>(nodes: &'t [Node], names: &mut HashMap<&'t str, &'t Node>, depth: usize) {
+    if depth > MAX_DEPTH {
+        return;
+    }
+    for n in nodes {
+        if let Some(name) = n.common().name.as_deref() {
+            names.entry(name).or_insert(n);
+        }
+    }
+    for n in nodes {
+        match n {
+            Node::Subform(sf) if sf.common.name.is_none() => index_names(&sf.children, names, depth + 1),
+            Node::Area(a) if a.common.name.is_none() => index_names(&a.children, names, depth + 1),
+            _ => {}
+        }
+    }
 }
 
 /// For a SOM path that starts at a page area (`Area[n].…`), the index its first segment takes in

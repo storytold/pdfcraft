@@ -142,6 +142,7 @@ pub(crate) fn run_formcalc_at(
     };
     let mut host = XHost::new(root, reuse, &event.target, doc);
     host.answers = event.answers.clone();
+    host.access_room = event.access_room.clone();
     #[cfg(target_arch = "wasm32")]
     let _ = deadline;
     let mut interp = Interp {

@@ -1832,7 +1832,7 @@ fn drawn_paths_follow_a_scripts_access() {
 /// The drawn paths kept up to date one access change at a time agree with those of the
 /// template the layout draws (`apply_overrides`), whatever order the changes come in: fields
 /// sharing a data path, two fields sharing one SOM path (one in an unnamed subform), fields
-/// inside unnamed subforms and named areas, and page-master content, which overrides do not
+/// inside unnamed subforms and named areas, an area and a subform of the same name, and page-master content, which overrides do not
 /// reach.
 #[test]
 fn drawn_paths_kept_one_change_at_a_time_match_the_laid_out_template() {
@@ -1846,6 +1846,9 @@ fn drawn_paths_kept_one_change_at_a_time_match_the_laid_out_template() {
  <area name="box"><field name="boxed" access="nonInteractive"><ui><textEdit/></ui></field></area>
  <field name="pin"><ui><passwordEdit/></ui></field>
  <subform name="sec"><field name="when"><ui><dateTimeEdit/></ui></field></subform>
+ <area name="mix"><field name="part"><ui><textEdit/></ui></field></area>
+ <subform name="mix"><field name="part"><ui><textEdit/></ui></field></subform>
+ <subform><area name="nest"><subform name="deep"><field name="leaf"><ui><textEdit/></ui></field></subform></area></subform>
 </subform></template></xdp:xdp>"#;
     let (tpl, _) = parse(xml).unwrap();
     let paths: Vec<crate::DataPath> = crate::data::fields_with_som(&tpl).iter().map(|(som, _)| crate::data_path(&tpl, som)).collect();
@@ -1864,6 +1867,10 @@ fn drawn_paths_kept_one_change_at_a_time_match_the_laid_out_template() {
         ("form[0].copy[0]", "open"),
         ("form[0].dup[0]", "nonInteractive"),
         ("form[0].sec[0].when[0]", "readOnly"),
+        ("form[0].mix[0].part[0]", "nonInteractive"),
+        ("form[0].mix[1].part[0]", "nonInteractive"),
+        ("form[0].mix[0].part[0]", "open"),
+        ("form[0].nest[0].deep[0].leaf[0]", "nonInteractive"),
     ];
     let mut ov = Overrides::default();
     let mut kept = DrawnPaths::new(&tpl, &ov);

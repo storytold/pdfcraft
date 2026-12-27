@@ -112,6 +112,11 @@ pub(crate) struct XHost {
     pub(super) copied: usize,
     /// The answers to the script's message boxes ([`super::XfaEvent::answers`]).
     pub(crate) answers: Vec<Option<String>>,
+    /// The access changes the document can still take ([`super::XfaEvent::access_room`]).
+    pub(crate) access_room: super::AccessRoom,
+    /// Objects this run gave their first access change.
+    access_added: usize,
+    dropped_access: usize,
     /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
 }
@@ -158,6 +163,9 @@ impl XHost {
             dropped_prop_writes: 0,
             copied: 0,
             answers: Vec::new(),
+            access_room: super::AccessRoom::default(),
+            access_added: 0,
+            dropped_access: 0,
             messages: 0,
         }
     }
@@ -230,9 +238,16 @@ impl XHost {
     /// Set the presence or access of node `i` to what `e` (a [`XfaEffect::SetPresence`] or
     /// [`XfaEffect::SetAccess`]) says, in the snapshot only when the effect is kept.
     pub(crate) fn set_state(&mut self, i: usize, e: XfaEffect) {
+        let first_access = matches!(&e, XfaEffect::SetAccess { som, .. } if !self.access_room.held.contains(som))
+            && effect_key(&e).is_some_and(|k| !self.set_at.contains_key(&k));
+        if first_access && self.access_room.held.len().saturating_add(self.access_added) >= self.access_room.limit {
+            self.dropped_access += 1;
+            return;
+        }
         if !self.reserve(&e, payload(&e)) {
             return;
         }
+        self.access_added += usize::from(first_access);
         if let Some(n) = self.nodes.get_mut(i) {
             match &e {
                 XfaEffect::SetPresence { presence, .. } => n.presence = presence.as_str().into(),
@@ -309,6 +324,12 @@ impl XHost {
         let mut out = Vec::new();
         if self.dropped_effects > 0 {
             out.push(format!("the script made more than {MAX_EFFECTS} changes; {} more were left out", self.dropped_effects));
+        }
+        if self.dropped_access > 0 {
+            out.push(format!(
+                "the form keeps access changes to at most {} objects; {} more were left out",
+                self.access_room.limit, self.dropped_access
+            ));
         }
         if self.dropped_alerts > 0 {
             out.push(format!("the script showed more than {MAX_ALERTS} messages; {} more were left out", self.dropped_alerts));

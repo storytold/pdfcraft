@@ -632,7 +632,7 @@ fn overridable_fields<'a>(nodes: &'a [Node], parent_som: &str, out: &mut Vec<(St
 /// [`Template::drawn`]: which data paths fields draw as text with the template's own access,
 /// and the fields an access override can make draw theirs.
 pub(crate) fn drawn_fields(tpl: &Template) -> crate::model::DrawnFields {
-    let name_path = |som: &str| -> Vec<String> { data_path(tpl, som).into_iter().map(|(name, _)| name).collect() };
+    let mut paths = crate::data::NamePaths::new(tpl);
     let mut out = crate::model::DrawnFields::default();
     let mut reached = Vec::new();
     // The root is instance 0 of itself, as `apply_overrides` names it.
@@ -643,17 +643,17 @@ pub(crate) fn drawn_fields(tpl: &Template) -> crate::model::DrawnFields {
             continue;
         }
         let non_interactive = f.draws_data_as_text();
+        let at = out.by_som.entry(som).or_insert_with_key(|som| crate::model::DrawnSom { path: paths.of(som), ..Default::default() });
         if non_interactive {
-            *out.counts.entry(name_path(&som)).or_default() += 1;
+            *out.counts.entry(at.path.clone()).or_default() += 1;
         }
-        let at = out.by_som.entry(som).or_default();
         at.fields += 1;
         at.non_interactive += usize::from(non_interactive);
     }
     // The fields no override reaches (page-master content) draw with the template's access.
     for (som, f) in crate::data::fields_with_som(tpl) {
         if f.draws_data_as_text() && !reached_ptrs.contains(&(f as *const Field)) {
-            *out.counts.entry(name_path(&som)).or_default() += 1;
+            *out.counts.entry(paths.of(&som)).or_default() += 1;
         }
     }
     out
@@ -920,14 +920,12 @@ pub struct DrawnPaths<'t> {
     counts: std::borrow::Cow<'t, BTreeMap<Vec<String>, usize>>,
     /// The access the overrides give the SOM paths of [`Template::drawn`]'s `by_som`.
     access: HashMap<String, Access>,
-    /// The data paths of those SOM paths, found when an override first changes a count there.
-    paths: HashMap<String, Vec<String>>,
 }
 
 impl<'t> DrawnPaths<'t> {
     /// The drawn paths of `tpl` with `ov`'s access applied.
     pub fn new(tpl: &'t Template, ov: &Overrides) -> Self {
-        let mut out = DrawnPaths { tpl, counts: std::borrow::Cow::Borrowed(&tpl.drawn.counts), access: HashMap::new(), paths: HashMap::new() };
+        let mut out = DrawnPaths { tpl, counts: std::borrow::Cow::Borrowed(&tpl.drawn.counts), access: HashMap::new() };
         // The overrides the document keeps (see [`set_overrides`]).
         for (som, access) in ov.access.iter().take(MAX_OVERRIDES) {
             out.set_access(som, access);
@@ -936,8 +934,7 @@ impl<'t> DrawnPaths<'t> {
     }
 
     /// An override gives the object at `som` the access `access` (as [`Overrides::access`] holds
-    /// it), replacing any earlier one. Costs a lookup, and a data path the first time the
-    /// change moves a count at `som`.
+    /// it), replacing any earlier one. Costs lookups by name, whatever the form's size.
     pub fn set_access(&mut self, som: &str, access: &str) {
         let tpl = self.tpl;
         let Some(at) = tpl.drawn.by_som.get(som) else { return };
@@ -956,18 +953,17 @@ impl<'t> DrawnPaths<'t> {
         if was == is {
             return;
         }
-        let path = self.paths.entry(som.to_string()).or_insert_with(|| data_path(tpl, som).into_iter().map(|(name, _)| name).collect());
         let counts = self.counts.to_mut();
         // The count holds `was` for these fields: `n + is - was` never goes below zero.
-        match counts.get_mut(path) {
+        match counts.get_mut(&at.path) {
             Some(n) => {
                 *n = (*n + is).saturating_sub(was);
                 if *n == 0 {
-                    counts.remove(path);
+                    counts.remove(&at.path);
                 }
             }
             None if is > was => {
-                counts.insert(path.clone(), is - was);
+                counts.insert(at.path.clone(), is - was);
             }
             None => {}
         }
