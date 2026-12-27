@@ -95,6 +95,25 @@ impl Automation {
         Ok(s)
     }
 
+    /// Every named destination of the document (#9155), sorted by name: its name, 1-based page and view in the shape
+    /// `doc_open` reports a destination in, or `page: null` and `view: null` for one that leads to no page of it.
+    /// `complete` is false when the document's name tree held more key bytes than are read.
+    pub(crate) fn dest_list(&self, a: &Args) -> Result<Value> {
+        let doc = self.doc(a)?;
+        let dests = pdfcraft_render::named_destinations(doc.bytes.clone(), doc.password.as_deref())
+            .ok_or_else(|| ToolError::Failed("the document's named destinations could not be read".into()))?;
+        let complete = dests.complete;
+        let list: Vec<Value> = dests
+            .destinations
+            .into_iter()
+            .map(|d| match d.target {
+                Some((page, view)) => json!({ "name": d.name, "page": page + 1, "view": dest_view_value(view) }),
+                None => json!({ "name": d.name, "page": null, "view": null }),
+            })
+            .collect();
+        Ok(json!({ "count": list.len(), "destinations": list, "complete": complete }))
+    }
+
     pub(crate) fn link_list(&self, a: &Args) -> Result<Value> {
         let doc = self.doc(a)?;
         let viewed: std::collections::HashMap<(usize, usize), &pdfcraft_render::Link> =
