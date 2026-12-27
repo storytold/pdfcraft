@@ -809,7 +809,7 @@ pub fn show_printer_properties(printer: &str, parent: Option<isize>) -> Result<O
     }
 }
 
-/// The sheet `settings` print on, as the printer's device context reports it, named by the
+/// The sheet `settings` print on, as the printer's device context reports it, named by
 /// the printer's `papers` (the catalogue already read for it, so the driver is not asked for it
 /// again); `None` when it can't be read (no print DLLs, the driver doesn't answer, other
 /// platforms). The sides are in the settings' orientation, so a landscape sheet is wider than
