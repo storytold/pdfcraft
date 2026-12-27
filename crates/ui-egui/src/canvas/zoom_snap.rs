@@ -187,8 +187,17 @@ impl PdfCraftApp {
     /// `page`, sized like a page of its own (Fit to paper or Actual size).
     pub(crate) fn open_print_area(&mut self, ctx: &egui::Context, page: usize, view_rect: [f32; 4]) {
         let Some((_, id)) = self.active_ids() else { return };
+        let pages = self.page_count(id);
+        if !self.commit_typing_in(ctx, id) {
+            return;
+        }
+        // An XFA form can be laid out on other pages by it, so the area would show something else.
+        if self.page_count(id) != pages {
+            self.notify_tr("The text being typed changed the number of pages. Select the area again.");
+            return;
+        }
         let Some(height) = self.session.get(id).and_then(|d| d.info.pages.get(page)).map(|p| f64::from(p.height)) else { return };
-        self.commit_and_open_print(ctx);
+        self.open_print();
         if self.dialogs.is_open::<HostedPrint>() {
             let [x0, y0, x1, y1] = view_rect.map(f64::from);
             let d = &mut self.print_draft;
