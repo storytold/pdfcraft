@@ -269,8 +269,12 @@ fn restore_after_open(flip: Option<Flip>, layer: usize, now: f64) -> Option<bool
 /// The layer a selection event picked, as (layer, row key).
 fn selected_layer<E>(events: &[CollectionEvent<usize, E>], order: &Order<'_>) -> Option<(usize, usize)> {
     events.iter().rev().find_map(|event| {
-        let CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } = event else { return None };
-        let key = *keys.last()?;
+        let key = match event {
+            CollectionEvent::Selection { change: SelectionChange::Set(keys), .. } => *keys.last()?,
+            // The selection is bound to the lead the panel keeps, so a pick arrives as the press, not as a change.
+            CollectionEvent::Picked { key, .. } => *key,
+            _ => return None,
+        };
         Some((order.layer(key)?, key))
     })
 }

@@ -7,9 +7,21 @@ use egui_kittest::Harness;
 use egui_kittest::kittest::{NodeT, Queryable};
 use pdfcraft_ui_egui::PdfCraftApp;
 
-use super::layer_actions::{build, harness_with, objects};
+use super::layer_actions::{build, harness_with, objects as fixture_objects};
 
 const ORDER: &str = "/Order [5 0 R 6 0 R]";
+
+/// The shared fixture without the two actions that name a layer: a layer an action shows or hides is not deleted.
+fn objects(order: &str) -> Vec<String> {
+    let mut objs = fixture_objects(order);
+    for obj in &mut objs {
+        if let Some(at) = obj.find(" /A << /S /SetOCGState") {
+            let end = obj[at..].find(" >>").map_or(obj.len(), |n| at + n + " >>".len());
+            obj.replace_range(at..end, "");
+        }
+    }
+    objs
+}
 const KEEP: &str = "Delete Layer, Keep Its Content";
 const CONTENT: &str = "Delete Layer and Its Content…";
 const MERGE: &str = "Merge Layers…";
