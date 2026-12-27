@@ -1,3 +1,6 @@
+use std::ops::Deref;
+use std::sync::Arc;
+
 use super::copy::Copier;
 use super::{Dict, Document, HashMap, HashSet, ObjRef, Object, OrganizeError, name_tree_entries};
 
@@ -140,45 +143,46 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
 /// file's. Other actions stay behind: GoToE, Launch, Named, SetOCGState, scripts, form actions and
 /// those without a type. So does one that can't be read, or has no address or file name.
 ///
-/// The type is read first, so an action that stays behind costs nothing. Each string or name is
-/// taken from `room` (the text still allowed, see [`take`]) before it is copied, so a value that no
-/// longer fits is never cloned: the action is left out, with `room` as it was.
+/// Nothing is copied before the action is known to stay, since many bookmarks can share one that
+/// stays behind: its values are looked at where they are (see [`follow`]), and their strings and
+/// names are measured against `room` (the text still allowed, see [`text_len`]). An action that
+/// doesn't fit is left out whole, and one that is left out leaves `room` as it was.
 fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<Object> {
-    let action = src.resolve(action);
-    let action = action.as_dict()?;
-    let kind = action.get(b"S").map(|s| src.resolve(s));
-    if !matches!(kind.as_deref().and_then(Object::as_name), Some(b"URI" | b"GoToR")) {
-        return None;
-    }
-    let mut left = *room;
-    let action = outside_entries(src, action, &mut left)?;
-    *room = left;
-    Some(action)
-}
-
-/// The part of [`outside_action`] that copies, with `room` taken from as it goes.
-fn outside_entries(src: &Document, action: &Dict, room: &mut usize) -> Option<Object> {
     const ACTION: [&[u8]; 5] = [b"S", b"FS", b"URI", b"IsMap", b"NewWindow"];
     const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
-    let mut out = plain_entries(src, action, &ACTION, room);
-    let remote = match out.name(b"S")? {
-        b"URI" if has_text(out.get(b"URI")) => false,
+    let action = follow(src, action);
+    let action = action.as_dict()?;
+    let kind = follow(src, action.get(b"S")?);
+    let remote = match kind.as_name()? {
+        b"URI" => false,
         b"GoToR" => true,
         _ => return None,
     };
-    if remote {
-        let file = src.resolve(action.get(b"F")?);
-        let file = match &*file {
-            Object::Dict(spec) => {
-                let spec = plain_entries(src, spec, &FILE, room);
-                (has_text(spec.get(b"UF")) || has_text(spec.get(b"F"))).then_some(Object::Dict(spec))?
-            }
-            name => {
-                if !has_text(Some(name)) || !take(name, room) {
-                    return None;
-                }
-                name.clone()
-            }
+    let entries = plain_entries(src, action, &ACTION);
+    // A GoToR's file: a name, or a file specification, of which only some entries are copied.
+    let file = if remote { Some(follow(src, action.get(b"F")?)) } else { None };
+    let spec = file.as_deref().and_then(Object::as_dict).map(|d| plain_entries(src, d, &FILE));
+    let file_len = match (&spec, &file) {
+        (Some(spec), _) => entries_len(spec),
+        (None, Some(name)) => text_len(name),
+        (None, None) => 0,
+    };
+    // Before the text is looked at, so one too long is not even read through.
+    let left = room.checked_sub(entries_len(&entries).saturating_add(file_len))?;
+    let usable = match (&spec, &file) {
+        (Some(spec), _) => has_text(entry(spec, b"UF")) || has_text(entry(spec, b"F")),
+        (None, Some(name)) => has_text(Some(name)),
+        (None, None) => has_text(entry(&entries, b"URI")),
+    };
+    if !usable {
+        return None;
+    }
+    *room = left;
+    let mut out = copy_entries(&entries);
+    if let Some(file) = &file {
+        let file = match &spec {
+            Some(spec) => Object::Dict(copy_entries(spec)),
+            None => Object::clone(file),
         };
         out.set(b"F".to_vec(), file);
         // Without a usable place the file still opens.
@@ -192,21 +196,27 @@ fn outside_entries(src: &Document, action: &Dict, room: &mut usize) -> Option<Ob
 /// Where a GoToR goes in its file: a name, or an array of a page number, a type and that type's
 /// numbers (ISO 32000-2 §12.3.2.2), any of which but `/FitR`'s may be null or left off. Entries past
 /// them are dropped. `None` for anything else, such as an array that names a page object, which could
-/// only be a page of `src`.
+/// only be a page of `src`, and for a place whose text no longer fits in `room`, which is then as it
+/// was.
 fn remote_dest(src: &Document, dest: &Object, room: &mut usize) -> Option<Object> {
-    let dest = src.resolve(dest);
+    let dest = follow(src, dest);
     let Some(a) = dest.as_array() else {
+        let left = room.checked_sub(text_len(&dest))?;
         let named = match &*dest {
             Object::Name(n) => !n.is_empty(),
             other => has_text(Some(other)),
         };
-        return (named && take(&dest, room)).then(|| dest.as_ref().clone());
+        if !named {
+            return None;
+        }
+        *room = left;
+        return Some(Object::clone(&dest));
     };
-    let page = plain(src, a.first()?, room)?;
-    if !matches!(page, Object::Int(n) if n >= 0) {
+    let page = follow(src, a.first()?);
+    if !matches!(*page, Object::Int(n) if n >= 0) {
         return None;
     }
-    let kind = plain(src, a.get(1)?, room)?;
+    let kind = follow(src, a.get(1)?);
     let (count, rectangle) = match kind.as_name()? {
         b"Fit" | b"FitB" => (0, false),
         b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => (1, false),
@@ -217,16 +227,17 @@ fn remote_dest(src: &Document, dest: &Object, room: &mut usize) -> Option<Object
     if rectangle && a.len() < 2 + count {
         return None;
     }
-    let mut out = vec![page, kind];
+    let mut out = vec![Object::clone(&page), Object::clone(&kind)];
     for v in a.iter().skip(2).take(count) {
-        let v = plain(src, v, room)?;
-        match v {
+        let v = follow(src, v);
+        match *v {
             Object::Int(_) | Object::Real(_) => {}
             Object::Null if !rectangle => {}
             _ => return None,
         }
-        out.push(v);
+        out.push(Object::clone(&v));
     }
+    *room = room.checked_sub(text_len(&kind))?;
     Some(Object::Array(out))
 }
 
@@ -235,42 +246,69 @@ fn has_text(value: Option<&Object>) -> bool {
     value.and_then(Object::as_string).is_some_and(|s| s.text_chars().next().is_some())
 }
 
-/// Takes the bytes of the string or name `value` from `room`. `false`, and nothing taken, when more
-/// than `room` is left of it: the value is then not to be copied.
-fn take(value: &Object, room: &mut usize) -> bool {
-    let len = match value {
+/// The bytes of the string or name `value`: what copying it takes of the room for text.
+fn text_len(value: &Object) -> usize {
+    match value {
         Object::String(s) => s.bytes.len(),
         Object::Name(n) => n.len(),
         _ => 0,
-    };
-    match room.checked_sub(len) {
-        Some(left) => {
-            *room = left;
-            true
-        }
-        None => false,
     }
 }
 
-/// The entries `keys` of `d` whose values are plain (see [`plain`]).
-fn plain_entries(src: &Document, d: &Dict, keys: &[&[u8]], room: &mut usize) -> Dict {
-    let mut out = Dict::new();
-    for key in keys {
-        if let Some(v) = d.get(key).and_then(|v| plain(src, v, room)) {
-            out.set(key.to_vec(), v);
+/// A value of the source, not cloned: where it is, or the object a reference leads to.
+enum Followed<'a> {
+    Direct(&'a Object),
+    Referenced(Arc<Object>),
+}
+
+impl Deref for Followed<'_> {
+    type Target = Object;
+
+    fn deref(&self) -> &Object {
+        match self {
+            Followed::Direct(value) => value,
+            Followed::Referenced(value) => value,
         }
+    }
+}
+
+/// `value`, followed when it is a reference. Unlike [`Document::resolve`], which clones a direct
+/// value, this never copies one.
+fn follow<'a>(src: &Document, value: &'a Object) -> Followed<'a> {
+    match value {
+        Object::Ref(_) => Followed::Referenced(src.resolve(value)),
+        direct => Followed::Direct(direct),
+    }
+}
+
+/// The entries `keys` of `d` whose values are plain: not an array, a dictionary or a stream. None is
+/// cloned yet (see [`copy_entries`]).
+fn plain_entries<'a>(src: &Document, d: &'a Dict, keys: &[&'static [u8]]) -> Vec<(&'static [u8], Followed<'a>)> {
+    keys.iter()
+        .filter_map(|&key| {
+            let value = follow(src, d.get(key)?);
+            (!matches!(*value, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_))).then_some((key, value))
+        })
+        .collect()
+}
+
+/// The value of `key` in `entries`.
+fn entry<'a>(entries: &'a [(&[u8], Followed<'_>)], key: &[u8]) -> Option<&'a Object> {
+    entries.iter().find(|(k, _)| *k == key).map(|(_, v)| &**v)
+}
+
+/// The [`text_len`] of all `entries`.
+fn entries_len(entries: &[(&[u8], Followed<'_>)]) -> usize {
+    entries.iter().fold(0, |len, (_, v)| len.saturating_add(text_len(v)))
+}
+
+/// A dictionary of copies of `entries`.
+fn copy_entries(entries: &[(&[u8], Followed<'_>)]) -> Dict {
+    let mut out = Dict::new();
+    for (key, v) in entries {
+        out.set(key.to_vec(), Object::clone(v));
     }
     out
-}
-
-/// `value`, resolved, unless it is an array, a dictionary or a stream, or its text no longer fits in
-/// `room` (see [`take`]); it is not cloned then.
-fn plain(src: &Document, value: &Object, room: &mut usize) -> Option<Object> {
-    let value = src.resolve(value);
-    if matches!(*value, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_)) || !take(&value, room) {
-        return None;
-    }
-    Some(value.as_ref().clone())
 }
 
 /// `nodes` without the bookmarks whose page was not copied (no destination left), unless a bookmark
