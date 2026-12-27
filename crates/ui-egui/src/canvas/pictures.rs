@@ -200,7 +200,8 @@ impl<'a> DocPages<'a> {
         });
         let (bytes, rotation) = (self.bytes.clone(), self.rotation);
         // Installed faces draw on screen only: a print preview must match the printout.
-        let config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        let mut config = if print.is_some() { self.config.clone() } else { self.config.clone().on_screen() };
+        config.fill_edges = print.is_none();
         let tag = if print.is_some() { PRINT_TAG } else { 0 };
         let whole_page = tile.is_none();
         ThumbRender::Later(Box::new(move |cancel| {
