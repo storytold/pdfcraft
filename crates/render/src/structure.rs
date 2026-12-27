@@ -74,8 +74,9 @@ pub(crate) trait Structure {
         pages
     }
 
-    // Match lopdf's font-resource precedence: a page's direct resources, then its
-    // indirect resources and ancestors. Stop cycles and excessive inheritance depth.
+    // The page's own resources first, then each ancestor's, nearest first: a /Resources written
+    // directly in a /Pages node is inherited as one held by reference is (#11358). Stop cycles and
+    // excessive inheritance depth.
     fn get_page_fonts(&self, page: ObjectId) -> Result<BTreeMap<Vec<u8>, &Dictionary>> {
         let mut resources = Vec::new();
         let mut current = Some(page);
@@ -90,7 +91,7 @@ pub(crate) trait Structure {
             let dict = self.get_dictionary(id)?;
             if let Ok(resource) = dict.get(b"Resources") {
                 match resource {
-                    Object::Dictionary(dict) if id == page => resources.push(dict),
+                    Object::Dictionary(dict) => resources.push(dict),
                     Object::Reference(id) => {
                         if let Ok(dict) = self.get_dictionary(*id) {
                             resources.push(dict);
@@ -133,9 +134,8 @@ impl Structure for lopdf::Document {
     // `page_ids` is not overridden: lopdf's own page-tree walk trusts /Count and pre-allocates
     // by it, so a hostile /Count (a fuzz finding: 4294967295) aborted the process with a 48 GiB
     // allocation. The trait's bounded default walk counts the real pages instead.
-    fn get_page_fonts(&self, page: ObjectId) -> Result<BTreeMap<Vec<u8>, &Dictionary>> {
-        self.get_page_fonts(page)
-    }
+    // `get_page_fonts` is not overridden either: lopdf's own walk takes a direct /Resources only
+    // from the page itself, so a font inherited from a /Pages node would be missing (#11358).
 }
 
 type Slot = (u32, OnceLock<Option<Box<Object>>>);
@@ -300,6 +300,39 @@ trailer
         let doc = lopdf::Document::load_mem(&pdf[..]).unwrap();
         let pages = Structure::page_ids(&doc);
         assert_eq!(pages, [(3, 0)], "the walk counts the one real page, not /Count");
+    }
+
+    /// #11358: a /Resources dictionary written directly in the /Pages node is inherited by a page
+    /// without its own, and both readers list its font.
+    #[test]
+    fn a_page_lists_the_fonts_of_a_direct_resources_dictionary_in_its_pages_node() {
+        let pdf = b"%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 /Resources << /Font << /F1 5 0 R >> >> >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] >>
+endobj
+5 0 obj
+<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>
+endobj
+trailer
+<< /Size 6 /Root 1 0 R >>
+%%EOF";
+        let names = |fonts: BTreeMap<Vec<u8>, &Dictionary>| -> Vec<(Vec<u8>, Vec<u8>)> {
+            fonts.into_iter().map(|(name, font)| (name, font.get(b"BaseFont").unwrap().as_name().unwrap().to_vec())).collect()
+        };
+        let expected = vec![(b"F1".to_vec(), b"Helvetica".to_vec())];
+        let mut doc = lopdf::Document::load_mem(&pdf[..]).unwrap();
+        assert_eq!(names(Structure::get_page_fonts(&doc, (3, 0)).unwrap()), expected, "the compatibility reader");
+        // Written again with a cross-reference table, which the lazy reader needs.
+        let mut bytes = Vec::new();
+        doc.save_to(&mut bytes).unwrap();
+        let lazy = LazyStructure::new(Arc::new(bytes), None).unwrap();
+        assert_eq!(names(Structure::get_page_fonts(&lazy, (3, 0)).unwrap()), expected, "the lazy reader");
     }
 
     fn nested_sparse_page_tree(repeated_and_cyclic: bool) -> lopdf::Document {
