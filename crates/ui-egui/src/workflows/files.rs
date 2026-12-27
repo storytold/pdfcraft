@@ -837,11 +837,25 @@ impl PdfCraftApp {
         self.pick_file(request, target, |app, ctx, picked| match app.read_picked(picked) {
             Ok(files) => {
                 for (name, bytes) in files {
-                    app.apply_edit(ctx, pdfcraft_engine::Edit::ImportData { name, bytes: Arc::new(bytes) });
+                    let Some((_, id)) = app.active_ids() else { return };
+                    app.apply_edit_and_tell(ctx, id, Edit::ImportData { name, bytes: Arc::new(bytes) });
                 }
             }
             Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
         });
+    }
+
+    /// Applies `edit` to the active document `id`, and tells the user what it left out or left
+    /// behind (the repairs it recorded), which otherwise show only in Document properties.
+    pub(crate) fn apply_edit_and_tell(&mut self, ctx: &egui::Context, id: DocId, edit: Edit) {
+        let before = self.session.get(id).map_or(0, |d| d.repair_log().len());
+        if !self.apply_edit(ctx, edit) {
+            return;
+        }
+        let left: Vec<String> = self.session.get(id).map(|d| d.repair_log().into_iter().skip(before).collect()).unwrap_or_default();
+        if !left.is_empty() {
+            self.notify_error(left.join("\n"));
+        }
     }
 
     /// Export a PDF ▸ Word, HTML or RTF: ask where, then write.
