@@ -386,3 +386,33 @@ fn enter_after_an_eye_toggle_opens_the_properties_and_keeps_the_visibility() {
     h.get_by_role_and_label(Role::TextInput, "Name");
     assert_eq!(shown(&h), [true, true], "Enter does not undo a deliberate change");
 }
+
+#[test]
+fn a_second_click_on_the_highlighted_row_leaves_its_layer_as_the_first_made_it() {
+    let mut h = harness();
+    assert_eq!(shown(&h), [true, false]);
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true], "the first click flipped it");
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true], "the second click on the same row changed nothing");
+}
+
+#[test]
+fn a_press_on_the_highlighted_row_that_drags_away_leaves_its_layer_alone() {
+    let mut h = harness();
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true]);
+    let from = row_centre(&h, "Green");
+    let to = row_centre(&h, "Red");
+    let modifiers = egui::Modifiers::NONE;
+    let button = egui::PointerButton::Primary;
+    h.event(egui::Event::PointerMoved(from));
+    h.run_steps(2);
+    h.event(egui::Event::PointerButton { pos: from, button, pressed: true, modifiers });
+    h.run_steps(2);
+    h.event(egui::Event::PointerMoved(to));
+    h.run_steps(3);
+    h.event(egui::Event::PointerButton { pos: to, button, pressed: false, modifiers });
+    h.run_steps(3);
+    assert_eq!(shown(&h), [true, true], "a drag from the highlighted row changed visibility");
+}

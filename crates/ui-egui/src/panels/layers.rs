@@ -158,6 +158,7 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
     // picks the row like any click, so it flips; the second opens the properties and puts the layer back.
     let now = ui.input(|i| i.time);
     let flip_id = ui.scope_id().with("layer-first-click-flip");
+    let pick_id = ui.scope_id().with("layer-last-pick");
     let mut toggled = false;
     for event in &out.events {
         if let CollectionEvent::Toggle(edit) = event
@@ -181,7 +182,11 @@ pub(crate) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui, _cx: &mut BodyCx<'_
         && let Some((layer, key)) = selected_layer(&out.events, &order)
     {
         result.layer_lead = Some(layer);
-        if !other_button && !order.locked(key) {
+        // A press on the row the last pick already chose (a second click, or a press that becomes a drag) keeps it.
+        let picked = info.layers.get(layer).map(|l| (id, l.id));
+        let again = picked.is_some() && ui.data(|d| d.get_temp::<Option<(pdfcraft_engine::DocId, (u32, u16))>>(pick_id)).flatten() == picked;
+        ui.data_mut(|d| d.insert_temp(pick_id, picked));
+        if !other_button && !again && !order.locked(key) {
             result.layer = Some((layer, !order.visible(key)));
             ui.data_mut(|d| d.insert_temp(flip_id, Flip { layer, was: order.visible(key), at: now }));
         }
