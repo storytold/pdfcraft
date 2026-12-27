@@ -622,6 +622,31 @@ fn switching_away_from_a_drawn_crop_and_back_restores_the_rectangle() {
     assert_eq!(size(&h, 1), (300.0, 400.0));
 }
 
+#[test]
+fn switching_to_trim_under_millimetres_stores_the_trim_in_points() {
+    let mut h = boxed_page(boxed_fixture("[8 10 292 390]", "[18 24 264 352]"), PageBox::Crop);
+    let id = h.state().views[0].id;
+    let before = h.state().session.get(id).unwrap().page_boxes()[0];
+    assert!(h.execute("page.boxes"));
+    h.run_steps(3);
+    choose(&mut h, "Units", "mm");
+    choose(&mut h, "Box", "TrimBox");
+    // The trim sits 18, 24, 36 and 48 points in from the media box; the fields hold points whatever the unit shown.
+    for (key, want) in ["left", "bottom", "right", "top"].into_iter().zip([18.0, 24.0, 36.0, 48.0]) {
+        assert!((pending_margin(&h, key).unwrap() - want).abs() < 1e-6, "{key} starts at the trim edge");
+    }
+    // 25.4 mm is one inch: 72 points off the left edge.
+    type_margin(&mut h, "Left", "25.4");
+    h.get_by_label("OK").click();
+    h.run_steps(4);
+    assert!(!boxes_open(&h));
+    let after = h.state().session.get(id).unwrap().page_boxes()[0];
+    for (got, want) in after[3].into_iter().zip([72.0, 24.0, 264.0, 352.0]) {
+        assert!((got - want).abs() < 0.05, "the trim box after OK: {:?}", after[3]);
+    }
+    assert_eq!(after[1], before[1], "the crop box is not touched");
+}
+
 /// Sets the media box of a page with the given boxes to an inch in from every side, through the dialog; the notice the app shows afterwards, if any.
 fn shrink_media_box(crop: &str, trim: &str) -> Option<String> {
     let mut h = boxed_page(boxed_fixture(crop, trim), PageBox::Media);
