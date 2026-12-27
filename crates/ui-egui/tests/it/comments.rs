@@ -2324,6 +2324,10 @@ fn select_all_in_the_comments_panel_moves_the_handles_to_the_top_card_and_keeps_
         assert_eq!(comments.primary(), Some(top), "{sort:?}");
         let note = comments.panel.editing.as_ref().map(|(thread, _, text)| (*thread, text.as_str()));
         assert_eq!(note, Some((hidden, "unsaved note")), "{sort:?}");
+        // The note is on screen again once its comment is.
+        h.state_mut().views[0].session.comments.panel.filter.hidden_authors.clear();
+        h.run_steps(3);
+        assert_eq!(h.get_by_role_and_label(Role::MultilineTextInput, "Edit").value().as_deref(), Some("unsaved note"), "{sort:?}");
     }
 }
 
