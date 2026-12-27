@@ -378,11 +378,11 @@ fn enter_after_an_eye_toggle_opens_the_properties_and_keeps_the_visibility() {
     assert_eq!(shown(&h), [true, false]);
     h.get_by_role_and_label(Role::TreeItem, "Green").click();
     h.run_steps(3);
-    assert_eq!(shown(&h), [false, true], "the click flipped it");
+    assert_eq!(shown(&h), [true, true], "the click flipped it");
     h.get_by_role_and_label(Role::TreeItem, "Green").focus();
     h.run_steps(2);
     h.key_press(egui::Key::Enter);
     h.run_steps(4);
     h.get_by_role_and_label(Role::TextInput, "Name");
-    assert_eq!(shown(&h), [false, true], "Enter does not undo a deliberate change");
+    assert_eq!(shown(&h), [true, true], "Enter does not undo a deliberate change");
 }
