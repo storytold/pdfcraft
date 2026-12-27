@@ -920,6 +920,10 @@ fn a_structure_tree_cut_short_is_not_a_pass() {
 #[test]
 fn the_declared_part_is_read_within_limits() {
     assert_eq!(declared_part(&pdf(&ua(), "/Info 8 0 R")), Some(1));
+    let mut objs = ua();
+    let xmp = XMP_UA1.replace("pdfuaid:part=\"1\"", "pdfuaid:part=\"2\"");
+    objs[METADATA] = format!("<< /Type /Metadata /Subtype /XML /Length {} >>\nstream\n{xmp}\nendstream", xmp.len());
+    assert_eq!(declared_part(&pdf(&objs, "/Info 8 0 R")), Some(2));
 }
 
 #[test]
