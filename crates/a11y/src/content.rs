@@ -176,7 +176,7 @@ impl Walk<'_> {
                     self.scan.has_text = true;
                     self.scan.painted = true;
                     untagged += usize::from(!inside);
-                    self.scan.unlabelled_text |= !within.lang;
+                    self.scan.unlabelled_text |= !within.lang && !within.artifact;
                     if let Some(m) = within.mcid {
                         let seen = self.scan.mcid_text.entry(self.page).or_default().entry(m).or_default();
                         seen.text = true;

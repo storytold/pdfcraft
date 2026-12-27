@@ -8,79 +8,25 @@ use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
-use super::xmp::{metadata, xfa_requires_dynamic_render, xmp_has_language, xmp_value};
+use super::xmp::{NS_DC, NS_PDFUA, declared_in, metadata, xfa_requires_dynamic_render, xmp_has_language, xmp_property};
 use super::{Collected, Part};
 use crate::content::{self, Scan};
 use crate::structure::{self, FIRST_HEADING, Found, Frame, Kind, Visitor};
-use crate::{Finding, MAX_FINDINGS, Options, Rule, RuleResult};
+use crate::structure_types::is_standard_1_7;
+use crate::{Finding, MAX_FINDINGS, Options, Rule, RuleResult, Status};
 
 /// The Accessibility Checker rules whose findings are a failure condition as they stand. The
 /// Checker's Lbl and LBody rule is not among them: it also wants every Lbl in a list item, while
 /// ISO 32000 lets a label stand in a table of contents entry or a heading too. [`Tree`] checks
 /// LBody alone.
-const FROM_CHECKER: [(Rule, &str); 8] = [
+const FROM_CHECKER: [(Rule, &str); 7] = [
     (Rule::TaggedContent, "01-005"),
     (Rule::CharacterEncoding, "10-001"),
-    (Rule::FiguresAltText, "13-004"),
     (Rule::OtherElementsAltText, "17-002"),
     (Rule::TableRows, "09-004"),
     (Rule::TableCells, "09-004"),
     (Rule::TableRegularity, "09-004"),
     (Rule::ListItems, "09-005"),
-];
-
-/// The structure types of ISO 32000-1 (PDF 1.7) §14.8.4: the standard types of PDF/UA-1. The
-/// types PDF 2.0 added are not among them and must be role-mapped in a PDF/UA-1 file.
-const STANDARD_1_7: &[&[u8]] = &[
-    b"Document",
-    b"Part",
-    b"Art",
-    b"Sect",
-    b"Div",
-    b"BlockQuote",
-    b"Caption",
-    b"TOC",
-    b"TOCI",
-    b"Index",
-    b"NonStruct",
-    b"Private",
-    b"P",
-    b"H",
-    b"H1",
-    b"H2",
-    b"H3",
-    b"H4",
-    b"H5",
-    b"H6",
-    b"L",
-    b"LI",
-    b"Lbl",
-    b"LBody",
-    b"Table",
-    b"TR",
-    b"TH",
-    b"TD",
-    b"THead",
-    b"TBody",
-    b"TFoot",
-    b"Span",
-    b"Quote",
-    b"Note",
-    b"Reference",
-    b"BibEntry",
-    b"Code",
-    b"Link",
-    b"Annot",
-    b"Ruby",
-    b"RB",
-    b"RT",
-    b"RP",
-    b"Warichu",
-    b"WT",
-    b"WP",
-    b"Figure",
-    b"Formula",
-    b"Form",
 ];
 
 /// Distinct structure types, annotation owners and Note ids kept at most (guards against absurd files).
@@ -89,6 +35,15 @@ const MAX_KEPT: usize = 1 << 20;
 /// Name-tree nodes read at most, and how deep.
 const MAX_NAME_NODES: usize = 100_000;
 const MAX_NAME_DEPTH: usize = 32;
+
+/// The conditions decided from the page content scan, undecided when part of it was not read.
+const SCAN_IDS: [&str; 7] = ["01-003", "01-004", "01-005", "10-001", "11-001", "30-002", "31-009"];
+
+/// The conditions decided from the structure tree, undecided when part of it was not read.
+const TREE_IDS: [&str; 18] = [
+    "09-004", "09-005", "09-006", "09-007", "09-008", "11-001", "11-002", "13-004", "14-002", "14-003", "14-006", "14-007", "15-003", "17-002",
+    "19-003", "19-004", "01-005", "02-001",
+];
 
 /// What the document sets no language for, when neither it nor any of its tags sets one.
 pub(super) const NO_LANGUAGE: &str = "The document sets no language (Lang), and neither do its tags";
@@ -102,19 +57,23 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     let cat_lang = content::text_of(doc, &cat, b"Lang");
     let doc_lang = cat_lang.as_deref().is_some_and(content::is_language_tag);
     let xmp = metadata(doc, &cat);
-    let declared = xmp.as_deref().and_then(|x| xmp_value(x, "pdfuaid:part")).and_then(|p| p.trim().parse::<u8>().ok());
+    let declared = xmp.as_deref().and_then(declared_in);
 
     // The checker's rules, read as failure conditions.
     let mut rules: BTreeSet<Rule> = FROM_CHECKER.iter().map(|(rule, _)| *rule).collect();
     rules.insert(Rule::HeadingNesting);
     let report = crate::check_scanned(doc, &Options { rules, pages: None }, &pages, &all, &scan);
-    for RuleResult { rule, findings, .. } in report.results {
+    for RuleResult { rule, findings, status } in report.results {
         if rule == Rule::HeadingNesting {
             for f in findings {
                 let first = f.values.iter().any(|(hole, what)| *hole == "{what}" && what == FIRST_HEADING);
                 c.extend_rule(if first { "14-002" } else { "14-003" }, vec![f]);
             }
         } else if let Some(&(_, id)) = FROM_CHECKER.iter().find(|(r, _)| *r == rule) {
+            // A page read only in part leaves a rule that found nothing undecided.
+            if status == Status::Manual {
+                c.unsure(id);
+            }
             c.extend_rule(id, findings);
         }
     }
@@ -124,7 +83,18 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
         c.add("01-005", Finding::plain(None, "The document isn't tagged, so none of its content is"));
     }
     document(doc, part, &cat, xmp.as_deref(), declared, c);
-    let Tree { found, raw_types, owners, any_lang, .. } = Tree::run(doc, &pages, &scan, doc_lang);
+    let tree = Tree::run(doc, &pages, &scan, doc_lang, part);
+    if !scan.incomplete.is_empty() {
+        // Content past the decode budget was not read.
+        SCAN_IDS.iter().for_each(|id| c.unsure(id));
+    }
+    if !tree.complete {
+        TREE_IDS.iter().for_each(|id| c.unsure(id));
+    }
+    if structure::has_struct_tree(doc) {
+        tree.orphans(&scan, c);
+    }
+    let Tree { found, raw_types, owners, any_lang, .. } = tree;
     if !doc_lang {
         // A language that isn't a language tag is no language; the finding says which it is.
         if let Some(l) = cat_lang.as_ref().filter(|_| scan.unlabelled_text) {
@@ -133,7 +103,7 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
         }
         language(doc, &cat, xmp.as_deref(), scan.unlabelled_text && cat_lang.is_none(), any_lang, &found, c);
     }
-    role_map(doc, &raw_types, c);
+    super::roles::role_map(doc, &raw_types, c);
     for (id, found) in found {
         // With no language anywhere, one finding in `language` stands for all of these.
         if id.starts_with("11-") && !any_lang {
@@ -179,7 +149,7 @@ fn document(doc: &Document, part: Part, cat: &Dict, xmp: Option<&str>, declared:
     }
     if part == Part::Ua2 {
         // PDF/UA-2 also names the revision of the standard, as a year.
-        let rev = xmp.and_then(|x| xmp_value(x, "pdfuaid:rev"));
+        let rev = xmp.and_then(|x| xmp_property(x, NS_PDFUA, "pdfuaid", "rev"));
         if !rev.as_deref().map(str::trim).is_some_and(|r| r.len() == 4 && r.bytes().all(|b| b.is_ascii_digit())) {
             c.add("ua2-identification", Finding::plain(None, "The metadata has no PDF/UA revision year (pdfuaid:rev)"));
         }
@@ -191,7 +161,7 @@ fn document(doc: &Document, part: Part, cat: &Dict, xmp: Option<&str>, declared:
             );
         }
     }
-    if xmp.and_then(|x| xmp_value(x, "dc:title")).is_none_or(|t| t.trim().is_empty()) {
+    if xmp.and_then(|x| xmp_property(x, NS_DC, "dc", "title")).is_none_or(|t| t.trim().is_empty()) {
         c.add("06-003", Finding::plain(None, "The metadata has no title (dc:title)"));
     }
     match dict_at(doc, cat, b"ViewerPreferences").and_then(|v| v.get(b"DisplayDocTitle").map(|x| doc.resolve(x))) {
@@ -254,85 +224,12 @@ fn language(
     }
 }
 
-/// The role map, for PDF/UA-1: every non-standard type in use reaches a PDF 1.7 standard type, no
-/// entry leads round in a circle, and no standard type is remapped.
-fn role_map(doc: &Document, used: &BTreeSet<Vec<u8>>, c: &mut Collected) {
-    let entries = structure::role_map(doc);
-    // The map read once into a table, so following a chain costs a lookup a step.
-    let map: HashMap<Vec<u8>, Vec<u8>> = entries.iter().filter_map(|(k, v)| doc.resolve(v).as_name().map(|v| (k.clone(), v.to_vec()))).collect();
-    let name = |t: &[u8]| String::from_utf8_lossy(t).into_owned();
-    let mut ends = HashMap::new();
-    for (key, value) in entries.iter() {
-        if STANDARD_1_7.contains(&key.as_slice()) {
-            let to = doc.resolve(value).as_name().map(name).unwrap_or_default();
-            c.add("02-004", Finding::worded(None, "Standard structure type {} is remapped to {to}", vec![("{}", name(key)), ("{to}", to)]));
-        } else if chain_end(key, &map, &mut ends) == End::Circle {
-            c.add("02-003", Finding::worded(None, "Role map entry {} leads round in a circle", vec![("{}", name(key))]));
-        }
-    }
-    // A type caught in a circle doesn't reach a standard type either.
-    for t in used {
-        if chain_end(t, &map, &mut ends) != End::Standard {
-            c.add("02-001", Finding::worded(None, "Structure type {} doesn't map to a standard type", vec![("{}", name(t))]));
-        }
-    }
-}
-
-/// Where a chain of role-map entries ends.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-enum End {
-    Standard,
-    Nowhere,
-    /// The entry is part of a circle.
-    Circle,
-    /// The entry is not in a circle itself, but its chain runs into one.
-    IntoCircle,
-}
-
-/// Where the chain from `start` ends. Every type passed on the way is remembered in `ends`, so the
-/// whole map is followed once however many chains share it: the types that form a circle as
-/// [`End::Circle`], those that only lead into one as [`End::IntoCircle`], the others with the end
-/// their chain reaches.
-fn chain_end(start: &[u8], map: &HashMap<Vec<u8>, Vec<u8>>, ends: &mut HashMap<Vec<u8>, End>) -> End {
-    let mut path: Vec<Vec<u8>> = Vec::new();
-    let mut on_path: HashSet<Vec<u8>> = HashSet::new();
-    let mut t = start.to_vec();
-    // The end of the chain, and where on `path` a circle closes, if it does.
-    let (end, circle_from) = loop {
-        if STANDARD_1_7.contains(&t.as_slice()) {
-            break (End::Standard, None);
-        }
-        if let Some(&end) = ends.get(&t) {
-            // A type followed before. Reached from another type, a circle is one that type only
-            // leads into; `start` itself keeps what it was found to be.
-            let end = if end == End::Circle && !path.is_empty() { End::IntoCircle } else { end };
-            break (end, None);
-        }
-        if !on_path.insert(t.clone()) {
-            break (End::IntoCircle, path.iter().position(|p| *p == t));
-        }
-        path.push(t.clone());
-        match map.get(&t) {
-            Some(next) => t = next.clone(),
-            None => break (End::Nowhere, None),
-        }
-    };
-    let mut result = end;
-    for (i, t) in path.into_iter().enumerate() {
-        let e = if circle_from.is_some_and(|from| i >= from) { End::Circle } else { end };
-        if i == 0 {
-            result = e;
-        }
-        ends.insert(t, e);
-    }
-    result
-}
-
 /// The element enclosing an annotation's object reference.
 #[derive(Clone, Debug)]
 pub(super) struct Owner {
     /// Its standard type.
     pub(super) ty: Vec<u8>,
+    /// It has /Alt (not just /ActualText).
     pub(super) alt: bool,
     /// A language applies to it: its own or an enclosing element's.
     pub(super) lang: bool,
@@ -400,10 +297,14 @@ struct Tree<'a> {
     note_ids: HashSet<Vec<u8>>,
     plain_heading: bool,
     numbered_heading: bool,
+    /// The marked content the tree holds, by page (None when the element names none).
+    claimed: HashSet<(Option<usize>, i64)>,
+    /// The walk read the whole tree.
+    complete: bool,
 }
 
 impl<'a> Tree<'a> {
-    fn run(doc: &Document, pages: &[Page], scan: &'a Scan, doc_lang: bool) -> Tree<'a> {
+    fn run(doc: &Document, pages: &[Page], scan: &'a Scan, doc_lang: bool, part: Part) -> Tree<'a> {
         let mut tree = Tree {
             scan,
             doc_lang,
@@ -416,8 +317,14 @@ impl<'a> Tree<'a> {
             note_ids: HashSet::new(),
             plain_heading: false,
             numbered_heading: false,
+            claimed: HashSet::new(),
+            complete: true,
         };
-        structure::walk(doc, pages, &mut tree);
+        let standard = match part {
+            Part::Ua1 => is_standard_1_7,
+            Part::Ua2 => structure::is_standard,
+        };
+        tree.complete = structure::walk_with(doc, pages, &mut tree, standard);
         if tree.plain_heading && tree.numbered_heading {
             tree.add("14-007", 0, || Finding::plain(None, "The document uses both H and numbered headings (H1–H6)"));
         }
@@ -426,6 +333,22 @@ impl<'a> Tree<'a> {
 
     fn add(&mut self, id: &'static str, index: usize, make: impl FnOnce() -> Finding) {
         self.found.entry(id).or_default().add(index, make);
+    }
+
+    /// Marked content of a page's own stream that no structure element holds is not tagged.
+    fn orphans(&self, scan: &Scan, c: &mut Collected) {
+        if !self.complete {
+            return;
+        }
+        let loose: HashSet<i64> = self.claimed.iter().filter(|(p, _)| p.is_none()).map(|(_, m)| *m).collect();
+        for (p, mcids) in &scan.mcid_text {
+            let mut orphans: Vec<i64> = mcids.keys().copied().filter(|m| !self.claimed.contains(&(Some(*p), *m)) && !loose.contains(m)).collect();
+            orphans.sort_unstable();
+            for m in orphans {
+                let values = vec![("{p}", (p + 1).to_string()), ("{n}", m.to_string())];
+                c.add("01-005", Finding::worded(Some(*p), "Page {p}: marked content {n} (MCID) isn't in the structure tree", values));
+            }
+        }
     }
 
     /// The kids ISO 32000-1 Tables 336 and 337 allow in tables and lists, for `e` opening in
@@ -532,12 +455,27 @@ impl Visitor for Tree<'_> {
             },
             _ => {}
         }
+        // The kids of Ruby and Warichu (ISO 32000-1 §14.8.4.4).
+        match parent_ty {
+            Some(b"Ruby") if !matches!(e.ty.as_slice(), b"RB" | b"RT" | b"RP") => {
+                self.add("09-007", e.index, || structure::finding(e, "not allowed directly in a Ruby"));
+            }
+            Some(b"Warichu") if !matches!(e.ty.as_slice(), b"WT" | b"WP") => {
+                self.add("09-008", e.index, || structure::finding(e, "not allowed directly in a Warichu"));
+            }
+            _ => {}
+        }
+        // A figure's alternate text is its own: one on an element above it doesn't count.
+        if e.kind == Kind::Figure && !e.alt {
+            self.add("13-004", e.index, || structure::finding(e, "no alternate text"));
+        }
         if parent_ty == Some(b"TOC") && !matches!(e.ty.as_slice(), b"TOC" | b"TOCI" | b"Caption") {
             self.add("09-006", e.index, || structure::finding(e, "not allowed directly in a TOC"));
         }
         match e.kind {
             Kind::Heading(_) => self.numbered_heading = true,
-            Kind::Section if parent.map(|p| p.kind) != Some(Kind::Table) => {
+            // A section under a TR or another section is reported as misplaced already.
+            Kind::Section if !matches!(parent.map(|p| p.kind), Some(Kind::Table | Kind::Tr | Kind::Section)) => {
                 self.add("09-004", e.index, || structure::finding(e, "not in a Table"));
             }
             Kind::Table => self.tables.push(Heads { depth: ancestors.len(), headers: false, unscoped: Vec::new(), more: 0 }),
@@ -564,7 +502,7 @@ impl Visitor for Tree<'_> {
         // needs none, and a tag that only holds an annotation (OBJR) is checked under 11-004 and
         // 11-005, with the annotation. Marked content the walk couldn't look at (in another
         // stream, or not found) counts as text without a language.
-        let unread = open.unread || (e.marked && open.told == 0);
+        let unread = open.unread || e.foreign || (e.marked && open.told == 0);
         if !self.doc_lang && !open.lang && (open.unlabelled_text || unread) {
             let what = if e.bad_lang { "its language (Lang) isn't a language tag" } else { "no language (Lang) on it, above it or on the document" };
             self.add("11-001", e.index, || structure::finding(e, what));
@@ -586,6 +524,9 @@ impl Visitor for Tree<'_> {
 
     fn marked_content(&mut self, _open: &[Frame], page: Option<usize>, mcid: i64) {
         let seen = page.and_then(|p| self.scan.mcid_text.get(&p)).and_then(|m| m.get(&mcid)).copied();
+        if self.claimed.len() < MAX_KEPT {
+            self.claimed.insert((page, mcid));
+        }
         if let Some(o) = self.open.last_mut() {
             o.told = o.told.saturating_add(1);
             match seen {
@@ -599,7 +540,7 @@ impl Visitor for Tree<'_> {
         let Some(e) = open.last() else { return };
         if self.owners.len() < MAX_KEPT && !self.owners.contains_key(&obj) {
             let lang = self.open.last().is_some_and(|o| o.lang);
-            self.owners.insert(obj, Owner { ty: e.ty.clone(), alt: e.alt, lang });
+            self.owners.insert(obj, Owner { ty: e.ty.clone(), alt: e.alt_entry, lang });
         }
     }
 }
@@ -616,7 +557,7 @@ fn page_content(doc: &Document, scan: &Scan, c: &mut Collected) {
         c.add("01-004", Finding::worded(Some(*p), pattern, vec![("{p}", (p + 1).to_string()), ("{n}", n.to_string())]));
     }
     let mut reused: Vec<(ObjRef, usize)> =
-        scan.form_uses.iter().filter(|(form, uses)| **uses > 1 && scan.forms_with_mcid.contains(form)).map(|(form, uses)| (*form, *uses)).collect();
+        scan.form_uses.iter().filter(|(form, uses)| **uses > 1 && scan.forms_with_mcid.contains(*form)).map(|(form, uses)| (*form, *uses)).collect();
     reused.sort();
     for (form, uses) in reused {
         let mut f = Finding::worded(None, "A form XObject with marked content (MCIDs) is drawn {n} times", vec![("{n}", uses.to_string())]);
@@ -686,8 +627,10 @@ fn document_objects(doc: &Document, cat: &Dict, c: &mut Collected) {
         }
     }
     embedded_files(doc, cat, c);
-    if xfa_requires_dynamic_render(doc, cat) {
-        c.add("25-001", Finding::plain(None, "The XFA form requires dynamic rendering (dynamicRender)"));
+    match xfa_requires_dynamic_render(doc, cat) {
+        Some(true) => c.add("25-001", Finding::plain(None, "The XFA form requires dynamic rendering (dynamicRender)")),
+        Some(false) => {}
+        None => c.unsure("25-001"),
     }
     if let Some(encrypt) = dict_at(doc, doc.trailer(), b"Encrypt") {
         security(doc, &encrypt, c);
@@ -714,7 +657,7 @@ pub(super) fn security(doc: &Document, encrypt: &Dict, c: &mut Collected) {
     }
 }
 
-/// The embedded files of the EmbeddedFiles name tree: each file specification needs F and UF.
+/// The embedded files of the EmbeddedFiles name tree: each embedded file's specification needs F and UF.
 fn embedded_files(doc: &Document, cat: &Dict, c: &mut Collected) {
     let Some(root) = dict_at(doc, cat, b"Names").and_then(|n| dict_at(doc, &n, b"EmbeddedFiles")) else { return };
     let mut stack = vec![(root, 0usize)];
@@ -723,13 +666,14 @@ fn embedded_files(doc: &Document, cat: &Dict, c: &mut Collected) {
     while let Some((node, depth)) = stack.pop() {
         visited = visited.saturating_add(1);
         if visited > MAX_NAME_NODES {
+            c.unsure("21-001");
             break;
         }
         let names = node.get(b"Names").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default();
         for pair in names.chunks(2) {
             let [key, value] = pair else { continue };
             let Some(spec) = doc.resolve(value).as_dict().cloned() else { continue };
-            if !(spec.contains(b"F") && spec.contains(b"UF")) {
+            if super::annots::file_spec_incomplete(doc, &spec) {
                 let name = doc.resolve(key).as_string().map(|s| s.to_text()).unwrap_or_default();
                 let mut f = Finding::worded(None, "Embedded file \"{}\": its file specification lacks F or UF", vec![("{}", name)]);
                 f.object = value.as_ref();
@@ -737,6 +681,9 @@ fn embedded_files(doc: &Document, cat: &Dict, c: &mut Collected) {
             }
         }
         if depth >= MAX_NAME_DEPTH {
+            if node.contains(b"Kids") {
+                c.unsure("21-001");
+            }
             continue;
         }
         let kids = node.get(b"Kids").map(|o| doc.resolve(o)).and_then(|o| o.as_array().cloned()).unwrap_or_default();

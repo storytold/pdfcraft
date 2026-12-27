@@ -2008,12 +2008,12 @@ fn sentences(source: &str) -> Vec<String> {
 }
 
 /// Every sentence the rules can say is listed in `WORDINGS`, so an interface showing the report in
-/// another language has something to translate. The two rule files hold no prose of their own, so a
+/// another language has something to translate. The rule files hold no prose of their own, so a
 /// literal with a space in it is a sentence a person reads.
 #[test]
 fn wordings_are_complete() {
     let mut missing = Vec::new();
-    for source in [include_str!("content.rs"), include_str!("structure.rs"), include_str!("pdfua/checks.rs")] {
+    for source in [include_str!("content.rs"), include_str!("structure.rs"), include_str!("pdfua/checks.rs"), include_str!("pdfua/annots.rs")] {
         for sentence in sentences(source) {
             if !WORDINGS.contains(&sentence.as_str()) {
                 missing.push(sentence);

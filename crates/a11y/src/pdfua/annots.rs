@@ -24,6 +24,12 @@ fn shows_on(doc: &Document, a: &Dict, crop: [f64; 4]) -> bool {
     left < right && bottom < top && left < crop[2] && right > crop[0] && bottom < crop[3] && top > crop[1]
 }
 
+/// An embedded file's specification (it has /EF) lacks a non-empty F or UF. A specification
+/// without an embedded file is not held to this.
+pub(super) fn file_spec_incomplete(doc: &Document, spec: &Dict) -> bool {
+    spec.contains(b"EF") && !(content::text_of(doc, spec, b"F").is_some() && content::text_of(doc, spec, b"UF").is_some())
+}
+
 /// One annotation, with what a finding about it needs.
 struct Annot<'a> {
     doc: &'a Document,
@@ -73,9 +79,7 @@ impl Annot<'_> {
     }
 
     fn file_attachment(&self, c: &mut Collected) {
-        // An empty F or UF names no file.
-        let names_file = |fs: &Dict, key: &[u8]| content::text_of(self.doc, fs, key).is_some();
-        if dict_at(self.doc, self.dict, b"FS").is_some_and(|fs| !(names_file(&fs, b"F") && names_file(&fs, b"UF"))) {
+        if dict_at(self.doc, self.dict, b"FS").is_some_and(|fs| file_spec_incomplete(self.doc, &fs)) {
             c.add("28-016", self.place("File attachment annotation on page {p}: its file specification lacks F or UF", Vec::new()));
         }
     }
@@ -85,17 +89,16 @@ impl Annot<'_> {
         self.tagged_as(c, "28-010", b"Form", ("Form field on page {p} isn't tagged", Vec::new()));
         // The field is the widget when it has a name, else its parent.
         let field = if self.dict.contains(b"T") { self.obj } else { self.dict.get(b"Parent").and_then(Object::as_ref) };
-        if field.is_some_and(|f| !fields_seen.insert(f)) {
-            return;
-        }
+        let first = field.is_none_or(|f| fields_seen.insert(f));
         let field_dict = field.and_then(|f| self.doc.get(f).as_dict().cloned()).unwrap_or_else(|| self.dict.clone());
         let tooltip = content::text_of(self.doc, &field_dict, b"TU").is_some();
         let name = ("{}", field.map(|f| content::full_name(self.doc, f)).unwrap_or_default());
-        if !tooltip && !self.has_alt() {
-            c.add("28-005", self.place("Field \"{}\" on page {p} has no description (TU), and its tag no alternate text", vec![name.clone()]));
-        }
+        // The language of the description is each widget's own (its tag), the description the field's.
         if tooltip && self.lang_missing() {
-            c.add("11-005", self.place("Field \"{}\" on page {p}: its description has no language (Lang)", vec![name]));
+            c.add("11-005", self.place("Field \"{}\" on page {p}: its description has no language (Lang)", vec![name.clone()]));
+        }
+        if first && !tooltip && !self.has_alt() {
+            c.add("28-005", self.place("Field \"{}\" on page {p} has no description (TU), and its tag no alternate text", vec![name.clone()]));
         }
     }
 
@@ -156,6 +159,7 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], owners: &HashMap<ObjRe
                 a.file_attachment(c);
             }
             match subtype {
+                b"TrapNet" | b"PrinterMark" if hidden => {}
                 b"TrapNet" => c.add("28-007", a.place("Page {p} has a trap network annotation (TrapNet)", Vec::new())),
                 b"PrinterMark" => {
                     if owner.is_some() || dict.contains(b"StructParent") {

@@ -6,7 +6,7 @@ use std::collections::BTreeSet;
 use pdfcraft_cos::{Dict, Object};
 
 use super::checks::{NO_LANGUAGE, security};
-use super::xmp::{dynamic_render_required, xmp_has_language, xmp_value};
+use super::xmp::{config_requires_dynamic_render, declared_in, dynamic_render_required, xmp_has_language, xmp_value};
 use super::*;
 use crate::tests::{pdf, stream};
 
@@ -467,7 +467,7 @@ fn a_file_attachment_names_its_file_in_f_and_uf() {
         objs[DOCUMENT] =
             objs[DOCUMENT].replace("/Obj 11 0 R >> >> ]", "/Obj 11 0 R >> >> << /S /Annot /Pg 3 0 R /K << /Type /OBJR /Obj 15 0 R >> >> ]");
         objs.push(format!(
-            "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /Contents (Data) /StructParent 3 /FS << /Type /Filespec {fs} >> >>"
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /Contents (Data) /StructParent 3 /FS << /Type /Filespec {fs} /EF << /F 16 0 R >> >> >>"
         ));
         failed(&verified(&objs))
     };
@@ -549,7 +549,8 @@ fn annotations_are_tagged_described_and_tab_in_structure_order() {
         "<< /Type /Annot /Subtype /PrinterMark /Rect [0 0 9 9] /StructParent 5 >>".into(),
         "<< /Type /Annot /Subtype /Popup /Rect [0 0 9 9] >>".into(),
         "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /F 2 >>".into(),
-        "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /Contents (Data) /FS << /Type /Filespec /F (a.csv) >> >>".into(),
+        "<< /Type /Annot /Subtype /FileAttachment /Rect [0 0 9 9] /Contents (Data) /FS << /Type /Filespec /F (a.csv) /EF << /F 16 0 R >> >> >>"
+            .into(),
     ]);
     let r = verified(&objs);
     assert_eq!(failed(&r), ids(&["28-002", "28-004", "28-005", "28-007", "28-008", "28-010", "28-011", "28-012", "28-016", "28-017"]));
@@ -608,7 +609,7 @@ fn optional_content_embedded_files_and_xfa() {
     objs.extend([
         "<< /Kids [16 0 R 15 0 R] >>".to_string(),
         "<< /Names [(data.csv) << /Type /Filespec /F (data.csv) /EF << >> >> (ok.csv) << /Type /Filespec /F (ok.csv) /UF (ok.csv) >>] >>".into(),
-        stream("<config><present><pdf><dynamicRender>\n required </dynamicRender></pdf></present></config>"),
+        stream("<config><acrobat><acrobat7><dynamicRender>\n required </dynamicRender></acrobat7></acrobat></config>"),
     ]);
     let r = verified(&objs);
     assert_eq!(failed(&r), ids(&["20-001", "20-002", "20-003", "21-001", "25-001"]));
@@ -748,7 +749,7 @@ fn the_condition_table_is_the_matterhorn_protocol() {
 /// condition marked as checked: the table and the checks can't drift apart.
 #[test]
 fn the_checks_and_the_table_agree() {
-    let source = concat!(include_str!("checks.rs"), include_str!("annots.rs"));
+    let source = concat!(include_str!("checks.rs"), include_str!("annots.rs"), include_str!("roles.rs"));
     // An id is a quoted `NN-NNN`, or one of our own three.
     let mut reported: BTreeSet<&str> = source
         .as_bytes()
@@ -764,4 +765,191 @@ fn the_checks_and_the_table_agree() {
     }
     let checked: BTreeSet<&str> = CONDITIONS.iter().filter(|c| c.checked).map(|c| c.id).collect();
     assert_eq!(reported, checked);
+}
+
+const FIGURE: &str = "<< /S /Figure /Pg 3 0 R /Alt (A red square) /K 1 >>";
+
+#[test]
+fn xmp_part_is_read_under_any_prefix_and_spacing() {
+    let ns = "xmlns:ua=\"http://www.aiim.org/pdfua/ns/id/\"";
+    assert_eq!(declared_in(&format!("<rdf:Description {ns} ua:part=\"2\">")), Some(2));
+    assert_eq!(declared_in(&format!("<rdf:Description {ns}><ua:part>2</ua:part>")), Some(2));
+    assert_eq!(declared_in("<rdf:Description pdfuaid:part = \"1\">"), Some(1));
+    assert_eq!(declared_in("<rdf:Description xmlns:other=\"urn:x\" other:part=\"1\">"), None);
+}
+
+#[test]
+fn a_metadata_language_must_be_a_language_tag() {
+    assert!(xmp_has_language("<rdf:li xml:lang=\"en-CA\">a</rdf:li>"));
+    assert!(!xmp_has_language("<rdf:li xml:lang=\"x-default\">a</rdf:li>"));
+    assert!(!xmp_has_language("<rdf:li xml:lang=\"not a tag!\">a</rdf:li>"));
+    assert!(xmp_has_language("<rdf:li xml:lang = 'fr'>a</rdf:li>"));
+}
+
+#[test]
+fn dynamic_render_counts_only_in_the_acrobat7_config() {
+    let on = "<dynamicRender>required</dynamicRender>";
+    assert!(config_requires_dynamic_render(&format!("<config><acrobat><acrobat7>{on}</acrobat7></acrobat></config>")));
+    assert!(!config_requires_dynamic_render(&format!("<datasets>{on}</datasets>")));
+    assert!(!config_requires_dynamic_render(&format!("<config><present>{on}</present></config>")));
+    assert!(!config_requires_dynamic_render(&format!("<config><acrobat><acrobat7><!-- {on} --></acrobat7></acrobat></config>")));
+}
+
+#[test]
+fn an_unreadable_xfa_packet_leaves_the_condition_undecided() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Metadata 9 0 R", "/Metadata 9 0 R /AcroForm << /Fields [] /XFA [(config) 15 0 R] >>");
+    objs.push("<< /Filter /NoSuchFilter /Length 4 >>\nstream\nzzzz\nendstream".into());
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "25-001"), Outcome::NotChecked);
+    assert!(failed(&r).is_empty());
+}
+
+#[test]
+fn a_file_specification_without_an_embedded_file_is_not_held_to_f_and_uf() {
+    let mut objs = ua();
+    let attach = |fs: &str| format!("<< /Type /Annot /Subtype /FileAttachment /Rect [20 90 40 110] /Contents (x) /StructParent 3 /FS {fs} >>");
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    add_kid(&mut objs, "<< /S /Annot /Pg 3 0 R /K << /Type /OBJR /Obj 15 0 R >> >>");
+    objs.push(attach("<< /Type /Filespec /F (a.txt) >>"));
+    assert!(!failed(&verified(&objs)).contains("28-016"));
+    objs[14] = attach("<< /Type /Filespec /F (a.txt) /EF << /F 16 0 R >> >>");
+    assert!(failed(&verified(&objs)).contains("28-016"));
+    objs[14] = attach("<< /Type /Filespec /F (a.txt) /UF () /EF << /F 16 0 R >> >>");
+    assert!(failed(&verified(&objs)).contains("28-016"), "an empty UF names no file");
+}
+
+#[test]
+fn a_hidden_trap_network_is_not_reported() {
+    let mut objs = ua();
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    objs.push("<< /Type /Annot /Subtype /TrapNet /Rect [20 90 40 110] /F 2 >>".into());
+    assert!(!failed(&verified(&objs)).contains("28-007"));
+    objs[14] = "<< /Type /Annot /Subtype /TrapNet /Rect [20 90 40 110] >>".into();
+    assert!(failed(&verified(&objs)).contains("28-007"));
+}
+
+#[test]
+fn each_widget_of_a_field_needs_a_language_for_its_description() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    // The first widget's tag has a language; the second's has none.
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /Form /Pg 3 0 R", "<< /S /Form /Lang (en) /Pg 3 0 R");
+    add_kid(&mut objs, "<< /S /Form /Pg 3 0 R /K << /Type /OBJR /Obj 15 0 R >> >>");
+    objs.push("<< /Type /Annot /Subtype /Widget /Parent 11 0 R /Rect [20 90 40 110] /StructParent 3 >>".into());
+    assert!(failed(&verified(&objs)).contains("11-005"));
+}
+
+/// Append a kid to the Document element of `ua()`.
+fn add_kid(objs: &mut [String], kid: &str) {
+    let head = objs[DOCUMENT].trim_end_matches("] >>").to_string();
+    objs[DOCUMENT] = format!("{head} {kid} ] >>");
+}
+
+#[test]
+fn a_figures_alternate_text_must_be_its_own() {
+    let mut objs = ua();
+    objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, "<< /S /Sect /Alt (A section) /K [ << /S /Figure /Pg 3 0 R /K 1 >> ] >>");
+    assert!(failed(&verified(&objs)).contains("13-004"), "an ancestor's alternate text isn't the figure's");
+}
+
+#[test]
+fn ruby_and_warichu_take_only_their_own_parts() {
+    let mut objs = ua();
+    objs[DOCUMENT] =
+        objs[DOCUMENT].replace(FIGURE, &format!("{FIGURE} << /S /Ruby /K [ << /S /RB >> << /S /RT >> ] >> << /S /Warichu /K [ << /S /WT >> ] >>"));
+    assert!(failed(&verified(&objs)).is_empty());
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /RT >>", "<< /S /P >>").replace("<< /S /WT >>", "<< /S /P >>");
+    let r = verified(&objs);
+    assert!(failed(&r).is_superset(&ids(&["09-007", "09-008"])), "{:?}", failed(&r));
+}
+
+#[test]
+fn class_supplied_table_attributes_count() {
+    let mut objs = ua();
+    objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R /ClassMap << /Hdr << /O /Table /Scope /Column >> >> >>".into();
+    objs[DOCUMENT] = objs[DOCUMENT].replace("/TH /A << /O /Table /Scope /Column >> /K 2", "/TH /C /Hdr /K 2");
+    let r = verified(&objs);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
+    objs[TREE_ROOT] = "<< /Type /StructTreeRoot /K 7 0 R >>".into();
+    assert!(!failed(&verified(&objs)).is_empty(), "the class is what supplies the scope");
+}
+
+#[test]
+fn marked_content_no_element_holds_is_not_tagged() {
+    let mut objs = ua();
+    objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, "");
+    let r = verified(&objs);
+    assert!(failed(&r).contains("01-005"));
+    assert!(messages(&r, "01-005")[0].contains("marked content 1"));
+}
+
+#[test]
+fn a_section_under_a_row_is_reported_once() {
+    let mut objs = ua();
+    objs[DOCUMENT] = objs[DOCUMENT].replace("<< /S /TD /K 3 >>", "<< /S /TD /K 3 >> << /S /TBody >>");
+    let r = verified(&objs);
+    assert_eq!(messages(&r, "09-004").len(), 1, "{:?}", messages(&r, "09-004"));
+}
+
+#[test]
+fn content_that_was_not_all_read_is_not_a_pass() {
+    let mut objs = ua();
+    let ops = format!("{PAGE_OPS} {}", "/Fm Do ".repeat(50_100));
+    objs[CONTENT] = stream(&ops);
+    objs[PAGE] = objs[PAGE].replace("/XObject << /Im 12 0 R >>", "/XObject << /Im 12 0 R /Fm 15 0 R >>");
+    objs.push("<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Length 1 >>\nstream\n \nendstream".into());
+    let r = verified(&objs);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
+    assert_eq!(outcome(&r, "01-003"), Outcome::NotChecked);
+    assert_eq!(outcome(&r, "31-009"), Outcome::NotChecked);
+}
+
+#[test]
+fn a_structure_tree_cut_short_is_not_a_pass() {
+    let mut objs = ua();
+    add_kid(&mut objs, "15 0 R");
+    for i in 0..300 {
+        objs.push(format!("<< /S /Sect /K [{} 0 R] >>", 16 + i));
+    }
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "13-004"), Outcome::NotChecked);
+}
+
+#[test]
+fn the_declared_part_is_read_within_limits() {
+    assert_eq!(declared_part(&pdf(&ua(), "/Info 8 0 R")), Some(1));
+}
+
+#[test]
+fn an_annotations_tag_needs_alt_not_just_actual_text() {
+    let mut objs = ua();
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    add_kid(&mut objs, "<< /S /Annot /Pg 3 0 R /ActualText (note) /K << /Type /OBJR /Obj 15 0 R >> >>");
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [20 90 40 110] /StructParent 3 >>".into());
+    assert!(failed(&verified(&objs)).contains("28-004"), "actual text doesn't describe an annotation");
+    objs[DOCUMENT] = objs[DOCUMENT].replace("/ActualText (note)", "/Alt (note)");
+    assert!(!failed(&verified(&objs)).contains("28-004"));
+}
+
+#[test]
+fn a_long_role_chain_still_reaches_figure() {
+    let mut objs = ua();
+    objs[TREE_ROOT] = {
+        let map: String = (0..20).map(|i| format!("/T{i} /T{}", i + 1)).collect::<Vec<_>>().join(" ") + " /T20 /Figure";
+        format!("<< /Type /StructTreeRoot /K 7 0 R /RoleMap << {map} >> >>")
+    };
+    objs[DOCUMENT] = objs[DOCUMENT].replace(FIGURE, "<< /S /T0 /Pg 3 0 R /K 1 >>");
+    assert!(failed(&verified(&objs)).contains("13-004"));
+}
+
+#[test]
+fn content_in_another_stream_counts_as_text_without_a_language() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /H1 /Pg 3 0 R", "<< /S /H1 /Lang (en) /Pg 3 0 R", 1);
+    add_kid(&mut objs, "<< /S /P /Pg 3 0 R /K [ 1 << /Type /MCR /Stm 15 0 R /MCID 0 >> ] >>");
+    objs.push(stream("BT ET"));
+    assert!(without_language(&objs).contains(&"P".to_string()));
 }

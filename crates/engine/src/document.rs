@@ -309,6 +309,11 @@ impl Document {
         self.editor.as_ref().map(|e| a11y::pdfua::verify(&e.cos, part))
     }
 
+    /// The PDF/UA part the metadata declares, if any.
+    pub fn pdfua_declared_part(&self) -> Option<u8> {
+        self.editor.as_ref().and_then(|e| a11y::pdfua::declared_part(&e.cos))
+    }
+
     /// A script of this XFA form ran past its time limit and was abandoned, so the form's
     /// scripts no longer run in this document (reopening it runs them again). The script's
     /// error is in the JavaScript output; this is the state, for a viewer to show.

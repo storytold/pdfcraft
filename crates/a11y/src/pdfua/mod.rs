@@ -20,9 +20,10 @@
 mod annots;
 mod checks;
 mod conditions;
+mod roles;
 mod xmp;
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::Document;
 
@@ -205,6 +206,8 @@ impl UaReport {
 #[derive(Default)]
 struct Collected {
     by_id: HashMap<&'static str, (Vec<Finding>, usize)>,
+    /// Conditions whose evidence was not all read.
+    unsure: HashSet<&'static str>,
 }
 
 impl Collected {
@@ -248,9 +251,24 @@ impl Collected {
         kept
     }
 
+    /// Part of what decides `id` was not read, so a clean result is not a pass.
+    fn unsure(&mut self, id: &'static str) {
+        self.unsure.insert(id);
+    }
+
+    fn is_unsure(&self, id: &str) -> bool {
+        self.unsure.contains(id)
+    }
+
     fn failed(&self, id: &str) -> bool {
         self.by_id.get(id).is_some_and(|(_, total)| *total > 0)
     }
+}
+
+/// The PDF/UA part the document's metadata declares, read within the verifier's limits.
+pub fn declared_part(doc: &Document) -> Option<u8> {
+    let cat = crate::content::catalog(doc);
+    xmp::metadata(doc, &cat).as_deref().and_then(xmp::declared_in)
 }
 
 /// Verify `doc` against `part` of PDF/UA.
@@ -265,6 +283,7 @@ pub fn verify(doc: &Document, part: Part) -> UaReport {
                 How::Human => Outcome::Manual,
                 How::Machine if !condition.checked_for(part) => Outcome::NotChecked,
                 How::Machine if c.failed(condition.id) => Outcome::Failed,
+                How::Machine if c.is_unsure(condition.id) => Outcome::NotChecked,
                 How::Machine => Outcome::Passed,
             };
             let findings = if outcome == Outcome::Failed { c.take(condition.id) } else { Vec::new() };

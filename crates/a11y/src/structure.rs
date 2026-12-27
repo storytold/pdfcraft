@@ -17,6 +17,7 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
 use crate::content;
+pub(crate) use crate::structure_types::{Kind, is_standard, is_standard_1_7, kind_of};
 use crate::{Finding, MAX_FINDINGS, Rule};
 
 /// Why a table's rows are irregular; `{min}` and `{max}` are the narrowest and widest row.
@@ -27,73 +28,14 @@ const IRREGULAR: &str = "rows have between {min} and {max} columns";
 pub(crate) const FIRST_HEADING: &str = "the first heading is an H{n}; headings should not skip levels";
 pub(crate) const SKIPPED_HEADING: &str = "H{n} follows an H{d}; headings should not skip levels";
 
-/// Standard structure types (PDF 1.7 and 2.0); anything else goes through the role map.
-const STANDARD: &[&[u8]] = &[
-    b"Document",
-    b"DocumentFragment",
-    b"Part",
-    b"Art",
-    b"Sect",
-    b"Div",
-    b"BlockQuote",
-    b"Caption",
-    b"TOC",
-    b"TOCI",
-    b"Index",
-    b"NonStruct",
-    b"Private",
-    b"Aside",
-    b"Title",
-    b"FENote",
-    b"P",
-    b"H",
-    b"H1",
-    b"H2",
-    b"H3",
-    b"H4",
-    b"H5",
-    b"H6",
-    b"L",
-    b"LI",
-    b"Lbl",
-    b"LBody",
-    b"Table",
-    b"TR",
-    b"TH",
-    b"TD",
-    b"THead",
-    b"TBody",
-    b"TFoot",
-    b"Span",
-    b"Quote",
-    b"Note",
-    b"Reference",
-    b"BibEntry",
-    b"Code",
-    b"Link",
-    b"Annot",
-    b"Ruby",
-    b"RB",
-    b"RT",
-    b"RP",
-    b"Warichu",
-    b"WT",
-    b"WP",
-    b"Figure",
-    b"Formula",
-    b"Form",
-    b"Sub",
-    b"Em",
-    b"Strong",
-    b"Artifact",
-];
-
-pub(crate) fn is_standard(t: &[u8]) -> bool {
-    STANDARD.contains(&t)
-}
-
 /// Structure nested deeper than this is not read (a guard against absurd trees).
 const MAX_DEPTH: usize = 256;
+
+/// Classes of one element read at most.
+const MAX_CLASSES: usize = 16;
+
+/// Role map entries followed at most to find a standard type.
+const MAX_ROLE_STEPS: usize = 256;
 
 /// A span (ColSpan or RowSpan) counts as at most this many columns or rows.
 const MAX_SPAN: usize = 10_000;
@@ -115,47 +57,6 @@ const RULES: [Rule; 13] = [
     Rule::HeadingNesting,
 ];
 
-/// The standard types the rules tell apart. Any other type is `Other`.
-#[derive(Clone, Copy, Debug, PartialEq, Eq)]
-pub(crate) enum Kind {
-    Figure,
-    Formula,
-    Table,
-    /// THead, TBody or TFoot.
-    Section,
-    Tr,
-    Th,
-    Td,
-    L,
-    Li,
-    Lbl,
-    LBody,
-    /// TOCI, BibEntry, Note or FENote: places where a label may sit outside a list item.
-    NoteOrToc,
-    /// H1 to H6.
-    Heading(u8),
-    Other,
-}
-
-fn kind_of(ty: &[u8]) -> Kind {
-    match ty {
-        b"Figure" => Kind::Figure,
-        b"Formula" => Kind::Formula,
-        b"Table" => Kind::Table,
-        b"THead" | b"TBody" | b"TFoot" => Kind::Section,
-        b"TR" => Kind::Tr,
-        b"TH" => Kind::Th,
-        b"TD" => Kind::Td,
-        b"L" => Kind::L,
-        b"LI" => Kind::Li,
-        b"Lbl" => Kind::Lbl,
-        b"LBody" => Kind::LBody,
-        b"TOCI" | b"BibEntry" | b"Note" | b"FENote" => Kind::NoteOrToc,
-        [b'H', d @ b'1'..=b'6'] => Kind::Heading(d - b'0'),
-        _ => Kind::Other,
-    }
-}
-
 /// An element while it is open. What only becomes known later (its content, what lies below it)
 /// is filled in as the walk goes on.
 #[derive(Debug)]
@@ -173,6 +74,8 @@ pub(crate) struct Frame {
     pub(crate) page: Option<usize>,
     /// Has /Alt or /ActualText.
     pub(crate) alt: bool,
+    /// Has /Alt itself.
+    pub(crate) alt_entry: bool,
     /// An element above it has alternate text.
     alt_above: bool,
     /// Has /E, the expansion of an abbreviation.
@@ -196,6 +99,8 @@ pub(crate) struct Frame {
     /// Marked content (an MCID or an MCR) directly under it: page content, which an object
     /// reference alone isn't.
     pub(crate) marked: bool,
+    /// Marked content of another stream (an MCR with /Stm) directly under it: not read.
+    pub(crate) foreign: bool,
     /// An annotation (OBJR) directly under it.
     annot: bool,
     /// Content, or an annotation, under it: set as its children close.
@@ -251,16 +156,25 @@ pub(crate) fn role_map(doc: &Document) -> Dict {
 
 /// Walks the structure tree in document order, telling `v` about each element.
 pub(crate) fn walk<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V) {
-    let Some(root) = struct_root(doc) else { return };
+    walk_with(doc, pages, v, is_standard);
+}
+
+/// [`walk`], with `standard` telling which types need no role map. Returns false when structure
+/// nested deeper than the walk reads was left unread.
+pub(crate) fn walk_with<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V, standard: fn(&[u8]) -> bool) -> bool {
+    let Some(root) = struct_root(doc) else { return true };
     let role_map = role_map(doc);
+    let class_map = root.as_dict().and_then(|d| d.get(b"ClassMap")).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default();
     let page_index: HashMap<ObjRef, usize> = pages.iter().enumerate().map(|(i, p)| (p.obj, i)).collect();
-    let mut w = Walker { doc, role_map, page_index, seen: HashSet::new(), frames: Vec::new(), tasks: Vec::new(), opened: 0 };
+    let mut w =
+        Walker { doc, role_map, class_map, standard, cut: false, page_index, seen: HashSet::new(), frames: Vec::new(), tasks: Vec::new(), opened: 0 };
     if root.as_dict().is_some_and(|d| d.contains(b"K")) {
         w.tasks.push(Task::Node { loc: Loc { owner: root, path: vec![Step::K] }, depth: 0, page: None });
     }
     while let Some(task) = w.tasks.pop() {
         w.step(task, v);
     }
+    !w.cut
 }
 
 /// Where a value sits: the object `owner`, reached through `path`. A location holds its owner
@@ -311,6 +225,11 @@ enum Task {
 struct Walker<'a> {
     doc: &'a Document,
     role_map: Dict,
+    /// The root's /ClassMap: attribute classes by name.
+    class_map: Dict,
+    standard: fn(&[u8]) -> bool,
+    /// Structure below `MAX_DEPTH` was left unread.
+    cut: bool,
     page_index: HashMap<ObjRef, usize>,
     /// Indirect kids already read. A kid reached again (a shared kid, or a cycle) is skipped, so a
     /// kid counts once, where it first appears.
@@ -341,6 +260,7 @@ impl Walker<'_> {
     /// dictionary can open an element.
     fn node<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, v: &mut V) {
         if depth > MAX_DEPTH {
+            self.cut = true;
             return;
         }
         let Some(value) = loc.value() else { return };
@@ -377,9 +297,11 @@ impl Walker<'_> {
             Some(b"MCR") => {
                 self.mark_content(true);
                 let mcid = d.get(b"MCID").map(|m| self.doc.resolve(m)).and_then(|m| m.as_int());
-                if let Some(mcid) = mcid
-                    && !d.contains(b"Stm")
-                {
+                if d.contains(b"Stm") {
+                    if let Some(parent) = self.frames.last_mut() {
+                        parent.foreign = true;
+                    }
+                } else if let Some(mcid) = mcid {
                     v.marked_content(&self.frames, self.page_of(d).or(page), mcid);
                 }
                 return;
@@ -400,7 +322,8 @@ impl Walker<'_> {
         }
         let Some(s) = d.name(b"S") else { return };
         let page = self.page_of(d).or(page);
-        let alt = self.has_text(d, b"Alt") || self.has_text(d, b"ActualText");
+        let alt_entry = self.has_text(d, b"Alt");
+        let alt = alt_entry || self.has_text(d, b"ActualText");
         let lang = content::text_of(self.doc, d, b"Lang").map(|l| content::is_language_tag(&l));
         let ty = self.standard(s);
         let kind = kind_of(&ty);
@@ -418,6 +341,7 @@ impl Walker<'_> {
             index: self.opened,
             page,
             alt,
+            alt_entry,
             alt_above: self.frames.last().is_some_and(|p| p.alt || p.alt_above),
             expansion: self.has_text(d, b"E"),
             lang: lang == Some(true),
@@ -430,6 +354,7 @@ impl Walker<'_> {
             row_span: span(&attrs, b"RowSpan"),
             content: false,
             marked: false,
+            foreign: false,
             annot: false,
             sub_content: false,
             sub_annot: false,
@@ -475,8 +400,8 @@ impl Walker<'_> {
     /// The standard type of `ty`, following the role map (a bounded number of steps).
     fn standard(&self, ty: &[u8]) -> Vec<u8> {
         let mut t = ty.to_vec();
-        for _ in 0..12 {
-            if STANDARD.contains(&t.as_slice()) {
+        for _ in 0..MAX_ROLE_STEPS {
+            if (self.standard)(&t) {
                 return t;
             }
             match self.role_map.get(&t).map(|o| self.doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec)) {
@@ -487,12 +412,31 @@ impl Walker<'_> {
         t
     }
 
-    /// The attribute dictionaries of an element: the dictionaries its /A entry holds, one or an array.
+    /// The attribute dictionaries of an element: those its /A entry holds, then those of the
+    /// classes its /C names (ISO 32000-1 §14.7.5), so a direct attribute wins.
     fn attr_dicts(&self, d: &Dict) -> Vec<Arc<Object>> {
-        let Some(a) = d.get(b"A").map(|o| self.doc.resolve(o)) else { return Vec::new() };
+        let mut held = self.dicts_in(d.get(b"A"));
+        let classes = match d.get(b"C").map(|o| self.doc.resolve(o)) {
+            Some(c) => match &*c {
+                Object::Array(items) => items.iter().map(|x| self.doc.resolve(x)).collect(),
+                _ => vec![c.clone()],
+            },
+            None => Vec::new(),
+        };
+        for class in classes.iter().take(MAX_CLASSES) {
+            if let Some(name) = class.as_name() {
+                held.extend(self.dicts_in(self.class_map.get(name)));
+            }
+        }
+        held
+    }
+
+    /// The dictionaries `o` is, or holds when it is an array.
+    fn dicts_in(&self, o: Option<&Object>) -> Vec<Arc<Object>> {
+        let Some(a) = o.map(|o| self.doc.resolve(o)) else { return Vec::new() };
         let held: Vec<Arc<Object>> = match &*a {
             Object::Array(items) => items.iter().map(|x| self.doc.resolve(x)).collect(),
-            other => vec![self.doc.resolve(other)],
+            _ => vec![a.clone()],
         };
         held.into_iter().filter(|x| x.as_dict().is_some()).collect()
     }

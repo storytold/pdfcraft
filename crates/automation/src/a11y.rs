@@ -309,7 +309,7 @@ impl Automation {
         use pdfcraft_engine::a11y::pdfua::{Condition, Outcome, Part};
         let doc = self.doc(a)?;
         let part = match a.opt_int("part")? {
-            None => Part::for_declared(doc.standards().pdfua),
+            None => Part::for_declared(doc.pdfua_declared_part()),
             Some(n) => {
                 u8::try_from(n).ok().and_then(Part::from_number).ok_or_else(|| ToolError::InvalidArgs(format!("part must be 1 or 2, not {n}")))?
             }

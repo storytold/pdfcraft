@@ -25,6 +25,7 @@ mod layout_table;
 pub mod pdfua;
 mod report;
 mod structure;
+mod structure_types;
 mod tags;
 mod untagged;
 mod untagged_wraps;
@@ -580,6 +581,9 @@ pub const WORDINGS: &[&str] = &[
     "{ty} element: {what}",
     "{ty} element on page {p}: {what}",
     "no alternate text",
+    "not allowed directly in a Ruby",
+    "not allowed directly in a Warichu",
+    "Page {p}: marked content {n} (MCID) isn't in the structure tree",
     "its alternate text is inside another element's and will never be read",
     "alternate text on an element with no page content",
     "alternate text hides an annotation inside it",
