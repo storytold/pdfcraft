@@ -399,10 +399,19 @@ impl PageText {
                     if !mark {
                         break;
                     }
+                    if distance > MAX_MARKS && i.checked_add_signed(step).and_then(|j| self.line_of.get(j)) == Some(&line) {
+                        return None;
+                    }
                 }
-                centres
+                Some(centres)
             };
-            let outside = [neighbours(first, -1), neighbours(end - 1, 1)];
+            let (Some(before), Some(after)) = (neighbours(first, -1), neighbours(end - 1, 1)) else {
+                // The next letter could be anywhere inside a merged box. Keep the
+                // original boxes for this run instead of scanning an unbounded tail.
+                out.extend(self.glyphs[first..end].iter().map(|g| g.rect));
+                continue;
+            };
+            let outside = [before, after];
             let mut rect = start.rect;
             for g in rest {
                 let mut joined = rect;

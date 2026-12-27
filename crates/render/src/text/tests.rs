@@ -2590,6 +2590,17 @@ fn highlights_do_not_bridge_letters_past_a_hebrew_point() {
 }
 
 #[test]
+fn highlights_do_not_bridge_a_letter_beyond_the_mark_scan() {
+    let mut glyphs = vec![g("1", 0.0, 10.0, 6.0), g("א", 18.0, 10.0, 24.0)];
+    glyphs.extend(std::iter::repeat_n(g("\u{5b8}", 21.0, 10.0, 21.0), 9));
+    glyphs.push(g("ט", 12.0, 10.0, 18.0));
+    let n = glyphs.len();
+    let text = PageText { glyphs, line_of: vec![0; n], space_before: vec![false; n], truncated: false };
+    assert_eq!(text.line_rects(0..2), [text.glyphs[0].rect, text.glyphs[1].rect]);
+    assert_eq!(text.line_rects(0..n).len(), 1);
+}
+
+#[test]
 fn highlights_do_not_bridge_a_base_letter_when_its_point_is_above_the_line() {
     // At the other end of a match, a raised Arabic mark can sit outside the
     // highlight's vertical bounds. Its base still lies between the two words.
