@@ -103,7 +103,8 @@ fn a_revision_that_does_not_open_is_counted_not_guessed() {
         if calls == 1 { None } else { open(b) }
     });
     assert_eq!((found.revisions, found.unreadable_revisions), (2, 1));
-    assert!(found.stored.is_empty(), "the unopened revision's fields are unknown, not assumed");
+    // The newest revision is read first and does not open; the older one is read and stands.
+    assert_eq!(found.stored.iter().map(|s| s.revision).collect::<Vec<_>>(), [0], "the unopened revision's fields are unknown, not assumed");
     // An end past the file's own length is counted too.
     let past = scan_stored_password_values(&file, &[file.len() + 10], open);
     assert_eq!((past.revisions, past.unreadable_revisions), (1, 1));
