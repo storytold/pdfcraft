@@ -120,6 +120,13 @@ fn an_ink_selected_but_never_painted_counts_as_converted_because_its_colour_sett
 }
 
 #[test]
+fn a_stroke_space_selected_alone_counts_its_ink_too() {
+    let mut doc = page(GOLD_SPACE, "/G CS", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned()], "{done:?}");
+}
+
+#[test]
 fn a_devicen_that_also_names_a_spot_not_chosen_is_left_and_reported() {
     let more = ["<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>stream:{ 0 0 }"];
     let mut doc = page("/ColorSpace << /N [/DeviceN [/Gold /Silver] /DeviceCMYK 6 0 R] >>", "/N cs 0.5 0.5 scn 0 0 10 10 re f", &more);
