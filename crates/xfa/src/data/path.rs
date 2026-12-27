@@ -1,6 +1,6 @@
 use super::{DataNode, DataPath, Field, MAX_DEPTH, MAX_NODES, Node, SomIndices, Template, XFA_DATA_NS};
 
-fn to_node(n: roxmltree::Node, depth: usize) -> DataNode {
+fn to_node(n: crate::xml::Node, depth: usize) -> DataNode {
     let name = n.tag_name().name().to_string();
     let children: Vec<DataNode> =
         if depth < MAX_DEPTH { n.children().filter(|c| c.is_element()).map(|c| to_node(c, depth + 1)).collect() } else { Vec::new() };
@@ -17,8 +17,8 @@ pub fn parse_datasets(xdp: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(xdp) > crate::MAX_XML_DEPTH {
         return None;
     }
-    let opts = roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
-    let doc = roxmltree::Document::parse_with_options(xdp, opts).ok()?;
+    let opts = crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
+    let doc = crate::xml::Document::parse_with_options(xdp, opts).ok()?;
     let datasets = doc.descendants().find(|n| n.is_element() && n.tag_name().name() == "datasets")?;
     let data = datasets.children().find(|n| n.is_element() && n.tag_name().name() == "data")?;
     Some(to_node(data, 0))
@@ -33,16 +33,16 @@ pub(super) fn parse_datasets_packet(text: &str) -> Option<DataNode> {
     if crate::xml_nesting_depth(text) > crate::MAX_XML_DEPTH {
         return None;
     }
-    let opts = || roxmltree::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES, ..Default::default() };
+    let opts = || crate::xml::ParsingOptions { allow_dtd: false, nodes_limit: MAX_NODES };
     let wrapped;
-    let doc = match roxmltree::Document::parse_with_options(text, opts()) {
+    let doc = match crate::xml::Document::parse_with_options(text, opts()) {
         Ok(d) => d,
         Err(_) => {
             wrapped = format!("{}{text}{}", super::merge::WRAP_OPEN, super::merge::WRAP_CLOSE);
-            roxmltree::Document::parse_with_options(&wrapped, opts()).ok()?
+            crate::xml::Document::parse_with_options(&wrapped, opts()).ok()?
         }
     };
-    let is = |n: &roxmltree::Node, name: &str| n.is_element() && n.tag_name().name() == name;
+    let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name;
     let datasets = doc
         .descendants()
         .find(|n| is(n, "datasets") && n.tag_name().namespace() == Some(super::XFA_DATA_NS))
@@ -221,12 +221,17 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     named_at(children, last, *last_index, 0)
 }
 
-/// Every field with an `id`, with the SOM path the layout gives it: the root subform's
-/// fields under the root, a page area's under the area (as master pages lay them out), each
-/// named object adding its name and its number among its siblings (repeating subforms as their
-/// first instance). Bounded by [`MAX_DEPTH`].
+/// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.
 pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
-    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(&'a str, String, &'a Field)>, depth: usize) {
+    fields_with_som(tpl).into_iter().filter_map(|(som, f)| Some((f.common.id.as_deref()?, som, f))).collect()
+}
+
+/// Every field, with the SOM path the layout gives it: the root subform's fields under the
+/// root, a page area's under the area (as master pages lay them out), each named object adding
+/// its name and its number among its siblings (repeating subforms as their first instance).
+/// Bounded by [`MAX_DEPTH`].
+pub(crate) fn fields_with_som(tpl: &Template) -> Vec<(String, &Field)> {
+    fn walk<'a>(nodes: &'a [Node], som: &str, out: &mut Vec<(String, &'a Field)>, depth: usize) {
         if depth > MAX_DEPTH {
             return;
         }
@@ -238,11 +243,7 @@ pub(crate) fn fields_with_ids(tpl: &Template) -> Vec<(&str, String, &Field)> {
                 None => som.to_string(),
             };
             match n {
-                Node::Field(f) => {
-                    if let Some(id) = &f.common.id {
-                        out.push((id.as_str(), here, f));
-                    }
-                }
+                Node::Field(f) => out.push((here, f)),
                 Node::Subform(s) => {
                     walk(&s.children, &here, out, depth + 1);
                     if let Some(ps) = &s.page_set {

@@ -14,7 +14,7 @@ use std::sync::Mutex;
 use std::sync::atomic::{AtomicU8, Ordering};
 use std::time::{Duration, Instant};
 
-use super::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word};
+use super::{Line, OcrError, OcrImage, RecognizeOptions, Recognizer, Word, WordDirection};
 
 /// How long one recognition may run before the process is killed.
 const TIMEOUT: Duration = Duration::from_secs(120);
@@ -65,6 +65,58 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
 pub fn language_code(code: &str) -> &'static str {
     let c = code.trim().to_ascii_lowercase();
     LANGUAGE_CODES.iter().find(|(k, _)| *k == c).map(|(_, v)| *v).unwrap_or("eng")
+}
+
+/// Whether Tesseract reads every code of a settings language as it is named: each code, of a
+/// set or alone, is allow-listed, none falling back to English.
+#[must_use]
+pub fn reads_language(language: &str) -> bool {
+    if crate::languages::is_set(language) {
+        return language_arg(language).is_ok();
+    }
+    let c = language.trim().to_ascii_lowercase();
+    LANGUAGE_CODES.iter().any(|(k, _)| *k == c)
+}
+
+/// The `-l` value for a settings language. One code maps as [`language_code`] does. A set
+/// (`en+fr`, see [`crate::languages`]) maps every code, refuses one that is not allow-listed
+/// rather than reading without it, and joins the Tesseract codes with `+`.
+///
+/// # Errors
+///
+/// [`OcrError::Recognize`] for a malformed set or a code not in [`LANGUAGE_CODES`].
+pub fn language_arg(language: &str) -> Result<String, OcrError> {
+    if !crate::languages::is_set(language) {
+        return Ok(language_code(language).to_string());
+    }
+    let mut out: Vec<&str> = Vec::new();
+    for code in crate::languages::parse_set(language).map_err(OcrError::Recognize)? {
+        let Some((_, tess)) = LANGUAGE_CODES.iter().find(|(k, _)| *k == code) else {
+            let known: Vec<&str> = LANGUAGE_CODES.iter().map(|(k, _)| *k).collect();
+            return Err(OcrError::Recognize(format!("Tesseract does not read language {code:?} here (it reads {})", known.join(", "))));
+        };
+        if !out.contains(tess) {
+            out.push(tess);
+        }
+    }
+    Ok(out.join("+"))
+}
+
+/// The packs in a `-l` value that `installed` (the program's languages) lacks. An installed
+/// code counts as its pack whether it is the pack name (`eng`) or a settings code that maps to
+/// it (`en`), so the check holds whichever form [`Recognizer::languages`] reports. Tesseract
+/// given a set with a pack missing reads with the rest, so a set is run only when this is empty.
+pub fn missing_packs(arg: &str, installed: &[(String, String)]) -> Vec<String> {
+    let has = |pack: &str| installed.iter().any(|(have, _)| have == pack || LANGUAGE_CODES.iter().any(|(k, v)| k == have && *v == pack));
+    arg.split('+').filter(|pack| !has(pack)).map(str::to_string).collect()
+}
+
+/// The packs in a `-l` value that a run's `stderr` says did not load: a pack `--list-langs`
+/// reports can still be unreadable, and Tesseract then reads with the rest and exits normally.
+/// Packs it tries on its own account (one pack naming another) are not counted.
+fn unloaded_packs(arg: &str, stderr: &str) -> Vec<String> {
+    let failed = |pack: &str| stderr.lines().any(|l| l.contains("Failed loading language") && l.contains(&format!("'{pack}'")));
+    arg.split('+').filter(|pack| failed(pack)).map(str::to_string).collect()
 }
 
 /// The user-configured program location, when valid: `$PDFCRAFT_TESSERACT` (a user
@@ -164,9 +216,10 @@ struct TsvRow<'a> {
 }
 
 /// Parse one TSV row; `None` for anything unreadable (short rows, non-numeric fields), which
-/// is skipped rather than trusted. A row with non-finite numbers or a negative width or height
-/// is not a word either: geometry like that is output corruption, and trusting it puts NaN
-/// into word boxes and on to the page.
+/// is skipped rather than trusted. A row with non-finite numbers, a negative width or height,
+/// or a right or bottom edge that overflows is not a word either: geometry like that is output
+/// corruption, and trusting it puts NaN or infinity into word boxes, on to the page and into
+/// the direction its neighbours are read in.
 fn tsv_row(row: &str) -> Option<TsvRow<'_>> {
     let c: Vec<&str> = row.split('\t').collect();
     if c.len() < 12 {
@@ -180,6 +233,9 @@ fn tsv_row(row: &str) -> Option<TsvRow<'_>> {
     }
     if width < 0.0 || height < 0.0 {
         return None; // a word box has a non-negative size
+    }
+    if !(left + width).is_finite() || !(top + height).is_finite() {
+        return None; // finite numbers whose right or bottom edge is not
     }
     Some(TsvRow { level: c[0], block, par, line, left, top, width, height, conf, text: c[11] })
 }
@@ -196,6 +252,8 @@ pub fn parse_tsv(tsv: &str) -> Vec<Line> {
 /// The parser utility keeps its bounded-prefix API; recognition also checks completeness.
 fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
     let mut lines: Vec<Line> = Vec::new();
+    // Each line's block, for the lines whose direction their own words cannot show.
+    let mut blocks: Vec<u32> = Vec::new();
     let mut key: Option<(u32, u32, u32)> = None;
     let mut words = 0usize;
     for row in tsv.lines() {
@@ -204,11 +262,13 @@ fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
             continue;
         }
         if words >= MAX_WORDS {
+            orient(&mut lines, &blocks);
             return (lines, true);
         }
         let this = (r.block, r.par, r.line);
         if key != Some(this) {
             lines.push(Line::default());
+            blocks.push(r.block);
             key = Some(this);
         }
         let word = Word::new(r.text, [r.left, r.top, r.left + r.width, r.top + r.height], "tesseract").with_confidence(r.conf.clamp(0.0, 100.0));
@@ -217,7 +277,168 @@ fn parse_tsv_bounded(tsv: &str) -> (Vec<Line>, bool) {
             words += 1;
         }
     }
+    orient(&mut lines, &blocks);
     (lines, false)
+}
+
+/// How much taller than wide a word's box must be to show a quarter turn. A word read sideways
+/// is as long as its text and as wide as the text's height, so a long one is tall and thin; a
+/// character stacked upright in a column (vertical Chinese or Japanese) fills a box of its own
+/// em, about square. A short word read sideways can be about square too, so below this ratio
+/// the box alone does not always rule a turn out ([`turn_possible`]).
+const QUARTER_TURN_ASPECT: f32 = 1.5;
+
+/// The most characters a word may have for its box to say nothing about a turn: one or two
+/// letters are about as long as they are tall, or shorter, whichever way they are read.
+const SHORT_WORD: usize = 2;
+
+/// How many times taller than wide the median box of a line is (`None` without words). The
+/// median word decides, so one wide or narrow word is outvoted. An even count takes the upper
+/// median: a two-word line is judged by its longer box, so a short word beside it ("-", "I")
+/// cannot undo a turn. The cost is that two upright words, one of them in an unusually tall
+/// box, read as turned (#7254 review); single upright-stacking characters are exempt
+/// ([`quarter_turned`]).
+fn median_aspect(line: &Line) -> Option<f32> {
+    let mut aspects: Vec<f32> = line
+        .words
+        .iter()
+        .map(|w| {
+            let width = (w.rect[2] - w.rect[0]).max(f32::MIN_POSITIVE);
+            (w.rect[3] - w.rect[1]) / width
+        })
+        .collect();
+    aspects.sort_by(f32::total_cmp);
+    aspects.get(aspects.len() / 2).copied()
+}
+
+/// Whether a line's words are shaped like text turned a quarter rather than upright. Never for
+/// a line of single upright-stacking characters ([`stacks_upright`]): a lone character reads
+/// the same turned or not, so a tall box around one (a thin stroke such as 丨) is no evidence of
+/// a turn, and a column of them stays upright. Several such characters in one tall box still
+/// count.
+fn quarter_turned(line: &Line) -> bool {
+    let single_upright = |w: &Word| {
+        let mut chars = w.text.chars();
+        matches!((chars.next(), chars.next()), (Some(c), None) if stacks_upright(c))
+    };
+    !line.words.iter().all(single_upright) && median_aspect(line).is_some_and(|a| a >= QUARTER_TURN_ASPECT)
+}
+
+/// Whether `c` stands upright when stacked in a column: Han, kana, bopomofo, Hangul and their
+/// punctuation and fullwidth forms.
+fn stacks_upright(c: char) -> bool {
+    matches!(u32::from(c),
+        0x1100..=0x11FF
+        | 0x2E80..=0xA4CF
+        | 0xA960..=0xA97F
+        | 0xAC00..=0xD7FF
+        | 0xF900..=0xFAFF
+        | 0xFE10..=0xFE1F
+        | 0xFE30..=0xFE4F
+        | 0xFF00..=0xFFEF
+        | 0x1AFF0..=0x1B2FF
+        | 0x20000..=0x3FFFD)
+}
+
+/// Whether a line that is not shaped like a quarter turn ([`quarter_turned`]) may still be one,
+/// because its words are too short to tell: the median box is at least as tall as it is wide,
+/// or no word has more than [`SHORT_WORD`] characters. Never for a line holding characters that
+/// stack upright ([`stacks_upright`]), whose about-square boxes are how a column looks.
+fn turn_possible(line: &Line) -> bool {
+    let words = &line.words;
+    !words.iter().any(|w| w.text.chars().any(stacks_upright))
+        && (median_aspect(line).is_some_and(|a| a >= 1.0) || words.iter().all(|w| w.text.chars().count() <= SHORT_WORD))
+}
+
+/// Whether a line reads right to left, from its first strong character: the one Unicode's
+/// bidirectional algorithm uses to decide a paragraph's direction. Characters that are not
+/// strong — digits, separators, punctuation and spaces — are skipped, and text with no strong
+/// character reads left to right. The classes come from Unicode's own data rather than from
+/// script ranges, which would also catch Arabic numbers and marks (#7254 review): an
+/// Arabic-Indic number like `١٫٥` holds no strong character, so it reads left to right.
+fn reads_right_to_left(text: &str) -> bool {
+    unicode_bidi::get_base_direction(text) == unicode_bidi::Direction::Rtl
+}
+
+/// What a line of two or more words shows about how it is turned, from where its words sit:
+/// Tesseract lists a line's words in reading order, and reads text turned a quarter without
+/// saying so (#7254), so the boxes alone would place it upright, squeezed into tall boxes and
+/// out of order.
+///
+/// A line is turned when its words advance mostly down or up the image AND its median box is
+/// shaped like a quarter turn ([`quarter_turned`]). A left-to-right line advancing down is
+/// [`WordDirection::Down`] and one advancing up is [`WordDirection::Up`]; a right-to-left line
+/// is the other way round. A line advancing mostly across is upright, and so is one advancing
+/// down or up whose boxes rule a turn out, such as a column of upright characters.
+///
+/// `None` when the line shows nothing by itself: a single word, or words advancing down or up
+/// that are too short to tell ([`turn_possible`]).
+fn line_direction(line: &Line) -> Option<WordDirection> {
+    let (first, last) = match line.words.as_slice() {
+        [first, .., last] => (first, last),
+        _ => return None,
+    };
+    let centre = |w: &Word| ((w.rect[0] + w.rect[2]) / 2.0, (w.rect[1] + w.rect[3]) / 2.0);
+    let ((x0, y0), (x1, y1)) = (centre(first), centre(last));
+    let (dx, dy) = (x1 - x0, y1 - y0);
+    if dy.abs() <= 2.0 * dx.abs() {
+        return Some(WordDirection::Across);
+    }
+    // Upright characters stacked in a column also advance down the image, but their about-square
+    // boxes are no evidence of a turn: keep their orientation (#7254 review).
+    if !quarter_turned(line) {
+        return (!turn_possible(line)).then_some(WordDirection::Across);
+    }
+    // The glyphs turn with the reading direction in a left-to-right line, and the other way in
+    // a right-to-left one: an Arabic line read upward is the mirror of a Latin line read upward,
+    // its letters' tops still toward the right (#7254 review).
+    let clockwise = (dy > 0.0) != reads_right_to_left(&line.text());
+    Some(if clockwise { WordDirection::Down } else { WordDirection::Up })
+}
+
+/// Give every word its line's reading direction ([`line_direction`]). A line that shows none
+/// by itself takes the one most of its block's other lines show, when its own boxes leave that
+/// turn possible ([`quarter_turned`] or [`turn_possible`]): otherwise it stays upright. Such a
+/// line casts no vote. A block with no turn of its own gets none from another block — a
+/// page-wide vote would turn an upright word because something else on the page was sideways
+/// (#7254 review). A word longer than [`SHORT_WORD`] characters in a box wider than tall stays
+/// upright whatever its line or block does.
+fn orient(lines: &mut [Line], blocks: &[u32]) {
+    const ALL: [WordDirection; 3] = [WordDirection::Across, WordDirection::Down, WordDirection::Up];
+    let known: Vec<Option<WordDirection>> = lines.iter().map(line_direction).collect();
+    // Votes per block, in `ALL`'s order.
+    let mut by_block: std::collections::HashMap<u32, [usize; 3]> = std::collections::HashMap::new();
+    for (d, block) in known.iter().zip(blocks) {
+        let Some(slot) = d.and_then(|d| ALL.iter().position(|a| *a == d)) else { continue };
+        let votes = by_block.entry(*block).or_default();
+        if let Some(v) = votes.get_mut(slot) {
+            *v += 1;
+        }
+    }
+    // The most voted direction, upright when several share the lead; `None` without votes.
+    let winner = |votes: &[usize; 3]| {
+        let best = votes.iter().copied().max().filter(|&b| b > 0)?;
+        let mut leaders = ALL.iter().zip(votes).filter(|&(_, &v)| v == best).map(|(d, _)| *d);
+        match (leaders.next(), leaders.next()) {
+            (Some(only), None) => Some(only),
+            _ => Some(WordDirection::Across),
+        }
+    };
+    for (i, line) in lines.iter_mut().enumerate() {
+        let direction = match known.get(i).copied().flatten() {
+            Some(d) => d,
+            None => {
+                let inherited = blocks.get(i).and_then(|b| by_block.get(b)).and_then(winner);
+                if quarter_turned(line) || turn_possible(line) { inherited.unwrap_or_default() } else { WordDirection::Across }
+            }
+        };
+        for word in &mut line.words {
+            // A longer word in a box wider than tall is not turned, whatever its line or block
+            // does: a word read sideways is tall and thin.
+            let wide_long = word.rect[2] - word.rect[0] > word.rect[3] - word.rect[1] && word.text.chars().count() > SHORT_WORD;
+            word.direction = if wide_long { WordDirection::Across } else { direction };
+        }
+    }
 }
 
 /// Parse `tesseract --list-langs` output: the header line ("List of available languages…"),
@@ -327,14 +548,9 @@ impl TesseractCli {
     }
 
     /// Run the program with fixed argv, its stdout in a private temp file, under `timeout`
-    /// seconds and an output cap of `max_output` bytes. Returns the (capped) stdout.
-    fn run(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<String, OcrError> {
-        self.run_capture(args, timeout, max_output).map(|(out, _)| out)
-    }
-
-    /// [`Self::run`], also returning what the program wrote to stderr (up to
-    /// [`MAX_STDERR`] bytes, its end kept): some Tesseract versions print the `--list-langs`
-    /// list there instead of on stdout.
+    /// seconds and an output cap of `max_output` bytes. Returns the (capped) stdout, and what
+    /// the program wrote to stderr (up to [`MAX_STDERR`] bytes, its end kept): some Tesseract
+    /// versions print the `--list-langs` list there instead of on stdout.
     fn run_capture(&self, args: &[&str], timeout: Duration, max_output: u64) -> Result<(String, String), OcrError> {
         let dir = TempDir::create()?;
         let out_path = dir.path.join("out.txt");
@@ -475,7 +691,20 @@ impl Recognizer for TesseractCli {
 
     /// Write the page as a PNG and read it back as TSV.
     fn recognize(&self, image: &OcrImage, options: &RecognizeOptions) -> Result<Vec<Line>, OcrError> {
-        let lang = language_code(&options.language);
+        let lang = language_arg(&options.language)?;
+        if crate::languages::is_set(&lang) {
+            let mut missing = missing_packs(&lang, &self.languages());
+            // A pack may have been installed since the list was read.
+            if !missing.is_empty() && self.refresh().is_ok() {
+                missing = missing_packs(&lang, &self.languages());
+            }
+            if !missing.is_empty() {
+                return Err(OcrError::Recognize(format!(
+                    "the Tesseract language pack {} is not installed; a set of languages is read only when every pack is",
+                    missing.join(", ")
+                )));
+            }
+        }
         let png = encode_png(image)?;
         let dir = TempDir::create()?;
         let png_path = dir.path.join("page.png");
@@ -485,7 +714,14 @@ impl Recognizer for TesseractCli {
             f.write_all(&png).map_err(|e| OcrError::Process(format!("writing the image failed: {e}")))?;
         }
         // Fixed argv, no shell: tesseract <png> stdout -l <lang> tsv.
-        let tsv = self.run(&[&png_path.to_string_lossy(), "stdout", "-l", lang, "tsv"], self.timeout, self.max_output)?;
+        let (tsv, stderr) = self.run_capture(&[&png_path.to_string_lossy(), "stdout", "-l", &lang, "tsv"], self.timeout, self.max_output)?;
+        let unloaded = unloaded_packs(&lang, &stderr);
+        if !unloaded.is_empty() {
+            return Err(OcrError::Recognize(format!(
+                "the Tesseract language pack {} could not be loaded; the reading without it was rejected",
+                unloaded.join(", ")
+            )));
+        }
         let (lines, truncated) = parse_tsv_bounded(&tsv);
         if truncated {
             return Err(OcrError::Recognize(format!("the {MAX_WORDS}-word limit was exceeded; the incomplete reading was rejected")));
@@ -496,14 +732,10 @@ impl Recognizer for TesseractCli {
 
 /// Encode an RGBA raster as PNG (the interchange format Tesseract reads best).
 fn encode_png(image: &OcrImage) -> Result<Vec<u8>, OcrError> {
-    let mut out = Vec::new();
-    let mut enc = png::Encoder::new(&mut out, image.width, image.height);
-    enc.set_color(png::ColorType::Rgba);
-    enc.set_depth(png::BitDepth::Eight);
-    let mut writer = enc.write_header().map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))?;
-    writer.write_image_data(&image.rgba).map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))?;
-    writer.finish().map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))?;
-    Ok(out)
+    let img = craft_image_codecs::Image::from_u8(image.width, image.height, craft_image_codecs::ChannelLayout::Rgba, image.rgba.clone())
+        .map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))?;
+    craft_image_codecs::encode(&img, craft_image_codecs::Format::Png, &craft_image_codecs::EncodeOptions::default())
+        .map_err(|e| OcrError::Process(format!("encoding the page image failed: {e}")))
 }
 
 /// Make a just-created file owner-only, where the OS supports it (Unix). Windows relies on the
@@ -616,6 +848,200 @@ mod tests {
         assert_eq!(lines[1].words[0].confidence, Some(42.123));
     }
 
+    /// #7254: Tesseract reads a page turned a quarter without saying so; its TSV boxes are
+    /// tall, and a line's words follow one another down (or up) the image. The direction
+    /// comes from that order, a one-word line takes its block's, and upright text is unchanged.
+    #[test]
+    fn tsv_keeps_the_direction_of_sideways_lines() {
+        let tsv = "level\tpage\tblock\tpar\tline\tword\tleft\ttop\twidth\theight\tconf\ttext
+5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t1\t3\t900\t300\t20\t90\t95\tCHARLIE
+5\t1\t1\t1\t2\t1\t860\t100\t20\t60\t95\t12345
+5\t1\t2\t1\t1\t1\t100\t900\t60\t20\t95\tHello
+5\t1\t2\t1\t1\t2\t180\t900\t60\t20\t95\tworld
+5\t1\t2\t1\t2\t1\t100\t940\t60\t20\t95\talone
+5\t1\t3\t1\t1\t1\t50\t500\t20\t60\t95\tup
+5\t1\t3\t1\t1\t2\t50\t400\t20\t60\t95\tward";
+        let lines = parse_tsv(tsv);
+        let directions: Vec<Vec<(&str, WordDirection)>> =
+            lines.iter().map(|l| l.words.iter().map(|w| (w.text.as_str(), w.direction)).collect()).collect();
+        use WordDirection::{Across, Down, Up};
+        assert_eq!(
+            directions,
+            vec![
+                vec![("ALPHA", Down), ("BRAVO", Down), ("CHARLIE", Down)],
+                vec![("12345", Down)],
+                vec![("Hello", Across), ("world", Across)],
+                vec![("alone", Across)],
+                vec![("up", Up), ("ward", Up)],
+            ]
+        );
+        // A right-to-left line reads leftward and stays upright; a lone tall word on a page
+        // with nothing else to go by stays upright too.
+        let rtl = parse_tsv("5\t1\t1\t1\t1\t1\t200\t10\t60\t20\t95\tא\n5\t1\t1\t1\t1\t2\t100\t12\t60\t20\t95\tב");
+        assert!(rtl[0].words.iter().all(|w| w.direction == Across), "{rtl:?}");
+        let lone = parse_tsv("5\t1\t1\t1\t1\t1\t10\t10\t8\t20\t95\tI");
+        assert_eq!(lone[0].words[0].direction, Across);
+    }
+
+    /// #7254 review: characters stacked upright in a column are no evidence of a turn, so they
+    /// keep their orientation; and a right-to-left line turned a quarter reads the other way
+    /// round from a left-to-right one, its letters' tops toward the same side of the image.
+    #[test]
+    fn tsv_keeps_upright_columns_and_right_to_left_turns_apart() {
+        use WordDirection::{Across, Down, Up};
+        // Vertical Japanese: three about-square characters running down one column.
+        let cjk = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t40\t40\t95\t日
+5\t1\t1\t1\t1\t2\t102\t150\t40\t40\t95\t本
+5\t1\t1\t1\t1\t3\t101\t200\t40\t40\t95\t語",
+        );
+        assert!(cjk[0].words.iter().all(|w| w.direction == Across), "{cjk:?}");
+        // A Hebrew line turned clockwise: its words read from the bottom up, letters' tops right.
+        let clockwise = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t300\t24\t90\t95\tאבג
+5\t1\t1\t1\t1\t2\t100\t200\t24\t90\t95\tדהו",
+        );
+        assert!(clockwise[0].words.iter().all(|w| w.direction == Down), "{clockwise:?}");
+        // The same line turned counter-clockwise: words read from the top down, letters' tops left.
+        let counter = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t200\t24\t90\t95\tאבג
+5\t1\t1\t1\t1\t2\t100\t300\t24\t90\t95\tדהו",
+        );
+        assert!(counter[0].words.iter().all(|w| w.direction == Up), "{counter:?}");
+        // The left-to-right turn is unchanged: down the image is still a clockwise turn.
+        let latin = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t200\t24\t90\t95\tALPHA
+5\t1\t1\t1\t1\t2\t100\t300\t24\t90\t95\tBRAVO",
+        );
+        assert!(latin[0].words.iter().all(|w| w.direction == Down), "{latin:?}");
+    }
+
+    /// #7254 review: Arabic numeric separators (U+066B decimal, U+066C thousands) are Arabic
+    /// numbers in Unicode's bidi algorithm, not strong right-to-left characters. A sideways
+    /// line of Arabic-Indic numbers therefore reads like a left-to-right line: down the image
+    /// is a clockwise turn, and up the image a counter-clockwise one.
+    #[test]
+    fn tsv_reads_a_sideways_line_of_arabic_numbers_as_left_to_right() {
+        use WordDirection::{Down, Up};
+        for (why, separator) in [("decimal", '\u{066B}'), ("thousands", '\u{066C}')] {
+            let row = |top: u32, first: char| format!("5\t1\t1\t1\t1\t1\t100\t{top}\t20\t60\t95\t{first}{separator}\u{0665}");
+            let down = parse_tsv(&format!("{}\n{}", row(100, '\u{0661}'), row(200, '\u{0662}')));
+            assert!(down[0].words.iter().all(|w| w.direction == Down), "{why}, down: {down:?}");
+            let up = parse_tsv(&format!("{}\n{}", row(200, '\u{0661}'), row(100, '\u{0662}')));
+            assert!(up[0].words.iter().all(|w| w.direction == Up), "{why}, up: {up:?}");
+        }
+    }
+
+    /// #7254 review: a two-word line is judged by its longer box, so one short word beside it
+    /// (here a hyphen, as wide as the text is tall and only as long as the rule is thick)
+    /// cannot undo the turn.
+    #[test]
+    fn tsv_keeps_a_two_word_turn_when_one_word_is_short() {
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t80\t20\t95\t-
+5\t1\t1\t1\t1\t2\t100\t200\t20\t80\t95\tWORD",
+        );
+        assert!(lines[0].words.iter().all(|w| w.direction == WordDirection::Down), "{lines:?}");
+    }
+
+    /// #7254 review: another block's turn is no evidence for this one. A lone upright word in
+    /// its own block keeps its orientation even when a line elsewhere on the page is sideways.
+    #[test]
+    fn tsv_keeps_a_lone_word_upright_when_only_another_block_turned() {
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t2\t1\t1\t1\t100\t100\t8\t20\t95\tI",
+        );
+        assert!(lines[0].words.iter().all(|w| w.direction == WordDirection::Down), "{lines:?}");
+        assert_eq!(lines[1].words[0].direction, WordDirection::Across, "block 2 has no turn of its own: {lines:?}");
+    }
+
+    /// #7254 review: a short word read sideways is about square, so its box cannot show the
+    /// turn. In a turned block it follows the longer lines, and casts no upright vote against
+    /// them; upright characters that stack, and words clearly wider than tall, do not follow.
+    #[test]
+    fn tsv_turns_short_words_with_their_block() {
+        use WordDirection::{Across, Down};
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t860\t100\t20\t26\t95\tof
+5\t1\t1\t1\t2\t2\t860\t140\t20\t26\t95\tit
+5\t1\t1\t1\t3\t1\t820\t100\t20\t26\t95\tto
+5\t1\t1\t1\t3\t2\t820\t140\t20\t26\t95\tbe
+5\t1\t1\t1\t4\t1\t780\t100\t20\t28\t95\t12
+5\t1\t1\t1\t5\t1\t740\t100\t20\t6\t95\tI
+5\t1\t1\t1\t6\t1\t700\t100\t20\t20\t95\t日
+5\t1\t1\t1\t7\t1\t600\t100\t80\t20\t95\talone",
+        );
+        let directions: Vec<WordDirection> = lines.iter().map(|l| l.words[0].direction).collect();
+        assert_eq!(directions, vec![Down, Down, Down, Down, Down, Across, Across], "{lines:?}");
+        assert!(lines.iter().take(3).all(|l| l.words.iter().all(|w| w.direction == Down)), "{lines:?}");
+        // With no longer line to go by, the same short words stay upright.
+        let lone = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t860\t100\t20\t26\t95\tof
+5\t1\t1\t1\t1\t2\t860\t140\t20\t26\t95\tit
+5\t1\t1\t1\t2\t1\t780\t100\t20\t28\t95\t12",
+        );
+        assert!(lone.iter().all(|l| l.words.iter().all(|w| w.direction == Across)), "{lone:?}");
+    }
+
+    /// #7254 review: single upright characters in tall thin boxes (a column of 丨) are no turn,
+    /// alone or stacked; several characters in one tall box still read as turned.
+    #[test]
+    fn tsv_keeps_tall_single_cjk_characters_upright() {
+        use WordDirection::{Across, Down};
+        let column = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t8\t40\t95\t丨
+5\t1\t1\t1\t1\t2\t100\t160\t8\t40\t95\t丨",
+        );
+        assert!(column[0].words.iter().all(|w| w.direction == Across), "{column:?}");
+        // A lone one beside a turned line of its block stays upright too.
+        let block = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t860\t100\t8\t40\t95\t丨",
+        );
+        assert_eq!(block[1].words[0].direction, Across, "{block:?}");
+        let several = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t100\t100\t20\t90\t95\t日本語
+5\t1\t1\t1\t1\t2\t100\t200\t20\t90\t95\t日本語",
+        );
+        assert!(several[0].words.iter().all(|w| w.direction == Down), "{several:?}");
+    }
+
+    /// #7254 review: a long word in a box wider than tall stays upright even when its line
+    /// (no direction of its own) or block is turned.
+    #[test]
+    fn tsv_keeps_a_wide_long_word_upright_in_a_turned_block() {
+        use WordDirection::{Across, Down};
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t800\t100\t200\t20\t95\tHELLO
+5\t1\t1\t1\t2\t2\t890\t140\t20\t24\t95\tok",
+        );
+        assert_eq!(lines[1].words[0].direction, Across, "{lines:?}");
+        assert_eq!(lines[1].words[1].direction, Down, "{lines:?}");
+    }
+
+    /// #7254 review: a block with as many lines turned one way as the other says nothing, so a
+    /// line that needs the block's direction stays upright.
+    #[test]
+    fn tsv_keeps_a_word_upright_when_its_block_is_tied_between_turns() {
+        let lines = parse_tsv(
+            "5\t1\t1\t1\t1\t1\t900\t100\t20\t80\t95\tALPHA
+5\t1\t1\t1\t1\t2\t900\t200\t20\t80\t95\tBRAVO
+5\t1\t1\t1\t2\t1\t500\t200\t20\t80\t95\tCHARLIE
+5\t1\t1\t1\t2\t2\t500\t100\t20\t80\t95\tDELTA
+5\t1\t1\t1\t3\t1\t100\t100\t20\t80\t95\tECHO",
+        );
+        assert_eq!(lines[2].words[0].direction, WordDirection::Across, "{lines:?}");
+    }
+
     /// Conf −1 rows and level ≠ 5 rows are structure, not words; blank text is dropped.
     #[test]
     fn tsv_treats_header_rows_and_blank_text_as_not_words() {
@@ -656,6 +1082,8 @@ mod tests {
             ("inf left", row("inf", "0", "10", "10", "50")),
             ("inf width", row("0", "0", "inf", "10", "50")),
             ("1e39 width overflows to inf", row("0", "0", "1e39", "10", "50")),
+            ("right edge overflows to inf", row("3e38", "0", "3e38", "10", "50")),
+            ("bottom edge overflows to inf", row("0", "3e38", "10", "3e38", "50")),
             ("negative width", row("0", "0", "-10", "10", "50")),
             ("negative height", row("0", "0", "10", "-10", "50")),
         ] {
@@ -697,6 +1125,37 @@ mod tests {
             let mapped = language_code(code);
             assert!(LANGUAGE_CODES.iter().any(|(_, v)| *v == mapped), "{code:?} → {mapped:?} is not allow-listed");
         }
+    }
+
+    #[test]
+    fn a_language_set_maps_every_code_and_refuses_an_unknown_one() {
+        assert_eq!(language_arg("en+fr").unwrap(), "eng+fra");
+        assert_eq!(language_arg(" ZH + en + zh ").unwrap(), "chi_sim+eng", "trimmed, case-insensitive, once each");
+        // One code keeps the single-language fallback; in a set an unknown code is an error,
+        // never a reading without it.
+        assert_eq!(language_arg("klingon").unwrap(), "eng");
+        assert!(language_arg("en+klingon").unwrap_err().to_string().contains("klingon"));
+        assert!(language_arg("en+;rm").is_err());
+        let all = LANGUAGE_CODES.iter().map(|(k, _)| *k).collect::<Vec<_>>().join("+");
+        assert!(language_arg(&all).is_err(), "more languages than one reading combines");
+    }
+
+    #[test]
+    fn a_set_is_short_of_every_pack_the_program_lacks() {
+        let installed = |codes: &[&str]| codes.iter().map(|c| ((*c).to_string(), (*c).to_string())).collect::<Vec<_>>();
+        assert!(missing_packs("eng+fra", &installed(&["eng", "fra", "osd"])).is_empty());
+        assert_eq!(missing_packs("eng+fra+deu", &installed(&["eng"])), ["fra", "deu"]);
+        assert_eq!(missing_packs("eng+fra", &[]).len(), 2, "a program that reported nothing has no pack");
+    }
+
+    /// `languages()` may report settings codes (`en`) rather than pack names (`eng`); a pack
+    /// is installed either way, and an unmapped code never stands in for a pack.
+    #[test]
+    fn a_set_is_checked_against_settings_codes_too() {
+        let installed = |codes: &[&str]| codes.iter().map(|c| ((*c).to_string(), (*c).to_string())).collect::<Vec<_>>();
+        assert!(missing_packs("eng+fra", &installed(&["en", "fr"])).is_empty());
+        assert!(missing_packs("chi_sim+eng", &installed(&["zh", "eng"])).is_empty(), "the two forms mix");
+        assert_eq!(missing_packs("eng+deu", &installed(&["en", "osd", "klingon"])), ["deu"]);
     }
 
     #[test]
@@ -780,6 +1239,50 @@ mod tests {
         let words: Vec<&Word> = lines.iter().flat_map(|l| &l.words).collect();
         assert!(words.iter().all(|w| w.source == "tesseract"));
         assert!(words.iter().all(|w| matches!(w.confidence, Some(c) if (0.0..=100.0).contains(&c))), "{words:?}");
+    }
+
+    /// A stand-in for the program in `dir`: it lists `eng` and `fra`, and a reading finds no
+    /// words, writes `stderr` and exits normally.
+    fn stand_in(dir: &TempDir, stderr: &str) -> TesseractCli {
+        let (name, script) = if cfg!(windows) {
+            (
+                "stand-in.cmd",
+                format!(
+                    "@echo off\r\nif \"%~1\"==\"--list-langs\" goto langs\r\necho \"{stderr}\" 1>&2\r\nexit /b 0\r\n:langs\r\necho eng\r\necho fra\r\n"
+                ),
+            )
+        } else {
+            ("stand-in", format!("#!/bin/sh\nif [ \"$1\" = --list-langs ]; then echo eng; echo fra; else echo \"{stderr}\" >&2; fi\n"))
+        };
+        let path = dir.path.join(name);
+        std::fs::write(&path, script).unwrap();
+        #[cfg(unix)]
+        make_executable(&path);
+        TesseractCli::new(path)
+    }
+
+    fn read_with(t: &TesseractCli, language: &str) -> Result<Vec<Line>, OcrError> {
+        let image = OcrImage::new(2, 2, vec![255; 16]).unwrap();
+        t.recognize(&image, &RecognizeOptions { language: language.into() })
+    }
+
+    #[test]
+    fn a_pack_installed_after_the_list_was_read_is_found() {
+        let dir = TempDir::create().unwrap();
+        let t = stand_in(&dir, "");
+        *t.langs.lock().unwrap() = vec![("eng".into(), "English".into())];
+        t.probed.store(1, Ordering::Relaxed);
+        let read = read_with(&t, "en+fr");
+        assert!(read.is_ok(), "{read:?}");
+        assert!(read_with(&t, "en+de").unwrap_err().to_string().contains("deu"), "still missing");
+    }
+
+    #[test]
+    fn a_reading_without_a_listed_pack_that_did_not_load_is_refused() {
+        let dir = TempDir::create().unwrap();
+        let err = read_with(&stand_in(&dir, "Failed loading language 'fra'"), "en+fr").unwrap_err().to_string();
+        assert!(err.contains("fra") && !err.contains("eng"), "{err}");
+        assert!(read_with(&stand_in(&dir, "Failed loading language 'fra_vert'"), "en+fr").is_ok(), "a pack not asked for");
     }
 
     /// `available`/`languages` come from `--list-langs` (skipped without the binary).
@@ -898,7 +1401,7 @@ mod tests {
         let png = encode_png(&blot(8, 8, 0, 0, 4, 4)).unwrap();
         std::fs::write(dir.join("page.png"), png).unwrap();
         let png_arg = dir.join("page.png").to_string_lossy().into_owned();
-        let tsv = t.run(&[png_arg.as_str(), "stdout", "-l", "eng", "tsv"], t.timeout, t.max_output).unwrap();
+        let (tsv, _) = t.run_capture(&[png_arg.as_str(), "stdout", "-l", "eng", "tsv"], t.timeout, t.max_output).unwrap();
         for (why, name) in [("the child's temp dir", "TMP="), ("temp", "TEMP="), ("lookup path", "PATH=")] {
             assert!(tsv.contains(name), "{why} must be passed: {tsv}");
         }
@@ -922,7 +1425,7 @@ $n = [PdfCraftOcrProbe.Console]::GetConsoleProcessList($ids, 256)
 "$([PdfCraftOcrProbe.Console]::GetConsoleWindow()) $($ids[0..($n-1)] -join ',')""#;
         let root = std::env::var_os("SystemRoot").map_or_else(|| PathBuf::from(r"C:\Windows"), PathBuf::from);
         let t = TesseractCli::new(root.join(r"System32\WindowsPowerShell\v1.0\powershell.exe"));
-        let text = t.run(&["-NoProfile", "-NonInteractive", "-Command", PROBE], t.timeout, t.max_output).unwrap();
+        let (text, _) = t.run_capture(&["-NoProfile", "-NonInteractive", "-Command", PROBE], t.timeout, t.max_output).unwrap();
         let (window, attached) = text.trim().split_once(' ').unwrap();
         assert_eq!(window, "0", "the program has a console window: {text}");
         let attached: Vec<u32> = attached.split(',').map(|id| id.parse().unwrap()).collect();
