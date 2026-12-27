@@ -6073,10 +6073,16 @@ fn image_signature_preview_refuses_copy_restricted_documents() {
     ok(&mut a, "fill_sign_add", json!({ "doc": doc, "page": 1, "type": "signature", "at": [20, 40], "path": "signature.png" }));
 
     // Unrestricted document: the image layer preview hands back a PNG.
-    let open = a.call("comment_image_preview", &json!({ "doc": doc, "page": 1, "index": 1, "layer": "image" })).unwrap();
-    assert!(open.iter().any(|c| matches!(c, Content::Png { .. })), "an unrestricted preview must return a PNG: {open:?}");
+    let image_preview = a.call("comment_image_preview", &json!({ "doc": doc, "page": 1, "index": 1, "layer": "image" })).unwrap();
+    assert!(image_preview.iter().any(|c| matches!(c, Content::Png { .. })), "an unrestricted preview must return a PNG: {image_preview:?}");
+    // With copying allowed, the text inventories and edits still hand the page's text back (#9433).
     let objects = ok(&mut a, "object_list", json!({ "doc": doc, "page": 1 }));
-    assert!(objects.to_string().contains("Page"), "an unrestricted object list keeps the text: {objects}");
+    assert!(objects["objects"].as_array().unwrap().iter().any(|o| o["text"] == "Page 1"), "an unrestricted object list keeps the text: {objects}");
+    let edited = ok(&mut a, "text_edit", json!({ "doc": doc, "page": 1, "line": 1, "text": "Page one" }));
+    assert_eq!(edited["line"]["text"], "Page one", "an unrestricted text_edit echoes the line: {edited}");
+    ok(&mut a, "page_add_text", json!({ "doc": doc, "page": 1, "at": [20, 260], "text": "Page note" }));
+    let listed = ok(&mut a, "content_list", json!({ "doc": doc }));
+    assert!(listed["items"].as_array().unwrap().iter().any(|i| i["text"] == "Page note"), "an unrestricted content list keeps the text: {listed}");
 
     // Lock the document down so copying is forbidden.
     ok(
@@ -6102,9 +6108,10 @@ fn image_signature_preview_refuses_copy_restricted_documents() {
     let background = a.call("comment_image_preview", &json!({ "doc": locked, "page": 1, "index": 1 })).unwrap();
     assert!(background.iter().any(|c| matches!(c, Content::Png { .. })), "the background layer must still render: {background:?}");
 
-    // Objects are still listed, but the page text is withheld.
-    let objects = ok(&mut a, "object_list", json!({ "doc": locked, "page": 1 }));
-    let text = objects.to_string();
+    // Objects are still listed, but every word is withheld — the paragraph as it was edited
+    // above and the added note alike, so a leak of either fails this check.
+    let locked_objects = ok(&mut a, "object_list", json!({ "doc": locked, "page": 1 }));
+    let text = locked_objects.to_string();
     assert!(!text.contains("Page"), "page text must be withheld: {text}");
 }
 
