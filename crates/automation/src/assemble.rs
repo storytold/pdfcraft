@@ -344,16 +344,40 @@ impl Automation {
         let doc = self.doc(a)?;
         let (id, name) = (doc.id, format!("{} (extract)", doc.name));
         let stem = Path::new(&doc.name).file_stem().map(|s| s.to_string_lossy().into_owned()).unwrap_or_else(|| "page".into());
-        let pages = self.pages(a, "pages")?;
-        let mut out = if a.opt_bool("separate")?.unwrap_or(false) {
+        use pdfcraft_engine::print::{Subset, select_listed, select_pages};
+
+        let count = doc.info.pages.len();
+        let range = a.opt_str("range")?;
+        let explicit = a.get("pages").is_some();
+        let subset = a.opt_str("subset")?;
+        let filter = match subset {
+            None | Some("all") => Subset::All,
+            Some("odd") => Subset::Odd,
+            Some("even") => Subset::Even,
+            Some(_) => return Err(ToolError::InvalidArgs("subset must be all, odd or even".into())),
+        };
+        let pages = match (explicit, range, subset) {
+            (true, Some(_), _) => return Err(ToolError::InvalidArgs("choose either pages or range".into())),
+            (true, None, _) => select_listed(count, &self.pages(a, "pages")?, filter, false),
+            (false, Some(range), _) => pdfcraft_engine::extract_page_range(count, range, filter),
+            (false, None, Some(_)) => select_pages(count, None, &[], filter, false),
+            (false, None, None) => return Err(ToolError::InvalidArgs("choose pages, range or subset".into())),
+        }
+        .map_err(|error| ToolError::InvalidArgs(error.to_string()))?;
+        let separate = a.opt_bool("separate")?.unwrap_or(false);
+        let delete = a.opt_bool("delete")?.unwrap_or(false);
+        if delete && !separate && a.opt_bool("open")? == Some(false) && a.opt_str("out")?.is_none() {
+            return Err(ToolError::InvalidArgs("delete needs an output file or an open extracted document".into()));
+        }
+        let mut out = if separate {
             // Each page as its own file.
             let out_dir = a.str("out_dir").map_err(|_| ToolError::InvalidArgs("separate files need out_dir".into()))?;
-            json!({ "files": self.extract_separate(id, &pages, out_dir, &stem)? })
+            json!({ "files": self.extract_separate(id, &pages, out_dir, &stem, delete)? })
         } else {
             let bytes = self.session.extract(id, &pages).map_err(failed)?;
             self.deliver(a, &name, bytes)?
         };
-        if a.opt_bool("delete")?.unwrap_or(false) {
+        if delete {
             let deleted = self.apply(a, Edit::DeletePages { pages })?;
             out["original"] = deleted;
         }
@@ -364,8 +388,9 @@ impl Automation {
     /// time, so only one page's PDF is held at once. The first page is extracted before `out_dir` is
     /// resolved and made, so a refusal (the permissions refuse every page alike, #5081) leaves nothing
     /// behind; if a later page fails, the files this call created, and the directory if it made it,
-    /// are removed.
-    fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str) -> Result<Vec<String>> {
+    /// are removed. With `keep_existing`, a name already taken gets a number instead of replacing that
+    /// file: once pages are deleted, the next ones have their numbers, and the file is their only copy.
+    fn extract_separate(&self, id: pdfcraft_engine::DocId, pages: &[usize], out_dir: &str, stem: &str, keep_existing: bool) -> Result<Vec<String>> {
         let Some(&first) = pages.first() else { return Ok(Vec::new()) };
         let mut first_bytes = Some(self.session.extract(id, &[first]).map_err(failed)?);
         let dir = self.resolve(out_dir, true)?;
@@ -377,12 +402,20 @@ impl Automation {
                 Some(bytes) => bytes,
                 None => self.session.extract(id, &[p]).map_err(failed)?,
             };
-            let path = child(&dir, &format!("{stem}-page{}.pdf", p.saturating_add(1)));
-            let existed = path.exists();
-            write_atomic(&path, &bytes)?;
-            if !existed {
+            let name = format!("{stem}-page{}", p.saturating_add(1));
+            let path = if keep_existing {
+                let path = crate::batch::write_new_first(&dir, output_names(&dir, &name), &bytes)?.ok_or_else(|| no_unused_name(&dir, &name))?;
                 created.push(path.clone());
-            }
+                path
+            } else {
+                let path = child(&dir, &format!("{name}.pdf"));
+                let existed = path.exists();
+                write_atomic(&path, &bytes)?;
+                if !existed {
+                    created.push(path.clone());
+                }
+                path
+            };
             files.push(path.to_string_lossy().into_owned());
             Ok(())
         });
