@@ -366,18 +366,17 @@ mod tests {
     #[test]
     fn a_pick_stands_only_while_the_lead_is_still_on_its_layer() {
         let ctx = egui::Context::default();
-        let id = egui::Id::new("pick");
+        let id = egui::Id::unique("pick");
         let a = Some((pdfcraft_engine::DocId(1), (1, 0)));
         let b = Some((pdfcraft_engine::DocId(1), (2, 0)));
-        let _ = ctx.run(egui::RawInput::default(), |ctx| {
-            egui::CentralPanel::default().show(ctx, |ui| {
-                assert!(!repeat_pick(ui, id, a), "the first pick is new");
-                forget_pick_when_the_lead_moved(ui, id, a);
-                assert!(repeat_pick(ui, id, a), "the lead is still on it");
-                forget_pick_when_the_lead_moved(ui, id, b);
-                assert!(!repeat_pick(ui, id, a), "the lead went to another layer, so a press on it is a new pick");
-            });
+        let mut out = ctx.run_ui(egui::RawInput::default(), |ui| {
+            assert!(!repeat_pick(ui, id, a), "the first pick is new");
+            forget_pick_when_the_lead_moved(ui, id, a);
+            assert!(repeat_pick(ui, id, a), "the lead is still on it");
+            forget_pick_when_the_lead_moved(ui, id, b);
+            assert!(!repeat_pick(ui, id, a), "the lead went to another layer, so a press on it is a new pick");
         });
+        out.textures_delta.clear();
     }
 
     #[test]
