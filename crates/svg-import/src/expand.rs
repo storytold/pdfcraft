@@ -43,19 +43,33 @@ fn too_much() -> SvgImportError {
 /// Refuse `text` when following its references could cost more than [`MAX_EXPANDED`], or when the
 /// XML itself has more than `xml_nodes` nodes (so the tree is never built past that).
 pub(super) fn check(text: &str, xml_nodes: u32) -> Checked<()> {
+    scan(text, xml_nodes).0
+}
+
+/// [`check`], and how many times the walk asked for the size of an element: the work it took,
+/// which stays near the number of elements however much they expand to.
+pub(super) fn scan(text: &str, xml_nodes: u32) -> (Checked<()>, u64) {
     let options = ParsingOptions { allow_dtd: true, nodes_limit: xml_nodes, ..ParsingOptions::default() };
-    let xml = Document::parse_with_options(text, options).map_err(|e| SvgImportError::Svg(e.to_string()))?;
-    let facts = refs::read(&xml).map_err(refused)?;
-    let mut walk =
-        Walk { xml: &xml, facts: &facts, sizes: HashMap::new(), targets: HashMap::new(), prices: HashMap::new(), paint: None, inherited: 0 };
-    let mut paint = 0;
-    if facts.context {
-        for (_, id) in facts.own.values().flat_map(|own| &own.refs).filter(|r| r.0 == Times::Paint) {
-            paint = paint.max(walk.price(id, 0)?);
-        }
-    }
-    walk.paint = Some(paint);
-    walk.size(xml.root_element(), 0).map(|_| ())
+    let xml = match Document::parse_with_options(text, options) {
+        Ok(xml) => xml,
+        Err(e) => return (Err(SvgImportError::Svg(e.to_string())), 0),
+    };
+    let facts = match refs::read(&xml) {
+        Ok(facts) => facts,
+        Err(why) => return (Err(refused(why)), 0),
+    };
+    let mut walk = Walk {
+        xml: &xml,
+        facts: &facts,
+        sizes: HashMap::new(),
+        targets: HashMap::new(),
+        prices: HashMap::new(),
+        paint: None,
+        inherited: 0,
+        asked: 0,
+    };
+    let done = walk.all(&xml);
+    (done, walk.asked)
 }
 
 /// What a subtree expands to.
@@ -93,12 +107,26 @@ struct Walk<'x, 'a, 'i> {
     /// The dearest paint a marker's shapes can take from their host; `None` until it is known.
     paint: Option<u64>,
     inherited: usize,
+    asked: u64,
 }
 
 impl<'a, 'i> Walk<'_, 'a, 'i> {
+    fn all(&mut self, xml: &'a Document<'i>) -> Checked<()> {
+        let facts = self.facts;
+        let mut paint = 0;
+        if facts.context {
+            for (_, id) in facts.own.values().flat_map(|own| &own.refs).filter(|r| r.0 == Times::Paint) {
+                paint = paint.max(self.price(id, 0)?);
+            }
+        }
+        self.paint = Some(paint);
+        self.size(xml.root_element(), 0).map(|_| ())
+    }
+
     /// The size of `node` with all it refers to. The root's size includes every element's, so one
     /// that is too large is an error at once and never a number to go on with.
     fn size(&mut self, node: Node<'a, 'i>, nested: usize) -> Checked<Size> {
+        self.asked = self.asked.saturating_add(1);
         match self.sizes.get(&node.id()) {
             Some(Some(size)) => return Ok(*size),
             Some(None) => return Err(endless()),

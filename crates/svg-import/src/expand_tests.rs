@@ -155,6 +155,26 @@ fn a_huge_radius_is_counted_by_the_curves_it_takes() {
 }
 
 #[test]
+fn growing_text_or_boxes_elsewhere_do_not_make_a_relative_radius_endless() {
+    let circles = |r: &str| format!(r#"<circle r="{r}" font-size="12px"/>"#).repeat(400);
+    accepted("text growing in a sibling", &format!(r#"{}<g font-size="120%"/>"#, circles("1em")));
+    accepted("a box growing in a sibling", &format!(r#"{}<svg width="900%"/>"#, circles("50%")));
+    refused("text growing in what a use copies", &format!(r##"<g id="t">{}</g><use href="#t" font-size="900%"/>"##, circles("1em")));
+    refused("a box growing in what a use copies", &format!(r##"<g id="t">{}</g><use href="#t" width="900%"/>"##, circles("50%")));
+}
+
+#[test]
+fn selectors_are_bounded_by_the_parts_they_join_before_they_are_parsed() {
+    let chain = |n: usize, join: &str| format!("<style>{}z{{fill:red}}</style>", "g".to_owned() + &format!("{join}g").repeat(n));
+    for join in ["+", ">", " ", " + ", "~"] {
+        let long = checked(&chain(1_000, join));
+        assert!(matches!(&long, Err(why) if why.contains("selector")), "{join:?}: {long:?}");
+        accepted(&format!("a short chain joined by {join:?}"), &chain(20, join));
+    }
+    accepted("long quoted text and a long comment", &format!(r#"<style>a{{d:path("{}")}} /* {} */</style>"#, "M0 0 ".repeat(500), "w ".repeat(500)));
+}
+
+#[test]
 fn a_reference_counts_however_usvg_lets_it_be_written() {
     let attribute = [r#"marker-mid="url(#m{k})""#, r#"marker-mid="url(' #m{k}')""#, r#"xlink:marker-mid="url(#m{k})""#];
     let style = [r#"style="*marker-mid:url(#m{k})""#, r#"style="marker-mid/**/:/* ; */url(#m{k})""#, r#"style="fill:red;;marker:url( '#m{k}' )""#];

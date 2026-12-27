@@ -6,7 +6,7 @@
 //! counts, whatever the cascade says, and a prefixed attribute counts like a bare one.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use craft_svg::tree::usvg::roxmltree::{Document, Node, NodeId};
@@ -38,6 +38,9 @@ const INHERITED: [&str; 16] = [
 /// Steps of selector matching and declaration reading a file may take; the preflight lets a sheet
 /// that parses try five million selectors.
 const MAX_CSS_STEPS: u64 = 1 << 26;
+/// Most compound selectors joined by combinators in one selector. `simplecss` matches them by
+/// recursion, one call for each, on whatever stack the caller has; real sheets stay under ten.
+const MAX_SELECTOR_PARTS: usize = 64;
 
 /// How often usvg builds what a property refers to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,9 @@ pub(super) struct Own<'a> {
     radius: f64,
     box_radius: f64,
     text_radius: f64,
+    /// The element's own box sizes or font size are more than 100% of what they are relative to.
+    box_grows: bool,
+    text_grows: bool,
 }
 
 #[derive(Default)]
@@ -79,9 +85,6 @@ pub(super) struct Facts<'a> {
     inherit: bool,
     /// The largest box side or font size written in absolute units.
     base: f64,
-    /// Boxes or font sizes are given as more than 100% of others, so `base` does not bound them.
-    box_grows: bool,
-    text_grows: bool,
 }
 
 /// usvg reads elements with no namespace or in the SVG namespace.
@@ -95,6 +98,9 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
     let mut sheet = StyleSheet::new();
     for style in xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "style") {
         let text = style.text().unwrap_or("");
+        if selector_parts(text) > MAX_SELECTOR_PARTS {
+            return Err("its stylesheets take too much work to read: a selector joins too many parts");
+        }
         // Each sheet sorts all the rules again, and every selector of a comma list gets a copy of
         // the declarations. The parser cannot be stopped, so the steps are taken before it runs.
         let copies = count(text, ',').saturating_mul(count(text, ':')).saturating_mul(4);
@@ -120,9 +126,10 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
     if facts.inherit && facts.own.values().any(|own| own.refs.iter().any(|r| r.0 == Times::Once)) {
         return Err("it cannot be told what it expands to: a clip path, mask or filter is `inherit`");
     }
-    let (base, box_grows, text_grows) = (facts.base, facts.box_grows, facts.text_grows);
+    let (base, growth) = (facts.base, facts.growth(xml));
     let share = |radius: f64, grows: bool| if grows && radius > 0.0 { f64::INFINITY } else { radius * base };
-    for own in facts.own.values_mut() {
+    for (id, own) in &mut facts.own {
+        let (text_grows, box_grows) = growth.get(id).copied().unwrap_or((true, true));
         let radius = own.radius.max(share(own.box_radius, box_grows)).max(share(own.text_radius, text_grows));
         let verts = own.verts.saturating_add(arc_vertices(radius)).saturating_add(16);
         own.verts = own.shapes.saturating_mul(verts);
@@ -192,11 +199,34 @@ impl<'a> Facts<'a> {
             "d" => own.verts = own.verts.saturating_add(path_vertices(value)),
             "points" => own.verts = own.verts.saturating_add(len(PointsParser::from(value).count())),
             "r" | "rx" | "ry" => own.radius(value),
-            "font-size" | "font" => self.text_grows |= self.lengths(value),
-            "viewBox" => self.box_grows |= self.lengths(value),
-            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => self.box_grows |= self.lengths(value),
+            "font-size" | "font" => own.text_grows |= self.lengths(value),
+            "viewBox" => own.box_grows |= self.lengths(value),
+            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => own.box_grows |= self.lengths(value),
             _ => {}
         }
+    }
+
+    /// For each element, whether the font size and the box a relative radius is a share of can
+    /// be more than `base`: when its own or an ancestor's is. What a `use` expands to takes them
+    /// from the `use`, so inside a target any `use` that grows counts.
+    fn growth(&self, xml: &Document<'a>) -> HashMap<NodeId, (bool, bool)> {
+        let uses = xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "use");
+        let targets: HashSet<NodeId> =
+            uses.filter_map(|n| self.own.get(&n.id())).flat_map(|o| &o.hrefs).filter_map(|id| self.by_id.get(id)).flatten().copied().collect();
+        // Per element: text grows, box grows, inside a target.
+        let mut state: HashMap<NodeId, (bool, bool, bool)> = HashMap::new();
+        let (mut use_text, mut use_box) = (false, false);
+        for node in xml.descendants().filter(Node::is_element) {
+            let above = node.parent().and_then(|p| state.get(&p.id())).copied().unwrap_or_default();
+            let own = self.own.get(&node.id());
+            let text = above.0 || own.is_some_and(|o| o.text_grows);
+            let boxed = above.1 || own.is_some_and(|o| o.box_grows);
+            if node.tag_name().name() == "use" {
+                (use_text, use_box) = (use_text || text, use_box || boxed);
+            }
+            state.insert(node.id(), (text, boxed, above.2 || targets.contains(&node.id())));
+        }
+        state.into_iter().map(|(id, (t, b, inside))| (id, (t || (inside && use_text), b || (inside && use_box)))).collect()
     }
 
     /// Take in the lengths of `value`, which a radius may be a share of. True if one is more than
@@ -273,6 +303,45 @@ fn path_vertices(d: &str) -> u64 {
 fn arc_vertices(r: f64) -> u64 {
     // A float cast saturates, and an endless radius is meant to.
     if r.is_finite() { ((12.0 * r).powf(1.0 / 6.0) as u64).saturating_add(4) } else { u64::MAX }
+}
+
+/// The most compound selectors joined by combinators (white space, `+`, `>`, `~`) in one selector
+/// of `css`, counting anything between separators that could be one.
+fn selector_parts(css: &str) -> usize {
+    let (mut most, mut parts, mut inside) = (0, 0, false);
+    let mut chars = css.chars().peekable();
+    while let Some(c) = chars.next() {
+        match c {
+            '/' if chars.peek() == Some(&'*') => {
+                let mut last = ' ';
+                for d in chars.by_ref() {
+                    if last == '*' && d == '/' {
+                        break;
+                    }
+                    last = d;
+                }
+                inside = false;
+            }
+            '\\' => {
+                chars.next();
+                if !inside {
+                    (parts, inside) = (parts + 1, true);
+                }
+            }
+            '"' | '\'' => {
+                chars.by_ref().find(|d| *d == c);
+                if !inside {
+                    (parts, inside) = (parts + 1, true);
+                }
+            }
+            ',' | '{' | '}' | ';' => (parts, inside) = (0, false),
+            c if c.is_whitespace() || matches!(c, '+' | '>' | '~') => inside = false,
+            _ if !inside => (parts, inside) = (parts + 1, true),
+            _ => {}
+        }
+        most = most.max(parts);
+    }
+    most
 }
 
 fn len(n: usize) -> u64 {
