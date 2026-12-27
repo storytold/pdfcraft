@@ -1789,6 +1789,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "at": point(),
                 "text": { "type": "string", "minLength": 1 },
                 "font_size": { "type": "number", "minimum": 4, "maximum": 300, "description": "For type text or date (default 10 pt)." },
+                "mark_size": { "type": "number", "minimum": 4, "maximum": 100, "description": "For check, cross, dot or line. Box side in points (default 12). A line is three times as wide and one third as high." },
                 "color": color(),
                 "border": { "type": "number", "minimum": 0, "maximum": 12, "description": "For type text or date: a border around it in points, in the text's colour (default 0, none)." },
                 "border_color": { "type": "string", "description": "With border: its own colour, #RRGGBB or a colour name." },

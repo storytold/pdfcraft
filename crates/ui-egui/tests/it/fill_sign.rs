@@ -412,6 +412,26 @@ fn escape_leaves_the_text_tool_in_two_presses_after_a_selection() {
 }
 
 #[test]
+fn mark_size_applies_to_new_marks_and_survives_settings_restore() {
+    let mut h = harness();
+    assert!(h.execute("sign.fill.check"));
+    click(&mut h, 50.0, 350.0);
+    let old = rects(&h)[0];
+    set_size(&mut h, "Mark size", "24");
+    click(&mut h, 100.0, 350.0);
+    let mut placed = rects(&h);
+    placed.sort_by(|a, b| a[0].total_cmp(&b[0]));
+    assert_eq!(placed[0], old);
+    assert!(placed[1][2] - placed[1][0] > old[2] - old[0]);
+    assert!(((placed[1][2] + placed[1][0]) / 2.0 - 100.0).abs() < 1.0);
+    let mut restored = crate::control::new_app();
+    restore_from(&mut restored, h.state());
+    assert_eq!(restored.fill_mark_size, h.state().fill_mark_size);
+    restore_json(&mut restored, r#"{"fill_mark_size":-1}"#);
+    assert_eq!(restored.fill_mark_size, h.state().fill_mark_size);
+}
+
+#[test]
 fn fill_text_size_controls_new_text_and_survives_settings_restore() {
     let mut h = harness();
     h.execute("sign.fill.text");
@@ -434,6 +454,20 @@ fn fill_text_size_controls_new_text_and_survives_settings_restore() {
     assert_eq!(restored.fill_text_size, 24.0, "invalid settings do not change the size");
 }
 
+fn set_size(h: &mut Harness<'static, PdfCraftApp>, label: &str, value: &str) {
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::SpinButton, label).click();
+    h.run_steps(2);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.event(egui::Event::Text(value.into()));
+    h.run_steps(1);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(4);
+    h.get_by_role_and_label(egui::accesskit::Role::Button, label).click();
+    h.run_steps(2);
+}
+
 /// #1274: with a placed Fill & Sign text selected, the Font size control resizes that text,
 /// not only text typed afterwards; with nothing selected it changes nothing on the page.
 #[test]
@@ -451,22 +485,9 @@ fn fill_text_size_resizes_the_selected_text() {
         a.rect[3] - a.rect[1]
     };
     let before = height(&h);
-    let set_size = |h: &mut Harness<'static, PdfCraftApp>, value: &str| {
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Font size").click();
-        h.run_steps(2);
-        h.get_by_role_and_label(egui::accesskit::Role::SpinButton, "Font size").click();
-        h.run_steps(2);
-        h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
-        h.event(egui::Event::Text(value.into()));
-        h.run_steps(1);
-        h.key_press(egui::Key::Enter);
-        h.run_steps(4);
-        h.get_by_role_and_label(egui::accesskit::Role::Button, "Font size").click();
-        h.run_steps(2);
-    };
     // Nothing selected: only the size for new text changes.
     h.state_mut().views[0].session.comments.clear_selection();
-    set_size(&mut h, "18");
+    set_size(&mut h, "Font size", "18");
     assert_eq!(h.state().fill_text_size, 18.0);
     assert_eq!(height(&h), before, "an unselected placed text keeps its size");
     // The placed text picked up with the Add text tool, then resized.
@@ -483,7 +504,7 @@ fn fill_text_size_resizes_the_selected_text() {
             .unwrap()
     };
     h.state_mut().views[0].session.comments.select_only(annotation);
-    set_size(&mut h, "36");
+    set_size(&mut h, "Font size", "36");
     assert_eq!(h.state().fill_text_size, 36.0);
     let after = height(&h);
     assert!(after > before * 2.0, "36 pt text has a taller box than 10 pt text: {before} -> {after}");

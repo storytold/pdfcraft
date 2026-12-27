@@ -12,7 +12,7 @@ use craft::ui::rails::{DrawerGroup, DrawerKind, LastUsed, RailTool, SlotId, Tool
 use craft::ui::runtime::env::UnitKind;
 use craft::ui::value_drag::SliderScale;
 use pdfcraft_engine::commands::{COMMANDS, command};
-use pdfcraft_engine::{Edit, Rgb};
+use pdfcraft_engine::{Edit, FillMark, Rgb};
 use serde::{Deserialize, Serialize};
 
 use crate::fill_sign::{FILL_TOOLS, FillTool};
@@ -338,6 +338,19 @@ fn selected_fill_text(app: &PdfCraftApp) -> Option<(usize, usize)> {
 fn footer_controls(ui: &mut egui::Ui, app: &mut PdfCraftApp) {
     match app.quick_tool {
         QuickTool::Fill(FillTool::Text | FillTool::Date) => fill_text_controls(ui, app),
+        QuickTool::Fill(FillTool::Check | FillTool::Cross | FillTool::Dot | FillTool::Line) => {
+            comments::popover_from(
+                ui,
+                tl!("Mark size"),
+                |ui| IconButton::new(IconId::new("a-large-small")).label(tl!("Mark size")).show(ui).response,
+                |ui| {
+                    SliderField::new(tl!("Mark size"), Bind::bound(&mut app.fill_mark_size), FillMark::MIN_SIZE..=FillMark::MAX_SIZE)
+                        .unit_kind(UnitKind::Points)
+                        .show(ui);
+                    false
+                },
+            );
+        }
         QuickTool::AddText => comments::pin_button(ui, &mut app.comment_prefs),
         QuickTool::Comment(tool) => comment_controls(ui, app, tool),
         _ => {}
