@@ -14,9 +14,8 @@ fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).and_then(|o| doc.resolve(o).as_dict().cloned()).unwrap_or_default()
 }
 
-/// Identifies a font in the document. Only fonts that are indirect objects are cleaned: a Type 3
-/// font held directly in a resource dictionary fails closed (see [`unlink_type3`]), because its
-/// glyph programs could not be told apart or rewritten reliably.
+/// Identifies a font in the document by its object. A Type 3 font written directly in a resource
+/// dictionary that discovery reads is given an object of its own first (see [`unlink_type3`]).
 #[derive(Clone, Copy, PartialEq, Eq, Hash, Debug)]
 pub(crate) enum FontKey {
     Ref(ObjRef),
@@ -24,9 +23,9 @@ pub(crate) enum FontKey {
 
 /// Build the mapping from character code (0..=255) to glyph name in a Type 3 font.
 /// Fails closed if the encoding cannot be safely resolved or parsed.
-pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[Option<Vec<u8>>; 256], CosError> {
+pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[Option<Vec<u8>>; 256], RedactError> {
     let Some(enc_obj) = font_dict.get(b"Encoding") else {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction could not establish safe Type 3 font cleanup: missing Encoding".into() });
+        return Err(RedactError::Refused("a Type 3 font has no /Encoding".into()));
     };
     let resolved_enc = doc.resolve(enc_obj);
 
@@ -61,10 +60,7 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
             base_name = Some(name.clone());
         }
         _ => {
-            return Err(CosError::Syntax {
-                offset: 0,
-                detail: "redaction could not establish safe Type 3 font cleanup: invalid Encoding object".into(),
-            });
+            return Err(RedactError::Refused("a Type 3 font's /Encoding is neither a name nor a dictionary".into()));
         }
     }
 
@@ -74,13 +70,10 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
         Some(b"MacRomanEncoding") => Some(&crate::type3_tables::MAC_ROMAN),
         Some(b"MacExpertEncoding") => Some(&crate::type3_tables::MAC_EXPERT),
         Some(other) => {
-            return Err(CosError::Syntax {
-                offset: 0,
-                detail: format!(
-                    "redaction could not establish safe Type 3 font cleanup: unsupported BaseEncoding: {}",
-                    String::from_utf8_lossy(other)
-                ),
-            });
+            return Err(RedactError::Refused(format!(
+                "a Type 3 font's base encoding /{} isn't one whose glyph names are known",
+                String::from_utf8_lossy(other)
+            )));
         }
         None => None,
     };
@@ -103,7 +96,7 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
 fn resolve_font_in_res(doc: &Document, res: &Dict, font_name: &[u8]) -> Option<(FontKey, Dict)> {
     let fonts = res_dict(doc, res, b"Font");
     let font_obj = fonts.get(font_name)?;
-    // A direct Type 3 font is refused during discovery, so none reaches the scan.
+    // Discovery gave an object to every direct Type 3 font it cleans: a direct one isn't one of them.
     let font_ref = font_obj.as_ref()?;
     let dict = doc.resolve(font_obj).as_dict()?.clone();
     (dict.name(b"Subtype") == Some(b"Type3")).then_some((FontKey::Ref(font_ref), dict))
@@ -149,13 +142,13 @@ struct GlyphReads {
     budget: DecodeBudget,
 }
 
-fn collect_used_resources_in_stream(data: &[u8], used: &mut UsedInGlyphs) -> Result<(), CosError> {
+fn collect_used_resources_in_stream(data: &[u8], used: &mut UsedInGlyphs) -> Result<(), RedactError> {
     // One operator at a time, so a glyph program of millions of them is never held whole. A byte
     // that can't be read anywhere in it still refuses, once the loop has read it all.
     let mut read = pdfcraft_content::ops(data);
     read.by_ref().for_each(|op| record_used(&op, used));
     if read.skipped() > 0 {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect glyph stream syntax".into() });
+        return Err(RedactError::Refused("a Type 3 font's glyph has bytes that can't be read".into()));
     }
     Ok(())
 }
@@ -209,7 +202,7 @@ fn record_used(op: &pdfcraft_content::Op, used: &mut UsedInGlyphs) {
 /// surviving glyph draws may name, unused, an image only a removed glyph drew; that entry would
 /// keep the image in the file. Pruning only unused entries is safe for a shared Form: no drawer
 /// of it can use a name its content doesn't. Fails closed when a Form can't be read.
-fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), CosError> {
+fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), RedactError> {
     let mut pending: Vec<(ObjRef, usize)> = res_dict(doc, font_res, b"XObject").iter().filter_map(|(_, v)| v.as_ref()).map(|r| (r, 0)).collect();
     let mut seen = HashSet::new();
     while let Some((form_ref, depth)) = pending.pop() {
@@ -217,7 +210,7 @@ fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), CosError>
             continue;
         }
         if depth > MAX_DEPTH || seen.len() > MAX_HOLDERS {
-            return Err(CosError::Syntax { offset: 0, detail: "redaction could not establish safe Type 3 font cleanup: forms nest too deep".into() });
+            return Err(RedactError::Refused("the forms a Type 3 font's resources draw nest deeper, or are more, than can be followed".into()));
         }
         let Object::Stream(form) = &*doc.get(form_ref) else { continue };
         if form.dict.name(b"Subtype") != Some(b"Form") {
@@ -232,10 +225,7 @@ fn prune_font_forms(doc: &mut Document, font_res: &Dict) -> Result<(), CosError>
             Some(r) => match r.as_dict() {
                 Some(d) => d.clone(),
                 None => {
-                    return Err(CosError::Syntax {
-                        offset: 0,
-                        detail: "redaction could not establish safe Type 3 font cleanup: a form's /Resources is not a dictionary".into(),
-                    });
+                    return Err(RedactError::Refused("a form a Type 3 font's resources draw has /Resources that isn't a dictionary".into()));
                 }
             },
         };
@@ -307,9 +297,11 @@ fn scan_content_stream(
     res: &Dict,
     initial_font: Option<FontKey>,
     depth: usize,
-) -> Result<(), CosError> {
+) -> Result<(), RedactError> {
     if depth > MAX_DEPTH {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction exceeded max depth inspecting Type 3 font content".into() });
+        return Err(RedactError::Refused(
+            "content that may show a Type 3 font nests forms, patterns or soft masks deeper than can be followed".into(),
+        ));
     }
     let joined = Pieces::join(content);
     // One operator at a time, so content of millions of them is never held whole. The scan only
@@ -347,7 +339,7 @@ fn scan_content_stream(
         }
     }
     if read.skipped() > 0 {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect content stream syntax".into() });
+        return Err(RedactError::Refused("content that may show a Type 3 font has bytes that can't be read".into()));
     }
     Ok(())
 }
@@ -405,7 +397,7 @@ fn scan_xobject(
     name: &[u8],
     current_font: Option<FontKey>,
     depth: usize,
-) -> Result<(), CosError> {
+) -> Result<(), RedactError> {
     let xo = res_dict(ctx.doc, res, b"XObject");
     let Some(r) = xo.get(name).and_then(Object::as_ref) else { return Ok(()) };
     if !matches!(&*ctx.doc.get(r), Object::Stream(s) if s.dict.name(b"Subtype") == Some(b"Form")) {
@@ -417,7 +409,7 @@ fn scan_xobject(
 /// Scan the tiling pattern `name` that an `scn` or `SCN` operator selects. Its cell is content of
 /// its own and can show glyphs of a font the page lists too. A shading pattern is not a stream and
 /// draws no text.
-fn scan_pattern(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), CosError> {
+fn scan_pattern(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), RedactError> {
     let patterns = res_dict(ctx.doc, res, b"Pattern");
     let Some(r) = patterns.get(name).and_then(Object::as_ref) else { return Ok(()) };
     scan_stream_object(ctx, res, holder_ref, r, None, depth)
@@ -425,7 +417,7 @@ fn scan_pattern(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name:
 
 /// Scan the transparency group of the soft mask that the ExtGState `name` sets: what it shows
 /// shapes the page, so its glyphs are in use.
-fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), CosError> {
+fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, name: &[u8], depth: usize) -> Result<(), RedactError> {
     let states = res_dict(ctx.doc, res, b"ExtGState");
     let Some(state) = states.get(name).and_then(|s| ctx.doc.resolve(s).as_dict().cloned()) else { return Ok(()) };
     let Some(mask) = state.get(b"SMask").and_then(|m| ctx.doc.resolve(m).as_dict().cloned()) else { return Ok(()) };
@@ -436,7 +428,7 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
 /// Scan the appearance streams of a page's annotations. A comment, stamp or field can show glyphs
 /// of a Type 3 font that the page lists too. An appearance without resources of its own draws
 /// through the page's.
-fn scan_appearances(ctx: &mut ScanContext<'_>, page: &Dict, page_ref: ObjRef, page_res: &Dict) -> Result<(), CosError> {
+fn scan_appearances(ctx: &mut ScanContext<'_>, page: &Dict, page_ref: ObjRef, page_res: &Dict) -> Result<(), RedactError> {
     for annot in crate::annots_of(ctx.doc, page) {
         for r in appearance_streams(ctx.doc, &annot) {
             scan_stream_object(ctx, page_res, page_ref, r, None, 0)?;
@@ -488,7 +480,7 @@ fn resourceless_appearances(doc: &Document, page: &Dict) -> Vec<ObjRef> {
 /// already. Tiling patterns are not read here: a tiling pattern must have resources of its own,
 /// so its cell draws through them, and Apply Redactions refuses one without them
 /// (`pattern_guard`).
-fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content::Op>, known: usize) -> Result<(), CosError> {
+fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content::Op>, known: usize) -> Result<(), RedactError> {
     let xobjects = res_dict(doc, res, b"XObject");
     let states = res_dict(doc, res, b"ExtGState");
     let mut seen = HashSet::new();
@@ -519,7 +511,9 @@ fn add_soft_mask_ops(doc: &Document, res: &Dict, ops: &mut Vec<pdfcraft_content:
         }
         let parsed = pdfcraft_content::parse(&doc.with_direct_parms(s).decoded()?);
         if parsed.skipped > 0 || ops.len().saturating_add(parsed.ops.len()) > 2_000_000 {
-            return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect soft mask content".into() });
+            return Err(RedactError::Refused(
+                "a soft mask or form without resources of its own has bytes that can't be read, or takes what draws with those resources past 2,000,000 operators".into(),
+            ));
         }
         ops.extend(parsed.ops);
     }
@@ -536,7 +530,7 @@ fn scan_stream_object(
     r: ObjRef,
     current_font: Option<FontKey>,
     depth: usize,
-) -> Result<(), CosError> {
+) -> Result<(), RedactError> {
     let obj = ctx.doc.get(r);
     let Object::Stream(s) = &*obj else { return Ok(()) };
     let own_res = s.dict.get(b"Resources").and_then(|ro| ctx.doc.resolve(ro).as_dict().cloned());
@@ -577,7 +571,7 @@ pub(crate) fn prune_type3_from_resources(
     res: &mut Dict,
     content: &[Vec<u8>],
     page: Option<&Dict>,
-) -> Result<(), CosError> {
+) -> Result<(), RedactError> {
     let mut fonts = res_dict(doc, res, b"Font");
     if fonts.is_empty() {
         return Ok(());
@@ -605,10 +599,16 @@ pub(crate) fn prune_type3_from_resources(
             // only in its turn, so they are never all held at once.
             for r in resourceless_appearances(doc, page) {
                 let Object::Stream(s) = &*doc.get(r) else { continue };
-                let data = budget.decode(&doc.with_direct_parms(s))?;
+                // Past what the page may read where the budget refused it, as in `resource_ops`.
+                let refused = budget.refused();
+                let data = budget
+                    .decode(&doc.with_direct_parms(s))
+                    .map_err(|e| if budget.refused() > refused { RedactError::past_allowance(e) } else { e.into() })?;
                 let more = crate::interp::resource_ops(doc, budget, res, std::slice::from_ref(&data))?;
                 if ops.len().saturating_add(more.len()) > 2_000_000 {
-                    return Err(CosError::Syntax { offset: 0, detail: "redaction could not fully inspect annotation appearances".into() });
+                    return Err(RedactError::Refused(
+                        "the page's annotation appearances take what draws with its resources past 2,000,000 operators".into(),
+                    ));
                 }
                 ops.extend(more);
             }
@@ -692,7 +692,17 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
         }
     }
 
-    let form_holders = reachable_form_holders(doc, &holders)?;
+    let mut form_holders = reachable_form_holders(doc, &holders)?;
+
+    // Discovery names a font by its object. A Type 3 font written directly where it looks gets an
+    // object of its own first; the forms' resources are then read again.
+    let mut giving = Giving::default();
+    for holder in holders.iter().map(|(node, _)| *node).chain(form_holders.iter().map(|(form, _)| *form)) {
+        give_type3_fonts_objects(doc, &Object::Ref(holder), Part::Holder, &mut giving)?;
+    }
+    if giving.gave {
+        form_holders = reachable_form_holders(doc, &holders)?;
+    }
 
     // Discover all Type 3 fonts in holders and forms.
     let mut type3_fonts: HashMap<FontKey, Dict> = HashMap::new();
@@ -736,8 +746,9 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
             })
             .unwrap_or_default();
 
-        scan_content_stream(&mut ctx, &content, p.obj, &page_res, None, 0)?;
-        scan_appearances(&mut ctx, &p.dict, p.obj, &page_res)?;
+        scan_content_stream(&mut ctx, &content, p.obj, &page_res, None, 0)
+            .and_then(|()| scan_appearances(&mut ctx, &p.dict, p.obj, &page_res))
+            .map_err(|e| e.on_page(pi + 1))?;
     }
 
     // Also scan any surviving form that wasn't reached by page streams directly.
@@ -761,7 +772,7 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
 
 /// Every reachable Form XObject with resources of its own, with those resources, found by
 /// walking the resources of the holders and of the forms they draw.
-fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> Result<Vec<(ObjRef, Dict)>, CosError> {
+fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> Result<Vec<(ObjRef, Dict)>, RedactError> {
     let mut form_holders: Vec<(ObjRef, Dict)> = Vec::new();
     let mut pending_res: Vec<Dict> = holders
         .iter()
@@ -775,7 +786,7 @@ fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> 
                 continue;
             }
             if seen_forms.len() > MAX_HOLDERS {
-                return Err(CosError::Syntax { offset: 0, detail: "redaction exceeded max depth inspecting form resources".into() });
+                return Err(RedactError::Refused("the forms the document's resources draw are more than can be followed".into()));
             }
             let object = doc.get(reference);
             let Object::Stream(form) = &*object else { continue };
@@ -791,15 +802,98 @@ fn reachable_form_holders(doc: &Document, holders: &[(ObjRef, Vec<ObjRef>)]) -> 
     Ok(form_holders)
 }
 
-/// Record every Type 3 font named by a resource dictionary's `/Font` and `/ExtGState` entries.
-/// A Type 3 font held directly in a resource dictionary can neither be named reliably nor have its
-/// glyph programs rewritten, so redaction fails closed rather than leaving its glyphs unchecked.
-fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>) -> Result<(), CosError> {
-    let direct = || CosError::Syntax {
-        offset: 0,
-        detail: "redaction could not establish safe Type 3 font cleanup: a Type 3 font is not an indirect object".into(),
+/// A part of what a page-tree node or a form lists, down to the fonts discovery reads.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Part {
+    /// The node or form: its `/Resources`.
+    Holder,
+    /// A resource dictionary: its `/Font` and `/ExtGState` maps.
+    Resources,
+    /// A `/Font` map: every entry is a font.
+    Fonts,
+    /// An `/ExtGState` map: every entry is a graphics state.
+    States,
+    /// A graphics state: its `/Font` entry.
+    State,
+    /// A graphics state's `[font size]` array.
+    FontAndSize,
+    /// A font: one written directly that is a Type 3 font gets an object.
+    Font,
+}
+
+/// What [`give_type3_fonts_objects`] has read, as which part, and whether it gave a font an object.
+#[derive(Default)]
+struct Giving {
+    seen: HashSet<(ObjRef, Part)>,
+    gave: bool,
+}
+
+/// `value`, a `part` of what a holder lists, with each Type 3 font written directly in it moved to
+/// an object of its own and its entry pointed there. ISO 32000-2 lets a font dictionary be direct,
+/// and both draw the same, but discovery names a font by its object ([`FontKey`]). A part that is
+/// an object of its own is changed there, so what shares it shares the new font object too, and
+/// `None` comes back; a direct part that changed comes back for its holder to store. The same
+/// direct font written in two places becomes two objects: each is drawn only through the entry
+/// that holds it, so each one's glyphs are counted where they are shown. The parts nest a fixed
+/// number of levels and each object is read once per part. A reference to a reference is left as
+/// it is, and discovery still refuses a direct font behind one.
+fn give_type3_fonts_objects(doc: &mut Document, value: &Object, part: Part, giving: &mut Giving) -> Result<Option<Object>, CosError> {
+    if let Object::Ref(r) = value {
+        let held = doc.get(*r);
+        if part != Part::Font
+            && !matches!(*held, Object::Ref(_))
+            && giving.seen.insert((*r, part))
+            && let Some(changed) = give_type3_fonts_objects(doc, &held, part, giving)?
+        {
+            doc.set_existing(*r, changed)?;
+        }
+        return Ok(None);
+    }
+    let mut value = value.clone();
+    // Where the fonts are below this part: entries of a dictionary, or an array's first element.
+    let children: Vec<(Option<Vec<u8>>, Part)> = match (part, value.as_dict()) {
+        (Part::Font, Some(font)) => {
+            let type3 = font.name(b"Subtype") == Some(b"Type3");
+            giving.gave |= type3;
+            return Ok(type3.then(|| Object::Ref(doc.add(value))));
+        }
+        (Part::Holder, Some(_)) => vec![(Some(b"Resources".to_vec()), Part::Resources)],
+        (Part::Resources, Some(_)) => vec![(Some(b"Font".to_vec()), Part::Fonts), (Some(b"ExtGState".to_vec()), Part::States)],
+        (Part::Fonts, Some(d)) => d.iter().map(|(n, _)| (Some(n.to_vec()), Part::Font)).collect(),
+        (Part::States, Some(d)) => d.iter().map(|(n, _)| (Some(n.to_vec()), Part::State)).collect(),
+        (Part::State, Some(_)) => vec![(Some(b"Font".to_vec()), Part::FontAndSize)],
+        (Part::FontAndSize, None) => vec![(None, Part::Font)],
+        _ => return Ok(None),
     };
-    let mut consider = |font_obj: &Object| -> Result<(), CosError> {
+    let mut changed = false;
+    for (key, child) in children {
+        let Some(entry) = slot(&mut value, key.as_deref()).cloned() else { continue };
+        if let Some(given) = give_type3_fonts_objects(doc, &entry, child, giving)?
+            && let Some(entry) = slot(&mut value, key.as_deref())
+        {
+            *entry = given;
+            changed = true;
+        }
+    }
+    Ok(changed.then_some(value))
+}
+
+/// The entry `key` of a dictionary, or without a key, the first element of an array.
+fn slot<'a>(value: &'a mut Object, key: Option<&[u8]>) -> Option<&'a mut Object> {
+    match (key, value) {
+        (Some(key), value) => value.as_dict_mut()?.get_mut(key),
+        (None, Object::Array(elements)) => elements.first_mut(),
+        (None, _) => None,
+    }
+}
+
+/// Record every Type 3 font named by a resource dictionary's `/Font` and `/ExtGState` entries.
+/// [`unlink_type3`] gave each one written directly there an object of its own first. One still
+/// direct (behind a reference to a reference) can't be named, so redaction fails closed rather
+/// than leave its glyphs unchecked.
+fn collect_type3_fonts(doc: &Document, res: &Dict, t3_fonts: &mut HashMap<FontKey, Dict>) -> Result<(), RedactError> {
+    let direct = || RedactError::Refused("a Type 3 font is written inside a resource dictionary, not as an object of its own".into());
+    let mut consider = |font_obj: &Object| -> Result<(), RedactError> {
         if let Some(dict) = doc.resolve(font_obj).as_dict().cloned()
             && dict.name(b"Subtype") == Some(b"Type3")
         {
@@ -831,12 +925,10 @@ fn clean_type3_font(
     reads: &mut GlyphReads,
 ) -> Result<(), RedactError> {
     let Some(char_procs_val) = font_dict.get(b"CharProcs") else {
-        return Err(CosError::Syntax { offset: 0, detail: "redaction could not establish safe Type 3 font cleanup: missing CharProcs".into() }.into());
+        return Err(RedactError::Refused("a Type 3 font has no /CharProcs".into()));
     };
-    let mut char_procs = doc.resolve(char_procs_val).as_dict().cloned().ok_or_else(|| CosError::Syntax {
-        offset: 0,
-        detail: "redaction could not establish safe Type 3 font cleanup: CharProcs is not a dict".into(),
-    })?;
+    let mut char_procs =
+        doc.resolve(char_procs_val).as_dict().cloned().ok_or_else(|| RedactError::Refused("a Type 3 font's /CharProcs isn't a dictionary".into()))?;
 
     let mut procs_changed = false;
     let glyph_names: Vec<Vec<u8>> = char_procs.iter().map(|(n, _)| n.to_vec()).collect();
@@ -878,14 +970,15 @@ fn clean_type3_font(
         }
         let resolved = doc.resolve(proc_val);
         let Object::Stream(s) = &*resolved else {
-            return Err(CosError::Syntax {
-                offset: 0,
-                detail: "redaction could not establish safe Type 3 font cleanup: CharProc is not a stream".into(),
-            }
-            .into());
+            return Err(RedactError::Refused("a Type 3 font's glyph isn't a stream".into()));
         };
-        // Past the allowance the cleanup can't be shown complete, and the redaction is refused.
-        let data = reads.budget.decode(&doc.with_direct_parms(s))?;
+        // Past the allowance the cleanup can't be shown complete, and the redaction is refused, as
+        // in `resource_ops`; a glyph that doesn't decode says why.
+        let refused = reads.budget.refused();
+        let data = reads
+            .budget
+            .decode(&doc.with_direct_parms(s))
+            .map_err(|e| if reads.budget.refused() > refused { RedactError::past_glyph_allowance(e) } else { e.into() })?;
         let mut used = UsedInGlyphs::default();
         collect_used_resources_in_stream(&data, &mut used)?;
         used_in_glyphs.merge(&used);

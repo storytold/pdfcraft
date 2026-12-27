@@ -126,6 +126,36 @@ fn the_none_colorant_stays() {
     assert_eq!(convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap().colours, 2, "a real spot is converted");
 }
 
+/// The spot colours of `a_spot_colour_with_no_exponential_tint_stays`: a sampled and a PostScript
+/// tint function, in a Separation and a DeviceN space.
+const SAMPLED: &str = "<< /FunctionType 0 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] /Size [2] /BitsPerSample 8 >>stream:abcdefgh";
+const CALC: &str = "<< /FunctionType 4 /Domain [0 1] /Range [0 1 0 1 0 1 0 1] >>stream:{ 0 exch 0 exch 0 }";
+const SPOT_RES: &str = "<< /ColorSpace << /S [/Separation /Yellow /DeviceCMYK 5 0 R] /D [/DeviceN [/Yellow /Gold] /DeviceCMYK 6 0 R] >> >>";
+const SPOT_CONTENT: &str = "/S cs 1 scn 0 0 9 9 re f /S cs 0.5 sc 0 0 9 9 re f /D cs 1 1 scn 0 0 9 9 re f";
+
+/// A Separation or DeviceN colour whose tint function is sampled, stitching or PostScript has no
+/// colour here: asked to keep it, Convert colours leaves it as it is rather than turning a light
+/// ink into black.
+#[test]
+fn a_spot_colour_with_no_exponential_tint_stays() {
+    let mut doc = page_of(SPOT_RES, SPOT_CONTENT, &[SAMPLED, CALC]);
+    let keep = ConvertColours { keep_unknown_spots: true, ..ConvertColours::default() };
+    let done = convert_colours(&mut doc, &[0], &keep, &mut no_images).unwrap();
+    assert_eq!(done.colours, 0);
+    assert_eq!(stream_text(&doc, ObjRef { num: 4, generation: 0 }), SPOT_CONTENT);
+}
+
+/// Unless asked to keep them, such colours are converted to a gray of their darkness like any other.
+#[test]
+fn a_spot_colour_with_no_exponential_tint_is_converted_by_default() {
+    let mut doc = page_of(SPOT_RES, SPOT_CONTENT, &[SAMPLED, CALC]);
+    let done = convert_colours(&mut doc, &[0], &ConvertColours::default(), &mut no_images).unwrap();
+    assert!(done.colours > 0);
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let now = page.dict.get(b"Contents").and_then(Object::as_ref).unwrap();
+    assert!(!stream_text(&doc, now).contains("cs"), "{}", stream_text(&doc, now));
+}
+
 /// Pictures the helper cannot re-encode are counted, unless they are in the target already or
 /// have no colours of their own.
 #[test]
