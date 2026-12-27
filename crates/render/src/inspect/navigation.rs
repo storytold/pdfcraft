@@ -601,6 +601,19 @@ mod open_dest_tests {
     }
 
     #[test]
+    fn piece_info_in_legacy_dests_is_a_destination_not_private_data() {
+        use super::{LazyStructure, Structure};
+
+        let catalog = "/PieceInfo << /App << /Private (notes) >> >> /Dests << /PieceInfo [4 0 R /Fit] >>";
+        let lazy = LazyStructure::new(Arc::new(pdf(catalog, &[])), None).unwrap();
+        assert!(!lazy.catalog().unwrap().has(b"PieceInfo"));
+        assert_eq!(named(catalog, &[], "PieceInfo"), Some((1, DestView::Fit)));
+
+        let indirect = ["<< /PieceInfo 7 0 R >>".into(), "<< /D [5 0 R /XYZ 100 500 2] >>".into()];
+        assert_eq!(open_dest("/Dests 6 0 R /OpenAction << /S /GoTo /D /PieceInfo >>", &indirect), Some((2, XYZ)));
+    }
+
+    #[test]
     fn an_open_action_given_as_a_name_or_string_is_looked_up() {
         assert_eq!(open_dest("/OpenAction /there /Dests << /there [4 0 R /Fit] >>", &[]), Some((1, DestView::Fit)));
         assert_eq!(

@@ -149,6 +149,8 @@ type Slot = (u32, OnceLock<Option<Box<Object>>>);
 pub(crate) struct LazyStructure {
     source: Document,
     trailer: Dictionary,
+    /// The catalog's legacy destination dictionary when it is indirect.
+    dests: Option<pdfcraft_cos::ObjRef>,
     // Sorted slots keep returned references stable, without allocating by the largest
     // input object number (which can be sparse or hostile). Only queried objects fill slots.
     objects: Vec<Slot>,
@@ -175,9 +177,10 @@ impl LazyStructure {
     }
 
     fn from_source(source: Document) -> std::result::Result<Self, String> {
-        let trailer = convert_dict(source.trailer(), 0).map_err(|e| e.to_string())?;
+        let trailer = convert_dict(source.trailer(), 0, DictRole::Other).map_err(|e| e.to_string())?;
+        let dests = source.root().and_then(|root| source.get(root).as_dict()?.reference(b"Dests"));
         let objects = source.object_numbers().into_iter().map(|n| (n, OnceLock::new())).collect();
-        Ok(Self { source, trailer, objects, failed: AtomicBool::new(false) })
+        Ok(Self { source, trailer, dests, objects, failed: AtomicBool::new(false) })
     }
 
     /// Whether object `id` was converted and kept.
@@ -208,7 +211,15 @@ impl Structure for LazyStructure {
         }
         slot.1
             .get_or_init(|| {
-                let result = self.source.try_get(id.0).ok().and_then(|o| convert(&o, 0).ok()).map(Box::new);
+                let reference = pdfcraft_cos::ObjRef::new(id.0, id.1);
+                let role = if self.source.root() == Some(reference) {
+                    DictRole::Catalog
+                } else if self.dests == Some(reference) {
+                    DictRole::Dests
+                } else {
+                    DictRole::Other
+                };
+                let result = self.source.try_get(id.0).ok().and_then(|o| convert(&o, 0, role).ok()).map(Box::new);
                 if result.is_none() {
                     self.failed.store(true, Ordering::Relaxed);
                 }
@@ -230,7 +241,7 @@ impl Structure for LazyStructure {
         if subtype.as_ref().and_then(|o| o.as_name()) != Some(b"Form") {
             return None;
         }
-        convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
+        convert_dict(&stream.dict, 0, DictRole::Other).ok().map(Cow::Owned)
     }
     /// Like `form_dict`, for any stream: a 3D model's data is not copied and kept as long as this
     /// reader (the source still reads the whole object, and decrypts it in an encrypted file).
@@ -240,7 +251,7 @@ impl Structure for LazyStructure {
         }
         let object = self.source.try_get(id.0).ok()?;
         let CosObject::Stream(stream) = &*object else { return None };
-        convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
+        convert_dict(&stream.dict, 0, DictRole::Other).ok().map(Cow::Owned)
     }
 }
 
@@ -249,15 +260,27 @@ impl Structure for LazyStructure {
 /// nesting into a lazy-reader failure and force the eager lopdf fallback.
 const CONVERT_DEPTH: usize = 128;
 
-/// Convert a cos dictionary to lopdf's, without `/PieceInfo`. `depth` is the nesting level of
+/// In the catalog's `/Dests` dictionary every key is a destination name (ISO 32000-2
+/// §12.3.2.4), even `/PieceInfo`. Only its own entries get that exception, not their values.
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum DictRole {
+    Catalog,
+    Dests,
+    Other,
+}
+
+/// Convert a cos dictionary to lopdf's, omitting private data. `depth` is the nesting level of
 /// the dictionary itself; its values sit one level deeper.
-fn convert_dict(dict: &pdfcraft_cos::Dict, depth: usize) -> Result<Dictionary> {
+fn convert_dict(dict: &pdfcraft_cos::Dict, depth: usize, role: DictRole) -> Result<Dictionary> {
     if depth > CONVERT_DEPTH {
         return Err(Error::RecursionLimit);
     }
     dict.iter()
-        .filter(|(key, _)| key.as_slice() != PRIVATE_DATA)
-        .map(|(key, value)| Ok((key.clone(), convert(value, depth + 1)?)))
+        .filter(|(key, _)| key.as_slice() != PRIVATE_DATA || role == DictRole::Dests)
+        .map(|(key, value)| {
+            let child = if role == DictRole::Catalog && key.as_slice() == b"Dests" { DictRole::Dests } else { DictRole::Other };
+            Ok((key.clone(), convert(value, depth + 1, child)?))
+        })
         .collect::<Result<Vec<_>>>()
         .map(|items| items.into_iter().collect())
 }
@@ -271,7 +294,7 @@ const PRIVATE_DATA: &[u8] = b"PieceInfo";
 
 /// Convert a cos object to lopdf's, failing past [`CONVERT_DEPTH`] levels of arrays and
 /// dictionaries.
-fn convert(object: &CosObject, depth: usize) -> Result<Object> {
+fn convert(object: &CosObject, depth: usize, role: DictRole) -> Result<Object> {
     if depth > CONVERT_DEPTH {
         return Err(Error::RecursionLimit);
     }
@@ -285,9 +308,9 @@ fn convert(object: &CosObject, depth: usize) -> Result<Object> {
             Object::String(value.bytes.clone(), if value.hex { lopdf::StringFormat::Hexadecimal } else { lopdf::StringFormat::Literal })
         }
         CosObject::Ref(value) => Object::Reference((value.num, value.generation)),
-        CosObject::Array(value) => Object::Array(value.iter().map(|o| convert(o, depth + 1)).collect::<Result<_>>()?),
-        CosObject::Dict(value) => Object::Dictionary(convert_dict(value, depth)?),
-        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict, depth)?, value.raw.to_vec())),
+        CosObject::Array(value) => Object::Array(value.iter().map(|o| convert(o, depth + 1, DictRole::Other)).collect::<Result<_>>()?),
+        CosObject::Dict(value) => Object::Dictionary(convert_dict(value, depth, role)?),
+        CosObject::Stream(value) => Object::Stream(lopdf::Stream::new(convert_dict(&value.dict, depth, DictRole::Other)?, value.raw.to_vec())),
     })
 }
 
