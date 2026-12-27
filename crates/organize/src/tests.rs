@@ -2183,7 +2183,7 @@ fn combined_bookmarks_leave_out_unusable_actions_and_places() {
     }
     assert!(out_of("/S /GoToR /F << /UF (a.pdf) >>").is_some());
 
-    let place = |d: &str| out_of(&format!("/S /GoToR /F (a.pdf) /D {d}")).expect("the file link stays").contains(b"D");
+    let place = |d: &str| out_of(&format!("/S /GoToR /F (a.pdf) /D {d}")).expect("the file link stays").get(b"D").cloned();
     for d in [
         "true",
         "null",
@@ -2198,14 +2198,45 @@ fn combined_bookmarks_leave_out_unusable_actions_and_places() {
         "[1 /FitR 0 0 9]",
         "[1 /FitR 0 0 null 9]",
     ] {
-        assert!(!place(d), "{d}");
+        assert_eq!(place(d), None, "{d}");
     }
-    for d in ["(intro)", "/intro", "[0 /Fit]", "[1 /XYZ null null 0]", "[1 /FitH]", "[1 /FitBV 2.5]", "[1 /FitR 0 0 9 9]"] {
-        assert!(place(d), "{d}");
+    let view = |page: i64, kind: &str, numbers: &[Object]| Object::Array([&[Object::Int(page), Object::name(kind)][..], numbers].concat());
+    for (d, kept) in [
+        ("(intro)", Object::String(pdfcraft_cos::PdfString::text("intro"))),
+        ("/intro", Object::name("intro")),
+        ("[0 /Fit]", view(0, "Fit", &[])),
+        ("[1 /XYZ null null 0]", view(1, "XYZ", &[Object::Null, Object::Null, Object::Int(0)])),
+        ("[2 /XYZ 20 30 1.5 7]", view(2, "XYZ", &[Object::Int(20), Object::Int(30), Object::Real(1.5)])),
+        ("[1 /FitH]", view(1, "FitH", &[])),
+        ("[1 /FitBV 2.5]", view(1, "FitBV", &[Object::Real(2.5)])),
+        ("[1 /FitR 1 2 8 9]", view(1, "FitR", &[1, 2, 8, 9].map(Object::Int))),
+    ] {
+        assert_eq!(place(d), Some(kept), "{d}");
     }
 
     let web = out_of("/S /GoToR /FS /URL /F (a.pdf)").expect("kept as it was");
     assert_eq!(web.name(b"FS"), Some(b"URL".as_slice()));
+}
+
+/// Bookmarks that share one long address, which the file holds once, don't each bring a copy of it
+/// without end: the first ones keep it, and the others keep their titles.
+#[test]
+fn bookmarks_that_share_a_long_address_do_not_multiply_it() {
+    const COUNT: usize = 40;
+    // The bookmarks are objects 5 and up, and the address follows them.
+    let mut items: Vec<String> = (0..COUNT)
+        .map(|i| {
+            let next = if i + 1 < COUNT { format!("/Next {} 0 R", i + 6) } else { String::new() };
+            format!("<< /Title (Same) /Parent 3 0 R {next} /A << /S /URI /URI {} 0 R >> >>", COUNT + 5)
+        })
+        .collect();
+    items.push(format!("(https://example.com/{})", "a".repeat(1 << 20)));
+    let src = outline_with(&items.iter().map(String::as_str).collect::<Vec<_>>());
+    let out = combine(&[("S", &src)]).unwrap();
+    let marks: Vec<_> = bookmarks(&out).into_iter().filter(|b| b.title == "Same").collect();
+    assert_eq!(marks.len(), COUNT);
+    let linked = marks.iter().filter(|b| out.get(b.obj).as_dict().is_some_and(|d| d.contains(b"A"))).count();
+    assert!((1..COUNT / 2).contains(&linked), "{linked} copies of the address");
 }
 
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,

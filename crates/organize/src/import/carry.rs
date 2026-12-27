@@ -110,6 +110,10 @@ pub(super) struct OutlineNode {
     children: Vec<OutlineNode>,
 }
 
+/// The most text, in bytes, one source's bookmarks bring in their actions. Bookmarks can share one
+/// address that the file holds once, and each gets its own copy here.
+const MAX_ACTION_TEXT: usize = 4 << 20;
+
 /// The bookmarks of `src`, with destinations mapped through `pages` (source page to copied page). They
 /// are read while `src` is at hand, so the source itself need not be kept.
 pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> Vec<OutlineNode> {
@@ -123,7 +127,8 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
     let whole = crate::page_count(src).is_ok_and(|n| copied >= n);
     let mapper = Copier::new(src, HashMap::new(), pages);
     let mut budget = 10_000usize;
-    let outline = outline_level(&mapper, first, 0, &mut budget);
+    let mut room = MAX_ACTION_TEXT;
+    let outline = outline_level(&mapper, first, 0, &mut budget, &mut room);
     // Of some of the pages, only the bookmarks that lead to a copied page and those above them:
     // the others would carry their titles along into a file without their pages.
     if whole { outline } else { kept_bookmarks(outline) }
@@ -209,6 +214,17 @@ fn has_text(value: Option<&Object>) -> bool {
     value.and_then(Object::as_string).is_some_and(|s| s.text_chars().next().is_some())
 }
 
+/// The bytes of the strings and names in `value`.
+fn text_len(value: &Object) -> usize {
+    match value {
+        Object::String(s) => s.bytes.len(),
+        Object::Name(n) => n.len(),
+        Object::Array(a) => a.iter().map(text_len).sum(),
+        Object::Dict(d) => d.iter().map(|(_, v)| text_len(v)).sum(),
+        _ => 0,
+    }
+}
+
 /// The entries `keys` of `d` whose values are plain (see [`plain`]).
 fn plain_entries(src: &Document, d: &Dict, keys: &[&[u8]]) -> Dict {
     let mut out = Dict::new();
@@ -239,8 +255,9 @@ pub(super) fn kept_bookmarks(nodes: Vec<OutlineNode>) -> Vec<OutlineNode> {
 }
 
 /// One level of bookmarks from `first` (its siblings), each with its children. Cycle- and size-safe:
-/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels.
-fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut usize) -> Vec<OutlineNode> {
+/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels. Once an action needs
+/// more than the `room` left for their text, it and the later ones stay behind.
+fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut usize, room: &mut usize) -> Vec<OutlineNode> {
     if depth > 32 {
         return Vec::new();
     }
@@ -264,9 +281,12 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
             is_goto.then(|| a.get(b"D").cloned()).flatten()
         });
         let dest = target.and_then(|t| m.map_dest(&t));
-        let action = item.get(b"A").filter(|_| dest.is_none()).and_then(|a| outside_action(m.src, a));
+        let action = item.get(b"A").filter(|_| dest.is_none() && *room > 0).and_then(|a| outside_action(m.src, a));
+        let text = action.as_ref().map_or(0, text_len);
+        let action = action.filter(|_| text <= *room);
+        *room = room.saturating_sub(text);
         let open = item.get(b"Count").and_then(|c| m.src.resolve(c).as_int()).is_some_and(|c| c > 0);
-        let children = outline_level(m, item.reference(b"First"), depth + 1, budget);
+        let children = outline_level(m, item.reference(b"First"), depth + 1, budget, room);
         made.push(OutlineNode { title, colour, flags, dest, action, open, children });
     }
     made
