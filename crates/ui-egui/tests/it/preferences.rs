@@ -178,7 +178,7 @@ fn cases() -> Vec<Case> {
             edit: |h| click(h, "Ask before closing the window when more than one PDF is open"),
             applied: |a| a.ask_before_closing_several,
         },
-        Case { name: "javascript", page: "JavaScript", edit: |h| click(h, "Enable Acrobat JavaScript"), applied: |a| !a.session.javascript() },
+        Case { name: "javascript", page: "JavaScript", edit: |h| click(h, "Use JavaScript"), applied: |a| !a.session.javascript() },
     ]
 }
 
