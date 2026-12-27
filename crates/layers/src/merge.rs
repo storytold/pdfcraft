@@ -35,9 +35,9 @@ pub struct MergeOutcome {
 /// Refused, with the document unchanged, when `target` or a merged layer is not one of the
 /// document's layers, no layer other than `target` is given, a rule is written inside a page's own
 /// dictionaries, a `SetOCGState` action names a merged layer, an annotation written directly in a
-/// page's `/Annots` is on one, a page's resources can't be traced, a stream is drawn with the
-/// layers bound to different names in different places, or there is more than the scan's limits
-/// read.
+/// page's `/Annots` is on one, the pages name a layer under two generations of one object, a
+/// page's resources can't be traced, a stream is drawn with the layers bound to different names in
+/// different places, or the document is larger or more deeply nested than the scan's limits allow.
 pub fn merge_layers(doc: &mut Document, target: ObjRef, merged: &[ObjRef]) -> Result<MergeOutcome, LayerError> {
     require_layer(doc, target)?;
     let mut set = BTreeSet::new();
