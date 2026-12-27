@@ -90,7 +90,9 @@ struct Walk<'a> {
     /// The allowance for reading forms to tell whether they paint, apart from the walk's own.
     probe: DecodeBudget,
     /// Forms already known to paint (`true`) or not.
-    painted: BTreeMap<ObjRef, bool>,
+    /// Whether a form paints, by the form and the resources it draws with: a form with none of
+    /// its own draws with its caller's, so the answer can differ by caller.
+    painted: BTreeMap<(ObjRef, Holder), bool>,
     seen: HashSet<(ObjRef, Holder)>,
     /// Every glyph stream already put on `work`, so a font met under many names is queued once.
     queued: HashSet<(ObjRef, Holder)>,
@@ -169,18 +171,18 @@ impl Walk<'_> {
     }
 
     fn form_paints(&mut self, r: ObjRef, caller: Holder, depth: usize) -> bool {
-        if let Some(known) = self.painted.get(&r) {
-            return *known;
-        }
         let doc = self.doc;
         let object = doc.get(r);
         let Object::Stream(s) = &*object else { return true };
         if !is_content(doc, s) || depth > MAX_FORM_DEPTH {
             return true;
         }
-        // Taken to paint while it is read, so a form that draws itself ends.
-        self.painted.insert(r, true);
         let holder = self.holder(r, &s.dict).unwrap_or(caller);
+        if let Some(known) = self.painted.get(&(r, holder)) {
+            return *known;
+        }
+        // Taken to paint while it is read, so a form that draws itself ends.
+        self.painted.insert((r, holder), true);
         let Ok(data) = self.probe.decode_strict(doc, s) else { return true };
         let mut ops = pdfcraft_content::ops(&data);
         let mut paints = false;
@@ -195,7 +197,7 @@ impl Walk<'_> {
             }
         }
         paints |= ops.skipped() > 0;
-        self.painted.insert(r, paints);
+        self.painted.insert((r, holder), paints);
         paints
     }
 
@@ -302,15 +304,15 @@ struct State {
 }
 
 impl State {
-    fn set(&mut self, op: &Op) {
+    fn set(&mut self, op: &Op) -> Result<(), String> {
         let name = op.name_back(usize::from(op.is("Tf"))).map(<[u8]>::to_vec);
         match op.op.as_slice() {
             b"gs" => {
                 if let Some(n) = name.filter(|n| !self.gs.contains(n)) {
-                    // One past the cap is enough for the walk to see it was passed.
-                    if self.gs.len() <= MAX_NAMES {
-                        self.gs.push(n);
+                    if self.gs.len() >= MAX_NAMES {
+                        return Err("the page nests or names more graphics states than can be told apart".into());
                     }
+                    self.gs.push(n);
                 }
             }
             b"Tf" => self.font = name,
@@ -322,6 +324,7 @@ impl State {
             b"G" | b"RG" | b"K" => self.stroke = Selected::default(),
             _ => {}
         }
+        Ok(())
     }
 
     /// The names drawing with `op` uses. Text and forms take both sides, as the render mode and
@@ -377,13 +380,13 @@ fn names_in(content: &[u8], form_paints: &mut dyn FnMut(&[u8]) -> bool) -> Resul
             _ => {
                 match op.op.as_slice() {
                     b"q" => {
-                        if saved.len() >= MAX_SAVED || state.gs.len() > MAX_NAMES {
+                        if saved.len() >= MAX_SAVED {
                             return Err("the page nests or names more graphics states than can be told apart".into());
                         }
                         saved.push(state.clone());
                     }
                     b"Q" => state = saved.pop().unwrap_or(state),
-                    _ => state.set(&op),
+                    _ => state.set(&op)?,
                 }
                 names.inline_image |= op.is("BI");
                 // A form is drawn only when it paints something, which cutting may have ended.

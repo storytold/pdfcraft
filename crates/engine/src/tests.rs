@@ -18613,3 +18613,20 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
     let text = page_texts(&s, copy).concat();
     assert!(text.contains("SHOWNLAYER") && !text.contains("RULEHIDDEN"), "{text}");
 }
+
+#[test]
+fn an_area_reports_a_field_value_its_font_cannot_draw() {
+    let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
+    let bytes = pdf_of_objects(&[
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) /DR << /Font << /Helv 6 0 R >> >> /NeedAppearances true >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>".to_vec(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
+        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V <FEFF6B22> /Rect [10 10 150 40] /F 4 /DA (0 g /Helv 12 Tf) >>".to_vec(),
+        b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
+    let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
+    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
+}

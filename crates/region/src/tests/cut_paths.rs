@@ -284,3 +284,31 @@ fn a_page_naming_or_nesting_without_bound_is_refused_not_followed() {
         assert!(extract_region(&open(page), 0, AREA).is_err(), "{what}: the page was followed without a bound");
     }
 }
+
+#[test]
+fn closing_a_stroke_closes_only_its_last_subpath() {
+    let (_, page) = saved("2 w 30 100 m 100 100 l 100 150 l 400 200 m 410 200 l s", &[], "");
+    assert_eq!(tokens(&page, "h"), 0, "the first subpath was open and stays open: {page}");
+    assert_eq!(tokens(&page, "S"), 1);
+    let (_, closed) = saved("2 w 30 100 m 100 100 l 100 150 l h 400 200 m 410 200 l s", &[], "");
+    assert_eq!(tokens(&closed, "h"), 1, "a subpath closed by `h` stays closed: {closed}");
+    let (_, last) = saved("2 w 400 200 m 410 200 l 30 100 m 100 100 l 100 150 l s", &[], "");
+    assert_eq!(tokens(&last, "h"), 1, "the current subpath is the one `s` closes: {last}");
+}
+
+#[test]
+fn a_curve_that_runs_past_its_end_and_back_keeps_the_part_inside() {
+    let (_, page) = saved("2 w 30 100 m 500 100 500 100 40 100 c S", &[], "");
+    let pts = points(&page);
+    assert_inside(&pts, "the curve");
+    assert!(span(&pts)[2] > 190.0, "the curve was cut to its chord, not at the edge: {page}");
+}
+
+#[test]
+fn a_path_the_content_never_paints_is_not_left_with_points_outside() {
+    let (_, page) = saved("30 90 40 40 re f 333.5 377.25 m 350 390 l", &[], "");
+    assert!(!page.contains("333.5") && page.contains("30 90 40 40 re"), "{page}");
+    // Met before a text operator, the open path is refused, not written.
+    let page = page_with(&format!("{MARK} 30 90 40 40 re f 333.5 377.25 m 350 390 l BT ET"), "", &[]);
+    assert!(extract_region(&open(page), 0, AREA).is_err());
+}

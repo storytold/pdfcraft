@@ -48,7 +48,7 @@ pub(crate) fn undrawn_comment_count(doc: &Document) -> usize {
         doc.resolve(e).as_dict().is_some_and(|d| {
             let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
             let subtype = d.get(b"Subtype").map(|t| doc.resolve(t)).and_then(|t| t.as_name().map(|n| String::from_utf8_lossy(n).into_owned()));
-            let reply = d.get(b"IRT").is_some_and(|o| doc.resolve(o).as_dict().is_some());
+            let reply = pdfcraft_edit::is_reply(doc, d);
             flags & (2 | 32) == 0 && !reply && subtype.is_some_and(|s| pdfcraft_annot::is_comment_subtype(&s))
         })
     };

@@ -559,6 +559,11 @@ fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], 
                 done.changed = true;
                 carried = true;
             } else {
+                if scope.keep.is_some() && scope.mode == Mode::Apply {
+                    // Never painted, so it draws nothing; its points outside the area go.
+                    walk.path.clear();
+                    done.changed = true;
+                }
                 done.ops.append(&mut walk.path);
                 done.ops.append(&mut walk.pending);
             }

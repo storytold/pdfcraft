@@ -63,16 +63,16 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
                 continue;
             }
             let inputs = appearance_inputs(doc, w);
-            let stream = match cache.get(w.obj, &inputs) {
-                Some(stream) => stream,
+            let (stream, undrawn) = match cache.get(w.obj, &inputs) {
+                Some(drawn) => drawn,
                 None => {
-                    let stream = match f.kind {
-                        FieldKind::CheckBox | FieldKind::Radio => appearance::button_state_shown(doc, &f, w, state.as_deref() != Some("Off")),
-                        FieldKind::PushButton => appearance::push_button_shown(doc, &f, w),
-                        _ => appearance::field_appearance_drawn(doc, &f, w, &f.value, true).0,
+                    let drawn = match f.kind {
+                        FieldKind::CheckBox | FieldKind::Radio => (appearance::button_state_shown(doc, &f, w, state.as_deref() != Some("Off")), None),
+                        FieldKind::PushButton => (appearance::push_button_shown(doc, &f, w), None),
+                        _ => appearance::field_appearance_drawn(doc, &f, w, &f.value, true),
                     };
-                    cache.insert(w.obj, inputs, &stream);
-                    stream
+                    cache.insert(w.obj, inputs, &drawn.0, drawn.1);
+                    drawn
                 }
             };
             let target = copy.get_or_insert_with(|| doc.clone());
@@ -95,6 +95,9 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
             target
                 .update_dict(w.obj, |d| {
                     d.set(b"AP".to_vec(), Object::Dict(apd));
+                    // The character the field font can't draw, which the appearance shows as `?`,
+                    // is recorded on the widget so what flattens or exports it can say so.
+                    pdfcraft_fonts::set_undrawn_mark(d, undrawn);
                     if let Some(s) = &state {
                         d.set(b"AS".to_vec(), Object::Name(name_bytes(s)));
                     }
@@ -175,6 +178,9 @@ fn appearance_inputs(doc: &Document, w: &Widget) -> Vec<std::sync::Arc<Object>> 
     inputs
 }
 
+/// What a widget's appearance was drawn from, the stream, and the character it drew as `?`.
+type Entry = (Vec<std::sync::Arc<Object>>, pdfcraft_cos::Stream, Option<char>);
+
 /// Field appearances drawn for the display copy ([`with_field_appearances_cached`]), so a refresh
 /// redraws only the widgets whose inputs changed: a form that leaves every appearance to the
 /// viewer otherwise redrew all of its fields on each keystroke in any one of them (#3470). An
@@ -183,7 +189,7 @@ fn appearance_inputs(doc: &Document, w: &Widget) -> Vec<std::sync::Arc<Object>> 
 /// miss, never a stale hit.
 #[derive(Clone, Debug, Default)]
 pub struct FieldAppearanceCache {
-    entries: std::collections::HashMap<ObjRef, (Vec<std::sync::Arc<Object>>, pdfcraft_cos::Stream)>,
+    entries: std::collections::HashMap<ObjRef, Entry>,
     bytes: usize,
     hits: u64,
     builds: u64,
@@ -198,22 +204,22 @@ impl FieldAppearanceCache {
         *self = Self::default();
     }
 
-    fn get(&mut self, w: ObjRef, inputs: &[std::sync::Arc<Object>]) -> Option<pdfcraft_cos::Stream> {
-        let (from, stream) = self.entries.get(&w)?;
+    fn get(&mut self, w: ObjRef, inputs: &[std::sync::Arc<Object>]) -> Option<(pdfcraft_cos::Stream, Option<char>)> {
+        let (from, stream, undrawn) = self.entries.get(&w)?;
         if from.len() != inputs.len() || !from.iter().zip(inputs).all(|(a, b)| std::sync::Arc::ptr_eq(a, b)) {
             return None;
         }
         self.hits += 1;
-        Some(stream.clone())
+        Some((stream.clone(), *undrawn))
     }
 
-    fn insert(&mut self, w: ObjRef, inputs: Vec<std::sync::Arc<Object>>, stream: &pdfcraft_cos::Stream) {
+    fn insert(&mut self, w: ObjRef, inputs: Vec<std::sync::Arc<Object>>, stream: &pdfcraft_cos::Stream, undrawn: Option<char>) {
         self.builds += 1;
         if self.bytes.saturating_add(stream.raw.len()) > Self::MAX_BYTES {
             self.clear();
         }
         self.bytes = self.bytes.saturating_add(stream.raw.len());
-        if let Some((_, old)) = self.entries.insert(w, (inputs, stream.clone())) {
+        if let Some((_, old, _)) = self.entries.insert(w, (inputs, stream.clone(), undrawn)) {
             self.bytes = self.bytes.saturating_sub(old.raw.len());
         }
     }

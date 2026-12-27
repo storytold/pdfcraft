@@ -646,3 +646,53 @@ fn a_layer_folder_in_the_panel_order_stays_while_a_layer_in_it_does() {
 }
 
 mod cut_paths;
+
+#[test]
+fn a_layer_folder_labelled_inside_its_array_keeps_the_label() {
+    let keep = |o: &Object| o.as_ref() == Some(ObjRef::new(6, 0));
+    let used = Object::Ref(ObjRef::new(6, 0));
+    let gone = Object::Ref(ObjRef::new(9, 0));
+    let label = Object::String(PdfString::text("Folder"));
+    let order = vec![Object::Array(vec![label.clone(), gone.clone(), used]), Object::Array(vec![label, gone])];
+    let kept = super::layers::order_kept(&order, &keep, 0);
+    assert_eq!(kept.len(), 1, "the emptied folder goes");
+    assert!(matches!(&kept[0], Object::Array(a) if a.len() == 2 && matches!(&a[0], Object::String(_))), "{kept:?}");
+}
+
+#[test]
+fn a_group_member_comment_that_cannot_be_drawn_is_reported_but_a_reply_is_not() {
+    let with = |rt: &str| {
+        let src = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R] >>")
+            .stream("", "0 0 1 rg 30 100 40 40 re f")
+            .obj("<< /Type /Annot /Subtype /Text /Rect [30 30 50 50] /Contents (PARENT) /F 4 /AP << /N 7 0 R >> >>")
+            .obj(format!("<< /Type /Annot /Subtype /Square /Rect [100 200 200 250] /C [1 0 0] /Contents (CLOUDSECRET) /BE << /S /C /I 2 >> /RD [60 30 60 30] /F 4 /IRT 5 0 R {rt} >>"))
+            .stream("/Type /XObject /Subtype /Form /BBox [0 0 20 20]", "0 g 0 0 20 20 re f")
+            .build();
+        extract_region(&open(src), 0, AREA).unwrap().1
+    };
+    assert!(with("/RT /Group").flatten_error.as_ref().is_some_and(|e| e.contains("comment")), "a group member is not a reply");
+    assert_eq!(with("/RT /R").flatten_error, None, "a reply is not on any page");
+}
+
+#[test]
+fn a_form_inheriting_its_resources_is_judged_by_each_caller() {
+    let shared = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400]", "/X Do");
+    let empty = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400]", " ");
+    let fill = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400]", "0 0 1 rg 31 101 41 41 re f");
+    let a = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Resources << /XObject << /X 8 0 R /S 7 0 R >> >>", "/S Do");
+    let b = ("/Type /XObject /Subtype /Form /BBox [0 0 400 400] /Resources << /XObject << /X 9 0 R /S 7 0 R >> >>", "/S Do");
+    for (order, what) in [("/A Do /B Do", "the empty caller first"), ("/B Do /A Do", "the painting caller first")] {
+        let saved = cut(page_with(order, "/XObject << /A 10 0 R /B 11 0 R >>", &[shared, empty, fill, a, b]));
+        assert!(contains(&saved, "31 101 41 41 re"), "{what}: the form that paints lost its binding");
+    }
+}
+
+#[test]
+fn a_graphics_state_name_past_the_cap_is_refused_without_a_save() {
+    let names: String = (0..300).map(|i| format!("/G{i} gs ")).collect();
+    let page = page_with(&format!("{names}0 0 1 rg 30 100 40 40 re f"), "", &[]);
+    assert!(extract_region(&open(page), 0, AREA).is_err(), "a name was dropped without a word");
+}
