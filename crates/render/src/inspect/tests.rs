@@ -1369,6 +1369,70 @@ fn an_annotation_reached_through_a_reference_chain_is_listed_once() {
     }
 }
 
+/// The font list reads the form XObjects pages draw, and the forms inside them: a form's own font
+/// was missing, and a page whose text is all in a form was said to use no font. The forms here name
+/// each other, the nested one gives its `/Subtype` by reference, and the second page inherits the
+/// resources that name its form.
+#[test]
+fn fonts_used_only_inside_form_xobjects_are_listed() {
+    let form = |subtype: &str, resources: &str| {
+        format!("<< /Subtype {subtype} /BBox [0 0 9 9] /Resources << {resources} >> /Length 0 >>\nstream\n\nendstream")
+    };
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 7 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /XObject << /Fm 5 0 R /Im 11 0 R >> >> >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        form("/Form", "/Font << /F 8 0 R >> /XObject << /In 6 0 R >>"),
+        form("12 0 R", "/Font << /F 9 0 R >> /XObject << /Out 5 0 R >>"),
+        form("/Form", "/Font << /F 10 0 R >>"),
+        font("OuterSans"),
+        font("NestedSans"),
+        font("InheritedSans"),
+        "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /BitsPerComponent 8 /ColorSpace /DeviceGray /Length 1 >>\nstream\nx\nendstream".into(),
+        "/Form".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        assert!(fonts.is_empty(), "opening a file does not look for forms: {fonts:?}");
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["InheritedSans", "NestedSans", "OuterSans"]);
+        assert!(fonts.iter().all(|f| !f.embedded));
+    }
+    assert!(!lazy.holds((11, 0)), "the image's data is not copied to find out that it is no form");
+}
+
+/// A form can name the resources its page inherits. The page's own `/F` hides theirs on the page,
+/// not in the form, so both fonts are listed. The form's font gives its name by reference.
+#[test]
+fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
+    let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] /Resources 4 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F 6 0 R >> /XObject << /Fm 5 0 R >> >> >>".into(),
+        "<< /Font << /F 7 0 R >> >>".into(),
+        "<< /Subtype /Form /BBox [0 0 9 9] /Resources 4 0 R /Length 0 >>\nstream\n\nendstream".into(),
+        font("PageSans"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont 8 0 R >>".into(),
+        "/FormSans".into(),
+    ]);
+    let eager = Document::load_mem(&bytes).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut fonts = Vec::new();
+        let inspector = Inspector::new(reader);
+        inspector.fonts(&mut fonts);
+        inspector.form_fonts(&mut fonts);
+        assert_eq!(fonts.iter().map(|f| f.name.as_str()).collect::<Vec<_>>(), ["FormSans", "PageSans"]);
+    }
+}
+
 /// Comments list their `/C` as pdfcraft-annot draws and lists it: four entries with a null are
 /// CMYK with the null as 0, one entry is grey, a reference among four entries is unreadable,
 /// three numbers (some by reference) are RGB, and a text box keeps its three-number `/C`.
@@ -2861,6 +2925,87 @@ fn pdf_of(bodies: &[String]) -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", bodies.len() + 1).as_bytes());
     out
+}
+
+/// #10481: compare the two structural readers directly. Calling inspect alone would
+/// silently exercise the same fallback twice. Each panel has known content so two
+/// empty results cannot pass as agreement.
+#[test]
+fn compare_repaired_cos_with_the_inspection_fallback() {
+    fn read(doc: &dyn Structure) -> (Vec<ObjectId>, DocInfo) {
+        let reader = Inspector::new(doc);
+        let mut info = DocInfo {
+            pages: (1..=2)
+                .map(|n| PageInfo { width: 200.0, height: 300.0, crop: [0.0, 0.0, 200.0, 300.0], rotation: 0, label: n.to_string() })
+                .collect(),
+            ..Default::default()
+        };
+        reader.fill(&mut info);
+        (reader.page_ids, info)
+    }
+
+    fn check((pages, info): (Vec<ObjectId>, DocInfo), case: &str) {
+        assert_eq!(pages, [(3, 0), (4, 0)], "{case}");
+        assert_eq!(info.outline.len(), 1, "{case}");
+        let bookmark = &info.outline[0];
+        assert_eq!((bookmark.title.as_str(), bookmark.page), ("End", Some(1)), "{case}");
+        assert_eq!(info.links.len(), 1, "{case}");
+        assert_eq!(info.links[0].page, 0, "{case}");
+        assert_eq!(info.links[0].target, LinkTarget::Page(1, DestView::Fit), "{case}");
+        assert_eq!(info.attachments.len(), 1, "{case}");
+        let file = &info.attachments[0];
+        assert_eq!((file.name.as_str(), file.size), ("note.txt", Some(3)), "{case}");
+    }
+
+    let pdf = String::from_utf8(pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Outlines 5 0 R /Names << /EmbeddedFiles << /Names [(note.txt) 8 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [7 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Outlines /First 6 0 R /Last 6 0 R /Count 1 >>".into(),
+        "<< /Title (End) /Parent 5 0 R /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Annot /Subtype /Link /Rect [20 20 40 40] /Dest [4 0 R /Fit] >>".into(),
+        "<< /Type /Filespec /F (note.txt) /EF << /F 9 0 R >> >>".into(),
+        "<< /Type /EmbeddedFile /Length 3 >>\nstream\nabc\nendstream".into(),
+    ]))
+    .unwrap();
+    let (body, table) = pdf.split_once("xref\n").unwrap();
+    let (_, trailer) = table.split_once("trailer\n").unwrap();
+    let (before_offset, _) = pdf.split_once("startxref\n").unwrap();
+    for (case, damaged, expect_both) in [
+        ("bad startxref", format!("{before_offset}startxref\n999999\n%%EOF\n"), true),
+        ("missing table", format!("{body}trailer\n{trailer}"), true),
+        ("missing startxref", format!("{before_offset}%%EOF\n"), true),
+        ("truncated table", format!("{body}xref\n0 10\n0000000000 65535 f \ntrailer\n{trailer}"), false),
+        ("broken previous revision", pdf.replace("/Size 10", "/Size 10 /Prev 999999"), true),
+        ("missing trailer", body.to_string(), false),
+    ] {
+        let bytes = Arc::new(damaged.into_bytes());
+        let repaired = LazyStructure::repaired_for_test(bytes.clone());
+        check(read(&repaired), case);
+        assert!(!repaired.failed(), "{case}");
+        // Report the fallback's gaps without requiring future readers to keep them.
+        let fallback = Document::load_mem_with_options(&bytes, super::core::load_options(None));
+        match fallback {
+            Ok(doc) => {
+                let (pages, info) = read(&doc);
+                eprintln!(
+                    "{case}: lopdf found {} pages, {} bookmarks, {} links, {} attachments",
+                    pages.len(),
+                    info.outline.len(),
+                    info.links.len(),
+                    info.attachments.len()
+                );
+                if expect_both || !pages.is_empty() {
+                    check((pages, info), case);
+                }
+            }
+            Err(err) => {
+                eprintln!("{case}: lopdf could not open the file: {err}");
+                assert!(!expect_both, "{case}: {err}");
+            }
+        }
+    }
 }
 
 /// A one-page file whose outline is `items` (objects 5, 6, … in order).

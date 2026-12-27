@@ -60,8 +60,8 @@ use area::{run_button, set_layers};
 use bars::{Notice, notices, page_size_hint};
 pub(crate) use cache::{BASE_SIDE, TILE_THRESHOLD, texture_image};
 pub use craft::pages::{Fit, PageDisplay, PageSpacing, ViewDefaults, display_token, parse_display_token};
-pub use find::Find;
 use find::find_bar;
+pub use find::{Find, Revealed};
 use organize::organize_grid;
 use page_menu::{FieldMenu, PageMenuAction};
 use page_overlays::{LinkEvent, LinkMode, PageLinks, PageOverlays, overlay_parts};
@@ -804,7 +804,10 @@ impl DocView {
         let continuous = self.view.continuous;
         let baseline = self.imported_image_baseline.clone();
         let redactions = self.redaction_state();
+        // Only a reload or a save answers the notice that the file changed on disk.
+        let disk_changed = self.disk_changed;
         self.document_replaced(ctx, info);
+        self.disk_changed = disk_changed;
         self.view.continuous = continuous;
         self.imported_image_baseline = baseline;
         self.set_redaction_state(redactions);

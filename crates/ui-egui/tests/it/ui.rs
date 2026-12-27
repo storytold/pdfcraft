@@ -885,6 +885,38 @@ fn expanding_all_tools_from_edit_puts_edit_text_down() {
 }
 
 #[test]
+fn closing_a_moved_panel_leaves_it_available_from_the_menu_and_rail() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::dock_method;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.choose_right_panel(None);
+    });
+    for from_menu in [true, false] {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(h.state_mut(), "ui.dock.apply", &params).unwrap().unwrap();
+        h.run_steps(4);
+        h.get_by_label("Close Bookmarks").click();
+        h.run_steps(4);
+        assert_eq!(right(h.state()), None, "the moved panel should close");
+        if from_menu {
+            support::open_menu(&mut h, "View");
+            support::menu_row(&h, "Side panels").hover();
+            h.run_steps(4);
+            h.get_by_role_and_label(Role::MenuItemRadio, "Bookmarks").click();
+        } else {
+            h.get_by_role_and_label(Role::Button, "Bookmarks").click();
+        }
+        h.run_steps(4);
+        assert_eq!(right(h.state()), Some(RightPanel::Bookmarks));
+        h.get_by_label("Alpha section");
+        h.state_mut().choose_right_panel(None);
+        h.run_steps(3);
+    }
+}
+
+#[test]
 fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
     use craft::behavior::dock::{PanelPlace, PanelState};
     use pdfcraft_ui_egui::side_panels::{PanelId, dock_method};

@@ -125,30 +125,25 @@ impl Layouter<'_> {
         }
         if f.access == Access::NonInteractive && f.ui != Ui::Button {
             // Shown as text, not as a field, but still bound to the data: the data's value wins
-            // over the template's default, and a date shows in the field's pattern as its widget
-            // would show it, and a list shows the label of the item its saved value names. Other
-            // kinds keep the template's value: an image field's data is the picture drawn above,
-            // and a password's data must not be drawn in the clear.
+            // over the template's default, and a date or time shows in the field's pattern as its
+            // widget would show it, and a list shows the label of the item its saved value names.
+            // Other kinds keep the template's value: an image field's data is the picture drawn
+            // above, and a password's data must not be drawn in the clear.
             // A nameless or `match="none"` field takes no part in data binding: its text is the
             // template's.
             // A list's saved values, one per line, shown as the labels of the items they name.
-            let labels = |v: &str| {
-                v.lines()
-                    .map(|one| {
-                        // A saved value that matches as written wins over one that
-                        // matches only once the spaces around the data are dropped.
-                        let at = f.item_values.iter().position(|s| s == one).or_else(|| f.item_values.iter().position(|s| s == one.trim()));
-                        at.and_then(|i| f.items.get(i)).map_or(one, String::as_str)
-                    })
-                    .collect::<Vec<_>>()
-                    .join("\n")
-            };
+            let labels = |v: &str| super::common::ChoiceLabels::new(f).lines(v, usize::MAX);
+            // A time's pattern, as its widget would show it: the display picture's, else the one
+            // it is typed in.
+            let time = crate::data::is_time_field(f)
+                .then(|| f.display_picture.as_deref().and_then(crate::data::time_letters).unwrap_or_else(|| crate::data::time_pattern(f)));
             let data_value = f
                 .draws_data_as_text()
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
                 .map(|v| match f.ui {
+                    Ui::DateTimeEdit if let Some(pattern) = &time => Value::Text(crate::data::canonical_to_pattern(&v, pattern)),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
@@ -158,11 +153,13 @@ impl Layouter<'_> {
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
                 });
-            // A list's default is a saved value. A date default is already canonical,
+            // A list's default is a saved value, shown by its label. A time default is
+            // canonical, shown in the time's pattern. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
-            let shown_default = match (&data_value, &f.ui, &f.value) {
-                (None, Ui::ChoiceList, Value::Text(v)) => Some(Value::Text(labels(v))),
-                (None, Ui::DateTimeEdit, Value::Text(v)) if !crate::data::is_time_field(f) => f
+            let shown_default = match (&data_value, &f.value) {
+                (None, Value::Text(v)) if f.ui == Ui::ChoiceList => Some(Value::Text(labels(v))),
+                (None, Value::Text(v)) if let Some(pattern) = &time => Some(Value::Text(crate::data::canonical_to_pattern(v, pattern))),
+                (None, Value::Text(v)) if f.ui == Ui::DateTimeEdit => f
                     .display_picture
                     .as_deref()
                     .or(f.picture.as_deref())

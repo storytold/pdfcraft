@@ -12501,6 +12501,28 @@ fn fonts_added_by_a_content_edit_show_after_refresh_fonts() {
     assert_eq!(format!("{:?}", session.get(id).unwrap().info.fonts), fonts);
 }
 
+/// A font only a form XObject names is listed on demand, after opening and after an edit that
+/// inspects the document again: neither reads the forms, which would read every image too.
+#[test]
+fn fonts_of_form_xobjects_show_after_refresh_fonts() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /FormSans >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdf), None).unwrap();
+    let names = |s: &Session| s.get(id).unwrap().info.fonts.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert!(names(&s).is_empty(), "opening does not read the forms");
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"]);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"], "listed again after an edit");
+}
+
 /// Gap 13: every edit writes a new working file (the original plus one revision). Before the
 /// next one is written, the current one is let go of by the working bytes, the display bytes and
 /// the renderer: on a 1 GiB file, keeping it is a whole extra gigabyte at the peak of each edit.
