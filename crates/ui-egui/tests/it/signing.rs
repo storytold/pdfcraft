@@ -52,7 +52,7 @@ fn harness(dir: std::path::PathBuf) -> Harness<'static, PdfCraftApp> {
 
 fn harness_with(dir: std::path::PathBuf, pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
     // Each signing asks where to save once: the file picker answers `contract_signed.pdf` in `dir`.
-    let answers = std::iter::repeat_with(|| Picked::Paths(vec![dir.join("contract_signed.pdf")])).take(8);
+    let answers = std::iter::repeat_with(|| Picked::Saved { path: dir.join("contract_signed.pdf"), file_type: None }).take(8);
     let files = Arc::new(ScriptedFiles::answering(answers));
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -93,6 +93,8 @@ fn field<'a>(h: &'a Harness<'static, PdfCraftApp>, label: &'a str) -> egui_kitte
 #[test]
 fn ctrl_alt_q_types_an_email_without_quitting() {
     let mut h = harness(dir());
+    // States the default explicitly: Linux binds Ctrl+Q to Quit, so the key must be kept from it (Windows binds nothing, #9227).
+    h.ctx.set_os(egui::os::OperatingSystem::Nix);
     h.execute("sign.digital");
     let (a, b) = (at(&h, 40.0, 90.0), at(&h, 220.0, 40.0));
     drag(&mut h, a, b);
@@ -206,6 +208,12 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     }
     h.run_steps(2);
     h.get_by_label("Signature validity is UNKNOWN:");
+    // An unknown signer can be inspected before deciding whether to trust it.
+    h.get_by_role_and_label(egui::accesskit::Role::Button, "Show certificate…").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+    h.get_by_label("OK").click();
+    h.run_steps(2);
     // Seed a find so the trust path proves it invalidates the view: trust rebuilds
     // the display copy, and the next frame must draw from it without any zoom change.
     let mut find = pdfcraft_ui_egui::canvas::Find::default();
@@ -241,6 +249,17 @@ fn trust_signer_and_inspect_certificate(h: &mut Harness<'static, PdfCraftApp>) {
     h.get_by_label("OK").click();
     h.run_steps(2);
     assert!(h.state().dialogs.open_dialogs().is_empty());
+    assert!(h.state().cert_viewer.is_none(), "OK dismisses the viewer");
+    // Show certificate opens the viewer every time, not only the first (#9187).
+    for _ in 0..2 {
+        h.get_by_label("Show certificate…").click();
+        h.run_steps(3);
+        assert!(h.state().cert_viewer.is_some());
+        h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Certificate Viewer");
+        h.get_by_label("OK").click();
+        h.run_steps(2);
+        assert!(h.state().cert_viewer.is_none());
+    }
 }
 
 fn verify_signed_snapshot_reuse(h: &mut Harness<'static, PdfCraftApp>) {
@@ -308,7 +327,7 @@ fn verify_dirty_snapshot_close(h: &mut Harness<'static, PdfCraftApp>) {
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 2);
     assert!(h.query_all_by_label("Save changes to “contract_signed (signed version).pdf” before closing?").next().is_some());
-    let discard = "Don't save";
+    let discard = "Don't Save";
     h.query_all_by_label(discard).last().expect("the question has a Don't Save / No button").click();
     h.run_steps(2);
     assert_eq!(h.state().views.len(), 1);
@@ -373,7 +392,7 @@ fn save_as_keeps_a_signed_document_incremental() {
     let signed = s.sign(id, &digital_id, opts).unwrap();
     let out = dir().join("copy.pdf");
     let (bytes, cert) = (signed.to_vec(), digital_id.certificate.clone());
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -431,7 +450,7 @@ fn save_as_appends_to_a_document_whose_field_walk_passes_a_signature_over() {
     // treat the document as signed and append to it, or that signature would no longer cover it.
     let bytes = signature_past_the_field_walk();
     let (original, out) = (bytes.clone(), dir().join("copy.pdf"));
-    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![out.clone()])]));
+    let files = Arc::new(ScriptedFiles::answering([Picked::Saved { path: out.clone(), file_type: None }]));
     let app_files = files.clone();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
@@ -740,6 +759,10 @@ fn the_signature_labels_follow_the_interface_language() {
     let cert = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap().certificate;
     let note = "The labels are in English: the signature's font can't draw them in this language.";
     for (code, labels, in_english) in [("de", ["(Digital", "(Grund:", "(Datum:"], false), ("zh-hans", ["(Digitally", "(Reason:", "(Date:"], true)] {
+        // Only the Chinese case needs a face that draws Chinese; German still runs without one.
+        if in_english && crate::support::skip_without_glyphs("the_signature_labels_follow_the_interface_language", code, "") {
+            continue;
+        }
         let dir = dir().join(code);
         std::fs::create_dir_all(&dir).unwrap();
         let mut h = harness(dir.clone());
@@ -775,6 +798,7 @@ fn os_store_identities_are_not_persisted() {
         app.digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
             path: path.into(),
             name: "Signer".into(),
+            sign_name: "Signer".into(),
             issuer: "Test issuer".into(),
             email: String::new(),
             expires: "2030.01.01".into(),
@@ -803,6 +827,7 @@ fn windows_store_identity_does_not_ask_for_a_file_password() {
     h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
         path: "windows:No Such Signer".into(),
         name: "Store signer".into(),
+        sign_name: "Store signer".into(),
         issuer: "Test issuer".into(),
         email: String::new(),
         expires: "2030.01.01".into(),
@@ -832,6 +857,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
     h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
         path: "store-test:broken".into(),
         name: "Broken signer".into(),
+        sign_name: "Broken signer".into(),
         issuer: String::new(),
         email: String::new(),
         expires: String::new(),
@@ -853,6 +879,7 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
     h.state_mut().digital_ids.push(pdfcraft_ui_egui::DigitalIdEntry {
         path: "store-test:fine".into(),
         name: "Working signer".into(),
+        sign_name: "Working signer".into(),
         issuer: "Test issuer".into(),
         email: String::new(),
         expires: "2030.01.01".into(),
@@ -862,6 +889,49 @@ fn an_unusable_id_is_shown_with_its_reason_and_cannot_be_chosen() {
     h.state_mut().start_signing(&ctx_h, 0, None, None, None);
     h.run_steps(3);
     assert_eq!(h.state().sign_draft.as_ref().unwrap().selected, Some(1));
+}
+
+/// No usable cross-reference data, so the file is rebuilt from object headers, and its page draws
+/// both `4 0 obj` and a later `4 1 obj`: two generations of one object number.
+const REBUILT_TWO_GENERATIONS: &[u8] = b"%PDF-1.7
+1 0 obj
+<< /Type /Catalog /Pages 2 0 R >>
+endobj
+2 0 obj
+<< /Type /Pages /Kids [3 0 R] /Count 1 >>
+endobj
+3 0 obj
+<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Contents [4 0 R 4 1 R] >>
+endobj
+4 0 obj
+<< /Length 25 >>
+stream
+0 0 0 rg 10 10 80 80 re f
+endstream
+endobj
+4 1 obj
+<< /Length 27 >>
+stream
+1 0 0 rg 120 120 20 20 re f
+endstream
+endobj
+trailer
+<< /Size 5 /Root 1 0 R >>
+startxref
+999999
+%%EOF
+";
+
+/// #6759: a repaired file that has to be saved before it is signed is refused as signing starts,
+/// before the signer picks a digital ID, types its password and chooses where to save.
+#[test]
+fn a_repaired_file_to_save_first_is_refused_when_signing_starts() {
+    let mut h = harness_with(dir(), REBUILT_TWO_GENERATIONS);
+    let ctx_h = h.ctx.clone();
+    h.state_mut().start_signing(&ctx_h, 0, None, None, None);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_none(), "no signing dialog opens");
+    assert!(h.query_by_label_contains("save it first").is_some(), "the notice says to save the file first");
 }
 
 /// Issue #1396: an imported digital ID can be removed from Sign with a Digital ID, after a
@@ -934,6 +1004,99 @@ fn signing_preserves_destination_opening_attributes() {
     assert_eq!(xattr::get(&dest, "com.apple.LaunchServices.OpenWith").unwrap(), Some(b"existing binding".to_vec()));
     assert_eq!(xattr::get(&dest, "com.apple.quarantine").unwrap(), Some(b"0082;1234;Preview;".to_vec()));
     let _ = std::fs::remove_dir_all(dir);
+}
+
+/// #4221: the validation outline and mark drawn over a signed signature widget can be turned off
+/// in Preferences (or `--signature-badges false`), leaving the signer's own appearance uncovered;
+/// the signature stays valid and the setting is kept.
+#[test]
+fn the_validation_marks_over_signatures_can_be_turned_off() {
+    let p12 = concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12");
+    let digital_id = pdfcraft_engine::sign::pkcs12::open(&std::fs::read(p12).unwrap(), "test").unwrap();
+    let mut s = pdfcraft_engine::Session::new();
+    let id = s.open("contract.pdf", None, std::sync::Arc::new(FIXTURE.to_vec()), None).unwrap();
+    let widget = [20.0, 20.0, 180.0, 60.0];
+    let opts = pdfcraft_engine::SignOptions { page: 0, rect: Some(widget), ..Default::default() };
+    let signed = s.sign(id, &digital_id, opts).unwrap();
+    let (bytes, cert) = (signed.to_vec(), digital_id.certificate.clone());
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        {
+            let mut app = crate::control::new_app();
+            app.set_option(&egui::Context::default(), "language", "en").unwrap();
+            app.open_bytes(&egui::Context::default(), "contract.pdf", None, bytes).expect("opens");
+            app.session.set_trusted_certificates(vec![cert]);
+            app
+        }
+    });
+    h.run_steps(4);
+    // The outline is a rectangle stroked just outside the widget's box on screen.
+    let outlines = |h: &Harness<'static, PdfCraftApp>| {
+        let (a, b) = (at(h, widget[0] as f32, widget[3] as f32), at(h, widget[2] as f32, widget[1] as f32));
+        let boxed = egui::Rect::from_two_pos(a, b).expand(2.0);
+        h.output()
+            .shapes
+            .iter()
+            .filter(|c| match &c.shape {
+                egui::Shape::Rect(r) => r.stroke.width == 2.0 && (r.rect.min - boxed.min).length() < 1.0 && (r.rect.max - boxed.max).length() < 1.0,
+                _ => false,
+            })
+            .count()
+    };
+    // The status mark is the Valid icon, tinted green and drawn inside the widget's box.
+    let green = egui::Color32::from_rgb(0x00, 0x6E, 0x5C);
+    let marks = |h: &Harness<'static, PdfCraftApp>| {
+        let (a, b) = (at(h, widget[0] as f32, widget[3] as f32), at(h, widget[2] as f32, widget[1] as f32));
+        let boxed = egui::Rect::from_two_pos(a, b).expand(1.0);
+        h.output()
+            .shapes
+            .iter()
+            .filter(|c| boxed.contains_rect(c.shape.visual_bounding_rect()))
+            .filter(|c| match &c.shape {
+                egui::Shape::Mesh(m) => m.vertices.iter().any(|v| v.color == green),
+                egui::Shape::Rect(r) => r.fill == green,
+                _ => false,
+            })
+            .count()
+    };
+    // Hovering the mark shows the verdict.
+    let hover_says_valid = |h: &mut Harness<'static, PdfCraftApp>| {
+        let centre = at(h, (widget[0] + widget[2]) as f32 / 2.0, (widget[1] + widget[3]) as f32 / 2.0);
+        h.hover_at(centre);
+        h.run_steps(2);
+        h.query_by_label("Signature is valid").is_some()
+    };
+    let status = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().signatures.iter().find(|x| x.signed).map(|x| x.status)
+    };
+    assert!(h.state().show_signature_badges, "on by default");
+    assert_eq!(status(&h), Some(SignatureStatus::Valid));
+    assert_eq!(outlines(&h), 1, "the valid signature is outlined");
+    assert!(marks(&h) > 0, "and carries the status mark");
+    assert!(hover_says_valid(&mut h), "whose hover gives the verdict");
+
+    h.state_mut().set_option(&egui::Context::default(), "signature-badges", "false").unwrap();
+    h.run_steps(2);
+    assert_eq!(outlines(&h), 0, "no outline once the marks are off");
+    assert_eq!(marks(&h), 0, "no status mark either");
+    assert!(!hover_says_valid(&mut h), "and no hover over where it was");
+    assert_eq!(status(&h), Some(SignatureStatus::Valid), "validation is unchanged");
+    h.get_by_label("Signed and all signatures are valid.");
+
+    // Kept in the settings, and turned back on.
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert!(!restored.show_signature_badges);
+    h.state_mut().set_option(&egui::Context::default(), "signature-badges", "true").unwrap();
+    h.run_steps(2);
+    assert_eq!(outlines(&h), 1);
+    assert!(marks(&h) > 0);
+    assert!(hover_says_valid(&mut h));
+    assert_eq!(
+        h.state_mut().set_option(&egui::Context::default(), "signature-badges", "maybe"),
+        Err("signature-badges must be true or false".into())
+    );
 }
 
 /// The signature problem banner ("At least one signature has problems.") gets a Dismiss button
@@ -1050,4 +1213,54 @@ fn dismissing_the_signature_banner_of_a_signed_form_reveals_the_form_notice() {
     h.run_steps(3);
     h.get_by_label("Signed and all signatures are valid.");
     assert!(h.query_by_label_contains("interactive form fields").is_none(), "the signature banner is in front again");
+}
+
+/// [`WITH_FIELD`] with its signature field read-only (`/Ff 1`).
+const READ_ONLY_FIELD: &[u8] = b"%PDF-1.7
+1 0 obj << /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [6 0 R] >> >> endobj
+2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj
+3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 300 200] /Annots [6 0 R] >> endobj
+6 0 obj << /Type /Annot /Subtype /Widget /FT /Sig /T (Approver) /Ff 1 /Rect [20 20 280 80] /P 3 0 R /F 4 >> endobj
+trailer << /Root 1 0 R >>
+%%EOF";
+
+/// The expanded Signatures panel entry of `pdf`'s unsigned field `Approver`.
+fn unsigned_entry(pdf: &'static [u8]) -> Harness<'static, PdfCraftApp> {
+    let mut h = harness_with(dir(), pdf);
+    h.state_mut().set_option(&egui::Context::default(), "panel", "signatures").unwrap();
+    h.run_steps(3);
+    h.get_by_label("Unsigned signature field: Approver").click();
+    h.run_steps(3);
+    h
+}
+
+/// An unsigned field's entry offers to sign it, but a read-only one says why it can't be signed
+/// instead, and offers nothing the signer would refuse (#9440).
+#[test]
+fn the_signatures_panel_offers_no_signing_for_a_read_only_field() {
+    let h = unsigned_entry(WITH_FIELD);
+    assert!(h.query_all_by_label("Sign this field…").next().is_some(), "a field that can be signed offers to sign it");
+    assert!(h.query_by_label("This field is read-only, so it can't be signed.").is_none());
+    let h = unsigned_entry(READ_ONLY_FIELD);
+    h.get_by_label("This field is read-only, so it can't be signed.");
+    assert_eq!(h.query_all_by_label("Sign this field…").count(), 0, "no sign action for a read-only field");
+}
+
+/// Clicking a read-only signature field asks for no Digital ID: it says the field is read-only.
+#[test]
+fn clicking_a_read_only_signature_field_does_not_start_signing() {
+    let mut h = harness(dir());
+    let ctx_h = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx_h, "form.pdf", None, READ_ONLY_FIELD.to_vec()).unwrap();
+    h.state_mut().active = Some(1);
+    h.run_steps(6);
+    let p = field_centre(&h);
+    h.hover_at(p);
+    h.run_steps(1);
+    h.drag_at(p);
+    h.run_steps(1);
+    h.drop_at(p);
+    h.run_steps(3);
+    assert!(h.state().sign_draft.is_none(), "signing does not start");
+    h.get_by_label("Approver is read-only");
 }
