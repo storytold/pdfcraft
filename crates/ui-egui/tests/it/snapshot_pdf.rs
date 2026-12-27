@@ -157,7 +157,7 @@ fn a_comment_that_could_not_be_drawn_in_is_named_in_the_message() {
     assert!(crate::support::step_until(&mut h, |_| files.file(&out).is_some()));
     h.run_steps(3);
     let notice = crate::support::shown_notice(&h).unwrap_or_default();
-    assert!(notice.contains("left out") && notice.contains("U+6B22"), "{notice}");
+    assert!(notice.contains("not in the new page") && notice.contains("U+6B22"), "{notice}");
 }
 
 #[test]
