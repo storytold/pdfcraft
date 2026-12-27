@@ -1010,32 +1010,6 @@ impl PreferencesDraft for Prefs<'_> {
     }
 }
 
-#[cfg(test)]
-mod workspace_tests {
-    use super::*;
-
-    #[test]
-    fn only_a_workspace_pick_replaces_a_live_read_choice() {
-        let ctx = egui::Context::default();
-        ctx.begin_pass(egui::RawInput::default());
-        let mut app = PdfCraftApp::for_unit_tests();
-        let mut session = PreferencesSession::new(&app);
-        app.set_option(&ctx, "default-mode", "read").unwrap();
-        app.read_mode_override = Some(false);
-        let mut prefs = Prefs::new(&mut app, &mut session.draft, &mut session.selection, &mut session.host, &session.answers, &ctx);
-        prefs.set("view.gaps", PrefValue::Bool(false));
-        prefs.apply().unwrap();
-        assert_eq!(prefs.app.default_mode, Mode::Read);
-        assert_eq!(prefs.app.preferred_workspace(), Mode::AllTools);
-        prefs.set("view.mode", PrefValue::Choice("read".into()));
-        assert!(prefs.differs());
-        prefs.apply().unwrap();
-        assert_eq!(prefs.app.preferred_workspace(), Mode::Read);
-        assert_eq!(prefs.app.read_mode_override, None);
-        ctx.end_pass().textures_delta.clear();
-    }
-}
-
 impl Prefs<'_> {
     fn general_page(&self) -> PageSpec<'_> {
         let d = &*self.draft;
@@ -1270,5 +1244,31 @@ fn apply_view_pref_changes(view: &mut crate::DocView, defaults: &ViewDefaults, c
             shown.fit = Fit::None;
             shown.zoom = defaults.zoom;
         }
+    }
+}
+
+#[cfg(test)]
+mod workspace_tests {
+    use super::*;
+
+    #[test]
+    fn only_a_workspace_pick_replaces_a_live_read_choice() {
+        let ctx = egui::Context::default();
+        ctx.begin_pass(egui::RawInput::default());
+        let mut app = PdfCraftApp::for_unit_tests();
+        let mut session = PreferencesSession::new(&app);
+        app.set_option(&ctx, "default-mode", "read").unwrap();
+        app.read_mode_override = Some(false);
+        let mut prefs = Prefs::new(&mut app, &mut session.draft, &mut session.selection, &mut session.host, &session.answers, &ctx);
+        prefs.set("view.gaps", PrefValue::Bool(false));
+        prefs.apply().unwrap();
+        assert_eq!(prefs.app.default_mode, Mode::Read);
+        assert_eq!(prefs.app.preferred_workspace(), Mode::AllTools);
+        prefs.set("view.mode", PrefValue::Choice("read".into()));
+        assert!(prefs.differs());
+        prefs.apply().unwrap();
+        assert_eq!(prefs.app.preferred_workspace(), Mode::Read);
+        assert_eq!(prefs.app.read_mode_override, None);
+        ctx.end_pass().textures_delta.clear();
     }
 }
