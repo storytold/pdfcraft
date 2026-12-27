@@ -149,7 +149,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     }
                 }
                 _ => {
-                    let mut found: Vec<usize> = if descend { descendants_named(h, c, name, 0) } else { instances(h, c, name) };
+                    let mut found: Vec<usize> = if descend { descendant_instances(h, c, name, 0) } else { instances(h, c, name) };
                     // A relative name a node has no child for is looked for among its siblings
                     // and in each enclosing container, nearest first (so a field's script can
                     // say `resolveNode("otherField")`).
@@ -191,26 +191,26 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
     cur
 }
 
-/// The live descendants of node `from` named `name` (`from..name` in a SOM path), in document
-/// order, to [`MAX_DEPTH`].
-pub(crate) fn descendants_named(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
-    let mut out = Vec::new();
+/// The sibling instances of the first matching live descendant, in document order.
+pub(crate) fn descendant_instances(h: &XHost, from: usize, name: &str, depth: usize) -> Vec<usize> {
     if depth > MAX_DEPTH {
-        return out;
+        return Vec::new();
     }
-    let Some(n) = h.nodes.get(from) else { return out };
-    for &c in n.children.iter() {
-        if let Some(k) = h.nodes.get(c)
-            && !k.gone
+    let Some(parent) = h.nodes.get(from) else { return Vec::new() };
+    for &child in parent.children.iter() {
+        if let Some(node) = h.nodes.get(child)
+            && !node.gone
         {
-            if &*k.name == name {
-                out.push(c);
-            } else {
-                out.extend(descendants_named(h, c, name, depth + 1));
+            if &*node.name == name {
+                return instances(h, from, name);
+            }
+            let found = descendant_instances(h, child, name, depth + 1);
+            if !found.is_empty() {
+                return found;
             }
         }
     }
-    out
+    Vec::new()
 }
 
 /// A property read on a form node's Proxy: its value (and `formattedValue` as its picture shows

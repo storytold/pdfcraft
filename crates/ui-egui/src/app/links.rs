@@ -92,10 +92,12 @@ impl PdfCraftApp {
             self.notify_fmt("{name} isn't a PDF, so the link can't open it.", &[("name", &att.name)]);
             return;
         }
+        let before = self.views.len();
         if let Err(e) = self.open_bytes(ctx, &craft::docpath::names::safe_file_name(&att.name, "attachment"), None, bytes) {
             self.notify_fmt("Couldn't open {name}: {e}", &[("name", &att.name), ("e", &e.to_string())]);
             return;
         }
+        self.note_attachment_tab(before);
         // An encrypted attachment waits for its password; the destination waits with it.
         match self.password_prompt.as_mut() {
             Some(prompt) => prompt.after_open = Some(destination),
