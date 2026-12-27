@@ -2559,6 +2559,51 @@ fn highlights_do_not_bridge_unselected_letters_in_a_bidirectional_line() {
 }
 
 #[test]
+fn highlights_do_not_bridge_letters_past_a_hebrew_point() {
+    // Reading order in "is אָּטח". Both points are drawn on the alef. Neither
+    // one's centre can tell us that the other two letters are in the gap.
+    let text = PageText {
+        glyphs: vec![
+            g("i", 0.0, 10.0, 6.0),
+            g("s", 6.0, 10.0, 12.0),
+            g("א", 30.0, 10.0, 36.0),
+            g("\u{5b8}", 32.0, 10.0, 32.0),
+            g("\u{5bc}", 33.0, 10.0, 33.0),
+            g("ט", 24.0, 10.0, 30.0),
+            g("ח", 18.0, 10.0, 24.0),
+        ],
+        line_of: vec![0; 7],
+        space_before: vec![false, false, true, false, false, false, false],
+        truncated: false,
+    };
+    for phrase in ["is א", "is א\u{5b8}", "is א\u{5b8}\u{5bc}"] {
+        let hit = text.find(phrase).pop().expect("a partial match");
+        assert_eq!(text.text_of(hit.clone()), phrase);
+        let rects = text.line_rects(hit);
+        for glyph in &text.glyphs {
+            let x = glyph.rect[0].midpoint(glyph.rect[2]);
+            let in_gap = matches!(glyph.text.as_str(), "ט" | "ח");
+            assert_eq!(rects.iter().any(|r| r[0] <= x && x <= r[2]), !in_gap, "{phrase}: {} in {rects:?}", glyph.text);
+        }
+    }
+    assert_eq!(text.line_rects(0..text.glyphs.len()).len(), 1);
+}
+
+#[test]
+fn highlights_do_not_bridge_a_base_letter_when_its_point_is_above_the_line() {
+    // At the other end of a match, a raised Arabic mark can sit outside the
+    // highlight's vertical bounds. Its base still lies between the two words.
+    let text = PageText {
+        glyphs: vec![g("ب", 6.0, 10.0, 12.0), g("\u{64e}", 8.0, 0.0, 8.0), g("ت", 0.0, 10.0, 6.0), g("1", 18.0, 10.0, 24.0)],
+        line_of: vec![0; 4],
+        space_before: vec![false, false, false, true],
+        truncated: false,
+    };
+    let rects = text.glyph_rects(&[2, 3]);
+    assert_eq!(rects, [text.glyphs[2].rect, text.glyphs[3].rect]);
+}
+
+#[test]
 fn highlights_do_not_bridge_unselected_digits_in_a_right_to_left_sentence() {
     let mut v = Vec::new();
     word(&mut v, "םילקש", 10.0, 10.0, 6.0);

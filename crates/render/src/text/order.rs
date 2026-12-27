@@ -848,7 +848,7 @@ fn is_rtl_line(glyphs: &[&TextGlyph], line: impl Iterator<Item = usize>) -> bool
 
 /// Whether `text` is only nonspacing marks (bidi class NSM). Such a glyph counts toward neither direction of a line:
 /// it has the direction of the letter it sits on.
-fn is_nonspacing_mark(text: &str) -> bool {
+pub(super) fn is_nonspacing_mark(text: &str) -> bool {
     !text.is_empty() && text.chars().all(|c| unicode_bidi::bidi_class(c) == unicode_bidi::BidiClass::NSM)
 }
 

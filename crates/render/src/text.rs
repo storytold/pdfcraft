@@ -371,19 +371,43 @@ impl PageText {
                 end += 1;
             }
             let Some((start, rest)) = self.glyphs.get(first..end).and_then(|run| run.split_first()) else { break };
+            if rest.is_empty() {
+                out.push(start.rect);
+                continue;
+            }
             // Reading order can jump over unselected letters at either end of a run
-            // when it changes direction (#10684). Check only its two neighbours, so
-            // many short matches on one line never have to scan the whole line each.
-            let neighbour = |i: usize| {
-                let [x0, y0, x1, y1] = self.glyphs.get(i)?.rect;
-                (self.line_of.get(i) == Some(&line)).then(|| (x0.midpoint(x1), y0.midpoint(y1)))
+            // (#10684). The adjacent glyph may be a point on a selected letter, so
+            // check its centre and the next base glyph's. Bound the lookaround for
+            // many short matches on a line of combining marks.
+            const MAX_MARKS: isize = 8;
+            let neighbours = |edge: usize, step: isize| {
+                let mut centres = [None; 2];
+                for distance in 1..=MAX_MARKS + 1 {
+                    let Some(i) = edge.checked_add_signed(step * distance) else { break };
+                    if self.line_of.get(i) != Some(&line) {
+                        break;
+                    }
+                    let Some(g) = self.glyphs.get(i) else { break };
+                    let [x0, y0, x1, y1] = g.rect;
+                    let centre = Some((x0.midpoint(x1), y0.midpoint(y1)));
+                    let mark = order::is_nonspacing_mark(&g.text);
+                    if distance == 1 {
+                        centres[0] = centre;
+                    } else if !mark {
+                        centres[1] = centre;
+                    }
+                    if !mark {
+                        break;
+                    }
+                }
+                centres
             };
-            let outside = [first.checked_sub(1).and_then(neighbour), neighbour(end)];
+            let outside = [neighbours(first, -1), neighbours(end - 1, 1)];
             let mut rect = start.rect;
             for g in rest {
                 let mut joined = rect;
                 union(&mut joined, &g.rect);
-                let covers_neighbour = outside.iter().flatten().any(|&(x, y)| {
+                let covers_neighbour = outside.iter().flatten().flatten().any(|&(x, y)| {
                     let covers = |r: [f32; 4]| r[0] <= x && x <= r[2] && r[1] <= y && y <= r[3];
                     covers(joined) && !covers(rect) && !covers(g.rect)
                 });
