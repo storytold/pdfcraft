@@ -1678,6 +1678,33 @@ fn a_tiff_cut_short_is_refused_rather_than_losing_its_last_pages() {
     assert_eq!(pages(&from_images(&[("scan.tif".into(), looped)]).unwrap()).len(), 3);
 }
 
+/// Some files list a thumbnail first and keep the full image in a sub-directory of it. That image is
+/// found, so it can still be used when the page after it can't be read.
+#[test]
+fn a_full_image_in_a_sub_directory_counts_as_a_page_of_a_tiff_cut_short() {
+    let ifd = |kind: u32| {
+        let mut ifd = craft_tiff::IfdBuilder::new()
+            .with(craft_tiff::tags::NEW_SUBFILE_TYPE, craft_tiff::Value::Long(vec![kind]))
+            .with(craft_tiff::tags::IMAGE_WIDTH, craft_tiff::Value::Long(vec![8]))
+            .with(craft_tiff::tags::IMAGE_LENGTH, craft_tiff::Value::Long(vec![8]))
+            .with(craft_tiff::tags::BITS_PER_SAMPLE, craft_tiff::Value::Short(vec![8]))
+            .with(craft_tiff::tags::COMPRESSION, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::PHOTOMETRIC, craft_tiff::Value::Short(vec![1]))
+            .with(craft_tiff::tags::SAMPLES_PER_PIXEL, craft_tiff::Value::Short(vec![1]));
+        ifd.set_image(craft_tiff::ImageData::Strips { rows_per_strip: 8, strips: vec![vec![128; 64]] });
+        ifd
+    };
+    let mut thumbnail = ifd(1);
+    thumbnail.add_sub_ifd(ifd(0));
+    let mut cut = craft_tiff::TiffWriter::new(craft_tiff::ByteOrder::Little, false).write(&[thumbnail]).unwrap();
+    // The next page would start where the file ends.
+    let end = cut.len();
+    cut[end - 4..].copy_from_slice(&u32::try_from(end).unwrap().to_le_bytes());
+    assert!(image_xobject(&mut Document::new_empty(), "scan.tif", &cut).is_ok());
+    let refused = from_images(&[("scan.tif".into(), cut)]).err().map(|e| e.to_string()).unwrap_or_default();
+    assert!(refused.contains("after page 1"), "{refused:?}");
+}
+
 /// A one-pixel GIF on a `w`×`h` logical screen: the decoder paints it on a canvas that size.
 fn gif_on_screen(w: u16, h: u16) -> Vec<u8> {
     let mut gif = b"GIF89a".to_vec();

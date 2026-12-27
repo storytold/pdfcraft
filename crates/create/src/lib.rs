@@ -549,8 +549,10 @@ fn tiff_pages_within(name: &str, bytes: &[u8], wanted: usize, budget: usize) -> 
     let bad = |m: String| CreateError::Image(name.into(), m);
     let info = craft_image_codecs::tiff_info(bytes).map_err(|e| bad(e.to_string()))?;
     // The pages after the cut can't even be counted: refused, not made into a PDF without them.
-    if wanted > info.page_count() && tiff_pages_cut_short(bytes, &info) {
-        return Err(bad(format!("the TIFF is damaged or cut short: the pages after page {} can't be read", info.page_count())));
+    // `found` counts what the loop below makes a page of (`info.page_count()` leaves out sub-directories).
+    let found = info.pages.iter().filter(|p| p.kind != craft_image_codecs::TiffPageKind::ReducedResolution).count();
+    if wanted > found && tiff_pages_cut_short(bytes, &info) {
+        return Err(bad(format!("the TIFF is damaged or cut short: the pages after page {found} can't be read")));
     }
     let opts = craft_image_codecs::DecodeOptions {
         keep_orientation: true,
