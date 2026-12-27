@@ -52,6 +52,8 @@ const LOW_SHARE: i64 = 5;
 const MIN_COLUMN_LINES: i64 = 3;
 /// Fewer rows of cells than this are not told apart from lines of two columns.
 const MIN_CELL_ROWS: usize = 3;
+/// A colon, plain or full-width, that sets a label off from its value.
+const COLONS: [char; 2] = [':', '\u{FF1A}'];
 /// Fewer lines than this, drawn row by row across a gutter, are as likely wordy labels and values
 /// as columns.
 const MIN_PROSE_ROWS: usize = 6;
@@ -112,7 +114,8 @@ impl Unit {
 pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Option<Vec<usize>> {
     let em = body_size(objects)?;
     let (mut units, singles) = units(objects, tables)?;
-    units.extend(pieces(singles, stacked_lines(&units, objects), objects)?);
+    let pieces = pieces(singles, stacked_lines(&units, objects), &units, objects)?;
+    units.extend(pieces);
     let columns = columns(&units, em)?;
     let tolerance = em * LINE_EM;
     units.sort_by_key(Unit::first);
@@ -241,12 +244,20 @@ fn stacked_lines(units: &[Unit], objects: &[Evidence]) -> usize {
 
 /// Single lines joined into pieces, with each block of labels and values as one unit. `None` when
 /// the page, with its `stacked` lines in text objects of several, is mostly labels and values.
-fn pieces(singles: Vec<Unit>, stacked: usize, objects: &[Evidence]) -> Option<Vec<Unit>> {
+/// Rows set apart are never grouped across one of the `whole` units, tables and paragraphs.
+fn pieces(singles: Vec<Unit>, stacked: usize, whole: &[Unit], objects: &[Evidence]) -> Option<Vec<Unit>> {
     let rows = rows(singles);
     let all = rows.len().saturating_add(stacked);
     let (mut out, mut loose): (Vec<Unit>, Vec<Vec<Unit>>) = (Vec::new(), Vec::new());
     let (mut block, mut spread): (Vec<Vec<Unit>>, Vec<Vec<Unit>>) = (Vec::new(), Vec::new());
+    let mut prev: Option<f64> = None;
     for row in rows {
+        let high = row.first().map_or(f64::NAN, |r| r.high);
+        if prev.is_some_and(|a| whole.iter().any(|w| w.high < a && w.low > high)) {
+            settle(&mut block, &mut spread, objects, &mut out, &mut loose);
+            flush(&mut spread, objects, &mut out, &mut loose);
+        }
+        prev = Some(high);
         let near = block.last().and_then(|above| above.first()).zip(row.first());
         let single = runs(&row).nth(1).is_none();
         if single || near.is_some_and(|(above, r)| above.high - r.high > ROW_GAP_EM * above.size.max(r.size)) {
@@ -262,7 +273,7 @@ fn pieces(singles: Vec<Unit>, stacked: usize, objects: &[Evidence]) -> Option<Ve
     settle(&mut block, &mut spread, objects, &mut out, &mut loose);
     flush(&mut spread, objects, &mut out, &mut loose);
     // Rows that make no block of their own still say what the page is when most lines are such rows.
-    let few = loose.len() < MIN_PROSE_ROWS && drawn_across(&loose);
+    let few = loose.len() < MIN_PROSE_ROWS && drawn_across(&loose) && listed_rows(&loose, objects).saturating_mul(2) <= loose.len();
     if loose.len().saturating_mul(2) >= all && (few || reads_across(&loose, objects)) {
         return None;
     }
@@ -371,7 +382,6 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
         return false;
     }
     let mut labels = 0usize;
-    let mut listed = 0usize;
     // The characters and the number of the runs at each place in a row.
     let mut places: Vec<(usize, usize)> = Vec::new();
     for row in rows {
@@ -380,20 +390,27 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
             let shown = run.iter().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
             *place = (shown.fold(place.0, |n, e| n.saturating_add(e.chars)), place.1.saturating_add(1));
         }
-        let opens_listed = |run: &[Unit]| {
-            run.iter()
-                .flat_map(|p| &p.members)
-                .next()
-                .and_then(|&i| objects.get(i))
-                .is_some_and(|e| e.text.split_whitespace().next().is_some_and(is_marker))
-        };
-        listed = listed.saturating_add(usize::from(runs(row).count() >= 2 && runs(row).all(opens_listed)));
         // Any member of the first run may be the label: its value may stand closer than a gutter.
         let mut ends = runs(row).next().into_iter().flatten().flat_map(|p| &p.members).filter_map(|&i| objects.get(i));
-        labels = labels.saturating_add(usize::from(ends.any(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
+        // Or the colon opens the value: `Currency` then `: INR`.
+        let mut opens = runs(row).skip(1).filter_map(|run| run.first()?.members.first().and_then(|&i| objects.get(i)));
+        let labelled = ends.any(|e| e.text.trim_end().ends_with(COLONS)) || opens.any(|e| e.text.trim_start().starts_with(COLONS));
+        labels = labels.saturating_add(usize::from(labelled));
     }
     let short = |&(chars, cells): &(usize, usize)| cells.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(cells);
-    (listed.saturating_mul(2) <= rows.len() && places.iter().any(short)) || labels.saturating_mul(2) > rows.len()
+    listed_rows(rows, objects).saturating_mul(2) <= rows.len() && (places.iter().any(short) || labels.saturating_mul(2) > rows.len())
+}
+
+/// How many of `rows` have two or more runs that each open with an item number or bullet.
+fn listed_rows(rows: &[Vec<Unit>], objects: &[Evidence]) -> usize {
+    let opens_listed = |run: &[Unit]| {
+        run.iter()
+            .flat_map(|p| &p.members)
+            .next()
+            .and_then(|&i| objects.get(i))
+            .is_some_and(|e| e.text.split_whitespace().next().is_some_and(is_marker))
+    };
+    rows.iter().filter(|row| runs(row).count() >= 2 && runs(row).all(opens_listed)).count()
 }
 
 /// The size carrying the median character: the body text's em.
@@ -796,6 +813,55 @@ mod tests {
             })
             .collect();
         assert_eq!(read(&content), [list(1), list(9)].concat());
+    }
+
+    /// `rows` lines of two numbered lists drawn row by row, each item ending in `tail`.
+    fn lists_drawn_across(rows: usize, tail: &str) -> (String, Vec<String>) {
+        let list = |first: usize| -> Vec<String> { (first..first + rows).map(|n| format!("{n}. Goods line {n} for spring{tail}")).collect() };
+        let (left, right) = (list(1), list(9));
+        let content = (0..rows)
+            .map(|n| {
+                [line("F1", 10.0, 72.0, 700.0 - 14.0 * n as f64, &left[n]), line("F1", 10.0, 330.0, 700.0 - 14.0 * n as f64, &right[n])].concat()
+            })
+            .collect();
+        (content, [left, right].concat())
+    }
+
+    #[test]
+    fn numbered_lists_whose_items_end_in_a_colon_are_still_read_one_after_the_other() {
+        let (content, expected) = lists_drawn_across(8, ":");
+        assert_eq!(read(&content), expected);
+    }
+
+    #[test]
+    fn three_rows_of_numbered_lists_side_by_side_are_read_one_after_the_other() {
+        let (content, expected) = lists_drawn_across(3, "");
+        assert_eq!(read(&content), expected);
+    }
+
+    #[test]
+    fn spaced_rows_above_and_below_a_pair_of_paragraphs_are_not_one_group() {
+        let pair = |rows: std::ops::RangeInclusive<usize>| {
+            let (left, left_text) = whole(72.0, "Left", rows.clone());
+            let (right, right_text) = whole(320.0, "Right", rows);
+            (left + &right, [left_text, right_text])
+        };
+        let ((first, first_text), (second, second_text)) = (pair(1..=14), pair(24..=37));
+        let content = [first, sheet(&DETAILS, 500.0, 40.0), second, sheet(&DETAILS, 170.0, 40.0)].concat();
+        let expected = [first_text.to_vec(), across(&DETAILS), second_text.to_vec(), across(&DETAILS)].concat();
+        assert_eq!(read(&content), expected);
+    }
+
+    #[test]
+    fn a_colon_opening_the_value_makes_the_row_a_label_and_its_value() {
+        let rows = [
+            ("Purchase order number for goods", ":8101363972-ABCDEF-0001 of the supplier"),
+            ("Currency of the payment stated", ": INR as agreed in the contract"),
+            ("Delivery terms as agreed to", ": OTH as set out in the schedule"),
+            ("Contact person at the depot", ":Maria Anne Lopez of the Springfield depot"),
+        ];
+        let content = [interleaved(16), sheet(&rows, 420.0, 14.0)].concat();
+        assert_eq!(read(&content), [column("Left", 16), column("Right", 16), across(&rows)].concat());
     }
 
     #[test]
