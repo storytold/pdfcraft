@@ -137,6 +137,12 @@ impl PdfCraftApp {
         self.views.iter().position(|v| v.pane.key == key)
     }
 
+    /// The tab a script of document `id` works on: the one with view key `origin`, where it was started, while that one
+    /// shows the document, else the tab in use.
+    pub(crate) fn script_tab(&self, id: DocId, origin: Option<u64>) -> Option<usize> {
+        origin.and_then(|key| self.tab_with_key(key)).filter(|&i| self.views.get(i).is_some_and(|v| v.id == id)).or_else(|| self.asking_tab(id))
+    }
+
     pub(crate) fn active_key(&self) -> Option<u64> {
         self.active.and_then(|i| self.views.get(i)).map(|v| v.pane.key)
     }

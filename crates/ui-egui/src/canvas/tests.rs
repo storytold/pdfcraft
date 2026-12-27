@@ -1115,6 +1115,41 @@ fn a_waiting_edit_lands_before_the_links_script_starts() {
     assert_eq!(log_value(&app, id), ["dflt"], "the chained reset still comes after the script");
 }
 
+/// Enter on a focused button acts without bringing its pane forward: the script reads the page of the pane it is in, not
+/// of the one in use.
+#[test]
+fn a_button_script_run_from_the_pane_not_in_use_reads_that_panes_page() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("")).unwrap();
+    let id = app.active_ids().unwrap().1;
+    app.session.apply(id, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+    app.split_with_text_read(ctx);
+    app.views[1].view.current = 1;
+    let field = pdfcraft_engine::js::field_object_id(app.session.get(id).unwrap().form[0].obj);
+    let script = "getField('log').value = 'page ' + this.pageNum;".to_string();
+    run_button(&mut app, ctx, 0, "log", field, pdfcraft_engine::form_scripts::ButtonAction::Script(script));
+    finish_script(&mut app, ctx);
+    assert_eq!(app.active, Some(1), "the other pane stays in use");
+    assert_eq!(log_value(&app, id), ["page 0"]);
+}
+
+/// So does Enter on a focused link, whose script then turns the page of the pane it is in, not of the one in use.
+#[test]
+fn a_link_script_run_from_the_pane_not_in_use_turns_that_panes_page() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("this.pageNum = 1;")).unwrap();
+    // As the user adds a page, so that the views know there are two.
+    assert!(app.apply_edit(ctx, Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }));
+    app.split_with_text_read(ctx);
+    app.views.iter_mut().for_each(|v| v.go_to_page(0));
+    assert_eq!((app.active, app.views[0].current(), app.views[1].current()), (Some(1), 0, 0));
+    follow_actions(&mut app, ctx, 0, [LinkTarget::JavaScript(String::new())], Some((0, 0)));
+    finish_script(&mut app, ctx);
+    assert_eq!((app.active, app.views[0].current(), app.views[1].current()), (Some(1), 1, 0));
+}
+
 /// A click refused because another script is running runs none of the link's chained actions, and
 /// leaves the running script's result alone.
 #[test]
@@ -1123,7 +1158,7 @@ fn a_refused_script_click_runs_no_chained_actions() {
     let mut app = PdfCraftApp::for_unit_tests();
     app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
     let (index, id) = app.active_ids().unwrap();
-    app.start_link_script(id, 0, 0);
+    app.start_link_script(id, 0, 0, None);
     assert!(app.script_pending.is_some(), "the first script started");
     let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
     follow_actions(&mut app, ctx, index, chain, Some((0, 0)));

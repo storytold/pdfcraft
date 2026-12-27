@@ -980,7 +980,7 @@ fn follow_actions(
     // stays queued, to land with the pass's other edits.
     #[cfg(not(target_arch = "wasm32"))]
     if app.script_pending.is_some() {
-        app.run_link_script(ctx, doc_id, page, link);
+        app.run_link_script(ctx, doc_id, page, link, Some(view_key));
         return None;
     }
     // An edit already waiting (a pop-up's text committed by this click) lands before the script
@@ -993,7 +993,8 @@ fn follow_actions(
             return None;
         }
     }
-    app.run_link_script(ctx, doc_id, page, link);
+    // Enter on a link follows it without bringing its pane forward, so the script is told which one it is.
+    app.run_link_script(ctx, doc_id, page, link, Some(view_key));
     #[cfg(not(target_arch = "wasm32"))]
     if app.script_pending.is_some() {
         app.hold_link_chain(HeldChain { view_key, targets });
@@ -1003,8 +1004,6 @@ fn follow_actions(
     }
     // The web build runs the script at once, and one that did not start leaves the chain to
     // run: the chain follows the script either way.
-    #[cfg(target_arch = "wasm32")]
-    let _ = view_key;
     run_chain(app, ctx, index, targets, Vec::new())
 }
 

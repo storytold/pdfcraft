@@ -146,7 +146,7 @@ impl PdfCraftApp {
         let view = self.asking_tab(id);
         // Where the script's own requests (page, zoom, focus, highlight, print) land: the view it started in, else the
         // tab in use.
-        let target = origin.and_then(|key| self.tab_with_key(key)).filter(|&i| self.views.get(i).is_some_and(|v| v.id == id)).or(view);
+        let target = self.script_tab(id, origin);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -513,17 +513,28 @@ impl PdfCraftApp {
 
     /// Run a push button's JavaScript (its Mouse Up action).
     pub fn run_button_script(&mut self, ctx: &egui::Context, id: DocId, field: &str, script: &str) {
-        self.run_button_script_target(ctx, id, field, None, script);
+        self.run_button_script_target(ctx, id, field, None, script, None);
     }
-    /// Run the action of the exact clicked button, preserving legacy name-only entry points.
-    pub fn run_button_script_target(&mut self, ctx: &egui::Context, id: DocId, field: &str, identity: Option<u64>, script: &str) {
+    /// Run the action of the exact clicked button, preserving legacy name-only entry points. `origin` is the key of the
+    /// view it was clicked in ([`crate::DocView::view_key`]), else the tab in use; the web build does not read it.
+    pub fn run_button_script_target(
+        &mut self,
+        ctx: &egui::Context,
+        id: DocId,
+        field: &str,
+        identity: Option<u64>,
+        script: &str,
+        origin: Option<u64>,
+    ) {
         // A script reads the fields: include what's still being typed in one (#166).
         if !self.commit_form_typing(ctx) {
             return;
         }
         // On a worker, so its questions can be asked: an XFA button's click too (#4291).
         #[cfg(not(target_arch = "wasm32"))]
-        self.start_ui_script(id, script, Some(field), identity);
+        self.start_ui_script(id, script, Some(field), identity, origin);
+        #[cfg(target_arch = "wasm32")]
+        let _ = origin;
         // The web build has no worker: the script runs here, and nobody can be asked.
         #[cfg(target_arch = "wasm32")]
         match self.session.run_javascript_target(id, script, Some(field), identity) {
@@ -571,15 +582,18 @@ impl PdfCraftApp {
     }
 
     /// Run the JavaScript action of link `index` on page `page` (0-based; its place in the page's
-    /// annotations), clicked in document `id` (#2081). A failed script changes nothing.
-    pub fn run_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize) {
+    /// annotations), clicked in document `id` (#2081). A failed script changes nothing. `origin` is the key of the view
+    /// it was clicked in ([`crate::DocView::view_key`]), else the tab in use; the web build does not read it.
+    pub fn run_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize, origin: Option<u64>) {
         if !self.commit_form_typing(ctx) {
             return;
         }
         #[cfg(not(target_arch = "wasm32"))]
         {
-            self.start_link_script(id, page, index);
+            self.start_link_script(id, page, index, origin);
         }
+        #[cfg(target_arch = "wasm32")]
+        let _ = origin;
         // Script getters read the clicked view's zoom, page and field highlight, as on the
         // desktop, where starting the script sets them.
         #[cfg(target_arch = "wasm32")]
