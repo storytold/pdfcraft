@@ -379,6 +379,9 @@ fn a_picture_on_the_clipboard_is_pasted_onto_the_page() {
     h.event(v(false, egui::Modifiers::NONE));
     h.run_steps(3);
     assert_eq!(images(&h), 0, "a plain V doesn't paste");
+    // A picture becomes page content in Edit. The viewer pastes a stamp.
+    h.set_option("mode", "edit").unwrap();
+    h.run_steps(2);
     // The integration delivers image pixels and consumes the native shortcut keys.
     h.event(egui::Event::PasteImage(std::sync::Arc::new(egui::ColorImage::filled([30, 20], egui::Color32::GRAY))));
     h.run_steps(3);

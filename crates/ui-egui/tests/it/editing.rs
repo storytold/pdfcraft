@@ -9295,6 +9295,8 @@ fn paste_at_context_menu_point_centers_on_cursor() {
 fn newer_clipboard_override_beats_stale_in_app_copy() {
     let (mut h, _copies) = clipboard_harness("form.pdf", include_bytes!("../data/form.pdf").to_vec());
 
+    assert!(h.execute("edit.edit_text"));
+    h.run_steps(2);
     let id = h.state().views[0].id;
     let initial_count = h.state().session.get(id).unwrap().page_images(0).len();
 
