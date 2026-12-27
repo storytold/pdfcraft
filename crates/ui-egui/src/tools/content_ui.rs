@@ -1838,6 +1838,28 @@ mod tests {
     }
 
     #[test]
+    fn create_uses_the_copied_image_on_an_event_clipboard_without_copied_pages() {
+        use craft::platform::clipboard::{Clipboard, EventClipboard, Flavor};
+
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(EventClipboard::new(|| 0, |_| Ok(0)));
+        app.create_blank();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        app.add_image(&egui::Context::default(), "test.png".into(), png);
+        assert!(app.copy_page_image(0, 0));
+        assert!(app.page_clipboard.is_none());
+        assert!(app.read_clipboard().is_none());
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2);
+        let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+        assert_eq!(doc.page_image_rgba(0, 0).unwrap(), (1, 1, vec![0, 255, 0, 255]));
+
+        app.clipboard.offer_paste(vec![Flavor::files(&[std::env::temp_dir().join("newer.png")])]);
+        app.create_from_clipboard();
+        assert_eq!(app.views.len(), 2, "a newer file offer takes precedence over cached pixels");
+    }
+
+    #[test]
     fn review_web_can_paste_an_internal_image_without_a_native_clipboard() {
         let mut app = crate::PdfCraftApp::for_unit_tests();
         app.create_blank();

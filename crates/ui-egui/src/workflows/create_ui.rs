@@ -208,13 +208,14 @@ impl PdfCraftApp {
             return;
         }
         let clip = match pages.and_then(|c| c.superseded_by_clip.as_ref()) {
-            None => sys_clip,
+            None if sys_clip.is_some() => sys_clip,
             Some(NewerCopy::Text(text)) => Some(Clip::Text(text.clone())),
             // Only event-based clipboards need the in-app image. On desktop an empty read
             // must respect a cleared clipboard, even if Organize Pages still holds pages.
-            Some(NewerCopy::Image) if !self.clipboard.readable_any_time() => {
+            None | Some(NewerCopy::Image) if !self.clipboard.readable_any_time() => {
                 self.last_copied_image.as_ref().map(|(w, h, rgba)| Clip::Image { width: *w as usize, height: *h as usize, rgba: rgba.clone() })
             }
+            None => None,
             Some(NewerCopy::Image) => sys_clip.filter(|c| matches!(c, Clip::Image { .. })),
             #[cfg(not(target_arch = "wasm32"))]
             Some(NewerCopy::File) => None,
