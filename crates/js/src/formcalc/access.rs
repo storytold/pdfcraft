@@ -8,6 +8,14 @@ use super::{
 };
 
 impl Interp<'_> {
+    /// Unindexed reads and writes address the first physical sibling set.
+    /// Explicit indices and wildcards still enumerate the whole transparent scope.
+    pub(super) fn member_instances(&self, parent: usize, name: &str) -> Vec<usize> {
+        let Some(first) = child_named(self.h, parent, name) else { return Vec::new() };
+        let scope = self.node(first).and_then(|n| n.parent).unwrap_or(parent);
+        instances(self.h, scope, name)
+    }
+
     pub(super) fn step(&mut self) -> R<()> {
         self.charge(1)
     }
@@ -348,7 +356,7 @@ impl Interp<'_> {
                     let parent = child_named(self.h, i, child).and_then(|index| self.node(index)?.parent);
                     return Ok(parent.map_or(Val::Null, |p| Val::Im(p, child.to_string())));
                 }
-                let found = crate::xfa::named_instances(self.h, i, other);
+                let found = self.member_instances(i, other);
                 match found.as_slice() {
                     [] => Val::Null,
                     [one] => Val::Node(*one),

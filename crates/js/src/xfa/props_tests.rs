@@ -589,10 +589,21 @@ fn named_areas_expose_fields_in_document_order_without_changing_their_parents() 
          all.item(2).rawValue, form1.total.parent.name, form1.box.inner.total.rawValue].join('|')
     "#;
     assert_eq!(eval_on(&root, script, "anchor"), "first|first|3|second|third|box|second");
+    assert_eq!(eval_on(&root, "xfa.resolveNode(this.somExpression).rawValue", "total"), "third");
+    assert_eq!(eval_on(&root, "total.rawValue", "box[0].inner[0].total"), "second");
     let event = XfaEvent { target: "form1[0].anchor[0]".into(), ..Default::default() };
     for expr in ["form1.total[1].rawValue", "total[1].rawValue"] {
         let out = crate::formcalc::run_formcalc(expr, &event, &XfaDoc::default(), &root, Limits::default());
         assert_eq!((out.error, out.result.as_deref()), (None, Some("second")));
+    }
+    for expr in ["form1.total.rawValue = 5", "form1.total = 5"] {
+        let out = crate::formcalc::run_formcalc(expr, &event, &XfaDoc::default(), &root, Limits::default());
+        assert_eq!(out.error, None);
+        assert!(
+            matches!(out.effects.as_slice(), [crate::xfa::XfaEffect::SetValue { som, .. }] if som == "form1[0].box[0].total[0]"),
+            "{:?}",
+            out.effects
+        );
     }
     assert_eq!(eval_on(&root, "form1.total.all.length", "anchor"), "3");
     assert_eq!(eval_on(&root, "form1.box.resolveNodes('..total[*]').length", "anchor"), "2");

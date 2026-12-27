@@ -3,7 +3,7 @@ use std::collections::HashSet;
 use super::host::host;
 use super::instances::instance_manager;
 use super::model::{MAX_DEPTH, XfaDoc, XfaEffect, XfaEvent, clip, payload, reset_names};
-use super::nodes::{design_area, named_children, node_index, node_object, noop, resolve_som, resolver, sink};
+use super::nodes::{named_children, node_index, node_object, noop, resolve_som, resolver, sink};
 use super::{
     Attribute, Context, JsResult, JsString, JsValue, NativeFunction, ObjectInitializer, arg, data_object, function, js_string, platform, printd,
     printf, printx, s, scand, text,
@@ -360,9 +360,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         while let Some(p) = at
             && guard < MAX_DEPTH
         {
-            if !design_area(&h, p) {
-                out.push(p);
-            }
+            out.push(p);
             at = h.nodes.get(p).and_then(|n| n.parent);
             guard += 1;
         }

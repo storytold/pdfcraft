@@ -211,9 +211,7 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                         while let Some(p) = at
                             && guard < MAX_DEPTH
                         {
-                            if !design_area(h, p) {
-                                found = named_instances(h, p, name);
-                            }
+                            found = named_instances(h, p, name);
                             if !found.is_empty() {
                                 break;
                             }
@@ -224,7 +222,11 @@ pub(crate) fn resolve_som(h: &XHost, from: usize, expr: &str) -> Vec<usize> {
                     match index.as_deref() {
                         Some("*") => next.extend(found),
                         Some(i) => {
-                            if let Some(k) = i.parse::<usize>().ok().and_then(|i| found.get(i)) {
+                            // A fully qualified somExpression counts physical siblings.
+                            // Prefer that exact path before applying a transparent index.
+                            let path = expr.strip_suffix(rest).unwrap_or(expr);
+                            let exact = found.iter().find(|&&k| &*h.nodes[k].som == path);
+                            if let Some(k) = exact.or_else(|| i.parse::<usize>().ok().and_then(|i| found.get(i))) {
                                 next.push(*k);
                             }
                         }
