@@ -693,9 +693,9 @@ pub(crate) fn insert_emf_page(
     let k = (EMF_PAGE_MAX_SIDE / w.max(h)).min(1.0);
     let (w, h) = (w * k, h * k);
     if !(w >= EMF_PAGE_MIN_SIDE && h >= EMF_PAGE_MIN_SIDE) {
-        return Err(EditError::Invalid(
-            format!("the drawing is {w:.1} by {h:.1} points; a page must be at least {EMF_PAGE_MIN_SIDE} points on each side"),
-        ));
+        return Err(EditError::Invalid(format!(
+            "the drawing is {w:.1} by {h:.1} points; a page must be at least {EMF_PAGE_MIN_SIDE} points on each side"
+        )));
     }
     let at = at.min(pdfcraft_model::pages(doc).len());
     pdfcraft_organize::insert_blank_page(doc, at, w, h)?;
