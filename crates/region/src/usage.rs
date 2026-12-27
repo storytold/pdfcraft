@@ -89,9 +89,8 @@ struct Walk<'a> {
     budget: DecodeBudget,
     /// The allowance for reading forms to tell whether they paint, apart from the walk's own.
     probe: DecodeBudget,
-    /// Forms already known to paint (`true`) or not.
-    /// Whether a form paints, by the form and the resources it draws with: a form with none of
-    /// its own draws with its caller's, so the answer can differ by caller.
+    /// Whether a form paints (`true`) or not, by the form and the resources it draws with: a form
+    /// with none of its own draws with its caller's, so the answer can differ by caller.
     painted: BTreeMap<(ObjRef, Holder), bool>,
     seen: HashSet<(ObjRef, Holder)>,
     /// Every glyph stream already put on `work`, so a font met under many names is queued once.

@@ -518,7 +518,13 @@ fn drawn_for_first_signature(cos: std::borrow::Cow<'_, pdfcraft_cos::Document>) 
             if let Some(ap) = own
                 && pdfcraft_forms::appearance::field_appearance_drawn(&cos, &f, w, &f.value, true).1.is_some()
             {
-                drawn.update_dict(w.obj, |d| d.set(b"AP".to_vec(), ap)).ok();
+                drawn
+                    .update_dict(w.obj, |d| {
+                        d.set(b"AP".to_vec(), ap);
+                        // The look shown is the field's own, which has the character.
+                        pdfcraft_fonts::set_undrawn_mark(d, None);
+                    })
+                    .ok();
             }
         }
     }

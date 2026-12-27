@@ -8896,3 +8896,24 @@ fn properties_alignment_moves_the_text_of_a_kid_widget_with_its_own_alignment() 
     let right = text_x(&doc);
     assert!(right > left + 50.0, "right alignment moves the text to the right of the 100 pt widget: {left} -> {right}");
 }
+
+/// A text field whose value its font cannot draw keeps the mark when its appearance is drawn
+/// again from the cache, not only when it is built.
+#[test]
+fn a_cached_appearance_keeps_the_mark_of_the_character_it_could_not_draw() {
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /NeedAppearances true /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (cn) /DA (/Helv 10 Tf 0 g) /V <FEFF7B7E> /Rect [50 600 200 615] /P 3 0 R >>".into(),
+    ];
+    let doc = document(&objs);
+    let mut cache = FieldAppearanceCache::default();
+    for round in 0..2 {
+        let copy = with_field_appearances_cached(&doc, &mut cache).expect("a field to draw");
+        assert_eq!(undrawn_fields(&copy), [("cn".to_string(), '签')], "round {round}");
+    }
+    assert_eq!(cache.hits(), 1, "the second round came from the cache");
+}

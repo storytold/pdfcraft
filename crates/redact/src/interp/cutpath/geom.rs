@@ -183,7 +183,7 @@ fn flat(c: &[P; 4], tol: f64) -> bool {
     // The distance to the chord as a segment: a control point beyond an end, on the chord's line,
     // is a curve that runs past the end and back, not a flat one.
     let off = |p: P| {
-        if len > 0.0 {
+        if len * len > 0.0 {
             let t = (((p.0 - p0.0) * dx + (p.1 - p0.1) * dy) / (len * len)).clamp(0.0, 1.0);
             (p.0 - (p0.0 + dx * t)).hypot(p.1 - (p0.1 + dy * t))
         } else {
