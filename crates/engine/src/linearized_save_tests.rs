@@ -91,6 +91,17 @@ fn an_encrypted_document_stays_encrypted_when_linearized() {
 }
 
 #[test]
+fn the_web_copy_command_is_enabled_only_for_a_document_that_can_be_rewritten() {
+    let enabled = |s: &Session, id| crate::commands::is_enabled(crate::commands::command("file.save_linearized").unwrap(), s, Some(id));
+    let (mut s, plain) = open(Arc::new(fixture(1)));
+    assert!(enabled(&s, plain));
+    s.doc_mut(plain).unwrap().editor = None;
+    assert!(!enabled(&s, plain), "a document opened read-only can't be rewritten");
+    let (s, signed) = open(Arc::new(signed_field_named(4)));
+    assert!(!enabled(&s, signed), "a signed document would lose its signature");
+}
+
+#[test]
 fn a_signed_document_is_not_rewritten() {
     let (s, id) = open(Arc::new(signed_field_named(4)));
     assert!(s.get(id).unwrap().is_signed());

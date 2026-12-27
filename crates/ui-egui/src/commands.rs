@@ -439,9 +439,13 @@ impl PdfCraftApp {
                     _ => tl!("This document isn't password-protected").to_string(),
                 }
             }
-            commands::Needs::Rewritable if self.active.is_some() => {
-                tl!("This document is digitally signed, and rewriting it for web viewing would break the signature").to_string()
-            }
+            commands::Needs::Rewritable if self.active.is_some() => match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
+                Some(d) if d.is_signed() => {
+                    tl!("This document is digitally signed, and rewriting it for web viewing would break the signature").to_string()
+                }
+                Some(d) => crate::i18n::fmt(tl!("{name} is open read-only and can't be rewritten"), &[("name", &d.name)]),
+                None => tl!("Open a document first").to_string(),
+            },
             commands::Needs::Unlock if self.active.is_some() => tl!("This document has no restrictions to lift").to_string(),
             commands::Needs::Assembly
             | commands::Needs::PageExtraction

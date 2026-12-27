@@ -61,7 +61,7 @@ pub enum Needs {
     ProtectedSecurity,
     /// The document's restrictions can be lifted with its permissions password.
     Unlock,
-    /// The document can be rewritten whole: it holds no digital signature, which a rewrite would break.
+    /// The document can be rewritten whole: it is not signed (a rewrite would break the signature) and was opened for editing.
     Rewritable,
     /// There is something to undo.
     Undo,
@@ -530,7 +530,7 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
         Security => doc.is_some_and(|d| d.allows_security_change() || d.can_unlock()),
         ProtectedSecurity => doc.is_some_and(|d| (d.allows_security_change() || d.can_unlock()) && d.security_summary().is_some()),
         Unlock => doc.is_some_and(|d| d.can_unlock()),
-        Rewritable => doc.is_some_and(|d| !d.is_signed()),
+        Rewritable => doc.is_some_and(|d| !d.is_signed() && d.editor.is_some()),
         Undo => doc.is_some_and(|d| d.can_undo().is_some()),
         Redo => doc.is_some_and(|d| d.can_redo().is_some()),
     }

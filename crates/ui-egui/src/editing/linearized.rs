@@ -18,15 +18,11 @@ const PURPOSE: &str = "document.save-web-copy";
 
 impl PdfCraftApp {
     /// Ask where to put a copy of the active document laid out for web viewing, and write it
-    /// there. A signed document is refused before anything is asked: the rewrite breaks its
-    /// signature.
+    /// there. A document the engine can't rewrite (signed, or open read-only) never gets here:
+    /// the command is disabled with its reason.
     pub(crate) fn save_linearized_copy(&mut self) {
         let Some((_, id)) = self.active_ids() else { return };
         let Some(doc) = self.session.get(id) else { return };
-        if doc.is_signed() {
-            self.notify_tr("This document is digitally signed, and rewriting it for web viewing would break the signature");
-            return;
-        }
         let name = format!("{} (web).pdf", stem(&doc.name));
         let folder = doc.path.as_deref().and_then(|p| Path::new(p).parent()).map(Path::to_path_buf);
         self.ask_where_to_save_web_copy(id, name, folder);
@@ -52,7 +48,7 @@ impl PdfCraftApp {
             let Some((_, bytes)) = app.linearized_bytes(ctx, id) else { return };
             match app.host.files().write(Path::new(&path), &bytes, WriteIntent::SaveAs) {
                 Ok(_) => app
-                    .notify_fmt("Saved {path} for web viewing. Saving that file again in place afterwards drops the web layout", &[("path", &path)]),
+                    .notify_fmt("Saved {path} for web viewing. Editing and saving that file in place later drops the web layout", &[("path", &path)]),
                 Err(e) => {
                     app.notify_fmt("Couldn't write {path}: {e}", &[("path", &path), ("e", &e.to_string())]);
                     app.ask_where_to_save_web_copy(id, name, folder);
@@ -124,6 +120,35 @@ mod tests {
         answer_save(&mut h, &files, &jobs, &out);
         let saved = files.file(&out).expect("Save As wrote the file");
         assert!(!is_linearized(&saved), "an ordinary save keeps the ordinary layout");
+    }
+
+    #[test]
+    fn the_open_documents_own_file_is_refused_and_another_place_is_asked() {
+        let own = PathBuf::from("/docs/notes.pdf");
+        let (mut h, files, _jobs) = shown_with_picks();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "notes.pdf", Some("/docs/notes.pdf".into()), one_page_pdf()).unwrap();
+        h.state_mut().execute(&ctx, "file.save_linearized");
+        h.run_steps(2);
+        files.answer(Picked::Paths(vec![own.clone()]));
+        h.run_steps(3);
+        assert!(files.written().is_empty(), "the open file is not replaced");
+        assert_eq!(files.requests().len(), 2, "another place is asked for");
+    }
+
+    #[test]
+    fn the_copy_leaves_unsaved_edits_unsaved() {
+        let out = PathBuf::from("/docs/notes (web).pdf");
+        let (mut h, files, _jobs) = shown_with_picks();
+        let ctx = h.ctx.clone();
+        h.state_mut().open_bytes(&ctx, "notes.pdf", Some("/docs/notes.pdf".into()), one_page_pdf()).unwrap();
+        assert!(h.state_mut().apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        h.state_mut().execute(&ctx, "file.save_linearized");
+        h.run_steps(2);
+        files.answer(Picked::Paths(vec![out.clone()]));
+        h.run_steps(3);
+        assert!(files.file(&out).is_some_and(|b| is_linearized(&b)), "the copy is written");
+        assert_eq!(h.state().first_dirty(), Some(0), "the open document still has unsaved changes");
     }
 
     #[test]
