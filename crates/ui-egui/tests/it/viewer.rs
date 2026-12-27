@@ -1160,6 +1160,41 @@ fn repeated_page_entries_warn_on_open_and_when_removed() {
 }
 
 #[test]
+fn a_dismissed_repeated_page_warning_shows_again_when_undo_restores_it() {
+    use crate::support::AppHarness;
+    const WARNING: &str =
+        "This PDF lists the same page more than once. PdfCraft shows it once. Adding, moving or deleting pages will remove the extra copies.";
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 3 0 R 4 0 R] /Count 3 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 192 144] >>")
+        .build();
+    let mut h = Harness::builder().with_size(egui::vec2(1200.0, 800.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.open_bytes(&egui::Context::default(), "repeated.pdf", None, pdf.clone()).unwrap();
+        app
+    });
+    h.run_steps(4);
+    h.get_by_label(WARNING).get_by_label("Dismiss").click();
+    h.run_steps(2);
+    assert!(h.query_by_label(WARNING).is_none(), "dismissed");
+    // An edit that leaves the warning listed keeps it dismissed.
+    let ctx = h.ctx.clone();
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+    h.run_steps(2);
+    assert!(h.query_by_label(WARNING).is_none(), "still dismissed while the warning stays listed");
+    h.state_mut().apply_edit(&ctx, pdfcraft_engine::Edit::DeletePages { pages: vec![1] });
+    h.run_steps(2);
+    assert!(h.query_by_label(WARNING).is_none());
+    h.undo();
+    h.run_steps(2);
+    h.get_by_label(WARNING);
+}
+
+#[test]
 fn damaged_files_say_they_were_repaired() {
     // No cross-reference table: the file is reconstructed.
     let damaged = b"%PDF-1.7
