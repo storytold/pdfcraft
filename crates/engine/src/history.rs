@@ -1,6 +1,6 @@
 //! Undo/redo: the editing state of a document, its snapshots and their labels.
 
-use std::sync::Arc;
+use std::sync::{Arc, Weak};
 
 use crate::{AppearanceCache, Edit, EditError, Shape};
 
@@ -176,6 +176,35 @@ pub(crate) struct Editor {
     /// its data, its open scripts): the file as it was read, which the signatures are validated
     /// against until the user changes something or saves (#2759).
     pub(crate) as_opened: Option<AsOpened>,
+    /// Which object numbers the states based on each file have: two files with the same value here give an object the
+    /// same number. The bytes don't tell: a save after Undo adds the older state's objects, with their own numbers, to a
+    /// file that has others. Every state keeps the file it is based on, so this holds for those in the history too.
+    pub(crate) numberings: Vec<(Weak<Vec<u8>>, usize)>,
+}
+
+impl Editor {
+    fn numbering_of(&self, base: &Arc<Vec<u8>>) -> Option<usize> {
+        self.numberings.iter().find(|(file, _)| std::ptr::eq(file.as_ptr(), Arc::as_ptr(base))).map(|(_, numbering)| *numbering)
+    }
+
+    /// The current state is about to be based on `saved`, just written, which gave its objects other numbers when
+    /// `renumbered`.
+    pub(crate) fn rebased(&mut self, saved: &Arc<Vec<u8>>, renumbered: bool) {
+        // Each entry is numbered at most as high as its place, so the length is a new number.
+        let current = self.numbering_of(self.cos.bytes()).unwrap_or_else(|| {
+            let new = self.numberings.len();
+            self.numberings.push((Arc::downgrade(self.cos.bytes()), new));
+            new
+        });
+        let numbering = if renumbered { self.numberings.len() } else { current };
+        self.numberings.push((Arc::downgrade(saved), numbering));
+    }
+
+    /// Whether objects have other numbers in `state` than now. A file this doesn't know counts as one with others.
+    pub(crate) fn renumbers(&self, state: &pdfcraft_cos::Document) -> bool {
+        let (from, to) = (self.cos.bytes(), state.bytes());
+        !Arc::ptr_eq(from, to) && (self.numbering_of(from).is_none() || self.numbering_of(from) != self.numbering_of(to))
+    }
 }
 
 /// The file as read, before opening appended PdfCraft's own revisions to it.

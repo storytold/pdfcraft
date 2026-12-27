@@ -531,7 +531,7 @@ impl PdfCraftApp {
         });
         let had_selection = self.views.get(i).and_then(|v| v.session.image_selection.as_ref()).is_some();
         let redactions_before = self.session.get(id).map(|d| d.redaction_lineage());
-        let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
+        let result = self.step_with_text_boxes(id, undo);
         match result {
             Ok(label) => {
                 if let Some(doc) = self.session.get(id)
@@ -570,6 +570,26 @@ impl PdfCraftApp {
             }
             Err(e) => self.notify_error(e),
         }
+    }
+
+    /// Undo or Redo of document `id`. An open text box knows its page and item by their objects: when the step gives them
+    /// other numbers, the boxes open in its views look for their place again.
+    fn step_with_text_boxes(&mut self, id: pdfcraft_engine::DocId, undo: bool) -> Result<pdfcraft_engine::Label, pdfcraft_engine::EditError> {
+        use crate::content_ui::{ContentView, ItemLost};
+        let renumbers = self.session.get(id).is_some_and(|d| d.step_renumbers_objects(undo));
+        if renumbers {
+            self.each_text_box(id, |content, doc| {
+                content.follow_item(doc);
+            });
+        }
+        let result = if undo { self.session.undo(id) } else { self.session.redo(id) };
+        if renumbers && result.is_ok() {
+            self.each_text_box(id, ContentView::renumbered_by_step);
+            if self.views.iter().any(|v| v.id == id && v.session.content.typing_lost_its_place()) {
+                self.notify_item_lost(ItemLost::PlaceUnsure);
+            }
+        }
+        result
     }
 
     /// Before Undo or Redo: a paragraph or added text box open on the page shows the document as
@@ -1850,6 +1870,9 @@ impl PdfCraftApp {
             ),
             ItemLost::PageRemoved => self.notify_tr(
                 "The page you were typing on was removed. What you typed is still in its box, now on another page: try again to add it there, or discard it.",
+            ),
+            ItemLost::PlaceUnsure => self.notify_tr(
+                "Undo or Redo went past a save of the whole document, so the text you were typing may be on another page now. It is still in its box: check the page, then try again to apply it there, or discard it.",
             ),
         }
     }

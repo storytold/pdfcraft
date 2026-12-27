@@ -1055,6 +1055,40 @@ fn save_after_undo_retains_the_latest_saved_revision() {
     assert_eq!(doc.info_value("Title").as_deref(), Some("Report"));
 }
 
+/// Undo past a full save, then Save. The older state, with its own object numbers, is added to the file whose objects
+/// have others: Redo goes back to those, and a further Undo changes none. When a page was deleted, Save writes the whole
+/// file again instead, and both steps count as changing them.
+#[test]
+fn a_step_past_a_full_save_is_known_by_its_object_numbers() {
+    for deletes in [false, true] {
+        let (mut session, document) = session_with(3);
+        // Either way a full save, which numbers the pages in their order, gives them other numbers.
+        let edit = if deletes { Edit::DeletePages { pages: vec![0] } } else { Edit::ReversePages { pages: vec![0, 1, 2] } };
+        session.apply(document, edit).unwrap();
+        session.apply(document, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+        let pages = |session: &Session| session.get(document).unwrap().page_objects().unwrap();
+        let renumbers = |session: &Session, undo| session.get(document).unwrap().step_renumbers_objects(undo);
+        let first = pages(&session);
+        assert!(!renumbers(&session, true));
+        let copy = session.save_full_bytes(document).unwrap();
+        session.mark_saved(document, copy.clone(), None).unwrap();
+        let second = pages(&session);
+        assert_ne!(first, second);
+        assert!(renumbers(&session, true));
+
+        session.undo(document).unwrap();
+        assert_eq!(pages(&session), first);
+        let saved = session.save_bytes(document).unwrap();
+        assert_eq!(saved.starts_with(copy.as_slice()), !deletes, "added to the copy, unless a page was deleted");
+        session.mark_saved(document, saved, None).unwrap();
+        assert_eq!(pages(&session) == first, !deletes);
+        assert!(renumbers(&session, false));
+        assert_eq!(renumbers(&session, true), deletes);
+        session.redo(document).unwrap();
+        assert_eq!(pages(&session), second);
+    }
+}
+
 #[test]
 fn revert_preserves_the_saved_pages_after_undo() {
     let (mut s, id) = session_with(2);

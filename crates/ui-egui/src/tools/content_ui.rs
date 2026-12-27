@@ -408,6 +408,8 @@ pub(crate) enum ItemLost {
     Retyped,
     /// The page is gone, with the item if there was one: the box now holds new text on another page.
     PageRemoved,
+    /// Undo or Redo went past a save that gave everything other object numbers: the box can be on another page.
+    PlaceUnsure,
 }
 
 impl ContentView {
@@ -448,7 +450,7 @@ impl ContentView {
                 }
                 let before = std::mem::replace(&mut d.style.text, now.text.clone());
                 let before = d.conflict.take().map_or(before, |(_, text)| text);
-                if before == now.text {
+                if typed && before == now.text {
                     // The other view took its words back before the box was applied.
                     return None;
                 }
@@ -474,6 +476,49 @@ impl ContentView {
         let Some(d) = self.draft.as_mut() else { return };
         d.pages = doc.page_objects().unwrap_or_default();
         d.item = d.index.and_then(|index| on_page(doc.added(), d.page).get(index).map(|(_, added)| added.obj));
+    }
+
+    /// As [`Self::renumbered`], after Undo or Redo past such a save: the step can also have moved, added or removed pages
+    /// and items. The box goes on with its item when a single text of the document has the same words in the same spot.
+    /// Otherwise a box with nothing typed in it closes. One with typing keeps its page number, and stops once before it is
+    /// applied: to the item with its index when there are as many pages as before, else as new text.
+    pub(crate) fn renumbered_by_step(&mut self, doc: &Document) {
+        let Some(d) = self.draft.as_mut() else { return };
+        let typed = d.has_unapplied_typing();
+        let before = std::mem::replace(&mut d.pages, doc.page_objects().unwrap_or_default());
+        let as_many = before.len() == d.pages.len();
+        d.page = d.page.min(d.pages.len().saturating_sub(1));
+        let (text, spot) = (d.style.text.clone(), d.seen.rect);
+        // Whether an item has the box's text, and its top left corner, which typing leaves in place.
+        let alike = |added: &Added| match &added.content {
+            AddedContent::Text(now) => (now.text == text, (now.rect[0] - spot[0]).abs() < 0.01 && (now.rect[3] - spot[3]).abs() < 0.01),
+            _ => (false, false),
+        };
+        let same: Vec<&Added> = doc.added().iter().filter(|added| d.index.is_some() && alike(added) == (true, true)).collect();
+        if let [own] = same[..] {
+            d.index = on_page(doc.added(), own.page).iter().position(|(_, added)| std::ptr::eq(*added, own));
+            (d.page, d.item) = (own.page, Some(own.obj));
+            return;
+        }
+        if !typed {
+            self.draft = None;
+            return;
+        }
+        let items = on_page(doc.added(), d.page);
+        let own = d.index.and_then(|index| items.get(index)).filter(|(_, added)| as_many && alike(added) != (false, false));
+        d.item = own.map(|(_, added)| added.obj);
+        if d.item.is_none() {
+            d.index = None;
+            d.style.text.clear();
+        }
+        let before = d.conflict.take().map_or(text, |(_, before)| before);
+        d.conflict = Some((ItemLost::PlaceUnsure, before));
+    }
+
+    /// Whether [`Self::renumbered_by_step`] left typing in the box as new text, on a page that may not be its own.
+    pub(crate) fn typing_lost_its_place(&self) -> bool {
+        let lost = |d: &TextDraft| d.index.is_none() && matches!(d.conflict, Some((ItemLost::PlaceUnsure, _)));
+        self.draft.as_ref().is_some_and(|d| d.has_unapplied_typing() && lost(d))
     }
 
     /// Whether Done ended the box since the last call; the page body goes back to Select then.

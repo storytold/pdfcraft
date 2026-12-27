@@ -657,6 +657,14 @@ impl Document {
         self.redo_label().map(Label::as_str)
     }
 
+    /// Whether Undo, or Redo when not `undo`, goes across a save that wrote the whole file again: the objects have other
+    /// numbers there, so an [`ObjRef`](pdfcraft_cos::ObjRef) kept from this state can name another object.
+    pub fn step_renumbers_objects(&self, undo: bool) -> bool {
+        let Some(editor) = self.editor.as_ref() else { return false };
+        let step = if undo { editor.undo.last() } else { editor.redo.last() };
+        step.is_some_and(|(_, state, ..)| editor.renumbers(state))
+    }
+
     /// How many steps Undo can take back: a step still at this depth is still the last one.
     pub fn undo_depth(&self) -> usize {
         self.editor.as_ref().map_or(0, |e| e.undo.len())

@@ -1131,6 +1131,100 @@ fn a_box_does_not_stop_for_words_the_other_view_took_back() {
     assert_eq!(added_texts(&app), ["A", "Mine", "C"]);
 }
 
+/// Words typed as the other view has them leave nothing to apply: the box closes when that view takes them back.
+#[test]
+fn a_box_with_the_other_views_words_closes_when_that_view_takes_them_back() {
+    use pdfcraft_engine::AddedText;
+    let ctx = egui::Context::default();
+    let (mut app, other, tab) = three_texts_in_two_views(&ctx);
+    let item = added_text(&app, 1);
+    retype(&mut app, tab, 1, "Mine");
+    update_text(&mut app, &ctx, other, 1, AddedText { text: "Theirs".into(), ..item.clone() });
+    app.views[tab].session.content.draft.as_mut().expect("the box stays open").text = "Theirs".into();
+    update_text(&mut app, &ctx, other, 1, item);
+    assert_eq!(app.views[tab].session.content.draft, None);
+    let id = app.views[tab].id;
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!(added_texts(&app), ["A", "B", "C"]);
+}
+
+/// Undo in one view goes past a save that numbered the objects again, and brings back a page before the one a box is on in
+/// the other view. A box on an added text goes with it. When its place can't be told, for new text or a text that
+/// two pages have, the user is told, the box stops once, and then its words go in as new text: no other text is replaced.
+#[test]
+fn a_text_box_finds_its_place_or_stops_when_another_view_undoes_past_a_full_save() {
+    use pdfcraft_engine::{AddedText, Edit};
+    for (texts, new_text, stops, expected) in [
+        (vec!["A", "B"], false, false, vec!["A", "Mine"]),
+        (vec!["B", "B"], false, true, vec!["B", "Mine", "B"]),
+        (vec!["A", "B", "B"], false, true, vec!["A", "Mine", "B", "B"]),
+        (vec!["A", "B"], true, true, vec!["A", "Mine", "B"]),
+    ] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "a.pdf", None, one_page_pdf()).unwrap();
+        // The last page is the oldest object. A full save numbers the pages in their order.
+        for height in [330.0, 320.0, 310.0] {
+            assert!(app.apply_edit(&ctx, Edit::InsertBlankPage { at: 1, width: 200.0, height }));
+        }
+        assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+        for (page, text) in texts.iter().enumerate() {
+            let text = AddedText { rect: [20.0, 200.0, 180.0, 220.0], text: text.to_string(), ..crate::content_ui::default_style() };
+            assert!(app.apply_edit(&ctx, Edit::AddText { page, text }));
+        }
+        assert!(app.apply_edit(&ctx, Edit::DeletePages { pages: vec![0] }));
+        app.split_tab(&ctx, 0, false);
+        app.active = Some(0);
+        let id = app.views[0].id;
+        app.host_save = Some(Box::new(|_, _, _| Ok(())));
+        assert_eq!(app.save_to_host(&ctx, id, "copy.pdf", crate::SaveTarget::As), Some(true));
+        app.settle_panes(&ctx);
+        let pages = |app: &crate::PdfCraftApp| app.session.get(id).unwrap().page_objects().unwrap();
+        let saved = pages(&app);
+        if new_text {
+            let draft = crate::content_ui::TextDraft::new(0, None, [20.0, 50.0, 180.0, 70.0], "Mine".into(), crate::content_ui::default_style());
+            app.views[1].session.content.draft = Some(draft.on_page_of(app.session.get(id).unwrap()));
+        } else {
+            retype(&mut app, 1, 0, "Mine");
+        }
+        app.undo(&ctx);
+        assert_ne!(pages(&app)[1..], saved[..], "the save numbered the pages again");
+        app.settle_panes(&ctx);
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert_eq!(notices.iter().any(|n| n.contains("may be on another page now")), stops, "told at once: {notices:?}");
+        assert!(!notices.iter().any(|n| n.contains("in another view")), "the other view changed no text: {notices:?}");
+
+        assert_eq!(app.commit_typing_in(&ctx, id), !stops, "{texts:?}, new text: {new_text}");
+        if stops {
+            assert_eq!(added_texts(&app), texts, "nothing is applied yet");
+            assert!(app.commit_typing_in(&ctx, id));
+        }
+        assert_eq!(added_texts(&app), expected, "{texts:?}, new text: {new_text}");
+    }
+}
+
+/// Undo in one view goes past a full save and takes away the text a box in the other view is open on. With nothing typed
+/// in it, the box closes: the next Save does not stop, put the text back or drop the Redo.
+#[test]
+fn an_untouched_box_closes_when_undo_past_a_full_save_takes_its_text_away() {
+    let ctx = egui::Context::default();
+    let (mut app, tab, other) = three_texts_in_two_views(&ctx);
+    app.active = Some(tab);
+    let id = app.views[tab].id;
+    app.host_save = Some(Box::new(|_, _, _| Ok(())));
+    assert_eq!(app.save_to_host(&ctx, id, "copy.pdf", crate::SaveTarget::As), Some(true));
+    app.settle_panes(&ctx);
+    retype(&mut app, other, 2, "C");
+    app.undo(&ctx);
+    app.settle_panes(&ctx);
+    assert_eq!(app.views[other].session.content.draft, None);
+    let notices = crate::notices::texts(&mut app, &ctx);
+    assert!(!notices.iter().any(|n| n.contains("may be on another page now")), "nothing to tell: {notices:?}");
+    assert!(app.commit_typing_in(&ctx, id));
+    assert_eq!(added_texts(&app), ["A", "B"]);
+    assert!(app.session.get(id).unwrap().can_redo().is_some());
+}
+
 /// Added text retyped or emptied in its box is asked about before its view closes.
 #[test]
 fn an_added_text_retyped_in_its_box_counts_as_unsaved_typing() {

@@ -662,7 +662,7 @@ impl PdfCraftApp {
     }
 
     /// Runs `run` on the added text of each view of document `id`.
-    fn each_text_box(&mut self, id: DocId, run: impl Fn(&mut crate::content_ui::ContentView, &pdfcraft_engine::Document)) {
+    pub(super) fn each_text_box(&mut self, id: DocId, run: impl Fn(&mut crate::content_ui::ContentView, &pdfcraft_engine::Document)) {
         let Some(doc) = self.session.get(id) else { return };
         for view in self.views.iter_mut().filter(|view| view.id == id) {
             run(&mut view.session.content, doc);

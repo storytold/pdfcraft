@@ -338,6 +338,7 @@ impl Session {
                         field_appearances: pdfcraft_forms::FieldAppearanceCache::default(),
                         text_blocks: TextBlocksCache::default(),
                         as_opened,
+                        numberings: Vec::new(),
                     }),
                     None,
                 )
