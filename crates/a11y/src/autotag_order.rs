@@ -327,11 +327,11 @@ fn beside_table(block: &mut Vec<Vec<Unit>>, objects: &[Evidence]) -> (Vec<Vec<Un
     };
     let mut first = block.iter().position(wide).unwrap_or(0).min(block.len());
     if first.checked_sub(1).and_then(|k| block.get(k)).is_some_and(title_like) {
-        first -= 1;
+        first = first.saturating_sub(1);
     }
     let mut end = block.iter().rposition(wide).map_or(block.len(), |i| i.saturating_add(1)).min(block.len());
     if block.get(end).is_some_and(title_like) {
-        end += 1;
+        end = end.saturating_add(1);
     }
     let below = block.split_off(end);
     let above = block.drain(..first).collect();
