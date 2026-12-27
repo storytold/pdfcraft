@@ -111,6 +111,19 @@ impl Session {
         })
     }
 
+    /// Whether the text of `id` may be removed at all: an error naming why not
+    /// when it cannot be edited or its security forbids changes.
+    pub fn check_remove_allowed(&self, id: DocId) -> Result<(), EditError> {
+        let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
+        if !doc.editable() {
+            return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
+        }
+        if !doc.allows_modification() {
+            return Err(EditError::NotPermitted("changes to the document"));
+        }
+        Ok(())
+    }
+
     /// Scan & OCR ▸ Remove recognized text: take the invisible text off `pages` (0-based; empty:
     /// every page) as one undoable step, leaving the scan and everything that shows. Pages that
     /// have none, and pages whose invisible text cannot all come off, are left as they are and
@@ -134,19 +147,6 @@ impl Session {
         let report = self.check_recognized_text(id, pages)?;
         let edit = report.edit();
         Ok((report, edit))
-    }
-
-    /// Whether the text of `id` may be removed at all: not when there is no such document, it cannot
-    /// be edited, or its security forbids changes.
-    pub fn check_remove_allowed(&self, id: DocId) -> Result<(), EditError> {
-        let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
-        if !doc.editable() {
-            return Err(EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()));
-        }
-        if !doc.allows_modification() {
-            return Err(EditError::NotPermitted("changes to the document"));
-        }
-        Ok(())
     }
 }
 

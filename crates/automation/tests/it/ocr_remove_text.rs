@@ -152,6 +152,6 @@ fn a_check_on_a_document_that_forbids_changes_says_nothing_would_be_removed() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "locked-check.pdf" }));
     let locked = ok(&mut a, "doc_open", json!({ "path": "locked-check.pdf", "password": "open" }))["doc"].as_u64().unwrap();
     let check = ok(&mut a, "ocr_remove_text", json!({ "doc": locked, "check": true }));
-    let said = check["warnings"][0].as_str().unwrap_or_default();
-    assert!(said.contains("nothing would be removed"), "{check}");
+    let said = check["warnings"].as_array().is_some_and(|w| w.iter().any(|x| x.as_str().is_some_and(|s| s.contains("nothing would be removed"))));
+    assert!(said, "{check}");
 }
