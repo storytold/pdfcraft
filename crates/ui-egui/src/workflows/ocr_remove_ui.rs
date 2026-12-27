@@ -225,6 +225,8 @@ impl PdfCraftApp {
         });
         crate::dialogs::host::open(self, dialog);
         self.remove_text_target = Some(target);
+        // One that replaces another opens after this frame was drawn, so it needs a frame to show in.
+        ctx.request_repaint();
     }
 
     /// While the dialog is open, keeps its count true to the document it was opened on: changed
@@ -416,5 +418,10 @@ mod tests {
         // egui carries a request into the pass after it as well; the one after that is quiet again.
         pass(false);
         assert!(!pass(false));
+        // An edit meanwhile replaces the dialog, also after it was drawn.
+        let doc = app.remove_text_target.as_ref().unwrap().doc;
+        app.session.apply(doc, pdfcraft_engine::Edit::SetInfo { key: "Title".into(), value: "New".into() }).unwrap();
+        let out = ctx.run_ui(egui::RawInput::default(), |ui| app.refresh_remove_dialog(ui.ctx()));
+        assert!(out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero(), "the new dialog was not drawn yet");
     }
 }
