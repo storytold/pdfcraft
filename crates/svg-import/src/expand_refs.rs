@@ -6,7 +6,7 @@
 //! counts, whatever the cascade says, and a prefixed attribute counts like a bare one.
 
 use std::cell::Cell;
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::str::FromStr;
 
 use craft_svg::tree::usvg::roxmltree::{Document, Node, NodeId};
@@ -38,6 +38,9 @@ const INHERITED: [&str; 16] = [
 /// Steps of selector matching and declaration reading a file may take; the preflight lets a sheet
 /// that parses try five million selectors.
 const MAX_CSS_STEPS: u64 = 1 << 26;
+/// Most compound selectors joined by combinators in one selector. `simplecss` matches them by
+/// recursion, one call for each, on whatever stack the caller has; real sheets stay under ten.
+const MAX_SELECTOR_PARTS: usize = 64;
 
 /// How often usvg builds what a property refers to.
 #[derive(Clone, Copy, PartialEq, Eq)]
@@ -67,6 +70,11 @@ pub(super) struct Own<'a> {
     radius: f64,
     box_radius: f64,
     text_radius: f64,
+    /// The element's own box sizes or font size are more than 100% of what they are relative to.
+    box_grows: bool,
+    text_grows: bool,
+    /// The box is written in `em` or `ex`, so it grows with the font size.
+    box_em: bool,
 }
 
 #[derive(Default)]
@@ -79,9 +87,6 @@ pub(super) struct Facts<'a> {
     inherit: bool,
     /// The largest box side or font size written in absolute units.
     base: f64,
-    /// Boxes or font sizes are given as more than 100% of others, so `base` does not bound them.
-    box_grows: bool,
-    text_grows: bool,
 }
 
 /// usvg reads elements with no namespace or in the SVG namespace.
@@ -103,6 +108,10 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
         }
         sheet.parse_more(text);
     }
+    // Measured on what `simplecss` kept, so what it skipped over cannot be miscounted.
+    if sheet.rules.iter().any(|rule| selector_parts(&rule.selector) > MAX_SELECTOR_PARTS) {
+        return Err("its stylesheets take too much work to read: a selector joins too many parts");
+    }
     // A `tref` looks through the whole file for its target and copies the text in that.
     let text = xml.descendants().filter(Node::is_text).fold(0u64, |n, t| n.saturating_add(len(t.text().unwrap_or("").len())));
     let tref = len(xml.descendants().count()) / 64 + text / 256;
@@ -120,9 +129,10 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
     if facts.inherit && facts.own.values().any(|own| own.refs.iter().any(|r| r.0 == Times::Once)) {
         return Err("it cannot be told what it expands to: a clip path, mask or filter is `inherit`");
     }
-    let (base, box_grows, text_grows) = (facts.base, facts.box_grows, facts.text_grows);
+    let (base, growth) = (facts.base, facts.growth(xml));
     let share = |radius: f64, grows: bool| if grows && radius > 0.0 { f64::INFINITY } else { radius * base };
-    for own in facts.own.values_mut() {
+    for (id, own) in &mut facts.own {
+        let (text_grows, box_grows) = growth.get(id).copied().unwrap_or((true, true));
         let radius = own.radius.max(share(own.box_radius, box_grows)).max(share(own.text_radius, text_grows));
         let verts = own.verts.saturating_add(arc_vertices(radius)).saturating_add(16);
         own.verts = own.shapes.saturating_mul(verts);
@@ -192,11 +202,52 @@ impl<'a> Facts<'a> {
             "d" => own.verts = own.verts.saturating_add(path_vertices(value)),
             "points" => own.verts = own.verts.saturating_add(len(PointsParser::from(value).count())),
             "r" | "rx" | "ry" => own.radius(value),
-            "font-size" | "font" => self.text_grows |= self.lengths(value),
-            "viewBox" => self.box_grows |= self.lengths(value),
-            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => self.box_grows |= self.lengths(value),
+            "font-size" | "font" => own.text_grows |= self.lengths(value),
+            "viewBox" => {
+                own.box_em |= in_font_units(value);
+                own.box_grows |= self.lengths(value);
+            }
+            "width" | "height" if matches!(tag, "svg" | "use" | "symbol") => {
+                own.box_em |= in_font_units(value);
+                own.box_grows |= self.lengths(value);
+            }
             _ => {}
         }
+    }
+
+    /// For each element, whether the font size and the box a relative radius is a share of can
+    /// be more than `base`: when its own or an ancestor's is. What a `use` expands to takes the
+    /// font size from the `use`, and what a marker, pattern, clip path, mask or filter holds takes
+    /// the box from what refers to it, so inside a target any referrer that grows counts.
+    fn growth(&self, xml: &Document<'a>) -> HashMap<NodeId, (bool, bool)> {
+        let targets = |only_uses: bool| -> HashSet<NodeId> {
+            let from = xml.descendants().filter(|n| n.is_element() && (!only_uses || n.tag_name().name() == "use"));
+            let ids = from.filter_map(|n| self.own.get(&n.id())).flat_map(|o| o.hrefs.iter().copied().chain(o.refs.iter().map(|r| r.1)));
+            ids.filter_map(|id| self.by_id.get(id)).flatten().copied().collect()
+        };
+        let (of_uses, of_all) = (targets(true), targets(false));
+        // Per element: text grows, box grows, inside what a `use` copies, inside any target, a box
+        // in font units at or above.
+        let mut state: HashMap<NodeId, [bool; 5]> = HashMap::new();
+        let (mut use_text, mut refer_box) = (false, false);
+        for node in xml.descendants().filter(Node::is_element) {
+            let above = node.parent().and_then(|p| state.get(&p.id())).copied().unwrap_or_default();
+            let own = self.own.get(&node.id());
+            let text = above[0] || own.is_some_and(|o| o.text_grows);
+            let em_box = above[4] || own.is_some_and(|o| o.box_em);
+            let boxed = above[1] || own.is_some_and(|o| o.box_grows || (o.box_em && text));
+            if node.tag_name().name() == "use" {
+                use_text |= text;
+            }
+            if own.is_some_and(|o| !o.hrefs.is_empty() || !o.refs.is_empty()) {
+                refer_box |= boxed;
+            }
+            state.insert(node.id(), [text, boxed, above[2] || of_uses.contains(&node.id()), above[3] || of_all.contains(&node.id()), em_box]);
+        }
+        let seen = |[text, boxed, in_use, in_any, em_box]: [bool; 5]| {
+            (text || (in_use && use_text), boxed || (in_any && refer_box) || (in_use && use_text && em_box))
+        };
+        state.into_iter().map(|(id, flags)| (id, seen(flags))).collect()
     }
 
     /// Take in the lengths of `value`, which a radius may be a share of. True if one is more than
@@ -273,6 +324,29 @@ fn path_vertices(d: &str) -> u64 {
 fn arc_vertices(r: f64) -> u64 {
     // A float cast saturates, and an endless radius is meant to.
     if r.is_finite() { ((12.0 * r).powf(1.0 / 6.0) as u64).saturating_add(4) } else { u64::MAX }
+}
+
+/// Whether any length in `value` is in `em` or `ex`.
+fn in_font_units(value: &str) -> bool {
+    let parts = value.split(|c: char| c.is_whitespace() || c == ',');
+    parts.filter_map(|p| Length::from_str(p).ok()).any(|l| matches!(l.unit, LengthUnit::Em | LengthUnit::Ex))
+}
+
+/// How many compound selectors `selector` joins, or more than that if it is longer than the
+/// first `MAX_SELECTOR_PARTS + 1`. Its text has one space for each join, and more for the spaces
+/// of attribute values.
+fn selector_parts(selector: &simplecss::Selector<'_>) -> usize {
+    struct Spaces(usize);
+    impl std::fmt::Write for Spaces {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 = self.0.saturating_add(text.matches(' ').count());
+            if self.0 > MAX_SELECTOR_PARTS { Err(std::fmt::Error) } else { Ok(()) }
+        }
+    }
+    let mut spaces = Spaces(0);
+    // An error is only the count passing the limit.
+    let _ = std::fmt::write(&mut spaces, format_args!("{selector}"));
+    spaces.0 + 1
 }
 
 fn len(n: usize) -> u64 {

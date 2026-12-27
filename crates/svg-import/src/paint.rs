@@ -143,9 +143,10 @@ impl Emitter {
     /// Coordinates and domain, unrolling `repeat`/`reflect` over the
     /// periods that cover `bbox` (user space).
     fn geometry(&mut self, kind: Kind, gt: Transform, spread: SpreadMethod, bbox: usvg::Rect) -> Geom {
-        if let (true, Kind::Linear { x1, y1, .. }) = (is_point(kind), kind) {
-            // Any axis will do: every stop is the same colour.
-            return Geom { shading_type: 2, coords: vec![x1, y1, x1 + 1.0, y1], domain: [0.0, 1.0], periods: None };
+        if is_point(kind) {
+            // Any axis will do, every stop being the same colour; a fixed one keeps its direction
+            // where the end point is too large for a unit step to show.
+            return Geom { shading_type: 2, coords: vec![0.0, 0.0, 1.0, 0.0], domain: [0.0, 1.0], periods: None };
         }
         let pad = match kind {
             Kind::Linear { x1, y1, x2, y2 } => Geom { shading_type: 2, coords: vec![x1, y1, x2, y2], domain: [0.0, 1.0], periods: None },

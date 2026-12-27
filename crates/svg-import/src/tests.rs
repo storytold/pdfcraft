@@ -567,11 +567,15 @@ fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
         body.push_str(&format!(r#"<g id="g{level}">{uses}</g>"#));
     }
     body.push_str(r##"<use href="#g12"/>"##);
-    let started = std::time::Instant::now();
-    let err = import(&svg(&body)).unwrap_err();
+    let text = String::from_utf8(svg(&body)).expect("utf-8");
+    let (done, asked) = super::expand::scan(&text, 500_000);
+    assert!(matches!(done, Err(SvgImportError::Svg(ref m)) if m.contains("expands")), "{done:?}");
+    // Refusing is a walk of the XML, not of what it expands to: each of the 136 elements is sized
+    // once and every other reference to it is answered from what was kept. Counting the work
+    // asks the same of the walk as a time limit did, without failing on a busy machine.
+    assert!(asked <= 140, "{asked} sizes asked for 136 elements");
+    let err = import(text.as_bytes()).unwrap_err();
     assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
-    // Refusing is a walk of the XML, not a render of what it expands to.
-    assert!(started.elapsed().as_secs() < 60, "{:?}", started.elapsed());
 }
 
 #[test]
@@ -834,4 +838,23 @@ fn a_linear_gradient_whose_end_points_coincide_paints_the_last_stop() {
         }
     }
     assert!(!colours.is_empty() && colours.iter().all(|c| c == &[0.0, 0.0, 1.0]), "only the last stop: {colours:?}");
+}
+
+#[test]
+fn a_linear_gradient_with_huge_coincident_end_points_still_has_an_axis() {
+    let (doc, root, _) = added(
+        r#"<defs><linearGradient id="g" gradientUnits="userSpaceOnUse" x1="1e20" y1="1e20" x2="1e20" y2="1e20"><stop offset="0" stop-color="red"/><stop offset="1" stop-color="blue"/></linearGradient></defs><rect width="200" height="100" fill="url(#g)"/>"#,
+    );
+    let Some(Object::Dict(p)) = resource(&doc, root, b"Pattern").first().cloned() else { panic!("no pattern") };
+    let sh = doc.resolve(p.get(b"Shading").expect("shading")).as_dict().cloned().expect("dict");
+    let c: Vec<f64> = sh.get(b"Coords").and_then(Object::as_array).expect("coords").iter().filter_map(Object::as_f64).collect();
+    assert_eq!(c, [0.0, 0.0, 1.0, 0.0]);
+}
+
+#[test]
+fn a_selector_of_endless_sibling_combinators_is_refused_before_it_is_matched() {
+    let css = format!("{}g#last{{fill:red}}", "g+".repeat(200_000));
+    let body = format!(r#"<style>{css}</style>{}<g id="last"/>"#, "<g/>".repeat(200_000));
+    let err = import(&svg(&body)).unwrap_err();
+    assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("selector")), "{err:?}");
 }
