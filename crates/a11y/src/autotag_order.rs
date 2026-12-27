@@ -10,7 +10,8 @@
 //!   line.
 //! - **Rows of cells.** Lines of two or more pieces that the page draws row by row are labels and
 //!   values rather than columns when one side holds short text ([`reads_across`]). A block of
-//!   them moves as one unit, and a page made of them keeps content order.
+//!   them moves as one unit, and a page made of them keeps content order. So does a page of fewer
+//!   than [`MIN_PROSE_ROWS`] such lines, whatever they hold.
 //! - **Gutters.** A gutter is a vertical band at least [`GUTTER_EM`] wide that at most a fifth of
 //!   the lines cross ([`LOW_SHARE`]). A shorter column standing in such a band has a gutter on
 //!   each side of its own.
@@ -18,10 +19,11 @@
 //!   must sit beside its neighbour for at least half the shorter one's height ([`BESIDE_SHARE`]);
 //!   a gutter that fails is dropped and the rest are checked again.
 //! - **Spanners.** Text that overlaps two columns, such as a title, splits the page into bands and
-//!   keeps its place between them, together with anything else on its line.
+//!   keeps its place between them, together with anything else on its line. So does a running head
+//!   or foot: one line of small text set apart from the rest ([`HEAD_GAP_EM`]).
 //!
-//! A page whose columns are already drawn one after the other, left to right, or with any text
-//! whose position is not known, keeps content order.
+//! A page whose columns are already drawn one after the other, in either direction, or with any
+//! text whose position is not known, keeps content order.
 
 use crate::autotag_roles::Evidence;
 use crate::autotag_tables::{Candidate, NARROW_CELL_CHARS, ROW_GAP_EM, is_marker};
@@ -44,6 +46,12 @@ const LOW_SHARE: i64 = 5;
 const MIN_COLUMN_LINES: i64 = 3;
 /// Fewer rows of cells than this are not told apart from lines of two columns.
 const MIN_CELL_ROWS: usize = 3;
+/// Fewer lines than this, drawn row by row across a gutter, are as likely wordy labels and values
+/// as columns.
+const MIN_PROSE_ROWS: usize = 6;
+/// A line of body-size text or smaller, further than this many body ems above or below everything
+/// else, is a running head or foot.
+const HEAD_GAP_EM: f64 = 2.0;
 /// A column is at least this many body ems wide: a few words a line. Narrower runs are lists of
 /// labels or numbers whose content order is as good as any.
 const MIN_COLUMN_EM: f64 = 8.0;
@@ -99,8 +107,11 @@ pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Optio
     let columns = columns(&units, em)?;
     let tolerance = em * LINE_EM;
     units.sort_by_key(Unit::first);
-    let placed: Vec<(Option<usize>, &Unit)> = units.iter().map(|u| (column_of(&columns, u, tolerance), u)).collect();
-    if placed.iter().filter_map(|p| p.0).is_sorted() {
+    let (head, foot) = (apart(&units, em, |u| u.high), apart(&units, em, |u| -u.low));
+    let place = |u: &Unit| column_of(&columns, u, tolerance).filter(|_| u.high < head && -u.low < foot);
+    let placed: Vec<(Option<usize>, &Unit)> = units.iter().map(|u| (place(u), u)).collect();
+    let drawn = || placed.iter().filter_map(|p| p.0);
+    if drawn().is_sorted() || drawn().is_sorted_by(|a, b| a >= b) {
         return None;
     }
     let mut spanners: Vec<f64> = placed.iter().filter(|p| p.0.is_none()).map(|p| p.1.high).collect();
@@ -123,6 +134,15 @@ pub(crate) fn reading_order(objects: &[Evidence], tables: &[Candidate]) -> Optio
     }
     order.sort_unstable();
     Some(order.into_iter().map(|(_, i)| i).collect())
+}
+
+/// How far along `at` a unit counts as a running head (or foot, with `at` pointing down): infinite
+/// when the outermost line is not one.
+fn apart(units: &[Unit], em: f64, at: impl Fn(&Unit) -> f64) -> f64 {
+    let edge = units.iter().map(&at).fold(f64::NEG_INFINITY, f64::max) - em * LINE_EM;
+    let rest = units.iter().map(&at).filter(|&a| a < edge).fold(f64::NEG_INFINITY, f64::max);
+    let small = units.iter().filter(|u| at(u) >= edge).all(|u| u.lines == 1 && u.size <= em);
+    if small && edge - rest > (HEAD_GAP_EM - LINE_EM) * em { edge } else { f64::INFINITY }
 }
 
 /// Whether `order` lists each of `0..len` once.
@@ -183,8 +203,9 @@ fn pieces(singles: Vec<Unit>, objects: &[Evidence]) -> Option<Vec<Unit>> {
         }
     }
     settle(&mut block, objects, &mut out, &mut loose);
-    // Rows set too far apart to be a block still say what the page is when most lines are such rows.
-    if loose.len().saturating_mul(2) >= all && reads_across(&loose, objects) {
+    // Rows that make no block of their own still say what the page is when most lines are such rows.
+    let few = loose.len() < MIN_PROSE_ROWS && drawn_across(&loose);
+    if loose.len().saturating_mul(2) >= all && (few || reads_across(&loose, objects)) {
         return None;
     }
     out.extend(loose.into_iter().flatten());
@@ -212,7 +233,7 @@ fn rows(mut singles: Vec<Unit>) -> Vec<Vec<Unit>> {
     let mut lines: Vec<Vec<Unit>> = Vec::new();
     for unit in singles {
         match lines.last_mut() {
-            Some(line) if line.first().is_some_and(|f| f.high - unit.high <= LINE_EM * f.size.max(unit.size)) => line.push(unit),
+            Some(line) if on_line(line, &unit) => line.push(unit),
             _ => lines.push(vec![unit]),
         }
     }
@@ -230,18 +251,19 @@ fn rows(mut singles: Vec<Unit>) -> Vec<Vec<Unit>> {
     lines
 }
 
-/// Whether `rows` are labels and values, whose content order already reads across: at least three
-/// in four are drawn left to right and after the row above, and either the pieces at one place in
-/// the row average no more than [`NARROW_CELL_CHARS`] characters, too short for a line of prose,
-/// or most rows open with a label ending in a colon.
-fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
-    if rows.len() < MIN_CELL_ROWS {
-        return false;
-    }
-    let (mut in_turn, mut labels) = (0usize, 0usize);
-    let mut before = None;
-    // The characters and the number of the pieces at each place in a row.
-    let mut places: Vec<(usize, usize)> = Vec::new();
+/// Whether `unit` shares the baseline of the largest text on `line`, or is a mark raised or lowered
+/// from it. A mark stands clear of the text it belongs to; a smaller line under a title does not.
+fn on_line(line: &[Unit], unit: &Unit) -> bool {
+    line.iter().max_by(|a, b| a.size.total_cmp(&b.size)).is_some_and(|base| {
+        let (away, small) = ((base.high - unit.high).abs(), LINE_EM * base.size.min(unit.size));
+        let clear = unit.x0.max(base.x0) >= unit.x1.min(base.x1) - small;
+        away <= small || (clear && away <= LINE_EM * base.size.max(unit.size))
+    })
+}
+
+/// Whether at least three in four of `rows` are drawn left to right and after the row above.
+fn drawn_across(rows: &[Vec<Unit>]) -> bool {
+    let (mut in_turn, mut before) = (0usize, None);
     for row in rows {
         let mut ordered = true;
         for piece in row {
@@ -250,6 +272,22 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
             before = at;
         }
         in_turn = in_turn.saturating_add(usize::from(ordered));
+    }
+    rows.len() >= MIN_CELL_ROWS && in_turn.saturating_mul(4) >= rows.len().saturating_mul(3)
+}
+
+/// Whether `rows` are labels and values, whose content order already reads across: they are
+/// [`drawn_across`], and either the pieces at one place in the row average no more than
+/// [`NARROW_CELL_CHARS`] characters, too short for a line of prose, or most rows open with a label
+/// ending in a colon.
+fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
+    if !drawn_across(rows) {
+        return false;
+    }
+    let mut labels = 0usize;
+    // The characters and the number of the pieces at each place in a row.
+    let mut places: Vec<(usize, usize)> = Vec::new();
+    for row in rows {
         places.resize(places.len().max(row.len()), (0, 0));
         for (piece, place) in row.iter().zip(&mut places) {
             let text = || piece.members.iter().filter_map(|&i| objects.get(i)).map(|e| e.text.trim());
@@ -259,7 +297,7 @@ fn reads_across(rows: &[Vec<Unit>], objects: &[Evidence]) -> bool {
         labels = labels.saturating_add(usize::from(label.is_some_and(|e| e.text.trim_end().ends_with([':', '\u{FF1A}']))));
     }
     let short = |&(chars, pieces): &(usize, usize)| pieces.saturating_mul(2) >= rows.len() && chars <= NARROW_CELL_CHARS.saturating_mul(pieces);
-    in_turn.saturating_mul(4) >= rows.len().saturating_mul(3) && (places.iter().any(short) || labels.saturating_mul(2) > rows.len())
+    places.iter().any(short) || labels.saturating_mul(2) > rows.len()
 }
 
 /// The size carrying the median character: the body text's em.
@@ -504,8 +542,8 @@ mod tests {
 
     #[test]
     fn a_table_across_both_columns_is_read_as_one_unit_after_them() {
-        // Two columns of prose, drawn row by row, and below them a table whose two cells per row sit
-        // one under each column (three rows against fifteen lines of prose, within the share a gutter allows). Read cell by cell down each column, the table would be split.
+        // The table's two cells per row sit one under each column, so reading down each column
+        // would split it.
         let cells = [("Apple", "12"), ("Pear", "7"), ("Plum", "30")];
         let mut content = interleaved(15);
         for (i, (name, count)) in cells.iter().enumerate() {
@@ -569,8 +607,8 @@ mod tests {
     fn three_columns_read_left_to_right() {
         let at =
             |x: f64, name: &str, n: usize| line("F1", 7.0, x, 720.0 - 10.0 * n as f64, &format!("{name} {n} holds a longer line of running prose"));
-        let content: String = (1..=4).map(|n| [at(72.0, "West", n), at(240.0, "Mid", n), at(408.0, "East", n)].concat()).collect();
-        let names = |name: &str| (1..=4).map(|n| format!("{name} {n} holds a longer line of running prose")).collect::<Vec<_>>();
+        let content: String = (1..=6).map(|n| [at(72.0, "West", n), at(240.0, "Mid", n), at(408.0, "East", n)].concat()).collect();
+        let names = |name: &str| (1..=6).map(|n| format!("{name} {n} holds a longer line of running prose")).collect::<Vec<_>>();
         assert_eq!(read(&content), [names("West"), names("Mid"), names("East")].concat());
     }
 
@@ -631,11 +669,14 @@ mod tests {
     }
 
     #[test]
-    fn a_bullet_outdented_into_the_gutter_is_read_with_its_line() {
+    fn a_mark_in_the_gutter_is_read_with_the_line_nearer_to_it() {
         let y = 720.0 - 14.0 * 7.0;
-        let item = [line("F1", 10.0, 72.0, y, &prose("Left", 7)), line("F1", 10.0, 303.0, y, "-"), line("F1", 10.0, 320.0, y, &prose("Right", 7))];
-        let expected = [column("Left", 7), column("Right", 6), strings(&["-", &prose("Right", 7)])].concat();
-        assert_eq!(read(&[interleaved(6), item.concat()].concat()), expected);
+        // Too close to its line to be apart, or clear of both columns and nearer to the right one.
+        for (x, mark) in [(303.0, "-"), (306.0, "7")] {
+            let item = [line("F1", 10.0, 72.0, y, &prose("Left", 7)), line("F1", 10.0, x, y, mark), line("F1", 10.0, 320.0, y, &prose("Right", 7))];
+            let expected = [column("Left", 7), column("Right", 6), strings(&[mark, &prose("Right", 7)])].concat();
+            assert_eq!(read(&[interleaved(6), item.concat()].concat()), expected);
+        }
     }
 
     #[test]
@@ -779,7 +820,44 @@ mod tests {
     }
 
     #[test]
-    fn a_caption_close_above_a_table_in_a_column_is_read_before_it() {
+    fn a_few_wordy_labels_drawn_row_by_row_keep_their_values() {
+        let rows = [
+            ("Primary contact at the supplier", "Maria Anne Lopez, Springfield office"),
+            ("Delivery address for the goods", "12 Long Street, Springfield, floor 2"),
+            ("Person who signs for the delivery", "Any staff member at the front desk"),
+        ];
+        assert_eq!(read(&sheet(&rows, 700.0, 14.0)), across(&rows));
+    }
+
+    #[test]
+    fn a_running_head_or_foot_over_one_column_keeps_its_place() {
+        let set = |x: f64, name: &str| (1..=8).map(|n| line("F1", 10.0, x, 720.0 - 14.0 * n as f64, &prose(name, n))).collect::<String>();
+        let (left, right) = (set(72.0, "Left"), set(320.0, "Right"));
+        let (head, foot) = (line("F1", 9.0, 400.0, 740.0, "The Springfield News"), line("F1", 9.0, 72.0, 560.0, "Page 12"));
+        let expected = [strings(&["The Springfield News"]), column("Left", 8), column("Right", 8), strings(&["Page 12"])].concat();
+        // Drawn column by column, and row by row with the foot first.
+        assert_eq!(read(&[head.clone(), left, right, foot.clone()].concat()), expected);
+        assert_eq!(read(&[foot, head, interleaved(8)].concat()), expected);
+    }
+
+    #[test]
+    fn columns_drawn_right_to_left_keep_content_order() {
+        let set = |x: f64, name: &str| (1..=8).map(|n| line("F1", 10.0, x, 720.0 - 14.0 * n as f64, &prose(name, n))).collect::<String>();
+        assert_eq!(read(&[set(320.0, "First"), set(72.0, "Second")].concat()), [column("First", 8), column("Second", 8)].concat());
+    }
+
+    #[test]
+    fn a_large_heading_close_above_its_column_is_not_on_the_first_line() {
+        // The first lines are less than half the heading's size below it.
+        let heading = line("F2", 28.0, 72.0, 719.0, "West news");
+        assert_eq!(read(&[interleaved(6), heading].concat()), [column("Left", 6), strings(&["West news"]), column("Right", 6)].concat());
+        let title = "A title over both columns here";
+        let content = [line("F2", 28.0, 72.0, 719.0, title), interleaved(6)].concat();
+        assert_eq!(read(&content), [strings(&[title]), column("Left", 6), column("Right", 6)].concat());
+    }
+
+    #[test]
+    fn a_caption_across_the_page_close_above_a_table_is_read_before_it() {
         let rows = [("Apple", "12"), ("Pear", "7"), ("Plum", "30")];
         let cells: String = rows
             .iter()
@@ -789,10 +867,11 @@ mod tests {
                 [line("F1", 10.0, 72.0, y, name), line("F1", 10.0, 200.0, y, count)].concat()
             })
             .collect();
-        let caption = "Table 1. Fruit sold in May";
-        let content = [interleaved(8), line("F1", 8.0, 72.0, 509.0, caption), cells].concat();
+        let caption = "Table 1. Fruit sold in May at every one of the shops in the town and the villages near it";
+        // The caption is drawn after the table.
+        let content = [interleaved(8), cells, line("F1", 8.0, 72.0, 509.0, caption)].concat();
         // The table's own elements hold no text.
         let order: Vec<String> = read(&content).into_iter().filter(|t| !t.is_empty()).collect();
-        assert_eq!(order, [column("Left", 8), strings(&[caption]), across(&rows), column("Right", 8)].concat());
+        assert_eq!(order, [column("Left", 8), column("Right", 8), strings(&[caption]), across(&rows)].concat());
     }
 }
