@@ -100,6 +100,8 @@ fn ranged() -> BlockStyle {
     let range = RangeStyle {
         range: 0..2,
         family: None,
+        bold: None,
+        italic: None,
         resource: None,
         size: None,
         color: Some([0.5, 0.0, 0.0]),
