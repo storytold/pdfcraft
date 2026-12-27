@@ -568,13 +568,28 @@ pub fn add(doc: &mut Document, new: &NewMeasurement, meta: &Meta) -> Result<usiz
     if circle::is_circular(new.kind) {
         d.set(b"PCMeasurePoints".to_vec(), circle::points_object(&new.points));
     }
-    // Leave room for the readable numeric caption above the geometry.
+    // The label reads across the page as displayed, like a text box's lines.
+    let turn = page(doc, new.page)?.rotation(doc);
+    if matches!(turn, 90 | 180 | 270) {
+        d.set(b"PCTextRotate".to_vec(), Object::Int(turn));
+    }
+    // Leave room for the readable numeric caption above the geometry, as displayed.
     if let Some(rect) = d.get(b"Rect").and_then(Object::as_array) {
         let values: Option<Vec<f64>> = rect.iter().map(Object::as_f64).collect();
-        if let Some(v) = values.filter(|v| v.len() == 4) {
-            let width = (info.label.len() as f64 * 6.0).max(40.0);
-            let cx = (v[0] + v[2]) * 0.5;
-            d.set(b"Rect".to_vec(), nums([v[0].min(cx - width / 2.0), v[1], v[2].max(cx + width / 2.0), v[3] + 16.0]));
+        if let Some(mut v) = values.and_then(|v| <[f64; 4]>::try_from(v).ok()) {
+            let half = (info.label.len() as f64 * 6.0).max(40.0) / 2.0;
+            // The axis the label runs along: across the page, or up it when it is turned a quarter.
+            let along = if matches!(turn, 90 | 270) { 1 } else { 0 };
+            let centre = (v[along] + v[along + 2]) * 0.5;
+            v[along] = v[along].min(centre - half);
+            v[along + 2] = v[along + 2].max(centre + half);
+            match turn {
+                90 => v[0] -= 16.0,
+                180 => v[1] -= 16.0,
+                270 => v[2] += 16.0,
+                _ => v[3] += 16.0,
+            }
+            d.set(b"Rect".to_vec(), nums(v));
         }
     }
     doc.update_dict(r, |target| *target = d).map_err(|e| invalid(&e.to_string()))?;

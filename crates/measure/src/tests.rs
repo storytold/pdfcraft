@@ -92,6 +92,42 @@ fn standard_annotations_captions_restyle_move_and_unknown_keys() {
     assert_eq!(list(&d).measurements[0].points, vec![[50.0, 60.0], [53.0, 64.0]]);
     close(list(&d).measurements[0].reading.value, 10.0);
 }
+/// The value reads across the page above the shape, however the page is stored: the same picked
+/// points give the same label and the same box as on an unturned page.
+#[test]
+fn a_label_on_a_turned_page_sits_where_it_does_on_an_upright_one() {
+    let picked = [
+        (Kind::Distance, vec![[100.0, 200.0], [160.0, 230.0]]),
+        (Kind::Area, vec![[100.0, 200.0], [130.0, 200.0], [130.0, 300.0]]),
+        (Kind::Angle, vec![[100.0, 200.0], [130.0, 260.0], [190.0, 200.0]]),
+    ];
+    for (kind, points) in picked {
+        let shown = |turn: i64| {
+            let mut d = fixture("", &format!("/Rotate {turn}"), &[]);
+            let points = points.iter().map(|p| view_to_user(&d, 0, *p).unwrap()).collect();
+            let index = add(&mut d, &new(kind, points), &Meta::default()).unwrap();
+            let (_, dict) = annot(&d, 0, index).unwrap();
+            let rect: Vec<f64> = dict.get(b"Rect").and_then(Object::as_array).unwrap().iter().filter_map(Object::as_f64).collect();
+            let ap = d.resolve(dict.get(b"AP").unwrap());
+            let normal = d.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+            let Object::Stream(stream) = normal.as_ref() else { panic!("appearance missing") };
+            let ops = pdfcraft_content::parse(&stream.decoded().unwrap()).ops;
+            let [a, b, c, e, x, y] = ops.iter().find(|op| op.is("Tm")).and_then(|op| op.nums::<6>()).expect("the label's place");
+            let view = |p: Point| user_to_view(&d, 0, p).unwrap();
+            let (p, q) = (view([rect[0], rect[1]]), view([rect[2], rect[3]]));
+            let label = [view([x, y]), view([x + a, y + b]), view([x + c, y + e])];
+            (label, [[p[0].min(q[0]), p[1].min(q[1])], [p[0].max(q[0]), p[1].max(q[1])]])
+        };
+        let (label, [top_left, bottom_right]) = shown(0);
+        assert!(label[1][0] > label[0][0] && label[2][1] < label[0][1], "{kind:?} reads across: {label:?}");
+        for turn in [90, 180, 270] {
+            let (turned, sides) = shown(turn);
+            for (got, want) in turned.iter().chain(&sides).zip(label.iter().chain(&[top_left, bottom_right])) {
+                assert!(distance(*got, *want) < 0.01, "{kind:?} on a page turned {turn}: {got:?}, not {want:?}");
+            }
+        }
+    }
+}
 #[test]
 fn rejects_invalid_geometry_and_unsupported_scales() {
     let mut d = fixture("", "", &[]);
