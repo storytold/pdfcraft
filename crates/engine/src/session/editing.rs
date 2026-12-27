@@ -6,6 +6,7 @@ use super::{
     guard, info_fields, inspect, js, keys_after, note_warnings, render_threads, run_edit, scan_colours, scope_of, shown_under_redactions,
     sync_xfa_state, undrawn_notices, uses_scripts, write_incremental, xfa, xfa_sync_datasets,
 };
+use crate::document::{REPEATED_PAGE_WARNING, RepeatedPages};
 use crate::edit::{comments_without_permission, keep_comments};
 use crate::{EditNotice, MarkKind, print_preview_layers};
 
@@ -496,6 +497,7 @@ impl Session {
             page_count_after(&edit, expected, read).inspect_err(|_| discard_edit_callbacks(&cx))?;
             checked_bytes = Some(written);
         }
+        let had_repeats = doc.repeated_pages == RepeatedPages::Hidden;
         let mut notices = edit_notices(&edit, &editor.cos, &next);
         // Places applied redactions left that still hold the removed text, and what became of
         // the PDF/A or PDF/UA identification in the XMP they removed: said, not silent.
@@ -544,6 +546,9 @@ impl Session {
             && let Some(editor) = doc.editor.as_mut()
         {
             Arc::make_mut(&mut editor.redaction_lineage).push(doc.generation);
+        }
+        if had_repeats && doc.repeated_pages == RepeatedPages::Removed {
+            notices.push(EditNotice::RepeatedPagesRemoved);
         }
         doc.edit_notices = notices;
         // Only this edit's exits are skipped on the next focus loss: one an earlier change ran is
@@ -937,6 +942,14 @@ impl Session {
         for (field, value) in info_fields(&mut info, &editor.cos) {
             if field.is_none() {
                 *field = value;
+            }
+        }
+        if doc.repeated_pages != RepeatedPages::None {
+            if let Ok((_, repeated)) = pdfcraft_organize::page_count_with_repeats(&editor.cos) {
+                doc.repeated_pages = if repeated { RepeatedPages::Hidden } else { RepeatedPages::Removed };
+            }
+            if doc.repeated_pages == RepeatedPages::Hidden {
+                info.warnings.push(REPEATED_PAGE_WARNING.into());
             }
         }
         doc.info = info;

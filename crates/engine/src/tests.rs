@@ -18549,6 +18549,79 @@ fn page_changes_are_refused_when_the_page_tree_shown_is_not_the_one_walked() {
     s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Still editable".into() }).expect("other edits go on");
 }
 
+#[test]
+fn repeated_page_entries_are_distinct_from_shared_content_branches_cycles_and_bad_counts() {
+    for (kids, count) in [
+        ("3 0 R", 2),       // Two pages share one content stream.
+        ("3 0 R 3 0 R", 4), // The same branch twice.
+        ("2 0 R 3 0 R", 2), // A cycle through the root.
+        ("3 0 R", 99),      // A wrong count alone.
+    ] {
+        let pdf = pdfcraft_testkit::Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R >>")
+            .obj(format!("<< /Type /Pages /Kids [{kids}] /Count {count} >>"))
+            .obj("<< /Type /Pages /Parent 2 0 R /Kids [4 0 R 5 0 R] /Count 2 /MediaBox [0 0 144 144] >>")
+            .obj("<< /Type /Page /Parent 3 0 R /Contents 6 0 R >>")
+            .obj("<< /Type /Page /Parent 3 0 R /Contents 6 0 R >>")
+            .stream("", b"0 0 12 12 re f")
+            .build();
+        let mut s = Session::new();
+        let id = s.open("shared.pdf", None, Arc::new(pdf), None).unwrap();
+        let info = &s.get(id).unwrap().info;
+        assert_eq!(info.pages.len(), 2);
+        assert!(!info.warnings.iter().any(|w| w.contains("same page more than once")), "{kids}, {count}");
+        if count == 2 && kids == "3 0 R" {
+            s.apply(id, Edit::DeletePages { pages: vec![1] }).unwrap();
+            let doc = s.get(id).unwrap();
+            assert!(doc.edit_notices.is_empty() && doc.repair_log().is_empty());
+        }
+    }
+}
+
+#[test]
+fn repeated_page_entries_follow_the_page_tree_through_edits_and_undo() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R 3 0 R 4 0 R] /Count 3 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 144 144] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 192 144] >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("repeated.pdf", None, Arc::new(pdf), None).unwrap();
+    let warned = |s: &Session| s.get(id).unwrap().info.warnings.iter().any(|w| w.contains("same page more than once"));
+    assert_eq!(s.get(id).unwrap().info.pages.len(), 2);
+    assert!(warned(&s));
+    s.apply(id, Edit::SetInfo { key: "Title".into(), value: "Report".into() }).unwrap();
+    assert!(warned(&s));
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    assert!(warned(&s));
+    assert!(s.get(id).unwrap().edit_notices.is_empty());
+    assert!(s.get(id).unwrap().repair_log().is_empty());
+
+    s.apply(id, Edit::MovePages { pages: vec![1], to: 0 }).unwrap();
+    assert!(!warned(&s));
+    let doc = s.get(id).unwrap();
+    assert!(doc.edit_notices.iter().any(|n| n.to_string() == "The extra copies of a repeated page were removed."));
+    assert!(doc.repair_log().is_empty());
+    s.undo(id).unwrap();
+    assert!(warned(&s));
+    assert!(s.get(id).unwrap().repair_log().is_empty());
+    // The viewer always shows two pages. Check the saved tree itself after undo.
+    let saved = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let catalog = saved.get(saved.root().unwrap());
+    let tree = saved.get(catalog.as_dict().unwrap().reference(b"Pages").unwrap());
+    let kids = tree.as_dict().unwrap().get(b"Kids").unwrap().as_array().unwrap();
+    assert_eq!(kids.len(), 3);
+    assert_eq!(kids[0].as_ref(), kids[1].as_ref());
+    assert_ne!(kids[1].as_ref(), kids[2].as_ref());
+
+    s.redo(id).unwrap();
+    assert!(!warned(&s));
+    s.apply(id, Edit::DeletePages { pages: vec![0] }).unwrap();
+    assert!(s.get(id).unwrap().repair_log().is_empty());
+    assert!(s.get(id).unwrap().edit_notices.is_empty());
+}
+
 /// An optimized copy is written in full, and a damaged page tree can be rewritten so that it reads
 /// with another number of pages than the one shown: here a page dictionary holds a stray `)`, as in
 /// pdf.js's `issue22011.pdf`. The viewer leaves that page out and shows 1 page; the object layer

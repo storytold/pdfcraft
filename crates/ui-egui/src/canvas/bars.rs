@@ -265,10 +265,8 @@ pub(super) fn notices(
             tl!("This file was damaged and has been repaired. Saving keeps the repaired version.").to_string(),
             false,
         ))
-    } else if !info.warnings.is_empty() {
-        Some((IconId::new("triangle-alert"), Tone::Warn, info.warnings[0].clone(), false))
     } else {
-        None
+        info.warnings.first().map(|warning| (IconId::new("triangle-alert"), Tone::Warn, crate::i18n::words(warning), false))
     };
     let (icon, tone, text, fields) = msg?;
     // What each action returns, by the action's index; `None` is the field highlight toggle.
