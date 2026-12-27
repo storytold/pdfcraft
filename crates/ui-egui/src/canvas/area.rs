@@ -1,4 +1,5 @@
-use super::{DocInfo, HashSet, LayerOp, PageXform, PdfCraftApp, Pos2, Rect, Vec2, pos2, vec2};
+use super::{DocInfo, LayerOp, PageXform, PdfCraftApp, Pos2, Rect, Vec2, pos2, vec2};
+use std::collections::HashMap;
 
 /// Whether what the pages show of the signatures differs between `before` and `after`: a verdict,
 /// or whether a signature's appearance draws it.
@@ -95,7 +96,7 @@ pub(crate) fn sign_tabs<'a>(
     form: &[pdfcraft_engine::FormField],
     page: usize,
     can_fill: bool,
-) -> Vec<(&'a str, [f64; 4])> {
+) -> Vec<(&'a str, [f64; 4], usize)> {
     let mut empty = signatures
         .iter()
         .filter(|s| can_fill && !s.signed && s.visible && s.page == Some(page))
@@ -104,16 +105,16 @@ pub(crate) fn sign_tabs<'a>(
     if empty.peek().is_none() {
         return Vec::new();
     }
-    // The widgets a click signs, by field name and exact rectangle, from one pass over the form:
-    // a file with thousands of fields costs no more per frame than the field hit test does.
-    let signable: HashSet<(&str, [u64; 4])> = form
-        .iter()
-        .filter(|f| f.kind == pdfcraft_engine::FormFieldKind::Signature && !f.read_only())
-        .flat_map(|f| {
-            f.widgets.iter().filter(|w| w.page == Some(page) && !w.hidden && !w.read_only).map(move |w| (f.name.as_str(), w.rect.map(f64::to_bits)))
-        })
-        .collect();
-    empty.filter(|(name, r)| signable.contains(&(*name, r.map(f64::to_bits)))).collect()
+    // The widgets a click signs, by field name and exact rectangle, with the index of their field, from one pass
+    // over the form: a file with thousands of fields costs no more per frame than the field hit test does, and the
+    // caller needs no second look-up by name for each tab (#10488).
+    let mut signable: HashMap<(&str, [u64; 4]), usize> = HashMap::new();
+    for (index, f) in form.iter().enumerate().filter(|(_, f)| f.kind == pdfcraft_engine::FormFieldKind::Signature && !f.read_only()) {
+        for w in f.widgets.iter().filter(|w| w.page == Some(page) && !w.hidden && !w.read_only) {
+            signable.entry((f.name.as_str(), w.rect.map(f64::to_bits))).or_insert(index);
+        }
+    }
+    empty.filter_map(|(name, r)| signable.get(&(name, r.map(f64::to_bits))).map(|&field| (name, r, field))).collect()
 }
 
 /// The largest sign tab's height, in points. Every other size is a share of the tab's height,

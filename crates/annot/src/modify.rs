@@ -2,7 +2,7 @@ use super::create::{
     CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
-use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
+use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
 use super::text_style::{self, TextStyle};
@@ -11,6 +11,8 @@ use super::types::{
     Shape, Style, StyleChange, TextReplacement,
 };
 use super::{AnnotError, Dict, Document, HashMap, HashSet, ObjRef, Object, PdfString, appearance};
+use std::sync::Arc;
+
 use pdfcraft_fonts::Std14;
 
 /// A comment another program drew, whose text the standard fonts can't draw. Redrawing it would
@@ -638,6 +640,35 @@ fn last_state_reply(doc: &Document, p: ObjRef, target: ObjRef, author: &str, mod
     mine.iter().rev().copied().find(|r| !answered.contains(r))
 }
 
+/// Resolve an optional geometry entry without turning a dangling, freed, stale-generation, cyclic
+/// or unreadable reference into `null`. A direct `null` or a live indirect chain to `null` is
+/// absent (`Ok(None)`, ISO 32000-2 §7.3.9); any broken reference fails with `AnnotError::Invalid`.
+fn resolve_present(doc: &Document, o: &Object, what: &str) -> Result<Option<Arc<Object>>, AnnotError> {
+    let broken = || AnnotError::Invalid(format!("{what} is not a list of numbers"));
+    let mut cur = match o {
+        Object::Null => return Ok(None),
+        Object::Ref(_) => None,
+        other => return Ok(Some(Arc::new(other.clone()))),
+    };
+    let mut seen = HashSet::new();
+    for _ in 0..33 {
+        let next = match cur.as_deref().unwrap_or(o) {
+            Object::Null => return Ok(None),
+            Object::Ref(r) => *r,
+            _ => return Ok(cur),
+        };
+        if !seen.insert(next) || !doc.accepted_generations(next.num).contains(&next.generation) {
+            return Err(broken());
+        }
+        cur = Some(doc.try_get(next.num).map_err(|_| broken())?);
+    }
+    match cur.as_deref() {
+        Some(Object::Null) => Ok(None),
+        Some(Object::Ref(_)) | None => Err(broken()),
+        Some(_) => Ok(cur),
+    }
+}
+
 /// Move a comment (and its pop-up) by `(dx, dy)` points. The appearance moves with `/Rect`.
 pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, dy: f64, meta: &Meta) -> Result<(), AnnotError> {
     if !finite(&[dx, dy]) {
@@ -645,39 +676,83 @@ pub fn move_annotation(doc: &mut Document, page: usize, index: usize, dx: f64, d
     }
     let (_, r) = annot_ref(doc, page, index)?;
     unlocked(doc, r)?;
-    let shift = |o: &Object, every: bool| -> Option<Object> {
-        let a = o.as_array()?;
-        Some(Object::Array(
-            a.iter()
-                .enumerate()
-                .map(|(i, v)| match v.as_f64() {
-                    Some(x) if every || i < 4 => Object::Real(x + if i % 2 == 0 { dx } else { dy }),
-                    _ => v.clone(),
-                })
-                .collect(),
-        ))
-    };
-    let popup = annot_dict(doc, r).reference(b"Popup");
-    doc.update_dict(r, |d| {
-        for (k, every) in [(&b"Rect"[..], false), (b"QuadPoints", true), (b"L", false), (b"CL", true), (b"Vertices", true)] {
-            if let Some(v) = d.get(k).and_then(|o| shift(o, every)) {
-                d.set(k.to_vec(), v);
+    // Geometry may be indirect (`/Rect 5 0 R` is valid): resolve it first and write back a direct
+    // array, so a source object shared with other annotations is left as it was. `every` moves
+    // every number; otherwise only the four rectangle numbers move and anything after them stays.
+    let shift = |doc: &Document, a: &[Object], every: bool| -> Option<Object> {
+        let mut out = Vec::with_capacity(a.len());
+        for (i, v) in a.iter().enumerate() {
+            if every || i < 4 {
+                let x = doc.resolve(v).as_f64()?;
+                out.push(Object::Real(x + if i % 2 == 0 { dx } else { dy }));
+            } else {
+                out.push(v.clone());
             }
         }
-        if let Some(Object::Array(list)) = d.get(b"InkList").cloned() {
-            let moved = list.iter().map(|s| shift(s, true).unwrap_or_else(|| s.clone())).collect();
-            d.set(b"InkList".to_vec(), Object::Array(moved));
+        Some(Object::Array(out))
+    };
+    // Geometry that is there but cannot be read as a list of numbers refuses the move before
+    // anything is written: shifting the rest and reporting success would leave the comment behind.
+    // A direct or live indirect null entry is absent (ISO 32000-2 §7.3.9); a reference to no
+    // object is not, so a dangling `/Rect 5 0 R` is reported rather than skipped.
+    let broken = |what: &str| AnnotError::Invalid(format!("{what} is not a list of numbers"));
+    let annot = annot_dict(doc, r);
+    let popup = annot.reference(b"Popup");
+    let mut moved: Vec<(&[u8], Object)> = Vec::new();
+    for (k, name, every) in [
+        (&b"Rect"[..], "the comment's /Rect", false),
+        (b"QuadPoints", "the comment's /QuadPoints", true),
+        (b"L", "the comment's /L", false),
+        (b"CL", "the comment's /CL", true),
+        (b"Vertices", "the comment's /Vertices", true),
+    ] {
+        let Some(o) = annot.get(k) else { continue };
+        let Some(resolved) = resolve_present(doc, o, name)? else { continue };
+        let Some(a) = resolved.as_array() else { return Err(broken(name)) };
+        let Some(v) = shift(doc, a, every) else { return Err(broken(name)) };
+        moved.push((k, v));
+    }
+    if let Some(list) = annot.get(b"InkList")
+        && let Some(resolved) = resolve_present(doc, list, "the comment's /InkList")?
+    {
+        let Some(list) = resolved.as_array() else { return Err(broken("the comment's /InkList")) };
+        // Each stroke is copied into the comment's own array, so a file that lists one large
+        // stroke again and again must stay inside the point budget the rest of the crate uses for
+        // stored drawings: a shared array is charged every time it is listed, before it is read.
+        let too_many = || AnnotError::Invalid(format!("the drawing has more than {MAX_STORED_INK_POINTS} points"));
+        let mut points = 0usize;
+        let mut strokes = Vec::with_capacity(list.len());
+        for s in list {
+            let stroke = doc.resolve(s);
+            let Some(a) = stroke.as_array() else { return Err(broken("a stroke of the comment's /InkList")) };
+            points = points.saturating_add(a.len() / 2);
+            if points > MAX_STORED_INK_POINTS {
+                return Err(too_many());
+            }
+            let Some(v) = shift(doc, a, true) else { return Err(broken("a stroke of the comment's /InkList")) };
+            strokes.push(v);
+        }
+        moved.push((b"InkList", Object::Array(strokes)));
+    }
+    // The pop-up's `/Rect` moves with the comment. Read and check it before either dictionary is
+    // updated, so a broken one refuses the whole move.
+    let mut popup_rect = None;
+    if let Some(p) = popup
+        && let Some(rect) = doc.get(p).as_dict().and_then(|pd| pd.get(b"Rect").cloned())
+        && let Some(resolved) = resolve_present(doc, &rect, "the comment's pop-up /Rect")?
+    {
+        let Some(a) = resolved.as_array() else { return Err(broken("the comment's pop-up /Rect")) };
+        let Some(v) = shift(doc, a, false) else { return Err(broken("the comment's pop-up /Rect")) };
+        popup_rect = Some((p, v));
+    }
+    doc.update_dict(r, |d| {
+        for (k, v) in moved {
+            d.set(k.to_vec(), v);
         }
         touch(d, meta);
     })?;
-    if let Some(p) = popup
-        && doc.get(p).as_dict().is_some()
-    {
-        doc.update_dict(p, |d| {
-            if let Some(v) = d.get(b"Rect").and_then(|o| shift(o, false)) {
-                d.set(b"Rect".to_vec(), v);
-            }
-        })?;
+    if let Some((p, v)) = popup_rect {
+        doc.update_dict(p, |d| d.set(b"Rect".to_vec(), v))?;
     }
     Ok(())
 }
@@ -991,7 +1066,7 @@ fn z_order(quad: [f64; 8]) -> Option<[f64; 8]> {
 
 /// Scale a drawing's strokes into `rect`. The margin between the strokes and the old `/Rect` (half
 /// the line width and a little more) stays the same on each side, so the line isn't clipped.
-/// Most stroke points a stored drawing may have for resizing or erasing it. Counted as each
+/// Most stroke points a stored drawing may have for moving, resizing or erasing it. Counted as each
 /// stroke is resolved, so one stroke array referenced again and again can't expand past it.
 const MAX_STORED_INK_POINTS: usize = 1_000_000;
 /// Most points the eraser densifies a drawing into before testing them against its path.
@@ -1701,7 +1776,8 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
                 run.push(p);
             }
         }
-        if run.len() >= 2 {
+        // A stroke of one point is a dot (`draw_ink` draws it): it stays when the eraser misses it.
+        if run.len() >= s.len().clamp(1, 2) {
             kept.push(run);
         }
     }
@@ -1718,13 +1794,15 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     if points > MAX_STORED_INK_POINTS {
         return Err(AnnotError::Invalid(format!("erasing would leave a drawing with more than {MAX_STORED_INK_POINTS} points")));
     }
-    let width = d.get(b"BS").and_then(|b| b.as_dict()).and_then(|b| b.get(b"W")).and_then(|w| w.as_f64()).unwrap_or(1.0);
+    // The width the redraw draws with: from `/BS` or `/Border`, references followed.
+    let width = border_width_of(&crate::draw::with_direct_values(doc, &d));
     let rect = grow(bounds(kept.iter().flatten().copied()).unwrap_or_default(), width / 2.0 + 1.0);
     doc.update_dict(r, |d| {
         d.set(b"InkList".to_vec(), Object::Array(kept.iter().map(|s| num_array(&s.concat())).collect()));
         d.set(b"Rect".to_vec(), num_array(&rect));
         touch(d, meta);
     })?;
-    set_appearance(doc, r)?;
+    // A refused redraw (a drawing with no stroke colour) puts the old strokes and rectangle back.
+    redraw_or_restore(doc, r, d)?;
     Ok(true)
 }

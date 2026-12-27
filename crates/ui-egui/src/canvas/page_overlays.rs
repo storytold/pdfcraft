@@ -49,6 +49,8 @@ pub(crate) enum LinkEvent {
     Follow {
         /// Where the link goes.
         target: LinkTarget,
+        /// The actions its `/Next` entries chain after it (ISO 32000-2 §12.6.2), in order.
+        next: Vec<LinkTarget>,
         /// The page and index of a link whose action is JavaScript.
         javascript: Option<(usize, usize)>,
     },
@@ -282,12 +284,13 @@ impl LinksOnPage<'_> {
             Owner::Link { index } => {
                 let link = self.info.links.iter().find(|l| l.page == self.page && l.index == index)?;
                 let javascript = matches!(link.target, LinkTarget::JavaScript(_)).then_some((link.page, link.index));
-                Some(LinkEvent::Follow { target: link.target.clone(), javascript })
+                Some(LinkEvent::Follow { target: link.target.clone(), next: link.next.clone(), javascript })
             }
             Owner::TextLink { index } => {
                 let (_, found) = self.session.text_links.get(&self.page)?;
                 let uri = found.get(index)?.uri.clone();
-                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), javascript: None })
+                // No annotation and no `/Next` chain: only its address is followed.
+                Some(LinkEvent::Follow { target: LinkTarget::Uri(uri), next: Vec::new(), javascript: None })
             }
             _ => None,
         }
@@ -353,14 +356,13 @@ pub(crate) fn overlay_parts(
     if !shown {
         return out;
     }
-    let (info, form) = (&doc.info, &doc.form);
-    let empty = sign_tabs(&doc.signatures, form, page, can_fill);
+    let info = &doc.info;
+    let empty = sign_tabs(&doc.signatures, &doc.form, page, can_fill);
     if empty.is_empty() {
         return out;
     }
     let width = SignTabMetrics::new(tl!("Sign")).show_at(ui, Rect::from_min_size(xf.rect.min, Vec2::ZERO)).width;
-    for (name, [x0, y0, x1, y1]) in empty {
-        let Some(field) = form.iter().position(|f| f.name == name) else { continue };
+    for (_, [x0, y0, x1, y1], field) in empty {
         let on_screen = xf.user_rect(info, page, [x0 as f32, y0 as f32, x1 as f32, y1 as f32]);
         let Some(tab) = sign_tab_on_page(on_screen, xf.rect, width) else { continue };
         out.parts.push(

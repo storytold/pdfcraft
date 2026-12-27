@@ -354,24 +354,34 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
-    // Text in a font drawn in Indic visual order is written back by the single-style path too,
-    // which has no formatted ranges or document font: refuse rather than drop them (#2509).
+    // Text in a visual-order Indic font is written back by the single-style path too, which has no
+    // formatted ranges or document font: refuse rather than drop them (#7275, #2509).
     if visual_indic && (!style.ranges.is_empty() || style.resource.is_some()) {
         return Err(EditError::Invalid(
-            "formatting part of Indic text in a font drawn in visual order, or choosing a document font for it, isn't supported yet".into(),
+            "formatting part of text in a visual-order Indic font, or choosing a document font for it, isn't supported yet".into(),
         ));
     }
     // Nor does it carry a paragraph's own mix of fonts, sizes or colours: each would take the first
     // line's, so refuse rather than drop them.
     if visual_indic && members.iter().any(|line| line.font != first.font || line.size != first.size || line.color != first.color) {
-        return Err(EditError::Invalid(
-            "editing a paragraph of mixed formatting with Indic text in a font drawn in visual order isn't supported yet".into(),
-        ));
+        return Err(EditError::Invalid("editing a paragraph of mixed formatting with text in a visual-order Indic font isn't supported yet".into()));
     }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
     if !upright && !style.ranges.is_empty() {
         return Err(EditError::Invalid("the requested formatting of turned text is not supported".into()));
+    }
+    // Vertical text (a `-V` or `WMode 1` CMap) advances down the page; the styled path lays runs
+    // out along page x and would turn a column into a squeezed row (#7280).
+    if !style.ranges.is_empty() || style.resource.is_some() {
+        for line in members {
+            let font = fonts.get(line.font.as_bytes()).and_then(|f| doc.resolve(f).as_dict().cloned());
+            if let Some(font) = font
+                && vertical_encoding(doc, &font)?
+            {
+                return Err(EditError::Invalid("formatting part of vertical text, or choosing a document font for it, isn't supported yet".into()));
+            }
+        }
     }
     let has_special_text = text.is_some_and(|draft| {
         draft.contains(row_break)
