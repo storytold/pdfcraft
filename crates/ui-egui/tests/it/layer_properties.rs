@@ -441,3 +441,19 @@ fn passing_over_another_row_between_two_clicks_does_not_make_the_second_a_new_pi
     press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
     assert_eq!(shown(&h), [true, true], "the pointer visiting Red selected nothing");
 }
+
+#[test]
+fn a_double_click_on_a_row_after_an_eye_toggle_keeps_what_the_eye_set() {
+    let mut h = harness();
+    assert_eq!(shown(&h), [true, false]);
+    // Pick Green (the click flips it), then hide it again from the eye.
+    press_and_release(&mut h, "Green", egui::PointerButton::Primary, 2);
+    assert_eq!(shown(&h), [true, true]);
+    h.get_by_label("Visibility Green").click();
+    h.run_steps(3);
+    assert_eq!(shown(&h), [true, false], "the eye hid it");
+    let at = row_centre(&h, "Green");
+    crate::support::input::double_click(&mut h, at);
+    h.get_by_role_and_label(Role::TextInput, "Name");
+    assert_eq!(shown(&h), [true, false], "opening the properties does not undo the eye");
+}
