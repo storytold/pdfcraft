@@ -59,6 +59,7 @@ mod image_opacity;
 mod javascript;
 mod layer_actions;
 mod legacy_settings;
+mod link_actions;
 mod links;
 mod macos_localizations;
 mod marks;
