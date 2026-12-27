@@ -18095,12 +18095,17 @@ fn managing_inks_through_the_tool_is_one_undo_step() {
     let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "aliases": [{ "from": "Gold", "to": "Black" }], "convert": ["Navy", "Silver"] }));
     assert_eq!(r["undo"], "Ink Manager", "{r}");
     assert!(r["converted"].as_u64() > Some(0) && r["aliased"].as_array().is_some_and(|x| x.len() == 1), "{r}");
+    assert!(
+        r["inks"].as_array().is_some_and(|x| x.iter().any(|n| n == "Navy") && !x.iter().any(|n| n == "Gold")),
+        "the converted inks, not the aliased one: {r}"
+    );
     let after = names(&mut a);
     assert!(!after.iter().any(|n| n == "Gold") && after.iter().any(|n| n == "Black"), "{after:?}");
     ok(&mut a, "edit_undo", json!({ "doc": doc }));
     assert_eq!(names(&mut a), before, "one undo takes the whole run back");
     let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "convert": ["Silver"] }));
     assert!(r["undo"].is_null() && r["converted"] == 0, "nothing to change makes no edit, and the conversion reports 0: {r}");
+    assert_eq!(r["inks"], json!([]), "no ink was converted: {r}");
     assert!(r["notes"].is_array() && r["overprint_changed"].is_array(), "with its notes: {r}");
 }
 

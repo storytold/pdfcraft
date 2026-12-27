@@ -13,6 +13,7 @@ pub(crate) fn report(done: &SpotsConverted) -> Value {
     json!({
         "converted": done.converted(),
         "spaces": done.spaces,
+        "inks": done.inks,
         "paints": done.paints,
         "images": done.images,
         "lookups": done.lookups,

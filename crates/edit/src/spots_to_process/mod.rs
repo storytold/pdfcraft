@@ -68,6 +68,9 @@ pub struct SpotRefusal {
 pub struct SpotsConverted {
     /// Distinct colour spaces something was converted out of.
     pub spaces: usize,
+    /// The distinct chosen inks something was converted out of, sorted. A chosen ink nothing is
+    /// painted with is not here.
+    pub inks: Vec<String>,
     /// Colour operators rewritten.
     pub paints: usize,
     pub images: usize,
@@ -384,6 +387,9 @@ pub fn convert_spots_to_process(doc: &mut Document, inks: &[String]) -> Result<S
             report.overprinted(at);
         }
         report.spaces = spaces.used.len();
+        let used: BTreeSet<String> =
+            spaces.used.iter().filter_map(|&i| spaces.conversions.get(i)).flat_map(|c| c.inks.iter().map(|n| ink_text(n))).collect();
+        report.inks = used.into_iter().collect();
         for name in named.iter().filter(|n| !spaces.defined.contains(*n)) {
             report.disclose(format!("No colour space names the ink {}.", ink_text(name)));
         }

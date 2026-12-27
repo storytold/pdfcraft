@@ -103,11 +103,20 @@ fn a_spot_colour_becomes_the_cmyk_its_tint_transform_gives() {
 }
 
 #[test]
+fn the_report_lists_the_chosen_inks_actually_converted() {
+    let spaces = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >>";
+    let mut doc = page(spaces, "/G cs 0.5 scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into(), "Silver".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned()], "Silver is chosen but nothing is painted with it: {done:?}");
+}
+
+#[test]
 fn a_devicen_that_also_names_a_spot_not_chosen_is_left_and_reported() {
     let more = ["<< /FunctionType 4 /Domain [0 1 0 1] /Range [0 1 0 1 0 1 0 1] >>stream:{ 0 0 }"];
     let mut doc = page("/ColorSpace << /N [/DeviceN [/Gold /Silver] /DeviceCMYK 6 0 R] >>", "/N cs 0.5 0.5 scn 0 0 10 10 re f", &more);
     let before = stream(&doc, r(4)).decoded().unwrap();
     let done = convert_spots_to_process(&mut doc, &["Gold".into()]).unwrap();
+    assert!(done.inks.is_empty(), "a refused space converts no ink: {done:?}");
     assert_eq!(done.converted(), 0, "{done:?}");
     assert!(done.refused.iter().any(|x| x.ink == "Gold" && x.reason.contains("Silver")), "{:?}", done.refused);
     assert_eq!(stream(&doc, r(4)).decoded().unwrap(), before, "the content is unchanged");

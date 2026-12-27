@@ -444,8 +444,16 @@ impl PdfCraftApp {
         };
         if self.apply_edit(ctx, edit) {
             let aliased = plan.aliases.len().to_string();
-            let inks = if plan.converted.is_some() { answer.choices.convert.len() } else { 0 }.to_string();
-            self.notify_fmt("Ink Manager: inks printed as another ink: {a}; inks converted to process colour: {c}", &[("a", &aliased), ("c", &inks)]);
+            let inks = plan.converted.as_ref().map_or(0, |done| done.inks.len());
+            if inks == 0 {
+                self.notify_fmt("Ink Manager: inks printed as another ink: {a}", &[("a", &aliased)]);
+            } else {
+                let inks = inks.to_string();
+                self.notify_fmt(
+                    "Ink Manager: inks printed as another ink: {a}; inks converted to process colour: {c}",
+                    &[("a", &aliased), ("c", &inks)],
+                );
+            }
             if let Some(done) = &plan.converted {
                 if !done.overprint_changed.is_empty() {
                     let n = done.overprint_changed.len().to_string();

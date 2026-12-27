@@ -314,6 +314,21 @@ fn the_message_after_apply_counts_the_inks_converted_not_the_colour_operators() 
     assert!(notices.contains("inks converted to process colour: 2"), "{notices:?}");
 }
 
+#[test]
+fn the_message_counts_only_inks_actually_converted_and_claims_none_when_zero() {
+    let spaces = "/S0 [/Separation /Gold /DeviceCMYK 5 0 R] /S1 [/Separation /Silver /DeviceCMYK 5 0 R] ";
+    let mut h = harness(build_painting(spaces, 1, "", "", &[], ""));
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Print as Black");
+    choose(&mut h, "Silver", "Convert to process colour");
+    h.get_by_label("Apply").click();
+    h.run_steps(4);
+    let notices = support::shown_notices(&h).join("\n");
+    assert!(notices.contains("inks printed as another ink: 1"), "the alias applied: {notices:?}");
+    assert!(!notices.contains("converted to process colour"), "Silver is unused, nothing was converted: {notices:?}");
+}
+
 /// The text of every shape of the last frame, the debug layer's included.
 fn painted_text(shape: &egui::Shape, out: &mut Vec<String>) {
     match shape {
