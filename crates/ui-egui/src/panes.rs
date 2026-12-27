@@ -193,8 +193,10 @@ impl PdfCraftApp {
         let i = self.asking_tab(id)?;
         let doc = self.session.get(id)?;
         let generation = doc.edit_generation();
-        self.follow_in_other_tabs(ctx, id, i);
-        self.panes.generations.insert(id, generation);
+        // An unchanged document (a script that only read it) has nothing to follow: text being typed there stays.
+        if self.panes.generations.insert(id, generation) != Some(generation) {
+            self.follow_in_other_tabs(ctx, id, i);
+        }
         let doc = self.session.get(id)?;
         let view = self.views.get_mut(i)?;
         view.document_changed(ctx, &doc.info);

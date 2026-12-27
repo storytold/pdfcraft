@@ -833,6 +833,34 @@ mod link_script_tests {
         assert_eq!((app.views[0].current(), app.views[1].current()), (0, 1), "only the starting pane turned");
     }
 
+    /// A script that only reads the document leaves the other pane alone: text typed there and not applied yet stays.
+    #[test]
+    fn a_script_that_changes_nothing_keeps_the_text_typed_in_the_other_pane() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.views[0].session.fill_text = Some(crate::fill_sign::TypeBox {
+            page: 0,
+            at: [30.0, 100.0],
+            text: "Typed text".into(),
+            size: 10.0,
+            color: [0.0; 3],
+            border: crate::fill_sign::TextBorder::NONE,
+            focus: false,
+        });
+        app.start_ui_script(id, "var read = getField('log').value;", None, None);
+        let deadline = Instant::now() + Duration::from_secs(10);
+        while app.script_pending.is_some() && Instant::now() < deadline {
+            app.poll_script_dialog(ctx);
+            std::thread::sleep(Duration::from_millis(5));
+        }
+        assert!(app.script_pending.is_none(), "the script ended");
+        app.settle_panes(ctx);
+        assert_eq!(app.views[0].session.fill_text.as_ref().map(|t| t.text.as_str()), Some("Typed text"));
+    }
+
     /// Ending split view closes the pane a script was started in: the other pane, on the same page at the same zoom,
     /// takes the result, and the document's script variables are kept.
     #[test]
