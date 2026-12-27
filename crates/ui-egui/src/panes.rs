@@ -186,9 +186,15 @@ impl PdfCraftApp {
 
     /// Brings the tab in use of document `id` up to date after a change that did not go through `apply_edit` (a script,
     /// recognized text). `sync_views` refreshes the document's other tabs but skips the active one, so refreshing the
-    /// first tab instead would leave the one the user works in as it was. Returns the tab's view.
+    /// first tab instead would leave the one the user works in as it was. The document's other tabs are refreshed here
+    /// too, and the generation noted, so that a change of the active tab before the next frame (a script opening
+    /// another document) leaves none of them for `sync_views` to skip. Returns the tab's view.
     pub(crate) fn refresh_tab_in_use(&mut self, ctx: &egui::Context, id: DocId) -> Option<&mut crate::DocView> {
         let i = self.asking_tab(id)?;
+        let doc = self.session.get(id)?;
+        let generation = doc.edit_generation();
+        self.follow_in_other_tabs(ctx, id, i);
+        self.panes.generations.insert(id, generation);
         let doc = self.session.get(id)?;
         let view = self.views.get_mut(i)?;
         view.document_changed(ctx, &doc.info);
@@ -232,31 +238,37 @@ impl PdfCraftApp {
             // The view the change came through: the active one, else the first (as the code that
             // made the change finds a document's tab).
             let acting = self.active.filter(|&a| self.views.get(a).is_some_and(|v| v.id == id)).unwrap_or(k);
-            for (j, v) in self.views.iter_mut().enumerate() {
-                if j != acting && v.id == id {
-                    let forms = &mut v.session.forms;
-                    let draft = forms.preserve_focus_widget.take().and_then(|object| {
-                        let draft = forms.focus.as_mut()?;
-                        let field = doc.form.iter().find(|f| Some(f.obj) == draft.obj && f.name == draft.name)?;
-                        draft.widget = field.widgets.iter().position(|w| w.obj == object && !w.hidden && w.page.is_some())?;
-                        forms.focus.take()
-                    });
-                    let refocus = draft.is_some() && forms.refocus;
-                    let focused = draft.as_ref().and_then(|draft| {
-                        forms
-                            .focused
-                            .take()
-                            .filter(|(name, obj, _)| name == &draft.name && *obj == draft.obj)
-                            .map(|(name, obj, _)| (name, obj, draft.widget))
-                    });
-                    v.follow_document(ctx, &doc.info);
-                    v.session.forms.refocus = refocus;
-                    v.session.forms.focus = draft;
-                    v.session.forms.focused = focused;
-                }
-            }
+            self.follow_in_other_tabs(ctx, id, acting);
         }
         self.panes.generations.retain(|id, _| seen.contains(id));
+    }
+
+    /// Starts afresh, as after a reload, every tab of document `id` but `acting` (the one the change came through).
+    fn follow_in_other_tabs(&mut self, ctx: &egui::Context, id: DocId, acting: usize) {
+        let Some(doc) = self.session.get(id) else { return };
+        for (j, v) in self.views.iter_mut().enumerate() {
+            if j != acting && v.id == id {
+                let forms = &mut v.session.forms;
+                let draft = forms.preserve_focus_widget.take().and_then(|object| {
+                    let draft = forms.focus.as_mut()?;
+                    let field = doc.form.iter().find(|f| Some(f.obj) == draft.obj && f.name == draft.name)?;
+                    draft.widget = field.widgets.iter().position(|w| w.obj == object && !w.hidden && w.page.is_some())?;
+                    forms.focus.take()
+                });
+                let refocus = draft.is_some() && forms.refocus;
+                let focused = draft.as_ref().and_then(|draft| {
+                    forms
+                        .focused
+                        .take()
+                        .filter(|(name, obj, _)| name == &draft.name && *obj == draft.obj)
+                        .map(|(name, obj, _)| (name, obj, draft.widget))
+                });
+                v.follow_document(ctx, &doc.info);
+                v.session.forms.refocus = refocus;
+                v.session.forms.focus = draft;
+                v.session.forms.focused = focused;
+            }
+        }
     }
 
     /// Move tab `from` along its strip: `to` is where it lands among the strip's other tabs (`tabs`,

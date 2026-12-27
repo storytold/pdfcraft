@@ -125,18 +125,28 @@ impl PdfCraftApp {
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
     pub fn handle_js(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, true);
+        self.handle_js_as(ctx, id, out, true, None);
+    }
+
+    /// [`Self::handle_js`] for a click script started in the view with key `origin` ([`crate::DocView::view_key`]):
+    /// its page, zoom, focus and highlight requests go to that view, not to the tab in use now.
+    pub(crate) fn handle_js_from(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, origin: u64) {
+        self.handle_js_as(ctx, id, out, true, Some(origin));
     }
 
     /// [`Self::handle_js`], for output the user did not just cause: an interval timer's frame or a page's open
     /// action runs on its own, so a failure there stays a console line instead of a notice every period.
     fn handle_js_unprompted(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput) {
-        self.handle_js_as(ctx, id, out, false);
+        self.handle_js_as(ctx, id, out, false, None);
     }
 
-    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did.
-    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool) {
+    /// `handle_js`, saying that a script failed only when `by_user`: the output is from what the user did. `origin` is
+    /// the key of the view the script was started in, when it has one still showing document `id`.
+    fn handle_js_as(&mut self, ctx: &egui::Context, id: DocId, out: JsOutput, by_user: bool, origin: Option<u64>) {
         let view = self.asking_tab(id);
+        // Where the script's own requests (page, zoom, focus, highlight) land: the view it started in, else the tab in
+        // use.
+        let target = origin.and_then(|key| self.tab_with_key(key)).filter(|&i| self.views.get(i).is_some_and(|v| v.id == id)).or(view);
         let mut turned_off = false;
         // A script that ran away turned the form's scripts off: calculations and buttons stop
         // working, and the error is only in the console. Say so once, and bring the notice bar
@@ -182,7 +192,7 @@ impl PdfCraftApp {
                     }
                 }
                 Request::GoToPage(p) => {
-                    if let Some(i) = view {
+                    if let Some(i) = target {
                         self.views[i].go_to_page(p);
                     }
                 }
@@ -210,14 +220,14 @@ impl PdfCraftApp {
                     self.set_right((self.right() != Some(panel)).then_some(panel));
                 }
                 Request::Zoom(z) => {
-                    if let Some(i) = view {
+                    if let Some(i) = target {
                         self.views[i].view.zoom = z / 100.0;
                         self.views[i].view.fit = craft::pages::Fit::None;
                     }
                 }
-                Request::Highlight(on) => self.script_highlight(id, on),
-                Request::Focus(name) => self.focus_script_field(id, view, &name, None),
-                Request::FocusField { name, object_id } => self.focus_script_field(id, view, &name, Some(object_id)),
+                Request::Highlight(on) => self.script_highlight_in(target, on),
+                Request::Focus(name) => self.focus_script_field(id, target, &name, None),
+                Request::FocusField { name, object_id } => self.focus_script_field(id, target, &name, Some(object_id)),
                 // The engine applies these with the script's other changes (resets, templates).
                 Request::Beep | Request::Reset(_) | Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } => {}
             }
@@ -301,7 +311,13 @@ impl PdfCraftApp {
     /// A form's script turned field highlighting on or off (`app.runtimeHighlight`): as the
     /// Highlight fields button does, for document `id` and the next ones.
     pub(crate) fn script_highlight(&mut self, id: DocId, on: bool) {
-        if let Some(v) = self.asking_tab(id).and_then(|i| self.views.get_mut(i)) {
+        let tab = self.asking_tab(id);
+        self.script_highlight_in(tab, on);
+    }
+
+    /// [`Self::script_highlight`], with the tab `tab` (when there is one) showing it.
+    fn script_highlight_in(&mut self, tab: Option<usize>, on: bool) {
+        if let Some(v) = tab.and_then(|i| self.views.get_mut(i)) {
             v.session.highlight_fields = on;
         }
         self.highlight_fields = on;

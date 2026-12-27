@@ -455,7 +455,7 @@ impl PdfCraftApp {
                     None => drop(reply),
                 },
                 Ok(InteractiveEvent::Complete(out)) => {
-                    let id = pending.run.id;
+                    let (id, origin) = (pending.run.id, pending.view);
                     match self.session.finish_javascript(pending.run, out) {
                         Ok(out) => {
                             self.refresh_tab_in_use(ctx, id);
@@ -463,7 +463,7 @@ impl PdfCraftApp {
                             // What the click's changes set off (calculations, validations) is part of the same
                             // click, after it: one failure notice for both.
                             self.append_set_off_output(id, &mut out);
-                            self.handle_js(ctx, id, out);
+                            self.handle_js_from(ctx, id, out, origin);
                         }
                         Err(e) => self.notify(e.to_string()),
                     }
@@ -795,6 +795,38 @@ mod link_script_tests {
 
         app.handle_js(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() });
         assert_eq!(app.views[1].current(), 0, "and moves it");
+    }
+
+    /// The tab in use and its twin are both refreshed at once, so a later change of the active tab (a script opening
+    /// another document) leaves no stale pane behind.
+    #[test]
+    fn refreshing_the_tab_in_use_refreshes_its_twin_too() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.split_with_text_read(ctx);
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.refresh_tab_in_use(ctx, id);
+        assert!(app.views.iter().all(|v| v.session.texts.is_empty()), "both panes refreshed before the next frame");
+    }
+
+    /// A script's page request goes to the pane it was started in, even when the reader has since activated the other
+    /// pane of the same document.
+    #[test]
+    fn a_script_request_goes_to_the_pane_it_started_in() {
+        let ctx = &egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        app.open_bytes(ctx, "link.pdf", None, linked("")).unwrap();
+        let id = app.active_ids().unwrap().1;
+        app.session.apply(id, pdfcraft_engine::Edit::InsertBlankPage { at: 1, width: 200.0, height: 300.0 }).unwrap();
+        app.split_with_text_read(ctx);
+        app.views[0].view.current = 1;
+        app.views[1].view.current = 1;
+        let origin = app.views[0].view_key();
+        app.active = Some(1);
+        app.handle_js_from(ctx, id, JsOutput { requests: vec![pdfcraft_engine::js::Request::GoToPage(0)], ..Default::default() }, origin);
+        assert_eq!((app.views[0].current(), app.views[1].current()), (0, 1), "only the starting pane turned");
     }
 
     /// The view as the link's click left it (here, another page) is the one its script is checked
