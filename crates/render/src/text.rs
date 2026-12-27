@@ -398,6 +398,9 @@ impl PageText {
         let line = self.glyphs.get(first..=last)?;
         let mut bb = [f32::INFINITY, f32::INFINITY, f32::NEG_INFINITY, f32::NEG_INFINITY];
         for g in line {
+            if g.rect.iter().any(|v| !v.is_finite()) {
+                return None;
+            }
             union(&mut bb, &g.rect);
         }
         let span = |inked: bool| {
@@ -763,7 +766,9 @@ impl PageText {
     /// Table cells, terms and form labels are short or ragged beside a wide gap, or sit several
     /// to a row. One line per row counts on each side, the one nearest the gutter: a clicked line
     /// longer than its neighbours must not hide them, and a farther column sharing the rows (three
-    /// columns of prose) must not count as a second line on a row and hide a real gutter.
+    /// columns of prose) must not count as a second line on a row and hide a real gutter. A
+    /// farther run sharing the rows that is not running text (a table's label cells) does count:
+    /// the rows are a table's, and the gap is no gutter.
     fn running_text_beside(&self, (g0, g1): (f32, f32), _lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
         let mut lines: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
         for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
@@ -791,12 +796,29 @@ impl PageText {
             one_a_row && w >= gutter * 0.5 && w >= tallest * RUNNING_TEXT_EMS && starts * 2 >= n && ends * 2 >= n
         };
         let reach = hi.max(g1 + gutter);
-        let left =
-            one_per_row(nearest_column(lines.values().filter(|r| r[2] <= g0).copied().collect(), true), |a, b| if b[2] > a[2] { *b } else { *a });
-        let right = one_per_row(nearest_column(lines.values().filter(|r| r[0] >= g1 && r[0] <= reach).copied().collect(), false), |a, b| {
-            if b[0] < a[0] { *b } else { *a }
-        });
-        left.len() <= SIDE_BY_SIDE_LINES && right.len() <= SIDE_BY_SIDE_LINES && column(left) && column(right)
+        let left: Vec<[f32; 4]> = lines.values().filter(|r| r[2] <= g0).copied().collect();
+        let beyond: Vec<[f32; 4]> = lines.values().filter(|r| r[0] >= g1).copied().collect();
+        if left.len() > SIDE_BY_SIDE_LINES || beyond.len() > SIDE_BY_SIDE_LINES {
+            return false;
+        }
+        let right: Vec<[f32; 4]> = beyond.iter().filter(|r| r[0] <= reach).copied().collect();
+        // The column next to the gutter, and whether the lines beyond it make the rows a table:
+        // the next run out shares rows with that column but is not running text itself (labels,
+        // short cells). A farther column of prose shares the rows too, but is running text, so
+        // it is ignored. The next run is looked for past `reach` too: a table's last cells may
+        // start further out than the evidence for the column next to the gutter.
+        let side = |near: Vec<[f32; 4]>, all: Vec<[f32; 4]>, from_left: bool| {
+            let near = nearest_column(near, from_left);
+            let next = nearest_column(all.into_iter().filter(|r| !near.contains(r)).collect(), from_left);
+            let table = next.iter().any(|d| near.iter().any(|k| same_row(d, k))) && !column(next);
+            (!table).then_some(near)
+        };
+        let (Some(left), Some(right)) = (side(left.clone(), left, true), side(right, beyond, false)) else {
+            return false;
+        };
+        let left = one_per_row(left, |a, b| if b[2] > a[2] { *b } else { *a });
+        let right = one_per_row(right, |a, b| if b[0] < a[0] { *b } else { *a });
+        column(left) && column(right)
     }
 
     /// The lines that are rows of a barcode drawn with a font (a QR or Aztec code), as the layout

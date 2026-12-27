@@ -3429,6 +3429,70 @@ fn a_triple_click_line_of_a_multi_row_table_takes_only_its_row() {
     );
 }
 
+/// A table of several rows with three cells to a row, each cell a line of its own: a triple
+/// click on any cell still takes the whole row. The second and third columns are fixed-width
+/// values (dates, amounts), so taken one column at a time they look like two columns of running
+/// text beside a gutter: only the label cells on the same rows say it is a table.
+#[test]
+fn a_triple_click_line_of_a_three_cell_table_takes_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ["Apples", "2026-12-01 09:30", "1,234.56 EUR net"],
+        ["Pears", "2026-12-02 14:05", "  987.10 EUR net"],
+        ["Plums", "2026-12-03 08:45", "2,001.00 EUR net"],
+        ["Figs", "2026-12-04 17:20", "   45.90 EUR net"],
+    ];
+    let xs = [10.0, 200.0, 400.0];
+    for (k, row) in rows.iter().enumerate() {
+        for (s, x) in row.iter().zip(xs) {
+            word(&mut v, s, x, 10.0 + k as f32 * 24.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let last_of = |x: f32, y: f32, s: &str| at(x + (s.chars().count() - 1) as f32 * 6.0, y);
+    for (k, row) in rows.iter().enumerate() {
+        let y = 10.0 + k as f32 * 24.0;
+        let (a, b, c) = (at(xs[0], y), at(xs[1], y), at(xs[2], y));
+        assert_ne!(t.line_of[a], t.line_of[b], "row {k}: the cells are lines of their own");
+        assert_ne!(t.line_of[b], t.line_of[c], "row {k}: the cells are lines of their own");
+        let whole = Some((a, last_of(xs[2], y, row[2])));
+        assert_eq!(t.line_at(b + 3), whole, "row {k}: a triple click on the middle cell takes the row");
+        assert_eq!(t.line_at(a + 3), whole, "row {k}: and from the first cell");
+        assert_eq!(t.line_at(c + 3), whole, "row {k}: and from the last cell");
+    }
+}
+
+/// The same table with its label cells last: the fixed-width values on the left, short labels on
+/// the right. A triple click on any cell still takes the whole row.
+#[test]
+fn a_triple_click_line_of_a_table_with_labels_last_takes_its_row() {
+    let mut v = Vec::new();
+    let rows = [
+        ["2026-12-01 09:30", "1,234.56 EUR net", "Apples"],
+        ["2026-12-02 14:05", "  987.10 EUR net", "Pears"],
+        ["2026-12-03 08:45", "2,001.00 EUR net", "Plums"],
+        ["2026-12-04 17:20", "   45.90 EUR net", "Figs"],
+    ];
+    let xs = [10.0, 200.0, 390.0];
+    for (k, row) in rows.iter().enumerate() {
+        for (s, x) in row.iter().zip(xs) {
+            word(&mut v, s, x, 10.0 + k as f32 * 24.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let at = |x: f32, y: f32| (0..t.glyphs.len()).find(|&i| t.glyphs[i].rect[0] == x && t.glyphs[i].rect[1] == y).expect("glyph");
+    let last_of = |x: f32, y: f32, s: &str| at(x + (s.chars().count() - 1) as f32 * 6.0, y);
+    for (k, row) in rows.iter().enumerate() {
+        let y = 10.0 + k as f32 * 24.0;
+        let (a, b, c) = (at(xs[0], y), at(xs[1], y), at(xs[2], y));
+        let whole = Some((a, last_of(xs[2], y, row[2])));
+        assert_eq!(t.line_at(b + 3), whole, "row {k}: a triple click on the middle cell takes the row");
+        assert_eq!(t.line_at(a + 3), whole, "row {k}: and from the first cell");
+        assert_eq!(t.line_at(c + 3), whole, "row {k}: and from the last cell");
+    }
+}
+
 /// A vertical column is not a row: triple-click keeps the column it was made in.
 #[test]
 fn a_triple_click_line_keeps_a_vertical_column() {
@@ -3502,6 +3566,15 @@ fn a_line_of_non_finite_boxes_has_no_span() {
     word(&mut v, "wild", f32::NAN, 10.0, 6.0);
     let t = layout(v);
     assert_eq!(t.line_span(0), None);
+    // Complementary NaNs must not fold to a finite box: every glyph is checked before the union.
+    let glyph = |text: &str, rect: [f32; 4]| TextGlyph { text: text.into(), rect, quad: [[0.0; 2]; 4], direction: [1.0, 0.0] };
+    let t = PageText {
+        glyphs: vec![glyph("a", [f32::NAN, 0.0, 6.0, 10.0]), glyph("b", [0.0, f32::NAN, 6.0, 10.0])],
+        line_of: vec![0, 0],
+        space_before: vec![false, false],
+        truncated: false,
+    };
+    assert_eq!(t.line_span(0), None, "a NaN coordinate in any glyph leaves the line with no bounds");
 }
 
 /// Past the end of a short row, the pointer stays on that row: a longer row just below,
