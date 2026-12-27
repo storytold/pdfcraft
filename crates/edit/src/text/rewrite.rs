@@ -538,8 +538,8 @@ struct ParaGeometry {
 }
 
 impl ParaGeometry {
-    /// A paragraph keeps its width (or takes the one asked for); a single line grows to the right
-    /// (to the left when right-to-left), up to the page's margin.
+    /// A paragraph keeps its width (or takes the one asked for). A single line can grow
+    /// to the page margins: in its writing direction, or equally on both sides when centred.
     fn width(&self, requested: Option<f64>) -> Result<f64, EditError> {
         let [left, _, right, _] = self.rect;
         let own = (right - left).max(self.size * self.k);
@@ -551,8 +551,12 @@ impl ParaGeometry {
             // Turned text: the page's margins are along another axis. A single line grows (below).
             None if !self.upright => (self.frame[2] - self.frame[0]).max(self.size * self.k),
             None if self.anchored_right => own.max(right + self.dx - (self.crop[0] + 36.0)),
-            // A centred line is not stretched to the margin: its own box is the frame it is centred in.
-            None if self.single_line && !self.centred => own.max(self.crop[2] - 36.0 - (left + self.dx)),
+            None if self.single_line && self.centred => {
+                let centre = f64::midpoint(left, right) + self.dx;
+                let room = (centre - (self.crop[0] + 36.0)).min(self.crop[2] - 36.0 - centre);
+                own.max(2.0 * room)
+            }
+            None if self.single_line => own.max(self.crop[2] - 36.0 - (left + self.dx)),
             None => own,
         };
         if width.is_finite() { Ok(width) } else { Err(EditError::Invalid("the paragraph's width must be a number".into())) }
@@ -778,6 +782,7 @@ fn underline_ops(fill: &[Op], tm: &[f64; 6], size: f64, underlines: &[(f64, f64,
 /// Alignment: each line's offset from the left edge.
 struct Alignment {
     width: f64,
+    centred_width: Option<f64>,
     k: f64,
     anchored_right: bool,
     right_edge: f64,
@@ -790,7 +795,7 @@ impl Alignment {
     fn offset(&self, visible: f64, align: Option<crate::added::Align>) -> f64 {
         let free = (self.width - visible).max(0.0) / self.k;
         match align {
-            Some(crate::added::Align::Center) => free / 2.0,
+            Some(crate::added::Align::Center) => self.centred_width.map_or(free, |width| (width - visible) / self.k) / 2.0,
             // A right-to-left line anchored at its right edge may start left of the old box.
             Some(crate::added::Align::Right) if self.anchored_right => (self.right_edge - visible) / self.k,
             Some(crate::added::Align::Right) => free,
@@ -1226,8 +1231,8 @@ pub(crate) fn rewrite_block_from(
     } else {
         members.iter().map(|l| l.frame_rect()).reduce(|a, f| [a[0].min(f[0]), a[1].min(f[1]), a[2].max(f[2]), a[3].max(f[3])]).unwrap_or(b.rect)
     };
-    // A centred title is laid out in the box it already sits in, so it keeps its centre as it
-    // grows or wraps, rather than being grown to the right up to the page's margin (#2581).
+    // Keep an inferred centred title anchored to the source box, including when a single row
+    // has space to grow into a wider frame.
     // Turned text is left alone: its centre lives along its own baseline, not in page space.
     let crop = p.crop(doc);
     let centred = upright && !rtl && style.width.is_none() && style.align.is_none() && is_centred(&b, &lines, (crop[0] + crop[2]) / 2.0, first.size);
@@ -1243,6 +1248,7 @@ pub(crate) fn rewrite_block_from(
         && members.len() == 1;
     let geometry = ParaGeometry { rect: b.rect, frame, crop, upright, k, size, dx, single_line: members.len() == 1, anchored_right, centred };
     let width = geometry.width(style.width)?;
+    let centred_width = (centred && geometry.single_line).then_some(b.rect[2] - b.rect[0]);
     let align =
         if centred { Some(crate::added::Align::Center) } else { style.align.or((rtl || anchored_right).then_some(crate::added::Align::Right)) };
     // Where a right-aligned line ends, from the paragraph's left edge (user space).
@@ -1308,7 +1314,7 @@ pub(crate) fn rewrite_block_from(
         source_name: &font_name,
         partial_chars: partial_reuse.then_some(&source_chars),
         advance: &advance,
-        alignment: Alignment { width, k, anchored_right, right_edge, rtl },
+        alignment: Alignment { width, centred_width, k, anchored_right, right_edge, rtl },
         encode: &font.encode,
         source: source.metrics.as_ref().filter(|_| reuse || partial_reuse),
         align,

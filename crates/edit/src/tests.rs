@@ -8496,6 +8496,24 @@ fn a_one_row_title_keeps_its_centre_when_it_grows_and_when_it_wraps() {
     }
 }
 
+/// A centred row with room on both sides widens about its centre before it wraps: a wrapped row would run into the
+/// caption below it.
+#[test]
+fn a_short_centred_row_grows_on_one_row_while_the_page_has_room() {
+    let mut doc = text_page("BT /F1 12 Tf 280 700 Td (FORM C) Tj ET\nBT /F1 9 Tf 200 686 Td (Separate caption) Tj ET");
+    let row = |doc: &Document, text: &str| text::text_lines(doc, 0).unwrap().into_iter().find(|l| l.text == text).map(|l| l.rect);
+    let title = row(&doc, "FORM C").expect("the title is a row");
+    let caption = row(&doc, "Separate caption").expect("the caption is a row");
+    let blocks = text::text_blocks(&doc, 0).unwrap();
+    let at = blocks.iter().position(|b| b.text == "FORM C").expect("the title is a paragraph");
+    text::rewrite_block(&mut doc, 0, at, Some("A longer title"), &text::BlockStyle::default()).unwrap();
+    let doc = reopen(&doc);
+    let grown = row(&doc, "A longer title").expect("the longer title stays on one row");
+    assert!(((grown[0] + grown[2]) / 2.0 - (title[0] + title[2]) / 2.0).abs() < 1.0, "it keeps its centre: {title:?}, {grown:?}");
+    assert!(grown[1] > caption[3], "it stays clear of the caption");
+    assert_eq!(row(&doc, "Separate caption"), Some(caption));
+}
+
 /// #9327: on a page where every row is centred and starts at its own left edge, no left edge is the page's, so
 /// editing a row (whatever others sit a few points from its own edge) keeps its centre, run after run.
 #[test]
