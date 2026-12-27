@@ -2,7 +2,7 @@ use super::create::{
     CALLOUT_SLACK, add_annotation, base_dict, bounds, callout_attach, callout_knee, callout_side, ending_draws, ending_pair, finite, grow,
     ink_bounds, normalize, num_array, on_side, polygon_rect, rect_for, rgb,
 };
-use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, set_appearance, store_built};
+use super::draw::{build_listed_by, draw_appearance, redraw_or_restore, store_built};
 use super::group::group_members;
 use super::info::{is_comment_subtype, is_group_subordinate, line_endings_of, own_popup, popup_info, text_value};
 use super::lookup::{annot_dict, annot_ref, annotation_flags, annots, change_annots, is_fill_sign, page_ref, set_annots};
@@ -1784,7 +1784,8 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
                 run.push(p);
             }
         }
-        if run.len() >= 2 {
+        // A stroke of one point is a dot (`draw_ink` draws it): it stays when the eraser misses it.
+        if run.len() >= s.len().clamp(1, 2) {
             kept.push(run);
         }
     }
@@ -1801,13 +1802,15 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
     if points > MAX_STORED_INK_POINTS {
         return Err(AnnotError::Invalid(format!("erasing would leave a drawing with more than {MAX_STORED_INK_POINTS} points")));
     }
-    let width = d.get(b"BS").and_then(|b| b.as_dict()).and_then(|b| b.get(b"W")).and_then(|w| w.as_f64()).unwrap_or(1.0);
+    // The width the redraw draws with: from `/BS` or `/Border`, references followed.
+    let width = border_width_of(&crate::draw::with_direct_values(doc, &d));
     let rect = grow(bounds(kept.iter().flatten().copied()).unwrap_or_default(), width / 2.0 + 1.0);
     doc.update_dict(r, |d| {
         d.set(b"InkList".to_vec(), Object::Array(kept.iter().map(|s| num_array(&s.concat())).collect()));
         d.set(b"Rect".to_vec(), num_array(&rect));
         touch(d, meta);
     })?;
-    set_appearance(doc, r)?;
+    // A refused redraw (a drawing with no stroke colour) puts the old strokes and rectangle back.
+    redraw_or_restore(doc, r, d)?;
     Ok(true)
 }

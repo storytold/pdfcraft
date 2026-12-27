@@ -1025,6 +1025,113 @@ fn replace_all_is_one_undo_step_and_counts_pages_whose_matches_had_no_paragraph(
     assert_eq!((doc.undo_depth(), &doc.bytes), (depth, &before), "one undo puts both pages back");
 }
 
+/// A one-page PDF with a text field `log` holding "old", and a link that runs `script`.
+fn script_link_pdf(script: &str) -> Vec<u8> {
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V (old) /DV (dflt) /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        format!("<< /Type /Annot /Subtype /Link /Rect [20 20 180 60] /Border [0 0 0] /A << /S /JavaScript /JS ({script}) >> >>"),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    pdf
+}
+
+/// Runs the pending script to its end, as the frame passes would.
+fn finish_script(app: &mut PdfCraftApp, ctx: &egui::Context) {
+    let deadline = std::time::Instant::now() + std::time::Duration::from_secs(10);
+    while app.script_pending.is_some() && std::time::Instant::now() < deadline {
+        app.poll_script_dialog(ctx);
+        std::thread::sleep(std::time::Duration::from_millis(5));
+    }
+    assert!(app.script_pending.is_none(), "the script finished");
+}
+
+fn log_value(app: &PdfCraftApp, id: pdfcraft_engine::DocId) -> Vec<String> {
+    app.session.get(id).unwrap().form.iter().find(|f| f.name == "log").unwrap().value.clone()
+}
+
+/// A link's chained actions come after the link's own script (ISO 32000-2 §12.6.2): a chained form
+/// reset waits until the script has ended, then resets what the script set, in one step, and the
+/// script's result is not dropped as stale (the reset leaves the field at its default, not at the
+/// script's value).
+#[test]
+fn a_link_script_keeps_its_result_when_a_chained_reset_edits_the_document() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.script_pending.is_some(), "the script started");
+    assert!(app.views[index].session.pending_edit.is_none(), "the reset is held while the script runs");
+    assert_eq!(log_value(&app, id), ["old"], "nothing has reset the field yet");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"], "the reset came after the script's own change");
+}
+
+/// A script that fails does not hold its chain back: the chained reset still runs, once.
+#[test]
+fn a_chained_reset_runs_when_the_links_script_fails() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("throw 'x';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"]);
+}
+
+/// An edit already waiting at the click (a pop-up's text committed by it) lands before the link's
+/// script starts, not after it: it is not held out of the document while the script runs.
+#[test]
+fn a_waiting_edit_lands_before_the_links_script_starts() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    app.views[index].session.pending_edit =
+        Some(pdfcraft_engine::Edit::SetFieldValue { name: "log".into(), value: pdfcraft_engine::FieldValue::Text("typed".into()) });
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.script_pending.is_some(), "the script started");
+    assert!(app.views[index].session.pending_edit.is_none(), "the waiting edit is not held back");
+    assert_eq!(log_value(&app, id), ["typed"], "the edit is in the document while the script runs");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["dflt"], "the chained reset still comes after the script");
+}
+
+/// A click refused because another script is running runs none of the link's chained actions, and
+/// leaves the running script's result alone.
+#[test]
+fn a_refused_script_click_runs_no_chained_actions() {
+    let ctx = &egui::Context::default();
+    let mut app = PdfCraftApp::for_unit_tests();
+    app.open_bytes(ctx, "link.pdf", None, script_link_pdf("getField\\('log'\\).value = 'ran';")).unwrap();
+    let (index, id) = app.active_ids().unwrap();
+    app.start_link_script(id, 0, 0);
+    assert!(app.script_pending.is_some(), "the first script started");
+    let chain = [LinkTarget::JavaScript(String::new()), LinkTarget::ResetForm { fields: Vec::new(), exclude: false }];
+    follow_actions(&mut app, ctx, index, chain, Some((0, 0)));
+    assert!(app.views[index].session.pending_edit.is_none(), "no reset was queued");
+    finish_script(&mut app, ctx);
+    assert_eq!(log_value(&app, id), ["ran"], "the running script's result was kept");
+}
+
 /// One page with an empty signature field `Approver`; `flags` is its `/Ff`.
 fn signature_field_pdf(flags: u32) -> Vec<u8> {
     format!(

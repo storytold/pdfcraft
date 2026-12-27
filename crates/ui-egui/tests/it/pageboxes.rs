@@ -275,6 +275,20 @@ fn set_page_boxes_scrolls_its_body_in_a_short_window() {
 }
 
 #[test]
+fn set_page_boxes_margin_inputs_align() {
+    for scale in [None, Some("150")] {
+        let h = open_page_boxes(FULL_HD, scale);
+        let field = |side| h.get_by_role_and_label(Role::SpinButton, side).rect();
+        let top = field("Top");
+        for side in ["Bottom", "Left", "Right"] {
+            let rect = field(side);
+            let aligned = (rect.left() - top.left()).abs() <= 1.0 && (rect.right() - top.right()).abs() <= 1.0;
+            assert!(aligned, "{side} {rect:?} vs Top {top:?} at scale {scale:?}");
+        }
+    }
+}
+
+#[test]
 fn set_page_boxes_dialog_applies_margins_to_the_chosen_pages() {
     let mut h = harness();
     assert!(h.execute("page.boxes"));
