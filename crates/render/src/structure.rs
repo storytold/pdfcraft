@@ -85,7 +85,8 @@ pub(crate) trait Structure {
             if !seen.insert(id) {
                 return Err(Error::ReferenceCycle(id));
             }
-            if seen.len() > 100 {
+            // The page plus up to 100 ancestors, as lopdf's own walk allowed.
+            if seen.len() > 101 {
                 return Err(Error::RecursionLimit);
             }
             let dict = self.get_dictionary(id)?;
@@ -333,6 +334,42 @@ trailer
         doc.save_to(&mut bytes).unwrap();
         let lazy = LazyStructure::new(Arc::new(bytes), None).unwrap();
         assert_eq!(names(Structure::get_page_fonts(&lazy, (3, 0)).unwrap()), expected, "the lazy reader");
+    }
+
+    /// A page with exactly 100 /Pages ancestors still lists the fonts of its own /Resources; one
+    /// more ancestor reaches the inheritance limit.
+    #[test]
+    fn page_fonts_accept_exactly_one_hundred_ancestors() {
+        let chain = |ancestors: u32| {
+            let mut doc = lopdf::Document::with_version("1.7");
+            let mut font = Dictionary::new();
+            font.set("Type", Object::Name(b"Font".to_vec()));
+            font.set("BaseFont", Object::Name(b"Helvetica".to_vec()));
+            doc.objects.insert((1, 0), Object::Dictionary(font));
+            // Objects 2..=ancestors+1 are the /Pages nodes, the page follows them.
+            for n in 2..ancestors + 2 {
+                let mut node = Dictionary::new();
+                node.set("Type", Object::Name(b"Pages".to_vec()));
+                if n > 2 {
+                    node.set("Parent", Object::Reference((n - 1, 0)));
+                }
+                doc.objects.insert((n, 0), Object::Dictionary(node));
+            }
+            let mut fonts = Dictionary::new();
+            fonts.set("F1", Object::Reference((1, 0)));
+            let mut resources = Dictionary::new();
+            resources.set("Font", Object::Dictionary(fonts));
+            let mut page = Dictionary::new();
+            page.set("Type", Object::Name(b"Page".to_vec()));
+            page.set("Parent", Object::Reference((ancestors + 1, 0)));
+            page.set("Resources", Object::Dictionary(resources));
+            doc.objects.insert((ancestors + 2, 0), Object::Dictionary(page));
+            (doc, (ancestors + 2, 0))
+        };
+        let (doc, page) = chain(100);
+        assert_eq!(Structure::get_page_fonts(&doc, page).unwrap().len(), 1);
+        let (doc, page) = chain(101);
+        assert!(matches!(Structure::get_page_fonts(&doc, page), Err(Error::RecursionLimit)));
     }
 
     fn nested_sparse_page_tree(repeated_and_cyclic: bool) -> lopdf::Document {
