@@ -469,11 +469,13 @@ impl PdfCraftApp {
 
     pub(crate) fn discard_copied_file(&mut self) {
         #[cfg(not(target_arch = "wasm32"))]
-        if let Some((name, _)) = &self.last_copied_file
-            && let Some(root) = clipboard_dir()
-            && std::fs::symlink_metadata(&root).is_ok_and(|m| m.is_dir())
+        if let Some(path) = self.clipboard_file_path.take()
+            && let Some(dir) = path.parent()
+            && let Some(root) = dir.parent()
+            && std::fs::symlink_metadata(root).is_ok_and(|m| m.is_dir())
+            && let Some(name) = path.file_name().and_then(|s| s.to_str())
         {
-            remove_clipboard_file(&process_clipboard_dir(&root, std::process::id()), name);
+            remove_clipboard_file(dir, name);
         }
         self.last_copied_file = None;
     }
@@ -509,11 +511,16 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     fn put_file_on_clipboard(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
         let root = clipboard_dir().ok_or("there is no folder for the copied file")?;
-        ensure_clipboard_dir(&root)?;
-        let dir = process_clipboard_dir(&root, std::process::id());
-        let files = vec![write_clipboard_file(&dir, name, bytes)?];
+        self.put_file_on_clipboard_in(&root, name, bytes)
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    fn put_file_on_clipboard_in(&mut self, root: &std::path::Path, name: &str, bytes: &[u8]) -> Result<(), String> {
+        ensure_clipboard_dir(root)?;
+        let dir = process_clipboard_dir(root, std::process::id());
+        self.clipboard_file_path = Some(write_clipboard_file(&dir, name, bytes)?);
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
+        self.clipboard.write(&[Flavor::files(self.clipboard_file_path.as_slice())]).map(|_| ()).map_err(|e| e.to_string())?;
         if let Some(clip) = &mut self.page_clipboard {
             clip.superseded_by_clip = Some(crate::state::NewerCopy::File);
         }
@@ -548,6 +555,36 @@ mod tests {
         assert!(!is_copied_image_name("Report p1 img2.pdf"));
         assert!(!is_copied_image_name(" p1 img2.png"));
         assert!(!is_copied_image_name("Report px img2.png"));
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn pixel_copy_retires_its_file_even_after_pasting_text() {
+        use craft::platform::clipboard::{Clipboard, MemoryClipboard};
+
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.clipboard = Clipboard::new(MemoryClipboard::default());
+        app.create_blank();
+        let ctx = egui::Context::default();
+        let png = crate::create_ui::png_from_rgba(1, 1, &[0, 255, 0, 255]).unwrap();
+        app.add_image(&ctx, "test.png".into(), png.clone());
+        let root = tempfile::tempdir().unwrap();
+        let name = "Report p1 img1.png";
+        app.put_file_on_clipboard_in(root.path(), name, &png).unwrap();
+        app.last_copied_file = Some((name.into(), png));
+        let path = super::process_clipboard_dir(root.path(), std::process::id()).join(name);
+
+        let mut pasted = craft::ui::runtime::commands::ClipContent::default();
+        pasted.text = Some("new text".into());
+        app.paste_from_clipboard_at(&ctx, 0, Some(&pasted), None);
+        assert!(app.last_copied_file.is_none());
+        assert!(path.is_file(), "pasting should not remove the file");
+        app.clipboard.set_synthetic(true);
+        assert!(!app.copy_page_image(0, 0));
+        assert!(path.is_file(), "a blocked write should not remove the file");
+        app.clipboard.set_synthetic(false);
+        assert!(app.copy_page_image(0, 0));
+        assert!(!path.exists(), "a successful pixel copy should retire the file");
     }
 
     #[test]
