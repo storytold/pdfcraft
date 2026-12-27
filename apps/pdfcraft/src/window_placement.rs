@@ -41,41 +41,43 @@ pub(super) fn restore(window: &winit::window::Window, storage: Option<&dyn efram
     with_hwnd(window, |hwnd| {
         let visible = hwnd.IsWindowVisible();
         let restore_maximized = should_restore_maximized(visible, window.is_maximized(), previous);
-        if let Some(([left, top, right, bottom], maximized)) = previous
-            && right > left
-            && bottom > top
-        {
-            let mut p = WINDOWPLACEMENT::default();
-            hwnd.GetWindowPlacement(&mut p)?;
-            p.rcNormalPosition = RECT { left, top, right, bottom };
-            let desired = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
-            p.showCmd = placement_show_cmd(visible, desired);
-            hwnd.SetWindowPlacement(&p)?;
-        } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
-            // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
-            // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
-            let scale = window.scale_factor() * f64::from(zoom);
-            let inner = window.inner_size().to_logical::<f64>(scale);
-            if is_minimized_floor(inner.width, inner.height) {
-                let monitor = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?;
-                let work = monitor.rcWork;
-                let width = (1440.0 * scale).min(0.9 * f64::from(work.right - work.left)).round() as u32;
-                let height = (920.0 * scale).min(0.9 * f64::from(work.bottom - work.top)).round() as u32;
-                let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+        let result = (|| -> winsafe::SysResult<()> {
+            if let Some(([left, top, right, bottom], maximized)) = previous
+                && right > left
+                && bottom > top
+            {
+                let mut p = WINDOWPLACEMENT::default();
+                hwnd.GetWindowPlacement(&mut p)?;
+                p.rcNormalPosition = RECT { left, top, right, bottom };
+                let desired = if maximized { co::SW::SHOWMAXIMIZED } else { co::SW::SHOWNORMAL };
+                p.showCmd = placement_show_cmd(visible, desired);
+                hwnd.SetWindowPlacement(&p)?;
+            } else if storage.is_some_and(|s| s.get_string("window").is_some()) && !hwnd.IsIconic() && !hwnd.IsZoomed() {
+                // Releases before this guard can reopen at egui's 64-point floor. At 100% Windows
+                // also imposes a 160px minimum width, so testing for 64 in both axes misses it.
+                let scale = window.scale_factor() * f64::from(zoom);
+                let inner = window.inner_size().to_logical::<f64>(scale);
+                if is_minimized_floor(inner.width, inner.height) {
+                    let monitor = hwnd.MonitorFromWindow(co::MONITOR::DEFAULTTONEAREST).GetMonitorInfo()?;
+                    let work = monitor.rcWork;
+                    let width = (1440.0 * scale).min(0.9 * f64::from(work.right - work.left)).round() as u32;
+                    let height = (920.0 * scale).min(0.9 * f64::from(work.bottom - work.top)).round() as u32;
+                    let _ = window.request_inner_size(winit::dpi::PhysicalSize::new(width, height));
+                }
             }
-        }
-        if (hwnd.IsZoomed() || restore_maximized) && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
-            repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
-        }
-        fit_restore_bounds(hwnd)?;
+            if (hwnd.IsZoomed() || restore_maximized) && (previous.is_some() || storage.is_some_and(|s| s.get_string("window").is_some())) {
+                repair_maximized_floor(hwnd, window.scale_factor() * f64::from(zoom))?;
+            }
+            fit_restore_bounds(hwnd)
+        })();
         if restore_maximized {
-            // Apply deferred maximization after every hidden `SetWindowPlacement(SW_HIDE)` call:
-            // resizing a hidden non-maximized HWND dispatches `WM_SIZE(SIZE_RESTORED)`, which
-            // clears winit's cached `MAXIMIZED` flag. winit defers `SW_MAXIMIZE` until eframe
-            // calls `set_visible(true)` after frame 1 paints.
+            // Apply deferred maximization after every hidden `SetWindowPlacement(SW_HIDE)` call
+            // (including error paths): resizing a hidden non-maximized HWND dispatches
+            // `WM_SIZE(SIZE_RESTORED)`, which clears winit's cached `MAXIMIZED` flag. winit defers
+            // `SW_MAXIMIZE` until eframe calls `set_visible(true)` after frame 1 paints.
             window.set_maximized(true);
         }
-        Ok(())
+        result
     });
 }
 
