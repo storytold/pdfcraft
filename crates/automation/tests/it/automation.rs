@@ -13075,6 +13075,31 @@ fn a_whole_page_scale_holds_on_every_edge_of_an_a0_sheet() {
     let _ = std::fs::remove_dir_all(dir);
 }
 
+/// A page may touch the limit of 1e9 units that measurements accept. The margin of a whole-page scale would pass it,
+/// and the scale was refused.
+#[test]
+fn a_whole_page_scale_is_set_on_a_page_that_touches_the_coordinate_limit() {
+    let dir = workdir("measurement-limit");
+    let pages = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [-1000000000 0 -999998976 1000] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [999998976 0 1000000000 1000] >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 1000000000 1000] >>",
+    ]);
+    std::fs::write(dir.join("limit.pdf"), pages).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"limit.pdf"}))["doc"].as_u64().unwrap();
+    for (page, width) in [(1, 1024.0), (2, 1024.0), (3, 1e9)] {
+        ok(&mut a, "measure_scale", json!({"doc":doc,"page":page,"page_distance":1,"page_unit":"mm","distance":50,"unit":"mm"}));
+        for corner in [[0.0, 0.0], [width, 1000.0]] {
+            let read = ok(&mut a, "measure_scale", json!({"doc":doc,"page":page,"at":corner}));
+            assert_eq!(read["scale"]["unit"], "mm", "page {page}, {corner:?}");
+        }
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// #7680: on a `/UserUnit 2` page one display point is half a user-space unit, so the factor a
 /// scale stores per user-space unit is twice the factor per point. The ratio text printed the
 /// stored one after "1 pt =": a 72-point line read 144 in beside "1 pt = 4 in".
