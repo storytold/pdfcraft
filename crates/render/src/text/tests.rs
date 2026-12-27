@@ -2589,6 +2589,18 @@ fn page_text(ops: &str) -> String {
     extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap().plain_text()
 }
 
+/// Just past either end of a vertical label, the pointer stays on the label, not on a horizontal row beside it.
+#[test]
+fn a_point_past_the_end_of_a_vertical_line_stays_on_it() {
+    let ops = "BT /F1 12 Tf 0 1 -1 0 55 210 Tm (Axis Label) Tj 1 0 0 1 61.5 260 Tm (35) Tj ET";
+    let text = extract_page(&text_page(ops), 0, &InterpreterSettings::default()).unwrap();
+    let label = text.find("Axis Label").into_iter().next().expect("the label is found");
+    let (first, last) = (label.start, label.end - 1);
+    let (a, b) = (text.glyphs[first].rect, text.glyphs[last].rect);
+    assert_eq!(text.nearest(a[0].midpoint(a[2]), a[3] + 0.01), Some(first));
+    assert_eq!(text.nearest(b[0].midpoint(b[2]), b[1] - 0.01), Some(last));
+}
+
 /// Issue #5616: a smaller run drawn across a larger one is not a sub- or superscript of it, so
 /// their glyphs are not interleaved.
 #[test]
