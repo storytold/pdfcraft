@@ -19,7 +19,7 @@ mod auto;
 mod config;
 mod delete;
 mod merge;
-mod order;
+mod order_forget;
 mod outputs;
 mod owners;
 mod scan;
