@@ -6,7 +6,8 @@ use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
 
 use super::Collected;
-use super::checks::{Owner, dict_at, pdf_name};
+use super::checks::{Owner, dict_at};
+use crate::structure::pdf_name;
 use crate::{Finding, content};
 
 type Values = Vec<(&'static str, String)>;
@@ -58,7 +59,7 @@ impl Annot<'_> {
     fn tagged_as(&self, c: &mut Collected, id: &'static str, want: &[u8], untagged: (&'static str, Values)) {
         match self.owner {
             None => c.add(id, self.place(untagged.0, untagged.1)),
-            Some(o) if o.ty != want => c.add(
+            Some(o) if o.ty.as_slice() != want => c.add(
                 id,
                 self.place(
                     "{} annotation on page {p} is in a {ty} tag, not {want}",
@@ -102,11 +103,27 @@ impl Annot<'_> {
         }
     }
 
-    fn link(&self, c: &mut Collected) {
-        self.tagged_as(c, "28-011", b"Link", ("{} annotation on page {p} isn't tagged", vec![self.kind()]));
+    /// The annotation has no tag, and the part of the tree not read may hold it: what its tag has
+    /// no part in is checked, the rest is undecided.
+    fn undecided(&self, c: &mut Collected) {
+        TAG_IDS.iter().for_each(|id| c.unsure(id));
+        match self.dict.name(b"Subtype") {
+            Some(b"Link") => self.link_description(c),
+            Some(b"FileAttachment") => self.file_attachment(c),
+            _ => {}
+        }
+    }
+
+    fn link_description(&self, c: &mut Collected) {
         if content::text_of(self.doc, self.dict, b"Contents").is_none() {
             c.add("28-012", self.place("Link annotation on page {p} has no description (Contents)", Vec::new()));
-        } else if self.lang_missing() {
+        }
+    }
+
+    fn link(&self, c: &mut Collected) {
+        self.tagged_as(c, "28-011", b"Link", ("{} annotation on page {p} isn't tagged", vec![self.kind()]));
+        self.link_description(c);
+        if content::text_of(self.doc, self.dict, b"Contents").is_some() && self.lang_missing() {
             c.add("11-004", self.place("{} annotation on page {p}: its description has no language (Lang)", vec![self.kind()]));
         }
     }
@@ -139,8 +156,8 @@ fn tab_order(doc: &Document, page: &Page, p: usize, c: &mut Collected) {
     }
 }
 
-/// The conditions on an annotation that its tag decides, or that come with them.
-const TAG_IDS: [&str; 9] = ["11-004", "11-005", "28-002", "28-004", "28-005", "28-010", "28-011", "28-012", "28-016"];
+/// The conditions on an annotation that its tag has a part in.
+const TAG_IDS: [&str; 7] = ["11-004", "11-005", "28-002", "28-004", "28-005", "28-010", "28-011"];
 
 /// The annotation conditions, page by page. `owners` are the elements holding annotations, and
 /// whether the whole tree was read: if not, an annotation without one is undecided.
@@ -149,6 +166,9 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], (owners, complete): (&
     for (p, page) in pages.iter().enumerate() {
         let list = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
         let annots: Vec<(Option<ObjRef>, Dict)> = list.iter().filter_map(|x| doc.resolve(x).as_dict().cloned().map(|d| (x.as_ref(), d))).collect();
+        if annots.is_empty() {
+            continue;
+        }
         let crop = page.crop(doc);
         // Checkpoint 28 exempts popups and annotations that aren't shown from every one of its
         // conditions, so a page with no others needs no tab order.
@@ -167,13 +187,15 @@ pub(super) fn annotations(doc: &Document, pages: &[Page], (owners, complete): (&
                 b"PrinterMark" => {
                     if owner.is_some() || dict.contains(b"StructParent") {
                         c.add("28-017", a.place("Printer's mark annotation on page {p} is in the structure tree", Vec::new()));
+                    } else if !complete {
+                        c.unsure("28-017");
                     }
                 }
                 // Popups belong to their parent annotation and are not tagged; hidden ones, and
                 // ones with no area on the page, are not presented at all.
                 b"Popup" => {}
                 _ if hidden => {}
-                _ if owner.is_none() && !complete => TAG_IDS.iter().for_each(|id| c.unsure(id)),
+                _ if owner.is_none() && !complete => a.undecided(c),
                 b"Widget" => a.widget(c, &mut fields_seen),
                 b"Link" => a.link(c),
                 b"FileAttachment" => {

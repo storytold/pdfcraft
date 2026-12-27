@@ -70,7 +70,7 @@ pub(crate) struct Frame {
     /// The type as written (/S), before the role map.
     pub(crate) raw: Vec<u8>,
     /// The standard type after the role map, or the type as written when it maps to nothing.
-    pub(crate) ty: Vec<u8>,
+    pub(crate) ty: Arc<Vec<u8>>,
     pub(crate) kind: Kind,
     /// Its position in document order: the number it has in the tree read in full.
     pub(crate) index: usize,
@@ -165,7 +165,7 @@ pub(crate) fn role_names(doc: &Document) -> HashMap<Vec<u8>, Vec<u8>> {
 
 /// Walks the structure tree in document order, telling `v` about each element. `standard` tells
 /// which types need no role map. Returns false when some structure was left unread: nested deeper
-/// than the walk reads, or an array of kids shared between elements.
+/// than the walk reads, or a kid behind a reference already followed.
 pub(crate) fn walk_with<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V, standard: fn(&[u8]) -> bool) -> bool {
     let Some(root) = struct_root(doc) else { return true };
     let role_map = role_names(doc);
@@ -181,6 +181,8 @@ pub(crate) fn walk_with<V: Visitor>(doc: &Document, pages: &[Page], v: &mut V, s
         cut: false,
         page_index,
         page_streams: HashMap::new(),
+        not_content: HashMap::new(),
+        annotations: HashMap::new(),
         seen: HashSet::new(),
         frames: Vec::new(),
         tasks: Vec::new(),
@@ -249,11 +251,16 @@ struct Walker<'a> {
     /// The root's /ClassMap: attribute classes by name.
     class_map: Dict,
     standard: fn(&[u8]) -> bool,
-    /// Structure below `MAX_DEPTH`, an element or array reached again, or kids of something that isn't an element were left unread.
+    /// Structure below `MAX_DEPTH`, an indirect kid reached again,
+    /// or kids of something that isn't an element were left unread.
     cut: bool,
     page_index: HashMap<ObjRef, usize>,
     /// The streams each page looked at so far names as its content.
     page_streams: HashMap<usize, HashSet<ObjRef>>,
+    /// Whether each stream a /Stm names, where no page is known, can't be a page's content.
+    not_content: HashMap<ObjRef, bool>,
+    /// Whether each object an OBJR names is an annotation.
+    annotations: HashMap<ObjRef, bool>,
     /// Indirect kids already read. A kid reached again (a shared kid, or a cycle) is skipped, so a
     /// kid counts once, where it first appears.
     seen: HashSet<ObjRef>,
@@ -304,21 +311,20 @@ impl Walker<'_> {
         v.marked_content(&self.frames, page, mcid);
     }
 
-    /// An indirect kid: an element, a content item, or an array of them. A content item is read
-    /// wherever it is referenced. An element or array reached again is left unread, and the walk
-    /// says so: its kids may belong here too.
+    /// An indirect kid: an element, a content item, or an array of them. One reached again is left
+    /// unread, so the work is bounded by the file's size, and the walk says so: it may belong here
+    /// too.
     fn reference<V: Visitor>(&mut self, r: ObjRef, depth: usize, page: Option<usize>, v: &mut V) {
+        if !self.seen.insert(r) {
+            self.cut = true;
+            return;
+        }
         let target = self.doc.get(r);
         if let Object::Int(mcid) = &*target {
             self.mcid(*mcid, page, v);
             return;
         }
         let array = target.as_array().is_some();
-        let content_item = target.as_dict().is_some_and(|d| matches!(d.name(b"Type"), Some(b"MCR" | b"OBJR")));
-        if !content_item && !self.seen.insert(r) {
-            self.cut |= array || target.as_dict().is_some();
-            return;
-        }
         let loc = Loc { owner: target, path: Vec::new() };
         if array {
             self.node(&loc, depth, page, v);
@@ -412,10 +418,13 @@ impl Walker<'_> {
                 let (doc, pages) = (self.doc, self.pages);
                 !self.page_streams.entry(p).or_insert_with(|| alt::page_streams(doc, pages.get(p).map(|x| &x.dict))).contains(&stm)
             }
-            None => match &*self.doc.get(stm) {
-                Object::Stream(s) => s.dict.name(b"Subtype") == Some(b"Form"),
-                _ => true,
-            },
+            None => {
+                let doc = self.doc;
+                *self.not_content.entry(stm).or_insert_with(|| match &*doc.get(stm) {
+                    Object::Stream(s) => s.dict.name(b"Subtype") == Some(b"Form"),
+                    _ => true,
+                })
+            }
         }
     }
 
@@ -423,7 +432,11 @@ impl Walker<'_> {
     fn object_reference<V: Visitor>(&mut self, d: &Dict, v: &mut V) {
         self.mark_content(false);
         let obj = d.get(b"Obj").and_then(Object::as_ref);
-        let annotation = obj.is_some_and(|o| self.doc.get(o).as_dict().is_some_and(|a| a.contains(b"Subtype") && a.contains(b"Rect")));
+        let doc = self.doc;
+        let annotation = obj.is_some_and(|o| {
+            let is_annotation = || doc.get(o).as_dict().is_some_and(|a| a.contains(b"Subtype") && a.contains(b"Rect"));
+            *self.annotations.entry(o).or_insert_with(is_annotation)
+        });
         if annotation && let Some(parent) = self.frames.last_mut() {
             parent.annot = true;
         }
@@ -467,7 +480,7 @@ impl Walker<'_> {
     /// The standard type of `ty`: where its role-map chain ends, however long it is. In a chain
     /// that leads round in a circle, the type that closes it. Every type passed is remembered, so
     /// each role-map entry is followed once.
-    fn standard(&mut self, ty: &[u8]) -> Vec<u8> {
+    fn standard(&mut self, ty: &[u8]) -> Arc<Vec<u8>> {
         let mut path: Vec<&Vec<u8>> = Vec::new();
         let mut on_path: HashSet<&Vec<u8>> = HashSet::new();
         let start = ty.to_vec();
@@ -489,7 +502,7 @@ impl Walker<'_> {
             }
         };
         self.ends.extend(path.into_iter().map(|t| (t.clone(), end.clone())));
-        end.to_vec()
+        end
     }
 
     /// The attribute dictionaries of an element: those its /A entry holds, then those of the
@@ -544,6 +557,11 @@ fn row_owner(path: &[Frame]) -> Option<usize> {
     }
 }
 
+/// A name as a finding shows it: its first 256 bytes at most.
+pub(crate) fn pdf_name(n: &[u8]) -> String {
+    String::from_utf8_lossy(n.get(..256).unwrap_or(n)).into_owned()
+}
+
 /// A finding about element `e`: which element it is, and in `{what}` what is wrong with it.
 ///
 /// `what` is a wording, not a finished sentence, and `extra` fills any holes it has of its own.
@@ -551,7 +569,7 @@ fn row_owner(path: &[Frame]) -> Option<usize> {
 /// `{ty}` is the structure tag's own name and goes in as it stands.
 pub(crate) fn worded(e: &Frame, what: &'static str, extra: Vec<(&'static str, String)>) -> Finding {
     let mut values = extra;
-    values.push(("{ty}", String::from_utf8_lossy(&e.ty).into_owned()));
+    values.push(("{ty}", pdf_name(&e.ty)));
     let mut finding = match e.page {
         Some(p) => {
             values.push(("{p}", p.saturating_add(1).to_string()));

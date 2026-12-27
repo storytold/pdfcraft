@@ -4,6 +4,7 @@
 //! in their own language; a test in this crate keeps that list complete.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 use pdfcraft_model::Page;
@@ -11,7 +12,7 @@ use pdfcraft_model::Page;
 use super::xmp::{Metadata, Packet, xfa_requires_dynamic_render};
 use super::{Collected, Part};
 use crate::content::{self, Scan};
-use crate::structure::{self, FIRST_HEADING, Found, Frame, Kind, Visitor};
+use crate::structure::{self, FIRST_HEADING, Found, Frame, Kind, Visitor, pdf_name};
 use crate::structure_types::is_standard_1_7;
 use crate::{Finding, MAX_FINDINGS, Options, Rule, RuleResult, Status};
 
@@ -125,10 +126,6 @@ fn standard_types(part: Part) -> fn(&[u8]) -> bool {
         Part::Ua1 => is_standard_1_7,
         Part::Ua2 => structure::is_standard,
     }
-}
-
-pub(super) fn pdf_name(n: &[u8]) -> String {
-    String::from_utf8_lossy(n).into_owned()
 }
 
 pub(super) fn dict_at(doc: &Document, d: &Dict, key: &[u8]) -> Option<Dict> {
@@ -250,7 +247,7 @@ fn language(
 #[derive(Clone, Debug)]
 pub(super) struct Owner {
     /// Its standard type.
-    pub(super) ty: Vec<u8>,
+    pub(super) ty: Arc<Vec<u8>>,
     /// It has /Alt (not just /ActualText).
     pub(super) alt: bool,
     /// A language applies to it: its own or an enclosing element's.

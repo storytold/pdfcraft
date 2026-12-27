@@ -102,7 +102,11 @@ pub(super) fn xfa_requires_dynamic_render(doc: &Document, cat: &Dict) -> Option<
     let mut budget = MAX_PACKET;
     let mut read = |part: &Object| -> Option<bool> {
         let Object::Stream(s) = part else { return None };
-        let xml = s.decoded_within(budget).ok()?;
+        let Ok(xml) = s.decoded_within(budget) else {
+            // How much was decoded isn't known: nothing more is.
+            budget = 0;
+            return None;
+        };
         budget = budget.saturating_sub(xml.len());
         config_requires_dynamic_render(&xml)
     };
@@ -110,6 +114,7 @@ pub(super) fn xfa_requires_dynamic_render(doc: &Document, cat: &Dict) -> Option<
         Object::Null => Some(false),
         // Packets come as name, stream pairs; only the config packet matters.
         Object::Array(items) => {
+            let mut answer = Some(false);
             let mut seen = HashSet::new();
             for pair in items.chunks(2) {
                 let [name, stream] = pair else { return None };
@@ -119,11 +124,13 @@ pub(super) fn xfa_requires_dynamic_render(doc: &Document, cat: &Dict) -> Option<
                 if stream.as_ref().is_some_and(|r| !seen.insert(r)) {
                     continue;
                 }
-                if read(&doc.resolve(stream))? {
-                    return Some(true);
+                match read(&doc.resolve(stream)) {
+                    Some(false) => {}
+                    Some(true) => return Some(true),
+                    None => answer = None,
                 }
             }
-            Some(false)
+            answer
         }
         // A whole XDP document in one stream.
         whole => read(whole),

@@ -7,6 +7,7 @@ use pdfcraft_cos::{Dict, Object};
 
 use super::checks::{NO_LANGUAGE, security};
 use super::*;
+use crate::structure;
 use crate::tests::{pdf, stream};
 
 /// The page's marked content: a heading, a figure, a decorative rule and a two-cell table.
@@ -958,13 +959,17 @@ fn a_file_attachment_that_is_not_shown_is_exempt() {
 
 #[test]
 fn a_page_with_no_annotation_shown_needs_no_tab_order() {
-    let page = |entries: &str| {
+    let page_with = |tabs: &str, entries: &str| {
         let annotation = format!("<< /Type /Annot {entries} /Contents (x) >>");
         let mut objs = with_annotation(&annotation, "<< /S /P >>");
         let page = objs.iter_mut().find(|o| o.contains("/Annots")).unwrap();
-        *page = page.replace("/Tabs /S", "").replace("/Annots [", "/Annots [ 15 0 R ] /Was [");
-        failed(&verified(&objs)).contains("28-008")
+        *page = page.replace("/Tabs /S", tabs).replace("/Annots [", "/Annots [ 15 0 R ] /Was [");
+        let failed = failed(&verified(&objs));
+        failed.contains(if tabs.is_empty() { "28-008" } else { "28-009" })
     };
+    let page = |entries: &str| page_with("", entries);
+    assert!(page_with("/Tabs /R", "/Subtype /Square /Rect [20 90 40 110]"));
+    assert!(!page_with("/Tabs /R", "/Subtype /Square /Rect [20 90 40 110] /F 2"), "hidden");
     assert!(page("/Subtype /Square /Rect [20 90 40 110]"));
     assert!(!page("/Subtype /Square /Rect [20 90 40 110] /F 2"), "hidden");
     assert!(!page("/Subtype /Square /Rect [900 900 920 920]"), "outside the crop box");
@@ -1009,6 +1014,59 @@ fn an_annotation_whose_tag_was_not_found_in_a_cut_tree_is_undecided() {
     let r = verified(&objs);
     assert!(failed(&r).is_empty(), "{:?}", failed(&r));
     assert_eq!(outcome(&r, "28-011"), Outcome::NotChecked);
+    // What the tag has no part in still fails.
+    objs[LINK] = objs[LINK].replace("/Contents (Our website)", "");
+    assert_eq!(failed(&verified(&objs)), ids(&["28-012"]));
+}
+
+#[test]
+fn an_attachments_file_is_checked_when_its_tag_may_be_unread() {
+    let attached = |uf: &str| {
+        let annotation = format!(
+            "<< /Type /Annot /Subtype /FileAttachment /Rect [20 90 40 110] /Contents (x) /FS << /Type /Filespec /F (a.csv) {uf} /EF << /F 14 0 R >> >> >>"
+        );
+        let mut objs = with_annotation(&annotation, "<< /S /P /K 16 0 R >>");
+        objs.push("[16 0 R]".into());
+        verified(&objs)
+    };
+    assert_eq!(outcome(&attached(""), "28-016"), Outcome::Failed);
+    let named = attached("/UF (a.csv)");
+    assert_eq!(outcome(&named, "28-016"), Outcome::Passed);
+    assert_eq!(outcome(&named, "28-011"), Outcome::NotChecked);
+}
+
+#[test]
+fn a_printers_mark_in_a_cut_tree_is_undecided() {
+    let mark = |kids: &str| {
+        let mut objs = with_annotation("<< /Type /Annot /Subtype /PrinterMark /Rect [20 90 40 110] >>", "<< /S /P /K 16 0 R >>");
+        objs.push(kids.into());
+        outcome(&verified(&objs), "28-017")
+    };
+    assert_eq!(mark("[]"), Outcome::Passed);
+    assert_eq!(mark("[16 0 R]"), Outcome::NotChecked);
+    assert_eq!(mark("<< /Type /OBJR /Obj 15 0 R >>"), Outcome::Failed);
+}
+
+#[test]
+fn elements_of_one_type_share_its_name() {
+    #[derive(Default)]
+    struct Types(Vec<std::sync::Arc<Vec<u8>>>);
+    impl structure::Visitor for Types {
+        fn enter(&mut self, _: &[structure::Frame], e: &structure::Frame) {
+            self.0.push(e.ty.clone());
+        }
+        fn exit(&mut self, _: &[structure::Frame], _: &structure::Frame) {}
+    }
+    let mut objs = ua();
+    let long = "x".repeat(1000);
+    objs[TREE_ROOT] = format!("<< /Type /StructTreeRoot /K [<< /S /A >> << /S /A >>] /RoleMap << /A /{long} >> >>");
+    let doc = pdf(&objs, "/Info 8 0 R");
+    let mut types = Types::default();
+    assert!(structure::walk_with(&doc, &[], &mut types, structure::is_standard));
+    let [a, b] = types.0.as_slice() else { panic!("{:?}", types.0.len()) };
+    assert_eq!(a.as_slice(), long.as_bytes());
+    assert!(std::sync::Arc::ptr_eq(a, b));
+    assert_eq!(structure::pdf_name(a).len(), 256);
 }
 
 #[test]
@@ -1024,8 +1082,9 @@ fn an_element_under_two_parents_is_not_a_pass() {
     assert_eq!(outcome(&with("15 0 R", "<< /S /Span >>", "<< /S /Span >>"), "09-004"), Outcome::Passed);
     // Kids of a dictionary without a type are not read.
     assert_eq!(outcome(&with("<< /K 7 >>", "[]", "null"), "01-005"), Outcome::NotChecked);
-    // A content item is no element: it is read wherever it is named.
-    assert_eq!(outcome(&with("15 0 R", "15 0 R", "<< /Type /MCR /MCID 3 >>"), "09-004"), Outcome::Passed);
+    // The same goes for a content item.
+    assert_eq!(outcome(&with("15 0 R", "15 0 R", "<< /Type /MCR /MCID 3 >>"), "01-005"), Outcome::NotChecked);
+    assert_eq!(outcome(&with("15 0 R", "[]", "<< /Type /MCR /MCID 3 >>"), "01-005"), Outcome::Passed);
 }
 
 #[test]
@@ -1189,6 +1248,7 @@ fn an_xfa_form_that_cannot_be_read_is_undecided() {
     assert_eq!(xfa("[(config)]", ""), Outcome::NotChecked);
     assert_eq!(xfa("[(config) 42]", ""), Outcome::NotChecked);
     assert_eq!(xfa("[(config) 15 0 R (config) 15 0 R]", &config("forbidden")), Outcome::Passed);
+    assert_eq!(xfa("[(config) 14 0 R (config) 15 0 R]", &config("required")), Outcome::Failed, "after a packet that can't be read");
     let mut objs = ua();
     objs[CATALOG] = objs[CATALOG].replace("/Metadata 9 0 R", "/Metadata 9 0 R /AcroForm 42");
     assert_eq!(outcome(&verified(&objs), "25-001"), Outcome::NotChecked, "a form that isn't a dictionary");
