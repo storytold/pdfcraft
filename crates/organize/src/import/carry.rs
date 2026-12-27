@@ -139,12 +139,28 @@ pub(super) fn source_outline(src: &Document, pages: HashMap<ObjRef, ObjRef>) -> 
 /// along. A file system marker (`/FS`) stays with it, so a name that is a URL is not read as a local
 /// file's. Other actions stay behind: GoToE, Launch, Named, SetOCGState, scripts, form actions and
 /// those without a type. So does one that can't be read, or has no address or file name.
-fn outside_action(src: &Document, action: &Object) -> Option<Object> {
-    const ACTION: [&[u8]; 5] = [b"S", b"FS", b"URI", b"IsMap", b"NewWindow"];
-    const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
+///
+/// The type is read first, so an action that stays behind costs nothing. Each string or name is
+/// taken from `room` (the text still allowed, see [`take`]) before it is copied, so a value that no
+/// longer fits is never cloned: the action is left out, with `room` as it was.
+fn outside_action(src: &Document, action: &Object, room: &mut usize) -> Option<Object> {
     let action = src.resolve(action);
     let action = action.as_dict()?;
-    let mut out = plain_entries(src, action, &ACTION);
+    let kind = action.get(b"S").map(|s| src.resolve(s));
+    if !matches!(kind.as_deref().and_then(Object::as_name), Some(b"URI" | b"GoToR")) {
+        return None;
+    }
+    let mut left = *room;
+    let action = outside_entries(src, action, &mut left)?;
+    *room = left;
+    Some(action)
+}
+
+/// The part of [`outside_action`] that copies, with `room` taken from as it goes.
+fn outside_entries(src: &Document, action: &Dict, room: &mut usize) -> Option<Object> {
+    const ACTION: [&[u8]; 5] = [b"S", b"FS", b"URI", b"IsMap", b"NewWindow"];
+    const FILE: [&[u8]; 4] = [b"Type", b"FS", b"F", b"UF"];
+    let mut out = plain_entries(src, action, &ACTION, room);
     let remote = match out.name(b"S")? {
         b"URI" if has_text(out.get(b"URI")) => false,
         b"GoToR" => true,
@@ -154,14 +170,19 @@ fn outside_action(src: &Document, action: &Object) -> Option<Object> {
         let file = src.resolve(action.get(b"F")?);
         let file = match &*file {
             Object::Dict(spec) => {
-                let spec = plain_entries(src, spec, &FILE);
+                let spec = plain_entries(src, spec, &FILE, room);
                 (has_text(spec.get(b"UF")) || has_text(spec.get(b"F"))).then_some(Object::Dict(spec))?
             }
-            name => has_text(Some(name)).then(|| name.clone())?,
+            name => {
+                if !has_text(Some(name)) || !take(name, room) {
+                    return None;
+                }
+                name.clone()
+            }
         };
         out.set(b"F".to_vec(), file);
         // Without a usable place the file still opens.
-        if let Some(dest) = action.get(b"D").and_then(|d| remote_dest(src, d)) {
+        if let Some(dest) = action.get(b"D").and_then(|d| remote_dest(src, d, room)) {
             out.set(b"D".to_vec(), dest);
         }
     }
@@ -172,20 +193,20 @@ fn outside_action(src: &Document, action: &Object) -> Option<Object> {
 /// numbers (ISO 32000-2 §12.3.2.2), any of which but `/FitR`'s may be null or left off. Entries past
 /// them are dropped. `None` for anything else, such as an array that names a page object, which could
 /// only be a page of `src`.
-fn remote_dest(src: &Document, dest: &Object) -> Option<Object> {
+fn remote_dest(src: &Document, dest: &Object, room: &mut usize) -> Option<Object> {
     let dest = src.resolve(dest);
     let Some(a) = dest.as_array() else {
         let named = match &*dest {
             Object::Name(n) => !n.is_empty(),
             other => has_text(Some(other)),
         };
-        return named.then(|| dest.as_ref().clone());
+        return (named && take(&dest, room)).then(|| dest.as_ref().clone());
     };
-    let page = plain(src, a.first()?)?;
+    let page = plain(src, a.first()?, room)?;
     if !matches!(page, Object::Int(n) if n >= 0) {
         return None;
     }
-    let kind = plain(src, a.get(1)?)?;
+    let kind = plain(src, a.get(1)?, room)?;
     let (count, rectangle) = match kind.as_name()? {
         b"Fit" | b"FitB" => (0, false),
         b"FitH" | b"FitBH" | b"FitV" | b"FitBV" => (1, false),
@@ -198,7 +219,7 @@ fn remote_dest(src: &Document, dest: &Object) -> Option<Object> {
     }
     let mut out = vec![page, kind];
     for v in a.iter().skip(2).take(count) {
-        let v = plain(src, v)?;
+        let v = plain(src, v, room)?;
         match v {
             Object::Int(_) | Object::Real(_) => {}
             Object::Null if !rectangle => {}
@@ -214,32 +235,42 @@ fn has_text(value: Option<&Object>) -> bool {
     value.and_then(Object::as_string).is_some_and(|s| s.text_chars().next().is_some())
 }
 
-/// The bytes of the strings and names in `value`.
-fn text_len(value: &Object) -> usize {
-    match value {
+/// Takes the bytes of the string or name `value` from `room`. `false`, and nothing taken, when more
+/// than `room` is left of it: the value is then not to be copied.
+fn take(value: &Object, room: &mut usize) -> bool {
+    let len = match value {
         Object::String(s) => s.bytes.len(),
         Object::Name(n) => n.len(),
-        Object::Array(a) => a.iter().map(text_len).sum(),
-        Object::Dict(d) => d.iter().map(|(_, v)| text_len(v)).sum(),
         _ => 0,
+    };
+    match room.checked_sub(len) {
+        Some(left) => {
+            *room = left;
+            true
+        }
+        None => false,
     }
 }
 
 /// The entries `keys` of `d` whose values are plain (see [`plain`]).
-fn plain_entries(src: &Document, d: &Dict, keys: &[&[u8]]) -> Dict {
+fn plain_entries(src: &Document, d: &Dict, keys: &[&[u8]], room: &mut usize) -> Dict {
     let mut out = Dict::new();
     for key in keys {
-        if let Some(v) = d.get(key).and_then(|v| plain(src, v)) {
+        if let Some(v) = d.get(key).and_then(|v| plain(src, v, room)) {
             out.set(key.to_vec(), v);
         }
     }
     out
 }
 
-/// `value`, resolved, unless it is an array, a dictionary or a stream.
-fn plain(src: &Document, value: &Object) -> Option<Object> {
+/// `value`, resolved, unless it is an array, a dictionary or a stream, or its text no longer fits in
+/// `room` (see [`take`]); it is not cloned then.
+fn plain(src: &Document, value: &Object, room: &mut usize) -> Option<Object> {
     let value = src.resolve(value);
-    (!matches!(*value, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_))).then(|| value.as_ref().clone())
+    if matches!(*value, Object::Ref(_) | Object::Array(_) | Object::Dict(_) | Object::Stream(_)) || !take(&value, room) {
+        return None;
+    }
+    Some(value.as_ref().clone())
 }
 
 /// `nodes` without the bookmarks whose page was not copied (no destination left), unless a bookmark
@@ -255,8 +286,8 @@ pub(super) fn kept_bookmarks(nodes: Vec<OutlineNode>) -> Vec<OutlineNode> {
 }
 
 /// One level of bookmarks from `first` (its siblings), each with its children. Cycle- and size-safe:
-/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels. Once an action needs
-/// more than the `room` left for their text, it and the later ones stay behind.
+/// at most `budget` bookmarks are read in all, and nesting stops at 32 levels. An action whose text no
+/// longer fits in the `room` left for the actions' text stays behind (see [`outside_action`]).
 fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut usize, room: &mut usize) -> Vec<OutlineNode> {
     if depth > 32 {
         return Vec::new();
@@ -281,10 +312,7 @@ fn outline_level(m: &Copier<'_>, first: Option<ObjRef>, depth: u8, budget: &mut 
             is_goto.then(|| a.get(b"D").cloned()).flatten()
         });
         let dest = target.and_then(|t| m.map_dest(&t));
-        let action = item.get(b"A").filter(|_| dest.is_none() && *room > 0).and_then(|a| outside_action(m.src, a));
-        let text = action.as_ref().map_or(0, text_len);
-        let action = action.filter(|_| text <= *room);
-        *room = room.saturating_sub(text);
+        let action = item.get(b"A").filter(|_| dest.is_none()).and_then(|a| outside_action(m.src, a, room));
         let open = item.get(b"Count").and_then(|c| m.src.resolve(c).as_int()).is_some_and(|c| c > 0);
         let children = outline_level(m, item.reference(b"First"), depth + 1, budget, room);
         made.push(OutlineNode { title, colour, flags, dest, action, open, children });

@@ -2236,7 +2236,27 @@ fn bookmarks_that_share_a_long_address_do_not_multiply_it() {
     let marks: Vec<_> = bookmarks(&out).into_iter().filter(|b| b.title == "Same").collect();
     assert_eq!(marks.len(), COUNT);
     let linked = marks.iter().filter(|b| out.get(b.obj).as_dict().is_some_and(|d| d.contains(b"A"))).count();
-    assert!((1..COUNT / 2).contains(&linked), "{linked} copies of the address");
+    // Each copy holds the address and the action's type name: 4 MiB hold three of them, not a fourth.
+    assert_eq!(linked, 3, "{linked} copies of the address");
+}
+
+/// An action whose text does not fit is left out whole, and does not use up what is left for the
+/// bookmarks after it; one that stays behind for its type costs nothing either.
+#[test]
+fn a_bookmark_action_too_long_to_copy_does_not_stop_the_later_ones() {
+    let src = outline_with(&[
+        "<< /Title (Long) /Parent 3 0 R /Next 6 0 R /A << /S /URI /URI 9 0 R >> >>",
+        "<< /Title (Named) /Parent 3 0 R /Next 7 0 R /A << /S /Named /N 9 0 R /URI 9 0 R >> >>",
+        "<< /Title (File) /Parent 3 0 R /Next 8 0 R /A << /S /GoToR /F 9 0 R >> >>",
+        "<< /Title (Short) /Parent 3 0 R /A << /S /URI /URI (https://example.com/) >> >>",
+        &format!("({})", "a".repeat(5 << 20)),
+    ]);
+    let out = combine(&[("S", &src)]).unwrap();
+    let linked = |title: &str| {
+        let mark = bookmarks(&out).into_iter().find(|b| b.title == title).unwrap();
+        out.get(mark.obj).as_dict().is_some_and(|d| d.contains(b"A"))
+    };
+    assert_eq!([linked("Long"), linked("Named"), linked("File"), linked("Short")], [false, false, false, true]);
 }
 
 /// Bookmarks say where on their page they go, through every kind of destination: explicit,
