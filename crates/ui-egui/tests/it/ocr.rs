@@ -74,6 +74,17 @@ fn recognize_text_dialog_adds_searchable_text() {
     assert!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled());
     let tesseract = pdfcraft_engine::ocr::engines_status().iter().any(|e| e.id == "tesseract" && e.available);
     let built_in = pdfcraft_engine::ocr::recognizers(&OcrSettings { engine: pdfcraft_engine::ocr::EngineChoice::Ocrs, ..Default::default() }).is_ok();
+    h.get_by_label("Output");
+    if !pdfcraft_engine::ocr::available() {
+        // With neither reader installed the dialog must refuse Automatic and prevent a run.
+        let id = h.state().dialogs.open_dialogs().first().unwrap().id;
+        let ctx = h.ctx.clone();
+        assert!(h.state_mut().dialogs.set_json_field(&ctx, id, "engine", serde_json::json!("auto")).is_err());
+        assert!(h.get_by_role_and_label(Role::Button, "Recognize text").accesskit_node().is_disabled());
+        return;
+    }
+    // Let the dialog pick up the completed engine probes before choosing Automatic.
+    h.run_steps(2);
     set_field(&mut h, "engine", serde_json::json!("auto"));
     set_field(&mut h, "strategy", serde_json::json!("primary"));
     assert_eq!(h.get_by_role_and_label(Role::CheckBox, dictionaries).accesskit_node().is_disabled(), built_in || !tesseract);
@@ -86,11 +97,6 @@ fn recognize_text_dialog_adds_searchable_text() {
     }
     if built_in {
         set_field(&mut h, "engine", serde_json::json!("ocrs"));
-    }
-    h.get_by_label("Output");
-    if !pdfcraft_engine::ocr::available() {
-        eprintln!("skipped: OCR models not installed");
-        return;
     }
     confirm_recognize(&mut h);
     h.run_steps(3);
