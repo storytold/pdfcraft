@@ -66,19 +66,21 @@ impl PdfCraftApp {
         if !self.ocr_verify.holds_reading_of(id) {
             return false;
         }
-        self.active = Some(index);
-        let place = self.place_of(index).unwrap_or(self.panes.focus);
+        let owner_index = self.ocr_review_view_index(id).unwrap_or(index);
+        self.active = Some(owner_index);
+        let place = self.place_of(owner_index).unwrap_or(self.panes.focus);
         self.ocr_verify.open_in(place, self.mode);
-        if let crate::panes::Place::Detached(id) = place {
-            self.panes.focus = place;
-            self.panes.focused = place;
-            let viewport = egui::ViewportId::from_hash_of(("pdfcraft-detached-document", id));
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
-            #[cfg(target_os = "windows")]
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
-            #[cfg(not(target_os = "windows"))]
-            ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
-        }
+        self.panes.focus = place;
+        self.panes.focused = place;
+        let viewport = match place {
+            crate::panes::Place::Detached(id) => egui::ViewportId::from_hash_of(("pdfcraft-detached-document", id)),
+            crate::panes::Place::Main | crate::panes::Place::Second => egui::ViewportId::ROOT,
+        };
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Minimized(false));
+        #[cfg(target_os = "windows")]
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational));
+        #[cfg(not(target_os = "windows"))]
+        ctx.send_viewport_cmd_to(viewport, egui::ViewportCommand::Focus);
         self.notify_tr("Accept or reject the OCR review before closing this document");
         true
     }
@@ -92,7 +94,21 @@ impl PdfCraftApp {
 
     /// The tab of the document whose OCR review is still open, if any.
     fn ocr_review_index(&self) -> Option<usize> {
-        self.views.iter().position(|v| self.ocr_verify.holds_reading_of(v.id))
+        let doc = self.ocr_verify.doc.filter(|doc| self.ocr_verify.holds_reading_of(*doc))?;
+        self.ocr_review_view_index(doc).or_else(|| self.views.iter().position(|v| v.id == doc))
+    }
+
+    fn ocr_review_view_index(&self, doc: DocId) -> Option<usize> {
+        let owner = self.ocr_verify.shown_in_place?;
+        self.views.iter().position(|view| {
+            view.id == doc
+                && match owner {
+                    crate::panes::Place::Detached(_) => view.place() == owner,
+                    crate::panes::Place::Main | crate::panes::Place::Second => {
+                        matches!(view.place(), crate::panes::Place::Main | crate::panes::Place::Second)
+                    }
+                }
+        })
     }
 
     /// The reversion itself, once the user confirmed it through the close guard's Revert question.
@@ -464,6 +480,33 @@ mod tests {
         assert_eq!(app.close_requested(&egui::Context::default()), CloseDecision::Hold, "unsaved changes hold the close");
         assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>(), "and the question is asked");
         assert_eq!(app.views.len(), 1);
+    }
+
+    #[test]
+    fn close_all_keeps_the_ocr_review_in_its_existing_detached_owner() {
+        let mut app = app();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "shared.pdf", None, bytes.to_vec()).unwrap();
+        let id = app.views[0].id;
+        let info = app.session.get(id).unwrap().info.clone();
+        let mut twin = app.views[0].twin(&info);
+        twin.pane.place = Place::Detached(0);
+        twin.pane.placed = true;
+        let detached_key = twin.pane.key;
+        app.views.push(twin);
+        app.panes.detached.push(DetachedWindow { id: 0, position: None, closing: false });
+        app.ocr_verify.open = true;
+        app.ocr_verify.doc = Some(id);
+        app.ocr_verify.phase = crate::workflows::ocr_verify::Phase::ReviewReady;
+        app.ocr_verify.open_in(Place::Detached(0), app.mode);
+        app.activate_tab_key(app.views[0].pane.key);
+
+        app.close_all(&ctx);
+
+        assert_eq!(app.ocr_verify.shown_in_place, Some(Place::Detached(0)));
+        assert_eq!(app.active_key(), Some(detached_key));
+        assert_eq!(app.panes.focus, Place::Detached(0));
     }
 
     #[test]

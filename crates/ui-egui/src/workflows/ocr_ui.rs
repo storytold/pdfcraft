@@ -1065,10 +1065,15 @@ impl PdfCraftApp {
         // editable document (a NEW file) the choice promises.
         if editable && !automatic {
             self.ocr_verify.load(doc, guard, found);
-            let place = self.active.and_then(|index| self.place_of(index)).unwrap_or(match self.panes.focused {
-                crate::panes::Place::Detached(id) => crate::panes::Place::Detached(id),
-                crate::panes::Place::Main | crate::panes::Place::Second => crate::panes::Place::Main,
-            });
+            let place = self
+                .active
+                .filter(|&index| self.views.get(index).is_some_and(|view| view.id == doc))
+                .or_else(|| self.views.iter().position(|view| view.id == doc))
+                .and_then(|index| self.place_of(index))
+                .unwrap_or(match self.panes.focused {
+                    crate::panes::Place::Detached(id) => crate::panes::Place::Detached(id),
+                    crate::panes::Place::Main | crate::panes::Place::Second => crate::panes::Place::Main,
+                });
             self.ocr_verify.open_in(place, self.mode);
             self.notify_tr("Review the recognition, then Accept to write the editable document");
             return;
@@ -1845,5 +1850,29 @@ mod tests {
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
+    }
+
+    #[test]
+    fn editable_output_opens_in_the_window_showing_its_document() {
+        let ctx = egui::Context::default();
+        let mut app = app_with(scan());
+        let reviewed_key = app.views[0].pane.key;
+        let reviewed_doc = app.views[0].id;
+        let guard = app.session.ocr_guard(reviewed_doc).unwrap();
+        app.views[0].pane.place = crate::panes::Place::Detached(0);
+        app.views[0].pane.placed = true;
+        app.panes.detached.push(crate::panes::DetachedWindow { id: 0, position: None, closing: false });
+
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "other.pdf", None, bytes.to_vec()).unwrap();
+        let other_key = app.views[1].pane.key;
+        app.activate_tab_key(other_key);
+        assert_eq!(app.active_key(), Some(other_key));
+
+        app.land_ocr(&ctx, reviewed_doc, guard, None, true, Ok(vec![one_word_page(Some(95.0), Vec::new())]));
+
+        assert_eq!(app.active_key(), Some(other_key), "the currently active tab belongs to another document");
+        assert_eq!(app.tab_with_key(reviewed_key).and_then(|index| app.place_of(index)), Some(crate::panes::Place::Detached(0)));
+        assert_eq!(app.ocr_verify.shown_in_place, Some(crate::panes::Place::Detached(0)));
     }
 }

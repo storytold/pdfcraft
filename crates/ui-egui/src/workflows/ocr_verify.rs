@@ -882,7 +882,14 @@ impl OcrVerify {
         if !self.can_reject() {
             return false;
         }
-        *self = OcrVerify { open: self.open, ticket: self.ticket, dictionary_dir: self.dictionary_dir.take(), ..Default::default() };
+        *self = OcrVerify {
+            open: self.open,
+            ticket: self.ticket,
+            dictionary_dir: self.dictionary_dir.take(),
+            shown_in: self.shown_in,
+            shown_in_place: self.shown_in_place,
+            ..Default::default()
+        };
         true
     }
 
@@ -894,6 +901,8 @@ impl OcrVerify {
             doc: self.doc,
             ticket: self.ticket,
             dictionary_dir: self.dictionary_dir.take(),
+            shown_in: self.shown_in,
+            shown_in_place: self.shown_in_place,
             ..Default::default()
         };
     }
@@ -2295,10 +2304,15 @@ mod tests {
         let (_, mut v) = loaded(&mut session, &[Some(40.0)]);
         let dir = PathBuf::from("configured-dictionaries");
         v.dictionary_dir = Some(dir.clone());
+        v.open_in(crate::panes::Place::Detached(7), crate::state::Mode::Edit);
         assert!(v.reject());
         assert_eq!(v.dictionary_dir.as_ref(), Some(&dir));
+        assert_eq!(v.shown_in_place, Some(crate::panes::Place::Detached(7)));
+        assert_eq!(v.shown_in, Some(crate::state::Mode::Edit));
         v.finish();
         assert_eq!(v.dictionary_dir.as_ref(), Some(&dir));
+        assert_eq!(v.shown_in_place, Some(crate::panes::Place::Detached(7)));
+        assert_eq!(v.shown_in, Some(crate::state::Mode::Edit));
     }
 
     /// After a run, the source pane shows a page with recognized words: a page skipped because
