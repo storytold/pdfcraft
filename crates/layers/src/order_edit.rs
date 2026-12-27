@@ -263,7 +263,11 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
     let mut loaded = load(doc, false, &counts)?;
     let rows = scan(&loaded.root, &loaded.layers)?;
     if check_move(&rows, &mut loaded.root, row, dest)? {
-        return Ok(OrderOutcome { row, after_layer: false });
+        let after_layer = match rows.get(row).and_then(|b| b.at.split_last()) {
+            Some((&start, container)) => follows_layer(&mut loaded.root, &loaded.layers, container, start),
+            None => false,
+        };
+        return Ok(OrderOutcome { row, after_layer });
     }
     let block = rows.get(row).ok_or(OrderError::NoSuchRow(row))?.clone();
     let count = block.rows;
@@ -299,6 +303,25 @@ pub fn move_entry(doc: &mut Document, row: usize, dest: Dest) -> Result<OrderOut
     let expected = insert_rows(without(&rows, row, count), at, moved);
     commit(doc, &loaded.root, &expected, &counts)?;
     Ok(OrderOutcome { row: at, after_layer })
+}
+
+/// Whether `a` and `b` arrange their layers the same way: the same layers, labels and arrays in
+/// the same order. Reads the shape only, so it can't tell who else holds an array.
+pub fn same_arrangement(a: &Document, b: &Document) -> bool {
+    match (load_shape(a), load_shape(b)) {
+        (Ok(x), Ok(y)) => same_raw(&x.root, &y.root),
+        _ => false,
+    }
+}
+
+fn same_raw(a: &Raw, b: &Raw) -> bool {
+    match (a, b) {
+        (Raw::Item(x), Raw::Item(y)) => x == y,
+        (Raw::Array { items: i, label: l, .. }, Raw::Array { items: j, label: m, .. }) => {
+            l == m && i.len() == j.len() && i.iter().zip(j).all(|(x, y)| same_raw(x, y))
+        }
+        _ => false,
+    }
 }
 
 /// Whether moving the entry at `row` to `dest` would put it where it already is, so the edit is

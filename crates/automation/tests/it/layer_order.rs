@@ -141,6 +141,29 @@ fn a_move_into_a_folder_that_reads_the_same_is_still_a_move() {
     let list = ok(&mut a, "doc_list", json!({}));
     assert_eq!(list["documents"][0]["dirty"], json!(true), "Roof joined the folder, so the file changed: {list}");
     assert_eq!(rows(&mut a, doc), before);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "joined.pdf" }));
+    let members = folder_members(&dir.join("joined.pdf"), "F");
+    assert!(members.contains(&(6, 0)), "Roof (6 0 R) is not in the stored /Order array of F: {members:?}");
+    let unmoved = folder_members(&dir.join("layers.pdf"), "F");
+    assert!(!unmoved.contains(&(6, 0)), "Roof was already in F before the move: {unmoved:?}");
+}
+
+/// The layers (object, generation) in the stored `/Order` array whose first element is the label `label`.
+fn folder_members(path: &Path, label: &str) -> Vec<(u32, u16)> {
+    use pdfcraft_cos::{Document, Object};
+    fn find(doc: &Document, o: &Object, label: &str, depth: usize) -> Option<Vec<(u32, u16)>> {
+        let o = doc.resolve(o);
+        let items = o.as_array().filter(|_| depth < 16)?;
+        if items.first().and_then(Object::as_string).is_some_and(|s| s.to_text() == label) {
+            return Some(items.iter().filter_map(Object::as_ref).map(|r| (r.num, r.generation)).collect());
+        }
+        items.iter().find_map(|i| find(doc, i, label, depth + 1))
+    }
+    let doc = Document::open(std::sync::Arc::new(std::fs::read(path).unwrap())).unwrap();
+    let catalog = doc.get(doc.root().unwrap());
+    let ocp = doc.resolve(catalog.as_dict().unwrap().get(b"OCProperties").unwrap());
+    let d = doc.resolve(ocp.as_dict().unwrap().get(b"D").unwrap());
+    find(&doc, d.as_dict().unwrap().get(b"Order").unwrap(), label, 0).unwrap_or_default()
 }
 
 #[test]

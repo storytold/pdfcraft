@@ -131,6 +131,24 @@ fn a_move_that_changes_nothing_is_no_undo_step_and_leaves_the_file_clean() {
     assert_eq!(s.get(id).unwrap().bytes, original, "one undo takes back the folder: the no-op move added no step");
 }
 
+/// A batch of moves is judged by what it left: moves that cancel out are no undo step and leave the
+/// file clean, while one that moved anything is kept whole.
+#[test]
+fn a_batch_of_moves_that_changes_nothing_is_no_undo_step_and_leaves_the_file_clean() {
+    use crate::LayerDest::{Before, End};
+    let mv = |row, dest| Edit::MoveLayerEntry { row, dest };
+    let (mut s, id) = open(two_layers("", ""));
+    let original = s.get(id).unwrap().bytes.clone();
+    s.apply(id, Edit::Batch { label: "arrange".into(), edits: vec![mv(0, Before(1))] }).unwrap();
+    assert!(!s.get(id).unwrap().dirty, "a batch holding a move to the same place changed nothing");
+    s.apply(id, Edit::Batch { label: "arrange".into(), edits: vec![mv(0, End), mv(1, Before(0))] }).unwrap();
+    assert!(!s.get(id).unwrap().dirty, "a batch whose moves cancel out changed nothing");
+    s.apply(id, Edit::Batch { label: "arrange".into(), edits: vec![mv(0, Before(1)), mv(0, End)] }).unwrap();
+    assert!(s.get(id).unwrap().dirty, "a batch that moved a layer is kept");
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().bytes, original, "the no-op batches added no undo step");
+}
+
 /// Undoing a batch that changed a layer's default and added another layer shows the restored
 /// default, as undoing the property edit alone does.
 #[test]

@@ -331,6 +331,12 @@ impl Session {
         let reason = doc.read_only_reason.clone().unwrap_or_default();
         let editor = doc.editor.as_mut().ok_or(EditError::ReadOnly(reason))?;
         checked?;
+        // A batch of layer moves that left the arrangement as it was: the same as a single no-op move.
+        if matches!(&edit, Edit::Batch { edits, .. } if !edits.is_empty() && edits.iter().all(|e| matches!(e, Edit::MoveLayerEntry { .. })))
+            && pdfcraft_layers::same_arrangement(&editor.cos, &next)
+        {
+            return Ok(None);
+        }
         // A field's enter or exit scripts that changed nothing leave no edit behind (no undo step,
         // nothing unsaved); what they showed or asked for still goes out. Only an event on its own:
         // a batch keeps the other edits it holds.

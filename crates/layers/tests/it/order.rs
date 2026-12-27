@@ -564,3 +564,21 @@ fn a_file_that_already_lists_more_rows_than_the_panel_shows_gets_no_new_layer() 
     assert!(matches!(err, pdfcraft_layers::LayerError::TooManyRows(4096)), "{err:?}");
     assert_eq!(write_bytes(&doc), before);
 }
+
+/// A move that puts a folder where it already is still says whether the folder follows a layer.
+#[test]
+fn a_move_that_changes_nothing_still_reports_a_folder_that_follows_a_layer() {
+    let (mut doc, _) = build(
+        |l, _| {
+            let r = |i: usize| Object::Ref(l[i]);
+            Object::Array(vec![r(0), Object::Array(vec![text("F"), r(1)]), r(2), r(3)])
+        },
+        &[],
+    );
+    assert_eq!(names(&doc), ["A", "[F]", "-B", "C", "D"]);
+    assert!(move_is_noop(&doc, 1, Dest::Before(1)));
+    let out = move_entry(&mut doc, 1, Dest::Before(1)).unwrap();
+    assert_eq!((out.row, out.after_layer), (1, true));
+    let out = move_entry(&mut doc, 0, Dest::Before(0)).unwrap();
+    assert_eq!((out.row, out.after_layer), (0, false), "a layer entry never reports it");
+}
