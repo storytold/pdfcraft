@@ -1519,6 +1519,15 @@ dependencies = [
 [[package]]
 name = "craft-cms"
 version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "md-5 0.10.6",
+ "rayon",
+]
+
+[[package]]
+name = "craft-cms"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
  "md-5 0.10.6",
@@ -1533,8 +1542,26 @@ source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a47
 [[package]]
 name = "craft-color"
 version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "craft-color"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
+ "serde",
+]
+
+[[package]]
+name = "craft-color-transform"
+version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "craft-cms 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
  "serde",
 ]
 
@@ -1544,7 +1571,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
  "craft-behavior",
- "craft-cms",
+ "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-host",
  "craft-i18n",
  "craft-keymap",
@@ -1590,6 +1617,14 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
  "thiserror 2.0.21",
+]
+
+[[package]]
+name = "craft-dds"
+version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "rayon",
 ]
 
 [[package]]
@@ -1842,12 +1877,43 @@ dependencies = [
 [[package]]
 name = "craft-image-codecs"
 version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "bytemuck",
+ "craft-color 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-color-transform",
+ "craft-dds 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-jpeg 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-metadata 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "crc32fast",
+ "exr",
+ "flate2",
+ "half",
+ "hayro-jpeg2000",
+ "image",
+ "image-webp",
+ "jpeg-encoder",
+ "png 0.18.1",
+ "rayon",
+ "serde_json",
+ "sha2 0.10.9",
+ "thiserror 2.0.21",
+ "tiff",
+ "zune-core",
+ "zune-jpeg",
+ "zune-jpegxl",
+]
+
+[[package]]
+name = "craft-image-codecs"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
- "craft-dds",
- "craft-jpeg",
- "craft-metadata",
- "craft-tiff",
+ "craft-dds 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-metadata 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "crc32fast",
  "exr",
  "flate2",
@@ -1872,7 +1938,7 @@ version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
  "craft-behavior",
- "craft-color",
+ "craft-color 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-color-ui",
  "craft-host",
  "craft-i18n",
@@ -1883,6 +1949,14 @@ dependencies = [
  "kurbo 0.13.1",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-jpeg"
+version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "thiserror 2.0.21",
 ]
 
 [[package]]
@@ -1970,11 +2044,23 @@ dependencies = [
 [[package]]
 name = "craft-metadata"
 version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "brotli-decompressor 6.3.2",
+ "chrono",
+ "craft-tiff 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "quick-xml 0.41.0",
+ "serde",
+]
+
+[[package]]
+name = "craft-metadata"
+version = "0.1.0"
 source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26#7c33613bb36839aa0d4a471174e29d14babd4b26"
 dependencies = [
  "brotli-decompressor 6.3.2",
  "chrono",
- "craft-tiff",
+ "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "quick-xml 0.41.0",
  "serde",
 ]
@@ -2008,6 +2094,22 @@ source = "git+https://github.com/storytold/craft-libs?rev=8945bdb09b36245a1d4424
 dependencies = [
  "uds_windows",
  "winsafe",
+]
+
+[[package]]
+name = "craft-ocr"
+version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "craft-image-codecs 0.1.0 (git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd)",
+ "ocrs",
+ "rten",
+ "rten-imageproc",
+ "serde_json",
+ "sha2 0.11.1",
+ "thiserror 2.0.21",
+ "unicode-bidi",
+ "windows",
 ]
 
 [[package]]
@@ -2211,7 +2313,7 @@ source = "git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a47
 dependencies = [
  "craft-behavior",
  "craft-host",
- "craft-jpeg",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-pdf",
  "craft-plist",
  "craft-theme",
@@ -2385,6 +2487,16 @@ dependencies = [
  "egui",
  "serde",
  "serde_json",
+]
+
+[[package]]
+name = "craft-tiff"
+version = "0.1.0"
+source = "git+https://github.com/tareq-halaby/craft-libs?rev=0d9cae8d818411bc6977e55bff4db5af9d7c63dd#0d9cae8d818411bc6977e55bff4db5af9d7c63dd"
+dependencies = [
+ "serde",
+ "thiserror 2.0.21",
+ "tiff",
 ]
 
 [[package]]
@@ -6473,9 +6585,9 @@ version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
  "craft",
- "craft-cms",
+ "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-docx",
- "craft-image-codecs",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-jsonrpc",
  "craft-mcp-server",
  "craft-prc",
@@ -6502,7 +6614,7 @@ version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
  "craft",
- "craft-image-codecs",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "pdfcraft-audit",
  "pdfcraft-automation",
  "pdfcraft-cos",
@@ -6544,9 +6656,9 @@ dependencies = [
 name = "pdfcraft-create"
 version = "0.23.1"
 dependencies = [
- "craft-image-codecs",
- "craft-jpeg",
- "craft-tiff",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "encoding_rs",
  "hayro-ccitt",
  "hayro-syntax",
@@ -6593,11 +6705,11 @@ name = "pdfcraft-engine"
 version = "0.23.1"
 dependencies = [
  "chrono",
- "craft-cms",
+ "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-docpath",
  "craft-font-catalog",
- "craft-image-codecs",
- "craft-tiff",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-tiff 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "getrandom 0.4.3",
  "icu_properties",
  "idna",
@@ -6724,16 +6836,11 @@ dependencies = [
 name = "pdfcraft-ocr"
 version = "0.23.1"
 dependencies = [
- "craft-image-codecs",
- "ocrs",
+ "craft-ocr",
  "pdfcraft-fonts",
- "rten",
- "rten-imageproc",
- "serde_json",
  "sha2 0.11.1",
  "tempfile",
  "thiserror 2.0.21",
- "unicode-bidi",
 ]
 
 [[package]]
@@ -6750,8 +6857,8 @@ dependencies = [
 name = "pdfcraft-optimize"
 version = "0.23.1"
 dependencies = [
- "craft-image-codecs",
- "craft-jpeg",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-jpeg 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "image",
  "pdfcraft-annot",
  "pdfcraft-content",
@@ -6804,7 +6911,7 @@ dependencies = [
 name = "pdfcraft-preflight"
 version = "0.23.1"
 dependencies = [
- "craft-cms",
+ "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-xml",
  "flate2",
  "pdfcraft-content",
@@ -6816,7 +6923,7 @@ dependencies = [
 name = "pdfcraft-print"
 version = "0.23.1"
 dependencies = [
- "craft-cms",
+ "craft-cms 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-print",
  "log",
  "pdfcraft-content",
@@ -6934,7 +7041,7 @@ dependencies = [
  "chrono",
  "craft",
  "craft-i18n",
- "craft-image-codecs",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-keymap",
  "craft-menu",
  "craft-quit",
@@ -7004,7 +7111,7 @@ name = "pdfcraft-xfa"
 version = "0.23.1"
 dependencies = [
  "base64 0.23.1",
- "craft-image-codecs",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
  "craft-xfa",
  "craft-xml",
  "pdfcraft-cos",
@@ -11024,7 +11131,8 @@ version = "0.1.0"
 dependencies = [
  "anyhow",
  "chrono",
- "craft-image-codecs",
+ "craft-image-codecs 0.1.0 (git+https://github.com/storytold/craft-libs?rev=7c33613bb36839aa0d4a471174e29d14babd4b26)",
+ "craft-ocr",
  "lopdf",
  "pdfcraft-cos",
  "pdfcraft-oracle",

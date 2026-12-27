@@ -12,7 +12,9 @@ use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::DocId;
-use pdfcraft_engine::ocr::{EngineChoice, LANGUAGES, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode};
+use pdfcraft_engine::ocr::{
+    EngineChoice, MergeStrategy, OcrGuard, OcrPage, OcrSettings, OutputMode, available_languages_cached, languages_for_engine_cached,
+};
 
 use super::job_count::JobCount;
 // PLAN: assumed `crate::notices::{set_progress, end_progress, ProgressKey, ProgressNotice}` from pdf-chrome-w19 (free functions taking the app).
@@ -87,6 +89,19 @@ impl Default for OcrDraft {
     }
 }
 
+fn is_restorable_language(code: &str) -> bool {
+    if pdfcraft_engine::ocr::LANGUAGES.iter().any(|(c, _)| *c == code) {
+        return true;
+    }
+    #[cfg(not(target_arch = "wasm32"))]
+    if pdfcraft_ocr::tesseract::LANGUAGE_NAMES.iter().any(|(c, _)| *c == code)
+        || pdfcraft_engine::ocr::tesseract::LANGUAGE_CODES.iter().any(|(c, _)| *c == code)
+    {
+        return true;
+    }
+    false
+}
+
 impl OcrDraft {
     /// The recognition settings these choices make.
     pub fn settings(&self) -> OcrSettings {
@@ -110,11 +125,11 @@ impl OcrDraft {
     /// Restore from the preferences JSON (`ocr` object); unknown or malformed values keep the
     /// defaults, like every other restored setting.
     pub fn apply_pref(&mut self, v: &serde_json::Value) {
-        if let Some(l) = v["language"].as_str().filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
-            self.language = l.to_string();
-        }
         if let Some(e) = v["engine"].as_str() {
             self.engine = EngineChoice::parse(e);
+        }
+        if let Some(l) = v["language"].as_str().filter(|l| is_restorable_language(l)) {
+            self.language = l.to_string();
         }
         if let Some(s) = v["strategy"].as_str() {
             self.strategy = parse_strategy(s);
@@ -299,8 +314,8 @@ fn fields_from(d: &OcrDraft, count: usize) -> DialogFields {
     f
 }
 
-/// Writes what the user confirmed in the dialog into the draft; a value the dialog does not hold
-/// leaves the draft's as it is.
+/// Writes what the user confirmed in the dialog into the draft; a missing field leaves the
+/// draft's value as it is (except language, which falls back to an engine-supported code if needed).
 fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
     if let Some(range) = PageRangeOptions::value(fields, "pages") {
         match range.scope {
@@ -315,11 +330,16 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
             _ => {}
         }
     }
-    if let Some(l) = fields.text("language").filter(|l| LANGUAGES.iter().any(|x| x.0 == *l)) {
-        d.language = l.to_string();
-    }
     if let Some(e) = fields.text("engine") {
         d.engine = EngineChoice::parse(e);
+    }
+    let supported = languages_for_engine_cached(d.engine);
+    if let Some(l) = fields.text("language").filter(|l| supported.iter().any(|(c, _)| c == l)) {
+        d.language = l.to_string();
+    } else if !supported.iter().any(|(c, _)| c == &d.language)
+        && let Some((fallback, _)) = supported.first()
+    {
+        d.language = fallback.clone();
     }
     if let Some(s) = fields.text("strategy") {
         d.strategy = parse_strategy(s);
@@ -351,12 +371,37 @@ fn draft_from(d: &mut OcrDraft, fields: &DialogFields, count: usize) {
 
 /// The Recognize Text dialog over `fields`, in a document of `count` pages whose current page is
 /// `current` (1-based): the pages, the settings, the skip options and the output folder, with the
-/// engine notice under them and OK off while the chosen engine cannot run.
+/// engine notice under them and OK off while the chosen engine cannot run or support the language.
 fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> ParamDialog<'_> {
     let engine = EngineChoice::parse(fields.text("engine").unwrap_or_default());
-    let reason = engine_unavailable_text(engine);
+    let selected_lang = fields.text("language").unwrap_or_default().to_string();
+    let all_langs = available_languages_cached();
+    let engine_langs = languages_for_engine_cached(engine);
+    let mut reason = engine_unavailable_text(engine);
+    if reason.is_none() && !selected_lang.is_empty() && !engine_langs.iter().any(|(c, _)| c == &selected_lang) {
+        reason = Some(if all_langs.iter().any(|(c, _)| c == &selected_lang) {
+            tl!("The selected engine does not support this language").to_string()
+        } else {
+            tl!("The selected language is not available").to_string()
+        });
+    }
 
-    let languages = LANGUAGES.iter().map(|(code, name)| ((*code).to_string(), tl!(*name).into())).collect();
+    let lang_ui = crate::i18n::current();
+    let mut languages: Vec<(String, Label)> =
+        all_langs.iter().map(|(code, name)| (code.clone(), crate::i18n::tr(lang_ui, name).to_owned().into())).collect();
+    let selected_missing = !selected_lang.is_empty() && !all_langs.iter().any(|(c, _)| c == &selected_lang);
+    if selected_missing {
+        languages.push((selected_lang.clone(), crate::i18n::fmt(tl!("{code} (unavailable)"), &[("code", &selected_lang)]).into()));
+    }
+    let mut language_row = Param::new("language", tl!("Document language"), ParamKind::choice(languages, None));
+    for (code, _) in &all_langs {
+        if !engine_langs.iter().any(|(c, _)| c == code) {
+            language_row = language_row.disabled_option(code, tl!("The selected engine does not support this language"));
+        }
+    }
+    if selected_missing {
+        language_row = language_row.disabled_option(&selected_lang, tl!("This language is not available on this system"));
+    }
     let engine_names = |choice: EngineChoice| match choice {
         EngineChoice::Auto => tl!("Automatic"),
         EngineChoice::Ocrs => tl!("Built-in"),
@@ -401,7 +446,7 @@ fn recognize_dialog(fields: &mut DialogFields, count: usize, current: usize) -> 
     let params = vec![
         PageRangeOptions::param("pages", tl!("Pages"), count, current, PageRangeChoices::CurrentFromTo),
         Param::section(tl!("Settings")),
-        Param::new("language", tl!("Document language"), ParamKind::choice(languages, None)),
+        language_row,
         engine_row,
         Param::new(
             "strategy",
@@ -533,10 +578,20 @@ impl PdfCraftApp {
         }
         let Some(confirmed) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id).and_then(|d| d.take_ok()) else { return };
         let count = self.active_ids().and_then(|(_, id)| self.session.get(id)).map_or(1, |d| d.info.pages.len().max(1));
-        draft_from(&mut self.ocr_draft, &confirmed.fields, count);
+        self.apply_ocr_dialog_fields(&confirmed.fields, count);
         let answer = self.start_ocr(ctx);
         if let Some(dialog) = self.dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id) {
             dialog.answer_ok(answer.map_err(Into::into));
+        }
+    }
+
+    /// Apply confirmed Recognize Text dialog fields and release any scans set aside for an
+    /// unavailable engine or language when the engine or language changes.
+    fn apply_ocr_dialog_fields(&mut self, fields: &DialogFields, count: usize) {
+        let previous = (self.ocr_draft.engine, self.ocr_draft.language.clone());
+        draft_from(&mut self.ocr_draft, fields, count);
+        if (self.ocr_draft.engine, &self.ocr_draft.language) != (previous.0, &previous.1) {
+            self.ocr_models_loaded();
         }
     }
 
@@ -570,13 +625,24 @@ impl PdfCraftApp {
     /// boxes over it do not count as text, but real page text does, and such a page (a flyer with a
     /// background picture) is left alone, and is judged again only when the document changes. It
     /// is one undoable step, "Recognize text", and is not run again for that page after Undo.
-    /// Without an engine the page waits for one (see [`Self::await_ocr_models`]).
+    /// Without an engine or language support, the page waits for one (see [`Self::await_ocr_models`]).
     pub(crate) fn auto_ocr_scanned_page(&mut self, ctx: &egui::Context) {
         let Some(scan) = self.scan_to_read() else { return };
-        // the engine this run will use, not always the built-in one
+        // Read the probe flag before the cached answers so a probe finishing mid-check cannot
+        // leave us acting on a stale cached miss with `probing == false`.
+        let probing = pdfcraft_engine::ocr::engine_probe_running();
         let mut settings = self.ocr_draft.settings();
         if pdfcraft_engine::ocr::engine_unavailable_reason(settings.engine).is_some() {
-            self.await_ocr_models(&scan);
+            if !probing {
+                self.await_ocr_models(&scan);
+            }
+            return;
+        }
+        let supported = languages_for_engine_cached(settings.engine);
+        if !supported.is_empty() && !supported.iter().any(|(c, _)| c == &settings.language) {
+            if !probing {
+                self.await_ocr_models(&scan);
+            }
             return;
         }
         self.views[scan.view].auto_ocr_tried.insert(scan.page);
@@ -588,10 +654,10 @@ impl PdfCraftApp {
         self.start_ocr_pages(ctx, scan.doc, &[scan.page], settings, true);
     }
 
-    /// Edit found a scan but no engine can read it. The page is set aside until one can (rather
-    /// than judged again every frame), and the web build starts downloading the models, as
-    /// Recognize Text does. After a failed download it doesn't try again by itself: Recognize
-    /// Text does, and the page is read once the models are in.
+    /// Edit found a scan but no available engine can read its language. The page is set aside
+    /// until one can (rather than judged again every frame), and the web build starts downloading
+    /// the models, as Recognize Text does. After a failed download it doesn't try again by itself:
+    /// Recognize Text does, and the page is read once the models are in.
     fn await_ocr_models(&mut self, scan: &ScanToRead) {
         self.views[scan.view].auto_ocr_awaiting_models.insert(scan.page, scan.generation);
         #[cfg(target_arch = "wasm32")]
@@ -601,9 +667,7 @@ impl PdfCraftApp {
         }
     }
 
-    /// The OCR models have just loaded: the scans Edit set aside for want of them may be read.
-    /// Only the web build loads them while running.
-    #[cfg_attr(not(target_arch = "wasm32"), allow(dead_code))]
+    /// The OCR models, engine, or language changed: the scans Edit set aside may be read again.
     pub(crate) fn ocr_models_loaded(&mut self) {
         for view in &mut self.views {
             view.auto_ocr_awaiting_models.clear();
@@ -1746,6 +1810,26 @@ mod tests {
         assert_eq!((explicit.engine, explicit.strategy), (EngineChoice::Auto, MergeStrategy::PrimaryOnly));
     }
 
+    #[test]
+    fn non_english_language_survives_apply_pref_and_unknown_is_ignored() {
+        let mut d = OcrDraft::default();
+        d.apply_pref(&serde_json::json!({ "language": "de" }));
+        assert_eq!(d.language, "de");
+        d.apply_pref(&serde_json::json!({ "language": "not-a-lang" }));
+        assert_eq!(d.language, "de", "unknown language leaves the draft unchanged");
+    }
+
+    #[test]
+    fn draft_from_checks_language_against_selected_engine_and_drops_unavailable() {
+        let mut d = OcrDraft { language: "ar".into(), engine: EngineChoice::Auto, ..Default::default() };
+        let mut fields = DialogFields::default();
+        fields.set("engine", "ocrs".to_string());
+        fields.set("language", "ar".to_string());
+        draft_from(&mut d, &fields, 1);
+        assert_eq!(d.engine, EngineChoice::Ocrs);
+        assert_eq!(d.language, "en", "Built-in ocrs only supports English, not Arabic");
+    }
+
     /// Two inputs of one file name (from different folders, or differing only in case) would
     /// write the same output: the batch stops before anything is read or written.
     #[test]
@@ -1841,5 +1925,28 @@ mod tests {
         assert_eq!(app.session.get(id).unwrap().can_undo(), None, "no invisible layer was written");
         assert!(app.ocr_verify.open, "the review opens, to accept as an editable document");
         assert_eq!(app.ocr_verify.phase, crate::workflows::ocr_verify::Phase::ReviewReady);
+    }
+
+    #[test]
+    fn changing_ocr_engine_or_language_releases_awaiting_scans() {
+        let mut app = app_with(scan());
+        let (vi, doc) = app.active_ids().unwrap();
+        let generation = app.session.get(doc).unwrap().edit_generation();
+        app.views[vi].auto_ocr_awaiting_models.insert(0, generation);
+
+        let mut same = DialogFields::default();
+        same.set("engine", app.ocr_draft.engine.name().to_string());
+        same.set("language", app.ocr_draft.language.clone());
+        app.apply_ocr_dialog_fields(&same, 1);
+        assert!(app.views[vi].auto_ocr_awaiting_models.contains_key(&0), "unchanged engine and language keep waiting");
+
+        let mut changed = DialogFields::default();
+        changed.set("engine", EngineChoice::Ocrs.name().to_string());
+        changed.set("language", "en".to_string());
+        if app.ocr_draft.engine == EngineChoice::Ocrs && app.ocr_draft.language == "en" {
+            changed.set("engine", EngineChoice::Tesseract.name().to_string());
+        }
+        app.apply_ocr_dialog_fields(&changed, 1);
+        assert!(app.views[vi].auto_ocr_awaiting_models.is_empty(), "changing engine or language releases awaiting scans");
     }
 }

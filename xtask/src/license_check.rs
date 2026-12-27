@@ -54,27 +54,20 @@ fn validate(root: &Path) -> Result<()> {
     let docs: Documents = toml::from_str(&text).context("parsing LICENSES.toml")?;
     let attribution = assets::load(root)?;
     let mut problems = check(root, &docs, &attribution);
-    let ocr_source = std::fs::read_to_string(root.join("crates/ocr/src/ocrs.rs")).context("reading OCR model filename constants")?;
-    problems.extend(check_required_ocr_metadata(&ocr_source, &attribution)?);
+    problems.extend(check_required_ocr_metadata(&[craft_ocr::DETECTION_MODEL, craft_ocr::RECOGNITION_MODEL], &attribution)?);
     if !problems.is_empty() {
         bail!("source licensing errors:\n{}", problems.join("\n"));
     }
     Ok(())
 }
 
-/// Read only the two filename constants consumed by the OCR application. Fail closed if their
-/// declaration format changes; do not guess filenames or add a dependency on the OCR engine.
-fn check_required_ocr_metadata(source: &str, attribution: &assets::Manifest) -> Result<Vec<String>> {
+/// Verify that the OCR model filenames compiled into `craft-ocr` are valid and licensed in `ATTRIBUTION.toml`.
+fn check_required_ocr_metadata(model_files: &[&str], attribution: &assets::Manifest) -> Result<Vec<String>> {
     let mut problems = Vec::new();
-    for name in ["DETECTION_MODEL", "RECOGNITION_MODEL"] {
-        let prefix = format!("pub const {name}: &str = \"");
-        let declarations: Vec<_> = source.lines().map(str::trim).filter_map(|line| line.strip_prefix(&prefix)).collect();
-        let file = declarations.first().and_then(|value| value.strip_suffix("\";"));
-        let Some(file) = file.filter(|file| declarations.len() == 1 && safe_path(file) && !file.contains('/')) else {
-            bail!(
-                "OCR constant {name}: expected one literal filename declaration in crates/ocr/src/ocrs.rs; update the source validator if its syntax changed"
-            );
-        };
+    for &file in model_files {
+        if !safe_path(file) || file.contains('/') {
+            bail!("OCR model filename {file:?} from craft-ocr must be a plain filename");
+        }
         let entries: Vec<_> = attribution.fetched.iter().filter(|f| f.file == file).collect();
         if entries.is_empty() {
             problems.push(format!("{file}: required OCR licensing metadata missing from ATTRIBUTION.toml"));
@@ -407,26 +400,26 @@ mod tests {
 
     #[test]
     fn required_ocr_models_cannot_be_missing() {
-        let source = include_str!("../../crates/ocr/src/ocrs.rs");
+        let models = [craft_ocr::DETECTION_MODEL, craft_ocr::RECOGNITION_MODEL];
         let original = assets::load(&assets::root()).unwrap();
         assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 2);
-        assert!(check_required_ocr_metadata(source, &original).unwrap().is_empty());
+        assert!(check_required_ocr_metadata(&models, &original).unwrap().is_empty());
         for model in original.fetched.iter().filter(|f| f.kind == "model") {
             let mut m = assets::load(&assets::root()).unwrap();
             m.fetched.retain(|f| f.file != model.file);
-            assert!(check_required_ocr_metadata(source, &m).unwrap().iter().any(|p| p.contains(&model.file) && p.contains("missing")));
+            assert!(check_required_ocr_metadata(&models, &m).unwrap().iter().any(|p| p.contains(&model.file) && p.contains("missing")));
         }
     }
 
     #[test]
     fn required_ocr_models_cannot_be_misclassified() {
-        let source = include_str!("../../crates/ocr/src/ocrs.rs");
+        let models = [craft_ocr::DETECTION_MODEL, craft_ocr::RECOGNITION_MODEL];
         let original = assets::load(&assets::root()).unwrap();
         assert_eq!(original.fetched.iter().filter(|f| f.kind == "model").count(), 2);
         for model in original.fetched.iter().filter(|f| f.kind == "model") {
             let mut m = assets::load(&assets::root()).unwrap();
             m.fetched.iter_mut().find(|f| f.file == model.file).unwrap().kind = "font".into();
-            assert!(check_required_ocr_metadata(source, &m).unwrap().iter().any(|p| p.contains(&model.file) && p.contains("kind")));
+            assert!(check_required_ocr_metadata(&models, &m).unwrap().iter().any(|p| p.contains(&model.file) && p.contains("kind")));
         }
     }
 
@@ -445,7 +438,7 @@ mod tests {
 
     #[test]
     fn changed_ocr_constant_syntax_fails_closed() {
-        assert!(check_required_ocr_metadata("", &assets::Manifest::default()).is_err());
+        assert!(check_required_ocr_metadata(&["../outside.rten"], &assets::Manifest::default()).is_err());
     }
 
     #[test]
