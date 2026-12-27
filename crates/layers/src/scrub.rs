@@ -78,6 +78,8 @@ struct State<'a> {
     names: &'a Names,
     remove: bool,
     open: Vec<bool>,
+    /// How many of `open` are the layers' own, kept so each operator needn't look through them all.
+    removing: usize,
     carry: Carry,
     edits: Vec<(std::ops::Range<usize>, Vec<u8>)>,
     done: Scrubbed,
@@ -85,7 +87,7 @@ struct State<'a> {
 
 impl State<'_> {
     fn inside(&self) -> bool {
-        self.open.iter().any(|x| *x)
+        self.removing > 0
     }
 
     fn cut(&mut self, op: &Op, with: &[u8]) {
@@ -97,6 +99,7 @@ impl State<'_> {
         let marks = op.name_back(1) == Some(b"OC") && op.name_back(0).is_some_and(|n| self.names.props.contains(n));
         self.open.push(marks);
         if marks {
+            self.removing = self.removing.saturating_add(1);
             self.cut(op, b" ");
             self.done.sections = self.done.sections.saturating_add(1);
         }
@@ -104,6 +107,7 @@ impl State<'_> {
 
     fn section_end(&mut self, op: &Op) {
         if self.open.pop() == Some(true) {
+            self.removing = self.removing.saturating_sub(1);
             self.cut(op, b" ");
         }
     }
@@ -192,7 +196,7 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
     if remove && (parsed.skipped > 0 || ends_with_operands(data, &parsed)) {
         return Err("part of it can't be read, or an operator waits in the next stream for operands it ends with");
     }
-    let mut st = State { names, remove, open: Vec::new(), carry: std::mem::take(carry), edits: Vec::new(), done: Scrubbed::default() };
+    let mut st = State { names, remove, open: Vec::new(), removing: 0, carry: std::mem::take(carry), edits: Vec::new(), done: Scrubbed::default() };
     for op in &parsed.ops {
         match op.op.as_slice() {
             // A begin the reader ignores (no tag name where it takes one) has no end to pair with.
@@ -212,7 +216,7 @@ pub(crate) fn scrub(data: &[u8], names: &Names, remove: bool, carry: &mut Carry)
         }
     }
     *carry = std::mem::take(&mut st.carry);
-    if st.open.iter().any(|x| *x) {
+    if st.inside() {
         return Err("a layer's marked content isn't closed in the same stream");
     }
     if st.edits.is_empty() {

@@ -113,3 +113,10 @@ fn a_large_group_handed_up_again_ends_with_an_error_at_once() {
     assert!(matches!(result, Err(LayerError::Damaged(_))), "{result:?}");
     assert!(started.elapsed() < Duration::from_secs(30));
 }
+
+#[test]
+fn a_section_inside_another_of_the_same_layer_ends_only_itself() {
+    let out = remove_one("/OC /L1 BDC /OC /L1 BDC 0 0 5 5 re f EMC 3 3 5 5 re f EMC 10 10 5 5 re f");
+    assert!(!out.contains("0 0 5 5 re f") && !out.contains("3 3 5 5 re f"), "{out}");
+    assert!(out.contains("10 10 5 5 re f"), "{out}");
+}
