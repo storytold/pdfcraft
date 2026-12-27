@@ -484,16 +484,31 @@ fn resources_inherited_from_the_page_tree_stay_with_what_draws_with_them() {
 }
 
 #[test]
-fn replacement_text_around_a_paint_with_no_path_does_not_stay() {
+fn replacement_text_around_a_paint_with_nothing_to_paint_does_not_stay() {
     let span = "/Span << /ActualText (EMPTYSECRET) >> BDC";
     let words = "BT /F1 14 Tf 30 300 Td (INSIDEWORD) Tj ET";
-    for paint in ["f", "S", "B", "b*", "n f"] {
+    for paint in [
+        "f",
+        "S",
+        "B",
+        "b*",
+        "n f",
+        "30 30 m f",
+        "30 30 m 40 40 m S",
+        "30 30 l f",
+        "30 280 20 20 re n 30 30 m f",
+        "re f",
+        "30 280 20 re f",
+        "30 m 40 40 l f",
+    ] {
         let saved = cut(page_with(&format!("{words} {span} {paint} EMC"), "", &[]));
-        assert!(!contains(&saved, "EMPTYSECRET"), "`{paint}` with no path paints nothing, so its words have nothing to stand for");
+        assert!(!contains(&saved, "EMPTYSECRET"), "`{paint}` paints nothing, so its words have nothing to stand for");
         assert!(contains(&saved, "INSIDEWORD"), "{paint}");
     }
-    let kept = cut(page_with(&format!("{span} 30 280 20 20 re f EMC"), "", &[]));
-    assert!(contains(&kept, "EMPTYSECRET"), "a path that is painted keeps its words");
+    for paint in ["30 280 20 20 re f", "30 30 m 50 50 l S", "1 J 30 30 m 30 30 l S", "1 J 30 30 m h S", "1 J 30 30 m s", "1 J 30 30 m b"] {
+        let kept = cut(page_with(&format!("{span} {paint} EMC"), "", &[]));
+        assert!(contains(&kept, "EMPTYSECRET"), "`{paint}` can paint, so it keeps its words");
+    }
 }
 
 #[test]
@@ -627,6 +642,38 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
     assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
     assert_eq!(report.flattened, 1, "{report:?}");
     assert!(contains(&saved_text(&out), "COMMENTWORD"), "the comment that could be drawn is in the new page");
+}
+
+/// A field or comment outside the area that can't be drawn isn't in the new page anyway, so it
+/// neither leaves out the ones inside nor is reported.
+#[test]
+fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
+    let build = |rect: &str, extra: &str| {
+        let src = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R] /DR << /Font << /Helv 9 0 R >> >> /DA (0 g /Helv 12 Tf) >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>")
+            .stream("", "0 0 1 rg 30 100 40 40 re f")
+            .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
+            .obj(&format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (G) /V <FEFF6B228FCE> /Rect {rect} /F {extra} /DA (0 g /Helv 12 Tf) >>"))
+            .obj("<< /Type /Annot /Subtype /FreeText /Rect [30 200 150 230] /DA (0 g /Helv 12 Tf) /Contents (COMMENTWORD) /F 4 >>")
+            .obj(&format!("<< /Type /Annot /Subtype /FreeText /Rect {rect} /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F {extra} >>"))
+            .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
+            .build();
+        extract_region(&open(src), 0, AREA).unwrap()
+    };
+    // Corners in either order.
+    for rect in ["[300 300 380 330]", "[380 330 300 300]"] {
+        let (out, report) = build(rect, "4");
+        assert_eq!(report.flatten_error, None, "{rect}");
+        let text = saved_text(&out);
+        assert!(contains(&text, "FIELDWORD") && contains(&text, "COMMENTWORD"), "{rect}: what is inside is in the new page");
+    }
+    // Inside the area, or able to reach into it from outside, it is reported.
+    for (rect, flags) in [("[30 300 110 330]", "4"), ("[300 300 380 330]", "20")] {
+        let why = build(rect, flags).1.flatten_error.expect("what is left out is reported");
+        assert!(why.contains("form field") && why.contains("comments"), "{rect} {flags}: {why}");
+    }
 }
 
 #[test]

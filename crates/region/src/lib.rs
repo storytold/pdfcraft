@@ -160,8 +160,9 @@ pub fn extract_region(src: &Document, page: usize, area: [f64; 4]) -> Result<(Do
     }
     let mut report = RegionReport { area: kept, ..RegionReport::default() };
     let mut out = pdfcraft_organize::extract_pages(src, &[page]).map_err(|e| RegionError::Prepare(e.to_string()))?;
-    flatten_and_clean(&mut out, &mut report)?;
     let cut = [kept[0] - TOLERANCE, kept[1] - TOLERANCE, kept[2] + TOLERANCE, kept[3] + TOLERANCE];
+    tidy::hide_outside(&mut out, cut).map_err(RegionError::Prepare)?;
+    flatten_and_clean(&mut out, &mut report)?;
     let (applied, snapshot) = pdfcraft_redact::keep_only(&mut out, 0, cut).map_err(|e| RegionError::Cut(e.to_string()))?;
     report.glyphs = applied.glyphs;
     report.images_changed = applied.images_removed.saturating_add(applied.images_cleared);
@@ -200,8 +201,8 @@ fn unchecked_reason(proof: &pdfcraft_redact::Proof) -> String {
 }
 
 /// Draws the comments, then the form fields, each on its own: one that cannot be drawn leaves out
-/// only its own kind, and `flatten_error` names which.
-fn flatten_parts(out: &mut Document, report: &mut RegionReport) {
+/// only its own kind, and `flatten_error` names which. Returns whether the fields were left out.
+fn flatten_parts(out: &mut Document, report: &mut RegionReport) -> bool {
     let mut left: Vec<String> = Vec::new();
     match pdfcraft_edit::flatten(out, &[0], true, false) {
         Ok(n) => {
@@ -215,18 +216,21 @@ fn flatten_parts(out: &mut Document, report: &mut RegionReport) {
         }
         Err(e) => left.push(format!("the comments could not be drawn, so they are not in the new page: {e}")),
     }
-    match pdfcraft_edit::flatten(out, &[0], false, true) {
+    let fields = pdfcraft_edit::flatten(out, &[0], false, true);
+    let fields_left = fields.is_err();
+    match fields {
         Ok(n) => report.flattened = report.flattened.saturating_add(n),
         Err(e) => left.push(format!("the form fields could not be drawn, so they are not in the new page: {e}")),
     }
     if !left.is_empty() {
         report.flatten_error = Some(left.join("; "));
     }
+    fields_left
 }
 
 /// Draws comments and form fields into the page, then removes them and everything hidden.
 fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<(), RegionError> {
-    flatten_parts(out, report);
+    let fields_reported = flatten_parts(out, report);
     report.annotations_dropped = tidy::annotation_count(out);
     let mut clean = out.clone();
     let widgets = tidy::widget_count(out);
@@ -238,7 +242,12 @@ fn flatten_and_clean(out: &mut Document, report: &mut RegionReport) -> Result<()
             fell_back = true;
             clean = out.clone();
             tidy::hide_widgets(&mut clean).map_err(RegionError::Prepare)?;
-            report.flatten_error.get_or_insert_with(|| e.to_string());
+            // A comment left out as well does not hide that the fields are.
+            report.flatten_error = match report.flatten_error.take() {
+                Some(why) if fields_reported => Some(why),
+                Some(why) => Some(format!("{why}; {e}")),
+                None => Some(e.to_string()),
+            };
             remove_hidden(&mut clean, &REMOVED)
         }
         done => done,

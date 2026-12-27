@@ -61,13 +61,21 @@ fn holds_text(operand: &Object) -> bool {
 /// that is never closed counts as one unless something is painted after it.
 pub(super) fn undrawn_blocks(ops: &[Op]) -> HashSet<usize> {
     let (mut open, mut undrawn) = (Vec::new(), HashSet::new());
-    // Whether a path is under construction: painting none paints nothing.
-    let mut path = false;
+    // Whether there is a current point, and whether the path has a segment: a path that only moves
+    // paints nothing, unless what paints it closes it first. An operator short of numbers draws
+    // nothing.
+    let (mut moved, mut path) = (false, false);
     for op in ops {
         match op.op.as_slice() {
-            b"m" | b"l" | b"c" | b"v" | b"y" | b"re" => path = true,
-            b"n" => path = false,
-            b"S" | b"s" | b"f" | b"F" | b"f*" | b"B" | b"B*" | b"b" | b"b*" if !std::mem::take(&mut path) => {}
+            b"m" => moved |= op.nums::<2>().is_some(),
+            b"l" => path |= moved && op.nums::<2>().is_some(),
+            b"c" => path |= moved && op.nums::<6>().is_some(),
+            b"v" | b"y" => path |= moved && op.nums::<4>().is_some(),
+            b"h" => path |= moved,
+            b"re" if op.nums::<4>().is_some() => (moved, path) = (true, true),
+            b"n" => (moved, path) = (false, false),
+            b"s" | b"b" | b"b*" if !(std::mem::take(&mut path) | std::mem::take(&mut moved)) => {}
+            b"S" | b"f" | b"F" | b"f*" | b"B" | b"B*" if !(std::mem::take(&mut path) & std::mem::take(&mut moved)) => {}
             b"BDC" | b"BMC" => {
                 open.push(op.span.start);
                 undrawn.insert(op.span.start);

@@ -68,7 +68,7 @@ pub fn with_field_appearances_cached(doc: &Document, cache: &mut FieldAppearance
                 None => {
                     let drawn = match f.kind {
                         FieldKind::CheckBox | FieldKind::Radio => (appearance::button_state_shown(doc, &f, w, state.as_deref() != Some("Off")), None),
-                        FieldKind::PushButton => (appearance::push_button_shown(doc, &f, w), None),
+                        FieldKind::PushButton => appearance::push_button_shown(doc, &f, w),
                         _ => appearance::field_appearance_drawn(doc, &f, w, &f.value, true),
                     };
                     cache.insert(w.obj, inputs, &drawn.0, drawn.1);

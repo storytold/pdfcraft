@@ -3647,6 +3647,23 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
     assert_eq!((sig.signed, sig.status, sig.modification.clone()), (true, SignatureStatus::Valid, sign::Modification::None));
 }
 
+/// A field whose own appearance PdfCraft already drew with `?` keeps the mark along with it.
+#[test]
+fn the_first_signature_keeps_the_mark_of_an_appearance_it_keeps() {
+    let p12 = std::fs::read(concat!(env!("CARGO_MANIFEST_DIR"), "/../sign/tests/data/ec-p256.p12")).unwrap();
+    let digital_id = sign::pkcs12::open(&p12, "test").unwrap();
+    let city = pdfcraft_cos::ObjRef::new(6, 0);
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(need_appearances_form())).unwrap();
+    cos.update_dict(city, |w| pdfcraft_fonts::set_undrawn_mark(w, Some('\u{7b7e}'))).unwrap();
+    let marked = Arc::new(pdfcraft_cos::write_incremental(&cos, &pdfcraft_cos::SaveOptions::default()).unwrap());
+    let mut s = Session::new().with_clock(|| 1_800_000_000);
+    let id = s.open("form.pdf", None, marked, None).unwrap();
+    let signed = s.sign(id, &digital_id, SignOptions { rect: None, ..SignOptions::default() }).unwrap();
+    let doc = pdfcraft_cos::Document::open(signed).unwrap();
+    assert!(normal_appearance(&doc, 6).contains("(Brno r) Tj"), "city keeps its own appearance");
+    assert_eq!(doc.get(city).as_dict().and_then(pdfcraft_fonts::undrawn_mark), Some('\u{7b7e}'));
+}
+
 /// A later signature draws nothing and leaves the flag: either would be a change to what the
 /// first signature covers.
 #[test]
@@ -18628,18 +18645,20 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
 }
 
 #[test]
-fn an_area_reports_a_field_value_its_font_cannot_draw() {
-    let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
-    let bytes = pdf_of_objects(&[
+fn an_area_reports_a_field_value_or_button_caption_its_font_cannot_draw() {
+    for field in ["/FT /Tx /T (name) /V <FEFF6B22>", "/FT /Btn /Ff 65536 /T (go) /MK << /CA <FEFF6B22> >>"] {
+        let content = "BT /F1 12 Tf 10 80 Td (PAGETEXT) Tj ET";
+        let bytes = pdf_of_objects(&[
         b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (0 g /Helv 12 Tf) /DR << /Font << /Helv 6 0 R >> >> /NeedAppearances true >> >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 100] /Contents 4 0 R /Resources << /Font << /F1 6 0 R >> >> /Annots [5 0 R] >>".to_vec(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()).into_bytes(),
-        b"<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V <FEFF6B22> /Rect [10 10 150 40] /F 4 /DA (0 g /Helv 12 Tf) >>".to_vec(),
+        format!("<< /Type /Annot /Subtype /Widget {field} /Rect [10 10 150 40] /F 4 /DA (0 g /Helv 12 Tf) >>").into_bytes(),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".to_vec(),
     ]);
-    let mut s = Session::new();
-    let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
-    let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
-    assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{report:?}");
+        let mut s = Session::new();
+        let id = s.open("field.pdf", None, Arc::new(bytes), None).unwrap();
+        let (_, report) = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap();
+        assert!(report.flatten_error.as_ref().is_some_and(|e| e.contains("U+6B22")), "{field}: {report:?}");
+    }
 }

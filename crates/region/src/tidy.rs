@@ -5,7 +5,7 @@
 
 //! The page and catalog entries that name anything but the kept area.
 
-use pdfcraft_cos::{Document, Object};
+use pdfcraft_cos::{Dict, Document, Object};
 
 /// The only page keys the one-page file keeps. Anything else may point at other pages or content
 /// (`/DPart`, `/VP`, `/PresSteps`, `/AA`, `/B`, `/Annots`, thumbnails and so on).
@@ -71,24 +71,43 @@ pub(crate) fn widget_count(doc: &Document) -> usize {
 
 /// Mark every form field widget on the page hidden (ISO 32000-2 §12.5.3).
 pub(crate) fn hide_widgets(doc: &mut Document) -> Result<(), String> {
+    hide(doc, |doc, d| d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")))
+}
+
+/// Mark hidden every comment and form field whose `/Rect` lies wholly outside `area`: it is not in
+/// the new page, so one that cannot be drawn must not leave out those that are. One that keeps its
+/// size or direction when the page is zoomed or turned (`/F` bits 8 and 16) can reach past its
+/// `/Rect`, and stays.
+pub(crate) fn hide_outside(doc: &mut Document, area: [f64; 4]) -> Result<(), String> {
+    hide(doc, |doc, d| {
+        let flags = d.get(b"F").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
+        let rect = d.get(b"Rect").map(|r| doc.resolve(r));
+        let sides: Option<Vec<f64>> = rect.as_ref().and_then(|r| r.as_array()).and_then(|r| r.iter().map(|v| doc.resolve(v).as_f64()).collect());
+        let Some(&[a, b, c, e]) = sides.as_deref() else { return false };
+        flags & (8 | 16) == 0 && (a.max(c) < area[0] || a.min(c) > area[2] || b.max(e) < area[1] || b.min(e) > area[3])
+    })
+}
+
+/// Mark every annotation `pick` chooses on the page hidden.
+fn hide(doc: &mut Document, pick: impl Fn(&Document, &Dict) -> bool) -> Result<(), String> {
     let page = pdfcraft_model::page_at(doc, 0).ok_or("the new document has no page")?;
     let entries = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     let mut kept = Vec::with_capacity(entries.len());
     for entry in entries {
-        let mut widget = match doc.resolve(&entry).as_dict() {
-            Some(d) if d.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Widget")) => d.clone(),
+        let mut hidden = match doc.resolve(&entry).as_dict() {
+            Some(d) if pick(doc, d) => d.clone(),
             _ => {
                 kept.push(entry);
                 continue;
             }
         };
-        widget.set(b"F".to_vec(), Object::Int(2));
+        hidden.set(b"F".to_vec(), Object::Int(2));
         match entry.as_ref() {
             Some(r) => {
-                doc.update_dict(r, |d| *d = widget).map_err(|e| e.to_string())?;
+                doc.update_dict(r, |d| *d = hidden).map_err(|e| e.to_string())?;
                 kept.push(entry);
             }
-            None => kept.push(Object::Dict(widget)),
+            None => kept.push(Object::Dict(hidden)),
         }
     }
     doc.update_dict(page.obj, |d| d.set(b"Annots".to_vec(), Object::Array(kept))).map_err(|e| e.to_string())
@@ -100,7 +119,7 @@ pub(crate) fn frame_page(doc: &mut Document, area: [f64; 4]) -> Result<(), Strin
     doc.update_dict(page.obj, |d| {
         d.set(b"MediaBox".to_vec(), crate::rect_object(area));
         d.set(b"CropBox".to_vec(), crate::rect_object(area));
-        let extra: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.as_slice().to_vec()).filter(|k| !PAGE_KEEP.contains(&k.as_slice())).collect();
+        let extra: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.to_vec()).filter(|k| !PAGE_KEEP.contains(&k.as_slice())).collect();
         for k in extra {
             d.remove(k.as_slice());
         }
