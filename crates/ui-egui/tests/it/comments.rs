@@ -2502,6 +2502,35 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
     assert_eq!(note(&h).as_deref(), Some("B's draft"), "the draft on the earlier reply is kept");
 }
 
+/// Deleting a reply takes its answers along, so the replies after them move up more than one place. An editor left open
+/// on one of those stays on it, and Save changes that reply only.
+#[test]
+fn a_reply_editor_stays_on_its_reply_when_an_answered_reply_is_deleted() {
+    // Reply B answers reply A here.
+    let nested = String::from_utf8(THREE_REPLIES.to_vec()).unwrap().replace("(b) /IRT 4 0 R", "(b) /IRT 5 0 R");
+    let nested = nested.replace(" 7 0 R] >>", " 7 0 R 8 0 R] >>").replace(
+        "trailer",
+        "8 0 obj << /Type /Annot /Subtype /Text /Rect [20 140 40 160] /NM (d) /IRT 4 0 R /T (Fay) /Contents (Reply D) >> endobj\ntrailer",
+    );
+    let mut h = harness_with_bytes(nested.into_bytes(), |app| {
+        app.set_option(&egui::Context::default(), "panel", "comments").unwrap();
+        app.views[0].session.comments.select_only((0, 0));
+    });
+    let texts = |h: &Harness<'static, PdfCraftApp>| -> Vec<String> { comments(h).iter().filter_map(|a| a.contents.clone()).collect() };
+    assert_eq!(texts(&h), ["The comment", "Reply A", "Reply B", "Reply C", "Reply D"]);
+
+    draft_reply(&mut h, "Reply C", "C, reworded");
+    reply_options(&h, "Reply A").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["The comment", "Reply C", "Reply D"], "A took B along");
+    assert_eq!(note(&h).as_deref(), Some("C, reworded"), "the editor stays open");
+    h.query_all_by_label("Save").rfind(|n| !n.accesskit_node().is_disabled()).expect("the editor's Save").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["The comment", "C, reworded", "Reply D"]);
+}
+
 // Contributor-original PDF. Page 1: an unnamed comment with a reply and a reply to that reply,
 // a Replace Text strikeout with its grouped caret, and a hidden status whose comment no page
 // lists. Page 2: an `/IRT` to the annotation itself, to an annotation no page lists (object 11),

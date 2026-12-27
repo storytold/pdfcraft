@@ -169,6 +169,39 @@ fn a_kept_comment_is_found_where_a_delete_moved_it() {
     assert_eq!(view.panel.editing, None, "the editor closes with the reply it was open on");
 }
 
+/// The Comments panel names an open editor by its place in the thread. After a deletion it is still on the reply it was
+/// opened on, however many replies went from before it, and closes when that reply went too.
+#[test]
+fn an_open_reply_editor_follows_its_reply_when_others_are_deleted() {
+    let note = || Some((0, 0));
+    let before = [
+        listed(0, 0, "note", None),
+        listed(0, 1, "A", note()),
+        listed(0, 2, "to A", Some((0, 1))),
+        listed(0, 3, "B", note()),
+        listed(0, 4, "C", note()),
+        listed(0, 5, "last", None),
+    ];
+    let left = |texts: &[&str]| {
+        let kept = before.iter().filter(|a| texts.contains(&a.contents.as_deref().unwrap_or_default()));
+        kept.enumerate().map(|(i, a)| listed(0, i, a.contents.as_deref().unwrap_or_default(), a.parent.map(|_| (0, 0)))).collect::<Vec<_>>()
+    };
+    let thread = |i| ThreadId(bridge::id_of(0, i).0);
+    let editor_after = |gone: &[(usize, usize)], texts: &[&str], thread_at: usize, message: usize| {
+        let mut view = CommentView::from_info(&DocInfo { annotations: before.to_vec(), ..Default::default() });
+        view.panel.editing = Some((thread(thread_at), message, "typed".into()));
+        view.annotation_deleted(&before, &DocInfo { annotations: left(texts), ..Default::default() }, gone);
+        view.panel.editing.map(|(thread, message, _)| (thread, message))
+    };
+    let answered = ["note", "B", "C", "last"];
+    assert_eq!(editor_after(&[(0, 1)], &answered, 0, 3), Some((thread(0), 1)), "B, after A and its answer went");
+    assert_eq!(editor_after(&[(0, 1)], &answered, 0, 2), None, "the answer went with A");
+    assert_eq!(editor_after(&[(0, 1), (0, 3)], &["note", "C", "last"], 0, 4), Some((thread(0), 1)), "C, after a batch");
+    assert_eq!(editor_after(&[(0, 4), (0, 5)], &["note", "A", "to A", "B"], 0, 3), Some((thread(0), 3)), "B, before those that went");
+    assert_eq!(editor_after(&[(0, 1), (0, 3)], &["note", "C", "last"], 5, 0), Some((thread(2), 0)), "another comment");
+    assert_eq!(editor_after(&[(0, 0)], &["last"], 0, 3), None, "the whole thread went");
+}
+
 use pdfcraft_render::TextGlyph;
 
 /// One glyph per character, `w` points wide, on a line of `em`-point text whose baseline is at `y`, drawn

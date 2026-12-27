@@ -376,11 +376,10 @@ impl CommentView {
             .into_iter()
             .filter_map(|id| moved(bridge::key_of(id)).map(|(p, i)| bridge::id_of(p, i)))
             .collect();
-        let editing = self
-            .panel
-            .editing
-            .take()
-            .and_then(|(thread, message, text)| moved(bridge::thread_key(thread)).map(|(p, i)| (bridge::thread_id(p, i), message, text)));
+        let editing = self.panel.editing.take().and_then(|(thread, message, text)| {
+            let ((p, i), message) = message_after(before, after, bridge::thread_key(thread), message, moved)?;
+            Some((bridge::thread_id(p, i), message, text))
+        });
         // What is typed in a pop-up, and a window being dragged or resized, follow theirs too.
         let drafts: HashMap<(usize, usize), NoteDrafts> =
             std::mem::take(&mut self.popup_drafts).into_iter().filter_map(|(key, d)| moved(key).map(|key| (key, d))).collect();
@@ -434,6 +433,36 @@ impl CommentView {
         self.popup_drafts.retain(|&(p, i), _| kept(p, i));
         self.popup_ids.retain(|&(p, i), _| kept(p, i));
     }
+}
+
+/// The replies the Comments panel shows under each comment, in its order: at any depth, without status changes and
+/// group members.
+pub(crate) fn replies_by_comment(annotations: &[Annotation]) -> HashMap<(usize, usize), Vec<&Annotation>> {
+    let tops = pdfcraft_render::thread_tops(annotations);
+    let mut replies: HashMap<(usize, usize), Vec<&Annotation>> = HashMap::new();
+    for a in annotations.iter().filter(|a| !a.is_group_member() && a.state.is_none()) {
+        if let Some(parent) = a.parent {
+            replies.entry(tops.get(&(a.page, a.index)).copied().unwrap_or(parent)).or_default().push(a);
+        }
+    }
+    replies
+}
+
+/// Where message `message` of the thread of the comment at `top` is after a deletion: its comment and its number there
+/// (0 is the comment itself, then its replies). `moved` says where an annotation went.
+fn message_after(
+    before: &[Annotation],
+    after: &[Annotation],
+    top: (usize, usize),
+    message: usize,
+    moved: impl Fn((usize, usize)) -> Option<(usize, usize)>,
+) -> Option<((usize, usize), usize)> {
+    let new_top = moved(top)?;
+    let Some(reply) = message.checked_sub(1) else { return Some((new_top, 0)) };
+    let was = *replies_by_comment(before).get(&top)?.get(reply)?;
+    let now = moved((was.page, was.index))?;
+    let place = replies_by_comment(after).get(&new_top)?.iter().position(|a| (a.page, a.index) == now)?;
+    Some((new_top, place + 1))
 }
 
 /// Where the annotation at `keep` is once those at `gone` were deleted, or `None` when it went

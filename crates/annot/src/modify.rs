@@ -1786,6 +1786,7 @@ pub fn erase_ink(doc: &mut Document, page: usize, index: usize, path: &[[f64; 2]
 
 /// [`erase_ink`] for one pass over several drawings. Those with nothing left are deleted together
 /// at the end ([`delete_annotations`]), so none of the indexes given moves before it is read.
+/// An error can leave `doc` partly erased: run this on a copy, as the engine does.
 pub fn erase_inks(doc: &mut Document, drawings: &[InkErasure], meta: &Meta) -> Result<(), AnnotError> {
     let mut emptied = Vec::new();
     for e in drawings {
