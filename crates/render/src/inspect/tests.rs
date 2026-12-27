@@ -1270,7 +1270,7 @@ fn fonts_used_only_inside_form_xobjects_are_listed() {
 }
 
 /// A form can name the resources its page inherits. The page's own `/F` hides theirs on the page,
-/// not in the form, so both fonts are listed.
+/// not in the form, so both fonts are listed. The form's font gives its name by reference.
 #[test]
 fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
     let font = |name: &str| format!("<< /Type /Font /Subtype /TrueType /BaseFont /{name} >>");
@@ -1281,7 +1281,8 @@ fn a_form_that_shares_the_inherited_resources_has_its_font_listed() {
         "<< /Font << /F 7 0 R >> >>".into(),
         "<< /Subtype /Form /BBox [0 0 9 9] /Resources 4 0 R /Length 0 >>\nstream\n\nendstream".into(),
         font("PageSans"),
-        font("FormSans"),
+        "<< /Type /Font /Subtype /TrueType /BaseFont 8 0 R >>".into(),
+        "/FormSans".into(),
     ]);
     let eager = Document::load_mem(&bytes).expect("loads");
     let lazy = LazyStructure::new(Arc::new(bytes), None).expect("opens");

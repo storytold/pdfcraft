@@ -1210,7 +1210,7 @@ fn properties_reads_the_fonts_when_their_tab_is_shown() {
         .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
         .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
         .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
-        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /FormSans >>")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+FormSans >>")
         .build();
     let mut h = harness();
     let ctx = h.ctx.clone();
@@ -1227,6 +1227,7 @@ fn properties_reads_the_fonts_when_their_tab_is_shown() {
     h.run_steps(3);
     assert_eq!(fonts(&h), 1);
     assert!(h.query_all_by_label_contains("FormSans").next().is_some(), "the tab shows the fonts it read");
+    assert!(h.query_all_by_label_contains("Not embedded").next().is_some(), "a subset name alone doesn't make it embedded");
     assert_eq!(properties_text(&h, "title").as_deref(), Some("Draft title"));
 }
 

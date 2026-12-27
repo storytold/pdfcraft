@@ -550,7 +550,7 @@ fn font_rows(doc: &Document) -> Vec<PropertyRow> {
             if let Some(e) = &f.encoding {
                 detail.push_str(&format!(" · {e}"));
             }
-            detail.push_str(if f.subset {
+            detail.push_str(if f.subset && f.embedded {
                 " · Embedded subset"
             } else if f.embedded {
                 " · Embedded"

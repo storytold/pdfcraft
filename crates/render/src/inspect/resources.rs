@@ -362,12 +362,7 @@ impl<'a> Inspector<'a> {
 
     /// Add font `f` to `out`, once per name, type and embedding.
     fn list_font(&self, f: &'a Dictionary, seen: &mut HashSet<FontKey>, out: &mut Vec<FontInfo>) {
-        let base = f
-            .get(b"BaseFont")
-            .ok()
-            .and_then(|o| o.as_name().ok())
-            .map(|n| String::from_utf8_lossy(n).into_owned())
-            .unwrap_or_else(|| "(unnamed)".into());
+        let base = self.name(f, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
         let kind = self.name(f, b"Subtype").unwrap_or_default();
         let encoding = match f.get(b"Encoding").map(|o| self.resolve(o)) {
             Ok(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
