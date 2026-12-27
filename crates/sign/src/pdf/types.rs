@@ -232,6 +232,7 @@ pub const WORDINGS: &[&str] = &[
     "The document has been altered since this signature was applied in ways it does not permit ({}).",
     // Who signed, and when.
     "The signer's certificate was not valid at the time of signing.",
+    "The signing time could not be read, so the signer's certificate could not be checked against it.",
     "The signer's certificate does not allow digital signatures (its key usage has neither digital signature nor non-repudiation).",
     "The signer's certificate is not issued for signing documents (its extended key usage has no document-signing purpose).",
     "The signer's certificate has critical extensions PdfCraft does not recognize ({}).",
