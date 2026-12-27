@@ -107,13 +107,15 @@ fn inserted_catalog_attachments_follow_native_undo_redo() {
     let unicode = "合规审查.txt";
     let be: Vec<u8> = [0xfe, 0xff].into_iter().chain(unicode.encode_utf16().flat_map(u16::to_be_bytes)).collect();
     let le: Vec<u8> = [0xff, 0xfe].into_iter().chain(unicode.encode_utf16().flat_map(u16::to_le_bytes)).collect();
-    for key in [b"vendor-compliance.txt".to_vec(), be, le] {
+    for key in [b"vendor-compliance.txt".to_vec(), b"vendor-compliance.pdf".to_vec(), be, le] {
         // Check raw keys to preserve the incoming encoding, including LE files
         // whose labels PdfString::to_text does not currently decode.
         let mut renamed = key.clone();
         match key.get(..2) {
             Some([0xfe, 0xff]) => renamed.extend(" (2)".encode_utf16().flat_map(u16::to_be_bytes)),
             Some([0xff, 0xfe]) => renamed.extend(" (2)".encode_utf16().flat_map(u16::to_le_bytes)),
+            // A PDF's number goes before the extension, so the Attachments panel still offers Open.
+            _ if key.ends_with(b".pdf") => renamed = b"vendor-compliance (2).pdf".to_vec(),
             _ => renamed.extend_from_slice(b" (2)"),
         }
         for indirect in [false, true] {
