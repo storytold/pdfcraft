@@ -573,7 +573,7 @@ fn use_references_that_expand_to_billions_of_elements_are_refused_quickly() {
     // Refusing is a walk of the XML, not of what it expands to: each of the 136 elements is sized
     // once and every other reference to it is answered from what was kept. Counting the work
     // asks the same of the walk as a time limit did, without failing on a busy machine.
-    assert!(asked <= 600, "{asked} sizes asked for 136 elements");
+    assert!(asked <= 140, "{asked} sizes asked for 136 elements");
     let err = import(text.as_bytes()).unwrap_err();
     assert!(matches!(err, SvgImportError::Svg(ref m) if m.contains("expands")), "{err:?}");
 }

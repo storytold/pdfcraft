@@ -161,17 +161,43 @@ fn growing_text_or_boxes_elsewhere_do_not_make_a_relative_radius_endless() {
     accepted("a box growing in a sibling", &format!(r#"{}<svg width="900%"/>"#, circles("50%")));
     refused("text growing in what a use copies", &format!(r##"<g id="t">{}</g><use href="#t" font-size="900%"/>"##, circles("1em")));
     refused("a box growing in what a use copies", &format!(r##"<g id="t">{}</g><use href="#t" width="900%"/>"##, circles("50%")));
+    let marker = format!(r##"<marker id="m">{}</marker><svg width="900%"><path d="M0 0L1 1" marker-end="url(#m)"/></svg>"##, circles("50%"));
+    refused("a box growing around what a marker is drawn for", &marker);
+    let pattern = format!(r##"<pattern id="p">{}</pattern><svg width="900%"><rect width="1" height="1" fill="url(#p)"/></svg>"##, circles("50%"));
+    refused("a box growing around what a pattern fills", &pattern);
+    let symbol = format!(r##"<symbol id="s">{}</symbol><use href="#s" width="900%"/>"##, circles("50%"));
+    refused("a box growing on the use of a symbol", &symbol);
+    let sheet = format!(r##"<style>g{{font-size:900%}}</style><g>{}</g>"##, circles("1em"));
+    refused("text growing by a rule", &sheet);
 }
 
 #[test]
-fn selectors_are_bounded_by_the_parts_they_join_before_they_are_parsed() {
+fn selectors_are_bounded_by_the_parts_they_join() {
     let chain = |n: usize, join: &str| format!("<style>{}z{{fill:red}}</style>", "g".to_owned() + &format!("{join}g").repeat(n));
-    for join in ["+", ">", " ", " + ", "~"] {
+    for join in ["+", ">", " ", " + ", " > "] {
         let long = checked(&chain(1_000, join));
         assert!(matches!(&long, Err(why) if why.contains("selector")), "{join:?}: {long:?}");
         accepted(&format!("a short chain joined by {join:?}"), &chain(20, join));
     }
-    accepted("long quoted text and a long comment", &format!(r#"<style>a{{d:path("{}")}} /* {} */</style>"#, "M0 0 ".repeat(500), "w ".repeat(500)));
+    // `simplecss` skips what it cannot read; the count is of what it kept.
+    let long = chain(1_000, "+");
+    let skipped = ["a'{}", "a[{}", "/*,*/", "a\\{}"];
+    for skip in skipped {
+        let sheet = long.replace("<style>", &format!("<style>{skip} "));
+        let done = checked(&sheet);
+        assert!(matches!(&done, Err(why) if why.contains("selector")), "{skip:?}: {done:?}");
+    }
+    let split = "g+".repeat(40) + "/*,*/" + &"g+".repeat(40) + "g";
+    let done = checked(&format!("<style>{split}{{fill:red}}</style>"));
+    assert!(matches!(&done, Err(why) if why.contains("selector")), "a comment between parts: {done:?}");
+    let split = "g+".repeat(40) + "[a=\",\"]+" + &"g+".repeat(40) + "g";
+    let done = checked(&format!("<style>{split}{{fill:red}}</style>"));
+    assert!(matches!(&done, Err(why) if why.contains("selector")), "a comma in a value between parts: {done:?}");
+    accepted("a list of many selectors", &format!("<style>{}z{{fill:red}}</style>", "a b,".repeat(500)));
+    accepted(
+        "long values",
+        &format!(r#"<style>a{{d:path("{}");stroke-dasharray:{}}} /* {} */</style>"#, "M0 0 ".repeat(500), "1 ".repeat(500), "w ".repeat(500)),
+    );
 }
 
 #[test]

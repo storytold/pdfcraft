@@ -98,9 +98,6 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
     let mut sheet = StyleSheet::new();
     for style in xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "style") {
         let text = style.text().unwrap_or("");
-        if selector_parts(text) > MAX_SELECTOR_PARTS {
-            return Err("its stylesheets take too much work to read: a selector joins too many parts");
-        }
         // Each sheet sorts all the rules again, and every selector of a comma list gets a copy of
         // the declarations. The parser cannot be stopped, so the steps are taken before it runs.
         let copies = count(text, ',').saturating_mul(count(text, ':')).saturating_mul(4);
@@ -108,6 +105,10 @@ pub(super) fn read<'a>(xml: &'a Document<'_>) -> Result<Facts<'a>, &'static str>
             return Err("its stylesheets take too much work to read: a sheet expands to too many copies of its rules");
         }
         sheet.parse_more(text);
+    }
+    // Measured on what `simplecss` kept, so what it skipped over cannot be miscounted.
+    if sheet.rules.iter().any(|rule| selector_parts(&rule.selector) > MAX_SELECTOR_PARTS) {
+        return Err("its stylesheets take too much work to read: a selector joins too many parts");
     }
     // A `tref` looks through the whole file for its target and copies the text in that.
     let text = xml.descendants().filter(Node::is_text).fold(0u64, |n, t| n.saturating_add(len(t.text().unwrap_or("").len())));
@@ -207,26 +208,34 @@ impl<'a> Facts<'a> {
     }
 
     /// For each element, whether the font size and the box a relative radius is a share of can
-    /// be more than `base`: when its own or an ancestor's is. What a `use` expands to takes them
-    /// from the `use`, so inside a target any `use` that grows counts.
+    /// be more than `base`: when its own or an ancestor's is. What a `use` expands to takes the
+    /// font size from the `use`, and what a marker, pattern, clip path, mask or filter holds takes
+    /// the box from what refers to it, so inside a target any referrer that grows counts.
     fn growth(&self, xml: &Document<'a>) -> HashMap<NodeId, (bool, bool)> {
-        let uses = xml.descendants().filter(|n| n.is_element() && n.tag_name().name() == "use");
-        let targets: HashSet<NodeId> =
-            uses.filter_map(|n| self.own.get(&n.id())).flat_map(|o| &o.hrefs).filter_map(|id| self.by_id.get(id)).flatten().copied().collect();
-        // Per element: text grows, box grows, inside a target.
-        let mut state: HashMap<NodeId, (bool, bool, bool)> = HashMap::new();
-        let (mut use_text, mut use_box) = (false, false);
+        let targets = |only_uses: bool| -> HashSet<NodeId> {
+            let from = xml.descendants().filter(|n| n.is_element() && (!only_uses || n.tag_name().name() == "use"));
+            let ids = from.filter_map(|n| self.own.get(&n.id())).flat_map(|o| o.hrefs.iter().copied().chain(o.refs.iter().map(|r| r.1)));
+            ids.filter_map(|id| self.by_id.get(id)).flatten().copied().collect()
+        };
+        let (of_uses, of_all) = (targets(true), targets(false));
+        // Per element: text grows, box grows, inside what a `use` copies, inside any target.
+        let mut state: HashMap<NodeId, [bool; 4]> = HashMap::new();
+        let (mut use_text, mut refer_box) = (false, false);
         for node in xml.descendants().filter(Node::is_element) {
             let above = node.parent().and_then(|p| state.get(&p.id())).copied().unwrap_or_default();
             let own = self.own.get(&node.id());
-            let text = above.0 || own.is_some_and(|o| o.text_grows);
-            let boxed = above.1 || own.is_some_and(|o| o.box_grows);
+            let text = above[0] || own.is_some_and(|o| o.text_grows);
+            let boxed = above[1] || own.is_some_and(|o| o.box_grows);
             if node.tag_name().name() == "use" {
-                (use_text, use_box) = (use_text || text, use_box || boxed);
+                use_text |= text;
             }
-            state.insert(node.id(), (text, boxed, above.2 || targets.contains(&node.id())));
+            if own.is_some_and(|o| !o.hrefs.is_empty() || !o.refs.is_empty()) {
+                refer_box |= boxed;
+            }
+            state.insert(node.id(), [text, boxed, above[2] || of_uses.contains(&node.id()), above[3] || of_all.contains(&node.id())]);
         }
-        state.into_iter().map(|(id, (t, b, inside))| (id, (t || (inside && use_text), b || (inside && use_box)))).collect()
+        let seen = |[text, boxed, in_use, in_any]: [bool; 4]| (text || (in_use && use_text), boxed || (in_any && refer_box));
+        state.into_iter().map(|(id, flags)| (id, seen(flags))).collect()
     }
 
     /// Take in the lengths of `value`, which a radius may be a share of. True if one is more than
@@ -305,43 +314,21 @@ fn arc_vertices(r: f64) -> u64 {
     if r.is_finite() { ((12.0 * r).powf(1.0 / 6.0) as u64).saturating_add(4) } else { u64::MAX }
 }
 
-/// The most compound selectors joined by combinators (white space, `+`, `>`, `~`) in one selector
-/// of `css`, counting anything between separators that could be one.
-fn selector_parts(css: &str) -> usize {
-    let (mut most, mut parts, mut inside) = (0, 0, false);
-    let mut chars = css.chars().peekable();
-    while let Some(c) = chars.next() {
-        match c {
-            '/' if chars.peek() == Some(&'*') => {
-                let mut last = ' ';
-                for d in chars.by_ref() {
-                    if last == '*' && d == '/' {
-                        break;
-                    }
-                    last = d;
-                }
-                inside = false;
-            }
-            '\\' => {
-                chars.next();
-                if !inside {
-                    (parts, inside) = (parts + 1, true);
-                }
-            }
-            '"' | '\'' => {
-                chars.by_ref().find(|d| *d == c);
-                if !inside {
-                    (parts, inside) = (parts + 1, true);
-                }
-            }
-            ',' | '{' | '}' | ';' => (parts, inside) = (0, false),
-            c if c.is_whitespace() || matches!(c, '+' | '>' | '~') => inside = false,
-            _ if !inside => (parts, inside) = (parts + 1, true),
-            _ => {}
+/// How many compound selectors `selector` joins, or more than that if it is longer than the
+/// first `MAX_SELECTOR_PARTS + 1`. Its text has one space for each join, and more for the spaces
+/// of attribute values.
+fn selector_parts(selector: &simplecss::Selector<'_>) -> usize {
+    struct Spaces(usize);
+    impl std::fmt::Write for Spaces {
+        fn write_str(&mut self, text: &str) -> std::fmt::Result {
+            self.0 = self.0.saturating_add(text.matches(' ').count());
+            if self.0 > MAX_SELECTOR_PARTS { Err(std::fmt::Error) } else { Ok(()) }
         }
-        most = most.max(parts);
     }
-    most
+    let mut spaces = Spaces(0);
+    // An error is only the count passing the limit.
+    let _ = std::fmt::write(&mut spaces, format_args!("{selector}"));
+    spaces.0 + 1
 }
 
 fn len(n: usize) -> u64 {
