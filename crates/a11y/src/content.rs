@@ -17,6 +17,8 @@ pub(crate) struct Scan {
     pub has_text: bool,
     /// Some text has no language from a marked-content property list around it.
     pub unlabelled_text: bool,
+    /// Some text outside every tagged or artifact sequence has no language from a property list.
+    pub loose_unlabelled: bool,
     pub has_images: bool,
     /// Some page paints something: text, a path, a shading or an image.
     pub painted: bool,
@@ -177,6 +179,7 @@ impl Walk<'_> {
                     self.scan.painted = true;
                     untagged += usize::from(!inside);
                     self.scan.unlabelled_text |= !within.lang && !within.artifact;
+                    self.scan.loose_unlabelled |= !within.lang && !within.covered();
                     if let Some(m) = within.mcid {
                         let seen = self.scan.mcid_text.entry(self.page).or_default().entry(m).or_default();
                         seen.text = true;
@@ -378,6 +381,11 @@ const MULTIMEDIA: &[&[u8]] = &[b"Screen", b"Movie", b"Sound", b"RichMedia", b"3D
 
 fn subtype_name(d: &Dict) -> String {
     String::from_utf8_lossy(d.name(b"Subtype").unwrap_or(b"Unknown")).into_owned()
+}
+
+/// Whether `d` has `key` with a value: absent and null are the same.
+pub(crate) fn present(doc: &Document, d: &Dict, key: &[u8]) -> bool {
+    d.get(key).is_some_and(|o| !matches!(*doc.resolve(o), Object::Null))
 }
 
 /// An annotation's rectangle is already in page user space. Ignore missing, malformed and

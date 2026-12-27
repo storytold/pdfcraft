@@ -608,6 +608,7 @@ pub const WORDINGS: &[&str] = &[
     "DisplayDocTitle isn't true: the window shows the file name",
     "MarkInfo Suspects is true: the tags are marked as unreliable",
     "The document sets no language (Lang), and neither do its tags",
+    "Some text outside the structure tree has no language (Lang)",
     "The bookmarks have no language: the document sets none (Lang)",
     "The metadata has no language: the document sets none (Lang) and the metadata no xml:lang",
     "The document's language (Lang) {} isn't a language tag",

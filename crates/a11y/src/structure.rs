@@ -139,6 +139,9 @@ pub(crate) trait Visitor {
     /// Marked content `mcid` of page `page`'s own content stream sits directly in the innermost
     /// of the `open` elements. Marked content in another stream (an MCR with /Stm) is not told.
     fn marked_content(&mut self, _open: &[Frame], _page: Option<usize>, _mcid: i64) {}
+
+    /// Structure that may belong inside the `open` elements was left unread.
+    fn cut(&mut self, _open: &[Frame]) {}
 }
 
 /// The dictionary (or stream) that `/StructTreeRoot` names in the catalog, when there is one.
@@ -286,11 +289,17 @@ impl Walker<'_> {
         }
     }
 
+    /// Something below the open elements goes unread: the walk is cut, and the visitor is told.
+    fn cut_here<V: Visitor>(&mut self, v: &mut V) {
+        self.cut = true;
+        v.cut(&self.frames);
+    }
+
     /// A kid: arrays hand their items on one level deeper, a reference is read once, and only a
     /// dictionary can open an element.
     fn node<V: Visitor>(&mut self, loc: &Loc, depth: usize, page: Option<usize>, v: &mut V) {
         if depth > MAX_DEPTH {
-            self.cut = true;
+            self.cut_here(v);
             return;
         }
         let Some(value) = loc.value() else { return };
@@ -316,7 +325,7 @@ impl Walker<'_> {
     /// too.
     fn reference<V: Visitor>(&mut self, r: ObjRef, depth: usize, page: Option<usize>, v: &mut V) {
         if !self.seen.insert(r) {
-            self.cut = true;
+            self.cut_here(v);
             return;
         }
         let target = self.doc.get(r);
@@ -344,7 +353,9 @@ impl Walker<'_> {
         }
         let Some(s) = d.name(b"S") else {
             // Not an element, but it may hold content all the same.
-            self.cut |= d.contains(b"K");
+            if d.contains(b"K") {
+                self.cut_here(v);
+            }
             return;
         };
         let page = self.page_of(d, page);
@@ -373,8 +384,10 @@ impl Walker<'_> {
             lang: lang == Some(true),
             bad_lang: lang == Some(false),
             summary: attr_int(&attrs, b"Summary").is_some(),
-            scope: attrs.iter().any(|a| a.as_dict().is_some_and(|a| a.contains(b"Scope"))),
-            headers: attrs.iter().any(|a| a.as_dict().is_some_and(|a| a.contains(b"Headers"))),
+            scope: attrs.iter().any(|a| a.as_dict().is_some_and(|a| a.get(b"Scope").is_some_and(|s| self.doc.resolve(s).as_name().is_some()))),
+            headers: attrs.iter().any(|a| {
+                a.as_dict().is_some_and(|a| a.get(b"Headers").is_some_and(|h| self.doc.resolve(h).as_array().is_some_and(|h| !h.is_empty())))
+            }),
             id,
             col_span: span(&attrs, b"ColSpan"),
             row_span: span(&attrs, b"RowSpan"),

@@ -16,7 +16,8 @@ type Values = Vec<(&'static str, String)>;
 /// wholly outside the page, shows nothing; a missing or malformed one is taken to show.
 fn shows_on(doc: &Document, a: &Dict, crop: [f64; 4]) -> bool {
     let Some(r) = a.get(b"Rect").map(|r| doc.resolve(r)) else { return true };
-    let Some(v) = r.as_array().map(|v| v.iter().filter_map(|x| doc.resolve(x).as_f64()).collect::<Vec<f64>>()) else { return true };
+    // Exactly four numbers; anything else is no rectangle, so it is not known to be off the page.
+    let Some(v) = r.as_array().and_then(|v| v.iter().map(|x| doc.resolve(x).as_f64()).collect::<Option<Vec<f64>>>()) else { return true };
     let [x0, y0, x1, y1] = v.as_slice() else { return true };
     if ![x0, y0, x1, y1].iter().all(|x| x.is_finite()) {
         return true;
@@ -28,7 +29,7 @@ fn shows_on(doc: &Document, a: &Dict, crop: [f64; 4]) -> bool {
 /// An embedded file's specification (it has /EF) lacks a non-empty F or UF. A specification
 /// without an embedded file is not held to this.
 pub(super) fn file_spec_incomplete(doc: &Document, spec: &Dict) -> bool {
-    spec.contains(b"EF") && !(content::text_of(doc, spec, b"F").is_some() && content::text_of(doc, spec, b"UF").is_some())
+    content::present(doc, spec, b"EF") && !(content::text_of(doc, spec, b"F").is_some() && content::text_of(doc, spec, b"UF").is_some())
 }
 
 /// One annotation, with what a finding about it needs.

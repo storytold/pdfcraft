@@ -1267,3 +1267,111 @@ fn xfa_packets_share_one_reading_budget() {
     assert_eq!(xfa("[(config) 15 0 R (config) 16 0 R]"), Outcome::NotChecked);
     assert_eq!(xfa(&format!("[{}]", "(config) 15 0 R ".repeat(50))), Outcome::Passed);
 }
+
+#[test]
+fn a_malformed_rectangle_is_not_known_to_be_off_the_page() {
+    let mut objs = ua();
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    objs.push("<< /Type /Annot /Subtype /Text /Rect [999 999 1000 1000 (junk)] /F 4 >>".into());
+    assert!(failed(&verified(&objs)).contains("28-002"), "an untagged note with a malformed rectangle may be shown");
+    objs[14] = "<< /Type /Annot /Subtype /Text /Rect [999 999 1000 1000] /F 4 >>".into();
+    assert!(!failed(&verified(&objs)).contains("28-002"), "a well-formed rectangle off the page shows nothing");
+}
+
+#[test]
+fn past_the_note_id_cap_a_repeat_is_undecided_not_a_pass() {
+    let cap = super::checks::MAX_KEPT;
+    let notes: String = (0..=cap).map(|i| format!("<< /S /Note /ID (n{i}) >> ")).collect();
+    let mut objs = ua();
+    add_kid(&mut objs, &format!("{notes} << /S /Note /ID (n{cap}) >>"));
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "19-004"), Outcome::NotChecked);
+    // An id that was kept is still found a repeat.
+    add_kid(&mut objs, "<< /S /Note /ID (n0) >>");
+    assert_eq!(outcome(&verified(&objs), "19-004"), Outcome::Failed);
+}
+
+#[test]
+fn past_the_type_cap_the_role_map_is_undecided_not_a_pass() {
+    let cap = super::checks::MAX_KEPT;
+    let mapped: String = (0..cap).map(|i| format!("/A{i} /P ")).collect();
+    let kids: String = (0..cap).map(|i| format!("<< /S /A{i} >> ")).collect();
+    let mut objs = ua();
+    objs[TREE_ROOT] = format!("<< /Type /StructTreeRoot /K 7 0 R /RoleMap << {mapped} >> >>");
+    add_kid(&mut objs, &format!("{kids} << /S /Unmapped >>"));
+    let r = verified(&objs);
+    assert_eq!(outcome(&r, "02-001"), Outcome::NotChecked);
+    assert!(failed(&r).is_empty(), "{:?}", failed(&r));
+}
+
+#[test]
+fn text_the_tags_do_not_hold_needs_its_own_language() {
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "");
+    objs[DOCUMENT] = objs[DOCUMENT].replacen("<< /S /Document", "<< /S /Document /Lang (en)", 1);
+    assert!(!failed(&verified(&objs)).contains("11-001"));
+    // Text outside marked content.
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} BT /F1 12 Tf 20 20 Td (loose) Tj ET"));
+    let r = verified(&objs);
+    assert_eq!(messages(&r, "11-001"), ["Some text outside the structure tree has no language (Lang)"]);
+    // Marked content no element holds.
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /P << /MCID 9 >> BDC BT /F1 12 Tf 20 20 Td (lost) Tj ET EMC"));
+    assert_eq!(messages(&verified(&objs), "11-001"), ["Some text outside the structure tree has no language (Lang)"]);
+    // A language of its own covers it.
+    objs[CONTENT] = stream(&format!("{PAGE_OPS} /Span << /Lang (en) >> BDC BT /F1 12 Tf 20 20 Td (ok) Tj ET EMC"));
+    assert!(!failed(&verified(&objs)).contains("11-001"));
+}
+
+#[test]
+fn a_table_not_read_whole_is_not_failed_for_headers_it_may_hold() {
+    // The first table's second row reaches its cell through a chain of 300 sections, past the depth read.
+    let cut = "<< /S /Table /K [ << /S /TR /K [ << /S /TH /K 2 >> ] >> << /S /TR /K [ 15 0 R ] >> ] >>";
+    let whole = "<< /S /Table /K [ << /S /TR /K [ << /S /TH /K 2 >> ] >> ] >>";
+    let build = |kids: &str| {
+        let mut objs = with_kids(&format!("<< /S /H1 /K 0 >> << /S /Figure /Alt (x) /K 1 >> {kids}"));
+        for i in 0..300 {
+            objs.push(format!("<< /S /Sect /K [{} 0 R] >>", 16 + i));
+        }
+        objs.push("<< /S /TD /K 3 /A << /O /Table /Headers [(h1)] >> >>".into());
+        objs
+    };
+    let r = verified(&build(cut));
+    assert_eq!(outcome(&r, "15-003"), Outcome::NotChecked);
+    let r = verified(&build(&format!("{cut} {whole}")));
+    assert_eq!(outcome(&r, "15-003"), Outcome::Failed);
+    assert_eq!(messages(&r, "15-003").len(), 1, "only the table read whole is failed");
+}
+
+#[test]
+fn an_entry_set_to_null_is_no_entry() {
+    let table = |th: &str, td: &str| {
+        with_kids(&format!(
+            "<< /S /H1 /K 0 >> << /S /Figure /Alt (x) /K 1 >> << /S /Table /K [ << /S /TR /K [ << /S /TH {th} /K 2 >> ] >> \
+             << /S /TR /K [ << /S /TD {td} /K 3 >> ] >> ] >> \
+             << /S /Link /K << /Type /OBJR /Obj 10 0 R >> >> << /S /Form /K << /Type /OBJR /Obj 11 0 R >> >>"
+        ))
+    };
+    assert_eq!(failed(&verified(&table("/A << /O /Table /Scope null >>", ""))), ids(&["15-003"]));
+    assert_eq!(failed(&verified(&table("", "/A << /O /Table /Headers null >>"))), ids(&["15-003"]));
+    assert_eq!(failed(&verified(&table("", "/A << /O /Table /Headers [] >>"))), ids(&["15-003"]));
+    // A font program that is no stream embeds nothing.
+    let mut objs = ua();
+    objs[12] = objs[12].replace("/FontFile2 14 0 R", "/FontFile2 null");
+    assert_eq!(failed(&verified(&objs)), ids(&["31-009"]));
+    objs[12] = ua()[12].replace("/FontFile2 14 0 R", "/FontFile2 << /Length 0 >>");
+    assert_eq!(failed(&verified(&objs)), ids(&["31-009"]));
+    // A null Ref makes no reference XObject.
+    let mut objs = ua();
+    objs.push("<< /Type /XObject /Subtype /Form /BBox [0 0 1 1] /Ref null /Length 0 >>\nstream\n\nendstream".into());
+    assert!(failed(&verified(&objs)).is_empty());
+    // A null First makes no bookmarks.
+    let mut objs = ua();
+    objs[CATALOG] = objs[CATALOG].replace("/Lang (en-US) ", "/Outlines << /First null >> ");
+    assert!(!failed(&verified(&objs)).contains("11-003"));
+    // A null EF makes no embedded file to name.
+    let mut objs = ua();
+    objs[PAGE] = objs[PAGE].replace("/Annots [10 0 R 11 0 R]", "/Annots [10 0 R 11 0 R 15 0 R]");
+    add_kid(&mut objs, "<< /S /Annot /Pg 3 0 R /K << /Type /OBJR /Obj 15 0 R >> >>");
+    objs.push("<< /Type /Annot /Subtype /FileAttachment /Rect [20 90 40 110] /Contents (x) /StructParent 3 /FS << /Type /Filespec /F (a.txt) /EF null >> >>".into());
+    assert!(!failed(&verified(&objs)).contains("28-016"));
+}

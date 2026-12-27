@@ -10,7 +10,12 @@ use crate::structure::{self, is_standard_1_7};
 
 /// The role map, for PDF/UA-1: every non-standard type, in use or named by an entry, reaches a
 /// PDF 1.7 standard type, no entry is part of a circle, and no standard type is remapped.
-pub(super) fn role_map(doc: &Document, used: &BTreeSet<Vec<u8>>, c: &mut Collected) {
+/// `used_complete` is false when the types in use were collected only in part: 02-001 is then
+/// undecided where it found nothing.
+pub(super) fn role_map(doc: &Document, used: &BTreeSet<Vec<u8>>, used_complete: bool, c: &mut Collected) {
+    if !used_complete {
+        c.unsure("02-001");
+    }
     let entries = structure::role_map(doc);
     let map = structure::role_names(doc);
     let name = |t: &[u8]| String::from_utf8_lossy(t).into_owned();

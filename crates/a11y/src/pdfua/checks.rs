@@ -31,7 +31,7 @@ const FROM_CHECKER: [(Rule, &str); 5] = [
 ];
 
 /// Distinct structure types and Note ids kept at most (guards against absurd files).
-const MAX_KEPT: usize = 1 << 20;
+pub(super) const MAX_KEPT: usize = if cfg!(test) { 64 } else { 1 << 20 };
 
 /// Name-tree nodes read at most, and how deep.
 const MAX_NAME_NODES: usize = 100_000;
@@ -48,6 +48,9 @@ const TREE_IDS: [&str; 18] = [
 
 /// What the document sets no language for, when neither it nor any of its tags sets one.
 pub(super) const NO_LANGUAGE: &str = "The document sets no language (Lang), and neither do its tags";
+
+/// What the document sets no language for, when some text is outside its tags and no language covers it.
+const UNTAGGED_NO_LANGUAGE: &str = "Some text outside the structure tree has no language (Lang)";
 
 /// Run every check of `part` on `doc`, into `c`. Returns the part the metadata declares.
 pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
@@ -93,10 +96,14 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
     if !tree.complete {
         TREE_IDS.iter().for_each(|id| c.unsure(id));
     }
+    if tree.notes_capped {
+        c.unsure("19-004");
+    }
     if structure::has_struct_tree(doc) {
         tree.orphans(&scan, c);
     }
-    let Tree { found, raw_types, owners, any_lang, complete, .. } = tree;
+    let uncovered = tree.unclaimed_text();
+    let Tree { found, raw_types, types_capped, owners, any_lang, complete, .. } = tree;
     if !doc_lang {
         // A language that isn't a language tag is no language; the finding says which it is.
         if let Some(l) = cat_lang.as_ref().filter(|_| scan.unlabelled_text) {
@@ -104,8 +111,12 @@ pub(super) fn run(doc: &Document, part: Part, c: &mut Collected) -> Option<u8> {
             c.add("11-001", Finding::worded(None, "The document's language (Lang) {} isn't a language tag", vec![("{}", shown)]));
         }
         language(doc, &cat, &xmp, scan.unlabelled_text && cat_lang.is_none(), any_lang, &found, c);
+        // A language on some tag covers that tag's text only, not text the tags don't hold.
+        if any_lang && uncovered && cat_lang.is_none() {
+            c.add("11-001", Finding::plain(None, UNTAGGED_NO_LANGUAGE));
+        }
     }
-    super::roles::role_map(doc, &raw_types, c);
+    super::roles::role_map(doc, &raw_types, !types_capped, c);
     for (id, found) in found {
         // With no language anywhere, one finding in `language` stands for all of these.
         if id.starts_with("11-") && !any_lang {
@@ -230,7 +241,7 @@ fn language(
             c.add("11-002", Finding::plain(None, NO_LANGUAGE));
         }
     }
-    let bookmarks = dict_at(doc, cat, b"Outlines").is_some_and(|o| o.contains(b"First"));
+    let bookmarks = dict_at(doc, cat, b"Outlines").is_some_and(|o| content::present(doc, &o, b"First"));
     if bookmarks {
         c.add("11-003", Finding::plain(None, "The bookmarks have no language: the document sets none (Lang)"));
     }
@@ -298,6 +309,8 @@ struct Heads {
     headers: bool,
     unscoped: Vec<(usize, Finding)>,
     more: usize,
+    /// Something in it was left unread, and may hold the Headers its header cells lack.
+    cut: bool,
 }
 
 /// The structure tree conditions, read in one walk.
@@ -305,8 +318,10 @@ struct Tree<'a> {
     scan: &'a Scan,
     doc_lang: bool,
     found: BTreeMap<&'static str, Found>,
-    /// Every structure type in use, as written.
+    /// Every structure type in use, as written, up to [`MAX_KEPT`].
     raw_types: BTreeSet<Vec<u8>>,
+    /// More types are in use than `raw_types` holds.
+    types_capped: bool,
     /// Annotation → the element its object reference sits in.
     owners: HashMap<ObjRef, Owner>,
     /// Some element sets a language.
@@ -314,6 +329,8 @@ struct Tree<'a> {
     open: Vec<Open>,
     tables: Vec<Heads>,
     note_ids: HashSet<Vec<u8>>,
+    /// More Note ids are in use than `note_ids` holds: a repeat of one not kept goes unseen.
+    notes_capped: bool,
     plain_heading: bool,
     numbered_heading: bool,
     /// The marked content the tree holds, by page (None when the element names none).
@@ -329,6 +346,8 @@ impl<'a> Tree<'a> {
             doc_lang,
             found: BTreeMap::new(),
             raw_types: BTreeSet::new(),
+            types_capped: false,
+            notes_capped: false,
             owners: HashMap::new(),
             any_lang: false,
             open: Vec::new(),
@@ -344,6 +363,36 @@ impl<'a> Tree<'a> {
             tree.add("14-007", 0, || Finding::plain(None, "The document uses both H and numbered headings (H1–H6)"));
         }
         tree
+    }
+
+    /// A Note: it needs an ID, and no other Note has the same.
+    fn note(&mut self, e: &Frame) {
+        let Some(id) = &e.id else {
+            self.add("19-003", e.index, || structure::finding(e, "no ID"));
+            return;
+        };
+        if self.note_ids.contains(id) {
+            self.add("19-004", e.index, || structure::finding(e, "its ID is another Note's too"));
+        } else if self.note_ids.len() < MAX_KEPT {
+            self.note_ids.insert(id.clone());
+        } else {
+            self.notes_capped = true;
+        }
+    }
+
+    /// Text outside the structure tree that no language covers: outside every tagged sequence, or
+    /// in marked content no element holds. What an unread part of the tree may hold is not counted.
+    fn unclaimed_text(&self) -> bool {
+        if self.scan.loose_unlabelled {
+            return true;
+        }
+        let loose: HashSet<i64> = self.claimed.iter().filter(|(p, _)| p.is_none()).map(|(_, m)| *m).collect();
+        self.complete
+            && self
+                .scan
+                .mcid_text
+                .iter()
+                .any(|(p, mcids)| mcids.iter().any(|(m, t)| t.text && t.unlabelled && !self.claimed.contains(&(Some(*p), *m)) && !loose.contains(m)))
     }
 
     fn add(&mut self, id: &'static str, index: usize, make: impl FnOnce() -> Finding) {
@@ -455,6 +504,8 @@ impl Visitor for Tree<'_> {
     fn enter(&mut self, ancestors: &[Frame], e: &Frame) {
         if self.raw_types.len() < MAX_KEPT {
             self.raw_types.insert(e.raw.clone());
+        } else if !self.raw_types.contains(&e.raw) {
+            self.types_capped = true;
         }
         self.any_lang |= e.lang;
         let parent = ancestors.last();
@@ -484,13 +535,7 @@ impl Visitor for Tree<'_> {
             b"TOCI" if parent_ty != Some(b"TOC") => self.add("09-006", e.index, || structure::finding(e, "not in a TOC")),
             b"RB" | b"RT" | b"RP" if parent_ty != Some(b"Ruby") => self.add("09-007", e.index, || structure::finding(e, "not in a Ruby")),
             b"WT" | b"WP" if parent_ty != Some(b"Warichu") => self.add("09-008", e.index, || structure::finding(e, "not in a Warichu")),
-            b"Note" => match &e.id {
-                None => self.add("19-003", e.index, || structure::finding(e, "no ID")),
-                Some(id) if self.note_ids.len() < MAX_KEPT && !self.note_ids.insert(id.clone()) => {
-                    self.add("19-004", e.index, || structure::finding(e, "its ID is another Note's too"))
-                }
-                Some(_) => {}
-            },
+            b"Note" => self.note(e),
             _ => {}
         }
         if let Some(ty) = parent_ty {
@@ -509,7 +554,7 @@ impl Visitor for Tree<'_> {
             Kind::Section if !matches!(parent.map(|p| p.kind), Some(Kind::Table | Kind::Tr | Kind::Section)) => {
                 self.add("09-004", e.index, || structure::finding(e, "not in a Table"));
             }
-            Kind::Table => self.tables.push(Heads { depth: ancestors.len(), headers: false, unscoped: Vec::new(), more: 0 }),
+            Kind::Table => self.tables.push(Heads { depth: ancestors.len(), headers: false, unscoped: Vec::new(), more: 0, cut: false }),
             Kind::Th | Kind::Td => {
                 if let Some(table) = self.tables.last_mut() {
                     table.headers |= e.headers;
@@ -543,7 +588,8 @@ impl Visitor for Tree<'_> {
         }
         if e.kind == Kind::Table && self.tables.last().is_some_and(|t| t.depth == ancestors.len()) {
             let Some(table) = self.tables.pop() else { return };
-            if !table.headers {
+            // A table with unread parts may hold the Headers its header cells lack.
+            if !table.headers && !table.cut {
                 let found = self.found.entry("15-003").or_default();
                 for (index, finding) in table.unscoped {
                     found.add(index, || finding);
@@ -563,6 +609,10 @@ impl Visitor for Tree<'_> {
                 None => o.unread = true,
             }
         }
+    }
+
+    fn cut(&mut self, _open: &[Frame]) {
+        self.tables.iter_mut().for_each(|t| t.cut = true);
     }
 
     fn object_reference(&mut self, open: &[Frame], obj: ObjRef) {
@@ -628,7 +678,8 @@ fn embedded(doc: &Document, font: &Dict) -> bool {
         }
         _ => font.clone(),
     };
-    dict_at(doc, &program, b"FontDescriptor").is_some_and(|d| d.contains(b"FontFile") || d.contains(b"FontFile2") || d.contains(b"FontFile3"))
+    let has_program = |d: &Dict, key: &[u8]| d.get(key).is_some_and(|o| matches!(*doc.resolve(o), Object::Stream(_)));
+    dict_at(doc, &program, b"FontDescriptor").is_some_and(|d| [&b"FontFile"[..], b"FontFile2", b"FontFile3"].iter().any(|k| has_program(&d, k)))
 }
 
 /// The conditions on objects anywhere in the file: optional content, embedded files, XFA, security
@@ -667,7 +718,7 @@ fn document_objects(doc: &Document, cat: &Dict, c: &mut Collected) {
     for (r, obj) in doc.scan_objects() {
         if let Object::Stream(s) = &*obj
             && s.dict.name(b"Subtype") == Some(b"Form")
-            && s.dict.contains(b"Ref")
+            && content::present(doc, &s.dict, b"Ref")
         {
             let mut f = Finding::plain(None, "The file has a reference XObject (Ref)");
             f.object = Some(r);
