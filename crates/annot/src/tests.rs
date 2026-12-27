@@ -2005,6 +2005,53 @@ fn cloud_ys(path: &str) -> Vec<f64> {
         .collect()
 }
 
+/// #10762: on a page turned upright by `/Rotate`, the caret of Replace text sits under the end of the
+/// struck words and points up, as on a plain page.
+#[test]
+fn a_caret_on_a_turned_page_sits_and_points_as_displayed() {
+    // The caret's rectangle as displayed, and which way its drawing points there.
+    let place = |turn: i64| {
+        let mut doc = fixture();
+        let page = page_refs(&doc).unwrap()[0];
+        doc.update_dict(page, |d| d.set(b"Rotate".to_vec(), Object::Int(turn))).unwrap();
+        let to_user = pdfcraft_model::view_matrix_for(turn, [0.0, 0.0, 612.0, 792.0]);
+        let map = |m: [f64; 6], x: f64, y: f64| [m[0] * x + m[2] * y + m[4], m[1] * x + m[3] * y + m[5]];
+        let shown = |p: [f64; 2]| {
+            let (x, y) = (p[0] - to_user[4], p[1] - to_user[5]);
+            [x * to_user[0] + y * to_user[1], x * to_user[2] + y * to_user[3]]
+        };
+        let quad: Vec<f64> = [[100.0, 520.0], [200.0, 520.0], [100.0, 506.0], [200.0, 506.0]].iter().flat_map(|p| map(to_user, p[0], p[1])).collect();
+        let style = Style { color: [0.0, 0.47, 0.84], opacity: 1.0, width: 1.0, fill: None, ..Style::default() };
+        let replacement = TextReplacement {
+            page: 0,
+            quads: &[quad.try_into().unwrap()],
+            replacement: "new",
+            author: "Ada",
+            strike: &style,
+            caret: &style,
+            strike_meta: &meta("r"),
+            caret_meta: &meta("c"),
+        };
+        let i = add_text_replacement(&mut doc, replacement).unwrap();
+        let caret = list(&doc, 0).remove(i);
+        let r = rect(&caret);
+        let (a, b) = (shown([r[0], r[1]]), shown([r[2], r[3]]));
+        let form = caret.get(b"AP").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().and_then(|a| a.reference(b"N"))).unwrap();
+        let form = doc.get(form);
+        let matrix = form.as_dict().unwrap().get(b"Matrix").and_then(Object::as_array);
+        let matrix: Option<Vec<f64>> = matrix.map(|m| m.iter().filter_map(Object::as_f64).collect());
+        let matrix = matrix.map_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0], |m| m.try_into().unwrap());
+        let (from, to) = (shown(map(matrix, 0.0, 0.0)), shown(map(matrix, 0.0, 1.0)));
+        ([a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])], [to[0] - from[0], to[1] - from[1]])
+    };
+    let (plain, _) = place(0);
+    for turn in [90, 180, 270] {
+        let (r, up) = place(turn);
+        assert!(r.iter().zip(plain).all(|(a, b)| (a - b).abs() < 0.01), "/Rotate {turn}: {r:?}, plain {plain:?}");
+        assert!(up[0].abs() < 1e-6 && up[1] > 0.0, "/Rotate {turn}: points {up:?}");
+    }
+}
+
 #[test]
 fn replace_text_groups_a_strikeout_and_a_caret() {
     let mut doc = fixture();
