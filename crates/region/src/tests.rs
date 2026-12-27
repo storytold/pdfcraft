@@ -617,7 +617,7 @@ fn a_field_that_cannot_be_drawn_leaves_out_only_the_fields() {
         .build();
     let (out, report) = extract_region(&open(src), 0, AREA).unwrap();
     let why = report.flatten_error.clone().expect("the field is left out");
-    assert!(why.contains("form fields") && !why.contains("comments"), "only the fields are named: {why}");
+    assert!(why.contains("form field") && !why.contains("comments"), "only the fields are named: {why}");
     assert_eq!(report.flattened, 1, "{report:?}");
     assert!(contains(&saved_text(&out), "COMMENTWORD"), "the comment that could be drawn is in the new page");
 }

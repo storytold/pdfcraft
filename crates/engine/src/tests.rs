@@ -18610,6 +18610,6 @@ fn an_area_leaves_out_a_layer_a_view_usage_rule_hides_before_any_layer_was_touch
     let id = s.open("rule.pdf", None, Arc::new(bytes), None).unwrap();
     let saved = s.region_pdf(id, 0, [0.0, 0.0, 200.0, 100.0]).unwrap().0;
     let copy = s.open("area.pdf", None, saved, None).unwrap();
-    let text = page_texts(&mut s, copy).concat();
+    let text = page_texts(&s, copy).concat();
     assert!(text.contains("SHOWNLAYER") && !text.contains("RULEHIDDEN"), "{text}");
 }
