@@ -149,10 +149,16 @@ pub fn to_visual(text: &str) -> String {
 pub fn to_visual_with_dead_ra(text: &str) -> (String, Vec<usize>) {
     let typed: Vec<char> = text.chars().collect();
     let reph_order = reph_to_visual(&typed);
-    let reph_moved: Vec<char> = reph_order.iter().filter_map(|&i| at(&typed, i)).collect();
+    // A moved reph ends its syllable, so it is no part of the next one's consonant cluster: in धर्मनि the
+    // ि is drawn between र् and न. The order skips over the syllable there.
+    let mut pre_base_order = Vec::with_capacity(typed.len());
+    for syllables in reph_order.chunk_by(|&a, &b| b <= a + 1) {
+        let drawn: Vec<char> = syllables.iter().filter_map(|&i| at(&typed, i)).collect();
+        pre_base_order.extend(pre_base_to_visual(&drawn).into_iter().filter_map(|i| syllables.get(i).copied()));
+    }
     let mut visual = String::with_capacity(text.len());
     let mut dead_ra = Vec::new();
-    for i in pre_base_to_visual(&reph_moved).into_iter().filter_map(|i| reph_order.get(i).copied()) {
+    for i in pre_base_order {
         if reph_at(&typed, i) && !at(&typed, i + 2).is_some_and(is_indic_consonant) {
             dead_ra.push(visual.len());
         }
@@ -503,6 +509,10 @@ mod tests {
             ("\u{0915}\u{093E}\u{0930}\u{094D}\u{092F}\u{094B}\u{0902}", "\u{0915}\u{093E}\u{092F}\u{094B}\u{0930}\u{094D}\u{0902}"),
             // वर्त्मान-like cluster: र्त्म, the reph over a two-consonant cluster.
             ("\u{0935}\u{0930}\u{094D}\u{0924}\u{094D}\u{092E}", "\u{0935}\u{0924}\u{094D}\u{092E}\u{0930}\u{094D}"),
+            // धर्मनि: the next syllable has a pre-base vowel sign, drawn after the reph.
+            ("\u{0927}\u{0930}\u{094D}\u{092E}\u{0928}\u{093F}", "\u{0927}\u{092E}\u{0930}\u{094D}\u{093F}\u{0928}"),
+            // The same in Gujarati, with a vowel sign in the reph's syllable: માર્ગોનિ.
+            ("\u{0AAE}\u{0ABE}\u{0AB0}\u{0ACD}\u{0A97}\u{0ACB}\u{0AA8}\u{0ABF}", "\u{0AAE}\u{0ABE}\u{0A97}\u{0ACB}\u{0AB0}\u{0ACD}\u{0ABF}\u{0AA8}"),
             // Gujarati ધર્મ and a reph before another word: ધર્મ કર્મ.
             ("\u{0AA7}\u{0AB0}\u{0ACD}\u{0AAE}", "\u{0AA7}\u{0AAE}\u{0AB0}\u{0ACD}"),
             (

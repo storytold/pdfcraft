@@ -12661,6 +12661,38 @@ fn typed_dead_ra_in_a_visual_order_font_is_drawn_and_read_back_as_typed() {
     }
 }
 
+/// The syllable after a reph keeps its own ि: धर्मनि is drawn ध म र् ि न, not with the ि before the reph.
+#[test]
+fn a_reph_stays_out_of_the_next_syllable() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0927}\u{0930}\u{094D}\u{092E}\u{0928}\u{093F}";
+    text::replace_line(&mut doc, 0, 0, typed).unwrap();
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(HIJBN)"), "{content}");
+    assert_eq!(text::text_lines(&reopen(&doc), 0).unwrap()[0].text, typed);
+}
+
+/// One font object under two resource names is one font: an `/ActualText` span that draws किताब
+/// through both shows that the font is drawn in visual order (#2509).
+#[test]
+fn a_span_through_two_names_of_one_font_shows_its_order() {
+    let [font, cmap] = shaped_indic_font("ABCDEF+NotoSansDevanagari-Regular", 6);
+    let doc = build(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 600 800] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 5 0 R >> >> >>",
+        &stream(
+            "",
+            "BT /F1 12 Tf 40 500 Td /Span << /ActualText <FEFF0915093F0924093E092C> >> BDC (B) Tj /F2 12 Tf (FGEA) Tj EMC ET \
+             BT /F1 12 Tf 40 300 Td (ABCDE) Tj ET",
+        ),
+        &font,
+        &cmap,
+    ]);
+    let texts: Vec<String> = text::text_lines(&doc, 0).unwrap().into_iter().map(|l| l.text).collect();
+    assert_eq!(texts, ["किताब", "बढ़िया"]);
+}
+
 /// Two forms each have an `/F1` with the same `/BaseFont` and a different font: one drawn in
 /// visual order (किताब drawn ि first), the other in typing order (दिन). Only the first is read in
 /// typing order, before and after a save (#2509).

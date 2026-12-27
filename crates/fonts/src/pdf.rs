@@ -1592,9 +1592,20 @@ impl Metrics {
     }
 
     /// Whether `code` draws the Indic cluster `text`: the text it reads as, which a later entry
-    /// may have remapped, is the cluster, and it has a glyph.
+    /// may have remapped, is the cluster, it has a glyph, and its bytes read back as it: codes are
+    /// written [`Metrics::code_len`] bytes long, which splits a shorter one of a mixed-length CMap.
     fn draws_cluster(&self, code: u32, text: &str) -> bool {
-        indic_cluster(text) && self.unicode.text(code).is_some_and(|t| t == text) && self.has_glyph(code) && !self.text_is_guess(code)
+        indic_cluster(text)
+            && self.unicode.text(code).is_some_and(|t| t == text)
+            && self.has_glyph(code)
+            && !self.text_is_guess(code)
+            && self.codes(self.written(code, &mut [0; 4])) == [(code, self.code_len)]
+    }
+
+    /// The bytes `code` is written as.
+    fn written<'a>(&self, code: u32, bytes: &'a mut [u8; 4]) -> &'a [u8] {
+        *bytes = code.to_be_bytes();
+        &bytes[4 - self.code_len.clamp(1, 4)..]
     }
 
     /// A cluster at the start of `rest` from a range of three units or more, looked up directly:
@@ -1672,8 +1683,7 @@ impl Metrics {
                 Some(found) => found,
                 None => (*reverse.get(&ch)?, ch.len_utf8()),
             };
-            let bytes = code.to_be_bytes();
-            out.extend_from_slice(&bytes[4 - self.code_len.clamp(1, 4)..]);
+            out.extend_from_slice(self.written(code, &mut [0; 4]));
             rest = rest.get(len..).unwrap_or_default();
         }
         Some(out)

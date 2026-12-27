@@ -561,6 +561,11 @@ pub(super) struct Shown {
 }
 
 impl Shown {
+    /// Whether `other` is shown in the same font, under whatever resource name.
+    fn same_font(&self, other: &Self) -> bool {
+        self.font_id == other.font_id && (self.font_id.is_some() || (self.font == other.font && self.base_font == other.base_font))
+    }
+
     /// The unit direction of its baseline, where it starts and ends along it, and the baseline's
     /// offset across it (for upright text: the user-space x, x and y). A vertical run goes along
     /// its column instead, the way the pen moves: for upright text down, with the column's x
@@ -844,9 +849,7 @@ impl MarkedContent {
             // font is drawn in visual order, so an edit writes it that way again (#2509), and so
             // does an earlier edit's mark. Only a span drawn in one font says which font that is.
             let drawn: String = tail.iter().flat_map(|s| s.text.chars()).filter(|c| !c.is_whitespace()).collect();
-            let one_font = tail
-                .windows(2)
-                .all(|pair| pair[0].font_id == pair[1].font_id && pair[0].font == pair[1].font && pair[0].base_font == pair[1].base_font);
+            let one_font = tail.windows(2).all(|pair| pair[0].same_font(&pair[1]));
             let shows_order = || {
                 let logical: String = logical.chars().filter(|c| !c.is_whitespace()).collect();
                 drawn.chars().any(|c| matches!(u32::from(c), 0x0900..=0x0D7F)) && logical != drawn && crate::indic::to_visual(&logical) == drawn
@@ -857,7 +860,7 @@ impl MarkedContent {
                 if let Some(mut first) = items.next() {
                     for item in items {
                         // A nested span's visual order belongs to its own font only.
-                        if item.font_id == first.font_id && item.font == first.font && item.base_font == first.base_font {
+                        if item.same_font(&first) {
                             first.visual_order |= item.visual_order;
                         }
                         first.glyph_count = first.glyph_count.saturating_add(item.glyph_count);

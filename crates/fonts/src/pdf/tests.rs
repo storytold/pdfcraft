@@ -86,6 +86,23 @@ fn a_cluster_past_the_indexed_ranges_still_encodes() {
     }
 }
 
+/// Codes are written as long as the longest of a mixed-length CMap, where a one-byte cluster code
+/// would read back as two codes: the word is written with its characters' two-byte codes, and a
+/// two-byte cluster code is still used (#2509).
+#[test]
+fn a_cluster_code_shorter_than_the_written_length_is_not_used() {
+    let encoding = "2 begincodespacerange <00> <7F> <8100> <81FF> endcodespacerange \
+                    2 begincidrange <00> <7F> 1 <8100> <81FF> 200 endcidrange";
+    let to_unicode = "6 beginbfchar <00> <0058> <01> <0915094D0937> <8141> <0915> <8142> <094D> <8143> <0937> <8144> <0924094D0930> endbfchar";
+    let mut doc = Document::new_empty();
+    let f = composite(&mut doc, encoding, Vec::new(), to_unicode);
+    let m = Metrics::from_dict(&doc, &f);
+    for (text, bytes) in [("\u{0915}\u{094D}\u{0937}", &[0x81, 0x41, 0x81, 0x42, 0x81, 0x43][..]), ("\u{0924}\u{094D}\u{0930}", &[0x81, 0x44])] {
+        assert_eq!(m.encode(text).as_deref(), Some(bytes), "{text}");
+        assert_eq!(m.decode(bytes), text);
+    }
+}
+
 /// Every glyph of a sequential range builds its text from the destination, so a long one is cut
 /// to the CMap limit once, when it is read.
 #[test]
