@@ -182,8 +182,9 @@ pub struct DataImport {
 
 /// The data a file holds, as the children of `xfa:data`: an XDP or datasets document (Export
 /// Data's output, Designer's), a bare data element, or a data document whose root is the
-/// form's root data node (named `expect_root`, when the caller knows it). Anything else is
-/// refused: a form's data is never replaced by what is not its data.
+/// form's root data node (named `expect_root`, when the caller knows it). A bare XML root
+/// with a namespace is accepted when its local name matches `expect_root`. Other namespaced
+/// documents are refused unless they are recognized XFA data containers.
 pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<ImportNode>, XfaError> {
     if text.len() > MAX_IMPORT {
         return Err(XfaError::TooLarge(format!("the data file is larger than {} MB", MAX_IMPORT >> 20)));
@@ -207,7 +208,7 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
     let in_xfa = |n: &crate::xml::Node| n.tag_name().namespace().is_none_or(|ns| ns == XFA_DATA_NS);
     let is = |n: &crate::xml::Node, name: &str| n.is_element() && n.tag_name().name() == name && in_xfa(n);
     let data = match local {
-        "xdp" => {
+        "xdp" if root.tag_name().namespace().is_none_or(|ns| ns == "http://ns.adobe.com/xdp/") => {
             let ds = root.children().find(|n| is(n, "datasets")).ok_or_else(|| XfaError::Malformed("the XDP holds no datasets".into()))?;
             ds.children().find(|n| is(n, "data")).ok_or_else(|| XfaError::Malformed("the datasets hold no data element".into()))?
         }
@@ -216,13 +217,12 @@ pub fn parse_data_file(text: &str, expect_root: Option<&str>) -> Result<Vec<Impo
         }
         "data" if in_xfa(&root) => root,
         _ => {
-            if root.tag_name().namespace().is_some() {
+            if let Some(want) = expect_root {
+                if local != want {
+                    return Err(XfaError::Malformed(format!("the data file's root is <{local}>; this form's data root is <{want}>")));
+                }
+            } else if root.tag_name().namespace().is_some() {
                 return Err(XfaError::Malformed(format!("<{local}> is not XFA form data")));
-            }
-            if let Some(want) = expect_root
-                && local != want
-            {
-                return Err(XfaError::Malformed(format!("the data file's root is <{local}>; this form's data root is <{want}>")));
             }
             let node = import_node(root, 0, &mut ImportBudget::new())?;
             return Ok(vec![node]);
