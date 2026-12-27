@@ -287,7 +287,7 @@ fn choices_made_for_one_document_never_land_on_another_opened_in_the_same_frame(
 }
 
 #[test]
-fn converting_overprinted_colours_says_so_and_counts_colours() {
+fn converting_overprinted_colours_says_so_and_counts_inks() {
     let spaces = "/S0 [/Separation /Gold /DeviceCMYK 5 0 R] >> /ExtGState << /G0 << /op true /OP true >> ";
     let mut h = harness(build_painting(spaces, 1, "", "", &[], "/G0 gs "));
     assert!(h.execute("prepress.ink_manager"));
@@ -296,8 +296,52 @@ fn converting_overprinted_colours_says_so_and_counts_colours() {
     h.get_by_label("Apply").click();
     h.run_steps(4);
     let notices = support::shown_notices(&h).join("\n");
-    assert!(notices.contains("inks printed as another ink: 0; colours converted to process colour: 2"), "{notices:?}");
+    assert!(notices.contains("inks printed as another ink: 0; inks converted to process colour: 1"), "{notices:?}");
     assert!(notices.contains("Objects painted with overprint now print differently: 1"), "{notices:?}");
+}
+
+#[test]
+fn the_message_after_apply_counts_the_inks_converted_not_the_colour_operators() {
+    let spaces = "/S0 [/Separation /Gold /DeviceCMYK 5 0 R] /S1 [/Separation /Navy /DeviceCMYK 5 0 R] ";
+    let mut h = harness(build_painting(spaces, 2, "", "", &[], "0 0 1 rg 0 0 5 5 re f "));
+    assert!(h.execute("prepress.ink_manager"));
+    h.run_steps(3);
+    choose(&mut h, "Gold", "Convert to process colour");
+    choose(&mut h, "Navy", "Convert to process colour");
+    h.get_by_label("Apply").click();
+    h.run_steps(4);
+    let notices = support::shown_notices(&h).join("\n");
+    assert!(notices.contains("inks converted to process colour: 2"), "{notices:?}");
+}
+
+/// The text of every shape of the last frame, the debug layer's included.
+fn painted_text(shape: &egui::Shape, out: &mut Vec<String>) {
+    match shape {
+        egui::Shape::Text(t) => out.push(t.galley.text().to_owned()),
+        egui::Shape::Vec(v) => v.iter().for_each(|s| painted_text(s, out)),
+        _ => {}
+    }
+}
+
+#[test]
+fn a_long_list_paints_no_id_clash_warning() {
+    for names in
+        [(0..1100).map(|i| format!("Spot {i}")).collect::<Vec<_>>(), (0..60).map(|i| format!("Pantone {i} {}", "long ".repeat(30))).collect()]
+    {
+        let refs: Vec<&str> = names.iter().map(String::as_str).collect();
+        for size in [egui::vec2(1920.0, 1080.0), egui::vec2(900.0, 520.0)] {
+            let mut h = harness(pdf(&refs));
+            h.set_size(size);
+            assert!(h.execute("prepress.ink_manager"));
+            for frame in 0..10 {
+                h.run_steps(1);
+                let mut text = Vec::new();
+                h.output().shapes.iter().for_each(|s| painted_text(&s.shape, &mut text));
+                let warned: Vec<_> = text.iter().filter(|t| t.contains("Second use")).collect();
+                assert!(warned.is_empty(), "{} inks at {size:?}, frame {frame}: {warned:?}", refs.len());
+            }
+        }
+    }
 }
 
 /// Renders the dialog for review when `PDFCRAFT_INK_SHOTS` names a folder; otherwise a no-op.

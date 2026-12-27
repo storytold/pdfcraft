@@ -317,7 +317,10 @@ fn table(ui: &mut Ui, list: &InkList, draft: &mut Draft, editable: bool) {
         }
         return;
     }
-    egui::ScrollArea::both().id_salt("ink-manager-rows").auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, list.inks.len(), |ui, range| {
+    // The dialog sizes its body in a sizing pass inside the same egui pass as the real run, with the list in a
+    // different rect; the same id in both is an id clash, so the sizing run has an id of its own.
+    let salt = ("ink-manager-rows", ui.is_sizing_pass());
+    egui::ScrollArea::both().id_salt(salt).auto_shrink([false, false]).show_rows(ui, ROW_HEIGHT, list.inks.len(), |ui, range| {
         for i in range {
             row(ui, list, i, draft, editable);
         }
@@ -441,11 +444,8 @@ impl PdfCraftApp {
         };
         if self.apply_edit(ctx, edit) {
             let aliased = plan.aliases.len().to_string();
-            let colours = plan.converted.as_ref().map_or(0, pdfcraft_engine::SpotsConverted::converted).to_string();
-            self.notify_fmt(
-                "Ink Manager: inks printed as another ink: {a}; colours converted to process colour: {c}",
-                &[("a", &aliased), ("c", &colours)],
-            );
+            let inks = if plan.converted.is_some() { answer.choices.convert.len() } else { 0 }.to_string();
+            self.notify_fmt("Ink Manager: inks printed as another ink: {a}; inks converted to process colour: {c}", &[("a", &aliased), ("c", &inks)]);
             if let Some(done) = &plan.converted {
                 if !done.overprint_changed.is_empty() {
                     let n = done.overprint_changed.len().to_string();
