@@ -3,7 +3,7 @@
 //! result names every page that was left alone, with the reason.
 
 use std::sync::{Arc, Mutex};
-use std::time::{Duration, Instant};
+use std::time::Duration;
 
 use craft::pages::PageRange;
 use craft::pages::ui::{PageRangeChoices, PageRangeOptions};
@@ -11,8 +11,9 @@ use craft::ui::contract::Bind;
 use craft::ui::dialog::dialog_id;
 use craft::ui::patterns::form_dialogs::{DialogFields, HostedParamDialog, Param, ParamDialog};
 use craft::ui::runtime::env::Label;
-use pdfcraft_engine::ocr::remove::{PageOutcome, PageResult, REFUSED_WHY, RemoveReport};
+use pdfcraft_engine::ocr::remove::{PageOutcome, PageResult, REFUSED_WHY, RecognizedTextPages, RemoveReport};
 use pdfcraft_engine::{DocId, EditError};
+use web_time::Instant;
 
 use crate::PdfCraftApp;
 use crate::i18n;
@@ -31,24 +32,21 @@ impl Counts {
         Self(vec![None; pages])
     }
 
-    /// How many of `pages` (0-based) have not been read yet.
-    fn pending(&self, pages: &[usize]) -> usize {
-        pages.iter().filter(|&&p| self.0.get(p).is_some_and(Option::is_none)).count()
-    }
-
     /// Reads the unread ones of `pages` with `read` until `budget` is spent (always one at least),
-    /// and says whether every one of them is read now. A page read is never read again.
+    /// and says whether it read any. A page read is never read again.
     fn fill(&mut self, pages: &[usize], budget: Duration, mut read: impl FnMut(usize) -> PageOutcome) -> bool {
         let start = Instant::now();
+        let mut any = false;
         for &page in pages {
             if let Some(slot) = self.0.get_mut(page).filter(|slot| slot.is_none()) {
                 *slot = Some(read(page));
+                any = true;
                 if start.elapsed() >= budget {
                     break;
                 }
             }
         }
-        self.pending(pages) == 0
+        any
     }
 
     /// What the chosen pages hold as a report, once every one of them has been read.
@@ -184,19 +182,19 @@ pub(crate) struct RemoveTarget {
     doc: DocId,
     current: usize,
     generation: u64,
+    /// The document's pages in that state, found once for the whole count.
+    pages: Arc<RecognizedTextPages>,
     /// What has been read of the pages so far, shared with the open dialog that shows it.
     counts: Arc<Mutex<Counts>>,
 }
 
 impl RemoveTarget {
-    /// Reads more of the pages `fields` choose, for at most `budget`; whether all are read.
+    /// Reads more of the pages `fields` choose, for at most `budget`; whether any was read,
+    /// so the summary already on screen is out of date.
     fn count(&self, session: &pdfcraft_engine::Session, fields: &DialogFields, budget: Duration) -> bool {
-        let Ok(mut counts) = self.counts.lock() else { return true };
+        let Ok(mut counts) = self.counts.lock() else { return false };
         let pages = PageRangeOptions::value(fields, "range").unwrap_or_default().pages(counts.0.len(), self.current, &[]);
-        counts.fill(&pages, budget, |page| {
-            let found = session.check_recognized_text(self.doc, &[page]).ok().and_then(|r| r.pages.first().map(|p| p.outcome));
-            found.unwrap_or(PageOutcome::Refused)
-        })
+        counts.fill(&pages, budget, |page| session.recognized_text_on(&self.pages, page))
     }
 }
 
@@ -217,8 +215,9 @@ impl PdfCraftApp {
             return self.notify(refusal_text(&e));
         }
         let Some((pages, generation)) = self.session.get(doc).map(|d| (d.info.pages.len(), d.content_generation())) else { return };
+        let Ok(found) = self.session.recognized_text_pages(doc) else { return };
         let counts = Arc::new(Mutex::new(Counts::new(pages)));
-        let target = RemoveTarget { doc, current, generation, counts: Arc::clone(&counts) };
+        let target = RemoveTarget { doc, current, generation, pages: Arc::new(found), counts: Arc::clone(&counts) };
         target.count(&self.session, &fields, COUNT_BUDGET);
         let dialog = HostedParamDialog::new(ctx, KEY, fields, move |f| {
             let seen = counts.lock().map(|c| c.clone()).unwrap_or_default();
@@ -240,7 +239,8 @@ impl PdfCraftApp {
         };
         let now = self.session.get(target.doc).map(|d| d.content_generation());
         if now == Some(target.generation) {
-            if !target.count(&self.session, &fields, COUNT_BUDGET) {
+            // The dialog is drawn before this runs, so what was read now shows in the next frame.
+            if target.count(&self.session, &fields, COUNT_BUDGET) {
                 ctx.request_repaint();
             }
             return;
@@ -261,7 +261,7 @@ impl PdfCraftApp {
         };
         let target = self.remove_text_target.take();
         let Some(result) = answer.ok() else { return };
-        let Some(RemoveTarget { doc: id, current, generation, counts }) = target else { return };
+        let Some(RemoveTarget { doc: id, current, generation, counts, .. }) = target else { return };
         let Some(count) = self.session.get(id).map(|d| d.info.pages.len()) else {
             return self.notify_tr("The document was closed, so nothing was removed");
         };
@@ -380,14 +380,41 @@ mod tests {
             PageOutcome::NoRecognizedText
         };
         // A spent budget still reads one page a time.
-        assert!(!counts.fill(&[1, 2, 4], Duration::ZERO, &mut once));
-        assert!(!counts.fill(&[1, 2, 4], Duration::ZERO, &mut once));
-        assert!(counts.fill(&[1, 2, 4], Duration::ZERO, &mut once));
-        assert!(counts.fill(&[1, 2, 4], Duration::ZERO, &mut once));
+        for _ in 0..3 {
+            assert!(counts.fill(&[1, 2, 4], Duration::ZERO, &mut once));
+        }
+        assert!(!counts.fill(&[1, 2, 4], Duration::ZERO, &mut once), "nothing was left to read");
         assert_eq!(read, [1, 2, 4], "pages not chosen are not read, and a page read is not read again");
-        assert_eq!(counts.pending(&[0, 1]), 1);
+        assert_eq!(Tally::of(&counts, &[0, 1]).pending, 1);
         assert!(counts.report(&[0, 1]).is_none(), "an unread page makes no report");
         let report = counts.report(&[4, 1, 1]).unwrap();
         assert_eq!(report.pages.iter().map(|p| p.page).collect::<Vec<_>>(), [1, 4]);
+    }
+
+    /// The dialog is drawn before the count reads more pages, so reading the last of them must ask
+    /// for one more frame or the summary stays at "Counting…"; with all read, nothing is asked for.
+    #[test]
+    fn reading_the_last_pages_asks_for_the_frame_that_shows_the_count() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let ctx = egui::Context::default();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "blank.pdf", None, bytes.to_vec()).unwrap();
+        app.open_remove_recognized_text(&ctx);
+        let mut pass = |unread: bool| {
+            if unread {
+                *app.remove_text_target.as_ref().unwrap().counts.lock().unwrap() = Counts::new(1);
+            }
+            let mut out = ctx.run_ui(egui::RawInput::default(), |ui| app.refresh_remove_dialog(ui.ctx()));
+            out.textures_delta.clear();
+            out.viewport_output[&egui::ViewportId::ROOT].repaint_delay.is_zero()
+        };
+        for _ in 0..4 {
+            pass(false);
+        }
+        assert!(!pass(false), "nothing left to read asks for nothing");
+        assert!(pass(true), "the only page was read, after the dialog was drawn");
+        // egui carries a request into the pass after it as well; the one after that is quiet again.
+        pass(false);
+        assert!(!pass(false));
     }
 }
