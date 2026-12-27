@@ -57,8 +57,10 @@ pub struct DeleteOutcome {
 /// moving what stays (including text that follows removed text across a page's content streams).
 /// Also refused, in both modes, when a rule is written inside a page's own dictionaries, a
 /// `SetOCGState` action names the layer, an annotation written directly in a page's `/Annots` is
-/// on it, a page's resources can't be traced, or there is more than the scan's limits read.
-/// With `KeepUnlayered`, a stream whose marked content can't be taken out is left as it is: its markers then name nothing, and what they mark shows as it always did.
+/// on it, the pages name the layer under two generations of one object, a page's resources can't
+/// be traced, or the document is larger or more deeply nested than the scan's limits allow. With
+/// `KeepUnlayered`, a stream whose marked content can't be taken out is left as it is: its markers
+/// then name nothing, and what they mark shows as it always did.
 pub fn delete_layer(doc: &mut Document, layer: ObjRef, policy: ContentPolicy) -> Result<DeleteOutcome, LayerError> {
     require_layer(doc, layer)?;
     let mut staged = doc.clone();
