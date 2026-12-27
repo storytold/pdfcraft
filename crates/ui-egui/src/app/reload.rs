@@ -148,8 +148,12 @@ impl PdfCraftApp {
                 self.share_redaction_state(i);
                 // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
                 // it is shown, as its other script output waits (the frame hands on only the active document's):
-                // its messages and a failure's notice aren't said over another document.
-                if self.active == Some(i) {
+                // its messages and a failure's notice aren't said over another document. `handle_js` acts on the
+                // document's first tab (a page to go to, the Print request's selecting it): when `i` is another
+                // tab, `sync_views` would then refresh the first tab over that, or skip it as the acting one and
+                // leave it stale. The output waits for `script_tick`, after `sync_views` has brought every tab up
+                // to date.
+                if self.active == Some(i) && self.views.iter().position(|v| v.id == id) == Some(i) {
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
                 }
