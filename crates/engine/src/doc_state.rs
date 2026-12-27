@@ -63,9 +63,10 @@ pub(crate) fn render_threads() -> usize {
 }
 
 fn render_worker_count(logical_cores: usize, requested: Option<&str>) -> usize {
-    // Logical CPUs may share execution units. Leave room for the UI and other applications,
-    // even when several visible pages or tiles are waiting for the renderer.
-    requested.and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| (1..=7).contains(n)).unwrap_or((logical_cores / 4).clamp(1, 4))
+    // Four logical processors are often two real cores: one worker leaves the window and other
+    // programs room there. Larger machines keep all but one, up to seven.
+    let default = if logical_cores <= 4 { 1 } else { logical_cores.min(8) - 1 };
+    requested.and_then(|n| n.trim().parse::<usize>().ok()).filter(|n| (1..=7).contains(n)).unwrap_or(default)
 }
 
 #[cfg(test)]
@@ -73,8 +74,9 @@ fn render_worker_count(logical_cores: usize, requested: Option<&str>) -> usize {
 fn the_viewer_leaves_cpu_headroom_on_small_machines() {
     assert_eq!(render_worker_count(2, None), 1);
     assert_eq!(render_worker_count(4, None), 1);
-    assert_eq!(render_worker_count(8, None), 2);
-    assert_eq!(render_worker_count(24, None), 4);
+    assert_eq!(render_worker_count(6, None), 5);
+    assert_eq!(render_worker_count(8, None), 7);
+    assert_eq!(render_worker_count(24, None), 7);
     assert_eq!(render_worker_count(4, Some(" 2 ")), 2);
     assert_eq!(render_worker_count(4, Some("0")), 1);
     assert_eq!(render_worker_count(4, Some("128")), 1);
