@@ -1239,12 +1239,13 @@ pub(crate) fn button_state_shown(doc: &Document, f: &Field, w: &Widget, on: bool
 /// background and border, in the `/BS` width and style ([`frame`]: Table 168, `B` beveled, `I`
 /// inset), with its caption `/MK /CA` (Table 192) centred in the `/DA` font, size and colour.
 /// A button with an icon (`/MK /I`) is drawn as PdfCraft draws its own buttons, icon included.
-pub(crate) fn push_button_shown(doc: &Document, f: &Field, w: &Widget) -> Stream {
+/// With it comes the first character of the caption its font can't draw, shown as `?`.
+pub(crate) fn push_button_shown(doc: &Document, f: &Field, w: &Widget) -> (Stream, Option<char>) {
     let wobj = doc.get(w.obj);
     let wd = wobj.as_dict().cloned().unwrap_or_default();
     let mk = wd.get(b"MK").map(|m| doc.resolve(m)).and_then(|m| m.as_dict().cloned()).unwrap_or_default();
     if mk.contains(b"I") {
-        return crate::author::button_appearance(doc, w, &f.da).0;
+        return crate::author::button_appearance(doc, w, &f.da);
     }
     let (page_w, page_h) = ((w.rect[2] - w.rect[0]).max(1.0), (w.rect[3] - w.rect[1]).max(1.0));
     let place = placement(mk_rotation(doc, &wd), page_w, page_h);
@@ -1253,12 +1254,14 @@ pub(crate) fn push_button_shown(doc: &Document, f: &Field, w: &Widget) -> Stream
     let mut content = frame_c.into_bytes();
     let caption = mk.get(b"CA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).unwrap_or_default();
     let mut fonts = Dict::new();
+    let mut undrawn = None;
     if !caption.is_empty() && mk.get(b"TP").and_then(|t| doc.resolve(t).as_int()) != Some(1) {
         let da = wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text()));
         // The automatic size PdfCraft's own buttons use.
         let auto = ((height - 4.0) * 0.6).clamp(4.0, 14.0);
-        let (ops, name, font, _) = button_caption(doc, da.as_deref().unwrap_or(&f.da), &caption, width, height, auto);
+        let (ops, name, font, missing) = button_caption(doc, da.as_deref().unwrap_or(&f.da), &caption, width, height, auto);
         content.extend(ops);
+        undrawn = missing;
         fonts.set(name.into_bytes(), font);
     }
     let mut res = Dict::new();
@@ -1268,7 +1271,7 @@ pub(crate) fn push_button_shown(doc: &Document, f: &Field, w: &Widget) -> Stream
     d.set(b"Subtype".to_vec(), Object::name("Form"));
     set_form_box(&mut d, place);
     d.set(b"Resources".to_vec(), Object::Dict(res));
-    Stream::flate(d, &content)
+    (Stream::flate(d, &content), undrawn)
 }
 
 #[cfg(test)]

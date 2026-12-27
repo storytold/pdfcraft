@@ -1646,6 +1646,35 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
     assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
 }
 
+/// A push button drawn for display because it has no appearance is marked with the caption
+/// character its font can't draw, with an icon beside the caption or without; one whose caption
+/// is drawable, or that shows its icon only, isn't.
+#[test]
+fn a_push_button_drawn_for_display_is_marked_with_what_its_font_cannot_draw() {
+    let icon = "/I << /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 0 >>";
+    for (mk, mark) in [
+        ("/CA <FEFF7B7E>".to_string(), Some('签')),
+        (format!("/CA <FEFF7B7E> /TP 2 {icon}"), Some('签')),
+        ("/CA (Sign)".to_string(), None),
+        ("/CA <FEFF7B7E> /TP 1".to_string(), None),
+        (format!("/CA <FEFF7B7E> /TP 1 {icon}"), None),
+    ] {
+        let doc = document(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+            "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+            "<< /Fields [6 0 R] /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+            format!(
+                "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (go) /DA (/Helv 10 Tf 0 g) /MK << {mk} >> /Rect [50 700 200 730] /P 3 0 R >>"
+            ),
+        ]);
+        let shown = with_field_appearances(&doc).expect("the button is drawn");
+        let w = fields(&shown)[0].widgets[0].obj;
+        assert_eq!(shown.get(w).as_dict().and_then(pdfcraft_fonts::undrawn_mark), mark, "{mk}");
+    }
+}
+
 /// A button caption Helvetica can't draw is kept and marked like a value; redrawing a value another
 /// program stored (a dynamic form's layout, a property change) draws and marks it rather than
 /// failing, and an edit to an unrelated field never fails because of it.
