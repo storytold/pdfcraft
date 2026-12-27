@@ -648,9 +648,9 @@ fn what_cannot_be_drawn_outside_the_area_does_not_leave_out_what_is_inside() {
             .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Contents 4 0 R /Resources << >> /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>")
             .stream("", "0 0 1 rg 30 100 40 40 re f")
             .obj("<< /Type /Annot /Subtype /Widget /FT /Tx /T (F) /V (FIELDWORD) /Rect [30 30 150 60] /F 4 /DA (0 g /Helv 12 Tf) >>")
-            .obj(&format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (G) /V <FEFF6B228FCE> /Rect {rect} /F {extra} /DA (0 g /Helv 12 Tf) >>"))
+            .obj(format!("<< /Type /Annot /Subtype /Widget /FT /Tx /T (G) /V <FEFF6B228FCE> /Rect {rect} /F {extra} /DA (0 g /Helv 12 Tf) >>"))
             .obj("<< /Type /Annot /Subtype /FreeText /Rect [30 200 150 230] /DA (0 g /Helv 12 Tf) /Contents (COMMENTWORD) /F 4 >>")
-            .obj(&format!("<< /Type /Annot /Subtype /FreeText /Rect {rect} /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F {extra} >>"))
+            .obj(format!("<< /Type /Annot /Subtype /FreeText /Rect {rect} /DA (0 g /Helv 12 Tf) /Contents <FEFF6B228FCE> /F {extra} >>"))
             .obj("<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>")
             .build();
         extract_region(&open(src), 0, AREA).unwrap()
