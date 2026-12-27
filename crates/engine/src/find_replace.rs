@@ -55,11 +55,22 @@ impl Which {
     pub fn first_in<'a>(texts: impl IntoIterator<Item = (usize, &'a pdfcraft_render::PageText)>, query: &Replace) -> Option<Which> {
         texts.into_iter().find_map(|(page, text)| {
             let found = text.find_opts_limited(&query.find, query.case_sensitive, query.whole_words, 1).into_iter().next()?;
-            let centre = |g: usize| text.glyphs.get(g).map(|g| [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0]);
-            Some(Which::At { page, start: centre(found.start)?, end: centre(found.end.saturating_sub(1))? })
+            let [start, end] = match_ends(text, &found)?;
+            Some(Which::At { page, start, end })
         })
     }
 }
+
+/// Where the find bar's match `glyphs` (a range of `text`'s glyphs) is drawn: the centres of its first and last
+/// glyphs, in view space as [`Which::At`] takes them; `None` when the text has no such glyphs.
+pub fn match_ends(text: &pdfcraft_render::PageText, glyphs: &Range<usize>) -> Option<[[f32; 2]; 2]> {
+    let centre = |g: usize| text.glyphs.get(g).map(|g| [(g.rect[0] + g.rect[2]) / 2.0, (g.rect[1] + g.rect[3]) / 2.0]);
+    Some([centre(glyphs.start)?, centre(glyphs.end.checked_sub(1)?)?])
+}
+
+/// The find bar's matches on each page it has searched, each by [`match_ends`] (`None`: where it is drawn is not
+/// known). [`Document::plan_replace`] counts those no paragraph holds.
+pub type Found = BTreeMap<usize, Vec<Option<[[f32; 2]; 2]>>>;
 
 /// Why a match was left as it is.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, PartialOrd, Ord, Hash)]
@@ -146,16 +157,11 @@ pub const REPLACE_ALL: &str = "Replace all";
 
 impl Document {
     /// The edit that replaces `query`'s matches on `pages` (0-based; others are ignored), and
-    /// what it replaces and leaves. `found` is how many matches the find bar has on each page:
-    /// those no paragraph holds are counted as [`Skip::NotEditable`] (`None`: not counted). The
-    /// document is not changed; the same permission check as Edit text applies.
-    pub fn plan_replace(
-        &self,
-        pages: &[usize],
-        query: &Replace,
-        which: Which,
-        found: Option<&BTreeMap<usize, usize>>,
-    ) -> Result<Replacement, EditError> {
+    /// what it replaces and leaves. `found` is the find bar's matches on each page: those no paragraph holds are
+    /// counted, as [`Skip::SpansParagraphs`] when they start in one paragraph and end in another (a header above a
+    /// table cell, which the paragraphs' own order may not put side by side) and as [`Skip::NotEditable`] otherwise
+    /// (`None`: not counted). The document is not changed; the same permission check as Edit text applies.
+    pub fn plan_replace(&self, pages: &[usize], query: &Replace, which: Which, found: Option<&Found>) -> Result<Replacement, EditError> {
         let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
         // What Edit text checks: the document's permissions.
         let probe = Edit::EditTextBlock { page: 0, block: 0, text: String::new(), style: Default::default() };
@@ -180,7 +186,7 @@ impl Document {
             let blocks = match pdfcraft_edit::text_blocks(&work, page) {
                 Ok(blocks) => blocks,
                 Err(e) => {
-                    refused(&mut out, found.and_then(|f| f.get(&page)).copied().unwrap_or(0), page, e.to_string());
+                    refused(&mut out, found.and_then(|f| f.get(&page)).map_or(0, Vec::len), page, e.to_string());
                     continue;
                 }
             };
@@ -193,7 +199,15 @@ impl Document {
                     let spanning = spanning(&blocks, query);
                     out.skip(Skip::SpansParagraphs, spanning);
                     if let Some(f) = found.and_then(|f| f.get(&page)) {
-                        out.skip(Skip::NotEditable, f.saturating_sub(held.saturating_add(spanning)));
+                        // The matches no paragraph holds, and of those, the ones that run from one paragraph into
+                        // another on the page although the paragraphs' order doesn't join them (`spanning` has the
+                        // ones it does, and they cross too).
+                        let left = f.len().saturating_sub(held.saturating_add(spanning));
+                        let holds = paragraph_box(self, page);
+                        let crossing = f.iter().flatten().filter(|[start, end]| crosses(&blocks, &holds, *start, *end)).count();
+                        let across = crossing.saturating_sub(spanning).min(left);
+                        out.skip(Skip::SpansParagraphs, across);
+                        out.skip(Skip::NotEditable, left - across);
                     }
                     chosen.extend(matches.into_iter().enumerate().filter(|(_, m)| !m.is_empty()));
                 }
@@ -289,6 +303,26 @@ fn spanning(blocks: &[pdfcraft_edit::TextBlock], query: &Replace) -> usize {
     find(&joined, query, usize::MAX).into_iter().filter(|r| paragraph(r.start) != paragraph(r.end.saturating_sub(1))).count()
 }
 
+/// Whether a paragraph's box on `page`, in view space and a little larger so a glyph's centre on its edge is inside,
+/// holds a point. On a page the document doesn't have, none does.
+fn paragraph_box(doc: &Document, page: usize) -> impl Fn(&pdfcraft_edit::TextBlock, [f32; 2]) -> bool + '_ {
+    move |b: &pdfcraft_edit::TextBlock, p: [f32; 2]| {
+        let Some(info) = doc.info.pages.get(page) else { return false };
+        let view = |x: f64, y: f64| info.user_to_view(x as f32, y as f32);
+        let corners = [view(b.rect[0], b.rect[1]), view(b.rect[2], b.rect[3]), view(b.rect[0], b.rect[3]), view(b.rect[2], b.rect[1])];
+        let pad = (b.size as f32 * 0.3).clamp(1.0, 12.0);
+        let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[0]), b.max(c[0])));
+        let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[1]), b.max(c[1])));
+        p[0] >= x0 - pad && p[0] <= x1 + pad && p[1] >= y0 - pad && p[1] <= y1 + pad
+    }
+}
+
+/// Whether a match drawn from `start` to `end` (view space) runs from one paragraph into another: each end is in a
+/// paragraph, and no paragraph holds both.
+fn crosses(blocks: &[pdfcraft_edit::TextBlock], holds: impl Fn(&pdfcraft_edit::TextBlock, [f32; 2]) -> bool, start: [f32; 2], end: [f32; 2]) -> bool {
+    blocks.iter().any(|b| holds(b, start)) && blocks.iter().any(|b| holds(b, end)) && !blocks.iter().any(|b| holds(b, start) && holds(b, end))
+}
+
 /// The paragraph match the find bar's match at `start` … `end` (view space) is: the paragraph
 /// whose box holds both, and its match nearest `start`.
 fn at(
@@ -302,14 +336,7 @@ fn at(
 ) -> Result<(usize, Range<usize>), Skip> {
     let info = doc.info.pages.get(page).ok_or(Skip::NotEditable)?;
     let view = |x: f64, y: f64| info.user_to_view(x as f32, y as f32);
-    // A paragraph's box in view space, a little larger so a glyph's centre on its edge is inside.
-    let holds = |b: &pdfcraft_edit::TextBlock, p: [f32; 2]| {
-        let corners = [view(b.rect[0], b.rect[1]), view(b.rect[2], b.rect[3]), view(b.rect[0], b.rect[3]), view(b.rect[2], b.rect[1])];
-        let pad = (b.size as f32 * 0.3).clamp(1.0, 12.0);
-        let (x0, x1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[0]), b.max(c[0])));
-        let (y0, y1) = corners.iter().fold((f32::MAX, f32::MIN), |(a, b), c| (a.min(c[1]), b.max(c[1])));
-        p[0] >= x0 - pad && p[0] <= x1 + pad && p[1] >= y0 - pad && p[1] <= y1 + pad
-    };
+    let holds = paragraph_box(doc, page);
     let lines = pdfcraft_edit::text_lines(cos, page).unwrap_or_default();
     // Where a match's first character is drawn, estimated along its run.
     let place = |b: &pdfcraft_edit::TextBlock, r: &Range<usize>| -> Option<[f32; 2]> {

@@ -53,6 +53,39 @@ const MAX_WORK: usize = 64_000_000;
 /// The namespace the `xml` prefix is always bound to.
 const XML_NS: &str = "http://www.w3.org/XML/1998/namespace";
 
+/// What expanding looked at on this thread, counted in test builds only, so tests can check
+/// that the budgets bound the work without timing it.
+#[cfg(test)]
+pub(crate) mod looked {
+    use std::cell::Cell;
+
+    thread_local! {
+        /// Children of the layers merged, as the merge walks them, and elements a SOM search
+        /// looked at: what [`super::MAX_WORK`] and [`super::MAX_SEARCH`] bound.
+        pub(crate) static NODES: Cell<usize> = const { Cell::new(0) };
+        /// Prototype references looked up (not those found again in `Writer::refs`).
+        pub(crate) static REFERENCES: Cell<usize> = const { Cell::new(0) };
+    }
+
+    /// Start counting again from zero.
+    pub(crate) fn reset() {
+        NODES.set(0);
+        REFERENCES.set(0);
+    }
+
+    pub(super) fn add(counter: &'static std::thread::LocalKey<Cell<usize>>, n: usize) {
+        counter.with(|c| c.set(c.get().saturating_add(n)));
+    }
+}
+
+/// Count `n` nodes looked at (test builds only).
+fn looked_at(n: usize) {
+    #[cfg(test)]
+    looked::add(&looked::NODES, n);
+    #[cfg(not(test))]
+    let _ = n;
+}
+
 /// The template written again with its prototype references resolved (`None` when it has
 /// none, or when resolving them would pass a budget: the template is then read as it is), and
 /// the warnings for what was left out.
@@ -74,6 +107,7 @@ pub(crate) fn expand(template: Node) -> (Option<String>, Vec<String>) {
         soms: HashMap::new(),
         search: MAX_SEARCH,
         work: MAX_WORK,
+        child_counts: HashMap::new(),
         active: HashMap::new(),
         missing: false,
         external: false,
@@ -124,12 +158,30 @@ struct Writer<'a> {
     search: usize,
     /// Children, attributes and namespaces left to look at while merging layers.
     work: usize,
+    /// Bounded memoization only; each use still pays the full child count.
+    child_counts: HashMap<NodeId, usize>,
     /// The elements being written around the current one: inheriting from one is a loop.
     active: HashMap<NodeId, u32>,
     missing: bool,
     external: bool,
     looped: bool,
     layers_cut: bool,
+}
+
+/// Counting a reused prototype must not itself repeatedly walk its descendants.
+/// Cache only complete direct-child counts, and cap the optimization's memory.
+/// Truncated counts are not exact and must never be cached. Budget charging is unchanged.
+fn child_count(node: Node<'_>, work: usize, cache: &mut HashMap<NodeId, usize>) -> usize {
+    const MAX_CACHED_COUNTS: usize = 4_096;
+    let stop = work.saturating_add(1);
+    if let Some(count) = cache.get(&node.id()) {
+        return (*count).min(stop);
+    }
+    let count = node.children().take(stop).count();
+    if count < stop && cache.len() < MAX_CACHED_COUNTS {
+        cache.insert(node.id(), count);
+    }
+    count
 }
 
 fn escape(s: &str, attribute: bool, out: &mut String) {
@@ -177,6 +229,8 @@ impl<'a> Writer<'a> {
     }
 
     fn find_reference(&mut self, n: Node<'a>) -> Option<Node<'a>> {
+        #[cfg(test)]
+        looked::add(&looked::REFERENCES, 1);
         let set = |name: &str| n.attribute(name).map(str::trim).filter(|v| !v.is_empty());
         let found = if let Some(href) = set("usehref") {
             match href.split_once('#') {
@@ -282,6 +336,7 @@ impl<'a> Writer<'a> {
                 return;
             }
             self.search -= 1;
+            looked_at(1);
             let hit = match name.strip_prefix('#') {
                 Some(class) => c.tag_name().name() == class,
                 None => c.attribute("name") == Some(name),
@@ -439,7 +494,7 @@ impl<'a> Writer<'a> {
         // further than the budget left), attributes and namespaces, and the scope around it.
         let mut cost = scope.len().saturating_add(layers.len());
         for l in &layers {
-            let children = l.children().take(self.work.saturating_add(1)).count();
+            let children = child_count(*l, self.work, &mut self.child_counts);
             cost = cost.saturating_add(children).saturating_add(l.attributes().len()).saturating_add(l.namespaces().len());
         }
         if self.failed.is_some() || !self.charge(cost) {
@@ -480,7 +535,7 @@ impl<'a> Writer<'a> {
         let index = |l: &Node<'a>| {
             let mut counts: HashMap<&str, usize> = HashMap::new();
             let mut by: HashMap<(&'a str, usize), Node<'a>> = HashMap::new();
-            for c in l.children().filter(|c| c.is_element() && !left_out(c)) {
+            for c in l.children().inspect(|_| looked_at(1)).filter(|c| c.is_element() && !left_out(c)) {
                 let k = counts.entry(c.tag_name().name()).or_insert(0);
                 by.insert((c.tag_name().name(), *k), c);
                 *k += 1;
@@ -492,6 +547,7 @@ impl<'a> Writer<'a> {
         for (i, layer) in merged.iter().enumerate() {
             let mut counts: HashMap<&str, usize> = HashMap::new();
             for c in layer.children() {
+                looked_at(1);
                 if c.is_text() && i == text_layer {
                     escape(c.text().unwrap_or_default(), false, &mut self.out);
                 }
