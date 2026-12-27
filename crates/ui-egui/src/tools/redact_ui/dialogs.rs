@@ -205,8 +205,13 @@ pub(crate) fn finish_pages(ctx: &egui::Context, app: &mut PdfCraftApp, fields: &
     app.redact_pages(ctx, &pages);
 }
 
-/// The rows of Find text and redact. Returns whether the draft can be searched for: a word list
-/// past its limits can't, since the words left out would stay readable.
+/// Whether the draft can be searched for: a word list past its limits can't, since the words left
+/// out would stay readable.
+fn searchable(d: &SearchDraft) -> bool {
+    d.mode != SearchMode::Words || pdfcraft_engine::redact_word_list_fits(&d.words)
+}
+
+/// The rows of Find text and redact. Returns whether the draft can be searched for.
 fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) -> bool {
     let mode = d.mode;
     let patterns: Vec<Entry<RedactPattern>> = REDACT_PATTERNS.iter().map(|p| Entry::new(*p, tl!(p.label()))).collect();
@@ -227,8 +232,6 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) -> bool {
             if pdfcraft_engine::redact_word_list_fits(&d.words) {
                 let n = pdfcraft_engine::redact_word_list(&d.words).len();
                 Text::new(crate::i18n::fmt(tl!("{n} word(s) or phrase(s)"), &[("n", &n.to_string())])).shade(Shade::Muted).show(ui);
-            } else {
-                Text::new(super::word_list_limit()).show(ui);
             }
             Radio::new(SearchMode::Patterns).label(tl!("Patterns")).show(ui);
             Field::new(tl!("Pattern")).enabled(mode == SearchMode::Patterns).show(ui, |ui, _| {
@@ -251,7 +254,7 @@ fn search_rows(ui: &mut Ui, d: &mut SearchDraft, import: &mut bool) -> bool {
         }
     });
     // Read after the rows, which may have changed the list or the kind of search.
-    d.mode != SearchMode::Words || pdfcraft_engine::redact_word_list_fits(&d.words)
+    searchable(d)
 }
 
 /// Find text and redact while `app.redact_search_open`: OK marks every match and stays open to
@@ -265,11 +268,19 @@ pub(crate) fn show_search(app: &mut PdfCraftApp, ui: &mut Ui) {
     let mut draft = std::mem::take(&mut app.redact_search);
     let mut open = true;
     let mut import = false;
-    let shown = FormDialog::new(tl!("Find text and redact"), Bind::bound(&mut draft))
+    let refused = !searchable(&draft);
+    let mut form = FormDialog::new(tl!("Find text and redact"), Bind::bound(&mut draft))
         .opened(Bind::bound(&mut open))
         .ok_label(tl!("Mark all"))
-        .accept_stays_open(true)
-        .show(ui, |ui, _, d| search_rows(ui, d, &mut import));
+        .accept_stays_open(true);
+    if refused {
+        // Beside the buttons, not in the rows: the word field grows with its list, so a list that is
+        // too long would scroll the reason out of view.
+        form = form.footer_extra(|ui| {
+            Text::new(super::word_list_limit()).show(ui);
+        });
+    }
+    let shown = form.show(ui, |ui, _, d| search_rows(ui, d, &mut import));
     app.redact_search = draft;
     if shown.accepted.is_some() || shown.picked == Some(0) {
         let n = app.redact_search(ui.ctx());

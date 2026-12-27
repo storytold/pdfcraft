@@ -758,6 +758,20 @@ fn redacting_an_imported_word_list() {
     assert_eq!(h.state().redact_search.words, "Ada\nprivate\nabsent", "an oversized list changes nothing");
 }
 
+/// Whether the word list limit is painted in Find text and redact with nothing of it cut off or scrolled away.
+fn limit_in_view(h: &Harness<'static, PdfCraftApp>) -> bool {
+    fn ink(shape: &egui::Shape) -> Option<egui::Rect> {
+        match shape {
+            egui::Shape::Vec(shapes) => shapes.iter().find_map(ink),
+            // The notice of a refused import names the file first; the dialog's own line does not.
+            egui::Shape::Text(t) if t.galley.text().starts_with("A word list can have at most") => Some(t.visual_bounding_rect()),
+            _ => None,
+        }
+    }
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Find text and redact").rect();
+    h.output().shapes.iter().any(|s| ink(&s.shape).is_some_and(|ink| s.clip_rect.contains_rect(ink) && dialog.contains_rect(ink)))
+}
+
 /// A word list past its limits is refused, not cut: the words left out would stay readable while
 /// the dialog counts the others as marked.
 #[test]
@@ -778,10 +792,13 @@ fn a_word_list_past_its_limits_is_not_searched_in_part() {
     h.state_mut().redact_search.words = long;
     h.run_steps(2);
     assert!(mark_all_off(&h));
-    // The refused import's notice names the file first; the dialog's own line does not.
-    let limit = "A word list can have at most";
-    let says_why = h.query_all_by_label_contains(limit).any(|n| n.accesskit_node().label().is_some_and(|l| l.starts_with(limit)));
-    assert!(says_why, "the dialog says why");
+    assert!(limit_in_view(&h), "the dialog says why where it can be read");
+    // The field is as tall as its list. At the other end of the rows the reason is still in view.
+    h.get_by_label("Case-sensitive").scroll_to_me();
+    h.run_steps(6);
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Find text and redact").rect();
+    assert!(dialog.contains_rect(h.get_by_label("Case-sensitive").rect()), "scrolled to the last rows");
+    assert!(limit_in_view(&h), "the reason does not scroll away");
     // It holds back only the search that uses it.
     h.state_mut().redact_search.mode = pdfcraft_ui_egui::RedactSearchMode::Phrase;
     h.run_steps(2);
