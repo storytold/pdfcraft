@@ -76,6 +76,30 @@ fn bare_template_measurements_lay_out_as_inches() {
     assert!((fill_rect.w - 216.0).abs() < 0.01 && (fill_rect.h - expected_h).abs() < 0.01, "draw size: {fill_rect:?}");
 }
 
+#[test]
+fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
+    let face = |name: &str, attrs: &str| {
+        let body = format!(r#"<draw w="3in" h="1in"><font typeface="{name}" {attrs}/><value><text>Invoice</text></value></draw>"#);
+        let form = layout_xml(&one_area_form("", &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(span) => Some(span.face.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let normal = face("Arial", "");
+    let bold = face("Arial-BoldMT", "");
+    assert!(bold.width("iiii") > normal.width("iiii"));
+    assert_eq!(bold, face("Arial", r#"weight="bold""#));
+    assert_eq!(face("TimesNewRomanPS-BoldItalicMT", ""), face("Times New Roman", r#"weight="bold" posture="italic""#));
+    assert_eq!(face("Helvetica-BoldOblique", r#"weight="normal""#), face("Helvetica", r#"posture="italic""#));
+    assert_eq!(face("Arial-BoldItalicMT", r#"weight="normal" posture="normal""#), normal);
+    assert_eq!(face("Example-Boldness", ""), normal);
+}
+
 /// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,
 /// while rich-text XHTML/CSS `style="font-size:12"` keeps treating a bare number as 12 pt.
 #[test]

@@ -193,11 +193,11 @@ fn apply_step(s: &mut Session, id: DocId, step: &Step, log: &mut Vec<String>) ->
             return Ok(None);
         }
         Step::RunJavaScript(js) => {
-            let o = s.run_javascript(id, js, None)?;
-            log.push(match o.error {
-                Some(e) => format!("Run a JavaScript: {e}"),
-                None => "Run a JavaScript".into(),
-            });
+            // A script that throws comes back as an outcome, not an error: it fails the file as any other step does.
+            if let Some(e) = s.run_javascript(id, js, None)?.error {
+                return Err(EditError::Invalid(e));
+            }
+            log.push(step.label().to_string());
             return Ok(None);
         }
     };

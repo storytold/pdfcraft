@@ -2439,6 +2439,73 @@ fn the_eraser_empties_several_drawings_and_leaves_the_rest() {
     assert_eq!(left.len(), 3, "the reply went with its drawing, the fixture's square stays");
 }
 
+/// A tap of the pen is a stroke of one point, such as the dot on an "i".
+#[test]
+fn the_eraser_keeps_the_dots_it_does_not_touch() {
+    let mut doc = fixture();
+    let dot = [300.0, 600.0];
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![dot]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let kept = |doc: &Document| -> Vec<Vec<f64>> {
+        let strokes = list(doc, 0)[i].get(b"InkList").unwrap().as_array().unwrap().clone();
+        strokes.iter().map(|s| s.as_array().unwrap().iter().filter_map(Object::as_f64).collect()).collect()
+    };
+    // Across the middle of the line, far from the dot.
+    assert!(erase_ink(&mut doc, 0, i, &[[200.0, 530.0], [200.0, 470.0]], 5.0, &meta("e")).unwrap());
+    let strokes = kept(&doc);
+    assert_eq!(strokes.len(), 3, "the line cut in two, and the dot");
+    assert!(strokes.contains(&dot.to_vec()), "{strokes:?}");
+    // With the rest of the line gone, the dot is still a drawing.
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).unwrap());
+    assert_eq!(kept(&doc), [dot.to_vec()]);
+    // Rubbing out the dot itself removes it, and the drawing with it.
+    assert!(erase_ink(&mut doc, 0, i, &[dot], 5.0, &meta("e")).unwrap());
+    assert!(!list(&doc, 0).iter().any(|d| d.name(b"Subtype") == Some(b"Ink")));
+}
+
+/// The rectangle left after erasing has room for the width the dot is redrawn with, wherever the
+/// file says it: `/Border` alone, or a border style given by reference.
+#[test]
+fn the_eraser_leaves_room_for_the_width_it_redraws_with() {
+    for by_reference in [false, true] {
+        let mut doc = fixture();
+        let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![[300.0, 600.0]]] };
+        let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+        let (_, r) = crate::lookup::annot_ref(&mut doc, 0, i).unwrap();
+        let mut bs = Dict::new();
+        bs.set(b"W".to_vec(), Object::Int(20));
+        let bs = doc.add(Object::Dict(bs));
+        doc.update_dict(r, |d| {
+            d.remove(b"BS");
+            if by_reference {
+                d.set(b"BS".to_vec(), Object::Ref(bs));
+            } else {
+                d.set(b"Border".to_vec(), num_array(&[0.0, 0.0, 20.0]));
+            }
+        })
+        .unwrap();
+        assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).unwrap());
+        let r = rect(&list(&doc, 0)[i]);
+        assert!(r[0] <= 290.0 && r[1] <= 590.0 && r[2] >= 310.0 && r[3] >= 610.0, "by reference {by_reference}: {r:?}");
+    }
+}
+
+/// An erase whose redraw is refused (a drawing with no stroke colour) leaves the drawing as it was.
+#[test]
+fn a_refused_erase_leaves_the_drawing_unchanged() {
+    let mut doc = fixture();
+    let shape = Shape::Ink { strokes: vec![vec![[100.0, 500.0], [300.0, 500.0]], vec![[300.0, 600.0]]] };
+    let i = add_annotation(&mut doc, &new(0, shape), &meta("i")).unwrap();
+    let (_, r) = crate::lookup::annot_ref(&mut doc, 0, i).unwrap();
+    doc.update_dict(r, |d| {
+        d.remove(b"C");
+    })
+    .unwrap();
+    let before = list(&doc, 0)[i].clone();
+    assert!(erase_ink(&mut doc, 0, i, &[[100.0, 500.0], [300.0, 500.0]], 5.0, &meta("e")).is_err());
+    assert_eq!(list(&doc, 0)[i], before);
+}
+
 /// A document holding only a catalog, for appearance builds from a bare dictionary whose
 /// values are all direct.
 fn bare_doc() -> Document {
