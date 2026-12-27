@@ -41,6 +41,12 @@ pub(crate) trait Structure {
         subtype.is_ok_and(|n| n == b"Form").then_some(Cow::Borrowed(dict))
     }
 
+    /// The dictionary of the stream object `id`, whatever the stream is; `None` for anything else. A
+    /// reader that keeps what it reads may answer without keeping the stream's data.
+    fn stream_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        Some(Cow::Borrowed(&self.get_object(id).ok()?.as_stream().ok()?.dict))
+    }
+
     fn catalog(&self) -> Result<&Dictionary> {
         self.trailer().get(b"Root").and_then(Object::as_reference).and_then(|id| self.get_dictionary(id))
     }
@@ -224,6 +230,16 @@ impl Structure for LazyStructure {
         if subtype.as_ref().and_then(|o| o.as_name()) != Some(b"Form") {
             return None;
         }
+        convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
+    }
+    /// Like `form_dict`, for any stream: a 3D model's data is not copied and kept as long as this
+    /// reader (the source still reads the whole object, and decrypts it in an encrypted file).
+    fn stream_dict(&self, id: ObjectId) -> Option<Cow<'_, Dictionary>> {
+        if self.source.generation(id.0) != id.1 {
+            return None;
+        }
+        let object = self.source.try_get(id.0).ok()?;
+        let CosObject::Stream(stream) = &*object else { return None };
         convert_dict(&stream.dict, 0).ok().map(Cow::Owned)
     }
 }

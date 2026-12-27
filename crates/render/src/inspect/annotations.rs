@@ -1,3 +1,5 @@
+use std::borrow::Cow;
+
 use super::core::{limited_pdf_string, pretty_date, spend};
 use super::model::{
     Annot3d, Annotation, AttachmentSource, DestView, Dimension3d, Field, FieldKind, Format3d, LayerOp, Link, LinkTarget, Popup, Projection3d,
@@ -5,6 +7,9 @@ use super::model::{
 };
 use super::navigation::text_string;
 use super::{Dictionary, DocInfo, Entry, HashMap, HashSet, Inspector, Object, ObjectId, OnceCell};
+
+/// References followed in a row to a 3D stream, as far as `Structure::dereference` follows them.
+const MAX_REFERENCE_CHAIN: usize = 128;
 
 /// Negative cache of failed script-stream decompressions during one structure inspection.
 /// Callers must supply stream addresses that stay stable for that inspection; these are
@@ -229,14 +234,9 @@ impl<'a> Inspector<'a> {
     /// reference, and only a stream is a model, so both read the same stream or none.
     fn model_3d(&self, page: usize, index: usize, annot: &Dictionary) -> Annot3d {
         let rect = self.rect4(annot.get(b"Rect").unwrap_or(&Object::Null));
-        let target = annot.get(b"3DD").ok().map(|o| self.resolve(o)).and_then(|o| match o {
-            Object::Dictionary(d) if self.name(d, b"Type").as_deref() == Some("3DRef") => d.get(b"3D").ok().map(|t| self.resolve(t)),
-            o => Some(o),
-        });
-        let data = match target {
-            Some(Object::Stream(s)) => Some(&s.dict),
-            _ => None,
-        };
+        // Only the stream's dictionary is read: the model's data is not copied and kept.
+        let stream = annot.get(b"3DD").ok().and_then(|o| self.model_stream(o, true));
+        let data = stream.as_deref();
         let format = match data.and_then(|d| self.name(d, b"Subtype")).as_deref() {
             Some("PRC") => Format3d::Prc,
             Some("U3D") => Format3d::U3d,
@@ -250,19 +250,49 @@ impl<'a> Inspector<'a> {
         Annot3d { page, index, rect, format, view: chosen.and_then(|v| self.view_3d(v)) }
     }
 
+    /// The dictionary of the 3D stream `o` names: the stream itself, or, when `follow` and `o` is a 3D
+    /// reference dictionary (`/Type /3DRef`), the stream its `/3D` names. Anything else, a dictionary
+    /// that is not a stream included, is no model.
+    fn model_stream(&self, o: &'a Object, follow: bool) -> Option<Cow<'a, Dictionary>> {
+        let mut o = o;
+        for _ in 0..MAX_REFERENCE_CHAIN {
+            match o {
+                Object::Reference(id) => match self.doc.stream_dict(*id) {
+                    Some(dict) => return Some(dict),
+                    None => o = self.doc.get_object(*id).ok()?,
+                },
+                Object::Stream(s) => return Some(Cow::Borrowed(&s.dict)),
+                Object::Dictionary(d) if follow && self.name(d, b"Type").as_deref() == Some("3DRef") => {
+                    return d.get(b"3D").ok().and_then(|t| self.model_stream(t, false));
+                }
+                _ => return None,
+            }
+        }
+        None
+    }
+
     /// The 3D stream's default view (§13.6.3): its `/DV`, else its first view.
-    fn default_view(&self, data: Option<&'a Dictionary>) -> Option<&'a Dictionary> {
+    fn default_view<'d>(&self, data: Option<&'d Dictionary>) -> Option<&'d Dictionary>
+    where
+        'a: 'd,
+    {
         let d = data?;
         d.get(b"DV").ok().and_then(|dv| self.select_view(dv, data, false)).or_else(|| self.views(data).first().and_then(|v| self.dict(v)))
     }
 
-    fn views(&self, data: Option<&'a Dictionary>) -> &'a [Object] {
+    fn views<'d>(&self, data: Option<&'d Dictionary>) -> &'d [Object]
+    where
+        'a: 'd,
+    {
         data.and_then(|d| d.get(b"VA").ok()).and_then(|o| self.resolve(o).as_array().ok()).map_or(&[], Vec::as_slice)
     }
 
     /// A view given by `/3DV` or `/DV` (§13.6.2): a view dictionary, an index or name into the
     /// stream's `/VA`, or `/F`, `/L` (first, last) and, for `/3DV`, `/D` (the default).
-    fn select_view(&self, selector: &'a Object, data: Option<&'a Dictionary>, may_default: bool) -> Option<&'a Dictionary> {
+    fn select_view<'d>(&self, selector: &'d Object, data: Option<&'d Dictionary>, may_default: bool) -> Option<&'d Dictionary>
+    where
+        'a: 'd,
+    {
         let views = self.views(data);
         match self.resolve(selector) {
             Object::Dictionary(_) | Object::Stream(_) => self.dict(selector),

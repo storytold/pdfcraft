@@ -856,6 +856,29 @@ fn models_3d_are_listed_with_their_format_and_view_and_not_as_comments() {
     assert_eq!(info.annotations.iter().map(|a| a.subtype.as_str()).collect::<Vec<_>>(), ["Text"]);
 }
 
+/// Listing a 3D annotation reads its stream's dictionary only: the lazy reader does not copy the model's data and
+/// keep it, and lists what the eager reader lists.
+#[test]
+fn listing_a_model_does_not_keep_its_data() {
+    let page = || PageInfo { width: 792.0, height: 612.0, crop: [0.0, 0.0, 792.0, 612.0], rotation: 0, label: String::new() };
+    // The fixture has no cross-reference table: saved, the lazy reader opens it without repair.
+    let mut saved = Vec::new();
+    Document::load_mem(MODELS_3D).expect("loads").save_to(&mut saved).expect("saves");
+    let eager = Document::load_mem(&saved).expect("loads");
+    let lazy = LazyStructure::new(Arc::new(saved), None).expect("opens");
+    let mut listed = Vec::new();
+    for reader in [&eager as &dyn Structure, &lazy] {
+        let mut info = DocInfo { pages: vec![page(), page()], ..Default::default() };
+        Inspector::new(reader).fill(&mut info);
+        assert_eq!(info.annots_3d.len(), 6, "{:?}", info.annots_3d);
+        listed.push(info.annots_3d);
+    }
+    assert_eq!(listed[0], listed[1]);
+    for stream in [9, 10, 16] {
+        assert!(!lazy.holds((stream, 0)), "the data of stream {stream} is not copied to read its dictionary");
+    }
+}
+
 /// A null `/3DV`, a name matching `/IN` (not `/XN`) though written in UTF-16BE, a hidden and a no-view annotation, and a
 /// view whose y and z axes are parallel, a name matching the `/XN` of a view whose `/IN` is null (its
 /// `/Rect` of indirect numbers), and the first annotation listed again.

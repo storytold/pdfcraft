@@ -444,7 +444,10 @@ impl<'a> Inspector<'a> {
     }
 
     /// The object a reference points at, or `o` itself for a direct object or a broken reference.
-    pub(super) fn resolve(&self, o: &'a Object) -> &'a Object {
+    pub(super) fn resolve<'o>(&self, o: &'o Object) -> &'o Object
+    where
+        'a: 'o,
+    {
         self.doc.dereference(o).map(|(_, o)| o).unwrap_or(o)
     }
 
@@ -454,7 +457,10 @@ impl<'a> Inspector<'a> {
         self.doc.dereference(o).ok().and_then(|(id, _)| id)
     }
 
-    pub(super) fn dict(&self, o: &'a Object) -> Option<&'a Dictionary> {
+    pub(super) fn dict<'o>(&self, o: &'o Object) -> Option<&'o Dictionary>
+    where
+        'a: 'o,
+    {
         match self.resolve(o) {
             Object::Dictionary(d) => Some(d),
             Object::Stream(s) => Some(&s.dict),
