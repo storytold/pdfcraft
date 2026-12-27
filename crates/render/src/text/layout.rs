@@ -288,7 +288,7 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph]) -> Vec<bool> {
         };
         // The last kept glyph is checked too: copies of it drawn more than four times in a row
         // are all past the window, and the far check is skipped for a glyph that follows it.
-        let near = (i.saturating_sub(4)..i).rev().any(&same) || prev_kept.is_some_and(&same);
+        let near = (i.saturating_sub(4)..i).rev().any(same) || prev_kept.is_some_and(same);
         let (fp, cx, cy_) = (text_hash(&g.text), (g.rect[0] / cell).floor() as i32, (g.rect[1] / cell).floor() as i32);
         // The glyph after a kept one is the next kept glyph (or this one, while it has none).
         let next_of = |j: usize| next_kept.get(j).copied().filter(|&k| k != NONE).unwrap_or(i);
