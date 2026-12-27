@@ -29,7 +29,7 @@ pub fn add_field(doc: &mut Document, page: usize, rect: [f64; 4], kind: &NewFiel
 }
 
 /// Add a field whose variable text uses the given alignment (`/Q`) from its first appearance.
-/// `None` leaves alignment to the document's field defaults.
+/// `None` keeps normal creation defaults, including the /Q 0 guard under parents with /Q or /Ff.
 pub fn add_field_with_quadding(
     doc: &mut Document,
     page: usize,

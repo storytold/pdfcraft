@@ -612,7 +612,7 @@ pub fn tools() -> Vec<ToolDef> {
                 "rect": { "type": "array", "items": { "type": "number" }, "minItems": 4, "maxItems": 4 },
                 "name": { "type": "string" },
                 "multiline": { "type": "boolean" },
-                "align": { "type": "string", "enum": ["left", "center", "right"], "description": "Initial text or choice field alignment; when omitted, uses the document default." },
+                "align": { "type": "string", "enum": ["left", "center", "right"], "description": "Initial text or choice field alignment. Omit to use the form default, except that a dotted name under a parent with /Q or /Ff starts left-aligned." },
                 "group": { "type": "string", "description": "Radio group to join." },
                 "export": { "type": "string", "description": "Radio button export value (default Choice1)." },
                 "options": { "type": "array", "items": { "type": "string" }, "description": "Combo box / list box items." },

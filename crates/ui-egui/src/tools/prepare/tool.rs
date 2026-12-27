@@ -180,7 +180,10 @@ impl<'a> PrepareTool<'a> {
         let join = self.prepare.selected.as_ref().and_then(|(n, _)| self.form.iter().find(|f| &f.name == n));
         let kind = tool.new_field(join);
         self.prepare.select_added = Some(self.form.len());
-        let quadding = matches!(tool, FieldTool::Text | FieldTool::Combo | FieldTool::Date).then(super::new_text_quadding);
+        let quadding = match tool {
+            FieldTool::Text | FieldTool::Combo | FieldTool::Date => super::new_text_quadding(),
+            _ => None,
+        };
         self.prepare.outcome.edit = Some(Edit::add_field(page, user, kind, None, quadding));
         self.prepare.outcome.placed = true;
     }

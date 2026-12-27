@@ -246,6 +246,28 @@ fn shift_selected_small_widgets_have_blue_tags_and_visible_outlines() {
 }
 
 #[test]
+fn ltr_placement_inherits_the_form_alignment() {
+    use pdfcraft_cos::{Document, Object, SaveOptions, write_incremental};
+
+    let mut doc = Document::open(std::sync::Arc::new(include_bytes!("../data/form.pdf").to_vec())).unwrap();
+    let root = doc.root().unwrap();
+    let mut form = doc.get(root).as_dict().unwrap().get(b"AcroForm").unwrap().as_dict().unwrap().clone();
+    form.set(b"Q".to_vec(), Object::Int(2));
+    doc.update_dict(root, |d| d.set(b"AcroForm".to_vec(), Object::Dict(form))).unwrap();
+    let mut h = harness_with("right.pdf", write_incremental(&doc, &SaveOptions::default()).unwrap());
+    assert!(h.execute("form.add.text"));
+    h.run_steps(2);
+    let (a, b) = (at(&h, 40.0, 300.0), at(&h, 200.0, 322.0));
+    drag(&mut h, a, b);
+    let app = h.state();
+    let id = app.views[0].id;
+    let field = app.session.get(id).unwrap().form.iter().find(|f| f.name == "Text1").unwrap();
+    assert_eq!(field.quadding, 2);
+    let saved = Document::open(app.session.save_bytes(id).unwrap()).unwrap();
+    assert!(!saved.get(field.widgets[0].obj).as_dict().unwrap().contains(b"Q"));
+}
+
+#[test]
 fn new_fields_follow_the_interface_direction() {
     let Some(arabic) = pdfcraft_ui_egui::i18n::Lang::from_code("ar") else {
         eprintln!("Arabic catalog is not embedded; the RTL placement path requires CRAFT_I18N_DIR");
@@ -259,8 +281,18 @@ fn new_fields_follow_the_interface_direction() {
         app.session.get(app.views[0].id).unwrap().form.iter().map(|f| (f.name.clone(), f.quadding)).collect::<std::collections::BTreeMap<_, _>>()
     };
     let before = alignments(&h);
+    // Draw on a clear page, then change language while the table window is open.
+    draw_table(&mut h);
     h.set_option("language", arabic.code()).unwrap();
     h.run_steps(3);
+    h.get_by_label(pdfcraft_ui_egui::i18n::tr(arabic, "Add fields")).click();
+    h.run_steps(3);
+    let after_table = alignments(&h);
+    assert!(after_table.len() > before.len());
+    assert!(after_table.iter().filter(|(name, _)| !before.contains_key(*name)).all(|(_, align)| *align == 2));
+    h.execute("edit.undo");
+    h.run_steps(2);
+    assert_eq!(alignments(&h), before);
     let add = |h: &mut Harness<'static, PdfCraftApp>, command, y| {
         assert!(h.execute(command));
         h.run_steps(2);
@@ -271,21 +303,13 @@ fn new_fields_follow_the_interface_direction() {
     assert_eq!(alignments(&h).get("Text1"), Some(&2), "a new text field follows the RTL interface");
     add(&mut h, "form.add.combo", 295.0);
     assert_eq!(alignments(&h).get("Dropdown1"), Some(&2));
-    let before_table = alignments(&h);
-    draw_table(&mut h);
-    h.get_by_label(pdfcraft_ui_egui::i18n::tr(arabic, "Add fields")).click();
-    h.run_steps(3);
-    let after_table = alignments(&h);
-    assert!(after_table.len() > before_table.len());
-    assert!(after_table.iter().filter(|(name, _)| !before_table.contains_key(*name)).all(|(_, align)| *align == 2));
-    h.execute("edit.undo");
-    h.run_steps(2);
-    assert_eq!(alignments(&h), before_table);
+    let before_english = alignments(&h);
     h.set_option("language", "en").unwrap();
     h.run_steps(3);
-    add(&mut h, "form.add.text", 260.0);
+    // Use the clear strip between the last original widget and the first RTL field.
+    add(&mut h, "form.add.text", 230.0);
     let after = alignments(&h);
-    let added: Vec<_> = after.iter().filter(|(name, _)| !before_table.contains_key(*name)).collect();
+    let added: Vec<_> = after.iter().filter(|(name, _)| !before_english.contains_key(*name)).collect();
     assert_eq!(added.len(), 1, "exactly one more field was placed: {after:?}");
     assert_eq!(*added[0].1, 0, "the English interface creates a left-aligned text field");
     assert_eq!(after.get("Text1"), Some(&2));

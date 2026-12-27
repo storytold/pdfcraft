@@ -46,8 +46,6 @@ pub struct FieldTableDraft {
     pub table: FieldTable,
     /// The field and widget each cell copies (Copy into Grid), or none for new text fields.
     pub source: Option<(String, usize)>,
-    /// Alignment for the new text cells, taken when the table is drawn.
-    quadding: Option<i64>,
     /// What added columns are named after: the first free "TableK" (or "CopyK") when the window opened.
     base: String,
     /// The document's edit generation when the window opened: any edit since closes it.
@@ -59,8 +57,8 @@ pub struct FieldTableDraft {
 /// Two drafts are the same table in the same place; what is kept for the next frame isn't part of it.
 impl PartialEq for FieldTableDraft {
     fn eq(&self, other: &Self) -> bool {
-        (self.doc, self.page, &self.table, &self.source, self.quadding, &self.base, self.generation)
-            == (other.doc, other.page, &other.table, &other.source, other.quadding, &other.base, other.generation)
+        (self.doc, self.page, &self.table, &self.source, &self.base, self.generation)
+            == (other.doc, other.page, &other.table, &other.source, &other.base, other.generation)
     }
 }
 
@@ -68,16 +66,7 @@ impl PartialEq for FieldTableDraft {
 impl Default for FieldTableDraft {
     fn default() -> Self {
         let base = "Table1".to_owned();
-        FieldTableDraft {
-            doc: DocId(0),
-            page: 0,
-            table: FieldTable::new([0.0, 0.0, 1.0, 1.0], &base),
-            source: None,
-            quadding: None,
-            base,
-            generation: 0,
-            laid: None,
-        }
+        FieldTableDraft { doc: DocId(0), page: 0, table: FieldTable::new([0.0, 0.0, 1.0, 1.0], &base), source: None, base, generation: 0, laid: None }
     }
 }
 
@@ -86,6 +75,7 @@ impl Default for FieldTableDraft {
 #[derive(Debug)]
 pub(crate) struct Laid {
     table: FieldTable,
+    quadding: Option<i64>,
     cells: Result<Vec<Cell>, TableError>,
     edit: Result<Edit, TableError>,
 }
@@ -108,16 +98,7 @@ impl FieldTableDraft {
     /// the first base `form` leaves free.
     pub(crate) fn new(doc: DocId, page: usize, rect: [f64; 4], form: &[FormField], generation: u64) -> Self {
         let base = field_table::free_base(form.iter().map(|f| f.name.as_str()));
-        FieldTableDraft {
-            doc,
-            page,
-            table: FieldTable::new(rect, &base),
-            source: None,
-            quadding: Some(crate::prepare::new_text_quadding()),
-            base,
-            generation,
-            laid: None,
-        }
+        FieldTableDraft { doc, page, table: FieldTable::new(rect, &base), source: None, base, generation, laid: None }
     }
 
     /// A grid of copies of widget `widget` of the field `source`, starting as two copies beside it
@@ -131,14 +112,18 @@ impl FieldTableDraft {
         let mut table = FieldTable::new(rect, &base);
         table.rows = rows;
         table.set_columns(columns, &base);
-        Some(FieldTableDraft { doc, page, table, source: Some(source), quadding: None, base, generation, laid: None })
+        Some(FieldTableDraft { doc, page, table, source: Some(source), base, generation, laid: None })
+    }
+
+    fn quadding(&self) -> Option<i64> {
+        if self.source.is_some() { None } else { crate::prepare::new_text_quadding() }
     }
 
     /// The edit Add fields applies: new text fields, or copies of the source.
-    fn edit(&self, info: &PageInfo, form: &[FormField]) -> Result<Edit, TableError> {
+    fn edit(&self, info: &PageInfo, form: &[FormField], quadding: Option<i64>) -> Result<Edit, TableError> {
         match &self.source {
             Some((name, widget)) => field_table::copy_edit(&self.table, self.page, info, form, name, *widget),
-            None => field_table::edit_with_quadding(&self.table, self.page, info, form, self.quadding),
+            None => field_table::edit_with_quadding(&self.table, self.page, info, form, quadding),
         }
     }
 
@@ -148,13 +133,14 @@ impl FieldTableDraft {
     }
 
     /// The table laid out on its page (`info`, in a form whose fields are `form`), worked out again
-    /// only when the table has changed since. The form can't change under it: an edit closes the
+    /// when the table or the text direction changes. The form can't change under it: an edit closes the
     /// window.
     pub(crate) fn laid(&mut self, info: &PageInfo, form: &[FormField]) -> Arc<Laid> {
-        if let Some(laid) = self.laid.as_ref().filter(|l| l.table == self.table) {
+        let quadding = self.quadding();
+        if let Some(laid) = self.laid.as_ref().filter(|l| l.quadding == quadding && l.table == self.table) {
             return Arc::clone(laid);
         }
-        let laid = Arc::new(Laid { table: self.table.clone(), cells: self.table.cells(), edit: self.edit(info, form) });
+        let laid = Arc::new(Laid { table: self.table.clone(), quadding, cells: self.table.cells(), edit: self.edit(info, form, quadding) });
         self.laid = Some(Arc::clone(&laid));
         laid
     }
@@ -246,7 +232,7 @@ impl StackDialog for FieldTableDialog {
     /// while it can't.
     fn json_fields(&self) -> Option<Json> {
         let t = &self.draft.table;
-        let reason = self.draft.edit(&self.info, &self.form).err().map(|e| e.said(&i18n::words));
+        let reason = self.draft.edit(&self.info, &self.form, self.draft.quadding()).err().map(|e| e.said(&i18n::words));
         let mut map = serde_json::Map::new();
         if let Some((name, widget)) = &self.draft.source {
             map.insert("source".into(), json!(name));

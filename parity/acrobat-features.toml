@@ -5084,7 +5084,7 @@ status = "shipped"
 commands = ["form.add.text"]
 tools = ["form_add_field"]
 evidence = ["crates/forms/src/tests.rs::every_field_type_can_be_added_named_and_drawn", "crates/ui-egui/tests/it/prepare.rs::placing_moving_editing_and_deleting_a_field", "crates/automation/tests/it/automation.rs::preparing_a_form_through_tools", "crates/automation/tests/it/automation.rs::adding_fields_with_alignment_through_tools", "crates/ui-egui/tests/it/prepare.rs::new_fields_follow_the_interface_direction"]
-notes = "click for the default size or drag; named Text1, Text2…; new fields follow the interface direction (align can be set at creation through automation)"
+notes = "click for the default size or drag; named Text1, Text2…; new fields start right-aligned in RTL interfaces and otherwise use the form default (align can be set at creation through automation)"
 
 [[feature]]
 id = "form.add-checkbox"
@@ -5132,7 +5132,7 @@ status = "shipped"
 commands = ["form.add.combo"]
 tools = ["form_add_field"]
 evidence = ["crates/forms/src/tests.rs::every_field_type_can_be_added_named_and_drawn", "crates/automation/tests/it/automation.rs::preparing_a_form_through_tools", "crates/automation/tests/it/automation.rs::adding_fields_with_alignment_through_tools", "crates/ui-egui/tests/it/prepare.rs::new_fields_follow_the_interface_direction"]
-notes = "Dropdown1…; items in Field Properties ▸ Options; new fields follow the interface direction (align can be set at creation through automation)"
+notes = "Dropdown1…; items in Field Properties ▸ Options; new fields start right-aligned in RTL interfaces and otherwise use the form default (align can be set at creation through automation)"
 
 [[feature]]
 id = "form.add-listbox"
@@ -5180,7 +5180,7 @@ status = "shipped"
 commands = ["form.add.date"]
 tools = ["form_add_field"]
 evidence = ["crates/forms/src/tests.rs::every_field_type_can_be_added_named_and_drawn", "crates/automation/tests/it/automation.rs::adding_fields_with_alignment_through_tools"]
-notes = "text field with AFDate_FormatEx(\"mm/dd/yyyy\") format/keystroke actions; new fields follow the interface direction (align can be set at creation through automation)"
+notes = "text field with AFDate_FormatEx(\"mm/dd/yyyy\") format/keystroke actions; new fields start right-aligned in RTL interfaces and otherwise use the form default (align can be set at creation through automation)"
 
 [[feature]]
 id = "form.add-signature-field"
@@ -5388,7 +5388,7 @@ evidence = [
   "crates/automation/tests/it/automation.rs::adding_fields_with_alignment_through_tools",
   "crates/ui-egui/tests/it/prepare.rs::new_fields_follow_the_interface_direction",
 ]
-notes = "Prepare a form ▸ Text field table: drag an area, then set rows, columns, spacing, column widths (draggable dividers) and a name pattern per column in a movable window, with the table previewed on the page. New cells follow the interface direction; automation accepts an initial align. Added as one undoable edit, or refused whole with the reason (a cell under 4 pt, a name with a period, a repeated or existing name). Copy into Grid in a text field or check box's menu uses the same window to repeat that field in rows and columns beside it: each copy is an independently named field with the source's flags, look and value and appearance streams of its own, previewed on the page and added as one undoable edit; form_add_field_table does the same with source_field. Missing: copying radio groups, choice fields, buttons, signatures and check boxes whose widgets export different values (refused with the reason)."
+notes = "Prepare a form ▸ Text field table: drag an area, then set rows, columns, spacing, column widths (draggable dividers) and a name pattern per column in a movable window, with the table previewed on the page. New cells use the interface direction at confirmation, overriding the form default only for RTL; automation accepts an initial align. Added as one undoable edit, or refused whole with the reason (a cell under 4 pt, a name with a period, a repeated or existing name). Copy into Grid in a text field or check box's menu uses the same window to repeat that field in rows and columns beside it: each copy is an independently named field with the source's flags, look and value and appearance streams of its own, previewed on the page and added as one undoable edit; form_add_field_table does the same with source_field. Missing: copying radio groups, choice fields, buttons, signatures and check boxes whose widgets export different values (refused with the reason)."
 
 [[feature]]
 id = "form.rename-lock-fields"
