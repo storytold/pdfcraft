@@ -246,7 +246,7 @@ pub struct PdfCraftApp {
     file_panels: Option<craft::dialogs::service::FilePanels>,
     /// macOS: the Save Changes question as the system's sheet on this window; `None` asks in the app's own dialog.
     #[cfg(target_os = "macos")]
-    save_sheet: Option<craft::dialogs::Dialogs<()>>,
+    save_sheet: Option<craft::dialogs::Dialogs<(&'static str, &'static str)>>,
     /// The settings store the preferences are read from and written to.
     pub(crate) settings: Option<settings::Store>,
     /// The dialogs, prompts and notices the app has open, and their results.

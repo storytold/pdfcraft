@@ -311,9 +311,11 @@ impl PdfCraftApp {
     fn ask_native(&mut self, title: String) -> bool {
         use craft::dialogs::{Message, MessageButtons, MessageLevel};
         let Some(sheet) = self.save_sheet.as_mut() else { return false };
-        let buttons = MessageButtons::YesNoCancelCustom(tl!("Save").to_owned(), tl!("Don't save").to_owned(), tl!("Cancel").to_owned());
+        // A custom answer returns the label shown, even if the language changed while the sheet was open.
+        let labels = (tl!("Save"), tl!("Don't save"));
+        let buttons = MessageButtons::YesNoCancelCustom(labels.0.to_owned(), labels.1.to_owned(), tl!("Cancel").to_owned());
         let description = tl!("Your changes will be lost if you don't save them.").to_owned();
-        sheet.ask_message(Message { level: MessageLevel::Warning, title, description, buttons }, ());
+        sheet.ask_message(Message { level: MessageLevel::Warning, title, description, buttons }, labels);
         true
     }
 
@@ -322,10 +324,10 @@ impl PdfCraftApp {
     #[cfg(target_os = "macos")]
     fn native_save_answer(&mut self, ctx: &egui::Context) -> bool {
         use craft::dialogs::{Answer, MessageResult};
-        let Some(((), answer)) = self.save_sheet.as_mut().and_then(|s| s.take_answers().pop()) else { return false };
+        let Some(((save, discard), answer)) = self.save_sheet.as_mut().and_then(|s| s.take_answers().pop()) else { return false };
         let answer = match answer {
-            Answer::Message(MessageResult::Custom(label)) if label == tl!("Save") => CloseAnswer::Save,
-            Answer::Message(MessageResult::Custom(label)) if label == tl!("Don't save") => CloseAnswer::DontSave,
+            Answer::Message(MessageResult::Custom(label)) if label == save => CloseAnswer::Save,
+            Answer::Message(MessageResult::Custom(label)) if label == discard => CloseAnswer::DontSave,
             Answer::Unavailable(_) => {
                 self.save_sheet = None;
                 if let Some(doc) = self.close_guard.as_ref().and_then(|g| g.current()).copied() {
@@ -532,6 +534,40 @@ mod tests {
             app.close_guard_pass(&ctx);
             assert!(app.quitting() && app.dialogs.is_open::<HostedUnsavedChangesDialog>());
         }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn a_save_sheet_keeps_its_button_labels_when_the_language_changes() {
+        use crate::i18n;
+        use craft::dialogs::{Answer, Dialogs, MessageButtons, MessageResult, Request};
+        use craft::quit::CloseAnswer::{Cancel, DontSave, Save};
+
+        let language = i18n::fixture_lang("x-save-sheet", "\tSave\tSpeichern\n\tDon't save\tNicht speichern\n\tCancel\tAbbrechen\n");
+        let results = [Save, DontSave, Cancel].map(|choice| {
+            let ctx = egui::Context::default();
+            let mut app = draft_with_signature(&ctx);
+            let mut sheet = Dialogs::new(app.wake.clone());
+            sheet.set_override(Some(Box::new(move |request| {
+                let Request::Message(message) = request else { panic!("expected a save question") };
+                let MessageButtons::YesNoCancelCustom(save, discard, cancel) = &message.buttons else { panic!("expected three labels") };
+                let label = match choice {
+                    Save => save,
+                    DontSave => discard,
+                    Cancel => cancel,
+                };
+                Answer::Message(MessageResult::Custom(label.clone()))
+            })));
+            app.save_sheet = Some(sheet);
+            i18n::set_current(language);
+            app.request_close_tab(&ctx, 0);
+            app.save_sheet.as_mut().unwrap().show_pending::<eframe::Frame>(None);
+            app.set_option(&ctx, "language", "en").unwrap();
+            i18n::set_current(i18n::Lang::from_pref(&app.language));
+            app.close_guard_pass(&ctx);
+            (app.pending_lock.is_some(), app.views.is_empty())
+        });
+        assert_eq!(results, [(true, false), (false, true), (false, false)]);
     }
 
     #[cfg(target_os = "macos")]
