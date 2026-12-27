@@ -411,7 +411,7 @@ impl PdfCraftApp {
         let dialog = self.driver_dialog.clone();
         let paper_source = self.driver_paper_source.clone();
         // The paper Properties opens on is the default the papers task already read for this printer;
-        // reading it here would hold the GUI thread.
+        // it is not read again here.
         #[cfg(not(target_arch = "wasm32"))]
         let cached = self.print_draft.printer.as_ref().and_then(|p| self.print_tasks.papers_cache.get(p)).cloned();
         #[cfg(target_arch = "wasm32")]

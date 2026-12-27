@@ -392,6 +392,15 @@ fn driver_properties_changing_something_else_keep_the_dialogs_paper() {
 }
 
 #[test]
+fn driver_properties_on_a_landscape_queue_leave_the_dialogs_orientation_alone() {
+    // The queue's default is landscape, so Properties opens on a wide sheet and hands it back untouched.
+    let wide = (1190.55, 841.89);
+    let h = properties_on(Some(("A3".into(), wide)), Some(("A3", wide)));
+    assert_eq!(h.state().print_draft.paper_name(), "A4");
+    assert_ne!(h.state().print_draft.orientation, pdfcraft_engine::print::Orientation::Landscape);
+}
+
+#[test]
 fn failed_driver_properties_refuse_the_job_in_the_dialog_and_direct_submission() {
     let mut h = harness();
     list_printers(&mut h, &["Office"]);
