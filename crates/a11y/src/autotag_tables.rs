@@ -359,7 +359,7 @@ fn bold_header(rows: &[&Row]) -> bool {
                 bold = bold.saturating_add(item.chars);
             }
         }
-        (all > 0).then(|| bold as f64 / all as f64)
+        (all > 0).then_some(bold as f64 / all as f64)
     };
     let (first, rest) = (rows.get(..1).unwrap_or_default(), rows.get(1..).unwrap_or_default());
     if let (Some(f), Some(r)) = (bold_share(first), bold_share(rest))
@@ -632,6 +632,24 @@ mod tests {
         let mut doc = page(&content, "");
         assert_eq!(autotag_text(&mut doc).unwrap(), AutoTagResult { pages: 1, paragraphs: 1, headings: 0, headers: 0, footers: 0 });
         assert_eq!(kinds(&doc)[..3], ["Document", "P", "Table"]);
+    }
+
+    #[test]
+    fn a_table_whose_third_column_averages_three_words_is_refused_and_listed_for_review() {
+        // Pins the conservative trade-off: a real table whose cells in one column average 2.5
+        // words or more, with no bold header row, is left as paragraphs and reported, not tagged.
+        let content = [
+            "BT /F1 12 Tf 72 740 Td (A line of body text above the table.) Tj ET ".to_string(),
+            row("F1", 700.0, &XS, &["Apples and pears", "12 crates", "Red and green"]),
+            row("F1", 686.0, &XS, &["Pears", "7 crates", "Green and yellow"]),
+            row("F1", 672.0, &XS, &["Plums", "30 crates", "Purple or red"]),
+        ]
+        .concat();
+        let found = table_candidates(&page(&content, "")).unwrap();
+        assert_eq!(found.first().and_then(|f| f.not_a_table), Some("a column of sentence-like lines may be prose beside the table"));
+        let mut doc = page(&content, "");
+        autotag_text(&mut doc).unwrap();
+        assert!(!kinds(&doc).iter().any(|k| k == "Table"));
     }
 
     #[test]
