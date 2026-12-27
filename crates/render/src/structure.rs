@@ -149,6 +149,18 @@ impl LazyStructure {
         if source.structure_repaired() && !source.rebuilt_unlinked_update() {
             return Err("the structure requires compatibility repair".into());
         }
+        Self::from_source(source)
+    }
+
+    /// Compare a repaired source with the fallback without changing the production repair policy.
+    #[cfg(test)]
+    pub(crate) fn repaired_for_test(bytes: Arc<Vec<u8>>) -> Self {
+        let source = Document::open_with_stream_limit(bytes, None, 256 << 20).unwrap();
+        assert!(source.structure_repaired() && !source.rebuilt_unlinked_update());
+        Self::from_source(source).unwrap()
+    }
+
+    fn from_source(source: Document) -> std::result::Result<Self, String> {
         let trailer = convert_dict(source.trailer(), 0).map_err(|e| e.to_string())?;
         let objects = source.object_numbers().into_iter().map(|n| (n, OnceLock::new())).collect();
         Ok(Self { source, trailer, objects, failed: AtomicBool::new(false) })
