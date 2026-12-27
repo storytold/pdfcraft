@@ -239,6 +239,30 @@ fn named_reading_presets_survive_restart_and_reset_needs_confirmation() {
 /// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
 /// and after a restart.
 #[test]
+fn selecting_a_named_preset_by_command_keeps_the_live_custom_colours() {
+    let mut app = crate::control::new_app();
+    app.set_reading_colors(ReadingColors::YELLOW_ON_BLACK);
+    app.set_option(&egui::Context::default(), "reading-preset-save", " Night ").unwrap();
+    let mut h = preferences(app);
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    let custom = h.state().reading_colors;
+    assert_ne!(custom, ReadingColors::YELLOW_ON_BLACK);
+    let ctx = h.ctx.clone();
+    h.state_mut().set_option(&ctx, "reading-preset-select", " Night ").unwrap();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    pick_reading_colours(&mut h, "Custom");
+    assert_eq!(h.state().reading_colors, custom);
+    h.state_mut().set_option(&ctx, "reading-preset-remove", " Night ").unwrap();
+    assert!(h.state_mut().set_option(&ctx, "reading-preset-select", "Night").is_err());
+}
+
+#[test]
 fn custom_reading_colours_come_back_after_a_preset() {
     let mut h = preferences(crate::control::new_app());
     pick_reading_colours(&mut h, "Custom");

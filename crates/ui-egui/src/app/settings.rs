@@ -165,7 +165,10 @@ impl ReadingPresets {
     }
 
     pub(crate) fn can_save(&self, name: &str) -> bool {
-        Self::valid_name(name) && self.palettes.len() < Self::LIMIT && !self.palettes.contains_key(name)
+        Self::valid_name(name)
+            && !crate::dialogs::preferences::reserved_reading_preset(name)
+            && self.palettes.len() < Self::LIMIT
+            && !self.palettes.contains_key(name)
     }
 
     pub(crate) fn save(&mut self, name: &str, colors: pdfcraft_render::ReadingColors) -> Result<(), String> {

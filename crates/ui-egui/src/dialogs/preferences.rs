@@ -416,6 +416,9 @@ impl PdfCraftApp {
             d.reading_presets = self.reading_presets.clone();
             d.reading_colors = self.reading_colors;
             d.custom_reading_colors = d.reading_presets.selected.is_none() && d.reading_colors.mode_name() == "custom";
+            // Custom edits apply live, so a command that selects a preset must also
+            // refresh the palette we will restore when Custom is picked again.
+            d.custom_reading_params = if d.custom_reading_colors { d.reading_colors.params } else { self.custom_reading_colors };
             d.confirm_preset_reset = false;
             d.apply_reading_preset = false;
         }
@@ -647,6 +650,10 @@ fn reading_presets() -> [(&'static str, &'static str, pdfcraft_render::ReadingCo
         ("yellow-on-black", tl!("Yellow on black"), pdfcraft_render::ReadingColors::YELLOW_ON_BLACK),
         ("green-on-black", tl!("Green on black"), pdfcraft_render::ReadingColors::GREEN_ON_BLACK),
     ]
+}
+
+pub(crate) fn reserved_reading_preset(name: &str) -> bool {
+    name == tl!("Custom") || reading_presets().iter().any(|(_, label, _)| *label == name)
 }
 
 fn rgb(c: [u8; 3]) -> Rgba {
@@ -1080,10 +1087,7 @@ impl Prefs<'_> {
         let limit = crate::settings::ReadingPresets::NAME_LIMIT;
         TextField::new(tl!("Preset name"), Bind::bound(&mut d.preset_name)).limit(limit).show(ui);
         let name = d.preset_name.trim();
-        let can_save = d.reading_colors.params.is_some()
-            && presets.can_save(name)
-            && name != tl!("Custom")
-            && !reading_presets().iter().any(|(_, label, _)| *label == name);
+        let can_save = d.reading_colors.params.is_some() && presets.can_save(name);
         Row::new().show(ui, |ui, _| {
             if clicked(&Button::new(tl!("Save preset")).enabled(can_save).show(ui)) && presets.save(&d.preset_name, d.reading_colors).is_ok() {
                 d.preset_name.clear();

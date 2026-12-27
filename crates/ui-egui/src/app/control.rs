@@ -78,13 +78,14 @@ impl PdfCraftApp {
                 self.sync_open_reading_presets();
             }
             ("reading-preset-select", _) => {
+                let value = value.trim();
                 let params = *self.reading_presets.palettes.get(value).ok_or("Unknown reading preset")?;
                 self.set_reading_colors(pdfcraft_render::ReadingColors { params: Some(params) });
                 self.reading_presets.selected = Some(value.to_owned());
                 self.sync_open_reading_presets();
             }
             ("reading-preset-remove", _) => {
-                if !self.reading_presets.remove(value) {
+                if !self.reading_presets.remove(value.trim()) {
                     return Err("Unknown reading preset".into());
                 }
                 self.sync_open_reading_presets();
