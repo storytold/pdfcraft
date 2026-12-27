@@ -227,14 +227,22 @@ impl Default for Font {
 }
 
 impl Font {
-    /// This font with the properties `spec` sets in place of its own; those `spec` leaves
-    /// `None` are inherited.
+    /// A named PostScript variant can supply a style that the template omits.
+    /// Only match whole suffixes, so a word in the family name cannot change the style.
+    /// Explicit weight and posture win, and unspecified properties still inherit.
     pub fn apply(&self, spec: &FontSpec) -> Font {
+        let suffix = spec.typeface.as_deref().and_then(|name| name.rsplit_once('-')).map(|(_, style)| style);
+        let (bold, italic) = match suffix.map(|s| s.strip_suffix("MT").unwrap_or(s)) {
+            Some("Bold") => (true, false),
+            Some("Italic" | "Oblique") => (false, true),
+            Some("BoldItalic" | "BoldOblique") => (true, true),
+            _ => (false, false),
+        };
         Font {
             typeface: spec.typeface.clone().unwrap_or_else(|| self.typeface.clone()),
             size: spec.size.unwrap_or(self.size),
-            bold: spec.bold.unwrap_or(self.bold),
-            italic: spec.italic.unwrap_or(self.italic),
+            bold: spec.bold.unwrap_or(bold || self.bold),
+            italic: spec.italic.unwrap_or(italic || self.italic),
             underline: spec.underline.unwrap_or(self.underline),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
@@ -701,18 +709,39 @@ pub struct Field {
     /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
     pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
-    /// shows when not being edited, and what scripts read as `formattedValue`.
+    /// shows when not being edited, and what scripts read as `formattedValue` (a time picture
+    /// only on a date-time field: other fields show a time as it is; a time field without a usable
+    /// one shows in its edit picture, as scripts read it too).
     pub display_picture: Option<String>,
     /// Its bind shares one data node among every field that names it: `match="global"`, or an
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
     /// page made from it (XFA 3.3, "Page Background").
     pub data_shared: bool,
+    /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
+    /// (XFA 3.3 p. 194).
+    pub data_unbound: bool,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
+    /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
+    pub(crate) fn binds_data(&self) -> bool {
+        self.common.name.is_some() && !self.data_unbound
+    }
+
+    /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
+    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
+    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
+    /// in the clear.
+    pub(crate) fn draws_data_as_text(&self) -> bool {
+        self.access == Access::NonInteractive
+            && self.binds_data()
+            && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
+    }
+
     /// Whether the text can determine this field's height.
     pub(crate) fn grows_with_text(&self) -> bool {
         self.ui == Ui::TextEdit && self.multiline && self.common.h.is_none()
@@ -928,6 +957,9 @@ pub struct Template {
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as
     /// a script writes them: a write there changes text shown elsewhere.
     pub embedded_paths: std::collections::BTreeSet<Vec<String>>,
+    /// The data paths of fields whose data the page draws as text, not in a widget
+    /// ([`Field::draws_data_as_text`]), by name alone: a write there changes text on the page.
+    pub drawn_paths: std::collections::BTreeSet<Vec<String>>,
     /// What a user of the template keeps for as long as it lives (see [`TemplateCache`]).
     pub cache: TemplateCache,
 }
