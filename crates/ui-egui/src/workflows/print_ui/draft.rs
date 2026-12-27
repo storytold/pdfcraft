@@ -885,7 +885,7 @@ mod private_driver_tests {
                 job.driver_settings = Some(settings("Other", 1));
                 Ok(true)
             },
-            None,
+            Some(("Driver".to_string(), A3)),
             |_| panic!("settings for another printer are refused before any paper is read"),
         );
         assert!(other.is_err());

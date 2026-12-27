@@ -416,7 +416,7 @@ impl PdfCraftApp {
         let cached = self.print_draft.printer.as_ref().and_then(|p| self.print_tasks.papers_cache.get(p)).cloned();
         #[cfg(target_arch = "wasm32")]
         let cached: Option<(Vec<spool::Paper>, Option<spool::Paper>)> = None;
-        let (catalogue, opened) = cached.map_or((Vec::new(), None), |(papers, default)| (papers, default));
+        let (catalogue, opened) = cached.unwrap_or((Vec::new(), None));
         let d = &mut self.print_draft;
         let Some(p) = d.printer.clone() else { return };
         if spool::HAS_DRIVER_SETTINGS_DIALOG || dialog.is_some() {

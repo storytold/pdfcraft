@@ -19,9 +19,9 @@ pub(super) struct PropertiesPapers {
 /// What the user changed in Properties.
 #[derive(Debug, PartialEq)]
 pub(super) enum Chosen {
-    /// A different paper; `turned` when its orientation differs from the opened sheet's, so the
-    /// dialog's orientation follows it.
-    Paper(spool::Paper, bool),
+    /// A different paper, and the orientation it turned to when that differs from the opened
+    /// sheet's, so the dialog's orientation follows it.
+    Paper(spool::Paper, Option<Orientation>),
     /// Landscape on the paper the window opened on.
     Landscape,
     /// Portrait on the paper the window opened on, which was landscape.
@@ -36,7 +36,8 @@ pub(super) fn chosen(p: &PropertiesPapers) -> Option<Chosen> {
     let wide = |(w, h): (f64, f64)| w > h + SAME_SHEET;
     let (was_wide, is_wide) = (wide(opened.1), wide(returned.1));
     if (o.0 - r.0).abs() > SAME_SHEET || (o.1 - r.1).abs() > SAME_SHEET {
-        return Some(Chosen::Paper(returned.clone(), was_wide != is_wide));
+        let turned = (was_wide != is_wide).then_some(if is_wide { Orientation::Landscape } else { Orientation::Portrait });
+        return Some(Chosen::Paper(returned.clone(), turned));
     }
     match (was_wide, is_wide) {
         (false, true) => Some(Chosen::Landscape),
@@ -56,9 +57,7 @@ impl super::draft::PrintDraft {
             Some(Chosen::Paper((name, size), turned)) => {
                 let before = self.orientation;
                 self.apply_driver_paper(name, size);
-                if !turned {
-                    self.orientation = before;
-                }
+                self.orientation = turned.unwrap_or(before);
             }
             Some(Chosen::Landscape) => self.orientation = Orientation::Landscape,
             Some(Chosen::Portrait) => self.orientation = Orientation::Portrait,
@@ -83,20 +82,30 @@ mod tests {
     fn only_a_difference_from_the_opening_paper_is_a_choice() {
         assert_eq!(chosen(&papers(Some(A3), Some(A3))), None);
         assert_eq!(chosen(&papers(Some(A3), Some((A3.0 + 1.0, A3.1 - 1.0)))), None);
-        assert_eq!(chosen(&papers(Some(A3), Some(A4))), Some(Chosen::Paper(("P".into(), A4), false)));
+        assert_eq!(chosen(&papers(Some(A3), Some(A4))), Some(Chosen::Paper(("P".into(), A4), None)));
         assert_eq!(chosen(&papers(Some(A3), Some((A3.1, A3.0)))), Some(Chosen::Landscape));
         let custom = (300.0, 400.0);
-        assert_eq!(chosen(&papers(Some(A3), Some(custom))), Some(Chosen::Paper(("P".into(), custom), false)));
+        assert_eq!(chosen(&papers(Some(A3), Some(custom))), Some(Chosen::Paper(("P".into(), custom), None)));
     }
 
     #[test]
     fn a_landscape_opening_sheet_is_not_a_turn() {
         let wide = (A3.1, A3.0);
         assert_eq!(chosen(&papers(Some(wide), Some(wide))), None);
-        assert_eq!(chosen(&papers(Some(wide), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), false)));
+        assert_eq!(chosen(&papers(Some(wide), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), None)));
         assert_eq!(chosen(&papers(Some(wide), Some(A3))), Some(Chosen::Portrait));
-        assert_eq!(chosen(&papers(Some(wide), Some(A4))), Some(Chosen::Paper(("P".into(), A4), true)));
-        assert_eq!(chosen(&papers(Some(A3), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), true)));
+        assert_eq!(chosen(&papers(Some(wide), Some(A4))), Some(Chosen::Paper(("P".into(), A4), Some(Orientation::Portrait))));
+        assert_eq!(chosen(&papers(Some(A3), Some((A4.1, A4.0)))), Some(Chosen::Paper(("P".into(), (A4.1, A4.0)), Some(Orientation::Landscape))));
+    }
+
+    #[test]
+    fn a_nearly_square_sheet_counts_as_portrait_throughout() {
+        let square = (405.0, 404.0);
+        let turned = chosen(&papers(Some((420.0, 400.0)), Some(square)));
+        assert_eq!(turned, Some(Chosen::Paper(("P".into(), square), Some(Orientation::Portrait))));
+        let mut draft = super::super::draft::PrintDraft { orientation: Orientation::Landscape, ..Default::default() };
+        draft.adopt_properties_paper(turned);
+        assert_eq!(draft.orientation, Orientation::Portrait);
     }
 
     #[test]
