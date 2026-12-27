@@ -203,7 +203,7 @@ pub(super) fn path_of(tpl: Option<&Template>, som: &str) -> DataPath {
 /// picture (or ISO), check and radio states, choice values as saved.
 pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Template>) -> Vec<Want> {
     let mut out = Vec::new();
-    // The datasets as they are, read once and only for a time field.
+    // The datasets as they are, read once and only for a time or short date field.
     let data = std::cell::OnceCell::new();
     let data = || data.get_or_init(|| crate::read_packets(doc).ok().flatten().and_then(|p| parse_datasets(&p.xdp)));
     for f in fields {
@@ -220,6 +220,15 @@ pub(super) fn wanted(doc: &Document, fields: &[FieldDatum], tpl: Option<&Templat
                 _ => ps.iter().find_map(|p| pattern_to_canonical(t, p)).unwrap_or_else(|| t.clone()),
             },
             FieldData::Text(t) => match date_pattern_of(doc, f) {
+                // A short edit picture loses the century. Preserve the stored date
+                // while it still produces the widget text, even outside the yy window.
+                Some(p)
+                    if p == "m/d/yy"
+                        && let Some(old) = data().as_ref().and_then(|d| d.value_at(&path))
+                        && iso_to_pattern(&data_to_iso(&old, data_date_pattern(tpl, &som).as_deref()), &p) == *t =>
+                {
+                    old
+                }
                 Some(p) => match pattern_to_iso(t, &p) {
                     // The date goes into the data in the field's data picture, or as an ISO date.
                     Some(iso) => iso_to_data(iso, data_date_pattern(tpl, &som).as_deref()),

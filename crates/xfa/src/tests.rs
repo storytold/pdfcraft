@@ -4402,6 +4402,25 @@ fn predefined_date_pictures_show_dates_and_read_edit_alternatives() {
     }
 }
 
+#[test]
+fn short_dates_keep_their_century_when_other_fields_change() {
+    let xml = bound_date_template("<form><page><due>Jul 1, 2035</due><when>1925-03-04</when></page></form>")
+        .replace("date{MM/DD/YYYY}", "date.short{}")
+        .replace("date{YYYYMMDD}", "date.medium{}");
+    let mut doc = Document::open(Arc::new(shell(&xml))).unwrap();
+    render_into(&mut doc).unwrap();
+    let mut fields = field_data(&doc);
+    for (name, shown) in [("due", "7/1/35"), ("when", "3/4/25")] {
+        assert_eq!(fields.iter().find(|f| f.name == name).unwrap().data, FieldData::Text(shown.into()));
+    }
+    assert_eq!(write_datasets(&mut doc, &fields).unwrap(), DatasetsWrite::default());
+    fields.iter_mut().find(|f| f.name == "when").unwrap().data = FieldData::Text("3/5/26".into());
+    write_datasets(&mut doc, &fields).unwrap();
+    let data = parse_datasets(&read_packets(&doc).unwrap().unwrap().xdp).unwrap();
+    assert_eq!(data.text_at(&som_to_path("form.page.when")), Some("2026-03-05"));
+    assert_eq!(data.text_at(&som_to_path("form.page.due")), Some("Jul 1, 2035"));
+}
+
 /// A date field with a format action but no keystroke action (as another tool may lay one out)
 /// keeps its data in the format action's pattern: the date it shows is written to the datasets as
 /// ISO and read back in that pattern, rather than kept as text.
