@@ -14,7 +14,8 @@
 //!   the kids that lead to a widget on those pages: the rest of the form stays behind with its
 //!   values;
 //! - structure-tree links (`/StructParent(s)`) and article beads (`/B`) are removed, because the
-//!   source structure tree is not copied;
+//!   source structure tree is not copied with the pages. Combine carries it afterwards and gives
+//!   the copies new links (see `tags`);
 //! - named destinations are resolved against the source's name tree and become explicit ones;
 //! - layers (optional content groups) used by the pages are registered in the destination's
 //!   `/OCProperties`, keeping their default on/off state.
@@ -30,6 +31,7 @@ mod carry;
 mod combine;
 mod copy;
 mod fields;
+mod tags;
 
 use carry::{Mark, source_outline, write_outline_level};
 pub(crate) use carry::{set_attachments, set_attachments_exact};
@@ -51,7 +53,7 @@ pub enum FieldConflicts {
     #[default]
     Rename,
     /// The older behaviour: a field that arrives with a taken name becomes one field with the
-    /// one already there. Duplicate, Replace, Extract and Split always use it.
+    /// one already there. Duplicate, Extract and Split always use it.
     Merge,
 }
 
@@ -76,8 +78,29 @@ pub fn import_pages_with(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<ImportOutcome, OrganizeError> {
+    import_pages_registering(dst, src, src_pages, at, Some(conflicts))
+}
+
+/// Copy pages `src_pages` of `src` into `dst` at `at` only for what they show, as Replace Pages
+/// does before it deletes the copies: none of the fields copied with them joins `dst`'s
+/// `/AcroForm`. They come from another file, and a copied field that no copied widget leads back
+/// to (one with a widget on no page, or reached only through some other page key) would stay
+/// behind in the form after the copies go (#7920). Returns the new page references in order.
+pub(crate) fn import_pages_for_content(dst: &mut Document, src: &Document, src_pages: &[usize], at: usize) -> Result<Vec<ObjRef>, OrganizeError> {
+    import_pages_registering(dst, src, src_pages, at, None).map(|o| o.pages)
+}
+
+/// [`import_pages_with`], registering the copied fields with their names resolved per `fields`,
+/// or not registering them at all when it is `None`.
+fn import_pages_registering(
+    dst: &mut Document,
+    src: &Document,
+    src_pages: &[usize],
+    at: usize,
+    fields: Option<FieldConflicts>,
+) -> Result<ImportOutcome, OrganizeError> {
     let before: HashSet<u32> = dst.object_numbers().into_iter().collect();
-    let imported = match import_pages_mapped(dst, src, src_pages, at, conflicts) {
+    let imported = match import_pages_copied(dst, src, src_pages, at, fields) {
         Ok(imported) => imported,
         Err(e) => {
             // A refusal while copying (a source too deep to follow) has only added objects:
@@ -163,10 +186,11 @@ fn insert_file_bookmark(doc: &mut Document, mark: &Mark, after: usize) -> Result
 /// Copy pages `src_pages` (0-based, in the given order) of `src` into `dst`, inserting them at
 /// position `at`. Returns the new page references in order.
 ///
-/// Fields keep their names ([`FieldConflicts::Merge`]): this is what Duplicate and Replace
-/// Pages use, where the incoming fields are copies of the document's own and renaming them
-/// would silently change what the form exports. Combine and Insert from File, which bring in
-/// another document's fields, use [`import_pages_with`] and [`FieldConflicts::Rename`].
+/// Fields keep their names ([`FieldConflicts::Merge`]): this is what Duplicate Pages uses, where
+/// the incoming fields are copies of the document's own and renaming them would silently change
+/// what the form exports. Combine and Insert from File, which bring in another document's
+/// fields, use [`import_pages_with`] and [`FieldConflicts::Rename`]. Replace Pages, which only
+/// borrows what pages show, registers none of their fields (`import_pages_for_content`).
 ///
 /// Resources identical to ones already in `dst` (the same fonts, images, colour profiles) are
 /// shared rather than stored twice (see `dedupe`).
@@ -215,6 +239,17 @@ fn import_pages_mapped(
     at: usize,
     conflicts: FieldConflicts,
 ) -> Result<Imported, OrganizeError> {
+    import_pages_copied(dst, src, src_pages, at, Some(conflicts))
+}
+
+/// [`import_pages_mapped`], leaving the copied fields out of `dst`'s form when `fields` is `None`.
+fn import_pages_copied(
+    dst: &mut Document,
+    src: &Document,
+    src_pages: &[usize],
+    at: usize,
+    fields: Option<FieldConflicts>,
+) -> Result<Imported, OrganizeError> {
     let source = walk(src)?;
     if let Some(bad) = src_pages.iter().find(|i| **i >= source.len()) {
         return Err(OrganizeError::NoSuchPage(*bad));
@@ -227,6 +262,7 @@ fn import_pages_mapped(
         .iter()
         .map(|&i| {
             let (page, inherited) = &source[i];
+            let page = &crate::separation::canonical_page(src, *page);
             let new = match copier.pages.get(page) {
                 Some(n) => *n, // the same page requested twice gets a second copy below
                 None => dst.add(Object::Null),
@@ -235,6 +271,12 @@ fn import_pages_mapped(
             (*page, new, inherited.clone())
         })
         .collect();
+    // Destinations and outlines may name the page by any accepted generation.
+    for (page, new, _) in &targets {
+        for alias in crate::separation::aliases(src, *page) {
+            copier.pages.entry(alias).or_insert(*new);
+        }
+    }
     if src_pages.iter().collect::<HashSet<_>>().len() < source.len() {
         copier.kept = Some(Rc::new(fields_on(src, copier.pages.keys().copied())));
     }
@@ -325,6 +367,15 @@ fn import_pages_mapped(
                 d.set(b"Annots".to_vec(), Object::Array(out));
                 continue;
             }
+            // Its list of plates names pages: the copies made here, not copies of the pages.
+            if k.as_slice() == b"SeparationInfo" {
+                let pages = copier.pages.clone();
+                let mut copy = |v: &Object| copier.copy_value(dst, v, None);
+                if let Some(info) = crate::separation::copy_info(src, v, &pages, new, repeat, &mut copy)? {
+                    d.set(k.clone(), info);
+                }
+                continue;
+            }
             d.set(k.clone(), copier.copy_value(dst, v, None)?);
         }
         if let Some(r) = resources {
@@ -352,11 +403,13 @@ fn import_pages_mapped(
         new_pages.push(new);
     }
     copier.fix_annotations(dst, &annot_pages)?;
-    let renamed_fields = match conflicts {
-        FieldConflicts::Rename => resolve_field_conflicts(dst, &copier.fields)?,
-        FieldConflicts::Merge => Vec::new(),
+    let renamed_fields = match fields {
+        Some(FieldConflicts::Rename) => resolve_field_conflicts(dst, &copier.fields)?,
+        Some(FieldConflicts::Merge) | None => Vec::new(),
     };
-    register_fields(dst, &copier.fields)?;
+    if fields.is_some() {
+        register_fields(dst, &copier.fields)?;
+    }
     register_layers(dst, src, &copier.ocgs)?;
     let at = at.min(existing.len());
     let inserted: Vec<(ObjRef, Dict)> = new_pages.iter().map(|r| (*r, Dict::new())).collect();
@@ -515,6 +568,12 @@ pub(crate) fn register_layers(dst: &mut Document, src: &Document, ocgs: &[(ObjRe
     config.set(b"ON".to_vec(), Object::Array(on));
     config.set(b"OFF".to_vec(), Object::Array(off));
     config.set(b"Order".to_vec(), Object::Array(order));
+    // PDF/UA-1 wants the default configuration to have a name (ISO 14289-1 7.10): the first one
+    // the destination or the source gives, else a plain one.
+    let named =
+        |d: &Dict, doc: &Document| d.get(b"Name").map(|n| doc.resolve(n)).and_then(|n| n.as_string().filter(|s| !s.bytes.is_empty()).cloned());
+    let name = named(&config, dst).or_else(|| named(&src_config, src)).unwrap_or_else(|| pdfcraft_cos::PdfString::text("Layers"));
+    config.set(b"Name".to_vec(), Object::String(name));
     props.set(b"D".to_vec(), Object::Dict(config));
     match props_ref {
         Some(r) => dst.set(r, Object::Dict(props)),

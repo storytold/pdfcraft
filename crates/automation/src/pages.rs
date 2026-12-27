@@ -1,6 +1,7 @@
 use super::dispatch::Content;
 use super::error::{Result, ToolError, failed};
 use super::json::{Args, one_based, summary};
+use super::text_cache::TextSource;
 use super::{Arc, Automation, DocId, HashMap, PageRenderer, PageText, RenderConfig, RenderRequest, RequestKind, Value, commands, json, tools};
 
 /// Default and maximum resolution for `page_render`.
@@ -19,6 +20,21 @@ type PageTexts = Vec<(usize, std::result::Result<Arc<PageText>, String>)>;
 pub(crate) const FIND_MAX_WARNINGS: usize = 100;
 
 pub(crate) const FIND_MAX_WARNING_BYTES: usize = 1024;
+
+/// Longest text one `text_find` match returns. A match is normally about the query's length, but
+/// one glyph can stand for a large `/ActualText`, and many matches can name that one glyph.
+pub(crate) const FIND_MAX_MATCH_TEXT_BYTES: usize = 64 << 10;
+
+/// Text bytes one `text_find` response holds in all; the search continues from `next` past it.
+pub(crate) const FIND_MAX_RESPONSE_TEXT_BYTES: usize = 8 << 20;
+
+/// `text` cut to [`FIND_MAX_MATCH_TEXT_BYTES`] at a character boundary, and whether it was cut.
+pub(crate) fn clip_match_text(mut text: String) -> (String, bool) {
+    let end = text.floor_char_boundary(FIND_MAX_MATCH_TEXT_BYTES.min(text.len()));
+    let cut = end < text.len();
+    text.truncate(end);
+    (text, cut)
+}
 
 /// HTML that one `text_extract` with `format: "html"` returns across all its pages; a page past
 /// it gets none. `html_truncated` covers this and any page whose own copy hit its caps.
@@ -139,7 +155,11 @@ impl Automation {
 
     /// The text of `pages` (0-based), from the cache or extracted in parallel.
     pub(crate) fn page_texts(&mut self, id: DocId, pages: &[usize]) -> Result<Vec<Arc<PageText>>> {
-        self.page_text_results(id, pages, &mut extract_parallel)?
+        self.page_texts_from(id, pages, TextSource::Stored)
+    }
+
+    fn page_texts_from(&mut self, id: DocId, pages: &[usize], source: TextSource) -> Result<Vec<Arc<PageText>>> {
+        self.page_text_results_from(id, pages, source, &mut extract_parallel)?
             .into_iter()
             .map(|(p, text)| text.map_err(|e| failed(format!("page {}: {e}", p + 1))))
             .collect()
@@ -152,16 +172,31 @@ impl Automation {
         pages: &[usize],
         extract: &mut impl FnMut(&Arc<Vec<u8>>, Option<Arc<str>>, &[usize]) -> PageTexts,
     ) -> Result<PageTexts> {
+        self.page_text_results_from(id, pages, TextSource::Stored, extract)
+    }
+
+    fn page_text_results_from(
+        &mut self,
+        id: DocId,
+        pages: &[usize],
+        source: TextSource,
+        extract: &mut impl FnMut(&Arc<Vec<u8>>, Option<Arc<str>>, &[usize]) -> PageTexts,
+    ) -> Result<PageTexts> {
         let doc = self.session.get(id).ok_or_else(|| failed("no such document"))?;
-        let (bytes, n) = (doc.bytes.clone(), doc.info.pages.len());
+        // The two reads can share the cache when the display is the original bytes.
+        let (source, bytes) = match source {
+            TextSource::Displayed if !Arc::ptr_eq(&doc.display, &doc.bytes) => (source, doc.display.clone()),
+            _ => (TextSource::Stored, doc.bytes.clone()),
+        };
+        let n = doc.info.pages.len();
         let password: Option<Arc<str>> = doc.password.as_deref().map(Arc::from);
-        self.texts.prepare(id, &bytes);
+        self.texts.prepare(id, source, &bytes);
         let mut results = HashMap::new();
         let mut missing = Vec::new();
         for &p in pages {
             if p >= n {
                 results.insert(p, Err("page is out of range".to_owned()));
-            } else if let Some(text) = self.texts.get(id, p) {
+            } else if let Some(text) = self.texts.get(id, p, source) {
                 results.insert(p, Ok(text));
             } else {
                 missing.push(p);
@@ -172,7 +207,7 @@ impl Automation {
         if !missing.is_empty() {
             for (p, text) in extract(&bytes, password, &missing) {
                 if let Ok(text) = &text {
-                    self.texts.insert(id, p, &bytes, text.clone());
+                    self.texts.insert(id, p, source, &bytes, text.clone());
                 }
                 results.insert(p, text);
             }
@@ -223,7 +258,7 @@ impl Automation {
         };
         // Column select (#740): only the text inside the rectangle, row by row.
         let rect = a.nums::<4>("rect")?.map(|r| r.map(|v| v as f32));
-        let texts = self.page_texts(id, &pages)?;
+        let texts = self.page_texts_from(id, &pages, TextSource::Displayed)?;
         let text = |t: &PageText| match rect {
             Some(r) => t.column_text(&t.glyphs_in(r)),
             None => t.plain_text(),
@@ -301,6 +336,7 @@ impl Automation {
         let mut stopped = false;
         let mut warnings = Vec::new();
         let mut warning_count = 0usize;
+        let mut response_text = 0usize;
         // A search that stops at its limit starts with one page, so a match on it reads nothing
         // more; the batches still double for a match further in.
         let (mut first, mut batch) = (start, if stop_at_limit { 1 } else { FIND_FIRST_BATCH });
@@ -331,7 +367,17 @@ impl Automation {
                         next = Some(json!({ "start_page": p + 1, "skip": k }));
                         break 'search;
                     }
-                    matches.push(json!({ "page": p + 1, "text": text.text_of(r.clone()), "rects": text.line_rects(r) }));
+                    let (matched, cut) = clip_match_text(text.text_of(r.clone()));
+                    if response_text.saturating_add(matched.len()) > FIND_MAX_RESPONSE_TEXT_BYTES && !matches.is_empty() {
+                        next = Some(json!({ "start_page": p + 1, "skip": k }));
+                        break 'search;
+                    }
+                    response_text += matched.len();
+                    let mut found = json!({ "page": p + 1, "text": matched, "rects": text.line_rects(r) });
+                    if let (true, Some(o)) = (cut, found.as_object_mut()) {
+                        o.insert("text_truncated".into(), json!(true));
+                    }
+                    matches.push(found);
                     if stop_at_limit && matches.len() == limit {
                         // Resume just past this match; whether another exists isn't looked at.
                         next = Some(json!({ "start_page": p + 1, "skip": k.saturating_add(1) }));
@@ -388,11 +434,12 @@ impl Automation {
         // Pages whose text the find bar couldn't read, reported with the plan, not dropped.
         let mut unreadable: Vec<(usize, String)> = Vec::new();
         let (which, found) = if all {
-            let mut found = std::collections::BTreeMap::new();
+            let mut found = pdfcraft_engine::find_replace::Found::new();
             for (p, text) in self.page_text_results(id, &pages, &mut *extract)? {
                 match text {
                     Ok(text) => {
-                        found.insert(p, text.find_opts(&query.find, query.case_sensitive, query.whole_words).len());
+                        let matches = text.find_opts(&query.find, query.case_sensitive, query.whole_words);
+                        found.insert(p, matches.iter().map(|m| pdfcraft_engine::find_replace::match_ends(&text, m)).collect());
                     }
                     Err(e) => unreadable.push((p, e)),
                 }
@@ -506,7 +553,7 @@ pub(crate) fn rendered_content(out: &pdfcraft_render::RenderedPage, page: usize)
 }
 
 /// What a render warning means, in the words `pdfcraft-cli render` prints for it.
-fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
+pub(crate) fn render_warning_text(warning: pdfcraft_render::RenderWarning) -> &'static str {
     use pdfcraft_render::RenderWarning;
     match warning {
         RenderWarning::ContentTruncated => {

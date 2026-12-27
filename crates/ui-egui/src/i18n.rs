@@ -21,6 +21,9 @@
 //! 1. craft-i18n gets `locales/<code>/pdfcraft.tsv` with its `@id language.name` row.
 //! 2. Add one row to [`LANGUAGES`] (code, right to left), and its English name to
 //!    [`Lang::english_name`].
+//! 3. Add its BCP 47 code to `CFBundleLocalizations` in `packaging/macos/Info.plist.in`, so
+//!    AppKit can select the language for its native file panels (checked by
+//!    `tests/it/macos_localizations.rs`).
 //!
 //! The Preferences dropdown and the system-locale match pick it up from there.
 //!
@@ -65,6 +68,7 @@ pub fn shared() -> Arc<I18n> {
 pub fn english_name_for_code(code: &str) -> &str {
     match code {
         "en" => "English",
+        "he" => "Hebrew",
         "ja" => "Japanese",
         "zh-hans" => "Simplified Chinese",
         "zh-hant" => "Traditional Chinese",
@@ -119,11 +123,13 @@ pub struct LangInfo {
 }
 
 /// How many languages [`LANGUAGES`] lists.
-const LANGUAGE_COUNT: usize = 36;
+const LANGUAGE_COUNT: usize = 37;
 
 /// The languages PdfCraft offers. English first: it is the fallback and the source language.
 pub static LANGUAGES: [LangInfo; LANGUAGE_COUNT] = [
     LangInfo { code: "en", rtl: false },
+    // Hebrew; every `he-*` locale resolves here. Right to left like Arabic: see `LangInfo::rtl`.
+    LangInfo { code: "he", rtl: true },
     LangInfo { code: "ja", rtl: false },
     // Simplified Chinese; `zh`, `zh-CN`, `zh-SG` and `zh-Hans-*` locales resolve here (see `candidates`).
     LangInfo { code: "zh-hans", rtl: false },
@@ -272,7 +278,7 @@ impl Lang {
     /// Every registered language in the order a picker lists them: English first (the source
     /// language and the fallback), then the rest by their own name with accents folded, so
     /// Čeština sits under C rather than after Z. Names in other scripts follow the Latin ones in
-    /// code point order: Greek, Cyrillic, Arabic, then the CJK languages.
+    /// code point order: Greek, Cyrillic, Hebrew, Arabic, then the CJK languages.
     pub fn for_picker() -> Vec<Lang> {
         Self::for_picker_by(Lang::name)
     }

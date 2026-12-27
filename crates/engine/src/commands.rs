@@ -26,6 +26,8 @@ pub enum Needs {
     Modification,
     /// The open document's security allows adding and changing comments.
     Annotate,
+    /// The open document's security allows content changes and comment changes both.
+    ModifyAndAnnotate,
     /// The open document's security allows copying text and images out of it.
     Copying,
     /// The open document's security allows printing (low resolution counts).
@@ -34,8 +36,19 @@ pub enum Needs {
     FillForms,
     /// The document has comments and allows changes.
     HasComments,
+    /// Comments that may be exported: exporting copies them out of the document.
+    HasCommentsCopying,
     /// The document has form fields and allows changes.
     HasFields,
+    /// Form data that may be exported: exporting copies it out of the document.
+    HasFieldsCopying,
+    /// The document's security allows some import: comments or changes (ISO 32000-2 Table 22,
+    /// bits 6 or 4), or filling in form fields (bit 9) where it has fields or an XFA form to take
+    /// the values. What the file brings in is checked once it is read.
+    Import,
+    /// The document has form fields and its security allows filling them in or changing the
+    /// document, so an import can bring in their values.
+    ImportFields,
     /// The document has redaction marks and allows changes.
     HasRedactions,
     /// The document has page marks of this kind and allows changes.
@@ -337,13 +350,13 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("form.fields", "Form fields panel", VIEW, None, Document, "list"),
     c("form.clear", "Clear form", EDIT, None, FillForms, "eraser"),
     c("comment.flatten", "Flatten comments", None, None, HasComments, "layers"),
-    c("comment.import", "Import comments…", None, None, Modification, "file-input"),
+    c("comment.import", "Import comments…", None, None, Import, "file-input"),
     c("comment.stamp", "Add a stamp", None, None, Annotate, "stamp"),
-    c("comment.export", "Export all comments to data file…", None, None, HasComments, "file-output"),
+    c("comment.export", "Export all comments to data file…", None, None, HasCommentsCopying, "file-output"),
     c("comment.hide_all", "Hide all comments", None, None, Document, "eye_off"),
     c("comment.summarize", "Summarize comments", None, None, HasComments, "file-text"),
-    c("form.import_data", "Import form data…", None, None, HasFields, "file-input"),
-    c("form.export_data", "Export form data…", None, None, HasFields, "file-output"),
+    c("form.import_data", "Import form data…", None, None, ImportFields, "file-input"),
+    c("form.export_data", "Export form data…", None, None, HasFieldsCopying, "file-output"),
     c("standards.pdfa", "PDF/A…", None, None, Document, "file-check"),
     c("actions.wizard", "Action Wizard…", None, None, Nothing, "list-checks"),
     c("actions.distribution", "Prepare for distribution…", None, None, Nothing, "send"),
@@ -451,10 +464,12 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("page.delete", "Delete pages", PAGES, None, Assembly, "trash-2"),
     c("page.insert_blank", "Insert blank page", PAGES, None, Assembly, "new_file"),
     c("page.rotate_dialog", "Rotate pages…", PAGES, None, Assembly, "rotate_cw"),
-    c("page.duplicate", "Duplicate pages", PAGES, None, Assembly, "copy-plus"),
+    c("page.duplicate_before", "Duplicate & insert before", PAGES, None, Assembly, "copy-plus"),
+    c("page.duplicate", "Duplicate & insert after", PAGES, None, Assembly, "copy-plus"),
     c("page.reverse", "Reverse pages", PAGES, None, Assembly, "swap_vertical"),
     c("page.crop", "Crop pages", PAGES, None, Assembly, "crop"),
     c("page.boxes", "Set page boxes…", PAGES, None, Assembly, "square-dashed-mouse-pointer"),
+    c("page.scale", "Scale pages…", PAGES, None, ModifyAndAnnotate, "maximize"),
     c("page.insert", "Insert pages from file…", PAGES, None, Assembly, "file-input"),
     c("page.replace", "Replace pages…", PAGES, None, Assembly, "replace"),
     c("page.extract", "Extract pages…", PAGES, None, PageExtraction, "file-output"),
@@ -493,12 +508,21 @@ pub fn is_enabled(spec: &CommandSpec, session: &Session, active: Option<DocId>) 
         PageExtraction => doc.is_some_and(|d| d.allows_page_extraction()),
         Modification => doc.is_some_and(|d| d.allows_modification()),
         Annotate => doc.is_some_and(|d| d.allows_annotation()),
+        ModifyAndAnnotate => doc.is_some_and(|d| d.allows_modification() && d.allows_annotation()),
         Copying => doc.is_some_and(|d| d.allows_copying()),
         Printing => doc.is_some_and(|d| d.allows_printing()),
         FillForms => doc.is_some_and(|d| d.allows_form_filling() && !d.form.is_empty()),
         Marks(k) => doc.is_some_and(|d| d.allows_modification() && d.marks().contains(&k)),
         HasComments => doc.is_some_and(|d| d.allows_modification() && !d.info.annotations.is_empty()),
         HasFields => doc.is_some_and(|d| d.allows_modification() && !d.form.is_empty()),
+        Import => doc.is_some_and(|d| {
+            d.allows_modification() || d.allows_annotation() || (d.allows_form_filling() && (!d.form.is_empty() || d.xfa.is_some()))
+        }),
+        ImportFields => doc.is_some_and(|d| (d.allows_modification() || d.allows_form_filling()) && !d.form.is_empty()),
+        // Exporting comments or form data copies the document's content out of it (Table 22,
+        // bit 5), which is what `export_data` checks, so the entry must not offer it otherwise.
+        HasCommentsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.info.annotations.is_empty()),
+        HasFieldsCopying => doc.is_some_and(|d| d.allows_modification() && d.allows_copying() && !d.form.is_empty()),
         HasRedactions => doc.is_some_and(|d| d.allows_modification() && d.redaction_marks() > 0),
         Security => doc.is_some_and(|d| d.allows_security_change() || d.can_unlock()),
         ProtectedSecurity => doc.is_some_and(|d| (d.allows_security_change() || d.can_unlock()) && d.security_summary().is_some()),
