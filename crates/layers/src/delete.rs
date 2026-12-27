@@ -55,10 +55,10 @@ pub struct DeleteOutcome {
 /// visibility rule names it with other layers or in a way that is not the layer alone; with
 /// `RemoveContent`, a form field widget sits on it or a content stream can't be rewritten without
 /// moving what stays (including text that follows removed text across a page's content streams).
-/// Also refused, in both modes, when a rule is written inside a page's own dictionaries or a rule
-/// or list is too large or deeply nested to read. With `KeepUnlayered`, a stream whose marked
-/// content can't be taken out is
-/// left as it is: its markers then name nothing, and what they mark shows as it always did.
+/// Also refused, in both modes, when a rule is written inside a page's own dictionaries, a
+/// `SetOCGState` action names the layer, an annotation written directly in a page's `/Annots` is
+/// on it, a page's resources can't be traced, or there is more than the scan's limits read.
+/// With `KeepUnlayered`, a stream whose marked content can't be taken out is left as it is: its markers then name nothing, and what they mark shows as it always did.
 pub fn delete_layer(doc: &mut Document, layer: ObjRef, policy: ContentPolicy) -> Result<DeleteOutcome, LayerError> {
     require_layer(doc, layer)?;
     let mut staged = doc.clone();
