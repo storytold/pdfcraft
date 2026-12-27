@@ -169,7 +169,7 @@ fn change_lists(doc: &mut Document, config: &mut Dict, change: Change<'_>) -> Re
         let mut budget = MAX_ENTRIES;
         edit_entry(doc, config, key, |doc, v| match change {
             // The array after a layer in `/Order` holds its children: they stay in the list.
-            Change::Forget(gone) if key == "Order" => crate::order::forget_in_order(doc, v, gone, 0, &mut budget).map(|_| true),
+            Change::Forget(gone) if key == "Order" => crate::order_forget::forget_in_order(doc, v, gone, 0, &mut budget).map(|_| true),
             _ => change_array(doc, v, change, &Shared::nothing(), 0, &mut budget).map(|()| true),
         })?;
     }

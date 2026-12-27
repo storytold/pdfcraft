@@ -63,6 +63,31 @@ fn a_form_called_under_a_clipping_text_mode_keeps_its_layered_text() {
     assert!(!text(&doc, 5).contains("Tj"));
 }
 
+/// Whether a stream that can't be read leaves a clipping text mode for the form it calls is not
+/// known, so the form's text is not taken out.
+#[test]
+fn a_form_whose_page_content_cant_be_decoded_keeps_its_layered_text() {
+    let build = |content: (&str, &str)| {
+        let pdf = Pdf::new()
+            .obj(CATALOG)
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+            .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 99 99] /Contents 4 0 R /Resources << /XObject << /Fm 5 0 R >> >> >>")
+            .stream(content.0, content.1)
+            .stream(&format!("{FORM}{BOUND}"), "BT /OC /L1 BDC (x) Tj EMC ET")
+            .obj("<< /Type /OCG /Name (One) >>");
+        Document::open(Arc::new(pdf.build())).unwrap()
+    };
+    let mut doc = build(("/Filter /FlateDecode", "/Fm Do"));
+    let before = bytes(&doc);
+    let result = delete_layer(&mut doc, at(6), ContentPolicy::RemoveContent);
+    assert!(matches!(result, Err(LayerError::ContentNotRewritable(5, 0, _))), "{result:?}");
+    assert_eq!(bytes(&doc), before);
+    // The same call in a stream that can be read lets the text go.
+    let mut doc = build(("", "/Fm Do"));
+    delete_layer(&mut doc, at(6), ContentPolicy::RemoveContent).unwrap();
+    assert!(!text(&doc, 5).contains("Tj"));
+}
+
 /// A page of two content streams (objects 4 and 7), calling the form (object 5) from the second.
 fn two_stream_form_page(first: &str, second: &str) -> Document {
     let pdf = Pdf::new()
