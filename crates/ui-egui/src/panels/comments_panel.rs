@@ -504,6 +504,8 @@ mod tests {
             fill_sign: false,
             no_rotate: false,
             points: Vec::new(),
+            strokes: Vec::new(),
+            line_width: 1.0,
             text_box: None,
             popup: None,
         }

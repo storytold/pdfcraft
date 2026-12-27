@@ -41,6 +41,11 @@ pub struct Summary {
     /// (`/Vertices`), or a callout's arrow point and knee (`/CL` without its end, which follows
     /// the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// An ink drawing's strokes (`/InkList`), as finding the one under the pointer needs them
+    /// ([`pdfcraft_geom::ink::PickBudget`]), in user space; empty for other comments.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in user space.
+    pub line_width: f32,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`), when it has one.
@@ -142,6 +147,33 @@ pub fn is_group_subordinate(d: &Dict) -> bool {
     d.name(b"RT") == Some(b"Group") && d.reference(b"IRT").is_some()
 }
 
+/// The width a comment's lines are drawn with, as `appearance::border_width` reads it, each value also through a
+/// reference. Keep in step with `pdfcraft_render::inspect`.
+fn pick_width(doc: &Document, d: &Dict) -> f32 {
+    let number = |o: &Object| doc.resolve(o).as_f64();
+    let style = d.get(b"BS").map(|o| doc.resolve(o));
+    let width = match style.as_ref().and_then(|o| o.as_dict()) {
+        Some(style) => style.get(b"W").and_then(number),
+        None => d.get(b"Border").map(|o| doc.resolve(o)).and_then(|b| b.as_array().and_then(|b| b.get(2)).and_then(number)),
+    };
+    width.map(|w| w as f32).filter(|w| w.is_finite() && *w >= 0.0).unwrap_or(1.0)
+}
+
+/// An ink drawing's strokes as they are picked; none once `budget` is spent. Keep in step with `pdfcraft_render::inspect`.
+fn pick_strokes(doc: &Document, list: &[Object], budget: &mut pdfcraft_geom::ink::PickBudget) -> Vec<Vec<[f32; 2]>> {
+    let mut out = Vec::new();
+    for stroke in list {
+        let stroke = doc.resolve(stroke);
+        let entries = stroke.as_array().map_or(&[][..], |a| a);
+        match budget.stroke(entries.len(), entries.iter().map(|o| doc.resolve(o).as_f64())) {
+            Some(points) if points.is_empty() => {}
+            Some(points) => out.push(points),
+            None => return Vec::new(),
+        }
+    }
+    out
+}
+
 /// Every comment (see [`is_comment_subtype`]), ordered by page and then top edge.
 pub fn summaries(doc: &Document) -> Vec<Summary> {
     let mut out = Vec::new();
@@ -156,6 +188,7 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
             }
         }
     }
+    let mut ink = pdfcraft_geom::ink::PickBudget::default();
     for (page, list) in lists.iter().enumerate() {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
@@ -211,6 +244,14 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                     .unwrap_or_default(),
                 _ => Vec::new(),
             };
+            // Keep in step with `pdfcraft_render::inspect`.
+            // One listed again keeps its strokes at its first place alone, as opening lists it only there.
+            let first = entry.as_ref().is_none_or(|r| slots.get(&final_ref(doc, r)) == Some(&(page, index)));
+            let strokes = match d.get(b"InkList").filter(|_| subtype == "Ink" && first).map(|o| doc.resolve(o)) {
+                Some(list) => list.as_array().map(|list| pick_strokes(doc, list, &mut ink)).unwrap_or_default(),
+                None => Vec::new(),
+            };
+            let line_width = pick_width(doc, d);
             let text_box = callout.map(|(_, t)| t.map(|v| v as f32));
             let irt = d.get(b"IRT").map(|o| o.as_ref().map_or_else(|| doc.resolve(o), |r| doc.get(final_ref(doc, r))));
             let in_reply_to = irt.and_then(|o| o.as_dict().cloned()).and_then(|p| text_value(doc, &p, b"NM"));
@@ -249,6 +290,8 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 fill_sign: is_fill_sign(doc, d),
                 no_rotate: drawn_upright(doc, d),
                 points,
+                strokes,
+                line_width,
                 text_box,
                 popup: popup_info(doc, entry.as_ref().map(|r| final_ref(doc, r)), d),
             });

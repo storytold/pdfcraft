@@ -427,6 +427,11 @@ pub struct Annotation {
     /// (their corners, `/Vertices`), or a callout (its arrow point and knee: `/CL` without its
     /// end, which follows the text box), in user space; empty for other comments.
     pub points: Vec<[f32; 2]>,
+    /// An ink drawing's strokes (`/InkList`), as finding the one under the pointer needs them
+    /// ([`pdfcraft_geom::ink::PickBudget`]), in user space; empty for other comments.
+    pub strokes: Vec<Vec<[f32; 2]>>,
+    /// The width its lines are drawn with (`/BS /W`, else `/Border`'s third number), in user space.
+    pub line_width: f32,
     /// A callout's text box (`/Rect` inset by `/RD`), in user space; `None` for other comments.
     pub text_box: Option<[f32; 4]>,
     /// The comment's pop-up window (`/Popup`): where it sits and whether it is open.
@@ -963,6 +968,8 @@ mod review_state_tests {
                 fill_sign: false,
                 no_rotate: false,
                 points: Vec::new(),
+                strokes: Vec::new(),
+                line_width: 1.0,
                 text_box: None,
                 popup: None,
             })

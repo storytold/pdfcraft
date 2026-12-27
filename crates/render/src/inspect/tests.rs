@@ -471,6 +471,8 @@ fn no_rotate_comments_are_shown_upright_from_their_corner_and_back() {
         fill_sign: false,
         no_rotate: true,
         points: Vec::new(),
+        strokes: Vec::new(),
+        line_width: 1.0,
         text_box: None,
         popup: None,
     };
@@ -3254,6 +3256,8 @@ mod group_tests {
             fill_sign: false,
             no_rotate: false,
             points: Vec::new(),
+            strokes: Vec::new(),
+            line_width: 1.0,
             text_box: None,
             popup: None,
         }
