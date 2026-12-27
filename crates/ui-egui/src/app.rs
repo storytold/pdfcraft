@@ -486,6 +486,7 @@ impl PdfCraftApp {
             a11y_skipped: Default::default(),
             os_key_store_ids: false,
             cert_viewer: None,
+            props_fonts: Default::default(),
             space_audit: Default::default(),
             space_audit_of: None,
             space_audit_pending: Default::default(),
