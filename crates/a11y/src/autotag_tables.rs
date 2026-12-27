@@ -124,8 +124,20 @@ impl Chunk<'_> {
     /// Whether it is an item of a list with its bullet or number: `1. Bolt`, or `1.` and `Bolt`
     /// set close together.
     fn listed(&self) -> bool {
-        let mut words = self.items.iter().flat_map(|i| i.text.split_whitespace());
-        words.next().is_some_and(is_marker) && words.next().is_some()
+        fn item<'t>(mut words: impl Iterator<Item = &'t str>) -> bool {
+            words.next().is_some_and(is_marker) && words.next().is_some()
+        }
+        item(self.text().split_whitespace()) || item(self.items.iter().flat_map(|i| i.text.split_whitespace()))
+    }
+
+    /// Whether it is only a bullet or an item number, drawn whole or in pieces.
+    fn marker(&self) -> bool {
+        is_marker(&self.text()) || self.items.iter().all(|i| is_marker(i.text))
+    }
+
+    /// Its letters in lower case, without spaces: the same for a label however it is drawn.
+    fn label(&self) -> String {
+        self.items.iter().flat_map(|i| i.text.split_whitespace()).collect::<String>().to_lowercase()
     }
 }
 
@@ -163,7 +175,7 @@ impl Column {
         if !first_row {
             self.under = (self.under.0.saturating_add(words), self.under.1.saturating_add(1));
         }
-        self.markers &= chunk.items.iter().all(|i| is_marker(i.text));
+        self.markers &= chunk.marker();
         self.listed &= chunk.listed();
     }
 }
@@ -431,8 +443,7 @@ fn wordy(columns: &[Column], bold_header: bool) -> bool {
 /// two tables with the same columns do.
 fn repeats_labels(rows: &[&Row], columns: usize) -> bool {
     let Some(first) = rows.first().filter(|r| r.chunks.len() == columns) else { return false };
-    let labels: Vec<String> =
-        first.chunks.iter().map(|c| c.items.iter().map(|i| i.text.trim()).collect::<Vec<_>>().join(" ").to_lowercase()).collect();
+    let labels: Vec<String> = first.chunks.iter().map(Chunk::label).collect();
     let worded = labels.iter().any(|l| l.chars().any(char::is_alphabetic));
     worded && (2..=columns / 2).any(|n| columns.is_multiple_of(n) && labels.iter().zip(labels.iter().skip(n)).all(|(a, b)| a == b))
 }
@@ -1060,6 +1071,9 @@ mod tests {
         let content = [rows[0].clone(), unmapped.to_string(), rows[1].clone(), rows[2].clone()].concat();
         let found = table_candidates(&page(&content, "")).unwrap();
         assert_eq!(found.first().and_then(|f| f.not_a_table), Some("other text lies among its rows"));
+        let sizeless = unmapped.replace(" 10 Tf", " 0 Tf");
+        let content = [rows[0].clone(), sizeless, rows[1].clone(), rows[2].clone()].concat();
+        assert_eq!(table_candidates(&page(&content, "")).unwrap().first().map(|f| f.not_a_table), Some(None), "no size");
         // In an invisible render mode it is not text the table would hide.
         let hidden = "BT /F3 10 Tf 3 Tr 460 693 Td <00410042> Tj 0 Tr ET ";
         let content = [rows[0].clone(), hidden.to_string(), rows[1].clone(), rows[2].clone()].concat();
@@ -1228,6 +1242,19 @@ mod tests {
     }
 
     #[test]
+    fn lists_side_by_side_whose_numbers_are_drawn_in_pieces_are_not_a_table() {
+        // Helvetica advances a digit by 5.56 and a full stop by 2.78.
+        let lists = |gap: f64| {
+            let item = |x: f64, y: f64, n: &str, text: &str| row("F1", y, &[x, x + 5.56, x + 8.34 + gap], &[n, ".", text]);
+            let rows = [("1", "Alpha", "4", "Delta"), ("2", "Beta", "5", "Eta"), ("3", "Gamma", "6", "Zeta")];
+            let line = |(y, (a, left, b, right)): (f64, (&str, &str, &str, &str))| [item(72.0, y, a, left), item(300.0, y, b, right)].concat();
+            refusal(page(&[700.0, 686.0, 672.0].into_iter().zip(rows).map(line).collect::<String>(), ""))
+        };
+        assert_eq!(lists(2.78), LISTS, "each number beside its item");
+        assert_eq!(lists(20.0), LISTS, "each number in a column of its own");
+    }
+
+    #[test]
     fn a_column_of_wrapped_cells_beside_the_others_keeps_the_rows_together() {
         let y = |n: usize| 700.0 - 24.0 * n as f64;
         let cells = |n: usize| row("F1", y(n), &[162.0, 250.0], &[["Bolt", "Nut", "Washer"][n % 3], ["12", "7", "30"][n % 3]]);
@@ -1392,6 +1419,10 @@ mod tests {
             row("F1", 686.0, &xs, &["Nut", "2", "Cap", "5"]),
         ];
         assert_eq!(refusal(page(&headed.concat(), "")), HALVES, "the same header twice");
+        // Helvetica advances "C" by 7.22 and "e" by 5.56.
+        let pieces = row("F1", 700.0, &[72.0, 79.22, 84.78, 200.0, 330.0, 440.0], &["C", "e", "ll", "1", "Cell", "1"]);
+        let whole = [row("F1", 686.0, &xs, &["Bolt", "1", "Pin", "4"]), row("F1", 672.0, &xs, &["Nut", "2", "Cap", "5"])];
+        assert_eq!(refusal(page(&[pieces, whole.concat()].concat(), "")), HALVES, "one label drawn in pieces");
         let left = [["Bolt", "1"], ["Nut", "2"], ["Pin", "3"]];
         let right = [["Red", "4"], ["Blue", "5"], ["Green", "6"]];
         let half = |xs: &[f64], cells: &[[&str; 2]; 3]| -> String { ys.iter().zip(cells).map(|(&y, texts)| row("F1", y, xs, texts)).collect() };

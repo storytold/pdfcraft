@@ -226,12 +226,20 @@ struct Shown {
     oversized: bool,
     /// The furthest any placed text is raised or lowered, in user space.
     rise: f64,
+    /// The largest size text is shown at, in user space.
+    largest: f64,
     /// Where the last shown string advanced to, in user space.
     end: Option<(f64, f64)>,
 }
 
 impl Shown {
     fn show(&mut self, state: &State, bytes: &[u8]) {
+        let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
+        let size = (state.size * c.hypot(d)).abs();
+        // Text of no size draws nothing, whatever its font.
+        if size <= 0.0 {
+            return;
+        }
         // A vertical font's glyphs advance down the page, invisible or not, so the text after
         // them is placed where the extents do not follow.
         self.unbounded |= state.vertical;
@@ -261,15 +269,11 @@ impl Shown {
             self.keep(" ");
         }
         self.moved = false;
-        let [a, b, c, d, e, f] = state.tm.then(&state.ctm).0;
-        let size = (state.size * c.hypot(d)).abs();
         if !size.is_finite() || size > MAX_SIZE {
             (self.oversized, self.unbounded, self.unplaced) = (true, true, true);
             return;
         }
-        if size <= 0.0 {
-            return;
-        }
+        self.largest = self.largest.max(size);
         // The gap, along the line, since the string before: a producer may space words by moving.
         let along = a.hypot(b);
         let gap = self.end.map_or(0.0, |(x, y)| ((e - x) * a + (f - y) * b) / along);
@@ -326,8 +330,7 @@ impl Shown {
     }
 
     fn finish(self) -> Evidence {
-        let largest = self.by_size.keys().max().map_or(0.0, |&s| s as f64 / 2.0);
-        let raised = self.rise > MAX_RISE_EM * largest;
+        let raised = self.rise > MAX_RISE_EM * self.largest;
         let chars = self.by_size.values().fold(0usize, |n, v| n.saturating_add(v.0));
         let Some((size, (count, bold))) = self.by_size.into_iter().max_by_key(|&(s, (n, _))| (n, s)) else {
             return Evidence { unmapped: self.unmapped, oversized: self.oversized, ..Evidence::default() };
@@ -699,6 +702,13 @@ mod tests {
     }
 
     #[test]
+    fn the_rise_limit_follows_the_size_as_drawn_not_its_half_point() {
+        let placed = |size: f64, rise: f64| walk(format!("BT /F1 {size} Tf {rise} Ts (a) Tj ET").as_bytes())[0].place.is_some();
+        assert!(placed(10.1, 7.05), "the limit is 7.07");
+        assert!(!placed(9.9, 6.98), "the limit is 6.93");
+    }
+
+    #[test]
     fn a_negative_font_size_has_no_place() {
         let found = walk(b"BT /F1 -10 Tf 200 400 Td (A) Tj ET BT /F1 10 Tf 200 400 Td (A) Tj ET");
         assert_eq!((found[0].text.as_str(), found[0].place), ("A", None));
@@ -795,6 +805,14 @@ mod tests {
         assert_eq!((found[0].chars, found[0].place, found[0].unmapped), (4, None, true));
         assert_eq!(found[1], Evidence { unmapped: true, ..Evidence::default() }, "nothing mapped, but it paints");
         assert_eq!((rounded(found[2].place), found[2].unmapped), (Some([72.0, 760.0, 96.0, 760.0]), false));
+    }
+
+    #[test]
+    fn text_of_no_size_leaves_its_object_as_it_was() {
+        let found = walk_type0(b"BT /F1 12 Tf 72 760 Td (Cell) Tj ET BT /F1 12 Tf 72 760 Td (Cell) Tj /U 0 Tf 0 -360 Td <00410042> Tj /V 0 Tf <00410042> Tj ET BT /None 0 Tf (x) Tj ET");
+        assert!(found[0].place.is_some());
+        assert_eq!(found[1], found[0]);
+        assert_eq!(found[2], Evidence::default(), "a font that cannot be read");
     }
 
     #[test]
