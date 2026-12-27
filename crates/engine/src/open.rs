@@ -420,7 +420,7 @@ impl Session {
             xfa_scripts_off: false,
             xfa_exited: Default::default(),
             xfa_ran_away: Default::default(),
-            fonts_stale: false,
+            fonts_stale: true,
             gone_layer_views: Vec::new(),
             xfa_warnings: Vec::new(),
             edit_notices: Vec::new(),
