@@ -91,7 +91,9 @@ impl PdfCraftApp {
         channel.poll_input(&host);
         // The agents link's requests run held to the agent folders; the launch options' as before.
         let guard = self.agent_guard.clone();
-        while let Some(req) = channel.next_request() {
+        // A close request needs to see the channel so it asks a question the client can answer.
+        self.control = Some(channel);
+        while let Some(req) = self.control.as_mut().and_then(|channel| channel.next_request()) {
             let reply = crate::agent_scope::confine(guard.as_ref(), || self.answer(ctx, &req));
             if let Some(guard) = &guard
                 && matches!(reply, Reply::AfterInput)
@@ -99,9 +101,10 @@ impl PdfCraftApp {
                 self.hold_agent_input(guard.clone());
             }
             let settle = settle_ms(ctx.global_style().animation_time);
-            channel.settle(req, reply, document, settle);
+            if let Some(channel) = self.control.as_mut() {
+                channel.settle(req, reply, document, settle);
+            }
         }
-        self.control = Some(channel);
     }
 
     /// Counts the pass that just ran and issues the captures admitted for it. Call at the end of every UI pass.

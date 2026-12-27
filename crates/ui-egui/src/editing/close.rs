@@ -299,7 +299,7 @@ impl PdfCraftApp {
             };
             let title = crate::i18n::fmt(template, &[("name", &shown)]);
             #[cfg(target_os = "macos")]
-            if self.ask_native(title.clone()) {
+            if self.control.is_none() && self.ask_native(title.clone()) {
                 return;
             }
             // craft-libs now fixes the buttons' words, order and keys on every platform, so the app
@@ -500,6 +500,149 @@ mod tests {
 
     #[cfg(target_os = "macos")]
     #[test]
+    fn cancelling_signature_lock_releases_the_close_and_keeps_the_signature() {
+        use craft::dialogs::{Answer, Dialogs, MessageResult};
+        use craft::ui::dialog::{PromptChoice, StandardPrompt};
+        use pdfcraft_engine::{Edit, NewAnnotation, Shape, Style};
+
+        for button in [true, false] {
+            let ctx = egui::Context::default();
+            let mut app = app();
+            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            app.open_bytes(&ctx, "draft.pdf", None, bytes.to_vec()).unwrap();
+            let id = app.views[0].id;
+            let shape = Shape::Signature { strokes: vec![vec![[10.0, 40.0], [40.0, 70.0], [70.0, 40.0]]] };
+            let signature = NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: String::new() };
+            assert!(app.apply_edit(&ctx, Edit::AddAnnotation(signature)));
+            app.placed_signatures.insert(id);
+            let mut sheet = Dialogs::new(app.wake.clone());
+            sheet.set_override(Some(Box::new(|_| Answer::Message(MessageResult::Custom(tl!("Save").to_owned())))));
+            app.save_sheet = Some(sheet);
+            app.request_close_tab(&ctx, 0);
+            app.save_sheet.as_mut().unwrap().show_pending::<eframe::Frame>(None);
+            app.close_guard_pass(&ctx);
+            let prompt = app.prompts.lock_signatures.unwrap();
+            assert!(app.pending_lock.is_some());
+            if button {
+                app.dialogs.get_mut_by_id::<StandardPrompt>(prompt).unwrap().set_choice(PromptChoice::Cancel);
+                assert!(app.dialogs.confirm_by_id(&ctx, prompt));
+            } else {
+                assert!(app.dialogs.cancel_by_id(&ctx, prompt));
+            }
+            app.prompts_pass(&ctx);
+            assert!(app.pending_lock.is_none());
+            assert!(app.close_guard.is_none());
+            assert!(!app.modal_open());
+            assert_eq!(app.views[0].id, id);
+            assert!(app.has_unsaved_work(0));
+            assert!(app.placed_signatures.contains(&id));
+            assert!(!app.request_quit(&ctx));
+            assert!(app.quitting());
+            assert_eq!(app.save_sheet.as_ref().unwrap().queued(), 1);
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn control_can_cancel_a_dirty_quit_even_when_a_sheet_is_available() {
+        use craft::automation::{ControlChannel, ControlRequest};
+        use serde_json::json;
+
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+        app.open_bytes(&ctx, "draft.pdf", None, bytes.to_vec()).unwrap();
+        assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        app.save_sheet = Some(craft::dialogs::Dialogs::new(app.wake.clone()));
+        let (tx, rx) = std::sync::mpsc::channel();
+        app.attach_control(ControlChannel::new(rx), None);
+        let (quit, response) = ControlRequest::new("ui.quit", json!({}));
+        tx.send(quit).unwrap();
+        app.control_logic(&ctx);
+        assert_eq!(response.try_recv().unwrap()["result"]["needs_confirmation"], true);
+        assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>());
+        assert_eq!(app.save_sheet.as_ref().unwrap().queued(), 0);
+        let (cancel, response) = ControlRequest::new("ui.dialog.cancel", json!({"dialog": "top"}));
+        tx.send(cancel).unwrap();
+        app.control_logic(&ctx);
+        assert_eq!(response.try_recv().unwrap()["ok"], true);
+        app.close_guard_pass(&ctx);
+        assert!(app.close_guard.is_none());
+        assert!(!app.modal_open());
+        assert_eq!(app.views.len(), 1);
+        assert!(app.has_unsaved_work(0));
+
+        app.request_close_tab(&ctx, 0);
+        let prompt = app.close_guard_dialog.unwrap();
+        let (quit, response) = ControlRequest::new("ui.quit", json!({}));
+        tx.send(quit).unwrap();
+        app.control_logic(&ctx);
+        let reply = response.try_recv().unwrap();
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("close question") && !error.contains("sheet"), "{error}");
+        assert_eq!(app.close_guard_dialog, Some(prompt));
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
+    fn quit_during_save_as_waits_for_the_save_then_can_be_retried() {
+        use craft::automation::{ControlChannel, ControlRequest};
+        use craft::dialogs::{Answer, Dialogs, MessageResult};
+        use craft::host::Picked;
+
+        for save in [false, true] {
+            let ctx = egui::Context::default();
+            let files = Arc::new(ScriptedFiles::held());
+            let host = Host::builder(crate::APP_INFO).jobs(Arc::new(ManualJobs::new())).files(files.clone()).build();
+            let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+            let bytes = app.session.create_blank(200.0, 300.0, 1).unwrap();
+            for name in ["first.pdf", "second.pdf"] {
+                app.open_bytes(&ctx, name, None, bytes.to_vec()).unwrap();
+                assert!(app.apply_edit(&ctx, pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 }));
+            }
+            let first = app.views[0].id;
+            let mut sheet = Dialogs::new(app.wake.clone());
+            sheet.set_override(Some(Box::new(|_| Answer::Message(MessageResult::Custom(tl!("Save").to_owned())))));
+            app.save_sheet = Some(sheet);
+            app.request_close_tab(&ctx, 1);
+            app.save_sheet.as_mut().unwrap().show_pending::<eframe::Frame>(None);
+            app.close_guard_pass(&ctx);
+            assert!(app.pending_save.is_some());
+            let (tx, rx) = std::sync::mpsc::channel();
+            app.attach_control(ControlChannel::new(rx), None);
+            let quit = |app: &mut PdfCraftApp| {
+                let (request, response) = ControlRequest::new("ui.quit", serde_json::Value::Null);
+                tx.send(request).unwrap();
+                app.control_logic(&ctx);
+                response.try_recv().unwrap()
+            };
+            let reply = quit(&mut app);
+            assert_eq!(reply["ok"], false);
+            let error = reply["error"].as_str().unwrap();
+            assert!(error.contains("retry") && error.contains("save") && !error.contains("sheet"), "{error}");
+            assert!(app.pending_save.is_some());
+            assert_eq!(app.close_guard.as_ref().unwrap().current(), Some(&app.views[1].id));
+            let path = std::env::temp_dir().join("second.pdf");
+            let answer = if save { Picked::Saved { path: path.clone(), file_type: None } } else { Picked::Cancelled };
+            assert!(files.answer(answer).is_some());
+            app.save_flow_pass(&ctx);
+            assert!(app.close_guard.is_none());
+            assert_eq!(app.views[0].id, first);
+            assert!(app.has_unsaved_work(0));
+            if save {
+                assert!(files.file(&path).unwrap().starts_with(b"%PDF"));
+                assert_eq!(app.views.len(), 1);
+            } else {
+                assert!(files.file(&path).is_none());
+                assert!(app.has_unsaved_work(1));
+            }
+            assert_eq!(quit(&mut app)["result"]["needs_confirmation"], true);
+            assert!(app.dialogs.is_open::<HostedUnsavedChangesDialog>());
+        }
+    }
+
+    #[cfg(target_os = "macos")]
+    #[test]
     fn quit_during_a_save_sheet_cannot_discard_the_other_document() {
         use craft::dialogs::{Answer, Dialogs, MessageResult};
         let ctx = egui::Context::default();
@@ -521,7 +664,8 @@ mod tests {
         app.control_logic(&ctx);
         let reply = response.try_recv().unwrap();
         assert_eq!(reply["ok"], false);
-        assert!(reply["error"].as_str().unwrap().contains("retry"));
+        let error = reply["error"].as_str().unwrap();
+        assert!(error.contains("retry") && error.contains("sheet"), "{error}");
         assert!(!app.request_quit(&ctx));
         assert_eq!(app.close_guard.as_ref().unwrap().current(), Some(&app.views[1].id));
         assert!(app.modal_open());

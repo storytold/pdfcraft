@@ -76,6 +76,12 @@ pub(super) fn handle(app: &mut PdfCraftApp, ctx: &egui::Context, method: &str, p
             }
             #[cfg(target_os = "macos")]
             if app.native_close_pending() && app.close_guard.as_ref().is_some_and(|guard| guard.scope() == craft::quit::CloseScope::Close) {
+                if app.pending_save.is_some() || app.pending_lock.is_some() {
+                    return Err("ui.quit: finish or cancel the document save and retry Quit.".into());
+                }
+                if app.close_guard_dialog.is_some() {
+                    return Err("ui.quit: answer the document's close question and retry Quit.".into());
+                }
                 return Err("ui.quit: a document is closing. Answer its save sheet and retry Quit.".into());
             }
             let quitting = app.request_quit(ctx);
