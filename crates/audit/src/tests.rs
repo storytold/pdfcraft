@@ -2766,3 +2766,39 @@ fn later_undecodable_page_keeps_earlier_findings() {
         );
     }
 }
+
+#[test]
+fn later_page_decode_budget_refusal_keeps_earlier_findings() {
+    // Two small valid pages; only the second uses a tiny injected cover-reader allowance.
+    for contents in ["7 0 R", "[7 0 R]"] {
+        let mut b = Builder::new();
+        b.add("<< /Type /Catalog /Pages 2 0 R >>");
+        b.add("<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 612 792] >>");
+        b.add("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> >> >>");
+        b.add_stream(b"BT /F1 24 Tf 100 700 Td (example) Tj ET 0 g 95 690 120 40 re f");
+        b.add(FONT);
+        b.add(&format!("<< /Type /Page /Parent 2 0 R /Contents {contents} >>"));
+        b.add_stream(b"0 g 30 30 20 20 re f");
+        let doc = open(b.build());
+        let expected = audit_redactions(&doc).expect("ordinary pages");
+        assert_eq!(expected.len(), 1);
+        assert_eq!(expected[0].page, 0);
+        let result = crate::audit_with_page_covers(&doc, crate::Limits::DEFAULT, |n, page, blank_clips, crop| {
+            if n == 0 {
+                return crate::cover::filled_rects(&doc, page, blank_clips, crop);
+            }
+            let result = crate::cover::filled_rects_with_context(
+                &doc,
+                page,
+                blank_clips,
+                crop,
+                crate::cover::off_layers(&doc),
+                pdfcraft_cos::DecodeBudget::new(1, 1),
+                Default::default(),
+            );
+            assert!(matches!(&result, Err(crate::AuditError::Image(_))));
+            result
+        });
+        assert!(matches!(&result, Err(crate::AuditError::PartialImages { reason, findings }) if !reason.is_empty() && *findings == expected));
+    }
+}

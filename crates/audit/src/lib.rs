@@ -302,6 +302,16 @@ fn comparison_error(error: AuditError, image_work: bool, findings: &mut Vec<Audi
 }
 
 fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError> {
+    audit_with_page_covers(doc, limits, |_, page, blank_clips, crop| cover::filled_rects(doc, page, blank_clips, crop))
+}
+
+/// The audit always uses the normal page cover reader in production. Keeping the reader
+/// injectable internally lets tests exercise a small page allowance without large fixtures.
+fn audit_with_page_covers(
+    doc: &Document,
+    limits: Limits,
+    mut page_covers: impl FnMut(usize, &Dict, &std::collections::HashSet<usize>, [f64; 4]) -> Result<(Vec<cover::FilledRect>, Option<String>), AuditError>,
+) -> Result<Vec<AuditFinding>, AuditError> {
     let copying = doc.permissions().is_none_or(|p| p.copy());
     let mut budget = Budget { limits, comparisons: 0, lines: Vec::new(), text_bounds: None, covered_text: 0 };
     let mut out = Vec::new();
@@ -318,7 +328,7 @@ fn audit(doc: &Document, limits: Limits) -> Result<Vec<AuditFinding>, AuditError
         let image_page_cost = budget.lines.iter().fold(0usize, |cost, (_, line_cost)| cost.saturating_add(*line_cost));
         let mut image_work = false;
         // 1. Opaque rectangles (filled, or painted by a thick stroke) over extractable text.
-        let (painted_covers, page_error) = match cover::filled_rects(doc, &page.dict, &blank_clips, crop) {
+        let (painted_covers, page_error) = match page_covers(n, &page.dict, &blank_clips, crop) {
             Err(AuditError::Image(reason)) if !out.is_empty() => return Err(AuditError::PartialImages { reason, findings: out }),
             result => result?,
         };
