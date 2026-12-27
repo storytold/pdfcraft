@@ -22,7 +22,7 @@ pdfcraft-preflight = { workspace = true }
 pdfcraft-automation = { workspace = true }
 pdfcraft-platform = { workspace = true }
 base64 = "0.23"
-craft = { workspace = true, features = ["automation", "atomic"] }
+craft = { workspace = true, features = ["automation", "atomic", "control-agents", "settings"] }
 
 [dev-dependencies]
 # Decodes `render` output in tests/it/owner_password.rs.

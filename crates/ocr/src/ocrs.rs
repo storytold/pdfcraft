@@ -2,6 +2,7 @@
 //! [`Recognizer`] (`OcrsRecognizer`). Reading is offline and local; the models do not report a
 //! confidence, so its words have `confidence: None`.
 
+use std::io::Read as _;
 use std::path::{Path, PathBuf};
 
 use rten_imageproc::{RectF, RotatedRect};
@@ -34,6 +35,10 @@ pub const LANGUAGES: &[(&str, &str)] = &[("en", "English")];
 /// The model files, as named in ATTRIBUTION.toml.
 pub const DETECTION_MODEL: &str = "text-detection.onnx";
 pub const RECOGNITION_MODEL: &str = "text-recognition.onnx";
+
+/// The (detection, recognition) file pairs a model folder may hold, preferred first: the current
+/// ONNX files, then the legacy RTEN files.
+pub const MODEL_PAIRS: [(&str, &str); 2] = [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")];
 /// Their SHA-256s, as in ATTRIBUTION.toml. [`Ocr::from_bytes`] loads nothing else: rten's ONNX
 /// parser can spin forever on bytes that aren't a model (64 × 0xff does).
 pub const DETECTION_MODEL_SHA256: &str = "a917b23dbd9524b465df7e922641b3ff2981623df4ded5a0234004ef2fee7cfe";
@@ -61,7 +66,7 @@ impl Models {
     /// The models in `dir`, preferring current ONNX files over legacy RTEN files. An incomplete
     /// update never mixes formats or hides an intact legacy pair.
     pub fn in_dir(dir: &Path) -> Option<Models> {
-        [(DETECTION_MODEL, RECOGNITION_MODEL), ("text-detection.rten", "text-recognition.rten")].into_iter().find_map(|(detection, recognition)| {
+        MODEL_PAIRS.into_iter().find_map(|(detection, recognition)| {
             let m = Models { detection: dir.join(detection), recognition: dir.join(recognition) };
             (m.detection.is_file() && m.recognition.is_file()).then_some(m)
         })
@@ -128,6 +133,71 @@ fn clip(rect: [f32; 4], to: Option<RectF>) -> [f32; 4] {
     if clipped[0] < clipped[2] && clipped[1] < clipped[3] { clipped } else { rect }
 }
 
+/// Both boxes must substantially overlap along each axis for a fragment to be the same ink.
+fn overlaps_fragment(a: &[f32; 4], b: &[f32; 4]) -> bool {
+    (0..2).all(|axis| {
+        let size = (a[axis + 2] - a[axis]).min(b[axis + 2] - b[axis]);
+        let overlap = a[axis + 2].min(b[axis + 2]) - a[axis].max(b[axis]);
+        size > 0.0 && overlap >= size * 0.6
+    })
+}
+
+/// The detector can find the same ink in two different lines. A matching fragment needs both
+/// substantial geometric overlap and a prefix/suffix of the fuller reading. Different text,
+/// repeats on a single line and neighboring lines have no such evidence of duplication.
+fn duplicate_of(word: &Word, len: usize, fuller: &Word, fuller_len: usize) -> bool {
+    if !word.rect.iter().chain(&fuller.rect).all(|v| v.is_finite()) {
+        return false;
+    }
+    if len == fuller_len {
+        crate::merge::iou(&word.rect, &fuller.rect) >= 0.5 && word.text == fuller.text
+    } else {
+        len >= 3
+            && len >= fuller_len.div_ceil(2)
+            && overlaps_fragment(&word.rect, &fuller.rect)
+            && (fuller.text.starts_with(&word.text) || fuller.text.ends_with(&word.text))
+    }
+}
+
+/// Prefer the complete reading, then the line with more context. Only already retained words
+/// can displace another one. Keep the surviving lines and their words in the detector's order.
+fn remove_duplicate_detections(mut lines: Vec<Line>) -> Vec<Line> {
+    let count = lines.iter().fold(0usize, |n, line| n.saturating_add(line.words.len()));
+    // Match the existing comparison budget for merging OCR readings. Keep the original reading
+    // if automatic deduplication would require too much work.
+    if count.saturating_mul(count) > crate::merge::ROVER_MAX_COMPARISONS {
+        return lines;
+    }
+    let mut candidates: Vec<_> = lines
+        .iter()
+        .enumerate()
+        .flat_map(|(li, line)| line.words.iter().enumerate().map(move |(wi, word)| (li, wi, word.text.chars().count())))
+        .collect();
+    candidates.sort_by_key(|&(li, wi, len)| (std::cmp::Reverse(len), std::cmp::Reverse(lines[li].words.len()), li, wi));
+    let mut accepted: Vec<(usize, usize, usize)> = Vec::new();
+    let mut keep: Vec<Vec<bool>> = lines.iter().map(|line| vec![true; line.words.len()]).collect();
+    for (li, wi, len) in candidates {
+        let word = &lines[li].words[wi];
+        if accepted
+            .iter()
+            .any(|&(other_li, other_wi, other_len)| other_li != li && duplicate_of(word, len, &lines[other_li].words[other_wi], other_len))
+        {
+            keep[li][wi] = false;
+        } else {
+            accepted.push((li, wi, len));
+        }
+    }
+    for (line, keep) in lines.iter_mut().zip(keep) {
+        let mut keep = keep.into_iter();
+        line.words.retain(|_| keep.next().unwrap_or(true));
+    }
+    lines.retain(|line| !line.words.is_empty());
+    lines
+}
+
+/// The largest model file [`Ocr::load`] reads; the bundled models are far smaller.
+const MAX_MODEL_BYTES: u64 = 512 << 20;
+
 /// A loaded recogniser. Loading takes a moment; keep one and reuse it.
 pub struct Ocr {
     engine: ocrs::OcrEngine,
@@ -138,7 +208,24 @@ pub struct Ocr {
 
 impl Ocr {
     pub fn load(models: &Models) -> Result<Ocr, OcrError> {
-        let load = |p: &Path| rten::Model::load_file(p).map_err(|e| OcrError::Load(p.display().to_string(), e.to_string()));
+        // Read within a ceiling and load from memory: a model file may name external data files,
+        // and `load_file` would map them (and allocate for their declared sizes) before any check.
+        let load = |p: &Path| {
+            let fail = |m: String| OcrError::Load(p.display().to_string(), m);
+            let mut bytes = Vec::new();
+            std::fs::File::open(p)
+                .and_then(|f| {
+                    let len = f.metadata().map(|m| m.len()).unwrap_or(0);
+                    // One spare byte lets `read_to_end` reach EOF without growing the buffer.
+                    bytes.reserve_exact(len.min(MAX_MODEL_BYTES + 1) as usize + 1);
+                    std::io::Read::take(f, MAX_MODEL_BYTES + 1).read_to_end(&mut bytes)
+                })
+                .map_err(|e| fail(e.to_string()))?;
+            if bytes.len() as u64 > MAX_MODEL_BYTES {
+                return Err(fail("the model file is too large".into()));
+            }
+            rten::Model::load(bytes).map_err(|e| fail(e.to_string()))
+        };
         Self::with_models(load(&models.detection)?, load(&models.recognition)?)
     }
 
@@ -152,6 +239,14 @@ impl Ocr {
             rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()))
         };
         Self::with_models(load(DETECTION_MODEL, DETECTION_MODEL_SHA256, detection)?, load(RECOGNITION_MODEL, RECOGNITION_MODEL_SHA256, recognition)?)
+    }
+
+    /// Load the models from the contents of files the user installed (an OCR add-on's folder):
+    /// no pinned digest, the trust [`Ocr::load`] gives the models folder. The caller reads the
+    /// files and checks any digest their manifest lists; `name` names them in an error.
+    pub fn from_installed_bytes(name: &str, detection: Vec<u8>, recognition: Vec<u8>) -> Result<Ocr, OcrError> {
+        let load = |data: Vec<u8>| rten::Model::load(data).map_err(|e| OcrError::Load(name.into(), e.to_string()));
+        Self::with_models(load(detection)?, load(recognition)?)
     }
 
     fn with_models(detection: rten::Model, recognition: rten::Model) -> Result<Ocr, OcrError> {
@@ -191,7 +286,7 @@ impl Ocr {
         let before: Vec<Option<RectF>> = lines.iter_mut().map(|l| pad_line(l)).collect();
         let read = self.engine.recognize_text(&input, &lines).map_err(|e| err(&e))?;
         use ocrs::TextItem;
-        Ok(read
+        let lines = read
             .into_iter()
             .zip(before)
             .filter_map(|(line, before)| line.map(|l| (l, before)))
@@ -206,7 +301,8 @@ impl Ocr {
                     .collect(),
             })
             .filter(|l| !l.words.is_empty())
-            .collect())
+            .collect();
+        Ok(remove_duplicate_detections(lines))
     }
 
     /// The words in a page, `rgb` (1 or 3 bytes per pixel) prepared as `page`. A page at least
@@ -261,18 +357,26 @@ pub struct OcrsRecognizer {
     /// Loaded from bytes ([`OcrsRecognizer::from_ocr`]), not from model files: it stays
     /// available without them.
     in_memory: bool,
+    /// The languages an add-on's manifest states; empty means [`LANGUAGES`].
+    languages: Vec<(String, String)>,
 }
 
 impl OcrsRecognizer {
     /// Load the models from `models`.
     pub fn load(models: &Models) -> Result<OcrsRecognizer, OcrError> {
-        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false })
+        Ok(OcrsRecognizer { engine: Ocr::load(models)?, in_memory: false, languages: Vec::new() })
     }
 
     /// A recogniser loaded some other way than from model files: the web build downloads the
     /// models and loads them with [`Ocr::from_bytes`].
     pub fn from_ocr(engine: Ocr) -> OcrsRecognizer {
-        OcrsRecognizer { engine, in_memory: true }
+        OcrsRecognizer { engine, in_memory: true, languages: Vec::new() }
+    }
+
+    /// An add-on's models, read with [`Ocr::from_installed_bytes`], reading the `languages` its
+    /// manifest states (codes, each its own name); none stated means [`LANGUAGES`].
+    pub fn from_addon(engine: Ocr, languages: &[String]) -> OcrsRecognizer {
+        OcrsRecognizer { engine, in_memory: true, languages: languages.iter().map(|l| (l.clone(), l.clone())).collect() }
     }
 
     /// Load the models found by [`Models::find`].
@@ -291,6 +395,9 @@ impl Recognizer for OcrsRecognizer {
     }
 
     fn languages(&self) -> Vec<(String, String)> {
+        if !self.languages.is_empty() {
+            return self.languages.clone();
+        }
         LANGUAGES.iter().map(|(c, n)| ((*c).to_string(), (*n).to_string())).collect()
     }
 
@@ -332,6 +439,32 @@ mod tests {
         // A word wholly in the padding keeps its own box rather than none.
         assert_eq!(clip([262.0, 94.0, 270.0, 146.0], line), [262.0, 94.0, 270.0, 146.0]);
         assert_eq!(clip([1.0, 2.0, 3.0, 4.0], None), [1.0, 2.0, 3.0, 4.0]);
+    }
+
+    #[test]
+    fn overlapping_duplicate_lines_keep_a_complete_reading_in_its_original_line() {
+        let word = |text, x0, y0, x1, y1| Word::new(text, [x0, y0, x1, y1], "ocrs");
+        let lines = vec![
+            // A detector may report a fragment first, in its own line.
+            Line { words: vec![word("rderband.", 209.4, 25.0, 275.3, 35.0)] },
+            Line {
+                words: vec![
+                    word("mit", 164.3, 25.0, 181.9, 35.0),
+                    word("Förderband.", 189.4, 25.0, 245.8, 35.0),
+                    word("Mit", 284.9, 25.0, 300.0, 35.0),
+                ],
+            },
+            // Keep distinct ink nearby, even when it has the same spelling or overlaps in x.
+            Line { words: vec![word("Förderband.", 189.4, 40.0, 245.8, 50.0)] },
+            Line { words: vec![word("Mit", 302.0, 25.0, 318.0, 35.0)] },
+            // A second reading of the exact same word, with a slightly different box.
+            Line { words: vec![word("Mit", 285.5, 25.5, 300.5, 35.0)] },
+            // A different reading is insufficient evidence to delete either word.
+            Line { words: vec![word("anderes", 189.4, 25.0, 245.8, 35.0)] },
+        ];
+        let kept = remove_duplicate_detections(lines);
+        let readings: Vec<Vec<&str>> = kept.iter().map(|line| line.words.iter().map(|w| w.text.as_str()).collect()).collect();
+        assert_eq!(readings, vec![vec!["mit", "Förderband.", "Mit"], vec!["Förderband."], vec!["Mit"], vec!["anderes"]]);
     }
 
     /// Raw dimensions are untrusted (they come from callers, ultimately from documents): zero
