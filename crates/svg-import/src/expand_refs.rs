@@ -223,13 +223,15 @@ impl<'a> Facts<'a> {
         let targets = |only_uses: bool| -> HashSet<NodeId> {
             let from = xml.descendants().filter(|n| n.is_element() && (!only_uses || n.tag_name().name() == "use"));
             let ids = from.filter_map(|n| self.own.get(&n.id())).flat_map(|o| o.hrefs.iter().copied().chain(o.refs.iter().map(|r| r.1)));
-            ids.filter_map(|id| self.by_id.get(id)).flatten().copied().collect()
+            // Each id is looked up once however many elements share it or refer to it.
+            let ids: HashSet<&str> = ids.collect();
+            ids.into_iter().filter_map(|id| self.by_id.get(id)).flatten().copied().collect()
         };
         let (of_uses, of_all) = (targets(true), targets(false));
         // Per element: text grows, box grows, inside what a `use` copies, inside any target, a box
         // in font units at or above.
         let mut state: HashMap<NodeId, [bool; 5]> = HashMap::new();
-        let (mut use_text, mut refer_box) = (false, false);
+        let (mut use_text, mut referrers) = (false, Vec::new());
         for node in xml.descendants().filter(Node::is_element) {
             let above = node.parent().and_then(|p| state.get(&p.id())).copied().unwrap_or_default();
             let own = self.own.get(&node.id());
@@ -239,11 +241,15 @@ impl<'a> Facts<'a> {
             if node.tag_name().name() == "use" {
                 use_text |= text;
             }
+            let in_use = above[2] || of_uses.contains(&node.id());
             if own.is_some_and(|o| !o.hrefs.is_empty() || !o.refs.is_empty()) {
-                refer_box |= boxed;
+                referrers.push((boxed, in_use, em_box));
             }
-            state.insert(node.id(), [text, boxed, above[2] || of_uses.contains(&node.id()), above[3] || of_all.contains(&node.id()), em_box]);
+            state.insert(node.id(), [text, boxed, in_use, above[3] || of_all.contains(&node.id()), em_box]);
         }
+        // A referrer also grows when it stands in what a growing `use` copies and its box is in
+        // font units. What that adds to `refer_box` comes from no other flag, so once is enough.
+        let refer_box = referrers.iter().any(|&(boxed, in_use, em_box)| boxed || (in_use && use_text && em_box));
         let seen = |[text, boxed, in_use, in_any, em_box]: [bool; 5]| {
             (text || (in_use && use_text), boxed || (in_any && refer_box) || (in_use && use_text && em_box))
         };
