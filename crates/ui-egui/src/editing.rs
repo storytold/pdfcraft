@@ -2479,6 +2479,31 @@ mod revert_draft_tests {
         }
     }
 
+    /// Typing in another pane that lays the form out on more pages is not printed unseen: the dialog
+    /// says so, and prints when asked again.
+    #[test]
+    fn typing_in_another_pane_that_adds_a_page_is_shown_before_it_prints() {
+        let ctx = egui::Context::default();
+        let mut app = PdfCraftApp::for_unit_tests();
+        let notes = r#"<field name="notes" w="7.5in" minH="0.5in"><ui><textEdit multiLine="1"/></ui></field>"#;
+        let xml = pdfcraft_xfa::fixtures::presence_growth_template(false, notes, "", "");
+        app.open_bytes(&ctx, "grows.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        let id = app.views[0].id;
+        app.split_tab(&ctx, 0, false);
+        let other = app.views.iter().position(|v| v.place() == crate::panes::Place::Second).unwrap();
+        app.active = Some(1 - other);
+        let text: String = (1..=60).map(|i| format!("line {i}\n")).collect();
+        app.views[other].session.pending_edit = Some(Edit::SetFieldValue { name: "notes".into(), value: FieldValue::Text(text) });
+        app.print_draft.printer = Some("Office".into());
+        app.spooler = Some(std::sync::Arc::new(|_, _| Ok(String::new())));
+
+        assert_eq!(app.session.get(id).unwrap().info.pages.len(), 1);
+        let refused = app.print_now(&ctx).err().unwrap();
+        assert!(refused.contains("number of pages"), "{refused}");
+        assert_eq!(app.session.get(id).unwrap().info.pages.len(), 2);
+        assert!(app.print_now(&ctx).is_ok());
+    }
+
     #[test]
     fn a_queued_list_pick_keeps_the_original_duplicate_occurrence() {
         let option = |value: &str| (value.to_string(), value.to_string());
