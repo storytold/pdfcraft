@@ -11,7 +11,7 @@
 //! [`MAX_CHARS`] characters outside its tables, that text need not hold any body text, so it is
 //! compared with the cells' style too.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
 use pdfcraft_content::{Matrix, Op};
@@ -92,16 +92,15 @@ pub(crate) fn roles_beside(objects: &[Evidence], cells: &[Evidence]) -> Vec<&'st
     let Some((body, body_bold)) = body_style(objects) else { return vec!["P"; objects.len()] };
     let little = objects.iter().fold(0usize, |n, e| n.saturating_add(e.chars)) <= MAX_CHARS;
     let cell_style = body_style(cells).filter(|_| little);
-    // Only the largest style outside the tables is compared with their cells, and only when no text
-    // set in it reads as a sentence or a paragraph.
+    // A style is compared with the tables' cells only when no text set in it reads as a sentence or a
+    // paragraph, so that no line of an introduction becomes a heading.
     let style = |e: &Evidence| (half_points(e.size), e.bold);
-    let largest = objects.iter().filter(|e| e.chars > 0).map(style).max();
-    let title = largest.filter(|&top| objects.iter().filter(|e| e.chars > 0 && style(e) == top).all(title_like));
+    let running: HashSet<(i64, bool)> = objects.iter().filter(|e| e.chars > 0 && !title_like(e)).map(style).collect();
     let candidate = |e: &Evidence| {
         let fits = e.lines >= 1 && e.lines <= MAX_LINES && e.chars <= MAX_CHARS && e.letters;
         let by_size = e.size >= body * HEADING_SIZE_RATIO;
         let by_weight = e.bold && !body_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= body * WEIGHT_SIZE_RATIO;
-        let over_cells = cell_style.filter(|_| title == Some(style(e))).is_some_and(|(cell, cell_bold)| {
+        let over_cells = cell_style.filter(|_| !running.contains(&style(e))).is_some_and(|(cell, cell_bold)| {
             let by_weight = e.bold && !cell_bold && e.lines <= MAX_WEIGHT_LINES && e.size >= cell * WEIGHT_SIZE_RATIO;
             e.size >= cell * CELL_SIZE_RATIO || by_weight
         });
@@ -127,8 +126,11 @@ pub(crate) fn roles_beside(objects: &[Evidence], cells: &[Evidence]) -> Vec<&'st
 }
 
 /// Whether an object's text could be a title: one or two lines that do not end as a sentence does.
+/// A colon, semicolon or comma ends one too: it leads into the table.
 fn title_like(e: &Evidence) -> bool {
-    e.lines <= MAX_WEIGHT_LINES && !e.text.trim_end().ends_with(['.', '?', '!', ':', ';', ',', '\u{3002}'])
+    const ENDS: &str = ".?!:;,\u{2026}\u{3002}\u{FF0E}\u{FF01}\u{FF1F}\u{FF1A}\u{FF1B}\u{FF0C}\u{3001}\u{61F}\u{6D4}\u{964}";
+    let text = e.text.trim_end_matches(|c: char| c.is_whitespace() || ")]\"'\u{2019}\u{201D}\u{300D}\u{FF09}".contains(c));
+    e.lines <= MAX_WEIGHT_LINES && !text.ends_with(|c: char| ENDS.contains(c))
 }
 
 fn half_points(size: f64) -> i64 {

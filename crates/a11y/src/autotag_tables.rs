@@ -47,6 +47,8 @@ pub(crate) const ALIGN_EM: f64 = 0.25;
 /// How far a column of wrapped cells may stand from the rows, as a multiple of the widest gap between
 /// two cells of a row: a narrower cell than usual leaves a wider gap.
 const WRAPPED_GAPS: f64 = 1.5;
+/// Text this many font sizes or less from the rows is near them however tight their columns are.
+const WRAPPED_EM: f64 = 6.0;
 /// A column whose cells average more characters than this is prose.
 pub(crate) const MAX_MEAN_CELL_CHARS: usize = 30;
 /// Columns of lines set closer together than this many font sizes, with spaces in their text,
@@ -114,7 +116,7 @@ impl Chunk<'_> {
                 text.push(' ');
             }
             text.push_str(item.text);
-            end = item.x1;
+            end = if end.is_finite() { end.max(item.x1) } else { item.x1 };
         }
         text
     }
@@ -301,7 +303,7 @@ fn flush(block: &mut Vec<&Row>, others: &[(usize, Option<[f64; 4]>)], out: &mut 
 /// the rows' bounds, or at their heights and drawn between the first and last cell; text whose place
 /// is unknown, drawn between the first and last cell; or a column of wrapped cells beside the rows.
 /// Such a column is wrapped objects that each stand at one row's baseline, for at least half of the
-/// rows, no further from them than [`WRAPPED_GAPS`] times their widest gap.
+/// rows, no further from them than [`WRAPPED_GAPS`] times their widest gap or [`WRAPPED_EM`].
 fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option<[f64; 4]>)]) -> bool {
     let indices = || block.iter().flat_map(|r| r.chunks.iter().flat_map(|c| c.items.iter().map(|i| i.index)));
     let (Some(first), Some(last)) = (indices().min(), indices().max()) else { return false };
@@ -312,7 +314,8 @@ fn intruded(block: &[&Row], [x0, y0, x1, y1]: [f64; 4], others: &[(usize, Option
     });
     // The one row whose baseline the object stands at; a paragraph beside several rows, or none, has none.
     let gap = block.iter().flat_map(|r| r.chunks.windows(2)).filter_map(|w| w.split_first()?.1.first().zip(w.first()));
-    let reach = WRAPPED_GAPS * gap.map(|(right, left)| right.x0 - left.x1).fold(0.0, f64::max);
+    let near = block.iter().map(|r| WRAPPED_EM * r.size).fold(0.0, f64::max);
+    let reach = gap.map(|(right, left)| WRAPPED_GAPS * (right.x0 - left.x1)).fold(near, f64::max);
     let beside = |&(_, place): &(usize, Option<[f64; 4]>)| {
         let [_, b0, _, b1] = place.filter(|&[a0, _, a1, _]| a0 <= x1 + reach && a1 >= x0 - reach)?;
         let mut at = block.iter().enumerate().filter(|(_, r)| r.y >= b0 - ALIGN_EM * r.size && r.y <= b1 + ALIGN_EM * r.size);
@@ -1258,11 +1261,18 @@ mod tests {
     }
 
     #[test]
-    fn notes_far_from_a_table_do_not_refuse_it() {
+    fn wrapped_notes_refuse_a_table_only_when_near_it() {
         let y = |n: usize| 700.0 - 24.0 * n as f64;
-        let note = |n: usize| format!("BT /F1 10 Tf 12 TL 500 {} Td (See the) Tj T* (appendix) Tj ET ", y(n));
-        let cells: String = (0..3).map(|n| row("F1", y(n), &[72.0, 200.0], &[["Bolt", "Nut", "Washer"][n], ["12", "7", "30"][n]])).collect();
-        assert_eq!(refusal(page(&[note(0), note(1), cells].concat(), "")), None);
+        let outcome = |second: f64, notes: f64| {
+            let note = |n: usize| format!("BT /F1 10 Tf 12 TL {notes} {} Td (See the) Tj T* (appendix) Tj ET ", y(n));
+            let cells: String = (0..3).map(|n| row("F1", y(n), &[72.0, second], &[["Bolt", "Nut", "Washer"][n], ["12", "17", "30"][n]])).collect();
+            refusal(page(&[note(0), note(1), cells].concat(), ""))
+        };
+        let refused = Some("other text lies among its rows");
+        // The widest gap is 113 points, so near is up to 170 points from the right edge at 211.
+        assert_eq!([370.0, 392.0].map(|x| outcome(200.0, x)), [refused, None]);
+        // The widest gap is 33 points: six font sizes, 60 points, from the right edge at 131.
+        assert_eq!([180.0, 200.0].map(|x| outcome(120.0, x)), [refused, None]);
     }
 
     #[test]
@@ -1301,6 +1311,9 @@ mod tests {
         assert_eq!(headings(intro), 0);
         assert_eq!(headings(by_line), 0, "one text object for each line");
         assert_eq!(headings(&["BT /F1 18 Tf 72 765 Td (Price list) Tj ET ", intro].concat()), 1, "only the title");
+        let line = |style: &str, y: f64, text: &str| format!("BT /{style} Tf 72 {y} Td ({text}) Tj ET ");
+        let two = [line("F2 18", 765.0, "Annual report"), line("F2 14", 740.0, "Parts in stock")].concat();
+        assert_eq!(headings(&two), 2, "a title and a second one below it");
     }
 
     #[test]
