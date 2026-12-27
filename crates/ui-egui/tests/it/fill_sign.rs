@@ -2797,6 +2797,35 @@ fn the_lock_question_is_skipped_or_kept_where_it_must_be() {
     let _ = std::fs::remove_file(&out);
 }
 
+#[test]
+fn the_signature_prompt_suggests_save_as_to_keep_the_original() {
+    let source = std::env::temp_dir().join("pdfcraft-unsigned.pdf");
+    let copy = std::env::temp_dir().join("pdfcraft-signed-copy.pdf");
+    let files = Arc::new(ScriptedFiles::new());
+    let mut h = harness_saving(&files, &source);
+    h.state_mut().signature = Some(SavedSig::Typed("Ada Lovelace".into()));
+    assert!(h.execute("sign.fill.signature"));
+    h.run_steps(2);
+    click(&mut h, 40.0, 300.0);
+    assert!(h.execute("file.save"));
+    h.run_steps(2);
+    let hint = "To keep the unsigned original, choose Cancel, then File > Save as… and use a different file name.";
+    h.get_by_label(hint);
+    h.get_by_label("Cancel").click();
+    h.run_steps(3);
+    assert!(files.file(&source).is_none());
+    files.queue(Picked::Saved { path: copy.clone(), file_type: None });
+    assert!(h.execute("file.save_as"));
+    h.run_steps(2);
+    assert!(h.query_by_label(hint).is_none());
+    h.get_by_label("Keep editable").click();
+    h.run_steps(4);
+    assert!(files.file(&source).is_none(), "nothing was written to the original");
+    let saved = files.file(&copy).expect("the signed copy was saved");
+    let reopened = harness_bytes(&saved);
+    assert!(reopened.state().session.get(reopened.state().views[0].id).unwrap().info.annotations.iter().any(|a| a.fill_sign));
+}
+
 /// #2149: Cancel saves nothing, and Keep editable with Don't show again turns the question off.
 #[test]
 fn cancelling_the_lock_question_saves_nothing() {
