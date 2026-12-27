@@ -30,6 +30,8 @@ pub(crate) struct Inspector {
 impl Inspector {
     fn request(&mut self, doc: &Document, page: usize, host: &Host, wake: Wake) {
         let generation = doc.edit_generation();
+        // Keep a click only while waiting for the page it was made on.
+        self.pick = self.pick.filter(|&(p, g, _)| (p, g) == (page, generation));
         if self.ready.as_ref().is_some_and(|(p, g, _)| (*p, *g) == (page, generation)) {
             return;
         }
@@ -75,10 +77,11 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let page = view.current();
     let state = &mut view.session.object_data;
     state.request(doc, page, &app.host, app.wake.clone());
-    let Some((_, generation, data)) = &state.ready else {
+    let Some((_, _, data)) = &state.ready else {
         Text::new(tl!("Reading object data…")).show(ui);
         return;
     };
+    let pick = state.pick.take();
     let data = match data {
         Ok(data) => data,
         Err(e) => {
@@ -91,11 +94,8 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
         return;
     }
     let old = state.selected;
-    if let Some((p, g, at)) = state.pick
-        && (p, g) == (page, *generation)
-    {
+    if let Some((_, _, at)) = pick {
         state.selected = data.hit(at);
-        state.pick = None;
     }
     Row::new().show(ui, |ui, _| {
         if Button::new(tl!("Previous object")).enabled(state.selected.is_some_and(|i| i > 0)).show(ui).clicked() {
@@ -133,5 +133,24 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     if copy {
         let text = object.properties.iter().map(|(n, v)| format!("{n}\t{v}")).collect::<Vec<_>>().join("\n");
         app.put_text(&text);
+    }
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn revisiting_a_page_does_not_replay_an_old_click() {
+        let mut app = PdfCraftApp::for_unit_tests();
+        let pages = app.session.create_blank(300.0, 400.0, 2).unwrap();
+        app.open_new_document("pages.pdf", pages).unwrap();
+        let doc = app.session.get(app.active_ids().unwrap().1).unwrap();
+        let mut inspector = Inspector { pick: Some((0, doc.edit_generation(), [12.0, 20.0])), ..Default::default() };
+        inspector.request(doc, 0, &app.host, app.wake.clone());
+        assert!(inspector.pick.is_some());
+        inspector.request(doc, 1, &app.host, app.wake.clone());
+        inspector.request(doc, 0, &app.host, app.wake.clone());
+        assert!(inspector.pick.is_none());
     }
 }
