@@ -68,8 +68,10 @@ pub struct SpotRefusal {
 pub struct SpotsConverted {
     /// Distinct colour spaces something was converted out of.
     pub spaces: usize,
-    /// The distinct chosen inks something was converted out of, sorted. A chosen ink nothing is
-    /// painted with is not here.
+    /// The distinct chosen inks something was converted out of, sorted: an ink whose colour
+    /// setting, image, lookup table or shading was rewritten. An ink selected by a rewritten
+    /// colour setting is here even if nothing is then painted with it; a chosen ink no kept
+    /// rewrite touches is not.
     pub inks: Vec<String>,
     /// Colour operators rewritten.
     pub paints: usize,

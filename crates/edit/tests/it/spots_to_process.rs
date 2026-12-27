@@ -107,7 +107,16 @@ fn the_report_lists_the_chosen_inks_actually_converted() {
     let spaces = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >>";
     let mut doc = page(spaces, "/G cs 0.5 scn 0 0 10 10 re f", &[]);
     let done = convert_spots_to_process(&mut doc, &["Gold".into(), "Silver".into()]).unwrap();
-    assert_eq!(done.inks, vec!["Gold".to_owned()], "Silver is chosen but nothing is painted with it: {done:?}");
+    assert_eq!(done.inks, vec!["Gold".to_owned()], "Silver is chosen but no colour of it is set: {done:?}");
+}
+
+#[test]
+fn an_ink_selected_but_never_painted_counts_as_converted_because_its_colour_setting_was() {
+    let spaces = "/ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] >>";
+    let mut doc = page(spaces, "q /S cs 1 scn Q /G cs 1 scn 0 0 10 10 re f", &[]);
+    let done = convert_spots_to_process(&mut doc, &["Gold".into(), "Silver".into()]).unwrap();
+    assert_eq!(done.inks, vec!["Gold".to_owned(), "Silver".to_owned()], "the selection of Silver was rewritten: {done:?}");
+    assert!(operands(&doc, r(4), "cs").is_empty() && operands(&doc, r(4), "scn").is_empty(), "no spot operator is left, painted or not");
 }
 
 #[test]
