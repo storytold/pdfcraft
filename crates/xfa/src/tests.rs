@@ -1894,6 +1894,16 @@ fn noninteractive_time_defaults_follow_the_display_then_edit_picture() {
 </subform></template>"##;
     let form = layout_xml(xml).unwrap();
     assert_eq!(texts(&form.pages[0]), ["2:05 PM", "09.07", "later", "2:05 PM"]);
+    let named = xml.replace(r#"id="clock""#, r#"id="clock" name="clock""#);
+    let with_data = |time| {
+        let xdp = format!(
+            r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">{named}<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><clock>{time}</clock></form></xfa:data></xfa:datasets></xdp:xdp>"#
+        );
+        let form = layout_xml(&xdp).unwrap();
+        texts(&form.pages[0])[0].to_owned()
+    };
+    assert_eq!(with_data(" 08:15:00 "), with_data("08:15:00"));
+    assert_ne!(with_data("08:15:00"), "2:05 PM");
 }
 
 /// An interactive `match="none"` field's widget still shows the same-named data, so it grows

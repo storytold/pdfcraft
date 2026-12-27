@@ -148,9 +148,8 @@ impl Layouter<'_> {
                 .then(|| self.data.and_then(|d| d.value_at(&data_path(self.tpl, &som_path()))))
                 .flatten()
                 .filter(|t| !t.trim().is_empty())
-                .or_else(|| if let Value::Text(value) = &f.value { shown_time_default(f, value) } else { None })
                 .map(|v| match f.ui {
-                    Ui::DateTimeEdit if crate::data::is_time_field(f) => Value::Text(v),
+                    Ui::DateTimeEdit if crate::data::is_time_field(f) => Value::Text(v.trim().to_owned()),
                     // The display picture (`<format>`) says how the page shows a date; the
                     // widget's own (`<ui>`) only how it is typed, so it is the fallback.
                     Ui::DateTimeEdit => Value::Text(iso_to_pattern(
@@ -159,7 +158,8 @@ impl Layouter<'_> {
                     )),
                     Ui::ChoiceList => Value::Text(labels(&v)),
                     _ => Value::Text(v.to_string()),
-                });
+                })
+                .or_else(|| if let Value::Text(value) = &f.value { shown_time_default(f, value).map(Value::Text) } else { None });
             // A list's default is a saved value. A date default is already canonical,
             // so it takes the display picture directly, without the data picture.
             let shown_default = match (&data_value, &f.ui, &f.value) {
