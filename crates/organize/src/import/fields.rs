@@ -332,7 +332,9 @@ pub(super) fn register_fields(dst: &mut Document, fields: &[ObjRef]) -> Result<(
 /// the entry itself: `/NeedAppearances`, which asks a viewer to draw every field from its value,
 /// and the defaults it draws them with, `/DA`, `/DR` (its fonts copied, sharing what the pages
 /// already brought) and `/Q`. Without them the copy shows the stored appearances its source told
-/// viewers to redraw, and a field's `/DA` may name a font no resource dictionary holds.
+/// viewers to redraw, and a field's `/DA` may name a font no resource dictionary holds. A `/DR`
+/// the import already wrote ([`carry_form_fonts`] puts the fonts the fields' `/DA` name there) is
+/// joined: the source's other resources fill the kinds and names it lacks.
 pub(super) fn carry_form_defaults(dst: &mut Document, src: &Document, copied: HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
     let form_of = |doc: &Document| {
         let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned())?;
@@ -344,12 +346,21 @@ pub(super) fn carry_form_defaults(dst: &mut Document, src: &Document, copied: Ha
     let mut changed = false;
     let mut map = Some(copied);
     for key in [&b"NeedAppearances"[..], b"DA", b"DR", b"Q"] {
-        let Some(value) = from.get(key).filter(|_| !form.contains(key)) else { continue };
+        let Some(value) = from.get(key).filter(|_| key == b"DR" || !form.contains(key)) else { continue };
         let value = match key {
             // The resource dictionary holds fonts by reference: copied, or shared with the pages'.
             b"DR" => match copy_resources(dst, src, value, map.take().unwrap_or_default())? {
-                Some(dr) => dr,
-                None => continue,
+                Some(Object::Dict(dr)) => match form.get(b"DR").cloned() {
+                    // Updated in place: the form itself does not change.
+                    Some(Object::Ref(r)) => {
+                        let joined = join_resources(dst, &Object::Ref(r), dr);
+                        dst.set(r, Object::Dict(joined));
+                        continue;
+                    }
+                    Some(own) => Object::Dict(join_resources(dst, &own, dr)),
+                    None => Object::Dict(dr),
+                },
+                _ => continue,
             },
             _ => (*src.resolve(value)).clone(),
         };
@@ -369,6 +380,35 @@ pub(super) fn carry_form_defaults(dst: &mut Document, src: &Document, copied: Ha
         }
     }
     Ok(())
+}
+
+/// The destination form's own resource dictionary `own` with the `copied` resources added where
+/// it lacks them: a kind it does not list whole, and in a kind it lists, each name it does not
+/// hold. What `own` holds stays as it is. A kind's dictionary `own` holds by reference is updated
+/// in place.
+fn join_resources(dst: &mut Document, own: &Object, copied: Dict) -> Dict {
+    let mut joined = dst.resolve(own).as_dict().cloned().unwrap_or_default();
+    for (kind, entries) in copied.iter() {
+        let Some(at) = joined.get(kind).cloned() else {
+            joined.set(kind.clone(), entries.clone());
+            continue;
+        };
+        let (Object::Dict(add), Some(mut have)) = (entries, dst.resolve(&at).as_dict().cloned()) else { continue };
+        let before = have.len();
+        for (name, v) in add.iter() {
+            if !have.contains(name) {
+                have.set(name.clone(), v.clone());
+            }
+        }
+        if have.len() == before {
+            continue;
+        }
+        match at {
+            Object::Ref(r) => dst.set(r, Object::Dict(have)),
+            _ => joined.set(kind.clone(), Object::Dict(have)),
+        }
+    }
+    joined
 }
 
 /// The kinds of resource a resource dictionary holds (ISO 32000-2 Table 34).
