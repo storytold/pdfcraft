@@ -314,18 +314,24 @@ pub(crate) fn on_side(rect: [f64; 4], side: Side, end: [f64; 2]) -> bool {
     }
 }
 
-/// Add a comment; returns its index in the page's `/Annots`.
-pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
-    let page = page_ref(doc, new.page)?;
-    let style = &new.style;
-    validate_style(style)?;
-    let rect = rect_for(&new.shape, style)?;
+/// Mark sizes are specified in physical points, even on a page with a large /UserUnit.
+fn annotation_rect(doc: &Document, new: &NewAnnotation) -> Result<[f64; 4], AnnotError> {
+    let rect = rect_for(&new.shape, &new.style)?;
     if matches!(new.shape, Shape::Mark { .. }) {
         let unit = pdfcraft_model::page_at(doc, new.page).map_or(1.0, |p| p.user_unit(doc));
         if (rect[2] - rect[0]) * unit < 1.0 || (rect[3] - rect[1]) * unit < 1.0 {
             return Err(AnnotError::Invalid("invalid rectangle (too small)".into()));
         }
     }
+    Ok(rect)
+}
+
+/// Add a comment; returns its index in the page's `/Annots`.
+pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> Result<usize, AnnotError> {
+    let page = page_ref(doc, new.page)?;
+    let style = &new.style;
+    validate_style(style)?;
+    let rect = annotation_rect(doc, new)?;
     let mut d = base_dict(new.shape.subtype(), rect, page, &new.contents, &new.author, meta);
     d.set(b"Subj".to_vec(), PdfString::text(subject(&new.shape)));
     if style.fill_opacity.into_iter().chain(style.text_opacity).any(|o| !o.is_finite()) {

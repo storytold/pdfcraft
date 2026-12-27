@@ -1377,6 +1377,19 @@ fn wrapping_and_widths() {
 }
 
 #[test]
+fn small_marks_keep_a_positive_stroke_on_large_unit_pages() {
+    let mut doc = fixture();
+    let unit = 75000.0;
+    doc.update_dict(ObjRef::new(4, 0), |d| d.set(b"UserUnit".to_vec(), Object::Real(unit))).unwrap();
+    let mark = FillMark::Check;
+    let shape = Shape::Mark { rect: mark.rect_at_size([1.0, 1.0], 0, 12.0 / unit), mark };
+    let index = add_annotation(&mut doc, &new(1, shape), &meta("small")).unwrap();
+    let ap = ap_content(&doc, &list(&doc, 1)[index]);
+    let width = ap.split_whitespace().zip(ap.split_whitespace().skip(1)).find_map(|(v, op)| (op == "w").then(|| v.parse::<f64>().unwrap())).unwrap();
+    assert!(width > 0.0, "{ap}");
+}
+
+#[test]
 fn line_mark_strokes_grow_with_the_mark() {
     let mut doc = fixture();
     let mut width = |size| {

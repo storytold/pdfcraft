@@ -1433,6 +1433,11 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
         }
         [0.0, 0.0, dw, dh]
     };
+    // Three decimal places in a content stream can collapse a small mark on a
+    // high-UserUnit page. Draw it in a larger local box and let /Rect fit it.
+    let (width, height) = (draw[2] - draw[0], draw[3] - draw[1]);
+    let draw =
+        if crate::FillMark::from_name(name).is_some() && width.min(height) < 1.0 { [0.0, 0.0, width * 10000.0, height * 10000.0] } else { draw };
     let turned = |mut stream: Stream| {
         if turn != 0 {
             let m = pdfcraft_model::view_matrix_for(turn, rect);
@@ -1473,10 +1478,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
             return Some(turned(stamp(kind.label(), sign_here, draw, stroke.unwrap_or(kind.color()), by.as_deref(), opacity, res)));
         }
     }
-    if turn != 0 {
-        return Some(turned(form(draw, c.as_bytes(), res)));
-    }
-    Some(form(rect, c.as_bytes(), res))
+    Some(turned(form(draw, c.as_bytes(), res)))
 }
 
 /// The oval or circle (`shape`) around a text box whose whole box is `full`: its background
