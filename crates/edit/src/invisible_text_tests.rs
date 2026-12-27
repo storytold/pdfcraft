@@ -328,3 +328,12 @@ fn content_not_read_whole_with_no_shows_found_is_not_none() {
     assert_eq!(invisible_text(&unread, 0), InvisibleText::Stays);
     assert_eq!(invisible_text(&page("q Q", &[]), 0), InvisibleText::None, "a page read whole with none stays none");
 }
+
+/// Several pages go in one call, a page named twice once; one past the end is an error.
+#[test]
+fn several_pages_are_cleared_in_one_call() {
+    let mut doc = page("BT /F1 9 Tf 3 Tr 10 700 Td (old) Tj ET", &[]);
+    assert!(matches!(remove_invisible_text_from(&mut doc.clone(), &[0, 1]), Err(EditError::NoSuchPage(1))));
+    assert_eq!(remove_invisible_text_from(&mut doc, &[0, 0]).unwrap().shows, 1);
+    assert_eq!(invisible_text(&doc, 0), InvisibleText::None);
+}

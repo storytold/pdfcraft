@@ -1112,8 +1112,8 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddOcrText { page, words } => {
             crate::ocr::layer::add_text(doc, *page, words)?;
         }
-        Edit::RemoveInvisibleText { page } => {
-            pdfcraft_edit::remove_invisible_text(doc, *page)?;
+        Edit::RemoveInvisibleText { pages } => {
+            pdfcraft_edit::remove_invisible_text_from(doc, pages)?;
         }
         Edit::EnhanceScan { images } => crate::scan_clean::write_back(doc, images)?,
         Edit::EditPageImage { page, index, change } => run_edit_page_image(doc, *page, *index, change)?,

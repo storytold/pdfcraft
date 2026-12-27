@@ -76,7 +76,8 @@ pub mod convert_colours;
 pub mod hairlines;
 mod invisible_text;
 pub use invisible_text::{
-    InvisibleText, InvisibleTextRemoved, can_remove_invisible_text, has_recognized_text_layer, invisible_text, remove_invisible_text,
+    InvisibleText, InvisibleTextRemoved, can_remove_invisible_text, has_recognized_text_layer, invisible_text, page_has_recognized_text_layer,
+    page_invisible_text, remove_invisible_text, remove_invisible_text_from,
 };
 mod page_streams;
 pub use convert_colours::{ColourTarget, ConvertColours, Converted as ColoursConverted, ImageRecolour, convert_colours};

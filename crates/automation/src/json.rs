@@ -249,7 +249,8 @@ fn close_row(open: &mut Vec<(usize, Value, Vec<Value>)>, roots: &mut Vec<Value>)
 }
 
 /// 1-based page numbers as 0-based indexes; a number below 1 or too large for the index type is
-/// refused rather than narrowed.
+/// refused rather than narrowed. The number itself always fits the type, so a caller may add 1 to
+/// an index again to name the page.
 pub(crate) fn one_based(pages: &[i64]) -> Result<Vec<usize>> {
     pages.iter().map(|p| zero_based::<usize>(*p)).collect()
 }
@@ -260,7 +261,7 @@ fn zero_based<T: TryFrom<i64>>(page: i64) -> Result<T> {
     if page < 1 {
         return Err(ToolError::InvalidArgs(format!("page numbers start at 1 (got {page})")));
     }
-    T::try_from(page - 1).map_err(|_| ToolError::InvalidArgs(format!("page number {page} is too large")))
+    T::try_from(page).and_then(|_| T::try_from(page - 1)).map_err(|_| ToolError::InvalidArgs(format!("page number {page} is too large")))
 }
 
 /// The document's security as the next save writes it (never includes passwords).
@@ -498,7 +499,9 @@ mod one_based_tests {
     #[test]
     fn a_page_number_too_large_for_the_index_is_refused_not_narrowed() {
         assert_eq!(zero_based::<u32>(1).unwrap(), 0);
-        assert_eq!(zero_based::<u32>(4_294_967_296).unwrap(), u32::MAX);
+        assert_eq!(zero_based::<u32>(4_294_967_295).unwrap(), u32::MAX - 1);
+        // Its index would fit, but naming the page in a message (index + 1) would overflow.
+        assert!(zero_based::<u32>(4_294_967_296).is_err());
         assert!(zero_based::<u32>(4_294_967_297).is_err(), "would have become page 1");
         assert!(zero_based::<u32>(0).is_err() && zero_based::<u32>(-3).is_err());
         assert_eq!(one_based(&[1, 7]).unwrap(), [0, 6]);

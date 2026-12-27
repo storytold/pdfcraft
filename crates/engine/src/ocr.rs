@@ -1195,7 +1195,7 @@ impl Session {
             if replace {
                 match self.get(id).map_or(pdfcraft_edit::InvisibleText::Stays, |d| d.invisible_text(p.page)) {
                     pdfcraft_edit::InvisibleText::Stays => continue,
-                    pdfcraft_edit::InvisibleText::Removable => edits.push(Edit::RemoveInvisibleText { page: p.page }),
+                    pdfcraft_edit::InvisibleText::Removable => edits.push(Edit::RemoveInvisibleText { pages: vec![p.page] }),
                     pdfcraft_edit::InvisibleText::None => {}
                 }
             }
