@@ -139,8 +139,10 @@ impl Chunk<'_> {
         let before_last = self.items.len().saturating_sub(1);
         self.items.iter().zip(self.items.iter().skip(1)).take(before_last.min(MAX_MARKER_PIECES)).any(|(item, next)| {
             start.push_str(item.text);
-            // `1`, `.` and `25` drawn touching are a decimal, not an item number and its text.
-            let decimal = start.ends_with('.') && next.text.starts_with(|c: char| c.is_ascii_digit()) && next.x0 - item.x1 < WORD_GAP_EM * next.size;
+            // `1`, `.` and `25` drawn touching are a decimal, not an item number and its text;
+            // `a.` and `25 bolts` are.
+            let whole = start.strip_suffix('.').is_some_and(|n| !n.is_empty() && n.chars().all(|c| c.is_ascii_digit()));
+            let decimal = whole && next.text.starts_with(|c: char| c.is_ascii_digit()) && next.x0 - item.x1 < WORD_GAP_EM * next.size;
             is_marker(&start) && !decimal
         })
     }
@@ -1280,6 +1282,16 @@ mod tests {
         assert_eq!(lists(2.78), LISTS, "each number beside its item");
         assert_eq!(lists(0.5), LISTS, "each number tight against its item");
         assert_eq!(lists(20.0), LISTS, "each number in a column of its own");
+    }
+
+    #[test]
+    fn lettered_lists_side_by_side_whose_items_open_with_a_digit_are_not_a_table() {
+        // Helvetica advances a letter by 5.56 and a full stop by 2.78: `a.` then `25 bolts` 0.5 on.
+        let item = |x: f64, y: f64, marker: &str, text: &str| row("F1", y, &[x, x + 8.34 + 0.5], &[marker, text]);
+        let rows = [("a.", "d."), ("b.", "e."), ("c.", "f.")];
+        let line = |(y, (left, right)): (f64, (&str, &str))| [item(72.0, y, left, "25 bolts"), item(300.0, y, right, "30 nuts")].concat();
+        let content: String = [700.0, 686.0, 672.0].into_iter().zip(rows).map(line).collect();
+        assert_eq!(refusal(page(&content, "")), LISTS);
     }
 
     #[test]
