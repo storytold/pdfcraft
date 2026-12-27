@@ -539,8 +539,8 @@ impl PdfCraftApp {
             self.notify_tr("No unlinked web addresses were found in the text");
             return;
         }
-        let n = found.len();
-        if self.apply_edit(ctx, Edit::AddLinks { links: found, style: LinkStyle::default() }) {
+        let (edit, n) = url_link_edit(found);
+        if self.apply_edit(ctx, edit) {
             if n == 1 {
                 self.notify_tr("Created 1 link");
             } else {
@@ -567,6 +567,12 @@ impl PdfCraftApp {
     }
 }
 
+/// A single address can span disjoint runs. Each accepted rectangle becomes an editable link.
+fn url_link_edit(links: Vec<(usize, Vec<[f64; 4]>, String)>) -> (Edit, usize) {
+    let count = links.iter().map(|(_, rects, _)| rects.len()).sum();
+    (Edit::AddLinks { links, style: LinkStyle::default() }, count)
+}
+
 /// The action a confirmed draft sets.
 fn action_for(d: &LinkDraft) -> LinkAction {
     if d.web { LinkAction::Uri(d.url.trim().to_string()) } else { LinkAction::Page { page: d.target.saturating_sub(1), zoom: d.zoom } }
@@ -588,8 +594,16 @@ pub(crate) fn edit_for(d: &LinkDraft) -> Edit {
 
 #[cfg(test)]
 mod tests {
-    use super::{LinkDraft, edit_for, zoom_label};
+    use super::{LinkDraft, edit_for, url_link_edit, zoom_label};
     use pdfcraft_engine::{Edit, LinkAction, LinkStyle, LinkZoom};
+
+    #[test]
+    fn a_split_address_creates_one_link_per_rectangle() {
+        let rects = vec![[10.0, 20.0, 30.0, 32.0], [45.0, 20.0, 60.0, 32.0]];
+        let (edit, count) = url_link_edit(vec![(0, rects, "https://example.org".into())]);
+        assert_eq!(count, 2);
+        assert_eq!(edit.label().wording, "Create links");
+    }
 
     fn draft(current: LinkAction) -> LinkDraft {
         LinkDraft {

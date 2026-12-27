@@ -373,7 +373,7 @@ impl Edit {
             Edit::SetLink { .. } => Label::of("Change link properties"),
             Edit::DeleteLink { .. } => Label::of("Delete link"),
             Edit::RemoveLinks { .. } => Label::of("Remove all links"),
-            Edit::AddLinks { links, .. } => plural("Create link", "Create links", links.len()),
+            Edit::AddLinks { links, .. } => plural("Create link", "Create links", links.iter().map(|(_, rects, _)| rects.len()).sum()),
             Edit::Sanitize => Label::of("Sanitize document"),
             Edit::XfaToStatic => Label::of("Convert to a static form"),
             Edit::Flatten { comments: true, fields: false } => Label::of("Flatten comments"),
