@@ -1048,7 +1048,10 @@ impl Session {
                     .map(|i| {
                         let m = i.matrix;
                         let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
-                        let visible = i.visible_rect.map_or(0.0, |r| (r[2] - r[0]) * (r[3] - r[1]));
+                        // The visible box of a slanted picture is mostly empty: it shows no more
+                        // than the picture itself covers.
+                        let covers = (m[0] * m[3] - m[1] * m[2]).abs();
+                        let visible = i.visible_rect.map_or(0.0, |r| ((r[2] - r[0]) * (r[3] - r[1])).min(covers));
                         (visible, (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32)
                     })
                     .collect();
@@ -2519,6 +2522,8 @@ mod tests {
         assert!(layer > 2481.0, "a layer of the scan is read at its own resolution: {layer} pixels across");
         let cropped = across("q 0 0 248 351 re W n 2200 0 0 3100 0 0 cm /Im0 Do Q", 300.0);
         assert!(cropped <= 2481.0, "a picture cropped to a logo counts as a logo: {cropped} pixels across");
+        let slanted = across("q 2480 3508 -8 6 8 0 cm /Im0 Do Q", 300.0);
+        assert!(slanted <= 2481.0, "a thin picture across the page does not count as page-sized: {slanted} pixels across");
     }
 
     /// With a clean-up step on, a sheet too large to enlarge to 300 dpi is read as it was
