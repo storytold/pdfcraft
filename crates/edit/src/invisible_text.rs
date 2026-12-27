@@ -16,11 +16,12 @@
 //! stream that does not decode whole is left alone, as other content edits do. A page with
 //! invisible text that has to stay is not changed at all.
 
-use std::collections::HashMap;
+use std::collections::{BTreeSet, HashMap};
 use std::rc::Rc;
 
 use pdfcraft_content::{Op, parse};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
+use pdfcraft_model::Page;
 
 use crate::EditError;
 use crate::text::{Read, can_rewrite, content_streams, first_op_after_damage, joined, rewritten_contents};
@@ -97,8 +98,7 @@ impl Modes {
 
 /// What taking the invisible text off a page does ([`plan`]).
 struct Plan {
-    /// The page and its content streams, joined.
-    page: pdfcraft_model::Page,
+    /// The page's content streams, joined.
     streams: Vec<crate::text::ContentStream>,
     pieces: pdfcraft_content::Pieces,
     /// The byte ranges of the joined content replaced, in order.
@@ -116,8 +116,7 @@ struct Plan {
 const MAX_DEPTH: usize = 16;
 const MAX_VISITS: usize = 512;
 
-fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
-    let p = pdfcraft_model::page_at(doc, page).ok_or(EditError::NoSuchPage(page))?;
+fn plan(doc: &Document, p: &Page) -> Result<Plan, EditError> {
     let streams = content_streams(doc, &p.dict)?;
     let pieces = joined(&streams);
     let ops = pieces.parse().ops;
@@ -204,12 +203,18 @@ fn plan(doc: &Document, page: usize) -> Result<Plan, EditError> {
     if streams.iter().any(|s| s.read != Read::Whole) {
         kept = kept.saturating_add(1);
     }
-    Ok(Plan { page: p, streams, pieces, edits, removed, kept })
+    Ok(Plan { streams, pieces, edits, removed, kept })
 }
 
 /// What page `page`'s (0-based) invisible text allows: none, all of it can go (there is some, none
 /// of it has to stay, and the page's content can be written without it), or some has to stay.
 pub fn invisible_text(doc: &Document, page: usize) -> InvisibleText {
+    pdfcraft_model::page_at(doc, page).map_or(InvisibleText::Stays, |p| page_invisible_text(doc, &p))
+}
+
+/// [`invisible_text`] for a page already found in `doc` as it stands ([`pdfcraft_model::pages`]):
+/// the way to check many pages, since finding each one by number walks the page tree up to it.
+pub fn page_invisible_text(doc: &Document, page: &Page) -> InvisibleText {
     let Ok(plan) = plan(doc, page) else { return InvisibleText::Stays };
     if plan.kept > 0 {
         return InvisibleText::Stays;
@@ -234,6 +239,27 @@ pub fn can_remove_invisible_text(doc: &Document, page: usize) -> bool {
 /// and the page is left as it is: a new layer added over a part of the old one would hold its
 /// words twice.
 pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<InvisibleTextRemoved, EditError> {
+    let page = pdfcraft_model::page_at(doc, page).ok_or(EditError::NoSuchPage(page))?;
+    remove_from(doc, &page)
+}
+
+/// [`remove_invisible_text`] for each of `pages` (0-based), walking the page tree once; returns
+/// what went from all of them. A page named twice is done once. The first page that is an error
+/// ends the run with the pages before it already changed, so run it on a copy that is kept only
+/// when it succeeds.
+pub fn remove_invisible_text_from(doc: &mut Document, pages: &[usize]) -> Result<InvisibleTextRemoved, EditError> {
+    let all = pdfcraft_model::pages(doc);
+    let mut total = InvisibleTextRemoved::default();
+    // Each page is an object of its own, so changing one leaves the others found above as they are.
+    for page in pages.iter().copied().collect::<BTreeSet<_>>() {
+        let removed = remove_from(doc, all.get(page).ok_or(EditError::NoSuchPage(page))?)?;
+        total.shows = total.shows.saturating_add(removed.shows);
+        total.forms = total.forms.saturating_add(removed.forms);
+    }
+    Ok(total)
+}
+
+fn remove_from(doc: &mut Document, page: &Page) -> Result<InvisibleTextRemoved, EditError> {
     let plan = plan(doc, page)?;
     if plan.kept > 0 {
         return Err(EditError::Invalid(
@@ -245,7 +271,7 @@ pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<Invisibl
     }
     let new = plan.pieces.splice(plan.edits);
     let contents = rewritten_contents(doc, &plan.streams, new)?;
-    doc.update_dict(plan.page.obj, |d| d.set(b"Contents".to_vec(), contents))?;
+    doc.update_dict(page.obj, |d| d.set(b"Contents".to_vec(), contents))?;
     Ok(plan.removed)
 }
 
@@ -253,7 +279,12 @@ pub fn remove_invisible_text(doc: &mut Document, page: usize) -> Result<Invisibl
 /// tagged `/PCMark /OCR`, or content marked `/OCR` (Recognize text writes both ways). Another
 /// program's layer has neither.
 pub fn has_recognized_text_layer(doc: &Document, page: usize) -> bool {
-    let Some(p) = pdfcraft_model::page_at(doc, page) else { return false };
+    pdfcraft_model::page_at(doc, page).is_some_and(|p| page_has_recognized_text_layer(doc, &p))
+}
+
+/// [`has_recognized_text_layer`] for a page already found in `doc` as it stands
+/// ([`pdfcraft_model::pages`]).
+pub fn page_has_recognized_text_layer(doc: &Document, p: &Page) -> bool {
     let list: Vec<Object> = match p.dict.get(b"Contents") {
         None => return false,
         Some(c) => match &*doc.resolve(c) {

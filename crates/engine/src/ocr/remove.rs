@@ -74,32 +74,59 @@ impl RemoveReport {
     }
 }
 
+/// The pages of one document, found once, so their recognized text can be read page by page without
+/// walking the page tree again for each ([`Session::recognized_text_on`]). It answers for the
+/// document as it was when this was made; after a change, make another.
+#[derive(Clone, Debug)]
+pub struct RecognizedTextPages {
+    doc: DocId,
+    generation: u64,
+    /// `None` when they can't be read as shown: there is no editor, or the page tree is damaged
+    /// and leads to other pages.
+    pages: Option<Vec<pdfcraft_model::Page>>,
+}
+
 impl Session {
+    /// The pages of `id` for [`Self::recognized_text_on`].
+    pub fn recognized_text_pages(&self, id: DocId) -> Result<RecognizedTextPages, EditError> {
+        let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
+        let pages = doc.editor.as_ref().map(|e| pdfcraft_model::pages(&e.cos)).filter(|walked| walked.len() == doc.info.pages.len());
+        Ok(RecognizedTextPages { doc: id, generation: doc.content_generation(), pages })
+    }
+
+    /// What removing would do to `page` (0-based) of `pages`. A page that can't be read counts as
+    /// refused, never as clear: one past the end, and every page of a document closed or changed
+    /// since `pages` was made, without an editor, or whose page tree is damaged.
+    pub fn recognized_text_on(&self, pages: &RecognizedTextPages, page: usize) -> PageOutcome {
+        let doc = self.get(pages.doc).filter(|d| d.content_generation() == pages.generation);
+        let Some((editor, found)) = doc.and_then(|d| d.editor.as_ref()).zip(pages.pages.as_ref().and_then(|all| all.get(page))) else {
+            return PageOutcome::Refused;
+        };
+        match pdfcraft_edit::page_invisible_text(&editor.cos, found) {
+            pdfcraft_edit::InvisibleText::None => PageOutcome::NoRecognizedText,
+            pdfcraft_edit::InvisibleText::Stays => PageOutcome::Refused,
+            pdfcraft_edit::InvisibleText::Removable => {
+                PageOutcome::Removed { this_app: pdfcraft_edit::page_has_recognized_text_layer(&editor.cos, found) }
+            }
+        }
+    }
+
     /// What [`Self::remove_recognized_text`] would do to `pages` (0-based; empty: every page),
     /// changing nothing. A page out of range is an error. Works on a document that cannot be
     /// changed too, so a person can be told what is there before being told it cannot go; one
-    /// that cannot be read for editing at all has every page refused, not reported as clear.
+    /// that cannot be read for editing at all, or whose damaged page tree leads to other pages than
+    /// the ones shown, has every page refused, not reported as clear.
     pub fn check_recognized_text(&self, id: DocId, pages: &[usize]) -> Result<RemoveReport, EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         let count = doc.info.pages.len();
         let chosen = chosen_pages(pages, count)?;
-        Ok(RemoveReport {
-            pages: chosen
-                .into_iter()
-                .map(|page| {
-                    let outcome = match doc.invisible_text(page) {
-                        pdfcraft_edit::InvisibleText::None => PageOutcome::NoRecognizedText,
-                        pdfcraft_edit::InvisibleText::Stays => PageOutcome::Refused,
-                        pdfcraft_edit::InvisibleText::Removable => PageOutcome::Removed { this_app: doc.has_recognized_text_layer(page) },
-                    };
-                    PageResult { page, outcome }
-                })
-                .collect(),
-        })
+        let found = self.recognized_text_pages(id)?;
+        Ok(RemoveReport { pages: chosen.into_iter().map(|page| PageResult { page, outcome: self.recognized_text_on(&found, page) }).collect() })
     }
 
     /// Whether the text of `id` may be removed at all: an error naming why not
-    /// when it cannot be edited or its security forbids changes.
+    /// when it cannot be edited, its security forbids changes, or its damaged page tree leads to
+    /// other pages than the ones shown.
     pub fn check_remove_allowed(&self, id: DocId) -> Result<(), EditError> {
         let doc = self.get(id).ok_or_else(|| EditError::Invalid("no such document".into()))?;
         if !doc.editable() {
@@ -108,7 +135,7 @@ impl Session {
         if !doc.allows_modification() {
             return Err(EditError::NotPermitted("changes to the document"));
         }
-        Ok(())
+        doc.check_page_tree()
     }
 
     /// Scan & OCR ▸ Remove recognized text: take the invisible text off `pages` (0-based; empty:
@@ -116,19 +143,14 @@ impl Session {
     /// have none, and pages whose invisible text cannot all come off, are left as they are and
     /// reported in the result; the other pages are still done. Nothing to do adds no undo step.
     ///
-    /// A document that cannot be edited, or whose security forbids changes, is refused before
-    /// anything is looked at, and a page out of range is an error.
+    /// A document that cannot be edited, whose security forbids changes, or whose page tree is
+    /// damaged ([`Self::check_remove_allowed`]) is refused before anything is looked at, and a page out of range is an error.
     pub fn remove_recognized_text(&mut self, id: DocId, pages: &[usize]) -> Result<RemoveReport, EditError> {
         self.check_remove_allowed(id)?;
         let report = self.check_recognized_text(id, pages)?;
-        let edits: Vec<Edit> = report
-            .pages
-            .iter()
-            .filter(|p| matches!(p.outcome, PageOutcome::Removed { .. }))
-            .map(|p| Edit::RemoveInvisibleText { page: p.page })
-            .collect();
-        if !edits.is_empty() {
-            self.apply(id, Edit::Batch { label: LABEL.into(), edits })?;
+        let removable: Vec<usize> = report.pages.iter().filter(|p| matches!(p.outcome, PageOutcome::Removed { .. })).map(|p| p.page).collect();
+        if !removable.is_empty() {
+            self.apply(id, Edit::Batch { label: LABEL.into(), edits: vec![Edit::RemoveInvisibleText { pages: removable }] })?;
         }
         Ok(report)
     }
