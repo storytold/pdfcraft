@@ -3,14 +3,16 @@ use super::{Nav, PdfCraftApp};
 use craft::behavior::IconId;
 use craft::behavior::{DisplayOrder, GesturePhase, ItemSource, Mixed, Selection};
 use craft::keymap::CommandRef;
+use craft::theme::TypeRole;
 use craft::ui::buttons::IconButton;
 use craft::ui::choice::Checkbox;
 use craft::ui::contract::{ActivateOn, Bind, CollectionEvent, Props, SelectMode, Show, ShowCollection, ShowContainer, request_rename};
-use craft::ui::list::{HueTarget, List, ListRow, OpenSet};
+use craft::ui::display::Text;
+use craft::ui::list::{List, ListRow, OpenSet};
 use craft::ui::menu::{Menu, MenuItem, PanelRow};
 use craft::ui::notices::Notice;
 use craft::ui::primitives::IconSpec;
-use craft::ui::style::DataColor;
+use craft::ui::style::{DataColor, Span};
 use craft::ui::text::TextField;
 use pdfcraft_render::OutlineItem;
 
@@ -229,7 +231,7 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         ui.vertical_centered(|ui| {
             craft::ui::display::Icon::new(IconSpec::svg(IconId::new("bookmark-plus"))).show(ui);
             ui.add_space(8.0);
-            craft::ui::display::Text::new(tl!("This document has no bookmarks.").to_string()).show(ui);
+            Text::new(tl!("This document has no bookmarks.").to_string()).show(ui);
         });
         return result;
     }
@@ -275,8 +277,22 @@ pub(super) fn body(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> PanelResult {
         if !item.children.is_empty() {
             r = r.group(open(path));
         }
-        if let Some(color) = color {
-            r = r.hue(color, HueTarget::Label);
+        // The row's own label is a single elided line. A hosted label wraps in the
+        // space left by the disclosure and page number. Rename supplies its own field.
+        if !icx.row.renaming {
+            // The tree item already names the title. Give the wrapped text no
+            // second label in the accessibility tree.
+            let mut title = Text::styled(vec![Span::new(item.title.clone())]).label("");
+            if strong {
+                title = title.role(TypeRole::BodyStrong);
+            }
+            if italic {
+                title = title.italic();
+            }
+            if let Some(color) = color {
+                title = title.hue(color.into());
+            }
+            r = r.label_field(title, |_| {});
         }
         if let Some(page) = item.page.and_then(|p| info.pages.get(p)) {
             r = r.trailing(page.label.clone());
