@@ -149,8 +149,8 @@ pub enum InkOutcome {
     Aliased,
     /// Converted to process colour: some colour setting, image, lookup table or shading was rewritten.
     Converted,
-    /// The document defines the ink (or the choice would rename nothing) but nothing uses it, so
-    /// the choice is an intentional no-op.
+    /// Nothing was renamed or rewritten for the ink and no refusal says why (it is defined but not
+    /// used, or an alias would rename no colour space), so the choice is an intentional no-op.
     Unused,
 }
 

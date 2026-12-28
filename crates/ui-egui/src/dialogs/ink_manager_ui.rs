@@ -440,7 +440,7 @@ impl PdfCraftApp {
         };
         let unused = plan.outcomes.iter().filter(|r| r.outcome == InkOutcome::Unused).map(|r| r.ink.as_str()).collect::<Vec<_>>().join(", ");
         let Some(edit) = plan.edit.clone() else {
-            self.notify_fmt("Nothing needed changing: no colour space uses these inks: {inks}", &[("inks", &unused)]);
+            self.notify_fmt("Nothing needed changing, because nothing uses these inks: {inks}", &[("inks", &unused)]);
             return;
         };
         if self.apply_edit(ctx, edit) {
