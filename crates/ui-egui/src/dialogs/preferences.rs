@@ -797,7 +797,7 @@ impl PreferencesModel for Prefs<'_> {
         }
         let before = self.selection.clone();
         // PdfCraft keeps its own appearance and no favourite themes (L-224).
-        let suite = self.app.suite_view();
+        let Some(suite) = self.app.suite_view() else { return false };
         let system_dark = craft::ui::runtime::env::system_appearance(self.ctx).appearance.mode == Some(craft::theme::Mode::Dark);
         AppearancePage::new(&suite, Bind::bound(&mut *self.selection))
             .can_favorite(false)
@@ -904,8 +904,8 @@ impl PreferencesDraft for Prefs<'_> {
         *self.draft != saved || *self.selection != SelectionChange::default()
     }
 
-    fn can_ok(&self) -> bool {
-        self.texts.today.is_ok()
+    fn ok_blocked(&self) -> Option<Label> {
+        self.texts.today.as_ref().err().map(|e| Label::from(e.clone()))
     }
 
     fn apply(&mut self) -> Result<(), String> {
@@ -1175,7 +1175,7 @@ impl Prefs<'_> {
 
     fn javascript_page(&self) -> PageSpec<'_> {
         let rows = vec![
-            RowSpec::new("javascript.enable", tl!("Enable Acrobat JavaScript"), RowKind::Bool(self.draft.javascript)).help(tl!(
+            RowSpec::new("javascript.enable", tl!("Use JavaScript"), RowKind::Bool(self.draft.javascript)).help(tl!(
                 "Scripts run in a sandbox without file or network access. A script that asks to open a web page needs your permission first. With JavaScript off, Acrobat's standard format, validate and calculate functions still work."
             )),
         ];

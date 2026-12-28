@@ -38,6 +38,14 @@ fn mark(doc: &mut Document, page: usize, rects: &[[f64; 4]], overlay: &str) {
     add_annotation(doc, &NewAnnotation { page, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
 }
 
+/// `bytes` without the trailer's `/ID` value. A redacted copy gets a random identifier written as hex
+/// digits, which can hold any short run of digits a test looks for.
+fn without_file_id(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.windows(5).rposition(|w| w == b"/ID [").expect("the file has an identifier");
+    let len = bytes[start..].iter().position(|&b| b == b']').expect("the identifier ends");
+    [&bytes[..start], &bytes[start + len + 1..]].concat()
+}
+
 /// The decoded content streams of a page, joined.
 fn content(doc: &Document, page: usize) -> String {
     let p = &pdfcraft_model::pages(doc)[page];
@@ -752,7 +760,7 @@ fn added_text_parameters_do_not_keep_redacted_text() {
     apply(&mut doc, None).unwrap();
     assert!(!content(&doc, 0).contains("1234"));
     let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
 }
 
 #[test]
@@ -8010,7 +8018,7 @@ fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
     mark(&mut doc, 0, &[[20.0, 95.0, 40.0, 110.0]], "");
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
 }
 
 /// 2 000 elements share one indirect `/K` array that lists one leaf element 2 000 times: the walk
