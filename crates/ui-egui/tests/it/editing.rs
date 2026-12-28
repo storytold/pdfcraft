@@ -5188,14 +5188,12 @@ fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
 
 #[test]
 fn image_right_click_context_menu_items_and_actions() {
-    let mut png = Vec::new();
-    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "picture.pdf", None, crate::object_properties::picture_page()).expect("opens");
             app
         }
     });
