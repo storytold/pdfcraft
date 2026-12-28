@@ -75,7 +75,7 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
 #[derive(Clone)]
 pub(crate) struct SourceFace {
     pub(crate) font: FontRef,
-    /// The face it is a subset (or the approved complete program) of: [`pdfcraft_fonts::embedding::face_key`].
+    /// The face it is a subset (or the approved complete program) of: [`face_group`].
     face: String,
     /// What its own tables do with Thai marks: a printed subset may have lost the tables that place them.
     thai: pdfcraft_fonts::source_shaping::ThaiMarks,
@@ -83,7 +83,7 @@ pub(crate) struct SourceFace {
 
 impl SourceFace {
     pub(crate) fn new(font: FontRef, face: &str, bytes: &[u8]) -> SourceFace {
-        SourceFace { font, face: pdfcraft_fonts::embedding::face_key(face), thai: pdfcraft_fonts::source_shaping::ThaiMarks::of(bytes) }
+        SourceFace { font, face: face_group(face, bytes), thai: pdfcraft_fonts::source_shaping::ThaiMarks::of(bytes) }
     }
 }
 
@@ -126,6 +126,14 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
     faces
 }
 
+/// Which face a program named `face` is a subset of: its name without the subset tag, and its weight
+/// from its own tables. A producer may name a family's bold and regular subsets alike (#10957): as
+/// one face, each would draw what the other lacks, so typed regular text could come out bold.
+fn face_group(face: &str, bytes: &[u8]) -> String {
+    let weight = if pdfcraft_fonts::embedding::is_bold(bytes) { "bold" } else { "regular" };
+    format!("{}/{weight}", pdfcraft_fonts::embedding::face_key(face))
+}
+
 /// A source font program's document-face key, and the keys of the page's other subsets of its face,
 /// which its face chains to.
 pub(super) struct SourceFaceKey {
@@ -148,7 +156,7 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
         .map(|(face, resource, bytes)| {
             let mut content = DefaultHasher::new();
             content.write(bytes);
-            (pdfcraft_fonts::embedding::face_key(face), resource, content.finish())
+            (face_group(face, bytes), resource, content.finish())
         })
         .collect();
     // Each program's group: the page's subsets of its face, itself included, by index in the page's order.

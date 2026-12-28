@@ -2188,6 +2188,20 @@ mod tests {
         assert_eq!(page[1].chain, [page[0].key.clone()]);
     }
 
+    /// A family's bold and regular subsets named alike (#10957) are two faces: neither chains to the
+    /// other, so a character typed into regular text that its subset lacks is not drawn bold.
+    #[test]
+    fn subsets_of_two_weights_named_alike_do_not_chain() {
+        let regular = include_bytes!("../../../../assets/fonts/Inter-Regular.ttf").to_vec();
+        let bold = include_bytes!("../../../../assets/fonts/Inter-SemiBold.ttf").as_slice();
+        let page = source_face_keys([("SampleSans", "F1", bold), ("SampleSans", "F2", regular.as_slice())]);
+        assert!(page.iter().all(|face| face.chain.is_empty()), "no chain across weights");
+        let mut subset = regular.clone();
+        subset.push(0);
+        let page = source_face_keys([("SampleSans", "F2", regular.as_slice()), ("SampleSans", "F3", subset.as_slice())]);
+        assert_eq!(page[0].chain, [page[1].key.clone()], "subsets of one weight still chain");
+    }
+
     /// A face found by its key keeps the chain it was loaded with, so one key must always mean one
     /// chain. Two pages list the same three subsets in another order: a face the second page shares
     /// with the first must chain to the same keys, or it waits on a sibling the second page never loads.
