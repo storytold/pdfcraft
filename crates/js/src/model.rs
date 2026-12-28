@@ -55,6 +55,9 @@ pub struct FieldState {
     /// values, one per widget.
     pub options: Vec<(String, String)>,
     pub char_limit: Option<usize>,
+    /// A comb needs a character limit. A file selector cannot take one.
+    pub comb: bool,
+    pub file_select: bool,
     /// `textColor` / `fillColor` as Acrobat colour arrays (`["RGB", r, g, b]` etc.), when set.
     pub text_color: Option<std::sync::Arc<[String]>>,
     pub fill_color: Option<std::sync::Arc<[String]>>,
@@ -97,6 +100,8 @@ impl FieldState {
             display: DISPLAY_VISIBLE,
             options: Vec::new(),
             char_limit: None,
+            comb: false,
+            file_select: false,
             text_color: None,
             fill_color: None,
             caption: None,
