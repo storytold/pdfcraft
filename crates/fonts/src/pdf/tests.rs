@@ -98,6 +98,9 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     assert_eq!(to_unicode_without(built_on, 1, &shown, &HashSet::from([0x41])), None, "a map built on another");
     let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><41>".repeat(MAX_CMAP_ENTRIES));
     assert_eq!(to_unicode_without(long.as_bytes(), 1, &shown, &HashSet::from([0x41])), None, "a map too long to read whole");
+    // Each code's text is as long as is read, and there are two bytes' worth of codes.
+    let wide = format!("1 beginbfrange <0000> <FFFF> <{}> endbfrange", "0041".repeat(256));
+    assert_eq!(to_unicode_without(wide.as_bytes(), 2, &(0..=0xFFFF).collect(), &HashSet::from([0x41])), None, "written again too long to read");
 }
 
 /// A font whose ranges cover a few low codes keeps tables that size, not a fixed 64k-entry one.

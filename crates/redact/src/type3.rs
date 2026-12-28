@@ -93,10 +93,15 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
     Ok(map)
 }
 
+/// The font the graphics state `gs_name` sets. Only an entry `[font size]` sets one, as the interpreter
+/// reads it; after any other the text is still in the font before it.
 fn extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<Object> {
     let extg = res_dict(doc, res, b"ExtGState");
     let state = doc.resolve(extg.get(gs_name)?);
-    doc.resolve(state.as_dict()?.get(b"Font")?).as_array()?.first().cloned()
+    let entry = doc.resolve(state.as_dict()?.get(b"Font")?);
+    let [font, size] = entry.as_array()?.as_slice() else { return None };
+    doc.resolve(size).as_f64()?;
+    Some(font.clone())
 }
 
 #[derive(Default)]
@@ -287,10 +292,9 @@ struct ScanContext<'a> {
 }
 
 impl ScanContext<'_> {
-    /// The font the scan follows text in, when it is an object: discovery gave one to every Type 3
-    /// font it cleans.
+    /// The font the scan follows text in, when it is an object.
     fn follows(&mut self, font: &Object) -> Option<FontKey> {
-        if crate::font_lists::placed(font) {
+        if crate::font_lists::placed(self.doc, font) {
             self.codes = None;
         }
         let reference = font.as_ref()?;
@@ -455,9 +459,9 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
 
 /// The codes the text of each font object shows on the document's pages, their annotations'
 /// appearances included: two bytes each for the fonts [`crate::font_lists::two_byte`] names, else
-/// single bytes. `None` when the content can't be read in full, when text is in a composite font
-/// written in place ([`crate::font_lists::placed`]), or when a Type 3 font shows text: its glyphs can show
-/// text of their own, not read here.
+/// single bytes. `None` when the content can't be read in full, when text is in a font written in place
+/// that can share its lists ([`crate::font_lists::placed`]), or when a Type 3 font shows text: its glyphs
+/// can show text of their own, not read here.
 pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>>> {
     let (font_maps, mut used_glyphs, mut seen_forms, mut codes) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
     let mut ctx = ScanContext {

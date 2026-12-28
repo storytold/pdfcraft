@@ -70,6 +70,25 @@ fn characters_only_the_redacted_text_used_leave_a_composite_font() {
     }
 }
 
+/// The vertical metrics, three numbers for each glyph, lose Q and Z too. A list with a number too few stays.
+#[test]
+fn vertical_metrics_lose_the_same_characters() {
+    let run = "-900 250 800 -900 250 800";
+    for (w2, cut) in [(format!("[1 [{run} {run}]]"), true), ("[1 4 -900 250 800]".into(), true), (format!("[1 [{run} {run} 5]]"), false)] {
+        let mut doc = composite("", &format!("[1 4 500] /W2 {w2}"), "Identity-H");
+        let list = |doc: &Document| doc.get(ObjRef::new(6, 0)).as_dict().unwrap().get(b"W2").cloned().unwrap();
+        let before = list(&doc);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        if cut {
+            let after = list(&doc);
+            let [first, Object::Array(run)] = after.as_array().unwrap().as_slice() else { panic!("one run: {after:?}") };
+            assert_eq!((first.as_int(), run.len()), (Some(1), 6), "{w2}: glyphs 1 and 2 have three numbers each");
+        } else {
+            assert_eq!(list(&doc), before, "{w2}");
+        }
+    }
+}
+
 /// Another font over the same CIDFont still shows glyph 3, the second time as a lone last byte: Q
 /// stays, only Z goes.
 #[test]
@@ -81,6 +100,31 @@ fn a_character_another_font_over_the_same_cid_font_shows_stays() {
         assert_eq!((widths, set), (vec![1, 2, 3], vec![0, 1, 2, 3]), "{shows}");
         assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
     }
+}
+
+/// The ToUnicode map of the font object `font`.
+fn map_of(doc: &Document, font: u32) -> String {
+    let font = doc.get(ObjRef::new(font, 0)).as_dict().cloned().unwrap();
+    let Object::Stream(map) = &*doc.resolve(font.get(b"ToUnicode").unwrap()) else { panic!("no ToUnicode") };
+    String::from_utf8(map.decoded().unwrap()).unwrap()
+}
+
+/// F2 has a map of its own and still shows Q: F1's map loses it. And F2 shares F1's map but shows
+/// nothing: it can't keep what F1's map lost.
+#[test]
+fn a_map_is_judged_by_the_text_of_the_fonts_that_use_it() {
+    let mut doc = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "Identity-H");
+    let own = doc.add((*doc.get(ObjRef::new(8, 0))).clone());
+    doc.update_dict(ObjRef::new(10, 0), |f| f.set(b"ToUnicode".to_vec(), Object::Ref(own))).unwrap();
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let [first, second] = [5, 10].map(|font| map_of(&doc, font));
+    assert!(first.contains("<004B>") && !first.contains("<0051>") && !first.contains("<005A>"), "{first}");
+    assert!(second.contains("<0051>") && !second.contains("<005A>"), "{second}");
+
+    let mut doc = composite("", "[1 4 500]", "Identity-H");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let unused = map_of(&doc, 10);
+    assert!(unused.contains("<004B>") && !unused.contains("<0051>") && !unused.contains("<005A>"), "{unused}");
 }
 
 /// F2 is over a CIDFont of its own that shares F1's descriptor and still shows glyph 3: only F1's
@@ -120,7 +164,8 @@ fn a_composite_font_written_in_place_leaves_the_lists_alone() {
 }
 
 /// A font with another encoding over the CIDFont shows CIDs that aren't read here, so its lists stay,
-/// and so do widths that name a glyph nothing showed: a gap would point the removed ones out.
+/// and so do widths that name a glyph nothing showed: a gap would point the removed ones out. Widths
+/// that can't be read whole stay as well.
 #[test]
 fn lists_that_cannot_be_judged_are_left_alone() {
     let mut other = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "UniJIS-UTF16-H");
@@ -132,6 +177,14 @@ fn lists_that_cannot_be_judged_are_left_alone() {
     assert_eq!(apply(&mut whole, None).unwrap().glyphs, 2);
     assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
     assert_eq!(lists(&whole).1, [0, 1, 2], "the other lists are judged on their own");
+
+    for damaged in ["[1 [500 500 500 500] 4 3 500]", "[1 [500 (wide) 500 500]]", "[1 4 /Wide]"] {
+        let mut doc = composite("", damaged, "Identity-H");
+        let widths = |doc: &Document| doc.get(ObjRef::new(6, 0)).as_dict().unwrap().get(b"W").cloned();
+        let before = widths(&doc);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(widths(&doc), before, "{damaged}");
+    }
 }
 
 /// A damaged list is left as it is, since what comes after the damage would be lost.
