@@ -1,5 +1,4 @@
-//! Keeps only the XObjects a part's pages actually draw (Split / Extract Pages, #204), or copies of
-//! some of a file's pages in another document ([`prune_copies`]).
+//! Keeps only the XObjects a part's pages actually draw (Split / Extract Pages, #204).
 //!
 //! In a real book all pages share one `/Resources` dictionary, so every split part carried all
 //! ~2,900 image XObjects while its 1,500 pages drew ~300 of them, and the part saved out at the
@@ -353,16 +352,13 @@ pub(crate) fn prune_copies(doc: &mut Document, pages: &[ObjRef], also: &[Object]
     let above = pages.iter().filter_map(|page| doc.get(*page).as_dict()?.reference(b"Parent"));
     let apart: Vec<ObjRef> = crate::walk(doc)?.into_iter().map(|(page, _)| page).filter(|page| !copies.contains(page)).chain(above).collect();
     let roots = pages.iter().map(|page| Object::Ref(*page)).chain(also.iter().cloned()).collect();
-    names::prune_unnamed(doc, pages, roots, &apart)?;
-    prune_unused_xobjects(doc, pages)?;
+    names::prune_unnamed(doc, pages, roots, &apart, true)?;
     Ok(())
 }
 
-/// Drop the resource entries `pages` never draw. Returns how many were removed.
-pub(crate) fn prune_unused_xobjects(doc: &mut Document, pages: &[ObjRef]) -> Result<usize, OrganizeError> {
-    let wanted: HashSet<ObjRef> = pages.iter().copied().collect();
-    let mut pages = crate::walk(doc)?;
-    pages.retain(|(page, _)| wanted.contains(page));
+/// Drop the page-resource entries the document's pages never draw. Returns how many were removed.
+pub(crate) fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError> {
+    let pages = crate::walk(doc)?;
     let mut pruner = Pruner {
         doc,
         used: HashMap::new(),

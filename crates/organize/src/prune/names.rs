@@ -20,8 +20,8 @@ use crate::OrganizeError;
 const MAX_READ: usize = 1 << 31;
 
 /// The categories an entry can leave. `/ColorSpace` is not one: `/DefaultRGB` and the like apply
-/// without being named. `/XObject` is read like these, but [`super::prune_unused_xobjects`] prunes it.
-const CATEGORIES: [&[u8]; 3] = [b"Font", b"Pattern", b"ExtGState"];
+/// without being named.
+const CATEGORIES: [&[u8]; 4] = [b"Font", b"Pattern", b"ExtGState", b"XObject"];
 
 /// How an object is used where it is referenced.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -62,9 +62,16 @@ fn edit(doc: &mut Document, at: ObjRef, page: ObjRef, change: impl FnOnce(&mut D
 }
 
 /// Drop the fonts, patterns and graphics states that `pages` list and nothing `roots` lead to names,
-/// the objects `apart` aside. Returns how many went. The form's `/DR` is not one of these dictionaries:
-/// the import gives the part its own.
-pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Object>, apart: &[ObjRef]) -> Result<usize, OrganizeError> {
+/// the objects `apart` aside, and with `pictures` the images and forms too. Extract and Split leave those
+/// to [`super::prune_unused_xobjects`]. Returns how many went. The form's `/DR` is not one of these
+/// dictionaries: the import gives the part its own.
+pub(crate) fn prune_unnamed(
+    doc: &mut Document,
+    pages: &[ObjRef],
+    roots: Vec<Object>,
+    apart: &[ObjRef],
+    pictures: bool,
+) -> Result<usize, OrganizeError> {
     let (mut taken, mut seen) = (Vec::new(), HashSet::new());
     for &page in pages {
         let Some(res) = doc.get(page).as_dict().and_then(|p| p.get(b"Resources").cloned()) else { continue };
@@ -73,7 +80,7 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
             continue;
         }
         let Some(res) = doc.resolve(&res).as_dict().cloned() else { continue };
-        for category in CATEGORIES.into_iter().chain([&b"XObject"[..]]) {
+        for category in CATEGORIES {
             let Some(value) = res.get(category).cloned() else { continue };
             edit(doc, at, page, |r| drop(r.remove(category)))?;
             taken.push(Taken { at, page, category, value });
@@ -82,7 +89,7 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
     let written = written_names(doc, &taken, roots, apart);
     let mut removed = 0;
     for Taken { at, page, category, mut value } in taken {
-        if let Some(Written { names, other_use }) = written.as_ref().filter(|_| category != b"XObject") {
+        if let Some(Written { names, other_use }) = written.as_ref().filter(|_| pictures || category != b"XObject") {
             match &mut value {
                 Object::Ref(r) if other_use.contains(r) => {}
                 Object::Ref(r) => doc.update_dict(*r, |d| removed += super::drop_unused(d, names))?,

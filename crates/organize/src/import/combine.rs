@@ -40,8 +40,8 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     // The same goes for the fonts, patterns and soft masks nothing in the part names.
     let copies: Vec<ObjRef> = crate::walk(&out)?.into_iter().map(|(page, _)| page).collect();
     let roots = out.trailer().iter().map(|(_, value)| value.clone()).collect();
-    crate::prune::names::prune_unnamed(&mut out, &copies, roots, &[])?;
-    crate::prune::prune_unused_xobjects(&mut out, &copies)?;
+    crate::prune::names::prune_unnamed(&mut out, &copies, roots, &[], false)?;
+    crate::prune::prune_unused_xobjects(&mut out)?;
     Ok(out)
 }
 
