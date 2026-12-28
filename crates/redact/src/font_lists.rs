@@ -1,8 +1,11 @@
 //! A simple font's lists of the characters it shows, after Apply Redactions. The `/ToUnicode`
 //! map and the `/Widths` array list the characters a font's text uses, so after that text is gone
-//! they would still say which characters it had. What the marked pages show before the apply is
-//! read first ([`crate::type3::shown_codes`]); [`prune`] reads what the whole document shows after
-//! it, and a code shown before and nowhere after leaves its font's map and gets a width of 0.
+//! they would still say which characters it had. What the document shows is read before the apply
+//! ([`crate::type3::shown_codes`]) and, in [`prune`], after it: a code shown before and nowhere
+//! after leaves its font's map and gets a width of 0.
+//!
+//! A list that also names characters the document never showed (a whole font's) says nothing about
+//! the removed text, and gaps in it would: it is left as it was. A space counts as shown.
 //!
 //! Left as they were: form field fonts (`/AcroForm /DR`), and all fonts when the document has hidden
 //! page templates or anything can't be read.
@@ -16,12 +19,13 @@ use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
 /// simple fonts' lists.
 pub(crate) fn prune(doc: &mut Document, before: Option<HashMap<ObjRef, HashSet<u32>>>) -> Result<(), CosError> {
     let Some(before) = before.filter(|b| !b.is_empty()) else { return Ok(()) };
-    let Some(after) = crate::type3::shown_codes(doc, None) else { return Ok(()) };
+    let Some(after) = crate::type3::shown_codes(doc) else { return Ok(()) };
     let Some(fields) = form_fonts(doc) else { return Ok(()) };
-    for (font, codes) in before {
-        let gone: HashSet<u32> = codes.into_iter().filter(|c| !after.get(&font).is_some_and(|a| a.contains(c))).collect();
+    for (font, mut shown) in before {
+        let gone: HashSet<u32> = shown.iter().copied().filter(|c| !after.get(&font).is_some_and(|a| a.contains(c))).collect();
         if !gone.is_empty() && !fields.contains(&font) {
-            simple_font(doc, font, &gone)?;
+            shown.insert(u32::from(b' '));
+            simple_font(doc, font, &shown, &gone)?;
         }
     }
     Ok(())
@@ -44,8 +48,8 @@ fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
 }
 
 /// A simple font loses `gone` from its `/ToUnicode` map (written as a new object, since another
-/// font may share it) and from its `/Widths` (set to 0).
-fn simple_font(doc: &mut Document, font: ObjRef, gone: &HashSet<u32>) -> Result<(), CosError> {
+/// font may share it) and from its `/Widths` (set to 0), each only when it names no code but `shown`.
+fn simple_font(doc: &mut Document, font: ObjRef, shown: &HashSet<u32>, gone: &HashSet<u32>) -> Result<(), CosError> {
     let Some(d) = doc.get(font).as_dict().cloned() else { return Ok(()) };
     let subtype = d.get(b"Subtype").map(|s| doc.resolve(s));
     if !matches!(subtype.as_deref().and_then(Object::as_name), Some(b"Type1" | b"TrueType" | b"MMType1")) {
@@ -54,7 +58,7 @@ fn simple_font(doc: &mut Document, font: ObjRef, gone: &HashSet<u32>) -> Result<
     let map = d.get(b"ToUnicode").map(|m| doc.resolve(m)).and_then(|m| match &*m {
         // A map built on another (`/UseCMap`) can't be written again without its base: it stays.
         Object::Stream(s) if !s.dict.contains(b"UseCMap") => {
-            doc.with_direct_parms(s).decoded().ok().and_then(|data| pdfcraft_fonts::pdf::to_unicode_without(&data, gone))
+            doc.with_direct_parms(s).decoded().ok().and_then(|data| pdfcraft_fonts::pdf::to_unicode_without(&data, shown, gone))
         }
         _ => None,
     });
@@ -63,7 +67,12 @@ fn simple_font(doc: &mut Document, font: ObjRef, gone: &HashSet<u32>) -> Result<
         doc.update_dict(font, |f| f.set(b"ToUnicode".to_vec(), Object::Ref(map)))?;
     }
     let first = d.get(b"FirstChar").and_then(|f| doc.resolve(f).as_int()).unwrap_or(0);
-    if let Some(mut widths) = d.get(b"Widths").and_then(|w| doc.resolve(w).as_array().cloned()) {
+    let code_of = |i: usize| i64::try_from(i).ok().and_then(|i| u32::try_from(i.checked_add(first)?).ok());
+    let only_shown = |widths: &Vec<Object>| {
+        let listed = |w: &Object| doc.resolve(w).as_f64() != Some(0.0);
+        widths.iter().enumerate().all(|(i, w)| !listed(w) || code_of(i).is_some_and(|c| shown.contains(&c)))
+    };
+    if let Some(mut widths) = d.get(b"Widths").and_then(|w| doc.resolve(w).as_array().cloned()).filter(only_shown) {
         for code in gone {
             let at = i64::from(*code).checked_sub(first).and_then(|i| usize::try_from(i).ok());
             if let Some(slot) = at.and_then(|i| widths.get_mut(i)) {

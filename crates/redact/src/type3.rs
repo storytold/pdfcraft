@@ -449,10 +449,10 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
     scan_stream_object(ctx, res, holder_ref, group, None, depth)
 }
 
-/// The bytes the text of each font object shows (a simple font's codes) on `pages` (every page
-/// when `None`), their annotations' appearances included. `None` when the content can't be read in
-/// full, or when a Type 3 font shows text: its glyphs can show text of their own, not read here.
-pub(crate) fn shown_codes(doc: &Document, pages: Option<&[usize]>) -> Option<HashMap<ObjRef, HashSet<u32>>> {
+/// The bytes the text of each font object shows (a simple font's codes) on the document's pages,
+/// their annotations' appearances included. `None` when the content can't be read in full, or when
+/// a Type 3 font shows text: its glyphs can show text of their own, not read here.
+pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>>> {
     let (font_maps, mut used_glyphs, mut seen_forms, mut codes) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
     let mut ctx = ScanContext {
         doc,
@@ -462,7 +462,7 @@ pub(crate) fn shown_codes(doc: &Document, pages: Option<&[usize]>) -> Option<Has
         codes: Some(&mut codes),
         budget: Some(DecodeBudget::page()),
     };
-    for (pi, p) in pdfcraft_model::pages(doc).iter().enumerate().filter(|(pi, _)| pages.is_none_or(|marked| marked.contains(pi))) {
+    for (pi, p) in pdfcraft_model::pages(doc).iter().enumerate() {
         let (_, content) = page_streams(doc, &p.dict, pi).ok()?;
         let res = res_dict(doc, &p.dict, b"Resources");
         scan_content_stream(&mut ctx, &content, p.obj, &res, None, 0).ok()?;

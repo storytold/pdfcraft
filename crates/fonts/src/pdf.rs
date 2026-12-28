@@ -1519,9 +1519,10 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
 }
 
 /// A simple font's ToUnicode CMap `data`, written again without the codes in `drop`; `None` when
-/// it maps none of them, or builds on another map (`usecmap`) that this one couldn't carry over,
-/// so the caller keeps the map as it is.
-pub fn to_unicode_without(data: &[u8], drop: &HashSet<u32>) -> Option<Vec<u8>> {
+/// it maps none of them, maps a code that isn't in `shown` (a gap in it would then point the
+/// dropped ones out), or builds on another map (`usecmap`) that this one couldn't carry over, so
+/// the caller keeps the map as it is.
+pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
         return None;
     }
@@ -1531,6 +1532,9 @@ pub fn to_unicode_without(data: &[u8], drop: &HashSet<u32>) -> Option<Vec<u8>> {
         return None;
     }
     let kept: Vec<(u32, String)> = (0..=0xFF).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
+    if kept.iter().any(|(c, _)| !shown.contains(c)) {
+        return None;
+    }
     let mut cmap = String::from(
         "/CIDInit /ProcSet findresource begin\n12 dict begin\nbegincmap\n/CIDSystemInfo << /Registry (Adobe) /Ordering (UCS) /Supplement 0 >> def\n/CMapName /Adobe-Identity-UCS def\n/CMapType 2 def\n1 begincodespacerange\n<00> <FF>\nendcodespacerange\n",
     );

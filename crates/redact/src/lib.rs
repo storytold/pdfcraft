@@ -554,8 +554,8 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         .collect::<Result<Vec<_>, _>>()?;
     report.pages = by_page.len();
     localize_resources(doc, &by_page)?;
-    // What the marked pages show before the apply, for the fonts' character lists after it.
-    let shown_before = type3::shown_codes(doc, Some(&by_page));
+    // What the pages show before the apply, for the fonts' character lists after it.
+    let shown_before = type3::shown_codes(doc);
     let widget_owner: Vec<(ObjRef, ObjRef)> =
         pdfcraft_forms::fields(doc).into_iter().flat_map(|f| f.widgets.iter().map(|w| (w.obj, f.obj)).collect::<Vec<_>>()).collect();
     let listed_before = listed_annotations(doc);
