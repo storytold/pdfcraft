@@ -7592,6 +7592,67 @@ fn scripted_form_with(helpers: &str) -> Vec<u8> {
     out
 }
 
+#[test]
+fn script_af_commit_helpers_use_the_live_value_and_report_the_native_refusal() {
+    use pdfcraft_forms::af::{self, Format};
+    let cos = pdfcraft_cos::Document::open(Arc::new(scripted_form())).unwrap();
+    let doc = js::JsRunner::new(&cos, "order.pdf", false).doc;
+    let run = |script: &str, value: &str| {
+        let event = pdfcraft_js::Event::field("Keystroke", "price", value);
+        pdfcraft_js::run(script, &event, &doc, &[], &[], Default::default())
+    };
+    for (call, format, valid, invalid) in [
+        (
+            "AFNumber_Keystroke(2,0,0,0,'',true)",
+            Format::Number { decimals: 2, sep: 0, neg: 0, currency: String::new(), prepend: true },
+            "12.50",
+            "abc",
+        ),
+        ("AFPercent_Keystroke(2,0)", Format::Percent { decimals: 2, sep: 0 }, "25%", "abc"),
+        ("AFDate_Keystroke(2)", Format::Date(af::DATE_PRESETS[2].into()), "12/24/25", "bad"),
+        ("AFDate_KeystrokeEx('yyyy-mm-dd')", Format::Date("yyyy-mm-dd".into()), "2024-02-29", "bad"),
+        ("AFTime_Keystroke(0)", Format::Time(af::TIME_PRESETS[0].into()), "18:25", "25:99"),
+        ("AFTime_KeystrokeEx('HH:MM:ss')", Format::Time("HH:MM:ss".into()), "17:36:20", "17:36:80"),
+        ("AFSpecial_Keystroke(0)", Format::Special(0), "12345", "123"),
+        ("AFSpecial_KeystrokeEx('AA99')", Format::Mask("AA99".into()), "AB23", "ABCD"),
+    ] {
+        let out = run(&format!("event.value='{valid}'; {call};"), invalid);
+        assert!(out.error.is_none() && out.rc, "{call} {out:?}");
+        assert_eq!(out.value, af::keystroke(&format, "price", valid).unwrap(), "{call}");
+        // The native reader treats omitted time components differently from out-of-range ones.
+        if matches!(format, Format::Time(_)) {
+            let omitted = run(call, "bad");
+            assert!(omitted.error.is_none());
+            assert_eq!(omitted.rc, af::keystroke(&format, "price", "bad").is_ok());
+        }
+        let out = run(call, invalid);
+        assert!(out.error.is_none() && !out.rc, "{call} {out:?}");
+        assert_eq!(out.alerts.last().unwrap().text, af::keystroke(&format, "price", invalid).unwrap_err());
+    }
+    assert!(!run("event.rc=false; AFPercent_Keystroke(2,0);", "7").rc);
+    for script in ["AFDate_Keystroke(99)", "AFSpecial_KeystrokeEx('9'.repeat(10000))", "event.value='1'.repeat(100000); AFPercent_Keystroke(2,0)"] {
+        let out = run(script, "7");
+        assert!(!out.rc && !out.alerts.is_empty(), "{out:?}");
+    }
+}
+
+#[test]
+fn script_af_commit_rejects_bad_input_without_a_format_action() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    s.apply(
+        id,
+        Edit::SetFieldScript { name: "price".into(), event: "keystroke".into(), script: Some("AFNumber_Keystroke(2,0,0,0,'',true);".into()) },
+    )
+    .unwrap();
+    let set = |value: &str| Edit::SetFieldValue { name: "price".into(), value: FieldValue::Text(value.into()) };
+    let err = s.apply(id, set("bad")).unwrap_err();
+    assert!(err.to_string().contains("price"), "{err}");
+    assert_eq!(s.get(id).unwrap().form[0].value, ["2.5"]);
+    s.apply(id, set("12.50")).unwrap();
+    assert_eq!(s.get(id).unwrap().form[0].value, ["12.5"]);
+}
+
 /// AcroForm field scripts validate, calculate and format through edits, and a button script's
 /// changes, messages and requests come back.
 #[test]

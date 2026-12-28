@@ -4871,6 +4871,18 @@ evidence = ["crates/forms/src/af/tests.rs::dates_times_and_masks"]
 notes = "zip, zip+4, phone, SSN, arbitrary masks (9 A O X)"
 
 [[feature]]
+id = "form.af-keystroke-commit"
+title = "Check values in form scripts on commit"
+area = "F"
+tier = "P0"
+milestone = "M6"
+status = "shipped"
+commands = ["form.field.properties"]
+tools = ["form_set_script", "form_fill"]
+evidence = ["crates/engine/src/tests.rs::script_af_commit_helpers_use_the_live_value_and_report_the_native_refusal", "crates/engine/src/tests.rs::script_af_commit_rejects_bad_input_without_a_format_action"]
+notes = "AF number, percent, date, time, special and mask keystroke helpers check event.value on commit. Per-character filtering is separate."
+
+[[feature]]
 id = "form.af-range-validate"
 title = "Range validation"
 area = "F"

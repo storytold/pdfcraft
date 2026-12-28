@@ -43,6 +43,7 @@ mod document;
 mod format;
 mod globals;
 mod host;
+mod keystroke;
 mod model;
 mod nesting;
 mod run;
@@ -55,6 +56,7 @@ pub use format::{set_date_names, with_english_printd};
 pub(crate) use globals::menu_item;
 use globals::platform;
 use host::{arg, as_number, error, function, s, text};
+pub use keystroke::{CommitCheck, CommitRule};
 pub use model::{
     DISPLAY_HIDDEN, DISPLAY_NO_PRINT, DISPLAY_NO_VIEW, DISPLAY_VISIBLE, DocInfo, Event, FieldState, FieldType, Limits, Message, MessageButtons,
     MessageIcon, Outcome, Panel, Request,
