@@ -96,7 +96,7 @@ pub(crate) fn printf(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResu
         };
         let pad = width.saturating_sub(body.chars().count());
         check_output(out.len().saturating_add(pad).saturating_add(body.len()))?;
-        if zero && matches!(conv, 'd' | 'f') {
+        if zero && matches!(conv, 'd' | 'f' | 'x') {
             let (sign, digits) = if body.starts_with(['-', '+', ' ']) { body.split_at(1) } else { ("", body.as_str()) };
             out.push_str(sign);
             out.push_str(&"0".repeat(pad));

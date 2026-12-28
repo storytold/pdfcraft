@@ -346,10 +346,10 @@ impl PdfCraftApp {
             self.notify_tr("Scanned pages are already being enhanced");
             return;
         }
-        if !self.commit_form_typing(ctx) {
+        let Some((_, id)) = self.active_ids() else { return };
+        if !self.commit_typing_in(ctx, id) {
             return;
         }
-        let Some((_, id)) = self.active_ids() else { return };
         let settings = quality.settings();
         // What can't run says so now, before asking where to save.
         if let Err(e) = self.session.optimize_job(id, &settings, &[]) {
@@ -754,7 +754,7 @@ mod tests {
         let ctx_h = h.ctx.clone();
         h.state_mut().reduce_file_size(&ctx_h);
         // The live region announces the notice only in the frame that first shows it.
-        h.step();
+        h.run_steps(2);
         h.get_by_role_and_label(egui::accesskit::Role::Status, "Optimization is already running");
         h.step();
         assert!(h.state().reduce_target.is_none(), "no second quality chooser");
