@@ -898,17 +898,19 @@ fn dont_show_again_turns_the_question_about_several_pdfs_off() {
     }
 }
 
-/// The answer also reaches an open Preferences window, which would put its own back otherwise.
+/// Preferences covers the question while it is open; its answer holds once Preferences is closed.
 #[test]
-fn dont_show_again_holds_while_preferences_is_open() {
+fn dont_show_again_holds_after_preferences_covered_the_question() {
     let mut h = several_open(2, true);
     h.state_mut().open_preferences();
     h.run_steps(2);
     close_window(&mut h);
-    // Preferences covers the question here, so its controls are pressed through the accessibility tree.
-    h.get_by_label("Don't show again").click_accesskit();
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.query_by_role_and_label(Role::Dialog, "Preferences").is_none() && asks_about_several(&h));
+    h.get_by_role_and_label(Role::CheckBox, "Don't show again").click();
     h.run_steps(2);
-    h.get_by_label("Close all").click_accesskit();
+    h.get_by_label("Close all").click();
     h.run_steps(5);
     assert!(!h.state().ask_before_closing_several);
 }

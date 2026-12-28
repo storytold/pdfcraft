@@ -402,7 +402,7 @@ impl PdfCraftApp {
         }
     }
 
-    /// Keep "Ask before closing", changed by its own prompt, the control channel or applied settings, in an open Preferences draft.
+    /// Keep "Ask before closing", changed by the control channel or applied settings, in an open Preferences draft.
     pub(crate) fn sync_open_ask_before_closing_several(&mut self) {
         if let Some(prefs) = self.preferences.as_mut() {
             prefs.draft.ask_before_closing_several = self.ask_before_closing_several;

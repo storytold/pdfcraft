@@ -256,7 +256,6 @@ impl PdfCraftApp {
                 && answer.choice == PromptChoice::Proceed
             {
                 self.ask_before_closing_several &= !answer.skip;
-                self.sync_open_ask_before_closing_several();
                 self.request_quit(ctx);
             }
         }
