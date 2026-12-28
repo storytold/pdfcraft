@@ -1203,6 +1203,42 @@ fn selection_note_posts_highlight_and_hovers_author_and_comment() {
 }
 
 #[test]
+fn shape_highlights_are_available_from_the_keyboard_and_draw_translucent_fills() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+    for (name, command, subtype) in
+        [("Highlight a rectangle", "comment.highlight_rectangle", "Square"), ("Highlight an oval", "comment.highlight_oval", "Circle")]
+    {
+        let mut h = visible_page_harness(|_| {});
+        h.query_all_by_role_and_label(Role::Button, "Highlight text").next().unwrap().focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Menu);
+        h.run_steps(3);
+        let row = h
+            .query_all_by_label(name)
+            .find(|n| matches!(n.accesskit_node().role(), Role::MenuItem | Role::MenuItemRadio | Role::MenuItemCheckBox))
+            .expect("Highlight flyout");
+        row.focus();
+        h.run_steps(2);
+        h.key_press(egui::Key::Enter);
+        h.run_steps(4);
+        assert_eq!(h.state().quick_tool, QuickTool::Comment(CommentTool::from_command(command).unwrap()));
+        drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+        let marks = comments(&h);
+        assert_eq!(marks.len(), 1);
+        assert_eq!(marks[0].subtype, subtype);
+        let app = h.state();
+        let p = app.session.get(app.views[0].id).unwrap().comment_props(0, marks[0].index).unwrap();
+        assert!(p.fill.is_some() && p.fill == p.color);
+        assert!(p.opacity > 0.0 && p.opacity < 1.0);
+        h.execute("edit.undo");
+        assert!(comments(&h).is_empty());
+        h.set_option("quick", "square").unwrap();
+        drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));
+        assert_eq!(colour_and_fill(&h, 0).1, None);
+    }
+}
+
+#[test]
 fn shapes_and_ink_are_drawn_by_dragging() {
     let mut h = visible_page_harness(|app| app.set_option(&egui::Context::default(), "quick", "square").unwrap());
     drag_pt(&mut h, (40.0, 100.0), (140.0, 40.0));

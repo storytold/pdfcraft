@@ -248,6 +248,9 @@ impl Automation {
                 && let Some(p) = doc.comment_props(c.page, c.index)
             {
                 v["opacity"] = json!(p.opacity);
+                if let Some(fill) = p.fill {
+                    v["fill"] = json!(hex(fill.map(|c| c as f32)));
+                }
                 if let Some(f) = p.fill_opacity {
                     v["fill_opacity"] = json!(f);
                 }
@@ -406,8 +409,8 @@ impl Automation {
                     let by = dynamic.then(|| self.session.stamp_by_line(&author));
                     Shape::Stamp { rect, stamp, by }
                 }
-                "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
-                "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
+                "rectangle" | "highlight_rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
+                "oval" | "highlight_oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
                 "textbox" => {
                     let font_size = size_to_user(unit, a.opt_num("font_size")?, 12.0);
                     Shape::TextBox { rect: rect_to_user(&info, a.need::<4>("rect", "a text box")?), font_size }
@@ -501,11 +504,12 @@ impl Automation {
                 other => return Err(ToolError::InvalidArgs(format!("unknown comment type {other:?}"))),
             }
         };
-        let mut style = Style::default_for(&shape);
+        let highlight = matches!(kind, "highlight_rectangle" | "highlight_oval");
+        let mut style = if highlight { Style::shape_highlight() } else { Style::default_for(&shape) };
         if let Some(c) = a.color("color")? {
             style.color = c;
         }
-        style.fill = a.color("fill")?;
+        style.fill = a.color("fill")?.or_else(|| highlight.then_some(style.color));
         if let Some(o) = a.opt_num("opacity")? {
             if !(0.0..=1.0).contains(&o) {
                 return Err(ToolError::InvalidArgs(format!("opacity must be between 0 and 1, got {o}")));

@@ -3932,6 +3932,18 @@ evidence = ["crates/ui-egui/tests/it/comments.rs::shapes_and_ink_are_drawn_by_dr
 notes = ""
 
 [[feature]]
+id = "comment.highlight-shapes"
+title = "Highlight rectangles and ovals"
+area = "E"
+tier = "P2"
+milestone = "M5"
+status = "shipped"
+commands = ["comment.highlight_rectangle", "comment.highlight_oval"]
+tools = ["comment_add", "comment_edit"]
+evidence = ["crates/ui-egui/tests/it/comments.rs::shape_highlights_are_available_from_the_keyboard_and_draw_translucent_fills", "crates/automation/tests/it/automation.rs::shape_highlights_through_tools"]
+notes = "Drag a translucent rectangle or oval from the Highlight flyout. Both remain editable shape comments. Use highlight_rectangle or highlight_oval with comment_add."
+
+[[feature]]
 id = "comment.rectangle"
 title = "Rectangle"
 area = "E"

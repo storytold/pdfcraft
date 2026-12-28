@@ -733,6 +733,12 @@ impl BorderShape {
 }
 
 impl Style {
+    /// An editable square or circle with the freehand highlighter's tint and opacity.
+    pub fn shape_highlight() -> Self {
+        let marker = Self::default_for(&Shape::FreehandHighlight { strokes: Vec::new() });
+        Self { color: marker.color, fill: Some(marker.color), opacity: marker.opacity, ..Self::default() }
+    }
+
     /// The default look of each commenting tool.
     pub fn default_for(shape: &Shape) -> Self {
         let (color, width) = match shape {
