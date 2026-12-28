@@ -282,14 +282,14 @@ fn the_names_of_characters_only_the_redacted_text_used_leave_the_font() {
     }
 }
 
-/// Names stay when another font over the same encoding and descriptor still shows Q, also one written in
-/// place, when the form's fields write with it, and in a list of more names than the text used.
+/// Names stay when another font over the same encoding and descriptor still shows Q and Z, also one written
+/// in place, when the form's fields write with it, and in a list of more names than the text used.
 #[test]
 fn names_that_cannot_be_judged_stay() {
     let other = "/Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding 10 0 R /FontDescriptor 11 0 R";
-    let shows_q = b"BT /F2 10 Tf 20 250 Td (Q) Tj ET";
+    let shows_both = b"BT /F2 10 Tf 20 250 Td (QZ) Tj ET";
     let field = "/AcroForm << /DR << /Font << /Helv 12 0 R >> >> >>";
-    for (form, page2, placed) in [("", &shows_q[..], false), ("", shows_q, true), (field, b"", false)] {
+    for (form, page2, placed) in [("", &shows_both[..], false), ("", shows_both, true), (field, b"", false)] {
         let res2 = if placed { format!("/Font << /F2 << {other} >> >>") } else { "/Font << /F2 12 0 R >>".into() };
         let mut doc = two_pages(form, page2, &res2, [&named("")[..], &[format!("<< {other} >>").into_bytes()]].concat());
         name_glyphs(&mut doc, false);
