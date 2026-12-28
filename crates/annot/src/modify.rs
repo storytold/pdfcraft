@@ -213,7 +213,7 @@ fn uniform_rich_text<'a>(text: &'a str, drawn: TextStyle, contents: &str) -> Res
     let document = roxmltree::Document::parse_with_options(text, roxmltree::ParsingOptions { nodes_limit: 100_000, ..Default::default() })
         .map_err(|_| invalid())?;
     let (family, weight, slant) = text_style::css(drawn.face);
-    let size = format!("{}pt", n(drawn.size));
+    let size = format!("{}pt", size_n(drawn.size));
     let color = color_hex(drawn.color);
     let supported = |rule: &str, is_body: bool| {
         if rule.trim().is_empty() {
