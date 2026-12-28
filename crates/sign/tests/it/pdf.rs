@@ -2565,6 +2565,38 @@ fn self_crl(id: &pkcs12::DigitalId, this: Time, next: Time, revoked_at: Time) ->
     der::seq(&[&tbs, &alg, &der::bit_string(&sig)])
 }
 
+/// A self-signed CRL from `id` revoking its own certificate with CRLReason `reason`, valid
+/// from `this` to `next`.
+fn self_crl_with_reason(id: &pkcs12::DigitalId, this: Time, next: Time, revoked_at: Time, reason: u8) -> Vec<u8> {
+    let alg = id.key.signature_algorithm(pdfcraft_sign::DigestAlg::Sha256);
+    let reason_code = der::seq(&[&der::oid("2.5.29.21"), &der::octets(&der::tlv(pdfcraft_sign::der::tag::ENUMERATED, &[reason]))]);
+    let entry = der::seq(&[&der::uint(&id.certificate.serial), &revoked_at.encode(), &der::seq(&[&reason_code])]);
+    let tbs = der::seq(&[&der::int(1), &alg, &id.certificate.subject.raw, &this.encode(), &next.encode(), &der::seq(&[&entry])]);
+    let sig = id.key.sign(pdfcraft_sign::DigestAlg::Sha256, &tbs).unwrap();
+    der::seq(&[&tbs, &alg, &der::bit_string(&sig)])
+}
+
+/// #10848: a CRL whose keyCompromise entry and window are both after the signing time still
+/// revokes the signer: a stolen key could have signed with a back-dated clock.
+#[test]
+fn an_embedded_key_compromise_revocation_after_signing_invalidates_the_signature() {
+    use pdfcraft_sign::dss::{self, Evidence};
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let signed = pdfcraft_sign::sign(&open(&fixture()), &id, &opts()).unwrap();
+    let anchor = id.chain.first().cloned().unwrap_or_else(|| id.certificate.clone());
+    let trust = TrustStore { certs: vec![anchor], ..TrustStore::default() };
+    let listed = |file: &[u8]| signatures(&open(file), file, &trust).into_iter().find(|s| s.signed && !s.doc_timestamp).unwrap();
+    let clean = listed(&signed);
+    assert_eq!(clean.status, Status::Valid, "{:?}", clean.details);
+    // opts() signs at 2026-10-02. The list is issued on the 5th, revoking on the 3rd for key compromise.
+    let t = |month, day| Time { year: 2026, month, day, hour: 0, minute: 0, second: 0 };
+    let crl = self_crl_with_reason(&id, t(10, 5), t(12, 31), t(10, 3), 1);
+    let ltv = dss::embed(&open(&signed), &Evidence { certs: Vec::new(), ocsps: Vec::new(), crls: vec![crl] }).unwrap();
+    let s = listed(&ltv);
+    assert_eq!(s.status, Status::Invalid, "{:?}", s.details);
+    assert!(s.details.iter().any(|d| d.message.contains("revoked") && d.message.contains("CRL")), "{:?}", s.details);
+}
+
 #[test]
 fn a_revoked_certificate_stays_invalid_when_it_was_also_expired_at_signing() {
     use pdfcraft_sign::dss::{self, Evidence};
