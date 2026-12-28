@@ -4,6 +4,58 @@ use super::{
     open_source, open_source_with, optimize, print, print_layer_states, print_raster, set_default_layer_state, source_kind, writable, write_full,
 };
 
+/// Why a printed header or footer was refused for a print that goes as pictures.
+const RUNNING_AS_PICTURES: &str = "a header or footer on the print prints with the pages as they are, not as pictures: leave out as_image, black_only and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
+
+/// Refuses a printed header or footer line that would run off its page. The preview doesn't show
+/// the text, so a clipped line would otherwise be found only on paper.
+fn refuse_too_wide(
+    cos: &pdfcraft_cos::Document,
+    pages: &[usize],
+    running: &crate::HeaderFooter,
+    cx: &pdfcraft_edit::Context,
+) -> Result<(), EditError> {
+    if let Some(t) = pdfcraft_edit::header_footer_too_wide(cos, pages, running, cx)? {
+        return Err(pdfcraft_edit::EditError::Invalid(too_wide(&t)).into());
+    }
+    refuse_off_page(cos, pages, running, cx)
+}
+
+/// Refuses a printed header or footer line that would fall above or below its page.
+fn refuse_off_page(
+    cos: &pdfcraft_cos::Document,
+    pages: &[usize],
+    running: &crate::HeaderFooter,
+    cx: &pdfcraft_edit::Context,
+) -> Result<(), EditError> {
+    match pdfcraft_edit::header_footer_off_page(cos, pages, running, cx)? {
+        Some(o) => Err(pdfcraft_edit::EditError::Invalid(off_page(&o)).into()),
+        None => Ok(()),
+    }
+}
+
+/// What [`refuse_off_page`] says of the line `o`.
+fn off_page(o: &pdfcraft_edit::OffPage) -> String {
+    format!(
+        "the header or footer line \"{}\" would print above or below page {}, which is {:.0} pt tall: choose smaller top and bottom margins or a smaller font size",
+        o.line,
+        o.page + 1,
+        o.height
+    )
+}
+
+/// What [`refuse_too_wide`] says of the line `t`.
+fn too_wide(t: &pdfcraft_edit::TooWide) -> String {
+    format!(
+        "the header or footer line \"{}\" is {:.0} pt wide, more than the {:.0} pt page {} has for it: shorten it, or choose a smaller font size or margins",
+        t.line,
+        // Rounded apart, so the two numbers never read the same.
+        t.width.ceil(),
+        t.room.max(0.0).floor(),
+        t.page + 1
+    )
+}
+
 /// Why printer's marks were refused for a print that goes as pictures.
 const MARKS_AS_PICTURES: &str = "printer marks print with the pages as they are, not as pictures: leave out as_image and app-managed colour (a document that allows only low-resolution printing always prints as pictures)";
 
@@ -325,6 +377,47 @@ impl Session {
         Ok(pdfcraft_model::pages(&cos).iter().map(|p| p.display_size(&cos)).collect())
     }
 
+    /// Why [`Session::print_pdf_with`] would refuse to print `running` on `pages` (0-based):
+    /// the header and footer drawn on a throwaway copy, so a caller can refuse before anything
+    /// that changes the document (the Will Print actions) runs. A line too wide for its page is
+    /// [`crate::RunningRefusal::TooWide`], one above or below its page is
+    /// [`crate::RunningRefusal::OffPage`]; every other reason is `Other`.
+    pub fn check_header_footer(
+        &self,
+        id: DocId,
+        pages: &[usize],
+        running: &crate::HeaderFooter,
+        content: print::Content,
+    ) -> Result<(), crate::RunningRefusal> {
+        // A header and footer with no text prints nothing, so there is nothing to refuse.
+        if running.text.iter().all(|t| t.trim().is_empty()) {
+            return Ok(());
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let mut cos = match doc.editor.as_ref() {
+            Some(e) => e.cos.clone(),
+            None => {
+                pdfcraft_cos::Document::open_with_password(doc.bytes.clone(), doc.password.as_deref()).map_err(|e| EditError::Write(e.to_string()))?
+            }
+        };
+        // As the print stamps them: on the fields alone when only the fields print.
+        if content == print::Content::FormFieldsOnly {
+            pdfcraft_print::keep_printed(&mut cos, content);
+        }
+        let mut pages = pages.to_vec();
+        pages.sort_unstable();
+        pages.dedup();
+        let cx = pdfcraft_edit::Context { date: self.today() };
+        if let Some(t) = pdfcraft_edit::header_footer_too_wide(&cos, &pages, running, &cx).map_err(EditError::from)? {
+            return Err(crate::RunningRefusal::TooWide(too_wide(&t)));
+        }
+        if let Some(o) = pdfcraft_edit::header_footer_off_page(&cos, &pages, running, &cx).map_err(EditError::from)? {
+            return Err(crate::RunningRefusal::OffPage(off_page(&o)));
+        }
+        pdfcraft_edit::add_header_footer(&mut cos, &pages, running, false, &cx).map_err(EditError::from)?;
+        Ok(())
+    }
+
     /// [`Session::print_pdf`] with printer's marks (Acrobat's Marks and Bleeds) drawn around each
     /// printed page on the print copy only: the document itself gets none. A page is widened for
     /// them as [`pdfcraft_edit::add_printer_marks`] widens it, and marks the document already
@@ -333,14 +426,39 @@ impl Session {
     /// marks can't go with a print as pictures (Print as image, app-managed colour, or a document
     /// that allows only low-resolution printing).
     pub fn print_pdf_marked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
-        let bytes = Arc::new(self.print_pdf_marked_unchecked(id, settings, marks)?);
+        self.print_pdf_with(id, settings, marks, None)
+    }
+
+    /// [`Session::print_pdf_marked`] with a header and footer (`running`) drawn on each printed
+    /// page of the print copy only, as [`pdfcraft_edit::add_header_footer`] draws them: the
+    /// document itself is not changed, and headers and footers it already has print as well. One
+    /// with no text is left out.
+    /// Page numbers count from `start_number` across the printed pages in document order. The
+    /// text goes on before the marks, so it sits on the page and the marks around it. Like the
+    /// marks, it can't go with a print as pictures.
+    pub fn print_pdf_with(
+        &self,
+        id: DocId,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        running: Option<&crate::HeaderFooter>,
+    ) -> Result<Vec<u8>, EditError> {
+        let bytes = Arc::new(self.print_pdf_with_unchecked(id, settings, marks, running)?);
         // Checked before it is saved or sent to a printer, like any new file (#2166): it reopens,
         // and both readers see the same sheets.
         check_reopens(&bytes, None, None, None)?;
         Ok(Arc::unwrap_or_clone(bytes))
     }
 
-    fn print_pdf_marked_unchecked(&self, id: DocId, settings: &print::Settings, marks: Option<&crate::PrinterMarks>) -> Result<Vec<u8>, EditError> {
+    fn print_pdf_with_unchecked(
+        &self,
+        id: DocId,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        running: Option<&crate::HeaderFooter>,
+    ) -> Result<Vec<u8>, EditError> {
+        // A header and footer with no text prints nothing, so it is no reason to refuse a print.
+        let running = running.filter(|r| r.text.iter().any(|t| !t.trim().is_empty()));
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         if !doc.allows_printing() {
             return Err(EditError::NotPermitted("printing"));
@@ -358,6 +476,9 @@ impl Session {
         if let Some(raster) = low_res.as_ref().or(settings.raster.as_ref()) {
             if marks.is_some() {
                 return Err(EditError::Print(MARKS_AS_PICTURES.into()));
+            }
+            if running.is_some() {
+                return Err(EditError::Print(RUNNING_AS_PICTURES.into()));
             }
             let mut distinct: Vec<usize> = Vec::new();
             for &p in &settings.pages {
@@ -403,22 +524,40 @@ impl Session {
         if doc.signatures.iter().any(|s| s.verdict_shown) {
             let _ = pdfcraft_sign::show_status_layers(&mut cos, &mut doc.signatures.to_vec(), &doc.captions);
         }
-        let marked;
-        let mut settings = settings;
-        if let Some(marks) = marks {
-            // Form fields only prints no page content, so the page content goes before the
-            // marks are added, and the marks then print as the page content does.
-            if settings.content == print::Content::FormFieldsOnly {
-                pdfcraft_print::keep_printed(&mut cos, print::Content::FormFieldsOnly);
-                marked = print::Settings { content: print::Content::Document, ..settings.clone() };
-                settings = &marked;
-            }
-            let mut pages = settings.pages.clone();
-            pages.sort_unstable();
-            pages.dedup();
-            pdfcraft_edit::add_printer_marks(&mut cos, &pages, marks, true)?;
+        let marked = self.stamp_print_copy(&mut cos, settings, marks, running)?;
+        pdfcraft_print::impose(&cos, marked.as_ref().unwrap_or(settings)).map_err(|e| EditError::Print(e.to_string()))
+    }
+
+    /// Draws `running` and then `marks` on the printed pages of the print copy `cos`. Under Form
+    /// fields only, the page content goes first and the returned settings print the rest as
+    /// page content, so the text and marks still print; `None` keeps `settings`.
+    fn stamp_print_copy(
+        &self,
+        cos: &mut pdfcraft_cos::Document,
+        settings: &print::Settings,
+        marks: Option<&crate::PrinterMarks>,
+        running: Option<&crate::HeaderFooter>,
+    ) -> Result<Option<print::Settings>, EditError> {
+        if marks.is_none() && running.is_none() {
+            return Ok(None);
         }
-        pdfcraft_print::impose(&cos, settings).map_err(|e| EditError::Print(e.to_string()))
+        let mut swapped = None;
+        if settings.content == print::Content::FormFieldsOnly {
+            pdfcraft_print::keep_printed(cos, print::Content::FormFieldsOnly);
+            swapped = Some(print::Settings { content: print::Content::Document, ..settings.clone() });
+        }
+        let mut pages = settings.pages.clone();
+        pages.sort_unstable();
+        pages.dedup();
+        if let Some(running) = running {
+            let cx = pdfcraft_edit::Context { date: self.today() };
+            refuse_too_wide(cos, &pages, running, &cx)?;
+            pdfcraft_edit::add_header_footer(cos, &pages, running, false, &cx)?;
+        }
+        if let Some(marks) = marks {
+            pdfcraft_edit::add_printer_marks(cos, &pages, marks, true)?;
+        }
+        Ok(swapped)
     }
 
     /// For each page, whether its text mostly runs bottom-to-top ([`pdfcraft_print::text_reads_up`]);
