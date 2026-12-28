@@ -162,6 +162,8 @@ fn clone_subtree(h: &mut XHost, src: usize, parent: Option<usize>, depth: usize)
                 kind: n.kind,
                 value: String::new(),
                 numeric: n.numeric,
+                width: None,
+                height: None,
                 presence: n.presence.clone(),
                 access: n.access.clone(),
                 repeatable: n.repeatable,

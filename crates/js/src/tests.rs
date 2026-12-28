@@ -1235,6 +1235,18 @@ mod xfa_model {
     }
 
     #[test]
+    fn field_size_reads_the_last_valid_write_on_each_axis() {
+        let o = go(
+            "this.h = '10pt'; this.w = '1in'; this.h = '15mm'; this.h = '-2pt'; this.w = 'bad'; this.w + '/' + this.h",
+            "form1[0].page1[0].go[0]",
+            "click",
+        );
+        assert_eq!(o.error, None);
+        assert_eq!(o.result.as_deref(), Some("1in/15mm"));
+        assert_eq!(o.effects.len(), 2);
+    }
+
+    #[test]
     fn presence_and_access_changes_are_effects() {
         let o = go("details.presence = 'visible'; details.note.access = 'readOnly'; this.presence = 'nonsense';", "form1[0].page1[0].go[0]", "click");
         assert_eq!(o.error, None, "{o:?}");

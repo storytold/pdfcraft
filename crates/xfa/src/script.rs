@@ -11,7 +11,7 @@ use crate::data::{DataNode, data_path, parse_datasets};
 use crate::model::{Access, Field, Node, Presence, Props, Script, SomIndices, Template};
 use crate::{Report, XfaError};
 
-/// Private key on the AcroForm: presence scripts set, by SOM path.
+/// Private key on the AcroForm: properties scripts set, by SOM path.
 pub const OVERRIDES_KEY: &[u8] = b"PCXfaOverrides";
 
 const MAX_DEPTH: usize = 64;
@@ -44,6 +44,9 @@ pub struct FormNode {
     pub kind: Option<NodeKind>,
     pub value: String,
     pub numeric: bool,
+    /// Script overrides for the field's explicit dimensions. Otherwise read the template.
+    pub width: Option<std::sync::Arc<str>>,
+    pub height: Option<std::sync::Arc<str>>,
     pub presence: String,
     pub access: String,
     pub repeatable: bool,
@@ -94,11 +97,29 @@ pub struct LiveForm {
 pub struct Overrides {
     pub presence: BTreeMap<String, String>,
     pub access: BTreeMap<String, String>,
+    pub width: BTreeMap<String, String>,
+    pub height: BTreeMap<String, String>,
 }
 
 impl Overrides {
     pub fn is_empty(&self) -> bool {
-        self.presence.is_empty() && self.access.is_empty()
+        self.presence.is_empty() && self.access.is_empty() && self.width.is_empty() && self.height.is_empty()
+    }
+
+    pub(crate) fn has_prefix(&self, prefix: &str) -> bool {
+        [&self.presence, &self.access, &self.width, &self.height].iter().any(|map| {
+            map.range::<str, _>((std::ops::Bound::Included(prefix), std::ops::Bound::Unbounded))
+                .next()
+                .is_some_and(|(key, _)| key.starts_with(prefix))
+        })
+    }
+
+    fn resize(&self, field: &mut Field, som: &str) {
+        for (map, size) in [(&self.width, &mut field.common.w), (&self.height, &mut field.common.h)] {
+            if let Some(points) = map.get(som).and_then(|s| crate::measure(s)).filter(|v| *v >= 0.0) {
+                *size = Some(points);
+            }
+        }
     }
 }
 
@@ -134,13 +155,19 @@ pub fn overrides(doc: &Document) -> Overrides {
     let Some((_, acro)) = acroform(doc) else { return out };
     let Some(o) = acro.get(OVERRIDES_KEY).map(|o| doc.resolve(o)) else { return out };
     let Some(d) = o.as_dict() else { return out };
-    for (which, map) in [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access)] {
+    for (which, map) in
+        [(&b"Presence"[..], &mut out.presence), (&b"Access"[..], &mut out.access), (b"Width", &mut out.width), (b"Height", &mut out.height)]
+    {
         if let Some(m) = d.get(which).map(|m| doc.resolve(m))
             && let Some(m) = m.as_dict()
         {
             for (k, v) in m.iter().take(MAX_OVERRIDES) {
                 if let Some(v) = v.as_string() {
-                    map.insert(String::from_utf8_lossy(k).into_owned(), v.to_text());
+                    let value = v.to_text();
+                    if matches!(which, b"Width" | b"Height") && (value.len() > 64 || crate::measure(&value).is_none_or(|v| v < 0.0)) {
+                        continue;
+                    }
+                    map.insert(String::from_utf8_lossy(k).into_owned(), value);
                 }
             }
         }
@@ -156,7 +183,7 @@ pub fn set_overrides(doc: &mut Document, ov: &Overrides) -> Result<(), XfaError>
         acro.remove(OVERRIDES_KEY);
     } else {
         let mut d = Dict::new();
-        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access)] {
+        for (which, map) in [("Presence", &ov.presence), ("Access", &ov.access), ("Width", &ov.width), ("Height", &ov.height)] {
             if map.is_empty() {
                 continue;
             }
@@ -298,6 +325,8 @@ impl<'a> Walker<'a> {
             kind: Some(NodeKind::Field),
             value,
             numeric: f.numeric,
+            width: self.ov.width.get(&som).map(|s| Arc::from(s.as_str())),
+            height: self.ov.height.get(&som).map(|s| Arc::from(s.as_str())),
             presence: self.presence(Some("field"), &som, f.common.presence),
             access: self.access(&som, f.access),
             repeatable: false,
@@ -408,6 +437,8 @@ impl<'a> Walker<'a> {
                             index,
                             children,
                             display_picture: None,
+                            width: None,
+                            height: None,
                             props: Arc::clone(&sf.common.props),
                         });
                     }
@@ -650,6 +681,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 if let Some(p) = presence {
                     f.common.presence = p;
                 }
+                ov.resize(f, &som);
                 if let Some(a) = access {
                     f.access = match a.as_str() {
                         "readOnly" => Access::ReadOnly,
@@ -672,6 +704,7 @@ pub(crate) fn apply_overrides_to(nodes: &mut [Node], parent_som: &str, ov: &Over
                 let fsibs = SomIndices::of(&fields);
                 for (fi, f) in g.fields.iter_mut().enumerate() {
                     let fsom = child_som(&som, f.common.name.as_deref().or(Some("field")), fsibs.at(fi));
+                    ov.resize(f, &fsom);
                     if let Some(p) = ov.presence.get(&fsom) {
                         f.common.presence = Presence::parse(Some(p));
                     }
