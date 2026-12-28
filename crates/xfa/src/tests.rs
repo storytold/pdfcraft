@@ -2114,6 +2114,39 @@ fn a_long_format_choice_past_the_new_node_limit_keeps_the_old_choice() {
     assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("2".into())))]);
 }
 
+/// Limitation: a widget with no `/PCOn` whose `/Opt` export, or (with no `/Opt`) state name, is
+/// not its template button's on value names no button of a long-format group. The choice isn't
+/// mapped to a button; it is reported, and the datasets keep every byte, the old choice included.
+#[test]
+fn a_long_format_choice_whose_export_is_not_a_template_on_value_keeps_the_old_choice() {
+    let data = "<form1><page1><lang>\n  <en>1</en>\n  <fr/>\n</lang></page1></form1>";
+    // The fixture with some objects reworded, at the same length so its offsets still hold.
+    let reworded = |edits: &[(&str, &str)]| {
+        let mut pdf = String::from_utf8(crate::fixtures::static_radio_shell(data)).unwrap();
+        for (from, to) in edits {
+            assert!(from.len() == to.len() && pdf.contains(from), "the fixture was reshaped: {from}");
+            pdf = pdf.replace(from, to);
+        }
+        Document::open(Arc::new(pdf.into_bytes())).unwrap()
+    };
+    let exports = [("/Opt [(1) (2)]", "/Opt [(X) (Y)]")];
+    let states = [("/Opt [(1) (2)]", "              "), ("<< /0 11 0 R", "<< /a 11 0 R"), ("<< /1 11 0 R", "<< /b 11 0 R")];
+    for (edits, second, text) in [(&exports[..], "1", "Y"), (&states[..], "b", "b")] {
+        let mut doc = reworded(edits);
+        let group = |sel: Option<&str>| FieldDatum {
+            obj: pdfcraft_cos::ObjRef::new(8, 0),
+            name: "form1[0].page1[0].lang[0]".into(),
+            data: FieldData::Radio(sel.map(str::to_string)),
+        };
+        assert_eq!(radio_dataset_value(&doc, &group(None), &Some(second.into())), text, "what the widget names");
+        let before = xfa_bytes(&doc);
+        let w = write_datasets(&mut doc, &[group(Some(second))]).unwrap();
+        assert!(w.warnings.iter().any(|w| w.contains("lang[0]")), "{text}: {w:?}");
+        assert!(xfa_bytes(&doc) == before, "{text}: {}", String::from_utf8_lossy(&xfa_bytes(&doc)));
+        assert_eq!(read_values(&doc, &[group(None)]), vec![("form1[0].page1[0].lang[0]".to_string(), FieldData::Radio(Some("1".into())))]);
+    }
+}
+
 /// The AcroForm's terminal fields as the engine would hand them over.
 fn field_data(doc: &Document) -> Vec<FieldDatum> {
     let root = doc.get(doc.root().unwrap());
