@@ -67,9 +67,19 @@ fn preferences_opens_centred_inside_the_current_window() {
 
 fn click(h: &mut H, label: &str) {
     // Preferences is one scrolling page: bring the row into view first.
-    h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).scroll_to_me();
+    h.get_by(|node| {
+        !node.is_hidden()
+            && !matches!(node.role(), egui::accesskit::Role::Label | egui::accesskit::Role::Group)
+            && node.label().as_deref() == Some(label)
+    })
+    .scroll_to_me();
     h.run_steps(3);
-    h.get_by(|node| !node.is_hidden() && node.role() != egui::accesskit::Role::Label && node.label().as_deref() == Some(label)).click();
+    h.get_by(|node| {
+        !node.is_hidden()
+            && !matches!(node.role(), egui::accesskit::Role::Label | egui::accesskit::Role::Group)
+            && node.label().as_deref() == Some(label)
+    })
+    .click();
     h.run_steps(3);
 }
 
@@ -172,7 +182,7 @@ fn cases() -> Vec<Case> {
             edit: |h| type_into(h, "Pattern", "dd.mm.yyyy"),
             applied: |a| a.session.date_format() == "dd.mm.yyyy",
         },
-        Case { name: "javascript", page: "JavaScript", edit: |h| click(h, "Enable Acrobat JavaScript"), applied: |a| !a.session.javascript() },
+        Case { name: "javascript", page: "JavaScript", edit: |h| click(h, "Use JavaScript"), applied: |a| !a.session.javascript() },
     ]
 }
 

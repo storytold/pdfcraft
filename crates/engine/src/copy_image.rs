@@ -13,7 +13,8 @@ const MAX_COPY_PIXELS: u64 = 64_000_000;
 /// How deep Form artwork is searched for its picture.
 const MAX_FORM_DEPTH: usize = 12;
 
-/// A picture on a page, with its index in [`Document::page_images`].
+/// A picture on a page, with its index in [`Document::page_images`]. Form artwork is followed, under
+/// its own index, by the picture a copy takes from it, at each place the artwork draws that.
 pub type PagePicture = (usize, pdfcraft_edit::PageImage);
 
 /// The topmost of `pictures` under user-space point `at` (`[x, y]`). `pictures` is bottom first,
@@ -26,16 +27,29 @@ pub fn picture_at(pictures: &[PagePicture], at: [f64; 2]) -> Option<&PagePicture
 fn pictures(cos: &Cos, page: usize) -> Vec<PagePicture> {
     let images = pdfcraft_edit::page_images(cos, page).unwrap_or_default();
     // Artwork drawn many times is searched once.
-    let mut holds_one: HashMap<ObjRef, bool> = HashMap::new();
-    images
-        .into_iter()
-        .enumerate()
-        .filter(|(_, i)| match (i.is_form, i.object) {
-            (false, Some(_)) => true,
-            (true, Some(form)) => *holds_one.entry(form).or_insert_with(|| picture_in_form(cos, form).is_some()),
-            _ => false,
-        })
-        .collect()
+    let mut holds: HashMap<ObjRef, Option<ObjRef>> = HashMap::new();
+    // The images inside artwork, by the page's `Do` that draws the artwork. Read only when some holds one.
+    let mut inside: Option<HashMap<usize, Vec<pdfcraft_edit::PageImage>>> = None;
+    let mut found = Vec::new();
+    for (index, image) in images.into_iter().enumerate() {
+        let Some(object) = image.object else { continue };
+        if !image.is_form {
+            found.push((index, image));
+            continue;
+        }
+        let Some(picture) = *holds.entry(object).or_insert_with(|| picture_in_form(cos, object)) else { continue };
+        let inside = inside.get_or_insert_with(|| {
+            let mut by_do: HashMap<usize, Vec<_>> = HashMap::new();
+            for i in pdfcraft_edit::reading_images(cos, page).unwrap_or_default() {
+                by_do.entry(i.op).or_default().push(i);
+            }
+            by_do
+        });
+        let drawn = inside.remove(&image.op).unwrap_or_default();
+        found.push((index, image));
+        found.extend(drawn.into_iter().filter(|i| i.object == Some(picture)).map(|i| (index, i)));
+    }
+    found
 }
 
 impl Document {
