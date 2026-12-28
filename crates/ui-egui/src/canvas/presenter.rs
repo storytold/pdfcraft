@@ -91,6 +91,11 @@ pub(crate) struct PresentClick {
 }
 
 impl Presenter {
+    /// Whether a pointer at `pointer` is hidden at `now`, having kept still there for [`HIDE_POINTER_AFTER`].
+    pub(super) fn hides_pointer(&self, pointer: Pos2, now: f64) -> bool {
+        self.pointer.is_some_and(|(at, since)| at == pointer && since + HIDE_POINTER_AFTER <= now)
+    }
+
     /// Whether a page transition is playing or waiting for its incoming page.
     pub(crate) fn turning(&self) -> bool {
         self.turn.is_some()
