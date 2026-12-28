@@ -170,7 +170,7 @@ and add a line to the [progress log](#progress-log); when a gap closes, remove i
 
 | | Value | Kind |
 |---|---|---|
-| **Feature breadth** | **≈ 67%** tier-weighted (57.0% unweighted: 423 shipped + 75 partial of 808; P0 94.2%) | measured, `parity/acrobat-features.toml` |
+| **Feature breadth** | **≈ 67%** tier-weighted (57.1% unweighted: 424 shipped + 75 partial of 808; P0 94.2%) | measured, `parity/acrobat-features.toml` |
 | Feature breadth, mainstream practitioner | ≈ 70% tier-weighted (63.3% unweighted; P0 95.3%) | measured ([split](docs/target-app-parity.md#mainstream-practitioner-vs-full-acrobat-pro)) |
 | **Ready for real work**, full Acrobat Pro | **≈ 50%** (45–53%) | estimated, weighted sum over [dimensions](#by-dimension) |
 | **Ready for real work**, mainstream practitioner | **≈ 55%** (50–60%) | estimated ([split](docs/target-app-parity.md#mainstream-practitioner-vs-full-acrobat-pro)) |
@@ -277,6 +277,8 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 ## Progress log
 - **2026-12-21 (M8, #10677)** The redaction audit skips full comparisons for covers outside all text on a page.
 
+- **2026-11-05 (M7, edit text):** An `ff`, `ffi` or `ffl` ligature that a font names in its `/Differences`, as TeX's Type 1 subsets do without a `/ToUnicode`, reads as U+FB00, U+FB03 or U+FB04 in Edit text, and an edit keeps it. The names were missing from `pdfcraft_fonts`' glyph-name table (Annex D has `fi` and `fl` only), so "diﬀerent" listed as "dierent", and any edit of the paragraph wrote "dierent" to the page. The renderer's text layer already read them.
+
 - **2026-12-21 (M12, #8333)** Direct FormCalc descendant steps count matches among siblings of the first match.
 
 - **2026-12-20 (M12, #9686)** The Accessibility Checker scrolls through the summary, comparison and results so the last rule stays reachable in short windows.
@@ -310,6 +312,7 @@ Ranked; detail and the full milestone table in [docs/roadmap.md](docs/roadmap.md
 
 - **2026-11-09 (M10, #5130):** Windows Printer default sends native two-sided bindings only when automatic duplex support is confirmed, preserving manual driver defaults (#5130/#5772); physical output remains unqualified. Both Windows submission paths preserve DLL guards and current spooler fixes. Review follow-up validates both duplex scopes through craft-print 9fe50c94 and corrects CI formatting. Estimates unchanged.
 
+- **2026-11-04 (M12, 3D saved views):** A 3D annotation's default view (`/3DV`, else the 3D stream's `/DV`, else its first view; ISO 32000-2 §13.6.2 and §13.6.4) is read with the page's annotations: its camera-to-world matrix, centre of orbit, perspective or orthographic projection and background (`DocInfo::annots_3d`). `model_render` draws a model as that view shows it by default (`view: "saved"`), checked against Acrobat on a SOLIDWORKS export for angle and size, or framed from a direction as before (`view: "fit"`, or any `direction`), through `prc_render::Camera::from_view`. The pages outline each 3D annotation, since SOLIDWORKS writes a blank poster, and say what it holds only while the pointer is over its visible part.
 - **2026-10-27 (M10, #5005):** Vector printing retains each annotation's optional-content membership when drawing its appearance.
   Shared appearances and existing layer state remain independent; estimates unchanged.
 
