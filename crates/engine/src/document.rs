@@ -66,6 +66,11 @@ pub struct Document {
     pub xfa: Option<XfaLayout>,
     /// The parsed template of a laid-out XFA form, for its scripts.
     pub(crate) xfa_template: Option<Arc<pdfcraft_xfa::model::Template>>,
+    /// The parsed template of an XFA form one of whose fields shares its data node with others,
+    /// read once for sharing an edit among them when [`Document::xfa_template`] is `None` (no
+    /// scripts, or scripts off). `Some(None)`: no field shares one, or the template could not be
+    /// read (it is not read again); `None`: not read yet.
+    pub(crate) xfa_shared_template: Option<Option<Arc<pdfcraft_xfa::model::Template>>>,
     /// A script of the XFA form ran away, so its scripts are off (see [`Document::xfa_scripts_off`]).
     pub(crate) xfa_scripts_off: bool,
     /// SOM paths of the XFA fields whose exit scripts ran with a value change ([`xfa::on_changes`])
@@ -76,8 +81,9 @@ pub struct Document {
     /// run away: the next edit turns the form's scripts off, as it would have had the click been
     /// kept (it may have been dropped: the document changed, or the app stopped waiting).
     pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A content-only refresh keeps `info` from before the edit; an edit may have added or
-    /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
+    /// The font list in `info` is incomplete: inspection leaves out the fonts only form XObjects
+    /// name, and a content-only refresh keeps `info` from before an edit that may have added or
+    /// embedded fonts. The list is read on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
@@ -355,6 +361,22 @@ impl Document {
     /// PDF Optimizer ▸ Audit space usage.
     pub fn audit_space(&self) -> Vec<optimize::SpaceUse> {
         self.editor.as_ref().map(|e| optimize::audit_space(&e.cos, self.bytes.len() as u64)).unwrap_or_default()
+    }
+
+    /// What Unembed fonts would do to each font, without changing the document; refused the same
+    /// way the edit is: `ReadOnly` when the document can't be edited, `NotPermitted` when its
+    /// permissions forbid the edit and `SignedRewrite` when it is signed (the edit rewrites the
+    /// whole file, which would invalidate the signatures).
+    pub fn unembed_fonts_plan(&self, request: &optimize::unembed::Request) -> Result<optimize::unembed::Plan, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| EditError::ReadOnly(self.read_only_reason.clone().unwrap_or_default()))?;
+        let edit = Edit::UnembedFonts { fonts: request.fonts.clone(), keep_subset_tag: request.keep_subset_tag };
+        if let Some(p) = editor.cos.permissions() {
+            crate::edit::check_permission(&edit, &p)?;
+        }
+        if self.is_signed() {
+            return Err(EditError::SignedRewrite(edit.label().to_string()));
+        }
+        Ok(optimize::unembed::plan(&editor.cos, request))
     }
 
     /// [`Self::audit_space`] as a job over a copy of the document's state, to run in the background.
@@ -976,6 +998,14 @@ impl Document {
     /// Every page's media, crop, bleed, trim and art boxes (user space), for Set Page Boxes.
     pub fn page_boxes(&self) -> Vec<[[f64; 4]; 5]> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
+    /// The crop, bleed, trim and art boxes on `pages` (0-based) that their page's media box does not
+    /// contain (see [`pdfcraft_organize::boxes_outside_media`]). An error when the pages can't be read,
+    /// never an empty list.
+    pub fn boxes_outside_media(&self, pages: &[usize]) -> Result<Vec<pdfcraft_organize::BoxOutside>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        pdfcraft_organize::boxes_outside_media(&editor.cos, pages).map_err(|e| e.to_string())
     }
 
     /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
