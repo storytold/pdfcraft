@@ -5637,6 +5637,11 @@ fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
     assert!(reopen(&doc).get(first).as_dict().is_some_and(|d| d.get(b"V").is_none()), "a value read and cleared is gone");
 }
 
+/// An appearance stream whose box, as `entries` give it, has no area to place on the page.
+fn unplaceable(entries: &str) -> String {
+    format!("<< /Type /XObject /Subtype /Form {entries} /Length 5 >>\nstream\nBT ET\nendstream")
+}
+
 /// A field property edit leaves the look of a field whose Format script the reading of the form
 /// didn't reach (#8000): drawn without it, the value would show unformatted.
 #[test]
@@ -5646,16 +5651,19 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     let shared = [
         "<< /S /JavaScript /JS 3 0 R >>".to_string(),
         raw_stream(&js),
-        "<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] /Length 5 >>\nstream\nBT ET\nendstream".to_string(),
+        unplaceable("/BBox [0 0 0 0]"),
+        unplaceable("/BBox [0 0 200 20] /Matrix [1 0 0 1 1e20 1e20]"),
+        unplaceable("/BBox [0 0 200 20] /Matrix [1 1 1 1 0 0]"),
     ];
     // The last field but one is a widget with no appearance of its own, and the one before names
-    // states but has no `/AS` to pick one, so nothing it names is drawn. The one before that names
-    // object 4, whose box has no area to place on the page. Fields start at object 5, and the last
-    // one's appearance is object 5 + n + 1.
+    // states but has no `/AS` to pick one, so nothing it names is drawn. The three before that name
+    // objects 4 to 6, whose boxes have no area to place on the page: an empty one, one too far away
+    // for its size to survive rounding and one its matrix flattens to a line. Fields start at object
+    // 7, and the last one's appearance is object 7 + n + 1.
     let widget = |i: usize, ap| match i {
         _ if i == n - 2 => BARE_WIDGET.to_string(),
-        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 6),
-        _ if i == n - 4 => format!("{BARE_WIDGET} /AP << /N 4 0 R >>"),
+        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 8),
+        _ if (n - 6..=n - 4).contains(&i) => format!("{BARE_WIDGET} /AP << /N {} 0 R >>", n - i),
         _ => widget_with(ap),
     };
     let (mut doc, refs) =
@@ -5676,9 +5684,18 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     assert!(normal_appearance(&reopen(&doc), refs[n - 2]).is_some(), "a widget with no appearance gets one");
     set_props(&mut doc, &format!("f{}", n - 3), &tooltip).unwrap();
     assert!(normal_appearance(&reopen(&doc), refs[n - 3]).is_some(), "a widget whose states draw nothing gets an appearance");
-    set_props(&mut doc, &format!("f{}", n - 4), &tooltip).unwrap();
-    let placed = normal_appearance(&reopen(&doc), refs[n - 4]);
-    assert!(placed.is_some_and(|ap| ap != ObjRef::new(4, 0)), "a widget whose appearance has no area to place gets one that does");
+    for (i, &widget) in refs.iter().enumerate().take(n - 3).skip(n - 6) {
+        set_props(&mut doc, &format!("f{i}"), &tooltip).unwrap();
+        let saved = reopen(&doc);
+        let placed = normal_appearance(&saved, widget).expect("it has an appearance");
+        assert_ne!(placed, ObjRef::new((n - i) as u32, 0), "a widget whose appearance has no area to place is drawn again");
+        let form = saved.get(placed).as_dict().cloned().unwrap_or_default();
+        let bbox: Vec<f64> = form.get(b"BBox").and_then(Object::as_array).into_iter().flatten().filter_map(Object::as_f64).collect();
+        assert!(matches!(bbox[..], [x0, y0, x1, y1] if x1 > x0 && y1 > y0), "and its box has an area: {bbox:?}");
+    }
+    // Made a password field, it no longer shows the value its old appearance does.
+    set_props(&mut doc, &format!("f{}", n - 1), &FieldProps { flags: vec![(flags::PASSWORD, true)], ..FieldProps::default() }).unwrap();
+    assert_ne!(normal_appearance(&reopen(&doc), last), shown, "a password field doesn't keep an appearance that shows its value");
 }
 
 /// Writing back a field's actions with one of them changed leaves an action whose script the

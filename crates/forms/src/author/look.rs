@@ -371,20 +371,24 @@ fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
 }
 
 /// Whether the box of the form XObject `form` covers an area of the annotation's space (ISO
-/// 32000-2 §12.5.5, Algorithm 8.1, which scales that box to the annotation's rectangle).
+/// 32000-2 §12.5.5, Algorithm 8.1, which scales that box to the annotation's rectangle). Its
+/// corners are placed as flattening places them, so a box that rounds away far from the origin has
+/// none, and neither has one its matrix turns into a line.
 fn has_area(doc: &Document, form: &Dict) -> bool {
-    let nums = |key: &[u8]| -> Option<Vec<f64>> {
+    // An array of another length isn't read: every widget may name the same long one.
+    fn nums<const N: usize>(doc: &Document, form: &Dict, key: &[u8]) -> Option<[f64; N]> {
         let o = doc.resolve(form.get(key)?);
-        o.as_array()?.iter().map(|x| doc.resolve(x).as_f64()).collect()
-    };
-    let Some(&[x0, y0, x1, y1]) = nums(b"BBox").as_deref() else { return false };
-    let (a, b, c, d) = match nums(b"Matrix").as_deref() {
-        Some(&[a, b, c, d, _, _]) => (a, b, c, d),
-        _ => (1.0, 0.0, 0.0, 1.0),
-    };
-    let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
-    let (across, up) = (a.abs() * w + c.abs() * h, b.abs() * w + d.abs() * h);
-    across >= 1e-9 && up >= 1e-9
+        let a = o.as_array().filter(|a| a.len() == N)?;
+        a.iter().map(|x| doc.resolve(x).as_f64()).collect::<Option<Vec<f64>>>()?.try_into().ok()
+    }
+    let Some([x0, y0, x1, y1]) = nums::<4>(doc, form, b"BBox") else { return false };
+    let [a, b, c, d, e, f] = nums::<6>(doc, form, b"Matrix").unwrap_or([1.0, 0.0, 0.0, 1.0, 0.0, 0.0]);
+    if x0 == x1 || y0 == y1 || a * d == b * c {
+        return false;
+    }
+    let corners = [(x0, y0), (x1, y0), (x0, y1), (x1, y1)].map(|(x, y)| (a * x + c * y + e, b * x + d * y + f));
+    let extent = |v: [f64; 4]| v.into_iter().fold(f64::MIN, f64::max) - v.into_iter().fold(f64::MAX, f64::min);
+    extent(corners.map(|p| p.0)) >= 1e-9 && extent(corners.map(|p| p.1)) >= 1e-9
 }
 
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
@@ -400,8 +404,11 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
             // file gives it, its appearance or none, which other viewers then draw from `/V`. A
             // Format or Keystroke script it didn't reach would show the value unformatted: a widget
             // with an appearance keeps it, and one with none, or none that can be placed, is drawn
-            // from the value read, so it shows something.
-            FieldKind::Text | FieldKind::Combo | FieldKind::List if f.unread.value || (f.unread.format && has_normal_appearance(doc, w)) => {
+            // from the value read, so it shows something. A password field is always drawn: it shows
+            // only `*`, and the appearance it had before it became one shows the value.
+            FieldKind::Text | FieldKind::Combo | FieldKind::List
+                if f.unread.value || (f.unread.format && !f.has(crate::flags::PASSWORD) && has_normal_appearance(doc, w)) =>
+            {
                 continue;
             }
             FieldKind::Text | FieldKind::Combo | FieldKind::List => {
