@@ -436,6 +436,8 @@ pub struct Outcome {
     /// The messages the script showed, in order.
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
+    /// Discard earlier console output before showing these lines, even when there are none.
+    pub console_cleared: bool,
     pub requests: Vec<Request>,
     /// The script's error (syntax error, exception, or a limit reached), if it failed.
     pub error: Option<String>,

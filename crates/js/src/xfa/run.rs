@@ -175,6 +175,7 @@ pub(crate) fn run_here(
         out.notes = h.notes();
         out.effects = h.effects;
         out.console = h.console;
+        out.console_cleared = h.console_cleared;
         out.messages = h.messages;
     }
     clip_result(&mut out);

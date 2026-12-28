@@ -1196,6 +1196,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
         self.clock.extend(o.waited);
         self.run.answers.used = used.saturating_add(o.messages);
+        if o.console_cleared {
+            self.run.out.clear_console();
+        }
         self.console(o.console.iter().cloned());
         for n in &o.notes {
             self.error(format!("{} ({}): {n}", ev.som, ev.activity));

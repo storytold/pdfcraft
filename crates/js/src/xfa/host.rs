@@ -84,6 +84,7 @@ pub(crate) struct XHost {
     pub(crate) nodes: Vec<HNode>,
     pub(crate) effects: Vec<XfaEffect>,
     pub(crate) console: Vec<String>,
+    pub(crate) console_cleared: bool,
     pub(crate) doc: XfaDoc,
     pub(super) added: usize,
     /// Index of `this`.
@@ -142,6 +143,7 @@ impl XHost {
             nodes,
             effects: Vec::new(),
             console: Vec::new(),
+            console_cleared: false,
             doc: doc.clone(),
             added: 0,
             current,

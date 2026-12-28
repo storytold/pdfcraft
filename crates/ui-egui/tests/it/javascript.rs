@@ -920,3 +920,23 @@ fn clicking_duplicate_image_buttons_imports_only_into_the_clicked_field() {
     std::fs::remove_file(path).unwrap();
     std::fs::remove_dir(dir).unwrap();
 }
+
+#[test]
+fn console_clear_discards_old_output_and_keeps_later_lines_and_results() {
+    let mut h = harness();
+    assert!(h.execute("tools.js_console"));
+    h.run_steps(2);
+    for script in ["console.println('old')", "console.println('discard'); console.clear(); console.println('new'); 6 * 7"] {
+        h.state_mut().js_console.input = script.into();
+        h.run_steps(2);
+        h.get_by_label("Run").click();
+        h.run_steps(2);
+    }
+    assert_eq!(h.state().js_console.log, ["new", "42"]);
+    h.state_mut().js_console.input = "console.clear()".into();
+    h.run_steps(2);
+    h.get_by_label("Run").click();
+    h.run_steps(2);
+    assert!(h.state().js_console.log.is_empty());
+    h.get_by_label("Output appears here.");
+}

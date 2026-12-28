@@ -143,6 +143,8 @@ pub enum XfaEffect {
 pub struct XfaOutcome {
     pub effects: Vec<XfaEffect>,
     pub console: Vec<String>,
+    /// Discard earlier console output before showing these lines, even when there are none.
+    pub console_cleared: bool,
     /// The script's error, if it failed.
     pub error: Option<String>,
     /// The script's completion value (a calculate script's result; a validate script's verdict).

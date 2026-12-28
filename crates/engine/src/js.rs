@@ -108,6 +108,8 @@ pub struct JsOutput {
     /// The messages scripts showed, in order, with their titles, icons and buttons.
     pub alerts: Vec<Message>,
     pub console: Vec<String>,
+    /// Discard earlier console output before showing these lines, even when there are none.
+    pub console_cleared: bool,
     pub requests: Vec<Request>,
     /// Script errors (as Acrobat's console shows them).
     pub errors: Vec<String>,
@@ -129,7 +131,13 @@ pub const MAX_ALERTS: usize = 1_000;
 impl JsOutput {
     /// Whether scripts produced nothing: no alerts, console lines, requests or errors.
     pub fn is_empty(&self) -> bool {
-        self.alerts.is_empty() && self.console.is_empty() && self.requests.is_empty() && self.errors.is_empty()
+        self.alerts.is_empty() && !self.console_cleared && self.console.is_empty() && self.requests.is_empty() && self.errors.is_empty()
+    }
+
+    /// A clear replaces the console history, leaving alerts, requests and diagnostics intact.
+    pub fn clear_console(&mut self) {
+        self.console.clear();
+        self.console_cleared = true;
     }
 
     /// Adds `lines` to the console within [`MAX_CONSOLE_LINES`] and [`MAX_CONSOLE_BYTES`]; what
@@ -167,6 +175,9 @@ impl JsOutput {
     /// file, which is noted on the console and dropped.
     pub(crate) fn absorb(&mut self, o: &Outcome) {
         self.alert(o.alerts.iter().cloned());
+        if o.console_cleared {
+            self.clear_console();
+        }
         self.say(o.console.iter().cloned());
         // A field's own scripts (keystroke, format, validate, calculate) run unasked: only a
         // button's or the console's may print, show or hide a side panel, open Save As, or open
@@ -207,6 +218,9 @@ impl JsOutput {
     /// Adds what other scripts produced, telling a document script's error once.
     pub fn append(&mut self, other: JsOutput) {
         self.alert(other.alerts);
+        if other.console_cleared {
+            self.clear_console();
+        }
         self.say(other.console);
         self.requests.extend(other.requests);
         // As in `absorb`: a document script's error, already reported, is not repeated; a field
@@ -230,6 +244,7 @@ impl JsOutput {
         JsOutput {
             alerts: std::mem::take(&mut self.alerts),
             console: std::mem::take(&mut self.console),
+            console_cleared: std::mem::take(&mut self.console_cleared),
             requests: std::mem::take(&mut self.requests),
             errors: std::mem::take(&mut self.errors),
             doc_errors: Vec::new(),
@@ -241,6 +256,7 @@ impl JsOutput {
         let own = self.set_aside();
         self.alerts = waiting.alerts;
         self.console = waiting.console;
+        self.console_cleared = waiting.console_cleared;
         self.requests = waiting.requests;
         self.errors = waiting.errors;
         own
@@ -1051,6 +1067,7 @@ impl Session {
                 out.append(JsOutput {
                     alerts: o.alerts,
                     console: o.console,
+                    console_cleared: o.console_cleared,
                     requests: o.requests,
                     errors: o.error.into_iter().chain(o.doc_errors.iter().cloned()).collect(),
                     doc_errors: o.doc_errors,
@@ -1777,7 +1794,15 @@ fn xfa_click_som(doc: &crate::Document, cos: &pdfcraft_cos::Document, target: Op
 
 /// What an XFA button click did, as a button script's outcome.
 fn xfa_click_outcome(out: JsOutput) -> Outcome {
-    Outcome { rc: true, alerts: out.alerts, console: out.console, requests: out.requests, error: out.errors.first().cloned(), ..Default::default() }
+    Outcome {
+        rc: true,
+        alerts: out.alerts,
+        console: out.console,
+        console_cleared: out.console_cleared,
+        requests: out.requests,
+        error: out.errors.first().cloned(),
+        ..Default::default()
+    }
 }
 
 /// Stack for the thread an XFA button click runs on in the app: it lays the form out again, as
