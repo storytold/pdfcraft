@@ -731,7 +731,7 @@ impl PdfCraftApp {
                 // edit that ran since makes those indices stale, so the ask is dropped rather
                 // than shown, and never names the newer document.
                 if self.views.get(i).and_then(|v| self.session.get(v.id)).is_some_and(|d| d.edit_generation() == generation) {
-                    self.request_delete_pages(i, pages);
+                    self.request_delete_pages(ctx, i, pages);
                 }
             }
             Some(crate::canvas::ViewAction::CameraNext(command)) => {
@@ -907,10 +907,9 @@ impl PdfCraftApp {
         }
     }
 
-    /// Ask before deleting `pages` (0-based) of the document in view `index` via a page's
-    /// right-click menu: the confirmation dialog queues the edit when confirmed. A deletion
-    /// that would leave the document without a page is refused silently.
-    pub fn request_delete_pages(&mut self, index: usize, pages: Vec<usize>) {
+    /// Delete `pages` (0-based) of the document in view `index`, asking first unless the user
+    /// opted out in Preferences. A deletion that would leave no page is refused silently.
+    pub fn request_delete_pages(&mut self, ctx: &egui::Context, index: usize, pages: Vec<usize>) {
         let Some(id) = self.views.get(index).map(|v| v.id) else { return };
         let Some(doc) = self.session.get(id) else { return };
         let mut pages = pages;
@@ -920,7 +919,11 @@ impl PdfCraftApp {
             return;
         }
         self.delete_pages_draft = Some(crate::DeletePagesDraft { doc: id, generation: doc.edit_generation(), pages: pages.clone() });
-        self.ask_delete_pages(&pages);
+        if self.confirm_page_deletion {
+            self.ask_delete_pages(&pages);
+        } else {
+            self.confirm_delete_pages(ctx);
+        }
     }
 
     /// The confirmation's Delete: queue the deletion the draft holds. A document changed since

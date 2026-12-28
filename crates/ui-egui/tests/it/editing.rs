@@ -9001,6 +9001,52 @@ fn cancel_in_the_pages_delete_ask_deletes_nothing() {
     assert_eq!(page_texts(h.state()).len(), 5);
 }
 
+/// #11337: the preference skips only the ask, not the deletion guards or selection cleanup.
+#[test]
+fn page_deletion_confirmation_can_be_disabled_and_restored() {
+    let mut h = pages_panel(5);
+    assert!(h.state().confirm_page_deletion, "confirmation is on by default");
+    assert!(h.execute("app.preferences"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
+    h.run_steps(2);
+    assert!(!h.state().confirm_page_deletion);
+
+    // The setting survives a new app instance and the normal Delete command no longer asks.
+    let saved = h.state().settings_snapshot();
+    let mut h = pages_panel(5);
+    h.state_mut().apply_settings(&saved);
+    h.state_mut().views[0].select_pages(&[0, 2]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(!crate::support::dialog_open(&h));
+    assert_eq!(page_texts(h.state()), ["Page 2", "Page 4", "Page 5"]);
+    assert!(h.state().views[0].selected.items.is_empty());
+    let ctx = h.ctx.clone();
+    h.state_mut().request_delete_pages(&ctx, 0, vec![0, 1, 2]);
+    assert_eq!(page_texts(h.state()).len(), 3, "cannot delete every page even with the ask disabled");
+
+    // Re-enable the same preference and the usual confirmation returns.
+    assert!(h.execute("app.preferences"));
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").scroll_to_me();
+    h.run_steps(4);
+    h.get_by_role_and_label(Role::CheckBox, "Confirm before deleting pages").click();
+    h.run_steps(2);
+    assert!(h.state().confirm_page_deletion);
+    h.key_press(Key::Escape);
+    h.run_steps(2);
+    h.state_mut().views[0].select_pages(&[0]);
+    h.run_steps(2);
+    assert!(h.execute("page.delete"));
+    h.run_steps(3);
+    assert!(crate::support::dialog_open(&h));
+    assert_eq!(page_texts(h.state()).len(), 3, "waits for confirmation again");
+}
+
 /// Dismissing the pages delete ask (Escape) deletes nothing and drops the ask with it.
 #[test]
 fn dismissing_the_pages_delete_ask_deletes_nothing() {
@@ -9056,7 +9102,7 @@ fn shift_click_anchor_resets_after_page_deletion() {
     assert_eq!(h.state().views[0].selected.items, vec![1, 2]);
 
     // Request deletion of pages 1 and 2, then confirm.
-    h.state_mut().request_delete_pages(0, vec![1, 2]);
+    h.state_mut().request_delete_pages(&ctx, 0, vec![1, 2]);
     h.state_mut().confirm_delete_pages(&ctx);
     h.run_steps(3);
 
@@ -9096,7 +9142,7 @@ fn preserve_current_page_when_deletion_fails() {
     h.state_mut().views[0].view.current = 1;
 
     // Request deleting Page 2 and confirm.
-    h.state_mut().request_delete_pages(0, vec![1]);
+    h.state_mut().request_delete_pages(&ctx, 0, vec![1]);
     h.state_mut().confirm_delete_pages(&ctx);
     h.run_steps(3);
 

@@ -149,6 +149,7 @@ impl PdfCraftApp {
             update_check_at_start: Some(self.update_check_at_start),
             last_update_prompt_day: self.last_update_prompt_day,
             show_secured_notice: Some(self.show_secured_notice),
+            confirm_page_deletion: Some(self.confirm_page_deletion),
             show_signature_badges: Some(self.show_signature_badges),
             text_links: Some(self.text_links),
             selection_footer_percent: Some(self.selection_footer_percent),
@@ -376,6 +377,9 @@ impl PdfCraftApp {
         }
         if let Some(on) = s.show_secured_notice {
             self.show_secured_notice = on;
+        }
+        if let Some(on) = s.confirm_page_deletion {
+            self.confirm_page_deletion = on;
         }
         if let Some(on) = s.show_signature_badges {
             self.show_signature_badges = on;
