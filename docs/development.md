@@ -227,10 +227,11 @@ eframe's OpenGL renderer, then wgpu with software adapters (Windows' WARP) allow
 fine but draws and presents every frame on the processor, so a machine whose GPU has only an
 OpenGL driver is faster on OpenGL; a machine with no GPU at all still ends on WARP. eframe panics
 rather than returns an error when it finds no OpenGL configuration to use (`expect` in
-eframe's `glow_integration.rs`, seen when only Windows' generic OpenGL 1.1 exists); the panic is caught around that step and counts as OpenGL not starting.
+eframe's `glow_integration.rs`, expected when only Windows' generic OpenGL 1.1 exists); the panic is caught around that step and counts as OpenGL not starting.
 In the Windows order only, it is logged as an `internal error` line first, followed by a `warn` line that says the next step.
 `WGPU_POWER_PREF` hands the adapter choice to wgpu, so software adapters are not left out of
-the first step then, and OpenGL is tried only if wgpu fails.
+the first step then, and OpenGL is tried only if wgpu fails. `WGPU_BACKEND` doesn't change the order:
+with `dx12` and no hardware adapter, OpenGL still comes before WARP.
 
 `PDFCRAFT_RENDER_THREADS` (1 to 7) sets how many page renders run at once. Unset, it is 1 on a machine
 with up to four logical processors, else all but one, at most 7.
