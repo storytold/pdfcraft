@@ -2,77 +2,58 @@
 
 use std::borrow::Cow;
 
-fn rest(content: &[u8], from: usize) -> &[u8] {
-    content.get(from..).unwrap_or_default()
+use pdfcraft_cos::{Lexer, Object};
+
+/// Whether `size Tf` comes next, which makes the name before it a font.
+fn selects_font(lexer: &mut Lexer) -> bool {
+    lexer.skip_ws();
+    let size = lexer.token();
+    let is_number = !size.is_empty() && size.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+'));
+    lexer.skip_ws();
+    is_number && lexer.token() == b"Tf"
 }
 
-/// Whether what follows a name is `size Tf`, which makes the name a font. Only the next 400 bytes
-/// are read (the longest size a formatter writes fits), so content with many names scans quickly.
-fn selects_font(after: &[u8]) -> bool {
-    let after = after.get(..400).unwrap_or(after);
-    let mut tokens = after.split(|b| b.is_ascii_whitespace() || *b == 0).filter(|t| !t.is_empty());
-    let size = tokens.next().is_some_and(|t| t.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+')));
-    let ends = |b: u8| matches!(b, b'(' | b'<' | b'[' | b'/' | b'%');
-    size && tokens.next().and_then(|t| t.strip_prefix(b"Tf")).is_some_and(|t| t.first().is_none_or(|&b| ends(b)))
-}
-
-/// Call `found(start, end)` for every font `content` selects with `Tf`: `content[start..end]` is
-/// the slash and the name. Names inside strings, hex strings and comments are skipped. The data
-/// of an inline image is not, so `content` must hold none.
-fn for_each_font(content: &[u8], mut found: impl FnMut(usize, usize)) {
-    let is_delimiter = |b: u8| b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | 0);
-    let mut i = 0;
-    while let Some(&b) = content.get(i) {
+/// Call `found(start, end, name)` for every font `content` selects with `Tf`: `content[start..end]`
+/// is the slash and the name as written, `name` what it means once its `#xx` escapes are read.
+/// Names inside strings, hex strings and comments are skipped. The data of an inline image is
+/// not, so `content` must hold none.
+fn for_each_font(content: &[u8], mut found: impl FnMut(usize, usize, &[u8])) {
+    let mut lexer = Lexer::new(content, 0);
+    loop {
+        lexer.skip_ws();
+        let start = lexer.pos;
+        let Some(&b) = content.get(start) else { return };
+        let dictionary = b == b'<' && content.get(start.saturating_add(1)) == Some(&b'<');
         match b {
-            b'%' => i = rest(content, i).iter().position(|&c| c == b'\n' || c == b'\r').map_or(content.len(), |n| i.saturating_add(n)),
-            b'(' => {
-                let mut depth = 0usize;
-                while let Some(&c) = content.get(i) {
-                    i = i.saturating_add(1);
-                    match c {
-                        b'\\' => i = i.saturating_add(1),
-                        b'(' => depth = depth.saturating_add(1),
-                        b')' => {
-                            depth = depth.saturating_sub(1);
-                            if depth == 0 {
-                                break;
-                            }
-                        }
-                        _ => {}
-                    }
-                }
-            }
-            b'<' if content.get(i.saturating_add(1)) == Some(&b'<') => i = i.saturating_add(2),
-            b'<' if content.get(i.saturating_add(1)) != Some(&b'<') => {
-                i = rest(content, i).iter().position(|&c| c == b'>').map_or(content.len(), |n| i.saturating_add(n).saturating_add(1));
-            }
             b'/' => {
-                let end = rest(content, i.saturating_add(1))
-                    .iter()
-                    .position(|&c| is_delimiter(c))
-                    .map_or(content.len(), |n| i.saturating_add(1).saturating_add(n));
-                if selects_font(rest(content, end)) {
-                    found(i, end);
+                if let Ok(Object::Name(name)) = lexer.object() {
+                    let end = lexer.pos;
+                    if selects_font(&mut lexer) {
+                        found(start, end, &name);
+                    }
+                    lexer.pos = end;
                 }
-                i = end;
             }
-            _ => i = i.saturating_add(1),
+            b'<' if dictionary => lexer.pos = start.saturating_add(2),
+            // A string that doesn't parse is read as far as it goes.
+            b'(' | b'<' => drop(lexer.object()),
+            _ => drop(lexer.token()),
         }
+        lexer.pos = lexer.pos.max(start.saturating_add(1));
     }
 }
 
 /// Whether `content` selects the font `name` (without its slash).
 pub(crate) fn uses_font(content: &[u8], name: &[u8]) -> bool {
     let mut used = false;
-    for_each_font(content, |start, end| used |= content.get(start.saturating_add(1)..end) == Some(name));
+    for_each_font(content, |_, _, selected| used |= selected == name);
     used
 }
 
 /// `content` with each font `from` (without its slash) of `renames` selected as `to`.
 pub(crate) fn rename_fonts<'a>(content: &'a [u8], renames: &[(&[u8], &[u8])]) -> Cow<'a, [u8]> {
     let mut spans: Vec<(usize, usize, &[u8])> = Vec::new();
-    for_each_font(content, |start, end| {
-        let name = content.get(start.saturating_add(1)..end).unwrap_or_default();
+    for_each_font(content, |start, end, name| {
         if let Some((_, to)) = renames.iter().find(|(from, _)| *from == name) {
             spans.push((start, end, to));
         }
@@ -113,7 +94,11 @@ mod tests {
     }
 
     #[test]
-    fn a_font_with_a_huge_size_is_found() {
+    fn a_font_is_found_however_its_operands_are_written() {
+        assert_eq!(renamed("/PC#48elv 9 Tf"), "/PCHelv_1 9 Tf");
+        assert_eq!(renamed("/PCHelv 9% size\nTf"), "/PCHelv_1 9% size\nTf");
+        assert_eq!(renamed("/PCHelv% /PCHelv 1 Tf\n9 Tf"), "/PCHelv_1% /PCHelv 1 Tf\n9 Tf");
+        assert!(uses_font(format!("/PCHelv{}9 Tf", " ".repeat(5000)).as_bytes(), b"PCHelv"));
         assert!(uses_font(format!("/PCHelv {:.4} Tf", f64::MAX).as_bytes(), b"PCHelv"));
     }
 
