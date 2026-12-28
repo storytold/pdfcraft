@@ -1,6 +1,7 @@
 use super::{
     Arc, DocId, Document, EditError, Keys, OpenError, RecoverySnapshot, RenderPool, SaveOptions, Session, SignOptions, StatusCaptions, TrustStore,
-    display_bytes, display_config, editor_signatures, guard, render_threads, writable, write_full, write_incremental, xfa_sync_datasets,
+    check_reopens, display_bytes, display_config, editor_signatures, guard, render_threads, writable, write_full, write_incremental,
+    xfa_sync_datasets,
 };
 
 impl Session {
@@ -57,8 +58,7 @@ impl Session {
     pub fn check_save(&self, id: DocId, bytes: &Arc<Vec<u8>>) -> Result<(), EditError> {
         let doc = self.get(id).ok_or(EditError::NoDocument)?;
         let Some(editor) = doc.editor.as_ref() else { return Ok(()) };
-        pdfcraft_cos::Document::open_with_password(bytes.clone(), editor.keys.reopen.as_deref()).map_err(|e| EditError::Reopen(e.to_string()))?;
-        pdfcraft_render::check_pages(bytes.clone(), doc.password.as_deref(), doc.info.pages.len()).map_err(|e| EditError::Reopen(e.to_string()))
+        check_reopens(bytes, editor.keys.reopen.as_deref(), doc.password.as_deref(), Some(doc.info.pages.len()))
     }
 
     /// Record a successful save of `bytes` (to `path`, if any): rebase editing on the saved file
@@ -101,7 +101,9 @@ impl Session {
                     }
                 }
             }
+            editor.file = bytes.clone();
             editor.saved = bytes;
+            editor.saved_redaction_lineage = editor.redaction_lineage.clone();
             editor.saved_keys = keys;
             editor.unsaved_file = false;
             // The saved file holds what opening appended: from now on it is the file.
@@ -142,7 +144,7 @@ impl Session {
         reopen_as_owner(&editor.cos, &mut editor.keys);
         // Other states with the same restricted access are unlocked too; states opened with
         // other passwords (protection changed and saved since) stay as they are.
-        for (_, cos, keys, _) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
+        for (_, cos, keys, ..) in editor.undo.iter_mut().chain(editor.redo.iter_mut()) {
             if cos.permissions().is_some_and(|p| !p.owner) && cos.unlock(password).is_ok() {
                 reopen_as_owner(cos, keys);
             }
@@ -168,6 +170,7 @@ impl Session {
             .ok_or_else(|| EditError::Reopen("the saved file can't be opened".into()))?;
         editor.cos = cos;
         editor.keys = keys;
+        editor.redaction_lineage = editor.saved_redaction_lineage.clone();
         editor.undo.clear();
         editor.redo.clear();
         Self::adopt_keys(doc);
@@ -197,7 +200,8 @@ impl Session {
         if doc.js_runtime.lock().map_err(|_| OpenError::Invalid("script runtime unavailable".into()))?.is_executing() {
             return Err(OpenError::Invalid("a script is still running in this document; retry the reload once it finishes".into()));
         }
-        let (name, path, generation, content_generation) = (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation);
+        let (name, path, generation, content_generation, reload_generation) =
+            (doc.name.clone(), doc.path.clone(), doc.generation, doc.content_generation, doc.reload_generation);
         let password = doc.editor.as_ref().and_then(|e| e.keys.reopen.clone()).or_else(|| doc.password.clone());
         let new_id = self.open(name, path, bytes, password.as_deref())?;
         let at = self.docs.iter().position(|d| d.id == new_id).ok_or_else(|| OpenError::Invalid("the new version was not kept".into()))?;
@@ -215,6 +219,7 @@ impl Session {
         // Caches keyed by the edit generation (edit lines, images, measurements) must see a new one.
         doc.generation = generation + 1;
         doc.content_generation = content_generation + 1;
+        doc.reload_generation = reload_generation + 1;
         // `open` pushed the new version last, so the old one is still at `old`.
         *self.docs.get_mut(old).ok_or_else(|| OpenError::Invalid("the document is not open".into()))? = doc;
         Ok(())
@@ -445,6 +450,8 @@ impl Session {
     pub fn mark_signed(&mut self, id: DocId, bytes: Arc<Vec<u8>>, path: Option<String>) -> Result<(), EditError> {
         self.mark_saved(id, bytes, path)?;
         let doc = self.doc_mut(id)?;
+        // A signature fixes the pages: a recognition that started before it must not add its words after it.
+        doc.content_generation += 1;
         if let Some(e) = doc.editor.as_mut() {
             e.undo.clear();
             e.redo.clear();

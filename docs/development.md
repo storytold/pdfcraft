@@ -3,6 +3,52 @@
 Working instructions for agents and contributors are in `AGENTS.md` and `CLAUDE.md`. This page
 collects what the desktop app reads from its environment and where it writes its diagnostics.
 
+## Development profile
+
+Ordinary `cargo build`, `cargo run` and `cargo test` compile PdfCraft's own crates at
+`opt-level = 0`, so they build faster, and dependencies at `opt-level = 2`. The release profile is
+separate and unaffected.
+
+The cost is run time: page rendering, layout and text editing are in PdfCraft's own crates, so a
+debug build of the desktop app and the tests run slower than at `opt-level = 1`. To use the app, or
+to judge its speed, run `cargo run --release -p pdfcraft`. To build all of PdfCraft's crates at
+`opt-level = 1` without editing `Cargo.toml`, set `CARGO_PROFILE_DEV_OPT_LEVEL=1`.
+
+Four crates stay at `opt-level = 1`, each through its own `[profile.dev.package.<crate>]` entry:
+
+| Crate | Why |
+|---|---|
+| `pdfcraft-js` | Scripts run on threads with a fixed stack, which unoptimised code overflows |
+| `pdfcraft-organize` | Its deep-recursion import tests run on a 512 KiB stack, which unoptimised code overflows |
+| `pdfcraft-fonts` | Two hostile-input tests of `pdfcraft-edit` exceed their 30 s limit without it |
+| `pdfcraft-edit` | One of those two tests can still exceed the limit with `pdfcraft-fonts` alone; a borderline case |
+
+The last two were measured in December 2026 on a shared Linux machine (Xeon Gold 6152, 11 build jobs,
+11 test threads, Rust 1.100) with `cargo test -p pdfcraft-fonts -p pdfcraft-edit`. Each of three rounds
+built every arm with dependencies already compiled and PdfCraft's crates cleaned. Times are medians:
+
+| Crates at `opt-level = 1` | Test build, wall | Test build, CPU | Test run, wall | Rounds that passed |
+|---|---|---|---|---|
+| Neither | 46 s | 124 s | 47 s | 0 of 3 |
+| `pdfcraft-fonts` | 43 s | 191 s | 35 s | 2 of 3 |
+| Both | 88 s | 421 s | 40 s | 3 of 3 |
+
+The tests that failed are `form_xobjects_that_fan_out_stop_at_the_visit_budget` and
+`forms_that_fan_out_a_hundred_ways_stop_quickly_and_say_so`. The machine was busy with other work, which
+moves the wall times, so the two tests were also run with all the arms started together, six times:
+without the `pdfcraft-fonts` entry the first took 3.9 to 4.9 times the CPU time, and without the
+`pdfcraft-edit` entry 1.2 to 1.35 times. The second test is close to its limit even with both
+entries: under that load it failed five of the six runs.
+
+To repeat the comparison, override an entry on the command line; `0` is the level without it:
+
+```sh
+cargo clean --workspace
+cargo test -p pdfcraft-fonts -p pdfcraft-edit --no-fail-fast \
+  --config 'profile.dev.package.pdfcraft-fonts.opt-level=0' \
+  --config 'profile.dev.package.pdfcraft-edit.opt-level=0'
+```
+
 ## Low-disk Cargo profile
 
 When local build storage is constrained, select the opt-in `low-disk` profile explicitly:
@@ -106,6 +152,56 @@ startup `renderer:` line, which records the wgpu adapter, device type, backend a
 limit, or the OpenGL renderer. Also look for the `drawing it at … and scaling it up` warning: it
 means PdfCraft hit the surface-size safety fallback and rendered below the physical window size, so
 softness is expected.
+
+## macOS warns about a downloaded PDF
+
+First check which item the alert names. If it names **PdfCraft.app**, check where you
+obtained the app and whether it opens on its own. If it names **the PDF**, macOS can
+stop the Finder request before PdfCraft receives an open-documents event. In that case
+there may be no corresponding entry in `pdfcraft.log`.
+
+For a reproducible report, use a harmless PDF you created yourself. Keep the local
+original and download a copy through the same browser or mail app that showed the problem.
+Leave the default viewer and security settings unchanged.
+
+1. Before opening the download, check it in Terminal if you want to record whether it
+   has a quarantine attribute. Paste this function into Terminal once. It takes the
+   file as an argument, so the path is never part of the shell code. This prints only
+   the result, without the download source or file name.
+
+   ```sh
+   check_quarantine() {
+       if attributes=$(xattr "$1" 2>/dev/null); then
+           if printf '%s\n' "$attributes" | grep -Fxq com.apple.quarantine; then
+               echo "Quarantine attribute present"
+           else
+               echo "No quarantine attribute listed"
+           fi
+       else
+           echo "Could not read attributes"
+       fi
+   }
+   ```
+
+   Then type `check_quarantine` followed by a space, and drag the PDF from Finder onto
+   the Terminal window. Terminal inserts the path already escaped for the shell, so it
+   reaches the function as one argument. Check that the line shows the path you expect
+   before pressing Return. Do not type or paste the path yourself, and skip this check
+   for a file whose name you did not choose.
+
+2. Compare double-clicking the local original and the download in Finder. Record the
+   app that opens each file (**Get Info → Open with** shows it; one file can differ from
+   another), whether PdfCraft was already running, and whether a tab appeared. If that
+   app is not PdfCraft, also try **Open With → PdfCraft** from the file’s context menu,
+   without changing its default.
+3. If the warning affected the download, cancel it. For the known test document, try a
+   fresh download through **File → Open** in PdfCraft. Opening a file can change its
+   quarantine state, so record the order of the checks.
+
+Include the macOS and PdfCraft versions, download method, attribute result and the outcome
+of each step in the report. Leave out personal documents, file paths and download URLs.
+The presence of the attribute alone does not establish why macOS showed the warning.
+If you are unsure about a document’s origin, leave it closed.
 
 ## Renderer fallback
 
