@@ -380,6 +380,17 @@ impl Watermark {
             None => self.text.trim().lines().find_map(crate::mark_font::first_undrawable),
         }
     }
+
+    /// The point size [`add_watermark`] draws the text at on a page shown `page` points wide and
+    /// high: `font_size`, or for 0 the one that makes the widest line half the page's diagonal.
+    /// The dialog's preview asks too, so it shows the size the saved page has.
+    pub fn size_on(&self, page: (f64, f64)) -> f64 {
+        if self.font_size > 0.0 {
+            return self.font_size;
+        }
+        let widest = self.text.trim().lines().map(|l| crate::mark_font::width(l, 1.0)).fold(0.01, f64::max);
+        ((page.0 * page.0 + page.1 * page.1).sqrt() * 0.5 / widest).clamp(6.0, 300.0)
+    }
 }
 
 impl Default for Watermark {

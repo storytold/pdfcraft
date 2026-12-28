@@ -690,6 +690,25 @@ fn near(a: f32, b: f32, what: &str) {
     assert!((a - b).abs() < 1.0, "{what}: {a} against {b}");
 }
 
+/// A watermark that fits the page is half its diagonal wide in the saved file, and so it is in the
+/// preview, in letters of one byte or two and on several lines.
+#[test]
+fn the_preview_sizes_a_fitted_watermark_as_ok_draws_it() {
+    let mut h = harness();
+    for text in ["DRAFT", "ЧЕРНОВА", "ЧЕРНОВА\nЧЕРНОВА"] {
+        assert!(h.execute("edit.watermark"));
+        h.steps(2);
+        set_field(&mut h, MarkKind::Watermark, "wm.text", json!(text));
+        set_field(&mut h, MarkKind::Watermark, "wm.rotation", json!(0.0));
+        let Picture { rect: page, .. } = wait_for_preview(&mut h, "the page", |_| true);
+        let (_, mark) = painted(&h, text, page);
+        let part = mark.width() / page.size().length();
+        assert!((part - 0.5).abs() < 0.07, "{text:?} is {part} of the diagonal wide");
+        h.get_by_label("Cancel").click();
+        h.steps(2);
+    }
+}
+
 #[ignore = "known gap of the egui-to-craft port: see docs/port-known-gaps.md"]
 #[test]
 fn the_preview_shows_the_page_the_range_selects_under_the_marks() {

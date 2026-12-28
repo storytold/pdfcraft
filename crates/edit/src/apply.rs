@@ -492,12 +492,7 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
             place(doc, page, MarkKind::Watermark, content.into_bytes(), wm.behind)?;
             continue;
         }
-        let widest = drawn
-            .iter()
-            .map(|(l, e)| e.as_ref().map_or_else(|| thai_width(l, 1.0, helvetica_width), |(_, advance)| *advance))
-            .fold(0.0, f64::max)
-            .max(0.01);
-        let size = if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * 0.5 / widest).clamp(6.0, 300.0) };
+        let size = wm.size_on((w, h));
         let (s, c) = wm.rotation.to_radians().sin_cos();
         let (cx, cy) = (w / 2.0 + wm.offset[0], h / 2.0 + wm.offset[1]);
         // As for headers: a name the page doesn't already draw another font by.

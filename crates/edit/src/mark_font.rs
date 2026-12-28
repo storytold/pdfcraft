@@ -35,6 +35,14 @@ fn drawn_as(c: char) -> char {
     }
 }
 
+/// The width of a watermark's `line` at `size` points, in the faces it is drawn in.
+pub(crate) fn width(line: &str, size: f64) -> f64 {
+    if wanted(line) {
+        return pdfcraft_fonts::inter_width(&line.chars().map(drawn_as).collect::<String>(), size);
+    }
+    pdfcraft_fonts::shaped_text::thai_width(line, size, pdfcraft_fonts::helvetica_width)
+}
+
 /// The first character of `line` that applying refuses: none when the standard faces draw all of
 /// it, otherwise the first one the bundled face can't draw either. A control character other
 /// than a tab (a lone `\r`) is refused. A line with Thai is drawn from the Thai face and the

@@ -1236,9 +1236,14 @@ fn file_layer(on_top: bool, behind: bool, sheet: impl FnOnce() -> Option<egui::T
 fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::TextureId>, file: Option<(Picture, Layer)>) -> SharedOverlay {
     let hf = d.hf.clone();
     let (bg_scale, bg_opacity) = (d.bg.scale, d.bg.opacity);
-    let (wm, fit, use_file) = (d.wm.clone(), d.fit, d.use_file);
+    let (mut wm, use_file) = (d.wm.clone(), d.use_file);
+    if d.fit {
+        wm.font_size = 0.0;
+    }
     let file_name = d.file.as_ref().map(|f| f.0.clone());
     let (page_w, page_h) = (size.0.max(1.0), size.1.max(1.0));
+    // The size OK draws the text at, measured once here.
+    let wm_size = wm.size_on((page_w, page_h)) as f32;
     Arc::new(move |cx: &ContentPainterCx<'_>, _: CanvasTransform, r: Rect| {
         let p = &cx.painter;
         let s = (f64::from(r.width()) / page_w) as f32;
@@ -1293,12 +1298,11 @@ fn overlay(kind: MarkKind, d: &MarksDraft, size: (f64, f64), over: Option<egui::
                 if text.is_empty() {
                     return;
                 }
-                let size = if fit {
-                    (r.width().hypot(r.height()) * 0.5 / (text.len().max(1) as f32 * 0.55)).clamp(6.0, 80.0)
-                } else {
-                    (wm.font_size as f32 * s).max(5.0)
-                };
-                let galley = p.layout_no_wrap(text.to_string(), egui::FontId::proportional(size), rgb32(wm.color).gamma_multiply(wm.opacity as f32));
+                let galley = p.layout_no_wrap(
+                    text.to_string(),
+                    egui::FontId::proportional((wm_size * s).max(5.0)),
+                    rgb32(wm.color).gamma_multiply(wm.opacity as f32),
+                );
                 let angle = -(wm.rotation as f32).to_radians();
                 let half = galley.size() / 2.0;
                 let (sn, cs) = angle.sin_cos();
