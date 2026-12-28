@@ -6,9 +6,8 @@ use super::*;
 const MAP: &str = "1 begincodespacerange <00> <FF> endcodespacerange 8 beginbfchar <20> <0020> <45> <0045> <4B> <004B> <50> <0050> <51> <0051> <5A> <005A> <61> <0061> <62> <0062> endbfchar";
 
 /// F1's `/Widths`: 500 for the characters of `shown`, 0 for the others, as in a subset.
-fn shown_widths(shown: &str) -> Vec<u8> {
-    let widths: Vec<&str> = (' '..='~').map(|c| if shown.contains(c) { "500" } else { "0" }).collect();
-    format!("[{}]", widths.join(" ")).into_bytes()
+fn shown_widths(shown: &str) -> Object {
+    Object::Array((' '..='~').map(|c| Object::Int(if shown.contains(c) { 500 } else { 0 })).collect())
 }
 
 /// Page 1 shows "KEEP ab" and, at y 150, "QZ" in F1, a subset with a ToUnicode map; the mark over
@@ -16,13 +15,15 @@ fn shown_widths(shown: &str) -> Vec<u8> {
 /// The catalog also holds `form`.
 fn two_pages(form: &str, page2: &[u8], res2: &str, extra: Vec<Vec<u8>>) -> Document {
     let page = |c: u32, res: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {c} 0 R /Resources << {res} >> >>");
+    let mut widths = Vec::new();
+    pdfcraft_cos::serialize(&shown_widths("KEEP abQZ"), &mut widths);
     let mut objs = vec![
         format!("<< /Type /Catalog /Pages 2 0 R {form} >>").into_bytes(),
         b"<< /Type /Pages /Kids [3 0 R 8 0 R] /Count 2 >>".to_vec(),
         page(4, "/Font << /F1 5 0 R >>").into_bytes(),
         stream("", b"BT /F1 10 Tf 20 250 Td (KEEP ab) Tj 0 -100 Td (QZ) Tj ET"),
         b"<< /Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding /WinAnsiEncoding /FirstChar 32 /LastChar 126 /Widths 6 0 R /ToUnicode 7 0 R >>".to_vec(),
-        shown_widths("KEEP abQZ"),
+        widths,
         stream("", MAP.as_bytes()),
         page(9, res2).into_bytes(),
         stream("", page2),
@@ -88,8 +89,7 @@ fn a_list_of_more_than_the_shown_characters_is_left_alone() {
     let whole_map = MAP.replace("8 beginbfchar", "9 beginbfchar <58> <0058>");
     for (widths, map) in [("KEEP abQZX", MAP), ("KEEP abQZ", whole_map.as_str())] {
         let mut doc = shows_z("");
-        let listed = pdf(vec![shown_widths(widths)]).get(ObjRef::new(1, 0));
-        doc.set(ObjRef::new(6, 0), (*listed).clone());
+        doc.set(ObjRef::new(6, 0), shown_widths(widths));
         doc.set(ObjRef::new(7, 0), pdfcraft_cos::Stream::flate(Default::default(), map.as_bytes()));
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         let (after, text) = lists(&doc);
