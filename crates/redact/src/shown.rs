@@ -31,7 +31,15 @@ pub(crate) fn clear_unshown(doc: &mut Document, pictures: &[ObjRef]) -> Result<(
     if left.is_empty() {
         return Ok(());
     }
-    let mut walk = Walk { doc, shown: HashSet::new(), seen: HashSet::new(), budget: DecodeBudget::page(), unread: None };
+    let mut walk = Walk {
+        doc,
+        shown: HashSet::new(),
+        seen: HashSet::new(),
+        budget: DecodeBudget::page(),
+        unread: None,
+        dependencies: HashSet::new(),
+        uncertain_paint: false,
+    };
     let pages = pdfcraft_model::pages(doc);
     for (index, page) in pages.iter().enumerate() {
         walk.page(index, page.obj, &page.dict);
@@ -44,7 +52,10 @@ pub(crate) fn clear_unshown(doc: &mut Document, pictures: &[ObjRef]) -> Result<(
             walk.page(0, page, dict);
         }
     }
-    let Walk { shown, unread, .. } = walk;
+    let Walk { shown, unread, uncertain_paint, .. } = walk;
+    if uncertain_paint {
+        return Err(refused("cleanup cannot establish effective paint use of selected resources; nothing was applied"));
+    }
     left.retain(|num, _| !shown.contains(num));
     if left.is_empty() {
         return Ok(());
@@ -59,6 +70,43 @@ pub(crate) fn clear_unshown(doc: &mut Document, pictures: &[ObjRef]) -> Result<(
             return Err(refused("the thumbnail of a redacted page is also used as something other than a picture"));
         }
         doc.set_existing(picture, Object::Null)?;
+    }
+    Ok(())
+}
+
+/// Check before shared dictionaries are pruned: a surviving appearance must not lose
+/// a dependency merely because selected page content stopped drawing it.
+pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<(), RedactError> {
+    if removed.is_empty() {
+        return Ok(());
+    }
+    let mut inventory = HashSet::new();
+    for reference in removed {
+        inventory.extend(whole_chain(doc, &Object::Ref(*reference))?.into_iter().map(|r| r.num));
+    }
+    let removed = inventory;
+    let mut walk = Walk {
+        doc,
+        shown: HashSet::new(),
+        seen: HashSet::new(),
+        budget: DecodeBudget::page(),
+        unread: None,
+        dependencies: HashSet::new(),
+        uncertain_paint: false,
+    };
+    for page in pdfcraft_model::pages(doc) {
+        walk.budget = DecodeBudget::page();
+        let res = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        walk.appearances(page.obj, &page.dict, &res);
+    }
+    if walk.uncertain_paint {
+        return Err(refused("cleanup cannot establish complete surviving appearance paint use; nothing was applied"));
+    }
+    if let Some(error) = walk.unread {
+        return Err(error);
+    }
+    if removed.iter().any(|r| walk.shown.contains(r) || walk.dependencies.contains(r)) {
+        return Err(refused("an image or form being removed is also used by a surviving annotation appearance; nothing was applied"));
     }
     Ok(())
 }
@@ -100,6 +148,8 @@ struct Walk<'a> {
     /// Why some of what the pages draw could not be followed. It matters only if a picture isn't
     /// found, so the walk goes on.
     unread: Option<RedactError>,
+    dependencies: HashSet<u32>,
+    uncertain_paint: bool,
 }
 
 impl Walk<'_> {
@@ -114,14 +164,18 @@ impl Walk<'_> {
             }
             Err(error) => self.unsure(error),
         }
+        self.appearances(page, dict, &res);
+    }
+
+    fn appearances(&mut self, page: ObjRef, dict: &Dict, res: &Dict) {
         for annot in annots_of(self.doc, dict) {
             for appearance in appearance_streams(self.doc, &annot) {
-                self.stream(&Object::Ref(appearance), page, &res, None, 0);
+                self.stream(&Object::Ref(appearance), page, res, None, 0);
             }
             // A button's icons, which a viewer builds its appearance from.
             let looks = self.doc.resolve(&annot).as_dict().and_then(|a| a.get(b"MK")).and_then(|mk| self.doc.resolve(mk).as_dict().cloned());
             for icon in looks.iter().flat_map(|mk| [mk.get(b"I"), mk.get(b"RI"), mk.get(b"IX")]).flatten() {
-                self.stream(icon, page, &res, None, 0);
+                self.stream(icon, page, res, None, 0);
             }
         }
     }
@@ -139,6 +193,7 @@ impl Walk<'_> {
     /// is read, through its own /Resources or else through `res`, which belong to `holder`.
     fn stream(&mut self, value: &Object, holder: ObjRef, res: &Dict, font: Font, depth: usize) {
         let Some(r) = self.target(value) else { return };
+        self.dependencies.insert(r.num);
         let object = self.doc.get(r);
         let Object::Stream(s) = &*object else { return };
         if is_image(self.doc, &s.dict) {
@@ -168,7 +223,13 @@ impl Walk<'_> {
         let alternates = dict.get(b"Alternates").map(|a| self.doc.resolve(a));
         let alternates = alternates.iter().filter_map(|a| a.as_array()).flatten().map(|a| self.doc.resolve(a));
         let alternates: Vec<Object> = alternates.filter_map(|a| a.as_dict().and_then(|a| a.get(b"Image").cloned())).collect();
-        for part in [b"SMask".as_slice(), b"Mask"].into_iter().filter_map(|key| dict.get(key)).chain(&alternates) {
+        // A stream SMask takes precedence even if its later decoding fails. Only a
+        // non-stream SMask falls through to Mask, matching the pinned renderer.
+        let effective = dict
+            .get(b"SMask")
+            .filter(|p| matches!(&*self.doc.resolve(p), Object::Stream(_)))
+            .or_else(|| dict.get(b"Mask").filter(|p| matches!(&*self.doc.resolve(p), Object::Stream(_))));
+        for part in effective.into_iter().chain(&alternates) {
             if let Some(part) = self.target(part) {
                 self.shown.insert(part.num);
             }
@@ -178,22 +239,54 @@ impl Walk<'_> {
     fn content(&mut self, data: &[u8], holder: ObjRef, res: &Dict, mut font: Font, depth: usize) {
         let entry = |doc: &Document, category: &[u8], name: Option<&[u8]>| res_dict(doc, res, category).get(name?).cloned();
         let mut saved = Vec::new();
+        let (mut mask, mut fill, mut stroke): (Option<Object>, Option<Object>, Option<Object>) = (None, None, None);
         // The codes each font shows here, read once the content is.
         let mut text: HashMap<ObjRef, HashSet<u8>> = HashMap::new();
         let mut ops = pdfcraft_content::ops(data);
         for op in ops.by_ref() {
             match op.op.as_slice() {
-                b"q" => saved.push(font),
-                b"Q" => font = saved.pop().unwrap_or(font),
-                b"Do" => match entry(self.doc, b"XObject", op.last_name()) {
-                    Some(drawn) => self.stream(&drawn, holder, res, font, depth),
-                    // A reader may look for it in the resources of whatever drew this.
-                    None if depth > 0 => self.unsure(refused("a form draws something its resources don't list")),
-                    None => {}
-                },
+                b"q" => {
+                    if saved.len() >= MAX_DEPTH {
+                        self.uncertain_paint = true;
+                        return;
+                    }
+                    saved.push((font, mask.clone(), fill.clone(), stroke.clone()));
+                }
+                b"Q" => {
+                    if let Some(state) = saved.pop() {
+                        (font, mask, fill, stroke) = state;
+                    } else {
+                        self.uncertain_paint = true;
+                    }
+                }
+                b"g" | b"rg" | b"k" | b"cs" => fill = None,
+                b"G" | b"RG" | b"K" | b"CS" => stroke = None,
+                b"f" | b"F" | b"f*" => self.paint(mask.as_ref(), fill.as_ref(), None, holder, res, depth),
+                b"S" | b"s" => self.paint(mask.as_ref(), None, stroke.as_ref(), holder, res, depth),
+                b"B" | b"B*" | b"b" | b"b*" => self.paint(mask.as_ref(), fill.as_ref(), stroke.as_ref(), holder, res, depth),
+                b"sh" => self.paint(mask.as_ref(), None, None, holder, res, depth),
+                b"BI" => {
+                    if mask.is_some() || fill.is_some() || stroke.is_some() {
+                        self.uncertain_paint = true;
+                    }
+                }
+                b"Do" => {
+                    if mask.is_some() || fill.is_some() || stroke.is_some() {
+                        self.uncertain_paint = true;
+                    }
+                    match entry(self.doc, b"XObject", op.last_name()) {
+                        Some(drawn) => self.stream(&drawn, holder, res, font, depth),
+                        // A reader may look for it in the resources of whatever drew this.
+                        None if depth > 0 => self.unsure(refused("a form draws something its resources don't list")),
+                        None => {}
+                    }
+                }
                 b"scn" | b"SCN" => {
-                    if let Some(pattern) = entry(self.doc, b"Pattern", op.last_name()) {
-                        self.stream(&pattern, holder, res, None, depth);
+                    let selected = entry(self.doc, b"Pattern", op.last_name());
+                    if op.is("scn") {
+                        fill = selected;
+                    } else {
+                        stroke = selected;
                     }
                 }
                 b"Tf" => font = entry(self.doc, b"Font", op.name_back(1)).and_then(|f| self.font(&f)),
@@ -202,12 +295,19 @@ impl Walk<'_> {
                     if let Some(set) = gs_font_object(self.doc, &state) {
                         font = self.font(&set);
                     }
-                    let mask = self.doc.resolve(&state).as_dict().and_then(|s| s.get(b"SMask")).map(|m| self.doc.resolve(m));
-                    if let Some(group) = mask.as_ref().and_then(|m| m.as_dict()).and_then(|m| m.get(b"G")) {
-                        self.stream(group, holder, res, None, depth);
+                    let state = self.doc.resolve(&state);
+                    if let Some(value) = state.as_dict().and_then(|s| s.get(b"SMask")) {
+                        let value = self.doc.resolve(value);
+                        mask = value.as_dict().and_then(|m| m.get(b"G")).cloned();
+                        if mask.is_none() && value.as_name() != Some(b"None") {
+                            self.uncertain_paint = true;
+                        }
                     }
                 }
                 b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    if mask.is_some() || fill.is_some() || stroke.is_some() {
+                        self.uncertain_paint = true;
+                    }
                     if let Some(font) = font {
                         text.entry(font).or_default().extend(codes(&op));
                     }
@@ -220,6 +320,14 @@ impl Walk<'_> {
         }
         for (font, codes) in text {
             self.glyphs(font, &codes, holder, res, depth);
+        }
+    }
+
+    /// Selection alone is not paint. Pattern cells retain the pinned renderer's
+    /// empty entry font; inherited-font compatibility is a separate disposition.
+    fn paint(&mut self, mask: Option<&Object>, fill: Option<&Object>, stroke: Option<&Object>, holder: ObjRef, res: &Dict, depth: usize) {
+        for program in [mask, fill, stroke].into_iter().flatten() {
+            self.stream(program, holder, res, None, depth);
         }
     }
 

@@ -5653,6 +5653,90 @@ fn a_thumbnail_listed_where_nothing_shows_it_leaves_the_file() {
 /// saved then is the document as it was, mark and thumbnail included. The same trouble with a
 /// thumbnail listed nowhere else, or shown for certain, is no reason to.
 #[test]
+fn thumbnail_cleanup_requires_effective_path_paint() {
+    // Original, benign synthetic vectors and samples; validate only the corrected output.
+    for (resource, content, kept) in [
+        ("mask", "/G gs 0 0 m", false),
+        ("mask", "/G gs 0 0 100 100 re f", true),
+        ("mask", "q /G gs Q 0 0 100 100 re f", false),
+        ("mask", "/G gs /Off gs 0 0 100 100 re f", false),
+        ("pattern", "/Pattern cs /P scn 0 0 m", false),
+        ("pattern", "/Pattern cs /P scn 0 0 100 100 re f", true),
+        ("pattern", "/Pattern cs /P scn 0 g 0 0 100 100 re f", false),
+    ] {
+        let (resources, program) = if resource == "mask" {
+            (
+                "/ExtGState << /G << /SMask << /S /Luminosity /G 10 0 R >> >> /Off << /SMask /None >> >>",
+                stream(&format!("{FORM} /Group << /S /Transparency /CS /DeviceGray >>"), DRAW_IT),
+            )
+        } else {
+            ("/Pattern << /P 10 0 R >>", stream(&format!("{CELL} {OWN}"), DRAW_IT))
+        };
+        let mut doc = listing("effective paint", ["", resources, "", content], vec![program]).document("");
+        let before = saved(&doc).1;
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, LISTED), kept, "{resource}: {content}");
+        assert!(before == saved(&doc).1, "unrelated rendering changed");
+    }
+}
+
+#[test]
+fn thumbnail_cleanup_honors_image_mask_precedence() {
+    for soft in ["11 0 R", "/None"] {
+        let mut doc = listing(
+            "mask precedence",
+            ["/Other 10 0 R", "", "", "q 100 0 0 100 0 0 cm /Other Do Q"],
+            vec![picture(&[0; 16], &format!("/SMask {soft} /Mask 9 0 R")), picture(&[255; 16], "")],
+        )
+        .document("");
+        let before = saved(&doc).1;
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, LISTED), soft == "/None");
+        assert!(before == saved(&doc).1);
+    }
+}
+
+#[test]
+fn thumbnail_cleanup_refuses_uncertain_paint_without_changing_document() {
+    let mut doc = listing(
+        "uncertain paint",
+        ["", "/ExtGState << /G << /SMask << /S /Luminosity /G 10 0 R >> >> >>", "", "/G gs /Im Do"],
+        vec![stream(&format!("{FORM} /Group << /S /Transparency /CS /DeviceGray >>"), DRAW_IT)],
+    )
+    .document("");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(matches!(apply(&mut doc, None), Err(RedactError::Refused(_))));
+    assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+}
+
+#[test]
+fn thumbnail_cleanup_preserves_a_shared_surviving_appearance() {
+    for shared in [false, true] {
+        let appearance = if shared { stream(FORM, DRAW_IT) } else { stream(&format!("{FORM} /Resources << /XObject << /Im 12 0 R >> >>"), DRAW_IT) };
+        let mut doc = listing(
+            "shared appearance",
+            ["", "", "/Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 100 100] /AP << /N 10 0 R >> >>]", "0 0 m"],
+            vec![appearance, stream("", DRAW_IT), picture(b"ANOTHER-PICTURE!", "")],
+        )
+        .document("");
+        let resources = pdfcraft_model::pages(&doc)[1].dict.get(b"Resources").unwrap().clone();
+        let page = pdfcraft_model::pages(&doc)[0].obj;
+        doc.update_dict(page, |p| p.set(b"Resources".to_vec(), resources)).unwrap();
+        set_contents(&mut doc, 0, 11);
+        mark(&mut doc, 0, &[[0.0, 0.0, 100.0, 100.0]], "");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        let look = saved(&doc).1;
+        let result = apply(&mut doc, None);
+        assert_eq!(result.is_err(), shared, "{result:?}");
+        if shared {
+            assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+        }
+        assert!(look == saved(&doc).1);
+    }
+}
+
+/// A pre-existing unreadable route is tolerated only when the picture is certainly shown.
+#[test]
 fn a_thumbnail_that_may_be_shown_refuses() {
     let broken = || stream(&format!("{FORM} /Filter /NoSuchFilter"), b"?");
     // Compressed, and cut before the end.
