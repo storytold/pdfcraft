@@ -902,12 +902,22 @@ fn walk(
     let options = d
         .get(b"Opt")
         .map(|o| doc.resolve(o))
-        .and_then(|o| o.as_array().cloned())
-        .unwrap_or_default()
-        .iter()
-        .filter_map(|o| match &*doc.resolve(o) {
-            Object::Array(pair) if pair.len() >= 2 => Some((text_of(&doc.resolve(&pair[0]))?, text_of(&doc.resolve(&pair[1]))?)),
-            other => text_of(other).map(|t| (t.clone(), t)),
+        .as_deref()
+        .and_then(Object::as_array)
+        .into_iter()
+        .flatten()
+        .filter_map(|o| {
+            let held = o.as_ref().map(|_| doc.resolve(o));
+            let value = held.as_deref().unwrap_or(o);
+            let mut part = |o: &Object| {
+                let resolved = o.as_ref().map(|_| doc.resolve(o));
+                seen.values.value(resolved.as_deref().unwrap_or(o))
+            };
+            match value {
+                Object::Array(pair) if pair.len() >= 2 => Some((part(&pair[0])?, part(&pair[1])?)),
+                // A single string is retained twice, for both export and display.
+                other => Some((part(other)?, part(other)?)),
+            }
         })
         .collect::<Vec<(String, String)>>();
     let mut value = values_of(doc, inh.v.as_ref(), &mut seen.values);

@@ -105,8 +105,18 @@ fn a_refused_script_does_not_match_an_empty_replacement() {
     d.set(b"JS".to_vec(), PdfString::literal(b"abc".to_vec()));
     let mut budget = crate::read::ScriptBudget::new(2);
     assert_eq!(read(&doc, &Object::Dict(d.clone()), &[], &mut budget), None);
+    assert!(matches!(listed_action(&doc, &Object::Dict(d.clone()), &[], &mut budget), Some(FieldAction::Other(_))));
     d.set(b"JS".to_vec(), PdfString::literal(Vec::new()));
     assert_eq!(read(&doc, &Object::Dict(d), &[], &mut budget), Some(FieldAction::JavaScript(String::new())));
+}
+
+// Preserve an unreadable JavaScript entry (and its /Next chain) when the
+// caller updates another trigger. Comparison for explicit edits still uses read.
+fn listed_action(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut crate::read::ScriptBudget) -> Option<FieldAction> {
+    read(doc, o, pages, scripts).or_else(|| {
+        (doc.resolve(o).as_dict()?.name(b"S") == Some(b"JavaScript"))
+            .then(|| FieldAction::Other("JavaScript unavailable (reading limit or unreadable script)".into()))
+    })
 }
 
 fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut crate::read::ScriptBudget) -> Option<FieldAction> {
@@ -171,7 +181,7 @@ pub fn field_actions(doc: &Document, name: &str) -> Result<Vec<(Trigger, FieldAc
             Some(k) => aa.get(k).cloned(),
         };
         // An action chain (/Next) counts as its first action here.
-        if let Some(a) = o.and_then(|o| read(doc, &o, &pages, &mut scripts)) {
+        if let Some(a) = o.and_then(|o| listed_action(doc, &o, &pages, &mut scripts)) {
             out.push((t, a));
         }
     }
