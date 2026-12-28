@@ -5663,6 +5663,7 @@ fn thumbnail_cleanup_requires_effective_path_paint() {
         ("pattern", "/Pattern cs /P scn 0 0 m", false),
         ("pattern", "/Pattern cs /P scn 0 0 100 100 re f", true),
         ("pattern", "/Pattern cs /P scn 0 g 0 0 100 100 re f", false),
+        ("pattern", "/Pattern cs /P scn 0 0 100 100 re S", false),
     ] {
         let (resources, program) = if resource == "mask" {
             (
@@ -5678,6 +5679,64 @@ fn thumbnail_cleanup_requires_effective_path_paint() {
         assert_eq!(saved_holds(&doc, LISTED), kept, "{resource}: {content}");
         assert!(before == saved(&doc).1, "unrelated rendering changed");
     }
+}
+
+/// Original benign synthetic shapes; only the corrected transactional path runs.
+#[test]
+fn thumbnail_cleanup_refuses_unestablished_path_paint_unchanged() {
+    for content in [
+        "/Pattern cs /P scn 0 0 100 100 re n f",
+        "/Pattern cs /P scn 0 0 100 100 re f f",
+        "/Pattern CS /P SCN 0 0 m 100 100 l S",
+        "/Pattern cs /P scn 0 0 0 100 re f",
+        "q 1 0 0 1 0 0 cm /Pattern cs /P scn 0 0 100 100 re f Q",
+    ] {
+        let mut doc = listing("unestablished path", ["", "/Pattern << /P 10 0 R >>", "", content], vec![stream(&format!("{CELL} {OWN}"), DRAW_IT)])
+            .document("");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        assert!(matches!(apply(&mut doc, None), Err(RedactError::Refused(_))));
+        assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+    }
+}
+
+#[test]
+fn thumbnail_cleanup_refuses_unestablished_form_path_context_unchanged() {
+    let mut doc = listing(
+        "inherited form context",
+        ["/Fm 10 0 R", "/Pattern << /P 11 0 R >>", "", "q 1 0 0 1 0 0 cm /Fm Do Q"],
+        vec![stream(FORM, b"/Pattern cs /P scn 0 0 100 100 re f"), stream(&format!("{CELL} {OWN}"), DRAW_IT)],
+    )
+    .document("");
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    assert!(matches!(apply(&mut doc, None), Err(RedactError::Refused(_))));
+    assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+}
+
+#[test]
+fn thumbnail_cleanup_refuses_unsupported_pattern_entry_font_unchanged() {
+    for cell in ["BT (A) Tj ET", "q BT (A) Tj ET Q"] {
+        let mut extra = fonts();
+        extra.push(stream(CELL, cell.as_bytes()));
+        let mut doc = listing(
+            "pattern entry font",
+            ["", "/Font << /F 10 0 R >> /Pattern << /P 14 0 R >>", "", "BT /F 100 Tf ET /Pattern cs /P scn 0 0 100 100 re f"],
+            extra,
+        )
+        .document("");
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        assert!(matches!(apply(&mut doc, None), Err(RedactError::Refused(_))));
+        assert_eq!(before, write_full(&doc, &SaveOptions::default()).unwrap());
+    }
+    // An explicitly selected, supported font inside the cell remains usable.
+    let mut extra = fonts();
+    extra.push(stream(CELL, b"BT /F 100 Tf (A) Tj ET"));
+    let mut doc =
+        listing("explicit pattern font", ["", "/Font << /F 10 0 R >> /Pattern << /P 14 0 R >>", "", "/Pattern cs /P scn 0 0 100 100 re f"], extra)
+            .document("");
+    let before = saved(&doc).1;
+    apply(&mut doc, None).unwrap();
+    assert!(saved_holds(&doc, LISTED));
+    assert!(before == saved(&doc).1);
 }
 
 #[test]

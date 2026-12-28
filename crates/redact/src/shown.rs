@@ -39,6 +39,7 @@ pub(crate) fn clear_unshown(doc: &mut Document, pictures: &[ObjRef]) -> Result<(
         unread: None,
         dependencies: HashSet::new(),
         uncertain_paint: false,
+        in_pattern: false,
     };
     let pages = pdfcraft_model::pages(doc);
     for (index, page) in pages.iter().enumerate() {
@@ -93,6 +94,7 @@ pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<()
         unread: None,
         dependencies: HashSet::new(),
         uncertain_paint: false,
+        in_pattern: false,
     };
     for page in pdfcraft_model::pages(doc) {
         walk.budget = DecodeBudget::page();
@@ -142,7 +144,7 @@ struct Walk<'a> {
     /// The numbers of the images drawn, and of their masks and alternates.
     shown: HashSet<u32>,
     /// Streams read, each with the font it starts with and whose resources it draws through.
-    seen: HashSet<(ObjRef, Font, ObjRef)>,
+    seen: HashSet<(ObjRef, Font, ObjRef, bool)>,
     /// What one page's forms, patterns, masks and glyphs may decode to.
     budget: DecodeBudget,
     /// Why some of what the pages draw could not be followed. It matters only if a picture isn't
@@ -150,6 +152,8 @@ struct Walk<'a> {
     unread: Option<RedactError>,
     dependencies: HashSet<u32>,
     uncertain_paint: bool,
+    /// Pattern entry fonts are not implemented; never silently omit their text.
+    in_pattern: bool,
 }
 
 impl Walk<'_> {
@@ -201,7 +205,7 @@ impl Walk<'_> {
         }
         let own = s.dict.get(b"Resources").and_then(|o| self.doc.resolve(o).as_dict().cloned());
         let holder = if own.is_some() { r } else { holder };
-        if !self.seen.insert((r, font, holder)) {
+        if !self.seen.insert((r, font, holder, self.in_pattern)) {
             return;
         }
         if depth >= MAX_DEPTH {
@@ -239,6 +243,10 @@ impl Walk<'_> {
     fn content(&mut self, data: &[u8], holder: ObjRef, res: &Dict, mut font: Font, depth: usize) {
         let entry = |doc: &Document, category: &[u8], name: Option<&[u8]>| res_dict(doc, res, category).get(name?).cloned();
         let mut saved = Vec::new();
+        // Only a single nondegenerate rectangle in an unchanged coordinate/clip
+        // context is established here. Other paths require a fuller interpreter.
+        let mut path = 0u8; // 0: empty, 1: rectangle, 2: unestablished
+        let mut simple_context = depth == 0;
         let (mut mask, mut fill, mut stroke): (Option<Object>, Option<Object>, Option<Object>) = (None, None, None);
         // The codes each font shows here, read once the content is.
         let mut text: HashMap<ObjRef, HashSet<u8>> = HashMap::new();
@@ -261,10 +269,36 @@ impl Walk<'_> {
                 }
                 b"g" | b"rg" | b"k" | b"cs" => fill = None,
                 b"G" | b"RG" | b"K" | b"CS" => stroke = None,
-                b"f" | b"F" | b"f*" => self.paint(mask.as_ref(), fill.as_ref(), None, holder, res, depth),
-                b"S" | b"s" => self.paint(mask.as_ref(), None, stroke.as_ref(), holder, res, depth),
-                b"B" | b"B*" | b"b" | b"b*" => self.paint(mask.as_ref(), fill.as_ref(), stroke.as_ref(), holder, res, depth),
-                b"sh" => self.paint(mask.as_ref(), None, None, holder, res, depth),
+                b"re" => {
+                    let rectangle = op.operands.len() == 4
+                        && (0..4).all(|i| op.num(i).is_some_and(|n| n.is_finite()))
+                        && op.num(2).is_some_and(|n| n != 0.0)
+                        && op.num(3).is_some_and(|n| n != 0.0);
+                    path = if path == 0 && rectangle { 1 } else { 2 };
+                }
+                b"m" | b"l" | b"c" | b"v" | b"y" | b"h" => path = 2,
+                b"n" => path = 0,
+                b"cm" | b"W" | b"W*" => simple_context = false,
+                b"f" | b"F" | b"f*" | b"S" | b"s" | b"B" | b"B*" | b"b" | b"b*" => {
+                    let filling = !matches!(op.op.as_slice(), b"S" | b"s");
+                    let stroking = !matches!(op.op.as_slice(), b"f" | b"F" | b"f*");
+                    let fill = fill.as_ref().filter(|_| filling);
+                    let stroke = stroke.as_ref().filter(|_| stroking);
+                    if mask.is_some() || fill.is_some() || stroke.is_some() {
+                        if path == 1 && simple_context && op.operands.is_empty() {
+                            self.paint(mask.as_ref(), fill, stroke, holder, res, depth);
+                        } else {
+                            self.uncertain_paint = true;
+                        }
+                    }
+                    // Painting ends the path, independently of q/Q.
+                    path = 0;
+                }
+                b"sh" => {
+                    if mask.is_some() {
+                        self.uncertain_paint = true;
+                    }
+                }
                 b"BI" => {
                     if mask.is_some() || fill.is_some() || stroke.is_some() {
                         self.uncertain_paint = true;
@@ -308,6 +342,9 @@ impl Walk<'_> {
                     if mask.is_some() || fill.is_some() || stroke.is_some() {
                         self.uncertain_paint = true;
                     }
+                    if self.in_pattern && font.is_none() {
+                        self.uncertain_paint = true;
+                    }
                     if let Some(font) = font {
                         text.entry(font).or_default().extend(codes(&op));
                     }
@@ -323,12 +360,18 @@ impl Walk<'_> {
         }
     }
 
-    /// Selection alone is not paint. Pattern cells retain the pinned renderer's
-    /// empty entry font; inherited-font compatibility is a separate disposition.
+    /// Follow only established paint. Pattern cells start without a known font;
+    /// text relying on unsupported entry state must refuse transactionally.
     fn paint(&mut self, mask: Option<&Object>, fill: Option<&Object>, stroke: Option<&Object>, holder: ObjRef, res: &Dict, depth: usize) {
-        for program in [mask, fill, stroke].into_iter().flatten() {
+        if let Some(mask) = mask {
+            self.stream(mask, holder, res, None, depth);
+        }
+        let previous = self.in_pattern;
+        self.in_pattern = true;
+        for program in [fill, stroke].into_iter().flatten() {
             self.stream(program, holder, res, None, depth);
         }
+        self.in_pattern = previous;
     }
 
     /// `value` if it is a Type 3 font, the only kind whose text can show a picture.
