@@ -8,7 +8,7 @@ use super::{
 pub(crate) struct Host {
     pub(crate) event_name: String,
     pub(crate) fields: Arc<Vec<FieldState>>,
-    pub(crate) icons: Vec<(super::JsObject, u64)>,
+    pub(crate) icons: std::collections::HashMap<(u64, Option<String>), super::JsObject>,
     pub(crate) objects: std::collections::HashMap<(String, Option<u64>, u64), super::JsObject>,
     pub(crate) field_keys: std::collections::HashSet<(String, Option<u64>, u64)>,
     pub(crate) changed: BTreeSet<usize>,

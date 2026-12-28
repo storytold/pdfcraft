@@ -9,7 +9,7 @@
 //! - the document (`this`, also the global object): `getField`, `numFields`,
 //!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
 //!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
-//!   `getTemplate`, `spawnPageFromTemplate`.
+//!   `getTemplate`, `spawnPageFromTemplate`, `icons`, `getIcon`.
 //! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
 //! - Field objects: `name`, `type`, `doc`, `value`, `valueAsString`, `defaultValue`, `readonly`,
 //!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,

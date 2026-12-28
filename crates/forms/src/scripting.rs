@@ -487,12 +487,56 @@ const MAX_QUEUED_KIDS: usize = 1 << 20;
 
 /// [`document_scripts`] with their names.
 pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
-    let Some(root) = doc.root() else { return Vec::new() };
-    let cat = doc.get(root);
-    let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return Vec::new() };
-    let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return Vec::new() };
     let mut out: Vec<(String, String)> = Vec::new();
     let mut scripts = crate::script_budget();
+    visit_names(doc, b"JavaScript", |pairs| {
+        for [k, v] in pairs.as_chunks::<2>().0 {
+            let key = match &*doc.resolve(k) {
+                Object::String(s) => s.to_text(),
+                _ => continue,
+            };
+            if let Some(js) = crate::script(doc, v, &mut scripts) {
+                out.push((key, js));
+            }
+        }
+    });
+    out.sort();
+    out
+}
+
+/// Named button icons in the catalog's appearance tree. Only indirect Form XObjects can
+/// be copied to a widget. Bound both the handle count and the text carried by each job.
+pub fn named_icons(doc: &Document) -> std::collections::BTreeMap<String, ObjRef> {
+    let mut icons = std::collections::BTreeMap::new();
+    let mut remaining = 1usize << 20;
+    let mut entries = 16_384usize;
+    visit_names(doc, b"AP", |pairs| {
+        for [k, v] in pairs.as_chunks::<2>().0 {
+            if icons.len() >= 4096 || entries == 0 || remaining == 0 {
+                break;
+            }
+            entries -= 1;
+            let Some(id) = v.as_ref() else { continue };
+            let key = doc.resolve(k);
+            let Some(name) = key.as_string() else { continue };
+            if name.bytes.len() > remaining {
+                continue;
+            }
+            remaining -= name.bytes.len();
+            if matches!(&*doc.get(id), Object::Stream(stream) if stream.dict.name(b"Subtype") == Some(b"Form")) {
+                icons.entry(name.to_text()).or_insert(id);
+            }
+        }
+    });
+    icons
+}
+
+/// Walk the document script and appearance name trees with the same limits on shared nodes.
+fn visit_names(doc: &Document, kind: &[u8], mut visit: impl FnMut(&[Object])) {
+    let Some(root) = doc.root() else { return };
+    let cat = doc.get(root);
+    let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return };
+    let Some(tree) = names.as_dict().and_then(|n| n.get(kind)).cloned() else { return };
     // Kids are indirect references (ISO 32000-2 §7.9.6), queued unresolved, each the first time
     // it is listed: a node listed many times, or among its own kids, must not multiply the work,
     // and the stack holds only references (a direct object there would be copied whole, once
@@ -527,22 +571,9 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
         if let Some(pairs) = d.get(b"Names")
             && pairs.as_ref().is_none_or(|r| names_read.insert(r.num))
         {
-            in_array(doc, pairs, |pairs| {
-                for pair in pairs.chunks(2) {
-                    let [k, v] = pair else { continue };
-                    let key = match &*doc.resolve(k) {
-                        Object::String(s) => s.to_text(),
-                        _ => continue,
-                    };
-                    if let Some(js) = crate::script(doc, v, &mut scripts) {
-                        out.push((key, js));
-                    }
-                }
-            });
+            in_array(doc, pairs, &mut visit);
         }
     }
-    out.sort();
-    out
 }
 
 /// A document-level action trigger whose JavaScript the viewer runs (ISO 32000-2 §12.6.3,

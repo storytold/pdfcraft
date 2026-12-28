@@ -97,7 +97,7 @@ impl ScriptSession {
     /// Attach icon versions to the snapshot and record when history must invalidate all handles because tracking filled up.
     fn stamp_icons(&mut self, job: &mut Job) {
         const MAX_TRACKED_ICONS: usize = 16_384;
-        for id in job.fields.iter().filter_map(|field| field.icon) {
+        for id in job.fields.iter().filter_map(|field| field.icon).chain(job.doc.named_icons.values().copied()) {
             if self.icon_versions.contains_key(&id) {
                 continue;
             }
@@ -1090,6 +1090,19 @@ mod tests {
         capture.script = "getField('go').buttonSetIcon(oldIcon);".into();
         assert_eq!(session.run(capture.clone(), &[]).error, None);
         session.retire_changed_icons(|_| false);
+        assert!(session.run(capture, &[]).error.is_some());
+    }
+
+    #[test]
+    fn history_retires_named_icons_even_when_no_widget_displays_them() {
+        let mut session = ScriptSession::default();
+        let mut capture = job("var saved = getIcon('Logo');");
+        assert_eq!(session.run(job("this.icons === null && getIcon('Logo') === null;"), &[]).result.as_deref(), Some("true"));
+        Arc::make_mut(&mut capture.doc.named_icons).insert("Logo".into(), 17);
+        assert_eq!(session.run(capture.clone(), &[]).error, None);
+        capture.script = "getField('go').buttonSetIcon(saved);".into();
+        assert_eq!(session.run(capture.clone(), &[]).error, None);
+        session.retire_changed_icons(|id| id == 17);
         assert!(session.run(capture, &[]).error.is_some());
     }
 

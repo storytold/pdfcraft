@@ -169,6 +169,8 @@ impl Event {
 /// About the document, for `this.numPages`, `this.info` and the like.
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct DocInfo {
+    /// Named Form XObjects in the document appearance tree.
+    pub named_icons: std::sync::Arc<std::collections::BTreeMap<String, u64>>,
     /// Changes when history can replace an icon object under the same PDF reference.
     pub icon_epoch: u64,
     /// Revisions of referenced icons that can change independently across history.
