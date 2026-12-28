@@ -217,7 +217,10 @@ pub(crate) struct Scope<'a> {
     pub removed: Option<Vec<Removed>>,
     /// How many text operators have been shown, for [`Removed::op`].
     shown: usize,
-    used_names: Vec<Vec<u8>>,
+    /// The number in the last name [`fresh_name`] gave.
+    last_name: usize,
+    /// What text without a usable font is measured by, made once for all the forms walked.
+    fallback: Rc<Metrics>,
     depth: usize,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
@@ -250,7 +253,8 @@ impl<'a> Scope<'a> {
             shown: 0,
             fonts: HashMap::new(),
             gs_fonts: HashMap::new(),
-            used_names: Vec::new(),
+            last_name: 0,
+            fallback: Rc::new(Metrics::fallback()),
             depth: 0,
             budget,
         }
@@ -416,15 +420,15 @@ fn cmap_vertical(doc: &Document, s: &Stream, depth: usize) -> bool {
     vertical || ops.skipped() > 0
 }
 
+/// A name for a rewritten XObject that `xobjects` doesn't have and that wasn't given before: the
+/// numbers only go up.
 fn fresh_name(scope: &mut Scope<'_>, xobjects: &Dict) -> Vec<u8> {
-    let mut i = scope.used_names.len() + 1;
     loop {
-        let n = format!("PCRedacted{i}").into_bytes();
-        if !xobjects.contains(&n) && !scope.used_names.contains(&n) {
-            scope.used_names.push(n.clone());
-            return n;
+        scope.last_name += 1;
+        let name = format!("PCRedacted{}", scope.last_name).into_bytes();
+        if !xobjects.contains(&name) {
+            return name;
         }
-        i += 1;
     }
 }
 
@@ -458,7 +462,7 @@ fn uses_patterns(out: &mut Output, gs: &Gs, fills: bool, strokes: bool) {
 pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, ctm: Matrix) -> Output {
     let gs = Gs {
         ctm,
-        font: Rc::new(Metrics::fallback()),
+        font: scope.fallback.clone(),
         vertical: false,
         size: 0.0,
         char_spacing: 0.0,
@@ -483,7 +487,7 @@ pub(crate) fn process(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<
 /// included (ISO 32000-2 §8.10.1), so text it shows without setting a font of its own is placed
 /// with the caller's font, size and spacing, as the renderer places it.
 fn process_from(doc: &mut Document, scope: &mut Scope<'_>, streams: &[Vec<u8>], resources: &Dict, gs: Gs) -> Output {
-    let mut walk = Walk::new(doc, resources, gs);
+    let mut walk = Walk::new(doc, resources, gs, scope.fallback.clone());
     // The streams are one content stream in pieces, which may be split between any two tokens
     // (ISO 32000-2 §7.8.2): an operator's operands can end one piece and the operator start the
     // next. Parse them joined, then give each operator back to the piece its keyword is in.
@@ -614,7 +618,7 @@ struct Walk {
 }
 
 impl Walk {
-    fn new(doc: &Document, resources: &Dict, gs: Gs) -> Self {
+    fn new(doc: &Document, resources: &Dict, gs: Gs, fallback: Rc<Metrics>) -> Self {
         Self {
             gs,
             stack: Vec::new(),
@@ -625,7 +629,7 @@ impl Walk {
             ext_gstates: res_dict(doc, resources, b"ExtGState"),
             xobjects: res_dict(doc, resources, b"XObject"),
             patterns: res_dict(doc, resources, b"Pattern").iter().map(|(n, _)| n.to_vec()).collect(),
-            fallback: Rc::new(Metrics::fallback()),
+            fallback,
             path: Vec::new(),
             path_box: None,
             clip: false,
