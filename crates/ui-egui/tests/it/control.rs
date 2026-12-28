@@ -1364,7 +1364,8 @@ fn the_navigation_rail_and_modes_align_with_neighboring_controls() {
     let (h, _) = harness();
     let midpoint = |role, name| h.get_by_role_and_label(role, name).rect().center();
     let menu = midpoint(Role::MenuItem, "File");
-    let mode = midpoint(Role::Tab, "All tools");
+    // The Tools panel's title is a tab of the same name.
+    let mode = h.get_by_role_and_label(Role::TabList, "Modes").get_by_role_and_label(Role::Tab, "All tools").rect().center();
     assert!((menu.y - mode.y).abs() <= 2.0, "the modes and menus share a line: {menu:?}, {mode:?}");
     let pages = midpoint(Role::Button, "Page thumbnails");
     let zoom = midpoint(Role::Button, "Zoom in");
@@ -1674,6 +1675,35 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
     h.run_steps(2);
     assert_ne!(read(&h), before);
+}
+
+#[test]
+fn plan_ratios_keep_the_selected_millimetres_and_page_length() {
+    use pdfcraft_engine::measure::PageUnit;
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let m = &mut h.state_mut().views[0].session.measure;
+    m.unit = "mm".into();
+    m.page_unit = Some(PageUnit::Cm);
+    m.drawing_points = 2.0;
+    h.run_steps(2);
+    let scale = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 20.0]).unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Common scales").click();
+    h.run_steps(2);
+    h.get_by_label("1:50").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 1000 mm");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").click();
+    h.run_steps(1);
+    h.state_mut().views[0].session.measure.ratio_text.clear();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").type_text("1:1");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 20 mm");
+    assert_eq!(h.state().views[0].session.measure.ratio_text, "1:1");
 }
 
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
