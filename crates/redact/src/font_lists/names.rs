@@ -63,11 +63,36 @@ fn add<T: Eq + Hash>(entry: Entry<'_, Place, Judged<T>>, shown: Judged<T>) {
     }
 }
 
-/// The names the encoding of `font` gives to the codes `was` and `is`.
+/// The names the encoding of `font` gives to the codes `was` and `is`. `None` when one of them has its name
+/// from the font program: it isn't in `/Differences`, and the encoding has no base.
 fn names_of(doc: &Document, font: ObjRef, was: &HashSet<u32>, is: &HashSet<u32>) -> Judged<Vec<u8>> {
-    let names = crate::type3::type3_code_to_glyph(doc, doc.get(font).as_dict()?).ok()?;
+    let font = doc.get(font);
+    let font = font.as_dict()?;
+    let names = crate::type3::type3_code_to_glyph(doc, font).ok()?;
+    if let Some(encoding) = doc.resolve(font.get(b"Encoding")?).as_dict().filter(|encoding| encoding.name(b"BaseEncoding").is_none()) {
+        let named = named_codes(doc, encoding);
+        if was.union(is).any(|code| !named.contains(code)) {
+            return None;
+        }
+    }
     let of = |codes: &HashSet<u32>| codes.iter().filter_map(|c| names.get(*c as usize)?.clone()).collect();
     Some((of(was), of(is)))
+}
+
+/// The codes the `/Differences` of `encoding` name.
+fn named_codes(doc: &Document, encoding: &Dict) -> HashSet<u32> {
+    let list = encoding.get(b"Differences").map(|list| doc.resolve(list));
+    let (mut named, mut code) = (HashSet::new(), 0u32);
+    for item in list.as_deref().and_then(Object::as_array).into_iter().flatten() {
+        match &*doc.resolve(item) {
+            Object::Int(first) => code = u32::try_from(*first).unwrap_or(u32::MAX),
+            _ => {
+                named.insert(code);
+                code = code.saturating_add(1);
+            }
+        }
+    }
+    named
 }
 
 /// A name that says nothing about the text.

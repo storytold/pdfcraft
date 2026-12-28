@@ -235,8 +235,7 @@ fn named(more: &str) -> [Vec<u8>; 2] {
     let code = more.bytes().next().map(|c| format!("{c} /{more}")).unwrap_or_default();
     let set = if more.is_empty() { String::new() } else { format!("/{more}") };
     [
-        format!("<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [32 /space 69 /E 75 /K 80 /P /Q {code} 90 /Z 97 /a /b] >>")
-            .into_bytes(),
+        format!("<< /Type /Encoding /Differences [32 /space 69 /E 75 /K 80 /P /Q {code} 90 /Z 97 /a /b] >>").into_bytes(),
         format!("<< /Type /FontDescriptor /FontName /ABCDEF+Helvetica /Flags 32 /CharSet (/space/E/K/P/Q{set}/Z/a/b) >>").into_bytes(),
     ]
 }
@@ -283,7 +282,8 @@ fn the_names_of_characters_only_the_redacted_text_used_leave_the_font() {
 }
 
 /// Names stay when another font over the same encoding and descriptor still shows Q and Z, also one written
-/// in place, when the form's fields write with it, and in a list of more names than the text used.
+/// in place, when the form's fields write with it, in a list of more names than the text used, and in a
+/// `/CharSet` when only the font program names Q.
 #[test]
 fn names_that_cannot_be_judged_stay() {
     let other = "/Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding 10 0 R /FontDescriptor 11 0 R";
@@ -305,4 +305,11 @@ fn names_that_cannot_be_judged_stay() {
     let after = glyph_names(&doc);
     assert_eq!(after.0, before.0, "an encoding that names X");
     assert!(!after.1.contains("/Q"), "the set is judged on its own: {}", after.1);
+
+    let no_q = b"<< /Type /Encoding /Differences [32 /space 69 /E 75 /K 80 /P 90 /Z 97 /a /b] >>".to_vec();
+    let mut doc = two_pages("", b"", "", vec![no_q, named("")[1].clone()]);
+    name_glyphs(&mut doc, false);
+    let set = glyph_names(&doc).1;
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    assert_eq!(glyph_names(&doc).1, set, "a name only the program gives");
 }
