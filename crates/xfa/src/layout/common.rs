@@ -2,15 +2,16 @@ use std::cell::{Cell, RefCell};
 
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
-use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, embed_keys, fields_with_som, is_time_field, time_letters};
 
-/// The value of each field with an `id`, for the rich text that embeds it (floating fields,
+/// The value of each field with an id or a named reference, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
 /// as the field shows it (a multi-select list's picks on separate lines), else the default.
 pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
-    for (id, som, f) in fields_with_ids(tpl) {
-        let path = data_path(tpl, &som);
+    let fields = fields_with_som(tpl);
+    for (id, som, f) in fields.iter().flat_map(|(som, f)| embed_keys(tpl, som, f).map(move |key| (key, som, *f))) {
+        let path = data_path(tpl, som);
         // Floating fields use the display picture, and the edit picture only without one (p. 221):
         // a time in a display picture this doesn't read stays as it is.
         // A date display picture stays with the date branch, whatever the edit picture is.

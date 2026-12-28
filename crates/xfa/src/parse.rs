@@ -557,6 +557,12 @@ fn parse_props(n: XmlNode, warnings: &mut Vec<String>) -> Props {
 fn embedded_id(node: XmlNode, skipped_uri: &mut bool) -> Option<String> {
     let attr = node.attributes().find(|a| a.name() == "embed")?;
     let kind = node.attributes().find(|a| a.name() == "embedType" && a.namespace() == attr.namespace());
+    let reference = attr.value().trim();
+    if kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("som")) && reference.contains('.') && !reference.starts_with('#') {
+        // Keep simple root-relative paths distinct from XML ids, even an id like
+        // "Applicant.Name". Fragment keys never start with '#'.
+        return Some(format!("#som:{reference}"));
+    }
     if !kind.is_some_and(|a| a.value().trim().eq_ignore_ascii_case("uri")) {
         return Some(attr.value().trim_start_matches('#').to_string());
     }
@@ -1488,7 +1494,7 @@ pub fn parse(xml: &str) -> Result<(Template, Vec<String>), XfaError> {
     let mut drawn = std::collections::BTreeSet::new();
     // Every field, not only those with an `id`: a field drawn as text needs none.
     for (som, f) in crate::data::fields_with_som(&tpl) {
-        let embedded = f.common.id.as_ref().is_some_and(|id| tpl.embedded.contains(id));
+        let embedded = crate::data::embed_keys(&tpl, &som, f).any(|key| tpl.embedded.contains(key));
         if !embedded && !f.draws_data_as_text() {
             continue;
         }

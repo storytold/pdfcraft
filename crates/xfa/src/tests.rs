@@ -262,6 +262,29 @@ fn the_template_knows_its_floating_fields_and_sheet_roles() {
 }
 
 #[test]
+fn som_embeds_follow_named_fields_independently_of_fragment_ids() {
+    let xml = one_area_form(
+        r#"layout="tb""#,
+        r##"<subform name="Applicant" presence="hidden">
+            <field name="Name"><value><text>Robin</text></value></field>
+            <field name="Pin"><ui><passwordEdit/></ui><value><text>private</text></value></field>
+        </subform>
+        <field id="Applicant.Name" name="other" presence="hidden"><value><text>Lee</text></value></field>
+        <draw w="5in" h="1in"><value><exData contentType="text/html">
+        <body xmlns="http://www.w3.org/1999/xhtml" xmlns:d="http://www.xfa.org/schema/xfa-data/1.0/">
+        <p>Dear <span d:embedType="som" d:embed="Applicant.Name" d:embedMode="raw"/> from <span d:embedType="uri" d:embed="#Applicant.Name"/>
+        <span d:embedType="som" d:embed="Applicant.Pin"/></p></body></exData></value></draw>"##,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let shown = texts(&form.pages[0]).concat();
+    assert!(shown.contains("Dear Robin from Lee") && !shown.contains("private"), "{shown}");
+    let (tpl, _) = parse(&xml).unwrap();
+    let name = "form[0].Applicant[0].Name[0]";
+    assert!(crate::script::field_is_embedded(&tpl, name));
+    assert!(crate::script::embedded_fields(&tpl).iter().any(|(som, value)| som == name && value == "Robin"));
+}
+
+#[test]
 fn uri_embeds_only_read_fields_in_the_same_document() {
     let layout = |refs: &str| {
         let body = format!(

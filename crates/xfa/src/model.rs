@@ -924,7 +924,7 @@ pub struct Template {
     /// Fields that compute the page number or the page count on layout, by `id`, so text that
     /// embeds them can show the numbers.
     pub page_roles: Vec<(String, PageRole)>,
-    /// The `id`s of the fields some rich text embeds (`xfa:embed="#id"`, XFA 3.3 p. 1222): a new
+    /// The ids and root-relative SOM keys of fields embedded in rich text (XFA 3.3 p. 1222): a new
     /// value in one changes text shown elsewhere, so the form is laid out again.
     pub embedded: std::collections::BTreeSet<String>,
     /// The data paths of those fields, by name alone (any instance of a repeating subform), as

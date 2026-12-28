@@ -918,10 +918,10 @@ pub fn field_is_embedded(tpl: &Template, som: &str) -> bool {
 /// first instance), with their template defaults: what a reset gives a floating field that has
 /// no widget of its own.
 pub fn embedded_fields(tpl: &Template) -> Vec<(String, String)> {
-    crate::data::fields_with_ids(tpl)
+    crate::data::fields_with_som(tpl)
         .into_iter()
-        .filter(|(id, _, _)| tpl.embedded.contains(*id))
-        .map(|(_, som, f)| (som, f.value.plain().unwrap_or_default()))
+        .filter(|(som, f)| crate::data::embed_keys(tpl, som, f).any(|key| tpl.embedded.contains(key)))
+        .map(|(som, f)| (som, f.value.plain().unwrap_or_default()))
         .collect()
 }
 
