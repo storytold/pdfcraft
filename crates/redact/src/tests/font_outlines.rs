@@ -43,22 +43,35 @@ const ADVANCES: [u16; 6] = [500, 700, 600, 800, 650, 0];
 const UNICODE: &str = "/ToUnicode 10 0 R";
 
 /// The page shows glyphs 1 and 2 and, at y 150 under a mark, 3 and 4 of `program` in F1, and `more`
-/// content after them. F2 and, written in place, F3 are simple fonts with the same program. F1 has the entry `unicode`, and its CIDFont the entry `gids`: object 10 is a
-/// ToUnicode map, and object 11 gives K for the CID 1, E for 2, Q for 3 and 5, and Z for 4.
+/// content after them. F2 and, written in place, F3 are simple fonts with the same program. F4 is over
+/// F1's CIDFont and writes vertically, so `more` goes to page 2 when it uses F4. F1 and F4 have the entry
+/// `unicode`, and their CIDFont the entry `gids`: object 10 is a ToUnicode map, and object 11 gives K for
+/// the CID 1, E for 2, Q for 3 and 5, and Z for 4.
 fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
+    let (more, second) = if more.contains("/F4") { ("", more) } else { (more, "") };
     let content = format!("BT /F1 10 Tf 20 250 Td <00010002> Tj 0 -100 Td <00030004> Tj ET {more}");
+    let page = |content: u32| {
+        let fonts = "/F1 5 0 R /F2 9 0 R /F3 << /Type /Font /Subtype /TrueType /FontDescriptor 7 0 R >> /F4 14 0 R";
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {content} 0 R /Resources << /Font << {fonts} >> >> >>").into_bytes()
+    };
+    let composite = |encoding: &str| {
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Some /Encoding /{encoding} /DescendantFonts [6 0 R] {unicode} >>").into_bytes()
+    };
     let mut doc = pdf(vec![
         b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
-        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
-        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 9 0 R /F3 << /Type /Font /Subtype /TrueType /FontDescriptor 7 0 R >> >> >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 12 0 R] /Count 2 >>".to_vec(),
+        page(4),
         stream("", content.as_bytes()),
-        format!("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Some /Encoding /Identity-H /DescendantFonts [6 0 R] {unicode} >>").into_bytes(),
+        composite("Identity-H"),
         format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Some /FontDescriptor 7 0 R /DW 500 {gids} >>").into_bytes(),
         b"<< /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 4 /FontFile2 8 0 R >>".to_vec(),
         stream("", program),
         b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Some /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor 7 0 R >>".to_vec(),
         stream("", b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <004B> endbfchar"),
         stream("", [0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 3]),
+        page(13),
+        stream("", second.as_bytes()),
+        composite("Identity-V"),
     ]);
     mark(&mut doc, 0, &[[10.0, 140.0, 100.0, 165.0]], "");
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
@@ -74,12 +87,21 @@ fn outlined(doc: &Document) -> Vec<usize> {
 
 /// The table `tag` of the embedded program.
 fn table(doc: &Document, tag: &[u8]) -> Option<Vec<u8>> {
+    let data = embedded_program(doc);
+    place(&data, tag).map(|at| data[at].to_vec())
+}
+
+fn embedded_program(doc: &Document) -> Vec<u8> {
     let Object::Stream(s) = &*doc.get(ObjRef::new(8, 0)) else { panic!("no program") };
-    let data = doc.with_direct_parms(s).decoded().unwrap();
-    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
-    let record = data[12..12 + 16 * count].as_chunks::<16>().0.iter().find(|r| &r[..4] == tag)?;
+    doc.with_direct_parms(s).decoded().unwrap()
+}
+
+/// Where the table `tag` is in `program`.
+fn place(program: &[u8], tag: &[u8]) -> Option<std::ops::Range<usize>> {
+    let count = usize::from(u16::from_be_bytes([program[4], program[5]]));
+    let record = program[12..12 + 16 * count].as_chunks::<16>().0.iter().find(|r| &r[..4] == tag)?;
     let number = |at: usize| u32::from_be_bytes(record[at..at + 4].try_into().unwrap()) as usize;
-    Some(data[number(8)..number(8) + number(12)].to_vec())
+    Some(number(8)..number(8) + number(12))
 }
 
 /// Q and Z leave the program, and so does the part only Q is drawn with; K, which Q is drawn with
@@ -112,13 +134,21 @@ fn a_glyph_still_shown_keeps_its_parts() {
 #[test]
 fn a_program_that_cannot_be_judged_is_left_alone() {
     // Glyph 5 alone is an outline no text needs once Q isn't drawn with it: a whole font.
-    let mut whole = program(&ADVANCES);
-    let both = whole.windows(4).position(|w| w == [0, 0x02, 0, 5]).expect("the second part of Q");
-    whole[both + 3] = 1;
-    assert_eq!(outlined(&embedded(&whole, "", UNICODE, "")), [1, 2, 3, 4, 5], "a whole font");
-    for simple in ["F2", "F3"] {
-        let more = format!("BT /{simple} 10 Tf 20 50 Td (A) Tj ET");
-        assert_eq!(outlined(&embedded(&program(&ADVANCES), &more, UNICODE, "")), [1, 2, 3, 4, 5], "the simple font {simple} uses it too");
+    let without_part = |advances: &[u16]| {
+        let mut program = program(advances);
+        let both = program.windows(4).position(|w| w == [0, 0x02, 0, 5]).expect("the second part of Q");
+        program[both + 3] = 1;
+        program
+    };
+    assert_eq!(outlined(&embedded(&without_part(&ADVANCES), "", UNICODE, "")), [1, 2, 3, 4, 5], "a whole font");
+    // The same, but glyph 5 has only an advance: the last two offsets are equal.
+    let mut spaced = without_part(&[500, 700, 600, 800, 650, 300]);
+    let end = place(&spaced, b"loca").unwrap().end;
+    spaced.copy_within(end - 8..end - 4, end - 4);
+    assert!(embedded_program(&embedded(&spaced, "", UNICODE, "")) == spaced, "a whole font by its advances");
+    for (font, text) in [("F2", "(A)"), ("F3", "(A)"), ("F4", "<0001>")] {
+        let more = format!("BT /{font} 10 Tf 20 50 Td {text} Tj ET");
+        assert_eq!(outlined(&embedded(&program(&ADVANCES), &more, UNICODE, "")), [1, 2, 3, 4, 5], "{font} uses it too");
     }
     assert_eq!(outlined(&embedded(&program(&ADVANCES), "", "", "")), [1, 2, 3, 4, 5], "no ToUnicode map: the cmap may be read");
 }

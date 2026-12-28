@@ -14,8 +14,9 @@ const TABLES: [&[u8; 4]; 13] = [b"OS/2", b"cvt ", b"fpgm", b"gasp", b"glyf", b"h
 /// and text of the glyphs `is` doesn't: their outlines go and their advances become 0. Every other glyph
 /// keeps its id, outline and advance. Glyph names and the tables not in [`TABLES`] go as well.
 ///
-/// `None` when nothing goes, when the program can't be read, and when it has an outline that text of
-/// `was` doesn't need: it is a whole font, where empty glyphs would point the removed ones out.
+/// `None` when nothing goes, when the program can't be read, and when it has an outline or an advance
+/// that text of `was` doesn't need: it is a whole font, where empty glyphs would point the removed ones
+/// out.
 pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
     let face = FontRef::new(program).ok()?;
     let (loca, glyf) = (face.loca(None).ok()?, face.glyf().ok()?.offset_data().as_bytes());
@@ -43,21 +44,21 @@ pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> 
     }
     let long = face.head().ok()?.index_to_loc_format() != 0;
     let table = |tag: &[u8; 4]| face.table_data(Tag::new(tag)).map(|data| data.as_bytes());
-    let metrics = metrics(table(b"hmtx")?, usize::from(face.hhea().ok()?.number_of_h_metrics()), count, &was, gone);
+    let mut metrics = metrics(table(b"hmtx")?, usize::from(face.hhea().ok()?.number_of_h_metrics()), count, &was, gone)?;
     let mut tables = Vec::new();
     for tag in TABLES {
         let Some(data) = table(tag) else { continue };
-        let data = match (tag, &metrics) {
-            (b"glyf", _) => std::mem::take(&mut outlines),
-            (b"loca", _) if long => offsets.iter().flat_map(|o| o.to_be_bytes()).collect(),
+        let data = match tag {
+            b"glyf" => std::mem::take(&mut outlines),
+            b"loca" if long => offsets.iter().flat_map(|o| o.to_be_bytes()).collect(),
             // Short offsets count pairs of bytes, and every outline here came from between two of them.
-            (b"loca", _) => offsets.iter().flat_map(|o| ((o / 2) as u16).to_be_bytes()).collect(),
-            (b"head", _) => [data.get(..8)?, &[0; 4], data.get(12..)?].concat(),
-            (b"hmtx", Some(metrics)) => metrics.clone(),
+            b"loca" => offsets.iter().flat_map(|o| ((o / 2) as u16).to_be_bytes()).collect(),
+            b"head" => [data.get(..8)?, &[0; 4], data.get(12..)?].concat(),
+            b"hmtx" => std::mem::take(&mut metrics),
             // `numberOfHMetrics`: every glyph has its own now.
-            (b"hhea", Some(_)) => [data.get(..34)?, &(count as u16).to_be_bytes()].concat(),
+            b"hhea" => [data.get(..34)?, &(count as u16).to_be_bytes()].concat(),
             // Version 3 has no glyph names.
-            (b"post", _) => [&[0, 3, 0, 0], data.get(4..32)?].concat(),
+            b"post" => [&[0, 3, 0, 0], data.get(4..32)?].concat(),
             _ => data.to_vec(),
         };
         tables.push((tag, data));

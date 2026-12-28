@@ -1,7 +1,8 @@
 //! The glyph outlines of the TrueType programs under composite fonts. Judged by every font that uses
 //! the program: one [`super::composite`] can't judge, a simple font or one a form field writes with
-//! leaves it as it was. So does one without a `/ToUnicode` map: a reader may then take its text from the
-//! program's `cmap`, which goes. Other programs (CFF, Type 1) stay as they are.
+//! leaves it as it was. So does one without a `/ToUnicode` map, as a reader may then take its text from
+//! the program's `cmap`, which goes, and one with an encoding other than Identity-H, for which PdfCraft's
+//! editor can't make a new `cmap`. Other programs (CFF, Type 1) stay as they are.
 
 use std::collections::{HashMap, HashSet};
 
@@ -23,7 +24,7 @@ pub(super) fn prune<'a>(
     for font in fonts {
         let Some(program) = program_of(doc, *font) else { continue };
         let judged = cid_font(doc, *font)
-            .filter(|_| doc.get(*font).as_dict().is_some_and(|d| d.contains(b"ToUnicode")))
+            .filter(|_| doc.get(*font).as_dict().is_some_and(|d| d.contains(b"ToUnicode") && horizontal(doc, d)))
             .and_then(|cid| Some((cid, cid_fonts.get(&cid)?.as_ref()?)));
         let glyphs = judged.and_then(|(cid, (was, is))| Some((glyphs_of(doc, cid, was)?, glyphs_of(doc, cid, is)?)));
         let known = programs.entry(program).or_insert_with(|| Some(Default::default()));
@@ -43,6 +44,11 @@ pub(super) fn prune<'a>(
         doc.set(program, Object::Stream(Stream::flate(length, &data)));
     }
     Ok(())
+}
+
+/// Whether the encoding of `font` is Identity-H.
+fn horizontal(doc: &Document, font: &Dict) -> bool {
+    font.get(b"Encoding").is_some_and(|name| doc.resolve(name).as_name() == Some(b"Identity-H".as_slice()))
 }
 
 /// The `/FontFile2` object of `font`, or of the CIDFont under it.
