@@ -8,10 +8,10 @@
 //! rules for the View event in the View category, which give each layer they name its
 //! `/Usage /View /ViewState`, ON or OFF, whatever the lists say (ISO 32000-1 §8.11.4.4). Zoom,
 //! User and Language usage give no state at open. [`flatten_layers_as`] with [`FlattenAs::Printed`]
-//! then applies the rules for the Print event in the Print category, with their `/PrintState`
-//! over those, as a viewer prints (§8.11.4.5). Otherwise a kept layer such a rule would turn off
-//! prints once merged: [`Flattened::not_printing`] names those. Usage no rule names is not read,
-//! nor is Export usage. A membership dictionary is evaluated by its policy ([`membership`]). Then:
+//! then applies the rules for the Print event over those, as a viewer prints (§8.11.4.5): such a
+//! rule reads the Print, View and Export categories it names, and a layer shows only if every
+//! state they give is ON. Otherwise a kept layer such a rule would turn off prints once merged:
+//! [`Flattened::not_printing`] names those. Usage no rule names is not read. A membership dictionary is evaluated by its policy ([`membership`]). Then:
 //!
 //! - hidden layers' content is removed by Remove Hidden Information's page pass
 //!   ([`crate::sanitize`]), and their marked blocks in every other content stream (forms,
@@ -77,7 +77,8 @@ pub struct Flattened {
     /// Layers that were hidden, whose content was removed.
     pub hidden: usize,
     /// The names of the visible layers kept that a Print usage rule (`/AS`) turns off when
-    /// printing (`/Usage /Print /PrintState /OFF`): their content now prints.
+    /// printing (an OFF state in a Print, View or Export category it names): their content now
+    /// prints.
     pub not_printing: Vec<String>,
 }
 
