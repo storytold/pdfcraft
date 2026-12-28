@@ -28,15 +28,22 @@ pub(crate) fn prune(doc: &Document, budget: &mut DecodeBudget, xo: &mut Dict, re
     Ok(())
 }
 
-/// The XObject names of the resource dictionary `xo` that `content` draws: directly, or through
-/// a form that has no /Resources of its own (such a form draws through its caller's). Each such
-/// form is read once, however many names are asked about, with its `/DecodeParms` given by
-/// reference. The flag says whether some of what `content` draws could not be read (a form that
-/// will not decode, or nesting past the limit), so a name missing from the set may still be drawn.
-/// Operators are read one at a time, since only the `Do`s matter: no stream's are held whole, and
-/// each form is decoded only in its turn.
-fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashSet<Vec<u8>>, bool) {
+/// The XObject names of the resources `res` that `content` draws: directly, or through a form or
+/// a Type 3 font's glyphs that have no /Resources of their own (they draw through their caller's).
+/// Each such stream is read once, however many names are asked about, with its `/DecodeParms`
+/// given by reference. The flag says whether some of what `content` draws could not be read (a
+/// stream that will not decode, or nesting past the limit), so a name missing from the set may
+/// still be drawn. Operators are read one at a time, since few matter: no stream's are held whole,
+/// and each is decoded only in its turn.
+///
+/// A font counts only when the content selects it and shows text. All the glyphs it still has are
+/// read then: [`unlink_type3`](crate::type3::unlink_type3) has taken those no page shows.
+fn names_content_draws(doc: &Document, content: &[Vec<u8>], res: &Dict) -> (HashSet<Vec<u8>>, bool) {
+    let (xo, font_dict, states) = (res_dict(doc, res, b"XObject"), res_dict(doc, res, b"Font"), res_dict(doc, res, b"ExtGState"));
     let mut drawn = HashSet::new();
+    let mut shows_text = false;
+    let mut selected: HashSet<(bool, Vec<u8>)> = HashSet::new();
+    let mut fonts: Vec<(Object, usize)> = Vec::new();
     let mut seen = HashSet::new();
     let joined = Pieces::join(content);
     // What is still to read, each with its depth: `content` itself (`None`), then the forms it draws.
@@ -44,7 +51,22 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashS
     // A form that will not decode makes the answer uncertain, but it does not stop the forms
     // already queued from being read: a name drawn only inside one of those need not be unknown.
     let mut unknown = false;
-    while let Some((form, depth)) = pending.pop() {
+    loop {
+        let Some((form, depth)) = pending.pop() else {
+            if !shows_text || fonts.is_empty() {
+                break;
+            }
+            for (font, depth) in fonts.drain(..) {
+                for glyph in inheriting_glyphs(doc, &font).into_iter().filter(|g| seen.insert(*g)) {
+                    if depth < MAX_DEPTH {
+                        pending.push((Some(glyph), depth + 1));
+                    } else {
+                        unknown = true;
+                    }
+                }
+            }
+            continue;
+        };
         let data = match form {
             None => std::borrow::Cow::Borrowed(joined.data()),
             Some(r) => {
@@ -59,12 +81,30 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashS
                 }
             }
         };
-        for op in pdfcraft_content::ops(&data).filter(|op| op.is("Do")) {
+        for op in pdfcraft_content::ops(&data) {
+            match op.op.as_slice() {
+                b"Do" => {}
+                b"Tj" | b"TJ" | b"'" | b"\"" => {
+                    shows_text = true;
+                    continue;
+                }
+                b"Tf" | b"gs" => {
+                    let by_state = op.is("gs");
+                    let Some(n) = (if by_state { op.last_name() } else { op.name_back(1) }).filter(|n| selected.insert((by_state, n.to_vec())))
+                    else {
+                        continue;
+                    };
+                    let font = if by_state { states.get(n).and_then(|g| crate::type3::gs_font_object(doc, g)) } else { font_dict.get(n).cloned() };
+                    fonts.extend(font.map(|f| (f, depth)));
+                    continue;
+                }
+                _ => continue,
+            }
             let Some(n) = op.last_name() else { continue };
             if !drawn.insert(n.to_vec()) {
                 continue;
             }
-            let Some(r) = xo.get(n).and_then(Object::as_ref) else { continue };
+            let Some(r) = xo.get(n).and_then(|x| reference_chain(doc, x).pop()) else { continue };
             let obj = doc.get(r);
             let Object::Stream(s) = &*obj else { continue };
             // A /Resources that isn't a dictionary (null, or a missing object) is no resources of
@@ -83,6 +123,20 @@ fn names_content_draws(doc: &Document, content: &[Vec<u8>], xo: &Dict) -> (HashS
         }
     }
     (drawn, unknown)
+}
+
+/// The glyph programs of `font` if it is a Type 3 font without /Resources, which draws them
+/// through the resources of whatever shows it.
+fn inheriting_glyphs(doc: &Document, font: &Object) -> Vec<ObjRef> {
+    let font = doc.resolve(font);
+    let Some(font) = font.as_dict().filter(|f| super::type3_without_resources(doc, f)) else { return Vec::new() };
+    let procs = font.get(b"CharProcs").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
+    procs.iter().filter_map(|(_, glyph)| reference_chain(doc, glyph).pop()).collect()
+}
+
+/// The names in `xo` that lead to one of `doomed`, directly or through another reference.
+fn doomed_names(doc: &Document, xo: &Dict, doomed: &HashSet<ObjRef>) -> Vec<Vec<u8>> {
+    xo.iter().filter(|(_, v)| reference_chain(doc, v).iter().any(|r| doomed.contains(r))).map(|(n, _)| n.to_vec()).collect()
 }
 
 /// Whether any of `drawn` (from [`names_content_draws`]) draws `name`: `None` when none is known to and
@@ -293,7 +347,7 @@ fn drawn_through(doc: &Document, res: &Dict) -> (Vec<ObjRef>, Vec<Dict>) {
 /// left as it is for them. Retired properties are likewise unlinked only when none of the
 /// holder's pages or inheriting forms names them. Fails closed when use cannot be determined.
 /// A doomed XObject or retired property list is matched under every generation the document reads
-/// it by ([`with_aliases`]).
+/// it by ([`with_aliases`]), and a doomed XObject through any chain of references to it.
 pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_properties: &[Object]) -> Result<(), RedactError> {
     crate::type3::unlink_type3(doc)?;
     if doomed.is_empty() && retired_properties.is_empty() {
@@ -309,7 +363,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
             continue;
         };
         let mut xo = res_dict(doc, &res, b"XObject");
-        let names: Vec<Vec<u8>> = xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
+        let names = doomed_names(doc, &xo, &doomed);
         let properties = res_dict(doc, &res, b"Properties");
         let property_names: Vec<Vec<u8>> = properties.iter().filter(|(_, v)| retired_properties.contains(v)).map(|(n, _)| n.to_vec()).collect();
         if names.is_empty() && property_names.is_empty() {
@@ -328,7 +382,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
         let mut pruned = false;
         // What each page draws through this dictionary, worked out once for all the names.
         let drawn: Vec<_> =
-            if names.is_empty() { Vec::new() } else { contents.iter().map(|content| names_content_draws(doc, content, &xo)).collect() };
+            if names.is_empty() { Vec::new() } else { contents.iter().map(|content| names_content_draws(doc, content, &res)).collect() };
         for n in names {
             match any_draws(&drawn, &n) {
                 Some(true) => {}
@@ -456,7 +510,7 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
     let mut seen = HashSet::new();
     while let Some(resources) = pending.pop() {
         for (_, value) in res_dict(doc, &resources, b"XObject").iter() {
-            let Some(reference) = value.as_ref() else { continue };
+            let Some(reference) = reference_chain(doc, value).pop() else { continue };
             if !seen.insert(reference) {
                 continue;
             }
@@ -472,14 +526,13 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
             let names: Vec<Vec<u8>> =
                 res_dict(doc, &res, b"Properties").iter().filter(|(_, value)| retired.contains(value)).map(|(name, _)| name.to_vec()).collect();
             let mut xo = res_dict(doc, &res, b"XObject");
-            let doomed_names: Vec<Vec<u8>> =
-                xo.iter().filter(|(_, v)| v.as_ref().is_some_and(|r| doomed.contains(&r))).map(|(n, _)| n.to_vec()).collect();
-            if names.is_empty() && doomed_names.is_empty() {
+            let going = doomed_names(doc, &xo, doomed);
+            if names.is_empty() && going.is_empty() {
                 pending.push(res);
                 continue;
             }
             let data = doc.with_direct_parms(form).decoded()?;
-            let mut pruned = prune_doomed_xobjects(doc, std::slice::from_ref(&data), &mut xo, &doomed_names)?;
+            let mut pruned = prune_doomed_xobjects(doc, std::slice::from_ref(&data), &res, &mut xo, &going)?;
             if pruned {
                 res.set(b"XObject".to_vec(), Object::Dict(xo));
             }
@@ -493,12 +546,12 @@ fn unlink_from_forms(doc: &mut Document, holders: &[ObjRef], doomed: &HashSet<Ob
     Ok(())
 }
 
-fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
+fn prune_doomed_xobjects(doc: &Document, content: &[Vec<u8>], res: &Dict, xo: &mut Dict, doomed_names: &[Vec<u8>]) -> Result<bool, RedactError> {
     let mut pruned = false;
     if doomed_names.is_empty() {
         return Ok(false);
     }
-    let drawn = [names_content_draws(doc, content, xo)];
+    let drawn = [names_content_draws(doc, content, res)];
     for name in doomed_names {
         match any_draws(&drawn, name) {
             Some(true) => {}

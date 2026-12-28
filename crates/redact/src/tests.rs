@@ -5408,6 +5408,12 @@ fn thumbnail(marker: &[u8; 16]) -> Vec<u8> {
     stream("/Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", marker)
 }
 
+/// Make object `contents` what the page at `index` shows.
+fn set_contents(doc: &mut Document, index: usize, contents: u32) {
+    let page = pdfcraft_model::pages(doc)[index].obj;
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Ref(ObjRef::new(contents, 0)))).unwrap();
+}
+
 fn saved_holds(doc: &Document, marker: &[u8]) -> bool {
     let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
     bytes.windows(marker.len()).any(|w| w == marker)
@@ -5494,6 +5500,79 @@ fn a_thumbnail_named_through_another_reference_leaves_the_file() {
         assert!(saved_holds(&doc, secret));
         apply(&mut doc, None).unwrap();
         assert!(!saved_holds(&doc, secret), "page 1 has {redacted}, page 2 {shared}");
+    }
+}
+
+/// A page can list the thumbnail among its XObjects through another reference. Nothing draws it
+/// there, so it goes (#6749); a page that does draw it that way keeps the picture.
+#[test]
+fn a_thumbnail_listed_as_an_xobject_through_another_reference_leaves_the_file() {
+    let secret = b"THUMB-OF-PAGE-1!";
+    for (content, kept) in [("0 0 m", false), ("/Im Do", true)] {
+        let mut doc = three_pages(
+            "",
+            ["/Thumb 9 0 R", "/Resources << /XObject << /Im 10 0 R >> >>", ""],
+            vec![thumbnail(secret), b"9 0 R".to_vec(), stream("", content.as_bytes())],
+        );
+        set_contents(&mut doc, 1, 11);
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        assert!(saved_holds(&doc, secret));
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, secret), kept, "page 2 has {content}");
+    }
+}
+
+/// A Type 3 font without /Resources draws its glyphs through the page's, so a picture such a glyph
+/// draws on another page is in use there, though it is a removed thumbnail too. A page that only
+/// lists the font, or selects it and shows nothing, doesn't draw the picture.
+#[test]
+fn a_thumbnail_that_a_type3_glyph_of_another_page_draws_stays() {
+    let picture = b"DRAWN-BY-A-GLYPH";
+    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 65 /LastChar 65 /Widths [10] /Encoding << /Type /Encoding /Differences [65 /a] >> /CharProcs << /a 11 0 R >> >>";
+    let glyph = b"10 0 d0 10 0 0 10 0 0 cm /Im Do";
+    let resources =
+        |image: &str| format!("/Resources << /XObject << /Im {image} 0 R >> /Font << /F 10 0 R >> /ExtGState << /G << /Font [10 0 R 12] >> >> >>");
+    for (content, kept) in
+        [("BT /F 12 Tf 20 20 Td (A) Tj ET", true), ("BT /G gs 20 20 Td [(A)] TJ ET", true), ("0 0 m", false), ("BT /F 12 Tf ET", false)]
+    {
+        // Page 3 shows the glyph with a picture of its own, so the font keeps it.
+        let mut doc = three_pages(
+            "",
+            ["/Thumb 9 0 R", &resources("9"), &resources("13")],
+            vec![
+                thumbnail(picture),
+                font.to_vec(),
+                stream("", glyph),
+                stream("", content.as_bytes()),
+                thumbnail(b"ANOTHER-PICTURE!"),
+                stream("", b"BT /F 12 Tf 20 20 Td (A) Tj ET"),
+            ],
+        );
+        set_contents(&mut doc, 1, 12);
+        set_contents(&mut doc, 2, 14);
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, picture), kept, "page 2 has {content}");
+        assert!(saved_holds(&doc, b"ANOTHER-PICTURE!"));
+    }
+}
+
+/// The same through a form: one with /Resources of its own that lists the thumbnail by another
+/// reference and is itself listed by one. Undrawn it goes, drawn it stays.
+#[test]
+fn a_thumbnail_a_form_lists_through_another_reference_leaves_the_file() {
+    let secret = b"THUMB-OF-PAGE-1!";
+    for (content, kept) in [("0 0 m", false), ("/Im Do", true)] {
+        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Im 10 0 R >> >>", content.as_bytes());
+        let mut doc = three_pages(
+            "",
+            ["/Thumb 9 0 R", "/Resources << /XObject << /Fm 12 0 R >> >>", ""],
+            vec![thumbnail(secret), b"9 0 R".to_vec(), form, b"11 0 R".to_vec(), stream("", b"/Fm Do")],
+        );
+        set_contents(&mut doc, 1, 13);
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, secret), kept, "the form has {content}");
     }
 }
 
