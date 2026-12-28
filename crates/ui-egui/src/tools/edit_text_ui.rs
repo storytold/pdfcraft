@@ -621,6 +621,11 @@ impl LineEditor {
         doc.text_blocks(page).get(self.block) == Some(source) && doc.text_lines(page) == *lines
     }
 
+    /// Remap the stored source after a restack without replacing the typed draft or its history.
+    pub(crate) fn remap_source(&mut self, block: pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
+        self.source = Some((block, lines));
+    }
+
     /// Adopt the rewritten paragraph's current geometry before the next overlay frame.
     pub(crate) fn refresh_source(&mut self, block: &pdfcraft_engine::TextBlock, lines: Vec<pdfcraft_engine::TextLine>) {
         self.source_rect = block.rect.map(|v| v as f32);
@@ -994,6 +999,10 @@ fn open_editor(session: &mut PageSession, doc: &pdfcraft_engine::Document, page:
     if !b.is_positive() {
         return;
     }
+    // The opened paragraph now owns the selection; an old added-item selection must not win.
+    session.content.selected = None;
+    session.content.select_added = None;
+    session.objects.clear();
     session.image_selection = None;
     let source_lines = doc.text_lines(page);
     let text = l.editor_text.clone();

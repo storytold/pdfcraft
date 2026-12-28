@@ -585,21 +585,24 @@ impl PdfCraftApp {
     /// other applications. A cut then deletes them, as one undo step.
     pub(crate) fn copy_objects(&mut self, ctx: &egui::Context, i: usize, cut: bool) -> bool {
         self.apply_pending_cut_restore();
-        let selection = self.views.get(i).and_then(|v| {
-            let doc = self.session.get(v.id)?;
-            let (page, targets) = v.session.objects.current_selection(doc)?;
-            Some((v.id, page, targets))
-        });
-        let Some((id, page, targets)) = selection else {
-            if self.views.get(i).is_some_and(|v| v.session.objects.count() > 0) {
-                self.notify_error(tl!("The selection is out of date; select the objects again").to_string());
-            }
-            return false;
-        };
+        let Some(id) = self.views.get(i).map(|v| v.id) else { return false };
         if !self.may_copy(id) {
             return false;
         }
         let Some(doc) = self.session.get(id) else { return false };
+        if self.views.get(i).is_some_and(|v| v.session.pending_edit.is_some()) {
+            return false;
+        }
+        let had_selection = self.views.get(i).is_some_and(|v| v.session.objects.count() > 0);
+        if let Some(view) = self.views.get_mut(i) {
+            view.session.objects.prepare(doc, true);
+        }
+        let Some((page, targets)) = self.views.get(i).and_then(|v| v.session.objects.current_selection(doc)) else {
+            if had_selection {
+                self.notify_error(tl!("The selection is out of date; select the objects again").to_string());
+            }
+            return false;
+        };
         if cut && !doc.allows_modification() {
             self.notify_error(tl!("The document's security settings don't allow this change"));
             return false;

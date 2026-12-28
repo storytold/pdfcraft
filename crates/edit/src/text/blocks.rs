@@ -324,9 +324,9 @@ impl BlockKey {
         self.rect
     }
 
-    /// Whether `block` has this key's text and box.
-    pub fn matches(&self, block: &TextBlock) -> bool {
-        block.text == self.text && block.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE)
+    /// The paragraph's text when it was recorded.
+    pub fn text(&self) -> &str {
+        &self.text
     }
 
     /// The paragraph in `blocks` with this text and box. `hint` is tried first, so two
@@ -336,6 +336,11 @@ impl BlockKey {
             Some(b) if self.matches(b) => Some(hint),
             _ => blocks.iter().position(|b| self.matches(b)),
         }
+    }
+
+    /// Whether `block` has this text and box.
+    pub fn matches(&self, block: &TextBlock) -> bool {
+        block.text == self.text && block.rect.iter().zip(&self.rect).all(|(a, b)| (a - b).abs() <= Self::TOLERANCE)
     }
 }
 

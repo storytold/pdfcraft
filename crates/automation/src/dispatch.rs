@@ -804,6 +804,7 @@ impl Automation {
             "object_move" => self.object_move(&a)?,
             "graphic_delete" => self.graphic_delete(&a)?,
             "graphic_resize" => self.graphic_resize(&a)?,
+            "object_restack" => self.object_restack(&a)?,
             "object_copy" => self.object_copy(&a)?,
             "object_paste" => self.object_paste(&a)?,
             "content_list" => self.content_list(&a)?,

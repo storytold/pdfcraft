@@ -120,6 +120,44 @@ the resize is one undo step. The UI keeps a graphic's aspect ratio while draggin
 handle and changes one axis freely from a side handle; the engine API accepts any box with
 positive width and height.
 
+`Edit::RestackObject { page, object, direction }` changes where a single object sits in the
+page's paint order: `Restack::Front`, `Forward`, `Backward` or `Back`. `Edit::RestackObjects { page,
+objects, direction }` does the same for several objects as one group: it keeps their relative paint
+order and moves the group above the level after its highest member, below the level before its
+lowest member, or to the front or back as a unit. A PDF paints in stream order, so only the
+objects' own drawing operators move; everything else is copied byte for byte, in the same order.
+A paragraph or picture painted inside a `q … Q` scope (or the `BT … ET` text object of a
+paragraph) that holds nothing else moves as a whole, so its clip box and nested state travel with
+it. Content in a scope shared with other objects moves just its own operators, wrapped in `q`, the
+clips it was drawn under (their paths restated at the transform they were set in), the paint state it
+inherited (colour spaces included, a colour restated after its space) and a `cm` that restores its
+page-space transform at the new level, then `Q`, so its colour, text state, transparency, clip and
+position stay. A clip made by text, an unclosed `q`, or an optional-content (`/OC`) layer shared
+with other content is refused; so is a move that would separate a path from the operator that paints
+it (a path built in the object's scope and filled after it, say); marked content (`BDC … EMC`) that
+holds only the object travels with it, and an object never lands inside a marked-content sequence or
+a text object. A paragraph that shares its `BT … ET` with another paragraph can't be moved itself,
+but the page's other objects still can, and cross it as one object. `Forward` and `Backward` cross
+one object, where paragraphs that share one text object count as one. When the next object is drawn
+together with another one (in a shared marked-content sequence, say), the move is refused and the
+page is left unchanged. A stream that can't be decoded or is damaged is kept as it
+is, and nothing is drawn after it from the outside. Such a page can't be restacked: both level
+moves and the validation that resolves their targets refuse before changing the document. An added item moves as a whole
+`/Contents` entry with its `/PCAdded` parameters, so it remains editable. `Front` inserts after all
+content, above marks already there; `Back` inserts after the contiguous leading `/Contents`
+streams tagged `/PCMark /Background` or `/PCMark /Watermark` (the backgrounds and watermarks PdfCraft
+adds) but below everything else. An ordinary background in an imported PDF, such as a filled
+rectangle drawn first, is not recognized, so an object sent to the back can end up under it. The move is one undo step. When the object or group is already at that end
+nothing moves: the engine reports success without recording an undo step (the redo steps stay and the
+document is not marked changed). It is refused as a whole when an object shares its text object or content stream with
+content that would have to move with it, and when any target no longer exists. The Edit panel always
+shows a **Manage levels** section with the four actions, with the Lucide `arrow-up-from-line`,
+`chevron-up`, `chevron-down` and `arrow-down-from-line` icons. With nothing selected they are drawn
+disabled in the faint text colour; a paragraph opened for editing, a picture, an added item, an
+object or a group enables each direction that can move the selection, while directions that would
+do nothing or fail validation stay disabled. Pressing one keeps the object or group selected,
+so repeated presses move it several levels.
+
 `Document::object_move_offset(page, [dx, dy])` converts a displayed-page vector (points, right/down)
 to the user-space vector required by the edit, accounting for the crop box, `/Rotate`, and `/UserUnit`.
 A frontend with an additional view rotation converts its pointer positions to displayed page space
@@ -201,6 +239,34 @@ artwork cannot be selected. The Desktop app shows a separate warning for the sam
 paths instead. `graphic_resize` fits the painted bounds to `rect`, while stroke widths and colours keep their size. A stale `generation`, an unknown reference or a refusal changes nothing. Run a script with
 `pdfcraft-cli run --script steps.json --root DIR` or call these tools through the opt-in MCP
 server.
+
+`object_restack` moves one item by `kind`/`index` in the paint order,
+using `direction` `front`, `forward`, `backward` or `back`; it changes no geometry. Give `objects`
+(a list of `{kind, index}`) instead of `kind`/`index` to move a group together, keeping its order:
+
+```json
+[
+  {"tool":"object_restack","args":{
+    "doc":1,"page":1,"generation":0,
+    "objects":[{"kind":"text","index":1},{"kind":"image","index":1}],
+    "direction":"forward"
+  }},
+  {"tool":"doc_save","args":{"doc":1,"path":"restacked.pdf"}}
+]
+```
+
+A single reference keeps the same shape as before:
+
+```json
+[
+  {"tool":"object_restack","args":{
+    "doc":1,"page":1,"generation":0,
+    "kind":"text","index":1,"direction":"front"
+  }},
+  {"tool":"doc_save","args":{"doc":1,"path":"restacked.pdf"}}
+]
+```
+
 
 Regression coverage: `crates/edit/src/tests.rs` (glyph bytes, neighbours, split streams, shared Forms,
 rotated/cropped/UserUnit pages, graphic grouping, movement, resizing, restacking and refusals),

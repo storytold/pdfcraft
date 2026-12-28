@@ -186,6 +186,11 @@ the page edge uses its full painted bounds), while stroke widths keep their size
 each point's relative position within those bounds; stroked paths adjust their points so the
 painted extent including the fixed-width stroke fits the box. `graphic_delete {doc, page, index, generation}` removes one inline vector icon or
 logo, leaving text, pictures, Forms and neighbouring artwork.
+`object_restack {doc, page, kind, index, direction, generation?}` brings one object to the front or
+sends it to the back, or raises or lowers it one level (`direction` `front`, `forward`, `backward`,
+`back`); give `objects` (a 1–1000-item array of `{kind, index}`) instead to move a group together,
+keeping its own order. Only the objects' drawings move in the page's paint order, so geometry,
+fonts, colours and clips stay.
 A refusal changes nothing; success is one undo step. See [the selection and movement
 guide](../../docs/editing-multiple-objects.md) for limits and examples.
 
