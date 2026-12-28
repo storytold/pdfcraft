@@ -298,8 +298,10 @@ pub enum LayerOp {
 /// Recognise the common one-line button scripts.
 pub fn button_script(js: &str) -> ButtonAction {
     let t = js.trim();
-    // Print takes an options object whose contents don't change what PdfCraft does.
-    if t.starts_with("this.print(") || t.starts_with("print(") || t.contains(";this.print(") || t.contains("; this.print(") {
+    // Only a plain dialog request is a named action. Preserve page expressions
+    // and the rest of a button script for the JavaScript host.
+    let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
+    if matches!(compact.trim_end_matches(';'), "this.print()" | "print()" | "this.print({bUI:true})" | "print({bUI:true})") {
         return ButtonAction::Named("Print".into());
     }
     if let Some(args) = call(t, "this.resetForm").or_else(|| call(t, "resetForm")) {
@@ -316,7 +318,6 @@ pub fn button_script(js: &str) -> ButtonAction {
     if let Some(u) = call(t, "app.launchURL").and_then(|args| args.first().and_then(Arg::string)) {
         return ButtonAction::Uri(u);
     }
-    let compact: String = t.chars().filter(|c| !c.is_whitespace()).collect();
     if compact.trim_end_matches(';') == "event.target.buttonImportIcon()" {
         return ButtonAction::ImportIcon;
     }

@@ -173,12 +173,16 @@ impl PdfCraftApp {
         }
         for r in out.requests {
             match r {
-                Request::Print => {
+                Request::Print | Request::PrintPages { .. } => {
                     if let Some(i) = view {
                         // The print dialog reads the active document throughout its lifetime.
                         // Keep the source selected; restoring the comparison tab would retarget it.
                         self.active = Some(i);
-                        self.open_print();
+                        if let Request::PrintPages { first, last } = r {
+                            self.open_print_range(Some((first, last)));
+                        } else {
+                            self.open_print();
+                        }
                     }
                 }
                 Request::GoToPage(p) => {

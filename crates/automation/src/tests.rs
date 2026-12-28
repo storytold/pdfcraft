@@ -39,6 +39,21 @@ fn search_document(a: &mut Automation, pages: usize) -> DocId {
 }
 
 #[test]
+fn print_ranges_from_scripts_select_physical_pages_through_the_print_tool() {
+    use pdfcraft_engine::print::{Subset, select_pages};
+    let mut a = Automation::new();
+    let doc = search_document(&mut a, 3);
+    let labels = ["2".to_string(), "3".to_string(), "1".to_string()];
+    for (script, expected) in [("this.print({nStart: 1})", vec![1]), ("print({nEnd: 1})", vec![0, 1]), ("print(false, 1, 2, true)", vec![1, 2])] {
+        let out = json(&mut a, "js_run", json!({ "doc": doc.0, "script": script }));
+        let request = &out["requests"][0];
+        assert_eq!(request["print"], true);
+        let range = request["pages"].as_str().expect("a range for doc_print");
+        assert_eq!(select_pages(3, Some(range), &labels, Subset::All, false).unwrap(), expected);
+    }
+}
+
+#[test]
 fn form_fill_cannot_print_but_js_run_can() {
     let mut a = Automation::new();
     let doc = search_document(&mut a, 1);

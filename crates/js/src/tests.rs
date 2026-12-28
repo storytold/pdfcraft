@@ -453,6 +453,14 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn an_invalid_print_range_never_requests_all_pages() {
+    for args in ["true, -1", "{nEnd: numPages}", "{nStart: 2, nEnd: 1}", "false, 0.5", "{nStart: NaN}"] {
+        let out = go(&format!("print({args})"), &Event::doc("Console"));
+        assert!(out.error.is_some() && out.requests.is_empty(), "{args}");
+    }
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

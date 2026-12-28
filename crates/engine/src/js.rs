@@ -11,6 +11,13 @@ pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Pan
 
 use crate::{DocId, Edit, EditError, Session};
 
+/// A script gives physical indices. Parenthesised positions in Print and `doc_print`
+/// avoid resolving bare numbers as logical page labels.
+pub fn print_range(first: usize, last: usize) -> String {
+    let (a, b) = (first.saturating_add(1), last.saturating_add(1));
+    if a == b { format!("({a})") } else { format!("({a})-({b})") }
+}
+
 /// At most this many pages a script adds or shows from templates in one run: each one copies
 /// the document, so a script looping over `spawn` must not hold the app on a large file (#1429).
 const MAX_TEMPLATE_PAGES: usize = 100;
@@ -176,7 +183,7 @@ impl JsOutput {
         let mut notes = Vec::new();
         for r in &o.requests {
             match r {
-                Request::Print => notes
+                Request::Print | Request::PrintPages { .. } => notes
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),

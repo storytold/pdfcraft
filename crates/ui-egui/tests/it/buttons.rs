@@ -8,6 +8,13 @@ use pdfcraft_ui_egui::PdfCraftApp;
 /// Two pages; page 1 has a text field "name" (filled), a Reset button, a Next page button and a
 /// Print button (a JavaScript one-liner).
 fn fixture() -> Vec<u8> {
+    fixture_with_print("{bUI: true}")
+}
+
+fn fixture_with_print(options: &str) -> Vec<u8> {
+    let print = format!(
+        r"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (print) /Rect [220 300 280 320] /P 3 0 R /AA << /U << /S /JavaScript /JS (this.print\({options}\);) >> >> >>"
+    );
     let objs = [
         "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R 6 0 R 7 0 R 8 0 R 9 0 R] /DA (/Helv 0 Tf 0 g) >> >>",
         "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 300 400] >>",
@@ -16,7 +23,7 @@ fn fixture() -> Vec<u8> {
         "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /Rect [20 340 280 360] /P 3 0 R >>",
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (reset) /Rect [20 300 100 320] /P 3 0 R /A << /S /ResetForm >> >>",
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (next) /Rect [120 300 200 320] /P 3 0 R /A << /S /Named /N /NextPage >> >>",
-        "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (print) /Rect [220 300 280 320] /P 3 0 R /AA << /U << /S /JavaScript /JS (this.print\\({bUI: true}\\);) >> >> >>",
+        &print,
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (save) /Rect [20 260 100 280] /P 3 0 R /A << /S /Named /N /Save >> >>",
     ];
     let mut out = b"%PDF-1.7\n".to_vec();
@@ -47,6 +54,24 @@ fn click_field(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     h.run_steps(1);
     h.drop_at(p);
     h.run_steps(3);
+}
+
+#[test]
+fn a_scripted_print_range_prefills_the_dialog_even_when_silent_is_requested() {
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = crate::control::new_app();
+        let pdf = fixture_with_print("{bUI:false, nStart:1, bSilent:true}");
+        app.open_bytes(&egui::Context::default(), "buttons.pdf", None, pdf).unwrap();
+        app
+    });
+    h.run_steps(6);
+    click_field(&mut h, "print");
+    crate::support::wait_until(&mut h, "Print dialog", |app| app.dialogs.is_open::<HostedPrint>());
+    h.run_steps(3);
+    let draft = &h.state().print_draft;
+    assert_eq!(draft.settings(2, &["2".into(), "1".into()]).unwrap().pages, [1]);
+    assert!(h.state().js_console.log.iter().any(|line| line.contains("dialog")));
 }
 
 #[test]

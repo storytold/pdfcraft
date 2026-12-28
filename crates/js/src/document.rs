@@ -466,8 +466,36 @@ pub(crate) fn reset_form(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> Js
     Ok(JsValue::undefined())
 }
 
-pub(crate) fn print(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
-    host(ctx)?.borrow_mut().request(Request::Print);
+/// `print(bUI, nStart, nEnd, …)` or `print({nStart, nEnd, …})`. An invalid range
+/// must not become a request to print everything. Read getters outside the host borrow.
+pub(crate) fn print(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let count = host(ctx)?.borrow().doc.num_pages;
+    let named = arg(args, 0).as_object().filter(|o| !o.is_array() && !o.is_callable());
+    let mut page = |key: &str, index| {
+        let v = match &named {
+            Some(o) => o.get(JsString::from(key), ctx)?,
+            None => arg(args, index),
+        };
+        if v.is_undefined() || v.is_null() {
+            return Ok(None);
+        }
+        let n = v.to_number(ctx)?;
+        if n.fract() != 0.0 || n < 0.0 || n >= count as f64 {
+            return Err(error(format!("print needs {key} to be a page index in this document")));
+        }
+        Ok(Some(n as usize))
+    };
+    let request = match (page("nStart", 1)?, page("nEnd", 2)?) {
+        (None, None) => Request::Print,
+        (Some(first), Some(last)) if first > last => return Err(error("print needs nEnd to be at least nStart")),
+        (Some(first), last) => Request::PrintPages { first, last: last.unwrap_or(first) },
+        (None, Some(last)) => Request::PrintPages { first: 0, last },
+    };
+    let mut h = host(ctx)?.borrow_mut();
+    if !args.is_empty() {
+        h.notice("Only nStart and nEnd are supported by print(). Printing requires confirmation in the dialog.");
+    }
+    h.request(request);
     Ok(JsValue::undefined())
 }
 
