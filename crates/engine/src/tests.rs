@@ -18641,3 +18641,35 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
 }
+
+/// The Attachments list tells an attached file by its comment's place in `/Annots`, which moves
+/// when an earlier comment is deleted.
+#[test]
+fn deleting_a_comment_keeps_the_attachments_list_right() {
+    let (mut s, id) = session_with(1);
+    let add = |shape: Shape| {
+        Edit::AddAnnotation(NewAnnotation { page: 0, style: Style::default_for(&shape), shape, contents: String::new(), author: "Ada".into() })
+    };
+    let file = |name: &str| {
+        add(Shape::Attachment { at: [50.0, 50.0], icon: AttachIcon::PushPin, file: name.into(), data: format!("the bytes of {name}").into_bytes() })
+    };
+    // What the Attachments panel shows, and what its Save writes.
+    let files = |s: &Session| {
+        let doc = s.get(id).unwrap();
+        let read = |a| pdfcraft_render::attachment_data(&doc.bytes, None, a).map(|b| String::from_utf8(b).unwrap());
+        doc.info.attachments.iter().map(|a| (a.name.clone(), read(a))).collect::<Vec<_>>()
+    };
+    let right = |name: &str| (name.to_string(), Ok(format!("the bytes of {name}")));
+    s.apply(id, add(Shape::Rectangle { rect: [10.0, 10.0, 50.0, 50.0] })).unwrap();
+    s.apply(id, file("a.txt")).unwrap();
+    s.apply(id, file("b.txt")).unwrap();
+    assert_eq!(files(&s), [right("a.txt"), right("b.txt")]);
+
+    let first = s.get(id).unwrap().info.annotations.first().unwrap().index;
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: first }).unwrap();
+    assert_eq!(files(&s), [right("a.txt"), right("b.txt")], "after deleting the rectangle");
+    s.undo(id).unwrap();
+    assert_eq!(files(&s), [right("a.txt"), right("b.txt")], "after undo");
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: first + 1 }).unwrap();
+    assert_eq!(files(&s), [right("b.txt")], "after deleting a.txt's comment");
+}

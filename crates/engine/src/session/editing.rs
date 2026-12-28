@@ -734,7 +734,12 @@ impl Session {
         match scope {
             Scope::Metadata => return Ok(()),
             Scope::Comments => {
-                doc.info.annotations = comment_list(&editor.cos);
+                let comments = comment_list(&editor.cos);
+                // Attached files are told by their comment's place: inspect again when one moved, came or went.
+                if attached_files(&comments) != attached_files(&doc.info.annotations) {
+                    return Self::refresh_written(doc, bytes);
+                }
+                doc.info.annotations = comments;
                 // Link indexes are positions in /Annots, so comment insertion/deletion can move them.
                 doc.links = OnceLock::new();
                 // So are 3D annotations' (reindexed above).
@@ -981,6 +986,11 @@ fn reindex_annots_3d(list: &mut [pdfcraft_render::Annot3d], cos: &pdfcraft_cos::
         a.index = n.index;
     }
     true
+}
+
+/// The place and name of each attached-file comment of `list`.
+fn attached_files(list: &[pdfcraft_render::Annotation]) -> Vec<(usize, usize, Option<&str>)> {
+    list.iter().filter(|a| a.subtype == "FileAttachment").map(|a| (a.page, a.index, a.name.as_deref())).collect()
 }
 
 /// After a new layout: the form's `layout:ready` scripts run again, reading its page count, as
