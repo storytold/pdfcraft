@@ -1845,8 +1845,8 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
 
 /// A font's ToUnicode CMap `data`, whose codes are `bytes` bytes each (1 or 2), written again
 /// without the codes in `drop`; `None` when it maps none of them, maps a code that isn't in `shown`
-/// to more than spaces (a gap in it would then point the dropped ones out), has more entries than are
-/// read, would be longer than is read ([`MAX_CMAP_BYTES`]), or builds on another map (`usecmap`) that
+/// to more than spaces, or one of more bytes (a gap in it would then point the dropped ones out), has
+/// more entries than are read, would be longer than is read ([`MAX_CMAP_BYTES`]), or builds on another map (`usecmap`) that
 /// this one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], bytes: usize, shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
@@ -1858,6 +1858,9 @@ pub fn to_unicode_without(data: &[u8], bytes: usize, shown: &HashSet<u32>, drop:
     }
     let last: u32 = if bytes == 1 { 0xFF } else { 0xFFFF };
     if !drop.iter().any(|&code| code <= last && map.text(code).is_some()) {
+        return None;
+    }
+    if map.explicit.keys().chain(map.ranges.iter().map(|range| &range.hi)).any(|&code| code > last) {
         return None;
     }
     // Written one by one, the codes of a range with a long text can take far more than the range does.

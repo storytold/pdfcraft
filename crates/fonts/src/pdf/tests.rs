@@ -96,6 +96,10 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     assert_eq!(to_unicode_without(cmap, 1, &without_a, &HashSet::from([0x42])), None, "A was never shown");
     let built_on = b"/Base usecmap 1 beginbfchar <41> <0041> endbfchar";
     assert_eq!(to_unicode_without(built_on, 1, &shown, &HashSet::from([0x41])), None, "a map built on another");
+    for past in ["1 beginbfchar <0142> <0042> endbfchar", "1 beginbfrange <0061> <0161> <0061> endbfrange"] {
+        let past = format!("1 beginbfchar <41> <0041> endbfchar {past}");
+        assert_eq!(to_unicode_without(past.as_bytes(), 1, &shown, &HashSet::from([0x41])), None, "a code past the font's last one: {past}");
+    }
     let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><41>".repeat(MAX_CMAP_ENTRIES));
     assert_eq!(to_unicode_without(long.as_bytes(), 1, &shown, &HashSet::from([0x41])), None, "a map too long to read whole");
     // Each code's text is as long as is read, and there are two bytes' worth of codes.
