@@ -2,6 +2,7 @@
 //! `/DA` (ISO 32000-2 Table 177; the font named there is looked up in the interactive form's
 //! `/DR` font resources, §12.7.4.3) and `/DS`, the default style string (Table 177), which is
 //! read for its CSS `font`, `font-family`, `font-size`, `font-weight`, `font-style` and `color`.
+//! Scripts can also inspect the field's declared `text-align`.
 //!
 //! Only the twelve standard text faces are drawn (Helvetica, Times and Courier, each regular,
 //! bold, italic and bold italic, in WinAnsiEncoding): a font that isn't one of them is drawn in
@@ -14,7 +15,7 @@ use crate::Rgb;
 use crate::appearance::parse_da;
 
 /// `/DS` past this many bytes is read only this far (a style string is a line or two).
-const MAX_DS: usize = 4096;
+pub const MAX_DS: usize = 4096;
 
 /// Font sizes a text box is drawn at, as for `/DA`.
 const MAX_SIZE: f64 = 400.0;
@@ -46,7 +47,7 @@ pub fn text_style(d: &Dict, dr_face: Option<Std14>) -> TextStyle {
         style.color = color;
     }
     let base = ds.face.unwrap_or(style.face);
-    style.face = styled(base, ds.bold.unwrap_or(is_bold(base)), ds.italic.unwrap_or(is_italic(base)));
+    style.face = styled(base, ds.weight.map_or(is_bold(base), |w| w >= 600), ds.italic.unwrap_or(is_italic(base)));
     style
 }
 
@@ -200,28 +201,44 @@ fn bytes(c: Rgb) -> [u8; 3] {
 
 /// What a `/DS` string sets.
 #[derive(Debug, Default, PartialEq)]
-struct Ds {
+pub struct DefaultStyle {
     face: Option<Std14>,
-    bold: Option<bool>,
-    italic: Option<bool>,
-    size: Option<f64>,
-    color: Option<Rgb>,
+    /// The preferred family and optional fallback, before font substitution.
+    pub families: Vec<String>,
+    pub weight: Option<u16>,
+    pub italic: Option<bool>,
+    pub size: Option<f64>,
+    pub color: Option<Rgb>,
+    pub alignment: Option<&'static str>,
+}
+
+impl DefaultStyle {
+    fn set_family(&mut self, value: &str) {
+        if let Some(face) = value.split(',').find_map(family_face) {
+            self.face = Some(face);
+        }
+        let names = value.split(',').map(|s| s.trim().trim_matches(['"', '\'']).trim()).filter(|s| !s.is_empty());
+        if !value.trim().is_empty() {
+            self.families = names.take(2).map(str::to_owned).collect();
+        }
+    }
 }
 
 /// Read a default style string: `;`-separated `CSS` declarations. Unknown or malformed ones are
 /// skipped; later ones win.
-fn parse_ds(ds: &str) -> Ds {
+pub fn parse_ds(ds: &str) -> DefaultStyle {
     let end = ds.char_indices().map(|(i, _)| i).find(|i| *i >= MAX_DS).unwrap_or(ds.len());
     let ds = ds.get(..end).unwrap_or_default();
-    let mut out = Ds::default();
+    let mut out = DefaultStyle::default();
     for decl in ds.split(';') {
         let Some((prop, value)) = decl.split_once(':') else { continue };
         let value = value.trim();
         match prop.trim().to_ascii_lowercase().as_str() {
             "font" => font_shorthand(value, &mut out),
-            "font-family" => {
-                if let Some(face) = value.split(',').find_map(family_face) {
-                    out.face = Some(face);
+            "font-family" => out.set_family(value),
+            "text-align" => {
+                if let Some(align) = ["left", "center", "right", "justify"].into_iter().find(|a| value.eq_ignore_ascii_case(a)) {
+                    out.alignment = Some(align);
                 }
             }
             "font-size" => {
@@ -230,8 +247,8 @@ fn parse_ds(ds: &str) -> Ds {
                 }
             }
             "font-weight" => {
-                if let Some(bold) = weight(value) {
-                    out.bold = Some(bold);
+                if let Some(w) = weight(value) {
+                    out.weight = Some(w);
                 }
             }
             "font-style" => {
@@ -253,22 +270,20 @@ fn parse_ds(ds: &str) -> Ds {
 /// `font: [style] [weight] size[/line-height] family[, family…]`, read leniently: the size is
 /// the token with a unit, keywords set weight and slant, and the rest is the family list (some
 /// writers put the family first).
-fn font_shorthand(value: &str, out: &mut Ds) {
+fn font_shorthand(value: &str, out: &mut DefaultStyle) {
     let mut family = Vec::new();
     for tok in value.split_whitespace() {
         if let Some(size) = font_size(tok, false) {
             out.size = Some(size);
-        } else if let Some(bold) = weight(tok).filter(|_| !tok.eq_ignore_ascii_case("normal")) {
-            out.bold = Some(bold);
+        } else if let Some(w) = weight(tok).filter(|_| !tok.eq_ignore_ascii_case("normal")) {
+            out.weight = Some(w);
         } else if let Some(italic) = slant(tok).filter(|_| !tok.eq_ignore_ascii_case("normal")) {
             out.italic = Some(italic);
         } else if !matches!(tok.to_ascii_lowercase().as_str(), "normal" | "small-caps") {
             family.push(tok);
         }
     }
-    if let Some(face) = family.join(" ").split(',').find_map(family_face) {
-        out.face = Some(face);
-    }
+    out.set_family(&family.join(" "));
 }
 
 /// A size in points: `14pt` (with a line height, `14pt/16pt`), or a bare number where
@@ -283,10 +298,11 @@ fn font_size(tok: &str, unitless: bool) -> Option<f64> {
     num.parse::<f64>().ok().filter(|s| s.is_finite() && *s > 0.0).map(|s| s.min(MAX_SIZE))
 }
 
-fn weight(v: &str) -> Option<bool> {
+fn weight(v: &str) -> Option<u16> {
     match v.to_ascii_lowercase().as_str() {
-        "bold" | "bolder" | "600" | "700" | "800" | "900" => Some(true),
-        "normal" | "lighter" | "100" | "200" | "300" | "400" | "500" => Some(false),
+        "bold" | "bolder" => Some(700),
+        "normal" | "lighter" => Some(400),
+        "100" | "200" | "300" | "400" | "500" | "600" | "700" | "800" | "900" => v.parse().ok(),
         _ => None,
     }
 }
