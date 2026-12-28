@@ -371,7 +371,7 @@ impl PdfCraftApp {
                 // own backdrop stays off, or places applied redactions left holding the removed text
                 // (the Apply redactions dialog then says it after its count): said, not silent.
                 // Before the scripts' output, so an alert they raise still shows.
-                self.notify_first_edit_notice(id);
+                self.notify_edit_notices(id);
                 if self.session.get(id).map(|d| d.redaction_lineage()) != redactions_before {
                     self.count_applied_redactions(i);
                 }
@@ -405,17 +405,10 @@ impl PdfCraftApp {
         }
     }
 
-    /// Shows the first notice the last edit left on document `id`, if any.
-    fn notify_first_edit_notice(&mut self, id: pdfcraft_engine::DocId) {
-        if let Some(n) = self.session.get(id).and_then(|d| d.edit_notices.first()).cloned() {
-            self.notify(match &n {
-                pdfcraft_engine::EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
-                pdfcraft_engine::EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
-                pdfcraft_engine::EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
-                pdfcraft_engine::EditNotice::RedactionIdentification(id) => {
-                    crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string())
-                }
-            });
+    /// Shows what the last edit left to say on document `id`, if anything ([`edit_notices_message`]).
+    fn notify_edit_notices(&mut self, id: pdfcraft_engine::DocId) {
+        if let Some(message) = self.session.get(id).and_then(|d| edit_notices_message(&d.edit_notices)) {
+            self.notify(message);
         }
     }
 
@@ -2253,6 +2246,26 @@ fn step_typing(
     *selection = if stepped { None } else { now.selection };
     *aligns = now.aligns;
     stepped
+}
+
+/// The toast for an edit's notices: the first of them, in its interface wording. The embedded files
+/// an import brought in are always said, ahead of any other notice (which is said after them), so
+/// another notice, such as text a form field draws with `?`, doesn't hide them.
+fn edit_notices_message(notices: &[pdfcraft_engine::EditNotice]) -> Option<String> {
+    use pdfcraft_engine::EditNotice;
+    let message = |n: &EditNotice| match n {
+        EditNotice::Undrawn(t) => crate::content_ui::undrawn_message(t),
+        EditNotice::BackdropsLeftOff { pages } => crate::marks_ui::backdrops_left_off_message(pages),
+        EditNotice::RedactionElsewhere(e) => crate::redact_ui::still_holding_note(e).unwrap_or_else(|| n.to_string()),
+        EditNotice::RedactionIdentification(id) => crate::redact_ui::identification_note(id).unwrap_or_else(|| n.to_string()),
+        EditNotice::ImportedFiles { files, total } => crate::workflows::files::imported_files_message(files, *total),
+    };
+    let files = notices.iter().find(|n| matches!(n, EditNotice::ImportedFiles { .. })).map(message);
+    let other = notices.iter().find(|n| !matches!(n, EditNotice::ImportedFiles { .. })).map(message);
+    match (files, other) {
+        (Some(files), Some(other)) => Some(format!("{files}\n{other}")),
+        (files, other) => files.or(other),
+    }
 }
 
 #[cfg(test)]
