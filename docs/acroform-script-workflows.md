@@ -125,6 +125,11 @@ The visible and invisible events still follow current-page changes. The scripts 
 document realm, so the functions and variables they define are there for buttons,
 the console and timers. This is how LaTeX `animate` animations start and stop.
 
+With scripting enabled, a page or annotation transition can also run the `/JS` string or
+stream of a `/Rendition` action. Its script takes precedence over `/OP`. PdfCraft cannot
+play media. The console and `js_page` errors report a request for playback without a
+script or a script that could not be decoded.
+
 `app.setInterval`, `app.setTimeOut`, `app.clearInterval` and `app.clearTimeOut` keep up to 64
 timers per realm, each at least 10 ms apart. The viewer fires those that are due each frame (at
 most 16 per call, and no more once 8 ms of the frame have passed, though the first due timer

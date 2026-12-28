@@ -32,9 +32,9 @@ pub use author::{
 };
 pub use calc_order::{CalculatedField, CalculationIssue, CalculationOrder, calculation_order, set_calculation_order};
 pub use scripting::{
-    DocumentTrigger, FieldChange, FieldEvent, NoScripts, PageEvent, PageScript, ScriptResult, Scripts, apply_script_changes,
-    apply_script_changes_each, document_action_scripts, document_scripts, document_scripts_named, page_scripts, set_document_script,
-    set_field_script,
+    DocumentTrigger, FieldChange, FieldEvent, NoScripts, PageEvent, PageScript, RenditionIssues, ScriptResult, Scripts, apply_script_changes,
+    apply_script_changes_each, document_action_scripts, document_scripts, document_scripts_named, page_scripts, page_scripts_with_issues,
+    set_document_script, set_field_script,
 };
 
 mod appearances;

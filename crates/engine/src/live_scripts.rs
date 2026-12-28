@@ -334,11 +334,18 @@ impl Session {
         let before = doc.live.page.replace(page);
         let Some(cos) = doc.editor.as_ref().map(|e| e.cos.clone()) else { return run };
         use pdfcraft_forms::PageEvent;
+        let mut issues = pdfcraft_forms::RenditionIssues::default();
         let mut scripts: Vec<(&str, pdfcraft_forms::PageScript)> = Vec::new();
         if let Some(p) = before {
-            scripts.extend(pdfcraft_forms::page_scripts(&cos, p, PageEvent::Close).into_iter().map(|s| ("Close", s)));
+            scripts.extend(pdfcraft_forms::page_scripts_with_issues(&cos, p, PageEvent::Close, &mut issues).into_iter().map(|s| ("Close", s)));
         }
-        scripts.extend(pdfcraft_forms::page_scripts(&cos, page, PageEvent::Open).into_iter().map(|s| ("Open", s)));
+        scripts.extend(pdfcraft_forms::page_scripts_with_issues(&cos, page, PageEvent::Open, &mut issues).into_iter().map(|s| ("Open", s)));
+        if issues.playback_unavailable {
+            run.output.errors.push("Media playback is not supported for page rendition actions".into());
+        }
+        if issues.unreadable_script {
+            run.output.errors.push("Could not read the page rendition script".into());
+        }
         for (name, s) in scripts {
             let event = pdfcraft_js::Event { kind: "Page".into(), target: s.field, ..pdfcraft_js::Event::doc(name) };
             self.live_step(id, &s.script, event, None, &mut run);
