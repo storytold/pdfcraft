@@ -147,7 +147,7 @@ pub(crate) struct XfaRun<'a> {
     /// start and each script's own): 1, unless the session was given another
     /// ([`crate::Session::with_xfa_time_scale`]).
     pub time_scale: u32,
-    /// The answers to the event's message boxes.
+    /// The answers to the event's prompts.
     pub answers: XfaAnswers,
     /// The form was laid out again: its pages, widgets and fields were replaced, so the edit
     /// must rebuild the document's page and field lists, not only refresh their values.
@@ -156,16 +156,14 @@ pub(crate) struct XfaRun<'a> {
     pub instances_removed: &'a mut Vec<String>,
 }
 
-/// The answers to one event's message boxes (`xfa.host.messageBox`, `$host.messageBox`,
-/// `app.alert`): its click script and the calculations after it take them in order, each
-/// script starting after the ones the scripts before it took. Past them, a message box asks the
-/// user when `prompts` is set (an app's button click, run on a worker:
-/// [`crate::Session::start_javascript_target`]), and otherwise gets its buttons' safe default.
+/// A click and its calculations take text and message box answers in order.
+/// Once exhausted, ask through `prompts` on the viewer's click worker or
+/// use the default button or null text answer when no viewer is waiting.
 #[derive(Clone, Debug, Default)]
 pub(crate) struct XfaAnswers {
-    /// The answers, in order (`None`: closed without picking a button).
+    /// The answers, in order (`None` closes the prompt).
     pub given: Vec<Option<String>>,
-    /// Message boxes the event's scripts have shown so far.
+    /// Prompts the event's scripts have issued so far.
     pub used: usize,
     /// Where the scripts' questions go, for the viewer to ask.
     #[cfg(not(target_arch = "wasm32"))]

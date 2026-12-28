@@ -118,13 +118,13 @@ mod native {
             XfaSession { doc, worker: None, dead: None, start_limit: ENGINE_START_LIMIT, prompts: None }
         }
 
-        /// Let the scripts' message boxes ask the user: each question goes to `prompts` with a
+        /// Let the scripts ask the user. Each question goes to `prompts` with a
         /// sender for the answer, and the script waits on its thread (at most [`PROMPT_LIMIT`]
         /// for each), its time limit stopped meanwhile. `asked` counts the event's questions,
         /// across every session the event uses (a script turning field highlighting on or off
         /// starts a new one): past [`MAX_PROMPTS`] nobody is asked and each message box gets its
-        /// buttons' safe default, so a form can't keep the user answering. Without it a message
-        /// box takes the event's answers, then its buttons' safe default.
+        /// buttons' safe default. Text prompts return null. Without a viewer, scripts use
+        /// the event's answers, then those same defaults.
         pub fn with_prompts(mut self, prompts: Sender<InteractiveEvent>, asked: Arc<AtomicUsize>) -> XfaSession {
             self.prompts = Some((prompts, asked));
             self

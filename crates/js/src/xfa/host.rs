@@ -110,9 +110,9 @@ pub(crate) struct XHost {
     /// Bytes of edges and corners copied when a script reached sides a border doesn't list,
     /// against [`super::props::MAX_COPIED`].
     pub(super) copied: usize,
-    /// The answers to the script's message boxes ([`super::XfaEvent::answers`]).
+    /// The answers to the script's prompts ([`super::XfaEvent::answers`]).
     pub(crate) answers: Vec<Option<String>>,
-    /// Message boxes shown so far ([`super::XfaOutcome::messages`]).
+    /// Prompts so far ([`super::XfaOutcome::messages`]).
     pub(crate) messages: usize,
 }
 
@@ -159,6 +159,19 @@ impl XHost {
             copied: 0,
             answers: Vec::new(),
             messages: 0,
+        }
+    }
+
+    /// Text questions and message boxes draw from the same ordered replies.
+    /// No answer means cancellation, distinct from accepting an empty string.
+    pub(crate) fn response(&mut self, prompt: crate::interaction::Prompt) -> Result<Option<String>, String> {
+        let at = self.messages;
+        self.messages = self.messages.saturating_add(1);
+        match self.answers.get(at) {
+            Some(Some(s)) if s.len() > 4096 => Err("interactive response exceeds its limit".into()),
+            Some(value) => Ok(value.clone()),
+            None if crate::interaction::can_ask() => crate::interaction::ask(prompt).map_err(|e| e.to_string()),
+            None => Ok(None),
         }
     }
 

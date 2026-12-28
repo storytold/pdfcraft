@@ -252,6 +252,20 @@ impl Interp<'_> {
         Ok(out)
     }
 
+    /// FormCalc also has its own execution deadline. Pause it while a
+    /// question waits for the viewer, after all arguments have evaluated.
+    fn prompt<T>(&mut self, ask: impl FnOnce(&mut super::XHost) -> R<T>) -> R<T> {
+        #[cfg(not(target_arch = "wasm32"))]
+        let asked = std::time::Instant::now();
+        let reply = ask(self.h)?;
+        #[cfg(not(target_arch = "wasm32"))]
+        if crate::interaction::has_host() {
+            let waited = asked.elapsed();
+            self.deadline = self.deadline.and_then(|d| d.checked_add(waited));
+        }
+        Ok(reply)
+    }
+
     /// Call `method` on `base` (`$host`, a form object, an instance manager…) with `args`.
     fn method(&mut self, base: Val, method: &str, args: &[Expr]) -> R<Val> {
         let m = method.to_ascii_lowercase();
@@ -264,17 +278,25 @@ impl Interp<'_> {
                     let title = Some(self.arg_str(args, 1)?).filter(|t| !t.is_empty());
                     let icon = MessageIcon::from_code(Some(self.arg_num(args, 2)?));
                     let buttons = MessageButtons::from_code(Some(self.arg_num(args, 3)?));
-                    // The button picked: 1 OK, 2 Cancel, 3 No, 4 Yes. Time spent waiting for the
-                    // user isn't the script's: its deadline moves on by it.
-                    #[cfg(not(target_arch = "wasm32"))]
-                    let asked = std::time::Instant::now();
-                    let reply = self.h.message_box(Message { text, title, icon, buttons })?;
-                    #[cfg(not(target_arch = "wasm32"))]
-                    if crate::interaction::has_host() {
-                        let waited = asked.elapsed();
-                        self.deadline = self.deadline.and_then(|d| d.checked_add(waited));
-                    }
+                    let reply = self.prompt(|h| h.message_box(Message { text, title, icon, buttons }))?;
                     Ok(Val::Num(f64::from(reply)))
+                }
+                "response" => {
+                    let mut text = |i| {
+                        let value = self.arg_str(args, i)?;
+                        if value.len() > 4096 {
+                            return Err("response dialog text exceeds its limit".to_string());
+                        }
+                        Ok(value)
+                    };
+                    let prompt = crate::interaction::Prompt::Text {
+                        question: text(0)?,
+                        title: text(1)?,
+                        default: text(2)?,
+                        password: self.arg_num(args, 3)? != 0.0,
+                        label: String::new(),
+                    };
+                    Ok(self.prompt(|h| h.response(prompt))?.map_or(Val::Null, Val::Str))
                 }
                 "resetdata" => {
                     let list = self.arg_str(args, 0)?;
