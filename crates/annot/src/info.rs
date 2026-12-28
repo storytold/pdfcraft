@@ -317,7 +317,19 @@ pub fn name_is_shared(doc: &Document, name: &str) -> bool {
             }
             let is_name = || text_value(doc, d, b"NM").as_deref() == Some(name);
             let named = match d.reference(b"NM") {
-                Some(r) => *by_ref.entry(r).or_insert_with(is_name),
+                Some(mut r) => {
+                    // Match Document::resolve (initial lookup and up to 32 further hops).
+                    // An unresolved tail is not a name and must not poison the cache for
+                    // a shorter chain reaching the same object.
+                    for _ in 0..32 {
+                        let Object::Ref(next) = &*doc.get(r) else { break };
+                        r = *next;
+                    }
+                    if matches!(&*doc.get(r), Object::Ref(_)) {
+                        continue;
+                    }
+                    *by_ref.entry(r).or_insert_with(is_name)
+                }
                 None => is_name(),
             };
             if named {
