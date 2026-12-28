@@ -286,12 +286,12 @@ fn glyphs_without_redraws(glyphs: &[TextGlyph], outline_id: impl Fn(usize) -> Op
         let same = |j: usize| {
             let p = &glyphs[j];
             // ToUnicode can give two shapes the same text, as a raised Arabic mark and its base letter: overlapping
-            // boxes of different glyphs of one font are not a redraw.
+            // boxes of different glyphs of one font are not a redraw. A blank glyph has no shape to lose.
             keep[j]
                 && p.text == g.text
                 && (p.rect[0] - g.rect[0]).abs() < dx
                 && (p.rect[1] - g.rect[1]).abs() < h * 0.2
-                && (p.rect == g.rect || id.zip(outline_id(j)).is_none_or(|(a, b)| a.0 != b.0 || a.1 == b.1))
+                && (p.rect == g.rect || g.text.trim().is_empty() || id.zip(outline_id(j)).is_none_or(|(a, b)| a.0 != b.0 || a.1 == b.1))
         };
         // The last kept glyph is checked too: copies of it drawn more than four times in a row
         // are all past the window, and the far check is skipped for a glyph that follows it.

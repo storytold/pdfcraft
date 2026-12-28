@@ -134,6 +134,13 @@ fn overlapping_glyphs_of_different_shapes_are_not_a_redraw() {
     assert_eq!(text("a) Tj 1 0 Td (a"), 1);
 }
 
+/// Blank glyphs have no shape to tell apart: a space drawn over another is read once, whatever their glyph IDs.
+#[test]
+fn overlapping_spaces_with_different_glyph_ids_are_read_once() {
+    let pdf = ligature_pages("2 beginbfchar <61> <0020> <62> <0020> endbfchar", "a) Tj 1 0 Td (b", &["1 0 0 1 100 150"]);
+    assert_eq!(extract_page(&pdf, 0, &InterpreterSettings::default()).unwrap().glyphs.len(), 1);
+}
+
 /// Glyph IDs are only comparable within one font: a letter doubled in another font, with another ID there, is still
 /// read once.
 #[test]
