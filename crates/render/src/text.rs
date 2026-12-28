@@ -436,7 +436,7 @@ impl PageText {
         }
         let (top, bottom) = (row[1] - h * GUTTER_ROWS, row[3] + h * GUTTER_ROWS);
         let Some(gutter) = self.gutter_strip(lo, hi, top, bottom, h) else { return false };
-        self.running_text_beside(gutter, lo, hi, top, bottom)
+        self.running_text_beside(gutter, lo, hi, top, bottom, true)
     }
 
     /// The line around glyph `i` as its first and last glyph (triple-click). A line's glyphs are
@@ -589,7 +589,7 @@ impl PageText {
         let (near_top, near_bottom) = if one_row { (top - lh * GUTTER_ROWS, bottom + lh * GUTTER_ROWS) } else { (top, bottom) };
         let strip = if one_row { self.gutter_strip(from, to_x, near_top, near_bottom, lh) } else { strip };
         if let Some(strip) = strip
-            && self.running_text_beside(strip, from.min(to_x), from.max(to_x), near_top, near_bottom)
+            && self.running_text_beside(strip, from.min(to_x), from.max(to_x), near_top, near_bottom, false)
         {
             return None;
         }
@@ -766,10 +766,11 @@ impl PageText {
     /// Table cells, terms and form labels are short or ragged beside a wide gap, or sit several
     /// to a row. One line per row counts on each side, the one nearest the gutter: a clicked line
     /// longer than its neighbours must not hide them, and a farther column sharing the rows (three
-    /// columns of prose) must not count as a second line on a row and hide a real gutter. A
-    /// farther run sharing the rows that is not running text (a table's label cells) does count:
-    /// the rows are a table's, and the gap is no gutter.
-    fn running_text_beside(&self, (g0, g1): (f32, f32), _lo: f32, hi: f32, top: f32, bottom: f32) -> bool {
+    /// columns of prose) must not count as a second line on a row and hide a real gutter. On the
+    /// triple-click path (`table_evidence`), a farther run sharing the rows that is not running
+    /// text (a table's label cells) does count when the columns beside the gutter share at least
+    /// two rows: the rows are a table's, and the gap is no gutter. One shared row is not a table.
+    fn running_text_beside(&self, (g0, g1): (f32, f32), _lo: f32, hi: f32, top: f32, bottom: f32, table_evidence: bool) -> bool {
         let mut lines: BTreeMap<u32, [f32; 4]> = BTreeMap::new();
         for (g, &l) in self.glyphs.iter().zip(&self.line_of) {
             if (top..=bottom).contains(&((g.rect[1] + g.rect[3]) / 2.0)) && !g.text.trim().is_empty() {
@@ -802,18 +803,26 @@ impl PageText {
             return false;
         }
         let right: Vec<[f32; 4]> = beyond.iter().filter(|r| r[0] <= reach).copied().collect();
+        let near_left = nearest_column(left.clone(), true);
+        let near_right = nearest_column(right.clone(), false);
         // The column next to the gutter, and whether the lines beyond it make the rows a table:
         // the next run out shares rows with that column but is not running text itself (labels,
         // short cells). A farther column of prose shares the rows too, but is running text, so
         // it is ignored. The next run is looked for past `reach` too: a table's last cells may
-        // start further out than the evidence for the column next to the gutter.
+        // start further out than the evidence for the column next to the gutter. Only the
+        // triple-click path asks, and only when the columns beside the gutter (near-left and
+        // near-right) share at least two rows: a single shared row is not a table (margin line
+        // numbers, or a third column with one line in the band).
+        let table_rows = table_evidence && near_left.iter().filter(|k| near_right.iter().any(|d| same_row(d, k))).count() >= 2;
         let side = |near: Vec<[f32; 4]>, all: Vec<[f32; 4]>, from_left: bool| {
-            let near = nearest_column(near, from_left);
+            if !table_rows {
+                return Some(near);
+            }
             let next = nearest_column(all.into_iter().filter(|r| !near.contains(r)).collect(), from_left);
             let table = next.iter().any(|d| near.iter().any(|k| same_row(d, k))) && !column(next);
             (!table).then_some(near)
         };
-        let (Some(left), Some(right)) = (side(left.clone(), left, true), side(right, beyond, false)) else {
+        let (Some(left), Some(right)) = (side(near_left, left, true), side(near_right, beyond, false)) else {
             return false;
         };
         let left = one_per_row(left, |a, b| if b[2] > a[2] { *b } else { *a });
