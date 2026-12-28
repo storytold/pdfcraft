@@ -3237,6 +3237,21 @@ fn a_table_selection_preserves_a_leading_blank_in_an_interior_row() {
 }
 
 #[test]
+fn a_table_selection_preserves_a_leading_blank_in_the_header_and_last_rows() {
+    let mut v = Vec::new();
+    for (row, cells) in [["", "Q1", "Q2"], ["Ann", "1", "2"], ["Bob", "3", "4"], ["", "4", "6"]].into_iter().enumerate() {
+        for (x, cell) in [10.0, 100.0, 200.0].into_iter().zip(cells) {
+            word(&mut v, cell, x, 10.0 + row as f32 * 14.0, 6.0);
+        }
+    }
+    let t = layout(v);
+    let picked = t.glyphs_in([0.0, 0.0, 250.0, 70.0]);
+    let rows = t.table_rows(&picked).expect("a table");
+    let texts: Vec<Vec<_>> = rows.iter().map(|row| row.iter().map(|cell| t.cell_text(cell)).collect()).collect();
+    assert_eq!(texts, [["", "Q1", "Q2"], ["Ann", "1", "2"], ["Bob", "3", "4"], ["", "4", "6"]]);
+}
+
+#[test]
 fn a_table_selection_falls_back_when_padding_exceeds_the_cell_limit() {
     let mut v = Vec::new();
     for row in 0..400 {

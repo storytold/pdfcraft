@@ -815,6 +815,18 @@ impl PageText {
         columns.sort_by(|a, b| a.0.total_cmp(&b.0).then_with(|| a.1.total_cmp(&b.1)));
         columns.dedup_by(|a, b| a.0 - b.0 <= column_tolerance);
 
+        // A drag can cut the first or last row short; a blank cell before its first one is only known
+        // when no text there was left out.
+        let picked: HashSet<usize> = glyphs.iter().copied().collect();
+        let whole_start = |first: &[f32; 4], rtl: bool| {
+            !self.glyphs.iter().enumerate().any(|(i, g)| {
+                let r = g.rect;
+                (first[1]..=first[3]).contains(&((r[1] + r[3]) / 2.0))
+                    && (if rtl { r[0] >= first[2] } else { r[2] <= first[0] })
+                    && !g.text.trim().is_empty()
+                    && !picked.contains(&i)
+            })
+        };
         let mut pad = |row: &mut Vec<Vec<usize>>, left: f32, right: f32, tolerance: f32| {
             let start = columns.partition_point(|&(x, _)| x <= left + tolerance);
             let mut last = left;
@@ -830,11 +842,11 @@ impl PageText {
         let row_count = rows.len();
         for (index, (row, boxes)) in rows.iter_mut().zip(&bounds).enumerate() {
             let mut cells = std::mem::take(row).into_iter();
-            if index > 0 && index + 1 < row_count {
-                // Only interior rows are fully covered by a drag.
-                let first = boxes.first()?;
-                let tolerance = (first[3] - first[1]) * WORD_GAP;
-                let rtl = cells.as_slice().iter().all(|cell| cell.iter().any(|&i| self.glyphs[i].text.chars().any(is_rtl)));
+            let first = boxes.first()?;
+            let tolerance = (first[3] - first[1]) * WORD_GAP;
+            let rtl = cells.as_slice().iter().all(|cell| cell.iter().any(|&i| self.glyphs[i].text.chars().any(is_rtl)));
+            // Interior rows are fully covered by a drag.
+            if (index > 0 && index + 1 < row_count) || whole_start(first, rtl) {
                 if rtl {
                     pad(row, first[2], f32::INFINITY, tolerance)?;
                 } else {
