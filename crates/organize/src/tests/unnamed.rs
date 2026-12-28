@@ -89,3 +89,19 @@ fn a_part_keeps_what_something_else_in_it_may_name() {
     let unread = extract_pages(&doc_shared(note, &[stamp, look("/Filter /NoSuchFilter", "x")]), &[0]).unwrap();
     assert_eq!(listed(&unread), ALL, "a stream that can't be read");
 }
+
+/// A resources dictionary whose graphics states are really the page's comment: the comment keeps its
+/// own keys.
+#[test]
+fn a_comment_listed_as_graphics_states_keeps_its_keys() {
+    use pdfcraft_cos::ObjRef;
+    let note = "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Popup << /Subtype /Popup >> >>".to_string();
+    let mut src = doc_shared("/Annots [17 0 R]", &[note]);
+    src.update_dict(ObjRef::new(7, 0), |res| res.set(b"ExtGState".to_vec(), Object::Ref(ObjRef::new(17, 0)))).unwrap();
+    let part = extract_pages(&src, &[0]).unwrap();
+    let notes = page_dict(&part, 0).get(b"Annots").and_then(|a| part.resolve(a).as_array().cloned()).expect("comments");
+    let keys = |doc: &Document, note: &Object| {
+        doc.resolve(note).as_dict().map(|d| d.iter().map(|(k, _)| k.clone()).filter(|k| k != b"P").collect::<HashSet<_>>())
+    };
+    assert_eq!(keys(&part, &notes[0]), keys(&src, &Object::Ref(ObjRef::new(17, 0))));
+}
