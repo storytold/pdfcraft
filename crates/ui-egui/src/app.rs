@@ -580,6 +580,7 @@ impl PdfCraftApp {
             community_card_closed: false,
             embedded: false,
             renderer: None,
+            graphics_details: None,
             build_commit: None,
             build_date: None,
             build_version: None,
