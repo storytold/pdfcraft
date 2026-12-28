@@ -756,6 +756,16 @@ fn organize_rows_are_in_translation_scan() {
     }
 }
 
+/// Fill & Sign builds its labels from a template and a slot name. The translation
+/// report needs both parts to find a missing translation (#10956).
+#[test]
+fn signature_actions_are_in_translation_scan() {
+    let literals = ui_literals();
+    for key in ["signature", "initials", "Add {what}", "Use {what}", "Change {what}", "Remove saved {what}"] {
+        assert!(literals.contains(key), "{key}");
+    }
+}
+
 /// The stale-draft notice remains discoverable after the UI modules are reorganized.
 #[test]
 fn properties_stale_notice_is_in_translation_scan() {
