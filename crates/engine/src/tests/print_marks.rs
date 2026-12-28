@@ -86,8 +86,7 @@ fn printer_marks_print_with_form_fields_only() {
     assert!(with > without + 100, "trim and bleed marks print: {with} inked pixels, {without} without marks");
 }
 
-/// Print as Image keeps every page its own size when one page is too large to render at the
-/// asked resolution: all render at the lower one, so the small page does not print enlarged.
+/// Print as Image pages keep a page size that is not a whole number of pixels.
 #[test]
 fn print_as_image_pages_keep_a_fractional_page_size() {
     // 611.2 pt at 72 dpi is 612 whole pixels: the picture page must still be 611.2 pt wide, or
@@ -106,6 +105,9 @@ fn print_as_image_pages_keep_a_fractional_page_size() {
     assert!((w - 611.2).abs() < 0.01 && (h - 300.4).abs() < 0.01, "picture page is {w} x {h}");
 }
 
+/// Print as Image keeps every page its own size when one page is too large to render at the
+/// asked resolution: only that page renders at a lower one, so the small page neither prints
+/// enlarged nor loses its resolution.
 #[test]
 fn print_as_image_keeps_page_sizes_when_one_page_lowers_the_resolution() {
     let pdf = "%PDF-1.7\n\
