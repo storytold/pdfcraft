@@ -194,7 +194,7 @@ the app's Save and Print and the `doc_save` and `doc_print` tools call it first.
 action is reported and never stops the save or print. Printer's marks are checked twice: before
 the Will Print action, so marks that can't fit stop the print before it runs (also when the action
 would have hidden the page that doesn't fit, as what it does isn't known before it runs), and again
-on the pages as the action leaves them, as it can add one from a template. A print refused after an
+on the pages as the action leaves them, as it can add one from a template. A print the Print window refuses after an
 action ran says so, and that what it changed stays. `Session::field_trigger` runs a
 widget's Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur JavaScript; the app
 queues them from the pointer and the focus, and `js_event` runs them headlessly. A check
