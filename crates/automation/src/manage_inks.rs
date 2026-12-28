@@ -1,6 +1,6 @@
 //! Print production ▸ Ink Manager as a tool (`doc_manage_inks`).
 
-use pdfcraft_engine::ink_manager::InkChoices;
+use pdfcraft_engine::ink_manager::{InkChoices, InkOutcome};
 use serde_json::{Value, json};
 
 use crate::json::summary;
@@ -46,12 +46,35 @@ impl Automation {
             Some(edit) => self.apply(a, edit)?,
             None => summary(self.doc(a)?),
         };
-        let aliased: Vec<Value> =
-            plan.aliases.iter().map(|s| json!({ "from": s.from, "to": s.to, "spaces": s.counts.spaces, "objects": s.counts.objects })).collect();
+        let aliased: Vec<Value> = plan
+            .aliases
+            .iter()
+            .map(|s| {
+                json!({
+                    "from": s.from, "to": s.to, "spaces": s.counts.spaces, "objects": s.counts.objects,
+                    "merged": s.counts.merged, "alternates_differ": s.counts.alternates_differ,
+                })
+            })
+            .collect();
+        let outcomes: Vec<Value> = plan
+            .outcomes
+            .iter()
+            .map(|r| {
+                let outcome = match r.outcome {
+                    InkOutcome::Aliased => "aliased",
+                    InkOutcome::Converted => "converted",
+                    InkOutcome::Unused => "unused",
+                };
+                json!({ "ink": r.ink, "outcome": outcome })
+            })
+            .collect();
+        let unused: Vec<&str> = plan.outcomes.iter().filter(|r| r.outcome == InkOutcome::Unused).map(|r| r.ink.as_str()).collect();
         let converted = plan.converted.as_ref().map(crate::spots_to_process::report);
         if let Some(fields) = out.as_object_mut() {
             fields.insert("aliased".into(), json!(aliased));
             fields.insert("unchanged".into(), json!(plan.unchanged));
+            fields.insert("outcomes".into(), json!(outcomes));
+            fields.insert("unused".into(), json!(unused));
             if let Some(Value::Object(c)) = converted {
                 fields.extend(c);
             }

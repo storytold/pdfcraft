@@ -327,6 +327,7 @@ fn the_message_counts_only_inks_actually_converted_and_claims_none_when_zero() {
     let notices = support::shown_notices(&h).join("\n");
     assert!(notices.contains("inks printed as another ink: 1"), "the alias applied: {notices:?}");
     assert!(!notices.contains("converted to process colour"), "Silver is unused, nothing was converted: {notices:?}");
+    assert!(notices.contains("Left as they were, because nothing uses them: Silver"), "Silver is named as unused: {notices:?}");
 }
 
 /// The text of every shape of the last frame, the debug layer's included.

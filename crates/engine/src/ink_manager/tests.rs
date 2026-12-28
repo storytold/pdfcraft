@@ -109,10 +109,27 @@ fn a_step_that_changes_nothing_is_dropped_instead_of_failing_the_run() {
     let Some(Edit::Batch { edits, .. }) = plan.edit else { panic!("a batch") };
     assert_eq!(edits.len(), 1, "only the alias remains");
     assert_eq!(plan.converted.as_ref().map(SpotsConverted::converted), Some(0), "the report is kept, with nothing converted");
+    assert_eq!(
+        plan.outcomes,
+        vec![InkResult { ink: "Gold".into(), outcome: InkOutcome::Aliased }, InkResult { ink: "Silver".into(), outcome: InkOutcome::Unused },],
+        "Gold commits, Silver is named as an unused definition"
+    );
     let only = InkChoices { aliases: Vec::new(), convert: vec!["Silver".into()] };
     let plan = s.plan_ink_choices(id, &only).expect("plans");
     assert!(plan.edit.is_none(), "nothing to do is no edit");
     assert_eq!(plan.converted.as_ref().map(SpotsConverted::converted), Some(0), "and the conversion still reports");
+}
+
+#[test]
+fn every_chosen_ink_has_one_outcome() {
+    let (s, id) = open();
+    let choices = InkChoices { aliases: vec![pair("Gold", "Black")], convert: vec!["Navy".into(), "Silver".into()] };
+    let plan = s.plan_ink_choices(id, &choices).expect("plans");
+    let outcome = |n: &str| plan.outcomes.iter().filter(|r| r.ink == n).map(|r| r.outcome).collect::<Vec<_>>();
+    assert_eq!(outcome("Gold"), [InkOutcome::Aliased]);
+    assert_eq!(outcome("Navy"), [InkOutcome::Converted]);
+    assert_eq!(outcome("Silver"), [InkOutcome::Unused]);
+    assert_eq!(plan.outcomes.len(), 3, "no chosen ink is left out: {:?}", plan.outcomes);
 }
 
 #[test]
@@ -219,6 +236,19 @@ fn a_chosen_ink_the_conversion_would_leave_alone_refuses_the_whole_run() {
         let err = s.plan_ink_choices(id, &choices);
         assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("Navy") && why.contains("nothing was changed")), "{err:?}");
     }
+}
+
+#[test]
+fn a_used_ink_that_cannot_be_converted_refuses_all_and_changes_nothing() {
+    // Navy is painted but its alternate is RGB; Silver is merely defined; Gold's alias is otherwise fine.
+    let (s, id) =
+        open_spaces("/A [/Separation /Gold /DeviceCMYK 5 0 R] /B [/Separation /Navy /DeviceRGB 5 0 R] /C [/Separation /Silver /DeviceCMYK 5 0 R]");
+    let before = names(&s, id);
+    let choices = InkChoices { aliases: vec![pair("Gold", "Black")], convert: vec!["Navy".into(), "Silver".into()] };
+    let err = s.plan_ink_choices(id, &choices);
+    assert!(matches!(&err, Err(EditError::Invalid(why)) if why.contains("Navy") && why.contains("nothing was changed")), "{err:?}");
+    assert_eq!(names(&s, id), before);
+    assert!(s.get(id).and_then(|d| d.can_undo()).is_none(), "no edit was made");
 }
 
 fn signed() -> Vec<u8> {

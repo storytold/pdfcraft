@@ -18110,6 +18110,43 @@ fn managing_inks_through_the_tool_is_one_undo_step() {
 }
 
 #[test]
+fn managing_inks_names_every_choice_and_reports_the_alternate_difference() {
+    let content = "/G cs 1 scn 0 0 50 50 re f /N cs 1 scn 60 0 50 50 re f /R cs 1 scn 120 0 50 50 re f";
+    let objs = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_owned(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>".to_owned(),
+        "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /ColorSpace << /G [/Separation /Gold /DeviceCMYK 5 0 R] /N [/Separation /Navy /DeviceRGB 6 0 R] /S [/Separation /Silver /DeviceCMYK 5 0 R] /R [/Separation /Rose /DeviceRGB 6 0 R] >> >> >>".to_owned(),
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [0 0 0 0] /C1 [0 0 1 0] /N 1 >>".to_owned(),
+        "<< /FunctionType 2 /Domain [0 1] /C0 [1 1 1] /C1 [0 0 1] /N 1 >>".to_owned(),
+    ];
+    let objs: Vec<&str> = objs.iter().map(String::as_str).collect();
+    let dir = workdir("manage-inks-outcomes");
+    std::fs::write(dir.join("inks.pdf"), pdf_of(&objs)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "inks.pdf" }))["doc"].as_u64().unwrap();
+    // Gold (CMYK alternate) onto Navy (RGB alternate): the two were defined differently, and the tool says so.
+    let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "aliases": [{ "from": "Gold", "to": "Navy" }] }));
+    assert_eq!(r["aliased"][0]["alternates_differ"], true, "{r}");
+    assert_eq!(r["aliased"][0]["merged"], true, "{r}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    // Silver is defined and unused: reported by name as unused while Gold's alias commits.
+    let r = ok(&mut a, "doc_manage_inks", json!({ "doc": doc, "aliases": [{ "from": "Gold", "to": "Black" }], "convert": ["Silver"] }));
+    assert_eq!(r["undo"], "Ink Manager", "{r}");
+    assert_eq!(r["unused"], json!(["Silver"]), "{r}");
+    assert_eq!(r["outcomes"], json!([{ "ink": "Gold", "outcome": "aliased" }, { "ink": "Silver", "outcome": "unused" }]), "{r}");
+    assert_eq!(r["aliased"][0]["alternates_differ"], false, "{r}");
+    ok(&mut a, "edit_undo", json!({ "doc": doc }));
+    // Rose is painted but its RGB alternate can't be converted: the whole run is refused, Gold's alias with it.
+    let args = json!({ "doc": doc, "aliases": [{ "from": "Gold", "to": "Black" }], "convert": ["Rose", "Silver"] });
+    let err = a.call("doc_manage_inks", &args);
+    assert!(matches!(&err, Err(ToolError::InvalidArgs(why)) if why.contains("Rose") && why.contains("nothing was changed")), "{err:?}");
+    assert_eq!(ok(&mut a, "doc_info", json!({ "doc": doc }))["document"]["dirty"], false, "nothing was committed");
+    let r = ok(&mut a, "print_inks", json!({ "doc": doc }));
+    assert!(r["inks"].as_array().unwrap().iter().any(|i| i["name"] == "Gold"), "Gold was not aliased: {r}");
+}
+
+#[test]
 fn copying_a_field_through_tools() {
     let dir = workdir("copy-field");
     let mut a = auto(&dir);

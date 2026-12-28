@@ -8,6 +8,10 @@
 //! hands back the one [`Edit::Batch`] that makes it, with only the steps that change something (a
 //! step that changes nothing would fail the batch), and what each step will do.
 //!
+//! Every chosen ink ends as one [`InkOutcome`] in [`InkPlan::outcomes`]: aliased, converted, or an
+//! unused definition (an intentional no-op, named to the caller). A chosen ink that is used but
+//! can't be carried out refuses the whole run, so a run never commits only some of its choices.
+//!
 //! Aliases run first, in the order given, then the conversion, so an ink aliased onto a converted
 //! ink is converted with it.
 
@@ -137,6 +141,26 @@ pub struct AliasStep {
     pub counts: InkRenamed,
 }
 
+/// What the run does with one chosen ink. A choice that would be left alone while the ink is
+/// still used refuses the whole run instead, so it never appears here.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum InkOutcome {
+    /// Printed as another ink: some colour space was renamed.
+    Aliased,
+    /// Converted to process colour: some colour setting, image, lookup table or shading was rewritten.
+    Converted,
+    /// The document defines the ink (or the choice would rename nothing) but nothing uses it, so
+    /// the choice is an intentional no-op.
+    Unused,
+}
+
+/// A chosen ink and what the run does with it.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct InkResult {
+    pub ink: String,
+    pub outcome: InkOutcome,
+}
+
 /// What a set of choices does, and the edit that does it.
 #[derive(Clone, Debug, PartialEq)]
 pub struct InkPlan {
@@ -146,6 +170,8 @@ pub struct InkPlan {
     pub aliases: Vec<AliasStep>,
     /// Aliases dropped because they would change no colour space.
     pub unchanged: Vec<String>,
+    /// One entry per chosen ink (aliases first, then conversions), so no choice is dropped unsaid.
+    pub outcomes: Vec<InkResult>,
     /// What converting changes (possibly nothing, with its notes); `None` when no conversion was
     /// chosen. A chosen ink the conversion would leave alone refuses the run, so none is left here.
     pub converted: Option<SpotsConverted>,
@@ -178,7 +204,7 @@ impl Session {
         }
         let mut cos = editor.cos.clone();
         let mut edits = Vec::new();
-        let mut plan = InkPlan { edit: None, aliases: Vec::new(), unchanged: Vec::new(), converted: None };
+        let mut plan = InkPlan { edit: None, aliases: Vec::new(), unchanged: Vec::new(), outcomes: Vec::new(), converted: None };
         for (from, to) in &choices.aliases {
             let counts = pdfcraft_edit::rename_ink(&mut cos, from, to).map_err(EditError::Edit)?;
             if !counts.complete {
@@ -193,9 +219,11 @@ impl Session {
             }
             if counts.spaces == 0 {
                 plan.unchanged.push(from.clone());
+                plan.outcomes.push(InkResult { ink: from.clone(), outcome: InkOutcome::Unused });
                 continue;
             }
             edits.push(Edit::RenameInk { from: from.clone(), to: to.clone() });
+            plan.outcomes.push(InkResult { ink: from.clone(), outcome: InkOutcome::Aliased });
             plan.aliases.push(AliasStep { from: from.clone(), to: to.clone(), counts });
         }
         if !choices.convert.is_empty() {
@@ -219,6 +247,11 @@ impl Session {
                     "some content couldn't be read through, so a chosen ink might be left on it: {}{and}; nothing was changed",
                     first.reason
                 )));
+            }
+            // Refusals and unread content are handled above, so a chosen ink nothing was rewritten for is unused.
+            for ink in &choices.convert {
+                let outcome = if done.inks.contains(ink) { InkOutcome::Converted } else { InkOutcome::Unused };
+                plan.outcomes.push(InkResult { ink: ink.clone(), outcome });
             }
             if done.converted() > 0 {
                 edits.push(Edit::ConvertSpotsToProcess { inks: choices.convert.clone() });

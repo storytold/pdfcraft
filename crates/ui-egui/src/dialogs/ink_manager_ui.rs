@@ -18,7 +18,7 @@ use craft::ui::patterns::form_dialogs::FormDialog;
 use craft::ui::pickers::Select;
 use craft::ui::style::TypeRole;
 use egui::Ui;
-use pdfcraft_engine::ink_manager::{InkChoiceError, InkChoices, PROCESS_INKS, check_choices};
+use pdfcraft_engine::ink_manager::{InkChoiceError, InkChoices, InkOutcome, PROCESS_INKS, check_choices};
 use pdfcraft_engine::pdfa::InkList;
 use pdfcraft_engine::{DocId, Document};
 
@@ -438,11 +438,15 @@ impl PdfCraftApp {
                 return;
             }
         };
+        let unused = plan.outcomes.iter().filter(|r| r.outcome == InkOutcome::Unused).map(|r| r.ink.as_str()).collect::<Vec<_>>().join(", ");
         let Some(edit) = plan.edit.clone() else {
-            self.notify_tr("Nothing needed changing: no colour space uses those inks.");
+            self.notify_fmt("Nothing needed changing: no colour space uses these inks: {inks}", &[("inks", &unused)]);
             return;
         };
         if self.apply_edit(ctx, edit) {
+            if !unused.is_empty() {
+                self.notify_fmt("Left as they were, because nothing uses them: {inks}", &[("inks", &unused)]);
+            }
             let aliased = plan.aliases.len().to_string();
             let inks = plan.converted.as_ref().map_or(0, |done| done.inks.len());
             if inks == 0 {
