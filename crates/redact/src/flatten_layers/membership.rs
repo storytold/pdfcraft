@@ -6,8 +6,8 @@
 //! effect. A visibility expression (`/VE`), an unknown policy, more than [`MAX_MEMBERS`] entries,
 //! an entry that is neither null nor a listed layer, or a deleted entry that Remove Hidden
 //! Information's page pass (which counts it as on) would read differently, is refused. One written
-//! inline in a page's content whose block that pass removes as hidden is evaluated there, as
-//! Remove Hidden Information evaluates it, and is not refused.
+//! directly in a page's content or its `/Properties`, whose block that pass removes as hidden,
+//! is evaluated there, as Remove Hidden Information evaluates it, and is not refused.
 //!
 //! A layer's state is the default configuration's lists, then its View usage rules, then,
 //! printed, its Print usage rules over those, as a viewer prints (ISO 32000-2 §8.11.4.5). Usage
