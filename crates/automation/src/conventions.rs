@@ -82,9 +82,10 @@ impl Automation {
             if a.get("params").is_some_and(|p| !p.is_object() && !p.is_null()) {
                 return Err(ToolError::InvalidArgs("step params must be an object".into()));
             }
-            // A batch keeps each step's JSON only, so a picture asked for would be dropped unseen.
+            // A batch keeps each step's JSON only, so a picture asked for would be dropped unseen. Any other value is the step's
+            // own error, which `stop_on_error` governs like every step's.
             let image = a.get("params").and_then(|p| p.get("image")).and_then(Value::as_str);
-            if a.str("id")? == "prepress.output_preview" && image.is_some_and(|i| i != "none") {
+            if a.str("id")? == "prepress.output_preview" && image.is_some_and(|i| matches!(i, "composite" | "plate")) {
                 return Err(ToolError::InvalidArgs("a batch step can't return an image; call print_output_preview for it".into()));
             }
         }
@@ -112,8 +113,13 @@ impl Automation {
         Ok(json!({"completed":completed,"failed":failed,"results":results}))
     }
 
-    pub(crate) fn doc_inspect(&self, args: &Args) -> Result<Value> {
-        if args.opt_int("doc")?.is_some() {
+    pub(crate) fn doc_inspect(&mut self, args: &Args) -> Result<Value> {
+        let one = args.opt_int("doc")?.map(|_| self.doc(args).map(|d| d.id)).transpose()?;
+        // As `doc_info`: the font lists are read on demand.
+        for id in self.session.docs().iter().map(|d| d.id).filter(|id| one.is_none_or(|o| o == *id)).collect::<Vec<_>>() {
+            self.session.refresh_fonts(id);
+        }
+        if one.is_some() {
             return Ok(info(self.doc(args)?, &Default::default()));
         }
         Ok(json!({"documents":self.session.docs().iter().map(|d| info(d, &Default::default())).collect::<Vec<_>>()}))

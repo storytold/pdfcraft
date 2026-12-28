@@ -439,3 +439,12 @@ pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
 }
+
+/// Whether the last frame painted anything that lies inside `rect`, such as a button's icon. What is larger, such as
+/// the row behind the button, doesn't count.
+pub fn painted_in<S>(h: &egui_kittest::Harness<'_, S>, rect: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|clipped| {
+        let bounds = clipped.shape.visual_bounding_rect();
+        bounds.is_positive() && rect.expand(1.0).contains_rect(bounds) && clipped.clip_rect.intersects(bounds)
+    })
+}

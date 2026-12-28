@@ -127,46 +127,8 @@ fn opening_the_panel_from_the_menu_or_control_leaves_organize_pages_too() {
     assert!(!h.state().views[0].organize, "the panel reads the page, whichever way it opens");
 }
 
-#[test]
-fn a_separation_does_not_keep_the_view_busy_behind_organize_pages() {
-    let mut h = harness_with(fixture());
-    assert!(h.execute("prepress.output_preview"));
-    // One frame: the page separation starts on a worker; the grid then replaces the page before it is taken.
-    h.run_steps(1);
-    h.state_mut().views[0].organize = true;
-    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
-    assert!(idle, "Organize pages shows no page: nothing waits on its separation");
-}
-
-/// Switches the open document's screen to one that runs no canvas, with a separation under way.
-fn separation_then_screen_without_a_canvas(switch: impl FnOnce(&mut Harness<'static, PdfCraftApp>)) -> bool {
-    let mut h = harness_with(fixture());
-    assert!(h.execute("prepress.output_preview"));
-    h.run_steps(1);
-    assert!(h.state().render_pending(), "the page separation is under way");
-    switch(&mut h);
-    support::step_until(&mut h, |h| !h.state().render_pending())
-}
-
-#[test]
-fn a_separation_does_not_keep_the_view_busy_behind_ocr_verify() {
-    assert!(
-        separation_then_screen_without_a_canvas(|h| h.state_mut().ocr_verify.open = true),
-        "no page is shown, so nothing waits on the separation"
-    );
-}
-
-#[test]
-fn a_separation_does_not_keep_a_background_tab_busy() {
-    let mut h = harness_with(fixture());
-    assert!(h.execute("prepress.output_preview"));
-    // One frame: the first tab's page separation starts on a worker; another tab then comes to the front.
-    h.run_steps(1);
-    h.state_mut().open_bytes(&egui::Context::default(), "second.pdf", None, fixture()).unwrap();
-    assert_eq!(h.state().active, Some(1), "the second document is in front");
-    let idle = support::step_until(&mut h, |h| !h.state().render_pending());
-    assert!(idle, "the tab in the background shows no page: nothing waits on its separation");
-}
+// Releasing a separation behind Organize pages, OCR Verify and a background tab is held by the unit tests in
+// `panels/output_preview/release_tests.rs`, which hold the jobs instead of racing a worker.
 
 #[test]
 fn output_preview_lists_inks_and_reads_coverage_under_the_pointer() {
