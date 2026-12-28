@@ -101,6 +101,8 @@ pdfcraft-automation = { path = "crates/automation", version = "0.23.1", default-
 pdfcraft-prc = { package = "craft-prc", git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 craft-prc = { git = "https://github.com/storytold/craft-libs", version = "0.1.0", rev = "6dc4623c5cd93888bba2a22743e715eee46ae3df" }
 pdfcraft-prc-render = { path = "crates/prc-render", version = "0.23.1" }
+pdfcraft-thumbnails = { path = "crates/thumbnails", version = "0.23.1" }
+pdfcraft-preview = { path = "crates/preview", version = "0.23.1" }
 
 # pdf
 hayro = "0.7.1"

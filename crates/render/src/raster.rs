@@ -101,6 +101,10 @@ pub struct RenderConfig {
     /// `hayro_syntax::MAX_PAGE_JBIG2_WORK`. Those past it aren't drawn, like an image that can't
     /// be decoded.
     pub jbig2_work: Option<u64>,
+    /// Coverage values the rasterizer may keep for a page, which bounds its memory, instead of the
+    /// usual `2^31`. Paths past it aren't drawn, and the page reports
+    /// [`RenderWarning::ContentTruncated`].
+    pub max_coverage: Option<usize>,
     /// Layer visibility overrides for print-preview rasters ([`PRINT_TAG`]), when the document
     /// prints its layers differently from how they are shown (the Print event's auto state, ISO
     /// 32000-2 §8.11.4.4): the preview shows the page as it prints. `None`: previews use `layers`.
@@ -459,6 +463,7 @@ fn render_page<'a>(
                     offset: [t.x as f32, t.y as f32],
                     background,
                     color_replacement,
+                    max_coverage: config.max_coverage,
                     ..Default::default()
                 }
             }
@@ -484,6 +489,7 @@ fn render_page<'a>(
                     offset: [0.0, 0.0],
                     background,
                     color_replacement,
+                    max_coverage: config.max_coverage,
                     ..Default::default()
                 }
             }
@@ -585,6 +591,19 @@ impl PageRenderer {
 
     pub fn page_count(&self) -> usize {
         self.pdf.as_ref().map(|p| p.pages().len()).unwrap_or(0)
+    }
+
+    /// A page's displayed size in points (after its rotation), as `render` draws it; `None` when
+    /// the page doesn't exist or its box can't be read. Never panics.
+    pub fn page_size(&self, page: usize) -> Option<(f32, f32)> {
+        let pdf = self.pdf.as_ref().ok()?;
+        catch_unwind(AssertUnwindSafe(|| pdf.pages().get(page).map(|p| p.render_dimensions()))).ok().flatten()
+    }
+
+    /// Has every later render stop at its next cancellation point once `cancelled` is set. A
+    /// stopped render returns what it had drawn, so the caller checks the flag afterwards.
+    pub fn set_cancelled(&mut self, cancelled: Arc<AtomicBool>) {
+        self.settings.cancelled = Some(cancelled);
     }
 
     /// Snapshot the work counters collected by this renderer.
