@@ -68,6 +68,7 @@ pub const LANGUAGE_CODES: &[(&str, &str)] = &[
     ("lo", "lao"),
     ("hi", "hin"),
     ("nb", "nor"),
+    ("sv", "swe"),
 ];
 
 /// English names for [`LANGUAGE_CODES`] (dropdowns show code + name).
@@ -110,6 +111,7 @@ pub const LANGUAGE_NAMES: &[(&str, &str)] = &[
     ("lo", "Lao"),
     ("hi", "Hindi"),
     ("nb", "Norwegian Bokmål"),
+    ("sv", "Swedish"),
 ];
 
 /// Map a settings language code to a Tesseract one: trimmed, case-insensitive, allow-listed;
@@ -827,6 +829,7 @@ mod tests {
     #[test]
     fn a_language_set_maps_every_code_and_refuses_an_unknown_one() {
         assert_eq!(language_arg("en+fr").unwrap(), "eng+fra");
+        assert_eq!(language_arg("sv+en").unwrap(), "swe+eng");
         assert_eq!(language_arg(" ZH + en + zh ").unwrap(), "chi_sim+eng", "trimmed, case-insensitive, once each");
         // One code keeps the single-language fallback; in a set an unknown code is an error,
         // never a reading without it.
