@@ -195,9 +195,9 @@ impl PdfCraftApp {
         self.print_draft.printer_marks(&name, self.session.today())
     }
 
-    /// Every page with the room the marks need on `pages`: what the print copy lays out. `None` when no marks print, or when they can't (a page too wide for a PDF), when
-    /// the preview lays out the pages as they are. Kept until the document, the pages or the
-    /// marks change.
+    /// Every page with the room the marks need on `pages`: what the print copy lays out. `None`
+    /// when no marks print, or when they can't (a page too wide for a PDF), when the preview lays
+    /// out the pages as they are. Kept until the document, the pages or the marks change.
     pub(super) fn marked_pages(&mut self, id: DocId, pages: &[usize]) -> Option<Vec<MarkedPage>> {
         let marks = self.dialog_marks(id)?;
         let generation = self.session.get(id)?.edit_generation();
