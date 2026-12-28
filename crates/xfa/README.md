@@ -68,7 +68,9 @@ that warning and keeps the existing layout and accepted widget values.
   XObjects, and widgets: text (multi-line, max length, alignment), date (Acrobat's `AFDate`
   format action from the display picture, keystroke action from the edit picture), check boxes and radio groups (from
   `exclGroup`), push buttons with Reset / Print / Save As / URI actions recognised from their
-  scripts, and signature fields, each named by its SOM path (`form1[0].page1[0].sign[0]`, as
+  scripts. A declarative submit on a button's click or mouse-up reports its destination in
+  the viewer and through `form_actions`; payload construction and submission validation remain
+  unsupported. Signature fields are named by their SOM path (`form1[0].page1[0].sign[0]`, as
   fields under one for each step above it) because other viewers lay a dynamic form out again
   and find a signature by that name. A box whose path, or a part of it, the file already gives
   another field keeps its own name, and a new layout keeps a signature a generated box holds. A field or exclusion group that must be filled in gets the `Required` flag (a radio
@@ -123,6 +125,7 @@ be measured exponentially often in their nesting. A measurement budget backs thi
   | `/PCXfaDate` | generated date and time fields | `true`: text the field's date or time pattern doesn't read is kept, and shown, as typed rather than refused, as an XFA form keeps it; the forms layer reads it |
   | `/PCXfaNode` | generated fields above a signature field | `true`: the field names a step of the signature field's SOM path; a new layout replaces it with the fields it holds |
   | `/PCXfaClick` | generated push buttons | `true`: the template has a click script for this button. Such buttons carry no `/A`: XFA JavaScript is not Acrobat JavaScript, so it is never written as a `/S /JavaScript` action other viewers would run. PdfCraft finds the script by the field's `/PCSom` |
+  | `/PCXfaSubmit` | generated push buttons | the declared submit destination. The viewer reports it; no PDF `/SubmitForm` action is written |
 
 ## API sketch
 

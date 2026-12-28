@@ -209,8 +209,11 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
     if tpl.root.common.name.as_deref() != Some(root.as_str()) {
         return None;
     }
+    object_in_children(&tpl.root.children, rest)
+}
+
+fn object_in_children<'a>(mut children: &'a [Node], rest: &[(String, usize)]) -> Option<&'a Node> {
     let ((last, last_index), inner) = rest.split_last()?;
-    let mut children: &[Node] = &tpl.root.children;
     for (name, index) in inner {
         children = match named_at(children, name, *index, 0)? {
             Node::Subform(sf) => &sf.children,
@@ -219,6 +222,25 @@ pub(crate) fn template_object<'a>(tpl: &'a Template, som: &str) -> Option<&'a No
         };
     }
     named_at(children, last, *last_index, 0)
+}
+
+/// The target of a declarative submit button in an existing generated layout, by SOM.
+/// Page-area copies have the same template destination on every page.
+pub fn submit_target<'a>(tpl: &'a Template, som: &str) -> Option<&'a str> {
+    let path = som_to_path(som);
+    let ((first, _), rest) = path.split_first()?;
+    if !tpl.submit_names.contains(&rest.last()?.0) {
+        return None;
+    }
+    let children = if tpl.root.common.name.as_deref() == Some(first.as_str()) {
+        tpl.root.children.as_slice()
+    } else {
+        tpl.root.page_set.as_ref()?.areas.iter().find(|a| a.name.as_deref() == Some(first.as_str()))?.items.as_slice()
+    };
+    match object_in_children(children, rest)? {
+        Node::Field(f) => f.submit_target.as_deref(),
+        _ => None,
+    }
 }
 
 /// Every field with an `id`, with the SOM path [`fields_with_som`] gives it.

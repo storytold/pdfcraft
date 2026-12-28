@@ -36,6 +36,8 @@ pub const LAYOUT_KEY: &[u8] = b"PCXfaLayout";
 /// PDF action (the script is XFA's, not Acrobat JavaScript); PdfCraft runs the script by the
 /// field's SOM path.
 pub const CLICK_KEY: &[u8] = b"PCXfaClick";
+/// Destination of a generated XFA submit button; a notice in PdfCraft, never a PDF action.
+const SUBMIT_KEY: &[u8] = b"PCXfaSubmit";
 /// Private key on generated date fields: text the date pattern doesn't read is kept, and shown,
 /// as typed, as an XFA form keeps it (the forms layer reads this key).
 pub const DATE_KEY: &[u8] = b"PCXfaDate";
@@ -1004,6 +1006,10 @@ fn write_button_action(action: Option<&Action>, d: &mut Dict) {
             // viewers would run; PdfCraft finds the script by the field's SOM path.
             d.set(CLICK_KEY.to_vec(), Object::Bool(true));
         }
+        Some(Action::Submit(target)) => {
+            // A PDF SubmitForm action would send different data and skip XFA validation.
+            d.set(SUBMIT_KEY.to_vec(), Object::String(PdfString::text(target)));
+        }
         Some(action) => {
             let mut ad = Dict::new();
             match action {
@@ -1022,7 +1028,7 @@ fn write_button_action(action: Option<&Action>, d: &mut Dict) {
                     ad.set(b"S".to_vec(), Object::name("URI"));
                     ad.set(b"URI".to_vec(), Object::String(PdfString::literal(url.as_bytes().to_vec())));
                 }
-                Action::Script(_) => {}
+                Action::Script(_) | Action::Submit(_) => {}
             }
             d.set(b"A".to_vec(), Object::Dict(ad));
         }

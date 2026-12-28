@@ -807,7 +807,15 @@ pub fn document_scripts(cos: &pdfcraft_cos::Document) -> Vec<(String, String)> {
 impl crate::Document {
     /// Field Properties ▸ Actions: field `name`'s action per trigger.
     pub fn field_actions(&self, name: &str) -> Vec<(pdfcraft_forms::Trigger, pdfcraft_forms::FieldAction)> {
-        self.editor.as_ref().and_then(|e| pdfcraft_forms::field_actions(&e.cos, name).ok()).unwrap_or_default()
+        let mut actions = self.editor.as_ref().and_then(|e| pdfcraft_forms::field_actions(&e.cos, name).ok()).unwrap_or_default();
+        // A declarative XFA submit is represented by the viewer's button action. It never writes
+        // a native /SubmitForm action, but the inspection tool should still report its destination.
+        if !actions.iter().any(|(t, _)| *t == pdfcraft_forms::Trigger::MouseUp)
+            && let Some(pdfcraft_forms::af::ButtonAction::Submit(target)) = self.form.iter().find(|f| f.name == name).and_then(|f| f.button.as_ref())
+        {
+            actions.insert(0, (pdfcraft_forms::Trigger::MouseUp, pdfcraft_forms::FieldAction::Submit(target.clone())));
+        }
+        actions
     }
 
     /// Field Properties ▸ Actions: how many actions are chained after each trigger's first one.
