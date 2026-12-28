@@ -46,6 +46,8 @@ idna = "1.1"
 icu_properties = "2.3"
 unicode-segmentation = "1.13"
 chrono = { workspace = true }
+# Words of Thai, Lao, Khmer and Burmese; the same version and features as in pdfcraft-edit.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # Enable `chrono::Local::now` for the local UTC offset on native targets.

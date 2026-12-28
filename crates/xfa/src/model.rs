@@ -200,14 +200,22 @@ impl Default for Font {
 }
 
 impl Font {
-    /// This font with the properties `spec` sets in place of its own; those `spec` leaves
-    /// `None` are inherited.
+    /// A named PostScript variant can supply a style that the template omits.
+    /// Only match whole suffixes, so a word in the family name cannot change the style.
+    /// Explicit weight and posture win, and unspecified properties still inherit.
     pub fn apply(&self, spec: &FontSpec) -> Font {
+        let suffix = spec.typeface.as_deref().and_then(|name| name.rsplit_once('-')).map(|(_, style)| style);
+        let (bold, italic) = match suffix.map(|s| s.strip_suffix("MT").unwrap_or(s)) {
+            Some("Bold") => (true, false),
+            Some("Italic" | "Oblique") => (false, true),
+            Some("BoldItalic" | "BoldOblique") => (true, true),
+            _ => (false, false),
+        };
         Font {
             typeface: spec.typeface.clone().unwrap_or_else(|| self.typeface.clone()),
             size: spec.size.unwrap_or(self.size),
-            bold: spec.bold.unwrap_or(self.bold),
-            italic: spec.italic.unwrap_or(self.italic),
+            bold: spec.bold.unwrap_or(bold || self.bold),
+            italic: spec.italic.unwrap_or(italic || self.italic),
             underline: spec.underline.unwrap_or(self.underline),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
@@ -674,7 +682,9 @@ pub struct Field {
     /// Its value is a time of day (`<value><time/>`), held in the data as `HH:MM:SS`.
     pub time: bool,
     /// The display picture clause (`<format><picture>`), e.g. `date{YYYYMMDD}`: how the value
-    /// shows when not being edited, and what scripts read as `formattedValue`.
+    /// shows when not being edited, and what scripts read as `formattedValue` (a time picture
+    /// only on a date-time field: other fields show a time as it is; a time field without a usable
+    /// one shows in its edit picture, as scripts read it too).
     pub display_picture: Option<String>,
     /// Its bind shares one data node among every field that names it: `match="global"`, or an
     /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
