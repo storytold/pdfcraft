@@ -108,10 +108,12 @@ fn written_names(doc: &Document, taken: &[Taken]) -> Option<HashSet<Vec<u8>>> {
         };
         let mut found = HashSet::new();
         match &*object {
-            // A field's or comment's `/DA` names its font, in UTF-16 too.
+            // A field's or comment's `/DA` names its font. In UTF-16 its letters have a zero byte each;
+            // in a string of bytes a zero ends the name.
             Object::String(s) => {
                 let text: Vec<u8> = s.bytes.iter().copied().filter(|b| *b != 0).collect();
                 find_names(&text, &wanted, longest, &mut found);
+                find_names(&s.bytes, &wanted, longest, &mut found);
             }
             Object::Array(a) => todo.extend(a.iter().map(|v| (v.clone(), how))),
             Object::Stream(s) => {

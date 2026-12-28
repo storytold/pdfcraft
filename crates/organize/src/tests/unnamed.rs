@@ -71,12 +71,13 @@ fn a_part_leaves_the_fonts_patterns_and_masks_of_other_pages() {
     assert_eq!(listed(&extract_pages(&src, &[0, 1]).unwrap()), ALL, "both pages");
 }
 
-/// A name written anywhere in the part keeps its entry: in a comment's `/DA`, escaped in an
-/// appearance stream without resources of its own, or in a stream that can't be read whole.
+/// A name written anywhere in the part keeps its entry: in a comment's `/DA` (in UTF-16 too, and
+/// with a zero byte after the name), escaped in an appearance stream without resources of its own,
+/// or in a stream that can't be read whole.
 #[test]
 fn a_part_keeps_what_something_else_in_it_may_name() {
     let note = "/Annots [17 0 R]";
-    for da in ["(/F2 9 Tf)", "<FEFF002F0046003200200039002000540066>"] {
+    for da in ["(/F2 9 Tf)", "<FEFF002F0046003200200039002000540066>", "<2F46320039205466>"] {
         let da = format!("<< /Type /Annot /Subtype /FreeText /Rect [0 0 9 9] /DA {da} >>");
         assert_eq!(listed(&extract_pages(&doc_shared(note, std::slice::from_ref(&da)), &[0]).unwrap()), ["F1", "F2", "G1", "P1"], "{da}");
     }
