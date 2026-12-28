@@ -114,6 +114,29 @@ fn a_page_combined_inserted_or_replacing_another_leaves_them_too() {
     assert_eq!(listed(&replace(doc_shared("/Annots [17 0 R]", &[note]))), ["F1", "F2", "G1", "P1"], "a comment on the page");
 }
 
+/// A form that lists the same fonts through resources of its own loses the other page's as well. The font
+/// that only its content names stays, here through a reference to a reference.
+#[test]
+fn a_form_that_shares_the_fonts_leaves_them_too() {
+    use pdfcraft_cos::ObjRef;
+    let form =
+        |text: &str| format!("<< /Subtype /Form /BBox [0 0 9 9] /Resources << /Font 16 0 R >> /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 18 0 R >> >>".to_string();
+    for (text, fonts) in [("BT /F1 5 Tf (a) Tj ET", &["F1"][..]), ("BT /F2 5 Tf (a) Tj ET", &["F1", "F2"])] {
+        let mut src = doc_shared("/Annots [17 0 R]", &[stamp.clone(), "19 0 R".into(), form(text)]);
+        src.set(ObjRef::new(18, 0), Object::Ref(ObjRef::new(19, 0)));
+        let part = extract_pages(&src, &[0]).unwrap();
+        assert_eq!(listed(&part).iter().filter(|n| n.starts_with('F')).collect::<Vec<_>>(), fonts, "{text}");
+        let under = |of: &Object, key: &[u8]| part.resolve(of).as_dict().and_then(|d| d.get(key).cloned()).expect("an entry");
+        let notes = under(&Object::Dict(page_dict(&part, 0)), b"Annots");
+        let form = under(&under(&part.resolve(&notes).as_array().unwrap()[0], b"AP"), b"N");
+        let own = part.resolve(&under(&under(&form, b"Resources"), b"Font")).as_dict().cloned().unwrap();
+        let mut names: Vec<_> = own.iter().map(|(k, _)| k.clone()).collect();
+        names.sort();
+        assert_eq!(names, fonts.iter().map(|n| n.as_bytes().to_vec()).collect::<Vec<_>>(), "the form's own list, {text}");
+    }
+}
+
 /// A name written anywhere in the part keeps its entry: in a comment's `/DA` (in UTF-16 too, and
 /// with a zero byte after the name), escaped in an appearance stream without resources of its own,
 /// or in a stream that can't be read whole.

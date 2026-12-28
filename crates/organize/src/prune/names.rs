@@ -41,6 +41,14 @@ struct Taken {
     value: Object,
 }
 
+/// What [`written_names`] found.
+struct Written {
+    names: HashSet<Vec<u8>>,
+    /// The taken categories that something uses in another way too. In a damaged file one can be a comment,
+    /// or the dictionary of its appearances, whose own keys nothing names.
+    other_use: HashSet<ObjRef>,
+}
+
 /// Change the resources at `at`, inline in `page` when the two are the same object.
 fn edit(doc: &mut Document, at: ObjRef, page: ObjRef, change: impl FnOnce(&mut Dict)) -> Result<(), OrganizeError> {
     doc.update_dict(at, |d| {
@@ -71,23 +79,16 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
             taken.push(Taken { at, page, category, value });
         }
     }
-    let names = written_names(doc, &taken, roots, apart);
-    // A dictionary that is an object of its own is replaced, not changed: in a damaged file something else can
-    // use it, a comment as its appearances say, whose own keys nothing names.
-    let (mut removed, mut copies) = (0, HashMap::new());
+    let written = written_names(doc, &taken, roots, apart);
+    let mut removed = 0;
     for Taken { at, page, category, mut value } in taken {
-        if let Some(copy) = value.as_ref().and_then(|r| copies.get(&r)) {
-            value = Object::Ref(*copy);
-        } else if let Some(names) = names.as_ref().filter(|_| category != b"XObject")
-            && let Some(mut dict) = doc.resolve(&value).as_dict().cloned()
-        {
-            let unused = super::drop_unused(&mut dict, names);
-            removed += unused;
-            value = match value.as_ref() {
-                Some(r) if unused > 0 => Object::Ref(*copies.entry(r).or_insert_with(|| doc.add(Object::Dict(dict)))),
-                Some(_) => value,
-                None => Object::Dict(dict),
-            };
+        if let Some(Written { names, other_use }) = written.as_ref().filter(|_| category != b"XObject") {
+            match &mut value {
+                Object::Ref(r) if other_use.contains(r) => {}
+                Object::Ref(r) => doc.update_dict(*r, |d| removed += super::drop_unused(d, names))?,
+                Object::Dict(d) => removed += super::drop_unused(d, names),
+                _ => {}
+            }
         }
         edit(doc, at, page, |r| r.set(category.to_vec(), value))?;
     }
@@ -96,7 +97,9 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
 
 /// The names of the `taken` entries written in what `todo` leads to, and in what the entries so named
 /// lead to, the objects `apart` aside. `None` when a stream can't be read whole.
-fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[ObjRef]) -> Option<HashSet<Vec<u8>>> {
+fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[ObjRef]) -> Option<Written> {
+    let categories: HashSet<ObjRef> = taken.iter().filter_map(|t| t.value.as_ref()).collect();
+    let mut other_use = HashSet::new();
     let mut held: HashMap<Vec<u8>, Vec<(Object, Use)>> = HashMap::new();
     for t in taken {
         let how = if t.category == b"XObject" { Use::Picture } else { Use::Other };
@@ -126,7 +129,14 @@ fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[Ob
                 find_names(&text, &wanted, longest, &mut found);
                 find_names(&s.bytes, &wanted, longest, &mut found);
             }
-            Object::Array(a) => todo.extend(a.iter().map(|v| (v.clone(), how))),
+            Object::Array(a) => {
+                other_use.extend(a.iter().filter_map(Object::as_ref).filter(|r| categories.contains(r)));
+                todo.extend(a.iter().map(|v| (v.clone(), how)));
+            }
+            Object::Ref(r) => {
+                other_use.extend(categories.get(r));
+                todo.push((Object::Ref(*r), how));
+            }
             Object::Stream(s) => {
                 let image = s.dict.get(b"Subtype").is_some_and(|t| doc.resolve(t).as_name() == Some(b"Image"));
                 if how != Use::Picture || !image {
@@ -136,6 +146,9 @@ fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[Ob
             _ => {}
         }
         for (key, value) in object.as_dict().into_iter().flat_map(Dict::iter) {
+            if !CATEGORIES.contains(&key.as_slice()) {
+                other_use.extend(value.as_ref().filter(|r| categories.contains(r)));
+            }
             let how = match (how, key.as_slice()) {
                 (Use::Entries, _) | (_, b"SMask" | b"Mask" | b"Image") => Use::Picture,
                 (_, b"XObject") => Use::Entries,
@@ -148,5 +161,5 @@ fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[Ob
             written.insert(name);
         }
     }
-    Some(written)
+    Some(Written { names: written, other_use })
 }
