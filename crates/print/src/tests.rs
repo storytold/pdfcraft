@@ -508,7 +508,7 @@ fn a_job_keeps_the_title_and_owner_it_already_sets() {
 fn a_submitted_job_reaches_lp_named() {
     const TEST: &str = "tests::a_submitted_job_reaches_lp_named";
     if let Ok(way) = std::env::var("PDFCRAFT_SUBMIT_TO_STAND_IN") {
-        let job = Job { title: "memo.pdf".into(), ..Job::default() };
+        let job = Job { title: "memo.pdf".into(), options: vec![("InputSlot".into(), "queue:Main".into())], ..Job::default() };
         let sent = match way.as_str() {
             "submit" => spool::submit(b"%PDF-1.7", &job),
             _ => spool::submit_with_progress(b"%PDF-1.7", &job, &mut |_, _| {}),
@@ -539,6 +539,7 @@ fn a_submitted_job_reaches_lp_named() {
         let args = std::fs::read_to_string(&recorded).expect("lp was run");
         assert!(args.lines().any(|a| a == "com.apple.print.JobInfo.PMJobName=memo.pdf"), "{way}: {args}");
         assert!(args.lines().any(|a| a == "com.apple.print.JobInfo.PMJobOwner=sam"), "{way}: {args}");
+        assert!(args.lines().any(|a| a == "InputSlot=Main"), "{way}: \"Use queue default\" goes as the queue's tray (#7148): {args}");
     }
     let _ = std::fs::remove_dir_all(&dir);
 }
@@ -1046,6 +1047,10 @@ mod cups_options {
             let mut choices: Vec<(String, String)> = vec![("Auto".into(), "Automatic".into()), ("Tray2".into(), "Tray 2".into())];
             if macos_tray(expected, "Auto") != expected {
                 choices.insert(0, (spool::AUTO_SELECT.into(), "Auto Select".into()));
+                // The queue's own tray comes next, when the queue names one the driver has (#7148).
+                if current == expected {
+                    choices.insert(1, ("queue:Auto".into(), "Use queue default (Automatic)".into()));
+                }
             }
             assert_eq!(options[0].choices, choices);
             assert_eq!(std::fs::read_to_string(dir.join("args")).unwrap(), format!("-p\n{destination}\n-l"));
@@ -1053,6 +1058,35 @@ mod cups_options {
         let job = spool::Job { printer: Some("Office/duplex".into()), ..Default::default() };
         assert_eq!(&spool::lp_args(&job)[..2], ["-d", "Office/duplex"]);
         std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    /// A queue set up for one tray offers that tray as its default and sends it when picked, while
+    /// Auto Select stays the start, so a queue nobody set up prints as before (#7148, #3752).
+    #[test]
+    fn the_queues_own_tray_can_be_chosen_over_auto_select() {
+        let choice = |key: &str, label: &str| (key.to_string(), label.to_string());
+        let offered = |current: &str| {
+            let mut options = vec![spool::PrinterOption {
+                key: "InputSlot".into(),
+                label: "Paper tray".into(),
+                group: String::new(),
+                choices: vec![choice(spool::AUTO_SELECT, "Auto Select"), choice("tray-1", "Tray 1"), choice("tray-2", "Tray 2")],
+                default: spool::AUTO_SELECT.into(),
+            }];
+            spool::offer_queue_tray(&mut options, &spool::parse_lpoptions(current));
+            options.remove(0)
+        };
+        let tray = offered("InputSlot/Paper tray: *Tray-1 tray-2");
+        assert_eq!(tray.default, spool::AUTO_SELECT);
+        let (picked, label) = &tray.choices[1];
+        assert_eq!(label, "Use queue default (Tray 1)");
+        let job = spool::Job { options: vec![(tray.key.clone(), picked.clone())], ..Default::default() };
+        let args = spool::lp_args(&spool::with_queue_tray(&job));
+        assert!(args.contains(&"InputSlot=tray-1".to_string()), "{args:?}");
+        assert!(!args.iter().any(|a| a.starts_with("AP_D_InputSlot")), "{args:?}");
+        for none in ["InputSlot/Paper tray: tray-1 tray-2", "InputSlot/Paper tray: *Unknown tray-1", ""] {
+            assert_eq!(offered(none).choices.len(), 3, "{none:?} names no tray of the driver's");
+        }
     }
 
     /// `printer_papers` and `printer_default_paper` on CUPS: the queue's PPD papers by label and
