@@ -154,7 +154,8 @@ impl PrinterMarks {
         self.content_in(REGISTRATION, INFO_FONT, trim, bleed, page, count)
     }
 
-    /// [`Self::content`] with registration colour as the colour space resource `space`.
+    /// [`Self::content`] with registration colour as the colour space resource `space` and the page
+    /// information in the font resource `font`.
     fn content_in(&self, space: &str, font: &str, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
         let w = self.line_weight.clamp(*Self::WEIGHTS.start(), *Self::WEIGHTS.end());
         // Registration colour: every plate.
