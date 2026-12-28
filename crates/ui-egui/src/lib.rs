@@ -387,6 +387,8 @@ pub struct PdfCraftApp {
     pub show_rulers: bool,
     /// How far a mouse-wheel notch scrolls.
     pub scroll_speed: scroll_speed::ScrollSpeed,
+    /// Pixels per inch for new snapshots. None follows the zoom with a 300 ppi minimum.
+    pub(crate) snapshot_ppi: Option<u16>,
     /// Preferences ▸ Invert middle-button drag: the middle button's pan or auto-scroll moves the
     /// view the other way. Off by default.
     pub invert_middle_drag: bool,

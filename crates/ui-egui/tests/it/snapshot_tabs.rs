@@ -127,3 +127,28 @@ fn a_document_change_puts_the_area_away() {
     h.state_mut().views[0].document_changed(&egui::Context::default(), &info);
     assert!(h.state().views[0].session.area_pick.is_none());
 }
+
+#[test]
+fn a_fixed_snapshot_resolution_survives_reload_and_ignores_zoom() {
+    let area = [10.0, 20.0, 82.0, 56.0];
+    let mut h = harness();
+    assert!(h.execute("app.preferences"));
+    h.run_steps(3);
+    crate::view::pick_in_documents_preferences(&mut h, "Snapshot resolution", "150 ppi");
+    let saved = h.state().settings_snapshot();
+    let mut h = harness();
+    h.state_mut().apply_settings(&saved);
+    let i = h.state().active.unwrap();
+    h.set_option("zoom", "25").unwrap();
+    h.run_steps(2);
+    let small = h.snapshot(i, 0, area).unwrap();
+    h.set_option("zoom", "800").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.snapshot(i, 0, area).unwrap(), small);
+    h.set_option("snapshot_ppi", "300").unwrap();
+    assert!(h.set_option("snapshot_ppi", "0").is_err());
+    let large = h.snapshot(i, 0, area).unwrap();
+    assert_eq!(large, (small.0 * 2, small.1 * 2));
+    h.set_option("snapshot_ppi", "auto").unwrap();
+    assert!(h.snapshot(i, 0, area).unwrap().0 > large.0);
+}

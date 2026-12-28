@@ -239,7 +239,7 @@ impl PdfCraftApp {
     }
 
     /// Render `view_rect` (page view points) of `page` and copy it to the clipboard (and keep it
-    /// in `last_snapshot`), at the current zoom or [`SNAPSHOT_MIN_SCALE`] if that is finer.
+    /// in `last_snapshot`), at the chosen snapshot resolution.
     pub fn snapshot(&mut self, ctx: &egui::Context, index: usize, page: usize, view_rect: [f32; 4]) -> Result<(u32, u32), String> {
         let (w, h, rgba) = self.render_area(ctx, index, page, view_rect)?;
         self.clipboard.write_image(&ClipboardImage { width: w, height: h, rgba: rgba.to_vec() }).map(|_| ()).map_err(|e| e.to_string())?;
@@ -248,7 +248,7 @@ impl PdfCraftApp {
         Ok((w, h))
     }
 
-    /// Render `view_rect` (page view points) of `page` in view `index` at its current zoom:
+    /// Render `view_rect` (page view points) of `page` in view `index` at the snapshot resolution:
     /// (width, height, premultiplied RGBA).
     fn render_area(
         &self,
@@ -259,7 +259,8 @@ impl PdfCraftApp {
     ) -> Result<(u32, u32, pdfcraft_render::Pixels), String> {
         let view = self.views.get(index).ok_or("no document")?;
         let doc = self.session.get(view.id).ok_or("no document")?;
-        let scale = snapshot_scale(view.render_scale(ctx.pixels_per_point()), view_rect[2] - view_rect[0], view_rect[3] - view_rect[1]);
+        let scale =
+            snapshot_scale(self.snapshot_ppi, view.render_scale(ctx.pixels_per_point()), view_rect[2] - view_rect[0], view_rect[3] - view_rect[1]);
         let tile = Tile {
             x: (view_rect[0] * scale).floor().max(0.0) as u32,
             y: (view_rect[1] * scale).floor().max(0.0) as u32,
@@ -279,7 +280,10 @@ impl PdfCraftApp {
     }
 }
 
-/// The fewest pixels per point a snapshot is drawn at: 300 ppi, so what it copies stays readable
+/// Fixed snapshot resolutions offered in Preferences, in pixels per inch.
+pub(crate) const SNAPSHOT_PPI: [u16; 4] = [72, 150, 300, 600];
+
+/// The minimum automatic resolution in pixels per point: 300 ppi, so what it copies stays readable
 /// however far the page is zoomed out (#5716).
 const SNAPSHOT_MIN_SCALE: f32 = 300.0 / 72.0;
 
@@ -287,10 +291,10 @@ const SNAPSHOT_MIN_SCALE: f32 = 300.0 / 72.0;
 /// and cuts a larger area short, and this leaves room for rounding up.
 const SNAPSHOT_MAX_SIDE: f32 = 4095.0;
 
-/// The pixels per point to draw a `width` × `height` point area at, given the `on_screen` scale:
-/// the finer of that and the minimum, or as fine as the renderer can draw the whole area.
-fn snapshot_scale(on_screen: f32, width: f32, height: f32) -> f32 {
-    on_screen.max(SNAPSHOT_MIN_SCALE).min(SNAPSHOT_MAX_SIDE / width.max(height).max(1.0)).max(0.01)
+/// Both the fixed and the automatic resolution must fit the whole area in one tile.
+fn snapshot_scale(ppi: Option<u16>, on_screen: f32, width: f32, height: f32) -> f32 {
+    let requested = ppi.map_or_else(|| on_screen.max(SNAPSHOT_MIN_SCALE), |ppi| f32::from(ppi) / 72.0);
+    requested.min(SNAPSHOT_MAX_SIDE / width.max(height).max(1.0)).max(0.01)
 }
 
 /// The normalised bounds [u0, v0, u1, v1] of the pixels that aren't (near) white, if any.
@@ -319,18 +323,20 @@ mod tests {
 
     #[test]
     fn a_snapshot_is_drawn_at_the_finer_of_the_zoom_and_the_minimum() {
-        assert_eq!(snapshot_scale(0.5, 100.0, 100.0), SNAPSHOT_MIN_SCALE, "zoomed out");
-        assert_eq!(snapshot_scale(SNAPSHOT_MIN_SCALE, 100.0, 100.0), SNAPSHOT_MIN_SCALE);
-        assert_eq!(snapshot_scale(8.0, 100.0, 100.0), 8.0, "zoomed in further, it keeps the detail on screen");
+        assert_eq!(snapshot_scale(None, 0.5, 100.0, 100.0), SNAPSHOT_MIN_SCALE, "zoomed out");
+        assert_eq!(snapshot_scale(None, SNAPSHOT_MIN_SCALE, 100.0, 100.0), SNAPSHOT_MIN_SCALE);
+        assert_eq!(snapshot_scale(None, 8.0, 100.0, 100.0), 8.0, "zoomed in further, it keeps the detail on screen");
     }
 
     #[test]
     fn a_snapshot_stays_within_what_the_renderer_draws_at_once() {
         // Past 983 pt a side, 300 ppi is more than one tile holds.
         for (on_screen, w, h) in [(1.0, 2384.0, 3370.0), (1.0, 3370.0, 100.0), (8.0, 1000.0, 1000.0), (8.0, 14_400.0, 14_400.0)] {
-            let scale = snapshot_scale(on_screen, w, h);
-            let side = (w * scale).ceil().max((h * scale).ceil());
-            assert!(side <= SNAPSHOT_MAX_SIDE + 1.0, "{on_screen} on {w} × {h}: {side} pixels");
+            for ppi in [None, Some(600)] {
+                let scale = snapshot_scale(ppi, on_screen, w, h);
+                let side = (w * scale).ceil().max((h * scale).ceil());
+                assert!(side <= SNAPSHOT_MAX_SIDE + 1.0, "{ppi:?}, {on_screen} on {w} × {h}: {side} pixels");
+            }
         }
     }
 

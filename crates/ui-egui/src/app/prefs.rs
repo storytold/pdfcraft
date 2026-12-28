@@ -158,6 +158,7 @@ impl PdfCraftApp {
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
             scroll_speed: Some(self.scroll_speed),
+            snapshot_ppi: self.snapshot_ppi,
             invert_middle_drag: Some(self.invert_middle_drag),
             animation_effects: Some(self.animation_effects),
             default_mode: Some(self.default_mode),
@@ -404,6 +405,7 @@ impl PdfCraftApp {
         if let Some(speed) = s.scroll_speed {
             self.scroll_speed = speed;
         }
+        self.snapshot_ppi = s.snapshot_ppi.filter(|ppi| crate::zoom_snap::SNAPSHOT_PPI.contains(ppi));
         if let Some(invert) = s.invert_middle_drag {
             self.invert_middle_drag = invert;
         }

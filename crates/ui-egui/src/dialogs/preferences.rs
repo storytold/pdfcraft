@@ -259,6 +259,7 @@ struct PrefsDraft {
     units: Unit,
     show_page_boxes: bool,
     scroll_speed: ScrollSpeed,
+    snapshot_ppi: Option<u16>,
     invert_middle_drag: bool,
     author: String,
     hide_empty_highlight_hover: bool,
@@ -302,6 +303,7 @@ impl PrefsDraft {
             units: app.units,
             show_page_boxes: app.show_page_boxes,
             scroll_speed: app.scroll_speed,
+            snapshot_ppi: app.snapshot_ppi,
             invert_middle_drag: app.invert_middle_drag,
             author: app.comment_prefs.author.clone(),
             hide_empty_highlight_hover: app.comment_prefs.hide_empty_highlight_hover,
@@ -350,6 +352,7 @@ impl PrefsDraft {
             units: Unit::default(),
             show_page_boxes: false,
             scroll_speed: ScrollSpeed::default(),
+            snapshot_ppi: None,
             invert_middle_drag: false,
             author: prefs.author,
             hide_empty_highlight_hover: prefs.hide_empty_highlight_hover,
@@ -601,6 +604,16 @@ fn unit_table<'a>() -> Table<'a, Unit> {
     ]
 }
 
+fn snapshot_table<'a>() -> Table<'a, Option<u16>> {
+    vec![
+        (None, "auto", tl!("Automatic")),
+        (Some(72), "72", tl!("72 ppi")),
+        (Some(150), "150", tl!("150 ppi")),
+        (Some(300), "300", tl!("300 ppi")),
+        (Some(600), "600", tl!("600 ppi")),
+    ]
+}
+
 fn speed_table<'a>() -> Table<'a, ScrollSpeed> {
     vec![
         (ScrollSpeed::Slow, "slow", tl_ctx!("scroll speed", ScrollSpeed::Slow.label())),
@@ -746,6 +759,7 @@ impl PreferencesModel for Prefs<'_> {
             ("view.show_page_boxes", PrefValue::Bool(on)) => d.show_page_boxes = on,
             ("view.units", PrefValue::Choice(id)) => d.units = lookup(&unit_table(), &id).unwrap_or(d.units),
             ("view.scroll_speed", PrefValue::Choice(id)) => d.scroll_speed = lookup(&speed_table(), &id).unwrap_or(d.scroll_speed),
+            ("view.snapshot_ppi", PrefValue::Choice(id)) => d.snapshot_ppi = lookup(&snapshot_table(), &id).unwrap_or(d.snapshot_ppi),
             ("view.invert_middle", PrefValue::Bool(v)) => d.invert_middle_drag = v,
             ("comment.author", PrefValue::Text(v)) => d.author = v.chars().take(crate::MAX_AUTHOR_CHARS).collect(),
             ("comment.hide_hover", PrefValue::Bool(v)) => d.hide_empty_highlight_hover = v,
@@ -857,6 +871,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.units = fresh.units;
                 d.show_page_boxes = fresh.show_page_boxes;
                 d.scroll_speed = fresh.scroll_speed;
+                d.snapshot_ppi = fresh.snapshot_ppi;
                 d.invert_middle_drag = fresh.invert_middle_drag;
             }
             "comment" => {
@@ -967,6 +982,7 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.units = d.units;
         self.app.show_page_boxes = d.show_page_boxes;
         self.app.scroll_speed = d.scroll_speed;
+        self.app.snapshot_ppi = d.snapshot_ppi;
         self.app.invert_middle_drag = d.invert_middle_drag;
         // A name of only spaces is no name, as it is when the settings are read back.
         self.app.comment_prefs.author = d.author.trim().to_string();
@@ -1128,6 +1144,8 @@ impl Prefs<'_> {
             RowSpec::new("view.show_page_boxes", tl!("Show art, trim and bleed boxes"), RowKind::Bool(d.show_page_boxes))
                 .help(tl!("Box edge marks: bleed has one tick, trim has two, and art has three.")),
             choice_row("view.scroll_speed", tl!("Scroll speed (mouse wheel and arrow keys)"), d.scroll_speed, &speed_table()),
+            choice_row("view.snapshot_ppi", tl!("Snapshot resolution"), d.snapshot_ppi, &snapshot_table())
+                .help(tl!("Automatic uses 300 ppi or the current zoom if finer. Fixed resolutions ignore zoom. Large areas are scaled down to fit the image size limit.")),
             RowSpec::new("view.invert_middle", tl!("Invert middle-button drag"), RowKind::Bool(d.invert_middle_drag))
                 .help(tl!("Panning or auto-scrolling with the middle (wheel) button moves the page the other way.")),
         ];
