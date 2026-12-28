@@ -1,0 +1,90 @@
+//! Extract and Split leave out the fonts, patterns and soft masks the part's pages only shared.
+
+use super::*;
+
+/// Two pages sharing resources that list a font, a pattern and a graphics state with a soft mask for
+/// each page: page 1 uses `/F1`, `/P1` and `/G1`, page 2 `/F2`, `/P2` and `/G2`. Page 2's pattern
+/// and mask show text in `/F2`, and its mask names `/P2`. `extra` goes into page 1, and objects 17
+/// on are `more`.
+fn doc_shared(extra: &str, more: &[String]) -> Document {
+    let content = |n: u8| raw(&format!("/G{n} gs /Pattern cs /P{n} scn 0 0 50 50 re f BT /F{n} 12 Tf 20 20 Td (page {n}) Tj ET"));
+    let stream = |dict: &str, text: &str| format!("<< {dict} /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let pattern = |text: &str| {
+        stream(
+            "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 9 9] /XStep 9 /YStep 9 /Resources << /Font << /F2 9 0 R >> >>",
+            text,
+        )
+    };
+    let group = |text: &str| {
+        stream(
+            "/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Group << /S /Transparency /CS /DeviceGray >> /Resources << /Font << /F2 9 0 R >> >>",
+            text,
+        )
+    };
+    let mut b: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),                                                              // 1
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 200] /Resources 7 0 R >>".into(),       // 2
+        format!("<< /Type /Page /Parent 2 0 R /Contents 5 0 R {extra} >>"),                                      // 3
+        "<< /Type /Page /Parent 2 0 R /Contents 6 0 R >>".into(),                                                // 4
+        content(1),                                                                                              // 5
+        content(2),                                                                                              // 6
+        "<< /Font 16 0 R /Pattern << /P1 10 0 R /P2 11 0 R >> /ExtGState << /G1 12 0 R /G2 13 0 R >> >>".into(), // 7
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),                                         // 8
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".into(),                                           // 9
+        pattern("0 0 5 5 re f"),                                                                                 // 10
+        pattern("BT /F2 5 Tf (SECRET CELL) Tj ET"),                                                              // 11
+        "<< /SMask << /S /Luminosity /G 14 0 R >> >>".into(),                                                    // 12
+        "<< /SMask << /S /Luminosity /G 15 0 R >> >>".into(),                                                    // 13
+        group("0 0 5 5 re f"),                                                                                   // 14
+        group("/Pattern cs /P2 scn BT /F2 5 Tf (SECRET MASK) Tj ET"),                                            // 15
+        "<< /F1 8 0 R /F2 9 0 R >>".into(),                                                                      // 16
+    ];
+    b.extend_from_slice(more);
+    open(build(&b, "/Root 1 0 R"))
+}
+
+/// The fonts, patterns and graphics states page 1 of `doc` lists, sorted.
+fn listed(doc: &Document) -> Vec<String> {
+    let resources = page_dict(doc, 0).get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).expect("page resources");
+    let category = |key: &[u8]| resources.get(key).and_then(|c| doc.resolve(c).as_dict().cloned()).unwrap_or_default();
+    let mut names: Vec<String> = [&b"Font"[..], b"Pattern", b"ExtGState"]
+        .into_iter()
+        .flat_map(|key| category(key).iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>())
+        .collect();
+    names.sort();
+    names
+}
+
+const ALL: [&str; 6] = ["F1", "F2", "G1", "G2", "P1", "P2"];
+
+/// Page 1's part keeps what page 1 names. What the other page's pattern and mask show, and the
+/// names they write themselves, go with them.
+#[test]
+fn a_part_leaves_the_fonts_patterns_and_masks_of_other_pages() {
+    let src = doc_shared("", &[]);
+    let part = extract_pages(&src, &[0]).unwrap();
+    assert_eq!(listed(&part), ["F1", "G1", "P1"]);
+    let saved = write_full(&part, &SaveOptions::default()).expect("writes");
+    for gone in [&b"SECRET"[..], b"Courier"] {
+        assert!(!saved.windows(gone.len()).any(|w| w == gone), "{} left with the part", String::from_utf8_lossy(gone));
+    }
+    assert_eq!(listed(&extract_pages(&src, &[0, 1]).unwrap()), ALL, "both pages");
+}
+
+/// A name written anywhere in the part keeps its entry: in a comment's `/DA`, escaped in an
+/// appearance stream without resources of its own, or in a stream that can't be read whole.
+#[test]
+fn a_part_keeps_what_something_else_in_it_may_name() {
+    let note = "/Annots [17 0 R]";
+    for da in ["(/F2 9 Tf)", "<FEFF002F0046003200200039002000540066>"] {
+        let da = format!("<< /Type /Annot /Subtype /FreeText /Rect [0 0 9 9] /DA {da} >>");
+        assert_eq!(listed(&extract_pages(&doc_shared(note, std::slice::from_ref(&da)), &[0]).unwrap()), ["F1", "F2", "G1", "P1"], "{da}");
+    }
+
+    let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 18 0 R >> >>".to_string();
+    let look = |dict: &str, text: &str| format!("<< /Subtype /Form /BBox [0 0 9 9] {dict} /Length {} >>\nstream\n{text}\nendstream", text.len());
+    let named = extract_pages(&doc_shared(note, &[stamp.clone(), look("", "/#472 gs")]), &[0]).unwrap();
+    assert_eq!(listed(&named), ALL, "/G2's mask names /P2 and /F2 in turn");
+    let unread = extract_pages(&doc_shared(note, &[stamp, look("/Filter /NoSuchFilter", "x")]), &[0]).unwrap();
+    assert_eq!(listed(&unread), ALL, "a stream that can't be read");
+}
