@@ -50,7 +50,7 @@ impl PdfCraftApp {
     /// Edit ▸ Add 3D model: ask for the file, then for the box.
     pub(crate) fn add_model3d_dialog(&mut self) {
         let Some((_, doc)) = self.active_ids() else { return };
-        if let Some(why) = self.session.get(doc).and_then(|d| model3d_refusal(d)) {
+        if let Some(why) = self.session.get(doc).and_then(model3d_refusal) {
             self.notify(why);
             return;
         }
