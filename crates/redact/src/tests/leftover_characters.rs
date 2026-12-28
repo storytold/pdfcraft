@@ -153,6 +153,33 @@ fn a_type3_font_named_by_reference_leaves_the_fonts_alone() {
     assert_eq!(lists(&doc), before);
 }
 
+/// Such a font written in place, in the resources of a comment's appearance.
+#[test]
+fn a_type3_font_written_in_place_leaves_the_fonts_alone() {
+    let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >> /CharProcs << /A 11 0 R >> /Resources << /Font << /F1 5 0 R >> >> >>";
+    let look = stream(&format!("/Subtype /Form /BBox [0 0 50 50] /Resources << /Font << /F3 {type3} >> >>"), b"BT /F3 10 Tf (A) Tj ET");
+    let glyph = stream("", b"500 0 d0 BT /F1 10 Tf (Q) Tj ET");
+    let stamp = b"<< /Type /Annot /Subtype /Stamp /Rect [10 10 60 60] /AP << /N 10 0 R >> >>";
+    let mut doc = two_pages("", b"", "", vec![look, glyph, stamp.to_vec()]);
+    doc.update_dict(ObjRef::new(8, 0), |page| page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(12, 0))]))).unwrap();
+    let before = lists(&doc);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    assert_eq!(lists(&doc), before);
+}
+
+/// Page 2 shows "Z" in F1 after a graphics state whose `/Font` is not `[font size]`. It sets no font, so
+/// Z is F1's and stays.
+#[test]
+fn a_graphics_state_with_a_malformed_font_sets_none() {
+    for entry in ["[10 0 R]", "[10 0 R 10 0]", "[10 0 R /Ten]"] {
+        let res = format!("/Font << /F1 5 0 R >> /ExtGState << /G1 << /Font {entry} >> >>");
+        let other = b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_vec();
+        let mut doc = two_pages("", b"BT /F1 10 Tf /G1 gs 20 250 Td (Z) Tj ET", &res, vec![other]);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(qzk(&lists(&doc).0), [0.0, 500.0, 500.0], "the widths of Q, Z and K, {entry}");
+    }
+}
+
 /// A hidden page template (`/Names /Templates`) is out of the page tree, but a form can show it
 /// later. It shows Q, so Q keeps its width and its map entry; so it does when the name dictionary
 /// can't be read.

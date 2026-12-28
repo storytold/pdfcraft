@@ -53,6 +53,12 @@ pub(crate) fn object_of(doc: &Document, object: ObjRef) -> ObjRef {
     (0..32).fold(object, |object, _| doc.get(object).as_ref().as_ref().unwrap_or(object))
 }
 
+/// Whether `font` is a Type 3 font written in place, not a reference to one. Its text has no font object
+/// to be listed under.
+pub(crate) fn placed(doc: &Document, font: &Object) -> bool {
+    font.as_dict().is_some_and(|d| crate::subtype(doc, d).as_deref() == Some(b"Type3"))
+}
+
 /// A simple font loses `gone` from its `/ToUnicode` map (written as a new object, since another
 /// font may share it) and from its `/Widths` (set to 0), each only when it names no code but `shown`.
 fn simple_font(doc: &mut Document, font: ObjRef, shown: &HashSet<u32>, gone: &HashSet<u32>) -> Result<(), CosError> {
