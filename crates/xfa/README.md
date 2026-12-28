@@ -76,6 +76,11 @@ that warning and keeps the existing layout and accepted widget values.
   generate. Each field keeps its SOM path in `/PCSom`; the AcroForm gets `/PCXfaLayout` so a saved form is not laid out
   twice. The XFA packets stay, so Adobe's viewers keep rendering the form from them.
 
+- A laid-out text field can take a fixed edit mask such as `text{A9A 9A9}`.
+  For a complete match, the field and data keep just the slot characters.
+  Supported slots are `A`, `9`, `X`, `O` and `0`. Spaces, hyphens, dots,
+  slashes and parentheses are literal separators. Other input stays as typed.
+
 - **Data** (`data`): the `datasets` packet. On layout, a field takes its value from the data
   node at its data path: its SOM path without areas, which are named in SOM expressions but are
   not data scopes (`data_path`, as Adobe's viewers bind) (dates in ISO form, check and radio states by their on values), and a
