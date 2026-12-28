@@ -32,19 +32,36 @@ pub fn pdf_date_seconds(text: &str) -> Option<i64> {
 /// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
 fn zone_seconds(zone: &str) -> Option<i64> {
     let mut chars = zone.chars();
-    // Only offset digits and their separators may follow the sign or `Z`.
-    if !zone.chars().skip(1).all(|c| c.is_ascii_digit() || matches!(c, '\'' | ':')) {
-        return None;
-    }
     let sign = match chars.next() {
-        None | Some('Z') => return Some(0),
+        None => return Some(0),
+        Some('Z') => 0,
         Some('+') => 1,
         Some('-') => -1,
         Some(_) => return None,
     };
-    let digits: String = chars.filter(char::is_ascii_digit).collect();
-    let part = |from: usize| -> Option<i64> { if digits.len() <= from { Some(0) } else { digits.get(from..from + 2)?.parse().ok() } };
-    let (hours, minutes) = (part(0)?, part(2)?);
+    let offset = chars.as_str();
+    if sign == 0 && offset.is_empty() {
+        return Some(0);
+    }
+    // `HH`, then optionally `mm` after `'`, `:` or nothing; `'` may close `HH'` or `HH'mm'`.
+    let two = |text: &str| -> Option<i64> { text.bytes().all(|b| b.is_ascii_digit()).then(|| text.parse().ok())? };
+    let (hours, rest) = offset.split_at_checked(2)?;
+    let minutes = match rest {
+        "" | "'" => "00",
+        _ => match rest.strip_prefix('\'') {
+            Some(quoted) => quoted.strip_suffix('\'').unwrap_or(quoted),
+            // `HHmm'` turns up too and was always read.
+            None => rest.strip_prefix(':').unwrap_or_else(|| rest.strip_suffix('\'').unwrap_or(rest)),
+        },
+    };
+    if minutes.len() != 2 {
+        return None;
+    }
+    let (hours, minutes) = (two(hours)?, two(minutes)?);
+    // `Z` is UTC, so only a zero offset may follow it.
+    if sign == 0 {
+        return (hours == 0 && minutes == 0).then_some(0);
+    }
     (hours < 24 && minutes < 60).then_some(sign * (hours * 3600 + minutes * 60))
 }
 
@@ -836,6 +853,24 @@ mod tests {
         let utc = pdf_date_seconds("D:20260101120000Z").unwrap();
         for text in ["D:20260101120000Z00'00'", "D:20260101130000+01'00'", "D:20260101130000+01:00", "D:20260101130000+01"] {
             assert_eq!(pdf_date_seconds(text), Some(utc), "{text}");
+        }
+    }
+
+    #[test]
+    fn a_zone_must_have_a_whole_offset() {
+        for zone in ["+010099", "Z99'99'", "Z01'00'", "+1", "+010", "+01''", "+01'00''", "+01::00", "+01:00'", "+01'0", "+24", "+01'60'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), None, "{zone}");
+        }
+        let utc = pdf_date_seconds("D:20240102").unwrap();
+        for zone in ["Z", "Z00'00'", "Z00'00"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), Some(utc), "{zone}");
+        }
+        for zone in ["01'30'", "01'30", "01:30", "0130", "0130'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102+{zone}")), Some(utc - 5400), "+{zone}");
+            assert_eq!(pdf_date_seconds(&format!("D:20240102-{zone}")), Some(utc + 5400), "-{zone}");
+        }
+        for zone in ["+01", "+01'"] {
+            assert_eq!(pdf_date_seconds(&format!("D:20240102{zone}")), Some(utc - 3600), "{zone}");
         }
     }
 
