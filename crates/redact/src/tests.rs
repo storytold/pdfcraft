@@ -5451,6 +5451,52 @@ fn a_thumbnail_named_by_its_other_accepted_generation_leaves_the_file() {
     }
 }
 
+/// A page can also list its thumbnail among its XObjects without drawing it, as some producers do:
+/// that entry goes too, on any page. A page that draws the picture keeps it as its content.
+#[test]
+fn a_removed_thumbnail_listed_as_an_undrawn_xobject_leaves_the_file() {
+    let secret = b"THUMB-OF-PAGE-1!";
+    let listed = "/Resources << /XObject << /Im 9 0 R >> >>";
+    let image = stream("/Type /XObject /Subtype /Image /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", secret);
+    let marked = format!("/Thumb 9 0 R {listed}");
+    let drawing = format!("{listed} /Contents 10 0 R");
+    let draws = stream("", b"q 50 0 0 50 0 0 cm /Im Do Q");
+    for (other, stays) in [("", false), (listed, false), (drawing.as_str(), true)] {
+        let mut doc = three_pages("", [&marked, "", ""], vec![image.clone(), draws.clone()]);
+        let page_2 = ObjRef::new(4, 0);
+        let entries = pdf(vec![format!("<< {other} >>").into_bytes()]).get(ObjRef::new(1, 0)).as_dict().cloned().unwrap();
+        doc.update_dict(page_2, |d| entries.iter().for_each(|(k, v)| d.set(k.to_vec(), v.clone()))).unwrap();
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert_eq!(saved_holds(&doc, secret), stays, "page 2: {other}");
+    }
+}
+
+/// The page walk reads a leaf whose `/Type` is wrong as a page, so its thumbnail counts as one.
+#[test]
+fn a_page_with_a_wrong_type_loses_a_removed_thumbnail() {
+    let secret = b"THUMB-OF-PAGE-1!";
+    let mut doc = three_pages("", ["/Thumb 9 0 R", "/Thumb 9 0 R", ""], vec![thumbnail(secret)]);
+    doc.update_dict(ObjRef::new(4, 0), |d| d.set(b"Type".to_vec(), Object::name("Wrong"))).unwrap();
+    assert_eq!(pdfcraft_model::pages(&doc).len(), 3);
+    mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!saved_holds(&doc, secret));
+}
+
+/// `/Thumb` can name an object that is itself a reference to the picture: every link counts.
+#[test]
+fn a_thumbnail_named_through_another_reference_leaves_the_file() {
+    let secret = b"THUMB-OF-PAGE-1!";
+    for (redacted, shared) in [("/Thumb 10 0 R", "/Thumb 9 0 R"), ("/Thumb 9 0 R", "/Thumb 10 0 R"), ("/Thumb 10 0 R", "/Thumb 11 0 R")] {
+        let mut doc = three_pages("", [redacted, shared, ""], vec![thumbnail(secret), b"9 0 R".to_vec(), b"9 0 R".to_vec()]);
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        assert!(saved_holds(&doc, secret));
+        apply(&mut doc, None).unwrap();
+        assert!(!saved_holds(&doc, secret), "page 1 has {redacted}, page 2 {shared}");
+    }
+}
+
 /// Only the pages being applied lose their thumbnail: a mark still waiting on another page hides
 /// nothing yet.
 #[test]

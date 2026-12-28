@@ -690,7 +690,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let Applying {
         mut report,
         doomed_fields,
-        doomed_xobjects,
+        mut doomed_xobjects,
         retired_properties,
         mut removed_everywhere,
         removed_text,
@@ -840,6 +840,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
         }
     }
 
+    // Every annotation that goes is gone by now, so this sees each page that lost one. A page can
+    // list its thumbnail among its XObjects too: undrawn there, it is unlinked with the rest.
+    doomed_xobjects.extend(drop_stale_thumbnails(doc, &thumbed, &marked_pages)?);
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
@@ -889,7 +892,6 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // Whatever reference keeps a pruned pattern in the file -- one no walk above follows -- the
     // full save would write it: prove it safe or refuse.
     pattern_guard::check_pruned_unreachable(doc, &pruned_patterns, first_page)?;
-    drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // 6. The document's metadata must not keep what the pages no longer show (#2448).
     let scrubbed = metadata::scrub(doc, &removed_text, !removed_cut)?;
     report.metadata = scrubbed.removed;
@@ -910,32 +912,35 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 /// `thumbed` are the pages that had one, with the annotations they listed then. It goes from every
 /// page in `marked`, whatever its marks covered, and from a page that lost annotations with them (a
 /// removed field's widget shows the field's value on each page it is on). Another page can name the
-/// same picture, under any generation that reads it, which would keep it in the file, so it goes from
-/// there too.
-fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<(), RedactError> {
+/// same picture, under any generation that reads it or through another reference, which would keep it
+/// in the file, so it goes from there too. Gives what the removed entries named.
+fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<Vec<ObjRef>, RedactError> {
+    let named = |doc: &Document, page: ObjRef| {
+        let object = doc.get(page);
+        object.as_dict().and_then(|d| d.get(b"Thumb")).map(|t| interp::reference_chain(doc, t)).unwrap_or_default()
+    };
     let mut pictures: Vec<ObjRef> = Vec::new();
     for (page, annots) in thumbed {
-        let object = doc.get(*page);
-        let Some(dict) = object.as_dict() else { continue };
-        if marked.contains(page) || annots_of(doc, dict) != *annots {
-            pictures.extend(dict.reference(b"Thumb"));
+        if marked.contains(page) || doc.get(*page).as_dict().is_some_and(|d| annots_of(doc, d) != *annots) {
+            pictures.extend(named(doc, *page));
             doc.update_dict(*page, |d| {
                 d.remove(b"Thumb");
             })?;
         }
     }
     if pictures.is_empty() {
-        return Ok(());
+        return Ok(pictures);
     }
-    let pictures = interp::with_aliases(doc, &pictures);
-    for page in sanitize::page_thumbnails(doc) {
-        if doc.get(page).as_dict().and_then(|d| d.reference(b"Thumb")).is_some_and(|t| pictures.contains(&t)) {
+    let aliases = interp::with_aliases(doc, &pictures);
+    // The page walk also reads a leaf with a wrong `/Type`, which `page_thumbnails` leaves out.
+    for page in thumbed.iter().map(|(page, _)| *page).chain(sanitize::page_thumbnails(doc)) {
+        if named(doc, page).iter().any(|r| aliases.contains(r)) {
             doc.update_dict(page, |d| {
                 d.remove(b"Thumb");
             })?;
         }
     }
-    Ok(())
+    Ok(pictures)
 }
 
 /// What applying the marks collects across pages.
