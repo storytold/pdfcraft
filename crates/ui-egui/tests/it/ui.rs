@@ -3420,17 +3420,21 @@ fn unused_document_tab_space_moves_and_zooms_the_macos_inset_window() {
 fn unused_document_tab_space_moves_and_zooms_the_window(os: craft::window::policy::Os) {
     use craft::ui::testing::windows::set_os;
     use craft::window::policy::{self, Backend, Desktop, Runtime, TitleBarPref, WindowKind};
+    let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
+    let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
+    assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).with_step_dt(1.0 / 60.0).build_eframe(|cc| {
-        let desktop = Desktop { kind: Default::default(), ssd: None, gtk_theme: None, icon_theme: None };
-        let frame = policy::decide(os, Runtime::Native, Backend::X11, &desktop, WindowKind::Main, TitleBarPref::Integrated, None);
-        assert!(os != policy::Os::Mac || matches!(frame.frame, policy::Frame::Inset(_)), "macOS draws an inset title bar");
-        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame);
+        let spec = craft::ui::InstallSpec::new(Default::default(), std::sync::Arc::new(craft::window::system::NoWindows)).frame(frame.clone());
         craft::ui::shell::embed::install(&cc.egui_ctx, spec, &pdfcraft_ui_egui::fonts::ui_fonts(pdfcraft_ui_egui::i18n::Lang::EN)).unwrap();
         set_os(&cc.egui_ctx, os);
         let mut app = crate::control::new_app();
         app.set_option(&cc.egui_ctx, "language", "en").unwrap();
         app
     });
+    h.run_steps(1);
+    // The app's first frame decides the title bar again for the desktop this test runs on, which can
+    // have other caption buttons (GNOME) or none (a tiling compositor).
+    assert!(craft::ui::runtime::windows::WindowHost::of(&h.ctx).set_root_frame(frame));
     h.run_steps(6);
     if os == policy::Os::Windows {
         for label in ["Home", "Open", "Discord", "Minimize", "Maximize", "Close"] {
