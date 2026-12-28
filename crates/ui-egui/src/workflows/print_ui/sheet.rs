@@ -126,6 +126,11 @@ fn shown_sheet(
     let mut notes = Vec::new();
     if marked.is_some() {
         notes.push(lbl(tl!("Printer's marks add room around each page. The marks themselves are not drawn in this preview.")));
+        if shown.placed.iter().any(|p| runs_off_paper(p.matrix.bbox(p.clip), shown.size)) {
+            notes.push(lbl(tl!(
+                "The page with its marks is larger than this paper, so marks near its edges may be cut off. Choose Fit, Shrink or a larger paper."
+            )));
+        }
     }
     if d.handling == Handling::Size
         && let Some(p) = shown.placed.first()
@@ -138,6 +143,13 @@ fn shown_sheet(
         }
     }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+}
+
+/// Whether a placed page, `[x0, y0, x1, y1]` on the sheet, reaches past paper of `size`. The slack
+/// covers paper sizes that differ from the page by rounding (A4 is 595.28 or 595.32 points wide).
+fn runs_off_paper([x0, y0, x1, y1]: [f64; 4], (w, h): (f64, f64)) -> bool {
+    const SLACK: f64 = 0.25;
+    x0 < -SLACK || y0 < -SLACK || x1 > w + SLACK || y1 > h + SLACK
 }
 
 /// The part of a laid-out page its picture covers, and that part's place in the picture. `clip` is what of the page
@@ -169,5 +181,15 @@ mod tests {
         let half = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 1.0));
         assert_eq!(picture_part([0.0, 0.0, 342.0, 828.0], (612.0, 792.0), (36.0, 0.0)), Some(([36.0, 0.0, 342.0, 792.0], half)));
         assert_eq!(picture_part([0.0, 0.0, 30.0, 828.0], (612.0, 792.0), (36.0, 0.0)), None, "only the room prints");
+    }
+
+    #[test]
+    fn a_page_past_any_edge_runs_off_the_paper() {
+        let letter = (612.0, 792.0);
+        assert!(!runs_off_paper([0.0, 0.0, 612.0, 792.0], letter));
+        assert!(!runs_off_paper([-0.2, 0.0, 612.2, 792.0], letter), "rounding");
+        for off in [[-1.0, 0.0, 600.0, 700.0], [0.0, -1.0, 600.0, 700.0], [0.0, 0.0, 613.0, 700.0], [0.0, 0.0, 600.0, 793.0]] {
+            assert!(runs_off_paper(off, letter), "{off:?}");
+        }
     }
 }

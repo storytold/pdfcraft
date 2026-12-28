@@ -1,6 +1,7 @@
 //! The Print dialog's Printer's marks section: the window over `doc_print`'s `marks` and
-//! `marks_weight`. The marks are drawn on the print copy only; the sheet grows to hold them, so
-//! with Fit or Shrink the page prints smaller.
+//! `marks_weight`. The marks are drawn on the print copy only; the page grows if it has
+//! no room for them, so with Fit or Shrink it can print smaller, and at Actual size or a custom
+//! scale the paper needs room for the page and its marks.
 //!
 //! The section is off, and folded, until asked for. It says why it cannot be used (a layout that
 //! prints more than one page a sheet, a printed area, pages printed as pictures) instead of
@@ -76,7 +77,8 @@ impl MarkChoices {
 
 impl PrintDraft {
     /// Why printer's marks cannot print with these choices, in the person's words; `None` when
-    /// they can. The engine refuses each of these at print time.
+    /// they can. The engine itself refuses only pages printed as pictures (Print as image, black
+    /// only, low resolution); an area and the other layouts are kept from having marks here.
     pub(super) fn marks_unavailable(&self) -> Option<&'static str> {
         if self.which == Which::Area {
             Some(tl!("A printed area prints without printer's marks."))
@@ -145,7 +147,7 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
     }
     rows.push(note(
         "note.marks",
-        tl!("The marks print around each page and the document is not changed. The sheet grows to hold them, so with Fit or Shrink the page prints smaller. The preview shows that room, not the marks themselves."),
+        tl!("The marks print around each page and the document is not changed. The page grows if it has no room for them, so with Fit or Shrink it can print smaller; at Actual size or a custom scale the paper needs room for the page and its marks. The preview shows that room, not the marks themselves."),
     ));
     PrintSection::new(lbl(tl!("Printer's marks")), rows).folded(c.on)
 }
@@ -212,14 +214,26 @@ impl PdfCraftApp {
         marked.ok()
     }
 
-    /// Whether the marks fit on the pages the dialog prints: refused before the Will Print actions
-    /// run and could change the document for a print that then fails. Settings that name no job
-    /// are left to the print itself to say.
+    /// For a pass whose settings name no job: the document's limits are read again and the answer
+    /// kept for the pages asked for before is dropped, so the section gives no reason that is out of date.
+    pub(super) fn forget_marked_pages(&mut self, id: DocId) {
+        let _ = self.dialog_marks(id);
+        self.print_draft.marks.pages = None;
+    }
+
+    /// Whether the marks fit on the pages the dialog prints, from the answer the preview keeps. A
+    /// misfit is refused before the Will Print actions can change the document. Settings that name
+    /// no job are left to the print itself to say.
     pub(super) fn check_marks_before_print(&mut self, id: DocId) -> Result<(), String> {
-        let Some(marks) = self.dialog_marks(id) else { return Ok(()) };
         let Some(doc) = self.session.get(id) else { return Ok(()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         let Ok(settings) = self.print_draft.settings(doc.info.pages.len(), &labels) else { return Ok(()) };
-        self.session.check_printer_marks(id, &settings.pages, &marks).map(|_| ()).map_err(|e| e.to_string())
+        if self.dialog_marks(id).is_none() || self.marked_pages(id, &settings.pages).is_some() {
+            return Ok(());
+        }
+        match &self.print_draft.marks.pages {
+            Some((_, Err(reason))) => Err(reason.clone()),
+            _ => Ok(()),
+        }
     }
 }

@@ -141,6 +141,8 @@ impl PdfCraftApp {
         state.settings = settings_of(&self.print_draft, looking);
 
         let Some((sizes, _)) = self.page_geometry(id) else { return };
+        // The kept draft's reasons are another document's.
+        self.forget_marked_pages(id);
         let fields = body::fields_from_draft(&self.print_draft);
         let no_printers = state.printers.is_empty() && !state.discovering();
         let sections = body::build(&self.print_draft, &sizes, self.units, self.print_draft.area.is_some(), no_printers);
@@ -273,7 +275,13 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let settings_result = d.settings(sizes.len(), &labels);
         // With printer's marks the sheets are laid out on the pages the marks widen.
-        let marked = settings_result.as_ref().ok().and_then(|s| self.marked_pages(id, &s.pages));
+        let marked = match &settings_result {
+            Ok(s) => self.marked_pages(id, &s.pages),
+            Err(_) => {
+                self.forget_marked_pages(id);
+                None
+            }
+        };
         let marked_sizes: Option<Vec<(f64, f64)>> = marked.as_ref().map(|m| m.iter().map(|p| p.size).collect());
         let d = &mut self.print_draft;
         let laid = settings_result.as_ref().ok().map(|s| print::layout(marked_sizes.as_deref().unwrap_or(&sizes), s));

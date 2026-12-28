@@ -1,8 +1,17 @@
 //! The Print dialog's printer's marks section: what it prints, when it is off and what it keeps.
 
 use crate::print::{harness, harness_restarted};
-use pdfcraft_ui_egui::PrintHandling;
+use egui_kittest::kittest::Queryable as _;
+use pdfcraft_engine::print::SizeMode;
+use pdfcraft_ui_egui::{PrintHandling, PrintWhich};
 use serde_json::json;
+
+/// The largest page a PDF can have: there is no room around it.
+const HUGE: &[u8] = b"%PDF-1.7\n\
+    1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+    2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+    3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] >> endobj\n\
+    trailer << /Root 1 0 R /Size 4 >>\n";
 
 /// The bytes Save as PDF wrote for the form, with marks on or off and `kinds` ticked (all when `None`).
 fn saved_with(marks: bool, kinds: Option<&[&str]>) -> Vec<u8> {
@@ -92,14 +101,8 @@ fn marks_choices_are_kept_between_runs_and_a_bad_record_is_ignored() {
 
 #[test]
 fn why_marks_do_not_fit_goes_away_when_no_kind_is_ticked() {
-    // The largest page a PDF can have: there is no room around it.
-    let huge = b"%PDF-1.7\n\
-        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
-        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
-        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] >> endobj\n\
-        trailer << /Root 1 0 R /Size 4 >>\n";
     let mut h = harness();
-    h.state_mut().open_bytes(&egui::Context::default(), "huge.pdf", None, huge.to_vec()).unwrap();
+    h.state_mut().open_bytes(&egui::Context::default(), "huge.pdf", None, HUGE.to_vec()).unwrap();
     h.open();
     h.settle();
     h.set("marks", json!(true));
@@ -110,4 +113,36 @@ fn why_marks_do_not_fit_goes_away_when_no_kind_is_ticked() {
     }
     h.run_steps(2);
     assert!(!h.has_note("note.marks_fail"), "no marks print, so nothing fails to fit");
+}
+
+#[test]
+fn marks_that_run_off_the_paper_are_said_in_the_preview() {
+    const CUT: &str = "marks near its edges may be cut off";
+    let mut h = harness();
+    let letter = h.state().session.create_blank(612.0, 792.0, 1).unwrap();
+    h.state_mut().open_bytes(&egui::Context::default(), "letter.pdf", None, letter.as_ref().clone()).unwrap();
+    h.open();
+    h.settle();
+    h.state_mut().print_draft.size = SizeMode::Actual;
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(CUT).is_none(), "no marks print");
+    h.set("marks", json!(true));
+    assert!(h.query_by_label_contains(CUT).is_some(), "at Actual size the marks fall off paper the size of the page");
+    h.state_mut().print_draft.size = SizeMode::Fit;
+    h.run_steps(2);
+    assert!(h.query_by_label_contains(CUT).is_none(), "Fit makes room for them");
+}
+
+#[test]
+fn why_marks_do_not_fit_goes_away_while_the_page_range_is_invalid() {
+    let mut h = harness();
+    h.state_mut().open_bytes(&egui::Context::default(), "huge.pdf", None, HUGE.to_vec()).unwrap();
+    h.open();
+    h.settle();
+    h.set("marks", json!(true));
+    assert!(h.has_note("note.marks_fail"));
+    h.state_mut().print_draft.which = PrintWhich::Range;
+    h.state_mut().print_draft.range = "9".into();
+    h.run_steps(3);
+    assert!(!h.has_note("note.marks_fail"), "the reason was for pages no longer asked for");
 }
