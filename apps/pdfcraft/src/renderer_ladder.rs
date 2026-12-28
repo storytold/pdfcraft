@@ -41,7 +41,8 @@ pub(crate) fn hardware_first(choice: RendererChoice, windows: bool, power_chosen
 /// - `PDFCRAFT_RENDERER=gl`: OpenGL only. `wgpu`: wgpu only.
 /// - Automatic: wgpu, then native OpenGL when wgpu could not start.
 /// - Automatic and `hardware_first`: wgpu without software adapters, then native OpenGL, then
-///   wgpu on a software adapter, when OpenGL could not start either.
+///   wgpu on a software adapter, when OpenGL could not start either. When that fails too, the
+///   error returned is OpenGL's, if it gave one: it is about the machine's own graphics driver.
 ///
 /// A renderer that fails after the app was created is never retried. In the hardware-first order,
 /// a panic while OpenGL starts (eframe expects a matching GL config, and a machine with only
@@ -74,14 +75,22 @@ pub(crate) fn run_ladder(
         return run(Glow, Adapters::All);
     }
     let opengl = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(Glow, Adapters::All)));
-    let failure = match opengl {
-        Ok(Err(e @ (eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_)))) if !started() => e.to_string(),
+    let (failure, opengl_error) = match opengl {
+        Ok(Err(e @ (eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_)))) if !started() => {
+            (e.to_string(), Some(e))
+        }
         Ok(result) => return result,
         Err(payload) if started() => std::panic::resume_unwind(payload),
-        Err(payload) => format!("it panicked: {}", panic_message(payload.as_ref())),
+        Err(payload) => (format!("it panicked: {}", panic_message(payload.as_ref())), None),
     };
     log::warn!("native OpenGL didn't start: {failure}. Trying wgpu on a software adapter.");
-    run(Wgpu, Adapters::Software)
+    match run(Wgpu, Adapters::Software) {
+        Err(e @ eframe::Error::Wgpu(_)) if !started() => {
+            log::error!("wgpu didn't start on a software adapter either: {e}");
+            Err(opengl_error.unwrap_or(e))
+        }
+        result => result,
+    }
 }
 
 /// The adapters of the first wgpu run.
@@ -165,10 +174,19 @@ mod tests {
     }
 
     #[test]
-    fn nothing_starting_reports_an_error() {
+    fn nothing_starting_reports_the_opengl_error() {
         let started = Cell::new(false);
         let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, _| if r == Glow { Err(no_opengl()) } else { Err(no_wgpu()) });
-        assert!(result.is_err());
+        assert!(matches!(result, Err(eframe::Error::OpenGL(_))), "{result:?}");
+        assert_eq!(tried.len(), 3);
+    }
+
+    #[test]
+    fn when_opengl_panicked_the_software_adapters_error_is_reported() {
+        let started = Cell::new(false);
+        let (tried, result) =
+            steps(RendererChoice::Auto, true, &started, |r, _| if r == Glow { panic!("simulated: no matching GL config") } else { Err(no_wgpu()) });
+        assert!(matches!(result, Err(eframe::Error::Wgpu(_))), "{result:?}");
         assert_eq!(tried.len(), 3);
     }
 

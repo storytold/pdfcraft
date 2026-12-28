@@ -208,6 +208,19 @@ fn a_pool_without_replacements_never_runs_a_second_thread() {
 
 #[cfg(not(target_arch = "wasm32"))]
 #[test]
+fn a_preview_pool_starts_one_replacement_at_most() {
+    let mut pool = RenderPool::for_preview(Arc::new(ONE_PAGE_TWICE.to_vec()), RenderConfig::default());
+    pool.set_stuck_after(std::time::Duration::from_millis(50));
+    *lock(&pool.shared.slow_page) = Some((0, std::time::Duration::from_secs(2)));
+    pool.set_queue(vec![RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
+    let page = receive_before_deadline(&pool);
+    assert!(page.error.is_some(), "the slow page is given up on");
+    // The second give-up would start a third thread if the budget allowed one.
+    assert_eq!(lock(&pool._workers).len(), 2, "the worker and its one replacement");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
+#[test]
 fn page_panic_retires_shared_generation_and_healthy_pages_use_private_parsers() {
     let pool = RenderPool::new(Arc::new(ONE_PAGE_TWICE.to_vec()), 3, RenderConfig::default());
     *lock(&pool.shared.panic_page) = Some(0);
