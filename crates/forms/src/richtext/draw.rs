@@ -7,7 +7,7 @@ use pdfcraft_cos::{Dict, Document, Object};
 use pdfcraft_fonts::{Std14, Std14Match, literal, win_ansi};
 
 use super::{Align, Run, Stretch, Style, edit, field_rich_value, parse_noting, parse_style};
-use crate::appearance::{Da, Overflow, auto_text_size_by, fmt};
+use crate::appearance::{Overflow, ParsedDa, auto_text_size_by, fmt};
 use crate::{Field, FieldKind, acroform, flags};
 
 /// Which of `/DS` and `/DA` styles a run that sets neither font, size nor colour itself. The
@@ -61,7 +61,7 @@ const ASCENT: f64 = 0.718;
 /// `text` plain: no rich value, one that won't parse or says something else (a Format script's
 /// output), a password or comb field, or characters only the plain appearance's fallback faces
 /// draw.
-pub(crate) fn draw_field(doc: &Document, f: &Field, text: &str, da: &Da, area: &Area, precedence: RichStylePrecedence) -> Option<Drawn> {
+pub(crate) fn draw_field(doc: &Document, f: &Field, text: &str, da: &ParsedDa, area: &Area, precedence: RichStylePrecedence) -> Option<Drawn> {
     RichLayout::new(doc, f, text, da, area, precedence)?.draw()
 }
 
@@ -77,7 +77,7 @@ pub(crate) struct RichLayout {
 
 impl RichLayout {
     /// The layout of `f`'s rich value, when it is drawn rich (see [`draw_field`]).
-    pub(crate) fn new(doc: &Document, f: &Field, text: &str, da: &Da, area: &Area, precedence: RichStylePrecedence) -> Option<Self> {
+    pub(crate) fn new(doc: &Document, f: &Field, text: &str, da: &ParsedDa, area: &Area, precedence: RichStylePrecedence) -> Option<Self> {
         if f.kind != FieldKind::Text || f.has(flags::PASSWORD) || f.is_comb() || pdfcraft_fonts::first_undrawable(text).is_some() {
             return None;
         }
@@ -249,12 +249,12 @@ fn stretch_percent(s: Stretch) -> f64 {
 /// The standard-14 text face the `/DA` font names through the form's `/DR`; Helvetica when
 /// `/DR` has no such font. `None` for a font the form carries itself (an embedded program, or
 /// any font that is not Type 1) or whose name only hints at a standard face.
-fn da_face(doc: &Document, name: &str) -> Option<Std14> {
+fn da_face(doc: &Document, name: &[u8]) -> Option<Std14> {
     let dr_font = || {
         let af = acroform(doc)?;
         let dr = doc.resolve(af.get(b"DR")?);
         let fonts = doc.resolve(dr.as_dict()?.get(b"Font")?);
-        Some(doc.resolve(fonts.as_dict()?.get(name.as_bytes())?))
+        Some(doc.resolve(fonts.as_dict()?.get(name)?))
     };
     let Some(font) = dr_font() else { return Some(Std14::Helvetica) };
     let font = font.as_dict()?;

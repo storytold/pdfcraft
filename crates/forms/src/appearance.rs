@@ -298,10 +298,10 @@ pub struct Da {
 }
 
 /// A parsed default appearance string with the font resource key kept as raw PDF name bytes.
-struct ParsedDa {
-    font: Vec<u8>,
-    size: f64,
-    color: String,
+pub(crate) struct ParsedDa {
+    pub(crate) font: Vec<u8>,
+    pub(crate) size: f64,
+    pub(crate) color: String,
 }
 
 fn parse_da_raw(da: &str) -> ParsedDa {
@@ -926,7 +926,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
     // stored as typed either way, and this keeps its appearance from showing `?`.
     let latin = !dr.as_ref().is_some_and(|(_, enc)| can_show(enc, &latin_text, false));
     let (font_name, font_obj, enc) = match dr.filter(|(_, enc)| can_show(enc, &latin_text, latin)) {
-        Some((o, enc)) => (da.font, o, enc),
+        Some((o, enc)) => (da.font.clone(), o, enc),
         None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
     };
     let width_of = |text: &str, size: f64| {
