@@ -90,12 +90,20 @@ pub fn fire_menu(h: &mut Harness<'static, PdfCraftApp>, command: impl Into<Comma
 
 /// The text of the newest notice card the main window shows, if any: what the app said last.
 pub fn shown_notice(h: &Harness<'_, PdfCraftApp>) -> Option<String> {
+    shown_notices(h).pop()
+}
+
+/// The text of every notice card the main window shows, oldest first.
+pub fn shown_notices(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
     // A posted notice's text is the card's title; a message and bullet lines follow it.
-    toast::cards(&h.ctx, &WindowKey::main()).last().map(|card| {
-        let toast = &card.toast;
-        let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
-        parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
-    })
+    toast::cards(&h.ctx, &WindowKey::main())
+        .iter()
+        .map(|card| {
+            let toast = &card.toast;
+            let parts = toast.title.iter().chain(std::iter::once(&toast.message)).chain(&toast.lines);
+            parts.map(|part| part.as_str()).filter(|text| !text.is_empty()).collect::<Vec<_>>().join("\n")
+        })
+        .collect()
 }
 
 /// The services the tests give the app: no wake, no autosave folder, the GitHub update source, a fresh
@@ -430,4 +438,13 @@ pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
     }
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
+}
+
+/// Whether the last frame painted anything that lies inside `rect`, such as a button's icon. What is larger, such as
+/// the row behind the button, doesn't count.
+pub fn painted_in<S>(h: &egui_kittest::Harness<'_, S>, rect: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|clipped| {
+        let bounds = clipped.shape.visual_bounding_rect();
+        bounds.is_positive() && rect.expand(1.0).contains_rect(bounds) && clipped.clip_rect.intersects(bounds)
+    })
 }
