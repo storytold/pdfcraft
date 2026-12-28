@@ -461,6 +461,10 @@ pub struct OfficeExport {
     /// couldn't bake in; their other content is kept. A picture no format can encode (a JPX image,
     /// say) is left out of every format without being listed.
     pub truncated_pages: Vec<usize>,
+    /// Pages (0-based) with likely drawings the export left out. Independent of truncation.
+    pub vector_pages: Vec<usize>,
+    /// Damage or a limit prevented checking every drawing.
+    pub vector_scan_incomplete: bool,
 }
 
 /// An image object prepared for Office export: its file extension and encoded bytes, or why it is
@@ -505,7 +509,18 @@ impl crate::Document {
         image_budget: usize,
         image_work: &mut pdfcraft_cos::ImageBudget,
     ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
+        self.collect_office_pages(images, image_budget, image_work, None)
+    }
+
+    fn collect_office_pages(
+        &self,
+        images: bool,
+        image_budget: usize,
+        image_work: &mut pdfcraft_cos::ImageBudget,
+        mut report: Option<&mut OfficeExport>,
+    ) -> (Vec<pdfcraft_export::Page>, Vec<usize>) {
         let Some(cos) = self.editor.as_ref().map(|e| &e.cos) else { return (Vec::new(), Vec::new()) };
+        let hidden = self.info.layers.iter().filter(|layer| !layer.visible).map(|layer| ObjRef::new(layer.id.0, layer.id.1)).collect();
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
@@ -525,7 +540,22 @@ impl crate::Document {
                     [a[0].min(b[0]) as f64, (info.height - a[1].max(b[1])) as f64, a[0].max(b[0]) as f64, (info.height - a[1].min(b[1])) as f64]
                 };
                 let unit = display_unit(info);
-                let reading = pdfcraft_edit::reading_blocks_checked(cos, i).unwrap_or_default();
+                let text = pdfcraft_edit::reading_blocks_checked(cos, i);
+                let unread = text.is_err();
+                let reading = text.unwrap_or_default();
+                let placed = if let Some(report) = report.as_deref_mut() {
+                    let mut check = pdfcraft_edit::images::DrawingCheck::new(&reading.blocks, &hidden, unit);
+                    let pictures = pdfcraft_edit::images::reading_artwork(cos, i, images, &mut check);
+                    if check.found() {
+                        report.vector_pages.push(i);
+                    }
+                    report.vector_scan_incomplete |= unread || pictures.is_err() || check.incomplete();
+                    pictures.unwrap_or_default()
+                } else if images {
+                    pdfcraft_edit::reading_images(cos, i).unwrap_or_default()
+                } else {
+                    Vec::new()
+                };
                 let forms_unread = reading.truncated;
                 let blocks = reading
                     .blocks
@@ -548,7 +578,6 @@ impl crate::Document {
                         }
                     })
                     .collect();
-                let placed = if images { pdfcraft_edit::reading_images(cos, i).unwrap_or_default() } else { Vec::new() };
                 let mut over_budget = false;
                 let images = placed
                     .iter()
@@ -590,11 +619,21 @@ impl crate::Document {
         self.export_office_checked(format).bytes
     }
 
-    /// [`Self::export_office`], and the pages whose text it had to leave out
-    /// ([`OfficeExport::truncated_pages`]).
+    /// [`Self::export_office`], with separate reports of truncation and missing vector drawings.
     pub fn export_office_checked(&self, format: OfficeFormat) -> OfficeExport {
         // Markdown leaves pictures out.
-        let (pages, mut truncated_pages) = self.export_pages_checked(!matches!(format, OfficeFormat::Markdown), MAX_EXPORT_IMAGE_BYTES);
+        let mut report = OfficeExport::default();
+        let (pages, mut truncated_pages) = if let Some(editor) = &self.editor {
+            self.collect_office_pages(
+                !matches!(format, OfficeFormat::Markdown),
+                MAX_EXPORT_IMAGE_BYTES,
+                &mut pdfcraft_cos::ImageBudget::new(&editor.cos),
+                Some(&mut report),
+            )
+        } else {
+            report.vector_scan_incomplete = true;
+            (Vec::new(), Vec::new())
+        };
         let title = self.info.title.clone().unwrap_or_else(|| self.name.trim_end_matches(".pdf").to_string());
         // Word and HTML name the document's language (`/Lang`), so spelling is checked in it.
         let language = self.initial_view().language;
@@ -612,7 +651,7 @@ impl crate::Document {
             }
             OfficeFormat::Markdown => pdfcraft_export::markdown(&pages).into_bytes(),
         };
-        OfficeExport { bytes, truncated_pages }
+        OfficeExport { bytes, truncated_pages, ..report }
     }
 }
 
