@@ -131,11 +131,13 @@ impl Walk<'_> {
             Some(x) => self.listed.insert((x.num, defaults)),
             None => true,
         };
-        for (name, v) in xobjects.iter().filter(|_| listed) {
-            if let Some(r) = v.as_ref() {
-                self.read.entries.insert((r.num, xholder.num, Entry::Name(name.to_vec())));
-                if defaults {
-                    self.defaults.insert(r.num);
+        if listed {
+            for (name, v) in xobjects.iter() {
+                if let Some(r) = v.as_ref() {
+                    self.read.entries.insert((r.num, xholder.num, Entry::Name(name.to_vec())));
+                    if defaults {
+                        self.defaults.insert(r.num);
+                    }
                 }
             }
         }
@@ -146,7 +148,10 @@ impl Walk<'_> {
         for op in pdfcraft_content::ops(data) {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
-                b"q" if stack.len() >= MAX_SAVES => over = over.saturating_add(1),
+                b"q" if stack.len() >= MAX_SAVES => {
+                    self.complete = false;
+                    over = over.saturating_add(1);
+                }
                 b"q" => stack.push(top),
                 b"Q" if over > 0 => over -= 1,
                 b"Q" if stack.len() > 1 => {
@@ -251,8 +256,9 @@ impl Walk<'_> {
         // A form without resources uses its caller's, so the same form can draw other images.
         // Whether it has its own is decided before the dictionary is copied, so a form drawn
         // again at the same scale costs no copy.
-        let own = s.dict.get(b"Resources").map(|r| doc.resolve(r));
-        let own = own.as_deref().filter(|r| r.as_dict().is_some());
+        let raw = s.dict.get(b"Resources");
+        let resolved = raw.filter(|v| v.as_ref().is_some()).map(|v| doc.resolve(v));
+        let own = resolved.as_deref().or(raw).and_then(Object::as_dict);
         if own.is_some() {
             let [a, b, c, d, ..] = inner.0;
             if !self.walked.insert((r, [a.to_bits(), b.to_bits(), c.to_bits(), d.to_bits()], defaults)) {
@@ -275,7 +281,7 @@ impl Walk<'_> {
             return;
         };
         self.path.push(r);
-        match own.and_then(Object::as_dict) {
+        match own {
             Some(own) => {
                 let own_holder = match s.dict.get(b"Resources").and_then(Object::as_ref) {
                     Some(res) => {
