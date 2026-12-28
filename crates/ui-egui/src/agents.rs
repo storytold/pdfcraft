@@ -334,11 +334,12 @@ mod tests {
         prefs.connect_agents = false;
         app.set_agent_settings(prefs).unwrap();
         sync(&mut app, &ctx);
-        assert!(app.agent_scope().is_none(), "no old guard on fresh input");
+        assert!(app.agent_scope().is_some(), "the cancellation release still has its original guard");
 
         let commands = app.take_agent_command_guard().expect("the already fired batch is still confined");
         assert!(std::sync::Arc::ptr_eq(&commands, &old_guard));
-        assert!(app.take_agent_command_guard().is_none(), "only the pending batch uses the old guard");
+        assert!(app.retired_agent_command_guard.is_none(), "the retired batch guard is drained once");
+        assert!(app.take_agent_command_guard().is_some(), "release input remains confined until it settles");
     }
 
     #[test]
@@ -369,7 +370,7 @@ mod tests {
             let mut raw = egui::RawInput { events: vec![event.clone()], ..Default::default() };
             eframe::App::raw_input_hook(&mut app, &ctx, &mut raw);
             assert!(host.injected_idle(), "pending synthetic input was cancelled before delivery");
-            assert!(app.agent_scope().is_none());
+            assert!(app.agent_scope().is_some(), "authority remains through cancellation and release");
             assert_eq!(raw.events, [event], "the user's raw input is preserved");
         }
         assert!(app.control.is_none());

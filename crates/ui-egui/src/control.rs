@@ -71,6 +71,20 @@ mod requests;
 static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 
 impl PdfCraftApp {
+    /// File dialogs and their save questions are person-only while agent control is confined.
+    pub(crate) fn file_dialog_pending(&self) -> bool {
+        if self.host.files().pending_pick().is_some() || self.pending_save.is_some() || self.pending_lock.is_some() {
+            return true;
+        }
+        #[cfg(not(target_arch = "wasm32"))]
+        if self.dialogs.is_open::<craft::dialogs::ui::FileChooser>()
+            || self.file_panels.as_ref().is_some_and(|panels| panels.open_questions().next().is_some())
+        {
+            return true;
+        }
+        false
+    }
+
     /// The document and dialog identity a screenshot is attributed to.
     fn capture_document(&self) -> DocumentId {
         DocumentId::new(self.capture_epoch(), 0)
@@ -145,6 +159,12 @@ impl PdfCraftApp {
         if method == "ui.pick" {
             return Reply::from_result(Err("ui.pick: picker answers cannot be queued. Use the live dialog or document tools.".into()));
         }
+        if crate::agent_scope::confined()
+            && self.file_dialog_pending()
+            && !matches!(method, "ui.state" | "ui.inspect" | "ui.screenshot" | "ui.commands")
+        {
+            return Reply::from_result(Err(crate::confined_files::AGENT_DIALOG_REFUSAL.into()));
+        }
         let host = WindowHost::of(ctx);
         if let Some(queued) = input_method(method, params, &host, ViewportId::ROOT, &|_, _| None) {
             return match queued {
@@ -205,11 +225,14 @@ mod live_file_dialog_tests {
         let guard: crate::agent_scope::Guard =
             Arc::new(move |path, _| path.starts_with(&root).then_some(()).ok_or_else(|| "outside the test folder".into()));
         let reply = crate::agent_scope::confine(Some(&guard), || app.answer(ctx, &req));
-        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == true), "expected a successful completed reply");
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == false), "agent file-dialog answers are refused");
+        assert!(app.file_dialog_pending(), "refusal leaves the person's dialog pending");
+        let reply = app.answer(ctx, &req);
+        assert!(matches!(reply, Reply::Done(answer) if answer["ok"] == true), "the person's own answer still works");
     }
 
     #[test]
-    fn live_control_can_finish_the_open_fallback_chooser() {
+    fn agents_cannot_answer_a_persons_fallback_chooser() {
         let dir = tempfile::tempdir().expect("scratch folder");
         let path = dir.path().join("live.pdf");
         let (files, mut panels) = FileService::scripted(Wake::none(), []);
@@ -236,7 +259,7 @@ mod live_file_dialog_tests {
     }
 
     #[test]
-    fn live_control_can_answer_the_open_file_service_replace_prompt() {
+    fn agents_cannot_answer_a_persons_replace_prompt() {
         let dir = tempfile::tempdir().expect("scratch folder");
         let path = dir.path().join("existing.pdf");
         std::fs::write(&path, b"old contents").expect("fixture");
@@ -247,8 +270,9 @@ mod live_file_dialog_tests {
         panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
         let dialog = panels.open_questions().next().expect("replace prompt opened").value().to_string();
         assert!(files.take_answer(ticket).is_none());
+        app.file_panels = Some(panels);
         call(&mut app, &ctx, dir.path(), "ui.dialog.confirm", json!({"dialog": dialog, "choice": "proceed"}));
-        panels.pump_with::<eframe::Frame>(&mut app.dialogs, None);
+        app.file_panels.as_mut().expect("owned panels").pump_with::<eframe::Frame>(&mut app.dialogs, None);
         assert!(matches!(files.take_answer(ticket), Some(Picked::Saved { path: saved, .. }) if saved == path));
         assert_eq!(std::fs::read(path).expect("chosen output"), b"new contents");
     }

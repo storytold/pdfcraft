@@ -193,9 +193,10 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
 - **The agent folders.** Agents open files from the *read folder* and save to the *write folder*
   of the agent settings (`agents.json` in the settings folder); an empty one is
   `Documents/ArtCraft/Agents/PdfCraft`, made when first used. The document tools and guarded
-  window operations such as `ui.open` check their file paths against those folders. Ordinary
-  dialogs are part of the window control the person delegates to the agent. Only the person
-  using the window can change the agent settings.
+  window operations such as `ui.open` check their file paths against those folders. Agents cannot
+  open or answer file dialogs, including Save As, export-folder choices and replacement questions.
+  Use the document tools for agent file work. The person can open and answer their own dialogs
+  normally, and only the person using the window can change the agent settings.
 - **Plain `pdfcraft-cli mcp`** reads the connection file on every call, so the client's
   configuration holds no port and no token, and the app may start, quit or change port while the
   client stays connected. It checks that the published process is still running and makes the
@@ -203,7 +204,7 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   handshake); a file a crashed run left is ignored and removed on the next start.
   - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
     `ui.*` method, such as `ui.click`, `ui.key` or `ui.quit`) drive the open window. Pickers shown in the
-    window can be driven as live dialogs. For file operations independent of the window, use the document tools.
+    window are person-only for confined agents. For agent file operations, use the document tools within the configured folders.
   - The document tools don't reach the window's tabs yet: while the window is open they run in the
     command's own session, held to the agent folders, and `ui_open` shows a saved result in the
     window.
