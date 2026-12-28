@@ -58,7 +58,7 @@ impl Files {
     }
 
     fn at(&self, name: &str) -> Picked {
-        Picked::Paths(vec![self.dir.join(name)])
+        Picked::Contents(vec![(name.to_string(), std::fs::read(self.dir.join(name)).unwrap_or_default())])
     }
 }
 
@@ -154,21 +154,57 @@ fn set(h: &mut Harness<'static, PdfCraftApp>, key: &str, value: impl Into<FieldV
 fn ok(h: &mut Harness<'static, PdfCraftApp>) {
     h.get_all_by_label("OK").last().expect("an OK button").click();
     h.run_steps(4);
+    support::settle(h);
+}
+
+/// Runs `f` on every annotation of page 1 in the document as it would be saved.
+fn each_annotation<R>(h: &Harness<'static, PdfCraftApp>, mut f: impl FnMut(&pdfcraft_cos::Document, &pdfcraft_cos::Dict) -> R) -> Vec<R> {
+    let doc = pdfcraft_cos::Document::open(saved(h)).expect("the saved bytes open");
+    let page = pdfcraft_model::pages(&doc).into_iter().next().expect("one page");
+    let Some(annots) = page.dict.get(b"Annots") else { return Vec::new() };
+    let annots = doc.resolve(annots);
+    let list = annots.as_array().cloned().unwrap_or_default();
+    list.iter().filter_map(|a| doc.resolve(a).as_dict().map(|d| f(&doc, d))).collect()
 }
 
 fn annotations(h: &Harness<'static, PdfCraftApp>) -> Vec<(String, Option<String>)> {
-    let state = h.state();
-    let doc = state.session.get(state.views[0].id).expect("document");
-    doc.info.annotations.iter().map(|a| (a.subtype.clone(), a.contents.clone())).collect()
+    each_annotation(h, |doc, d| {
+        let subtype = d.name(b"Subtype").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default();
+        let contents = d.get(b"Contents").and_then(|c| doc.resolve(c).as_string().map(|s| s.to_text()));
+        (subtype, contents)
+    })
 }
 
-fn saved(h: &Harness<'static, PdfCraftApp>) -> Vec<u8> {
+/// The `/A` of the model's activation dictionary.
+fn activation(h: &Harness<'static, PdfCraftApp>) -> Vec<String> {
+    each_annotation(h, |doc, d| {
+        let act = d.get(b"3DA").map(|a| doc.resolve(a));
+        act.and_then(|a| a.as_dict().and_then(|a| a.name(b"A").map(|n| String::from_utf8_lossy(n).into_owned()))).unwrap_or_default()
+    })
+}
+
+/// Whether the model's poster draws a picture (as opposed to the labelled frame).
+fn poster_draws_picture(h: &Harness<'static, PdfCraftApp>) -> bool {
+    each_annotation(h, |doc, d| {
+        let ap = doc.resolve(d.get(b"AP")?);
+        let normal = doc.get(ap.as_dict()?.reference(b"N")?);
+        let pdfcraft_cos::Object::Stream(stream) = normal.as_ref() else { return None };
+        let resources = doc.resolve(stream.dict.get(b"Resources")?);
+        let xobjects = doc.resolve(resources.as_dict()?.get(b"XObject")?);
+        Some(xobjects.as_dict()?.get(b"Pic").is_some())
+    })
+    .into_iter()
+    .any(|drawn| drawn == Some(true))
+}
+
+/// Clicks the window's Choose… button (the accessibility tree names it after its row, Poster file).
+fn choose(h: &mut Harness<'static, PdfCraftApp>) {
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Poster file").last().expect("the Choose… button").click();
+}
+
+fn saved(h: &Harness<'static, PdfCraftApp>) -> Arc<Vec<u8>> {
     let state = h.state();
     state.session.save_bytes(state.views[0].id).expect("saves")
-}
-
-fn contains(haystack: &[u8], needle: &[u8]) -> bool {
-    haystack.windows(needle.len()).any(|w| w == needle)
 }
 
 #[test]
@@ -201,17 +237,13 @@ fn the_name_typed_in_the_window_is_the_models_description() {
 
 #[test]
 fn each_start_condition_is_written_to_the_model() {
-    for (choice, name) in [("click", "/XA"), ("page_open", "/PO"), ("page_visible", "/PV")] {
+    for (choice, name) in [("click", "XA"), ("page_open", "PO"), ("page_visible", "PV")] {
         let (mut h, picks) = harness(PAGE.to_vec());
         let files = Files::new();
         open_window(&mut h, &picks, files.at("part.prc"));
         set(&mut h, "start", FieldValue::Text(choice.into()));
         ok(&mut h);
-        let bytes = saved(&h);
-        assert!(contains(&bytes, name.as_bytes()), "{choice}: the 3D activation names {name}");
-        for other in ["/XA", "/PO", "/PV"].into_iter().filter(|o| *o != name) {
-            assert!(!contains(&bytes, other.as_bytes()), "{choice}: only {name}, not {other}");
-        }
+        assert_eq!(activation(&h), [name], "{choice}: the 3D activation");
     }
 }
 
@@ -224,7 +256,7 @@ fn each_poster_kind_is_used() {
         open_window(&mut h, &picks, files.at("part.prc"));
         set(&mut h, "poster", FieldValue::Text(kind.into()));
         if let Some(file) = file {
-            h.get_all_by_label("Choose…").last().expect("the Choose… button").click();
+            choose(&mut h);
             h.run_steps(3);
             assert!(picks.answer(files.at(file)).is_some(), "{kind}: the poster picker opened");
             h.run_steps(3);
@@ -232,12 +264,7 @@ fn each_poster_kind_is_used() {
         }
         ok(&mut h);
         assert_eq!(annotations(&h).len(), 1, "{kind}: the model was added");
-        assert_eq!(
-            contains(&saved(&h), b"/Pic Do"),
-            picture,
-            "{kind}: the poster {}",
-            if picture { "draws the picture" } else { "is a labelled frame" }
-        );
+        assert_eq!(poster_draws_picture(&h), picture, "{kind}: the poster {}", if picture { "draws the picture" } else { "is a labelled frame" });
     }
 }
 
@@ -263,7 +290,7 @@ fn a_poster_that_cannot_be_read_keeps_the_window_open_and_adds_nothing() {
     open_window(&mut h, &picks, files.at("part.prc"));
     for (kind, file, why) in [("image", "broken.png", "not an image"), ("image", "poster.pdf", "is a PDF"), ("page", "poster.png", "not a PDF")] {
         set(&mut h, "poster", FieldValue::Text(kind.into()));
-        h.get_all_by_label("Choose…").last().expect("the Choose… button").click();
+        choose(&mut h);
         h.run_steps(3);
         assert!(picks.answer(files.at(file)).is_some());
         h.run_steps(3);
@@ -280,7 +307,7 @@ fn a_poster_page_that_does_not_exist_is_refused_in_the_window() {
     let files = Files::new();
     open_window(&mut h, &picks, files.at("part.prc"));
     set(&mut h, "poster", FieldValue::Text("page".into()));
-    h.get_all_by_label("Choose…").last().expect("the Choose… button").click();
+    choose(&mut h);
     h.run_steps(3);
     assert!(picks.answer(files.at("poster.pdf")).is_some());
     h.run_steps(3);
@@ -302,7 +329,7 @@ fn a_document_that_forbids_comments_takes_no_model() {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
-        permissions: 0b0100,
+        permissions: 0b1100,
         encrypt_metadata: true,
         seed: [5; 32],
     })

@@ -7,7 +7,7 @@ use std::sync::Arc;
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
 use craft::ui::contract::{Bind, Show as _, clicked};
-use craft::ui::dialog::{DialogId, dialog_id};
+use craft::ui::dialog::DialogId;
 use craft::ui::display::Text;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
