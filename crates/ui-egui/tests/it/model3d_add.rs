@@ -1,4 +1,4 @@
-//! Edit ▸ Add 3D model: pick a U3D or PRC file, drag the box on the page, then name it and choose its poster and
+//! Add 3D model: pick a U3D or PRC file, drag the box on the page, then name it and choose its poster and
 //! start condition in one window. One edit, so one Undo; refusals stay in the window and add nothing.
 
 use std::io::Write as _;
@@ -322,24 +322,125 @@ fn a_poster_page_that_does_not_exist_is_refused_in_the_window() {
     assert_eq!(annotations(&h).len(), 1);
 }
 
-#[test]
-fn a_document_that_forbids_comments_takes_no_model() {
+/// [`PAGE`] opened without its owner password, allowing only what `permissions` (the `/P` bits) allow.
+fn restricted(permissions: i32) -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(Arc::new(PAGE.to_vec())).expect("fixture parses");
     doc.set_encryption(&pdfcraft_cos::NewEncryption {
         algorithm: pdfcraft_cos::Algorithm::Aes256,
         user_password: "",
         owner_password: "owner",
-        permissions: 0b1100,
+        permissions,
         encrypt_metadata: true,
         seed: [5; 32],
     })
     .expect("encrypts");
-    let bytes = pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes");
-    let (mut h, picks) = harness(bytes);
+    pdfcraft_cos::write_full(&doc, &Default::default()).expect("writes")
+}
+
+#[test]
+fn a_document_that_allows_comments_but_not_changes_takes_a_model() {
+    let (mut h, picks) = harness(restricted(0b10_0100));
+    let files = Files::new();
+    open_window(&mut h, &picks, files.at("part.prc"));
+    ok(&mut h);
+    assert!(!window_open(&h), "the model was taken");
+    assert_eq!(annotations(&h), [("3D".to_string(), Some("part".to_string()))]);
+}
+
+#[test]
+fn a_box_drawn_on_the_old_file_of_a_comparison_adds_nothing() {
+    let (mut h, picks) = harness(PAGE.to_vec());
+    let files = Files::new();
+    h.state_mut().open_bytes(&egui::Context::default(), "new.pdf", None, PAGE.to_vec()).expect("opens");
+    h.run_steps(3);
+    assert!(h.execute("doc.compare"));
+    h.run_steps(2);
+    h.get_by_label("Compare").click();
+    h.run_steps(4);
+    support::settle(&mut h);
+    h.run_steps(20);
+    let compared = h.state().compare.as_ref().expect("compared");
+    assert!(compared.side_by_side, "both files are on screen");
+    assert_eq!(compared.old, h.state().views[0].id, "the first view is the old file");
+    // A click makes the old file's half the active one, as a user going there does.
+    let corner = at(&h, 280.0, 20.0);
+    drag(&mut h, corner, corner);
+    open_window(&mut h, &picks, files.at("part.prc"));
+    assert!(!window_open(&h), "a box on the old file is not a box on the new one");
+    let notices = support::shown_notices(&h);
+    assert!(notices.iter().any(|n| n.contains("another document")), "the user is told why: {notices:?}");
+    assert_eq!(h.state().quick_tool, QuickTool::Select);
+}
+
+#[test]
+fn hiding_comments_while_the_box_is_drawn_does_not_lose_the_model() {
+    let (mut h, picks) = harness(PAGE.to_vec());
+    let files = Files::new();
     assert!(h.execute("edit.model3d"));
+    h.run_steps(2);
+    assert!(picks.answer(files.at("part.prc")).is_some());
+    h.run_steps(3);
+    let id = h.state().views[0].id;
+    assert!(h.state_mut().session.set_hide_comments(id, true));
+    h.run_steps(3);
+    let (a, b) = (at(&h, 40.0, 150.0), at(&h, 220.0, 40.0));
+    drag(&mut h, a, b);
+    assert!(window_open(&h), "the pages did not change, so the model is still good");
+}
+
+#[test]
+fn a_box_too_small_for_a_model_keeps_the_box_tool_for_another() {
+    let (mut h, picks) = harness(PAGE.to_vec());
+    let files = Files::new();
+    assert!(h.execute("edit.model3d"));
+    h.run_steps(2);
+    assert!(picks.answer(files.at("part.prc")).is_some());
+    h.run_steps(3);
+    h.set_option("zoom", "3200").unwrap();
+    h.run_steps(4);
+    let middle = h.state().views[0].viewport_rect().center();
+    drag(&mut h, middle, middle + egui::vec2(20.0, 20.0));
+    assert!(!window_open(&h), "less than a point wide");
+    assert_eq!(h.state().quick_tool, QuickTool::Model3d, "the tool stays for another box");
+    assert!(support::shown_notices(&h).iter().any(|n| n.contains("too small")), "the user is told why");
+    drag(&mut h, middle, middle + egui::vec2(120.0, 120.0));
+    assert!(window_open(&h), "the model was kept");
+}
+
+#[test]
+fn a_model_whose_box_was_given_up_is_not_added_by_a_later_box() {
+    for other_document in [false, true] {
+        let (mut h, picks) = harness(PAGE.to_vec());
+        let files = Files::new();
+        assert!(h.execute("edit.model3d"));
+        h.run_steps(2);
+        assert!(picks.answer(files.at("part.prc")).is_some());
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::Model3d);
+        if other_document {
+            h.state_mut().open_bytes(&egui::Context::default(), "other.pdf", None, PAGE.to_vec()).expect("opens");
+            h.run_steps(3);
+            h.state_mut().active = Some(0);
+        } else {
+            h.key_press(egui::Key::Escape);
+        }
+        h.run_steps(3);
+        assert_eq!(h.state().quick_tool, QuickTool::Select, "other document: {other_document}");
+        h.state_mut().quick_tool = QuickTool::Model3d;
+        h.run_steps(2);
+        let (a, b) = (at(&h, 40.0, 150.0), at(&h, 220.0, 40.0));
+        drag(&mut h, a, b);
+        assert!(!window_open(&h), "other document: {other_document}: the model given up stays given up");
+    }
+}
+
+#[test]
+fn a_document_that_forbids_comments_takes_no_model() {
+    let (mut h, picks) = harness(restricted(0b1100));
+    assert!(!h.execute("edit.model3d"));
     h.run_steps(3);
     assert!(picks.answer(Picked::Paths(Vec::new())).is_none(), "no picker opened for a document that takes no model");
-    assert!(support::shown_notice(&h).is_some_and(|n| n.contains("permissions")), "the user is told why");
+    assert!(support::shown_notice(&h).is_some_and(|n| n.contains("security settings")), "the user is told why");
     assert!(annotations(&h).is_empty());
 }
 

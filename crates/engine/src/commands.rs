@@ -379,7 +379,7 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("edit.bates", "Add Bates numbering…", None, None, Modification, "hash"),
     c("edit.bates_files", "Add Bates numbering to files…", None, None, Nothing, "files"),
     c("edit.image", "Add image…", None, None, Modification, "image-plus"),
-    c("edit.model3d", "Add 3D model…", None, None, Modification, "box"),
+    c("edit.model3d", "Add 3D model…", None, None, Annotate, "box"),
     c("redact.mark", "Redact text and images", None, None, Modification, "rectangle"),
     c("redact.pages", "Redact pages…", None, None, Modification, "file-x"),
     c("redact.search", "Find text and redact…", None, None, Modification, "file-search"),

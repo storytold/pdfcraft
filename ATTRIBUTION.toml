@@ -154,6 +154,17 @@ usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
 sha256 = "e111411ef061a708e351caefefa68bd1f8c82533f08f9e20dc6bbc0815d7fc1f"
 
 [[asset]]
+path = "assets/icons/box.svg"
+title = "Lucide icon \"box\""
+author = "Lucide Contributors (portions Cole Bemis, Feather)"
+source = "https://github.com/lucide-icons/lucide (npm lucide-static 1.63.0, icons/box.svg)"
+licence = "ISC AND MIT"
+licence_file = "assets/icons/LICENSE-lucide.txt"
+kind = "icon"
+usage = "UI icon, embedded via crates/ui-egui/src/icons.rs"
+sha256 = "d2701ddda353544a6022f40eef11294514e9ebb6e421c6107cdbe8c4ff9199ea"
+
+[[asset]]
 path = "assets/icons/braces.svg"
 title = "Lucide icon \"braces\""
 author = "Lucide Contributors (portions Cole Bemis, Feather)"

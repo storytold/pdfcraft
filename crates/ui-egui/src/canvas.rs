@@ -1139,7 +1139,9 @@ fn finish_sign_requests(
         (Some((page, rect)), QuickTool::Model3d) => {
             tool = QuickTool::Select;
             app.quick_tool = tool;
-            app.model3d_drawn(ctx, page, rect);
+            app.model3d_drawn(ctx, app.views[index].id, page, rect);
+            // A box too small keeps the tool on.
+            tool = app.quick_tool;
         }
         _ => {}
     }
