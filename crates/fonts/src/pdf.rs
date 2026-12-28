@@ -2588,3 +2588,4 @@ mod encoding_tests {
 mod thai;
 use thai::composite_glyph_maps;
 pub use thai::{ExistingThaiRun, LegacyThaiFont, recovered_thai_map};
+pub(crate) use thai::{is_thai_mark, require_pua};

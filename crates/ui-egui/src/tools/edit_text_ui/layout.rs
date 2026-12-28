@@ -71,17 +71,45 @@ pub(crate) fn editor_fill(text: Color32) -> Color32 {
     if contrast(text, Color32::WHITE) >= contrast(text, DARK_EDITOR_FILL) { Color32::WHITE } else { DARK_EDITOR_FILL }
 }
 
+/// A page font program's face, ready to draw, and what the editor needs to know to draw a run in it.
+#[derive(Clone)]
+pub(crate) struct SourceFace {
+    pub(crate) font: FontRef,
+    /// The face it is a subset (or the approved complete program) of: [`pdfcraft_fonts::embedding::face_key`].
+    face: String,
+    /// What its own tables do with Thai marks: a printed subset may have lost the tables that place them.
+    thai: pdfcraft_fonts::source_shaping::ThaiMarks,
+}
+
+impl SourceFace {
+    pub(crate) fn new(font: FontRef, face: &str, bytes: &[u8]) -> SourceFace {
+        SourceFace { font, face: pdfcraft_fonts::embedding::face_key(face), thai: pdfcraft_fonts::source_shaping::ThaiMarks::of(bytes) }
+    }
+}
+
+/// The face to draw `text`, a run of source resource `resource`, in: the resource's own face when its
+/// tables place the run's marks as the page shows them, else another program of the same face that
+/// does (the approved complete face), else none, and the interface family draws it. A subset printed
+/// without its layout tables would draw a tone mark over the vowel under it, or not at all (#10957).
+pub(super) fn run_face<'a>(faces: &'a BTreeMap<String, SourceFace>, resource: &str, text: &str) -> Option<&'a FontRef> {
+    let own = faces.get(resource)?;
+    if own.thai.places(text) {
+        return Some(&own.font);
+    }
+    faces.values().find(|other| other.face == own.face && other.thai.places(text)).map(|other| &other.font)
+}
+
 /// The faces of `page`'s embedded font programs that are ready to draw, by the page's font resource.
-/// One editor lays out every source run, so each run takes the face of its own resource. A face still
-/// being added (or one that cannot load) is left out, and its runs use the interface family for that
-/// pass. Bundled replacement selectors are menu choices, never source resource names, so they are
-/// never asked for.
+/// One editor lays out every source run, so each run takes the face of its own resource ([`run_face`]).
+/// A face still being added (or one that cannot load) is left out, and its runs use the interface
+/// family for that pass. Bundled replacement selectors are menu choices, never source resource names,
+/// so they are never asked for.
 ///
 /// The key names the program by its content ([`source_face_keys`]).
 /// Word-created PDFs often split one face into several subsets: each face chains the page's other
 /// subsets of the same face, so a character one subset lacks takes a sibling's glyph before the
 /// interface family's.
-pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, FontRef> {
+pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, page: usize) -> BTreeMap<String, SourceFace> {
     let programs: Vec<_> = doc.text_editor_fonts(page).into_iter().filter(|font| !font.choice_only).collect();
     let keys = source_face_keys(programs.iter().map(|p| (p.face.as_str(), p.resource.as_str(), p.bytes.as_slice())));
     let mut faces = BTreeMap::new();
@@ -92,7 +120,7 @@ pub(crate) fn source_faces(cx: &impl FacesCx, doc: &pdfcraft_engine::Document, p
             move || Some(face)
         });
         if let FaceState::Ready(face) = state {
-            faces.insert(program.resource.clone(), face);
+            faces.insert(program.resource.clone(), SourceFace::new(face, &program.face, &program.bytes));
         }
     }
     faces
@@ -158,7 +186,7 @@ pub(super) fn source_face_keys<'a>(programs: impl IntoIterator<Item = (&'a str, 
 pub(super) fn editor_job(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, SourceFace>,
     text: &str,
     scale: f32,
     width: f32,
@@ -209,7 +237,7 @@ pub(super) fn editor_job(
             let mut font = editor_font(&look, (look.size as f32 * scale).clamp(1.0, 300.0));
             let original_face =
                 ed.look.family == ed.look0.family && !ed.family_chosen && ed.look.bold == ed.look0.bold && ed.look.italic == ed.look0.italic;
-            let source_face = faces.get(&line.font).filter(|_| original_face);
+            let source_face = run_face(faces, &line.font, text.get(range.clone()).unwrap_or_default()).filter(|_| original_face);
             let embedded = source_face.is_some();
             if let Some(face) = source_face {
                 font.family = face.family();
@@ -249,7 +277,7 @@ pub(super) fn editor_job(
 pub(super) fn editor_galley(
     ctx: &egui::Context,
     ed: &LineEditor,
-    faces: &BTreeMap<String, FontRef>,
+    faces: &BTreeMap<String, SourceFace>,
     text: &str,
     scale: f32,
     width: f32,

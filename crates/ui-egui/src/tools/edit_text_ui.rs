@@ -21,7 +21,6 @@ use craft::text::ui::editor::{
 };
 use craft::ui::canvas_controls::SelectionOutline;
 use craft::ui::contract::{Bind, Props as _, Show as _};
-use craft::ui::fonts::FontRef;
 use craft::ui::runtime::focus::FocusRequest;
 use egui::epaint::text::CharIndex;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
@@ -48,7 +47,7 @@ pub(crate) use image::{
 pub(crate) use layout::editor_font;
 #[cfg(test)]
 use layout::{DARK_EDITOR_FILL, contrast, editor_fill, editor_job, source_face_keys};
-use layout::{color32, editor_galley, look_of, source_look};
+use layout::{SourceFace, color32, editor_galley, look_of, source_look};
 
 /// What an edit box shows text for: a page paragraph, or text added in this session.
 #[derive(Clone, Copy, PartialEq, Eq, Hash)]
@@ -1257,7 +1256,7 @@ fn width_frame(
 struct ParagraphHost<'a> {
     ctx: &'a egui::Context,
     ed: &'a mut LineEditor,
-    faces: &'a BTreeMap<String, FontRef>,
+    faces: &'a BTreeMap<String, SourceFace>,
     view: CanvasView,
     /// Screen pixels per page point.
     scale: f32,
@@ -1539,7 +1538,9 @@ pub(crate) fn finished_edit(ed: LineEditor) -> Option<Edit> {
 
 #[cfg(test)]
 mod tests {
+    use super::layout::run_face;
     use super::*;
+    use craft::ui::fonts::FontRef;
     use craft::ui::primitives::textures::{Revision, TextureState};
     use egui::Color32;
     use pdfcraft_engine::TextAlign::{Center, Right};
@@ -2036,6 +2037,36 @@ mod tests {
         .clear();
         assert!(sizes.len() >= 3, "a section for each word: {sizes:?}");
         assert!(sizes.iter().all(|size| (size - 11.0).abs() < 0.05), "every word at the phrase's 11 pt: {sizes:?}");
+    }
+
+    /// A run is drawn in its own subset only where the subset's tables place the run's Thai marks.
+    /// Printed without them (#10957), a tone mark on an upper vowel would be drawn over the vowel
+    /// or not at all: typed Thai takes the face's approved complete program, else the interface
+    /// family. Text without marks stays in the subset.
+    #[test]
+    fn thai_marks_take_a_face_that_places_them() {
+        let Some(thai) = pdfcraft_fonts::document_thai_font() else {
+            eprintln!("skipping thai_marks_take_a_face_that_places_them: built without craft-fonts (set CRAFT_FONTS_DIR to run it)");
+            return;
+        };
+        // The complete face without its layout tables, as a browser prints a subset of it.
+        let mut printed = thai.bytes.to_vec();
+        let count = usize::from(u16::from_be_bytes([printed[4], printed[5]]));
+        let tables: Vec<Vec<u8>> =
+            printed[12..12 + count * 16].chunks(16).filter(|t| !matches!(&t[..4], b"GSUB" | b"GPOS" | b"GDEF")).map(<[u8]>::to_vec).collect();
+        printed[4..6].copy_from_slice(&u16::try_from(tables.len()).unwrap().to_be_bytes());
+        for (i, table) in tables.iter().enumerate() {
+            printed[12 + i * 16..28 + i * 16].copy_from_slice(table);
+        }
+        let subset = FontRef::named("printed subset");
+        let mut faces = BTreeMap::from([("F1".to_owned(), SourceFace::new(subset.clone(), "SampleThai", &printed))]);
+        assert_eq!(run_face(&faces, "F1", "เรา 2569"), Some(&subset), "no marks: the subset draws it");
+        assert_eq!(run_face(&faces, "F1", "ที่ประชุม"), None, "the interface family draws it");
+        let complete = FontRef::named("complete");
+        faces.insert("PCApprovedSampleThai".into(), SourceFace::new(complete.clone(), "SampleThai", thai.bytes));
+        faces.insert("F2".into(), SourceFace::new(FontRef::named("other face"), "OtherThai", thai.bytes));
+        assert_eq!(run_face(&faces, "F1", "ที่ประชุม"), Some(&complete), "the same face's complete program");
+        assert_eq!(run_face(&faces, "F1", "เรา"), Some(&subset));
     }
 
     #[test]
