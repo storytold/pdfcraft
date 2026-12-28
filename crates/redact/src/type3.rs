@@ -93,23 +93,10 @@ pub(crate) fn type3_code_to_glyph(doc: &Document, font_dict: &Dict) -> Result<[O
     Ok(map)
 }
 
-fn resolve_font_in_res(doc: &Document, res: &Dict, font_name: &[u8]) -> Option<(FontKey, Dict)> {
-    let fonts = res_dict(doc, res, b"Font");
-    let font_obj = fonts.get(font_name)?;
-    // Discovery gave an object to every direct Type 3 font it cleans: a direct one isn't one of them.
-    let font_ref = font_obj.as_ref()?;
-    let dict = doc.resolve(font_obj).as_dict()?.clone();
-    Some((FontKey::Ref(font_ref), dict))
-}
-
-fn resolve_extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<(FontKey, Dict)> {
+fn extgstate_font(doc: &Document, res: &Dict, gs_name: &[u8]) -> Option<Object> {
     let extg = res_dict(doc, res, b"ExtGState");
-    let state = doc.resolve(extg.get(gs_name)?).as_dict().cloned()?;
-    let font_entry = state.get(b"Font").and_then(|f| doc.resolve(f).as_array().cloned())?;
-    let font_obj = font_entry.first()?;
-    let font_ref = font_obj.as_ref()?;
-    let dict = doc.resolve(font_obj).as_dict()?.clone();
-    Some((FontKey::Ref(font_ref), dict))
+    let state = doc.resolve(extg.get(gs_name)?);
+    doc.resolve(state.as_dict()?.get(b"Font")?).as_array()?.first().cloned()
 }
 
 #[derive(Default)]
@@ -289,7 +276,8 @@ struct ScanContext<'a> {
     /// drawn in another context is scanned again.
     seen_forms: &'a mut HashSet<(ObjRef, Option<FontKey>, ObjRef)>,
     /// When collecting them ([`shown_codes`]), the codes each font's text shows, and the scan
-    /// follows every font; otherwise only Type 3 fonts.
+    /// follows every font; otherwise only Type 3 fonts. It ends at a font that can't be judged
+    /// ([`crate::font_lists::placed`]).
     codes: Option<&'a mut HashMap<ObjRef, HashSet<u32>>>,
     /// The fonts among them whose codes are two bytes ([`crate::font_lists::two_byte`]).
     two_byte: HashSet<FontKey>,
@@ -299,13 +287,23 @@ struct ScanContext<'a> {
 }
 
 impl ScanContext<'_> {
-    /// The font the scan follows text in.
-    fn follows(&mut self, (FontKey::Ref(font), dict): (FontKey, Dict)) -> Option<FontKey> {
-        let key = FontKey::Ref(if self.codes.is_some() { crate::font_lists::object_of(self.doc, font) } else { font });
-        if self.codes.is_some() && crate::font_lists::two_byte(self.doc, &dict) {
+    /// The font the scan follows text in, when it is an object: discovery gave one to every Type 3
+    /// font it cleans.
+    fn follows(&mut self, font: &Object) -> Option<FontKey> {
+        if crate::font_lists::placed(font) {
+            self.codes = None;
+        }
+        let reference = font.as_ref()?;
+        let dict = self.doc.resolve(font);
+        let dict = dict.as_dict()?;
+        if self.codes.is_none() {
+            return (dict.name(b"Subtype") == Some(b"Type3")).then_some(FontKey::Ref(reference));
+        }
+        let key = FontKey::Ref(crate::font_lists::object_of(self.doc, reference));
+        if crate::font_lists::two_byte(self.doc, dict) {
             self.two_byte.insert(key);
         }
-        (self.codes.is_some() || dict.name(b"Subtype") == Some(b"Type3")).then_some(key)
+        Some(key)
     }
 }
 
@@ -369,12 +367,12 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
     match op.op.as_slice() {
         b"Tf" => {
             if let Some(name) = op.name_back(1) {
-                *current_font = resolve_font_in_res(ctx.doc, res, name).and_then(|f| ctx.follows(f));
+                *current_font = res_dict(ctx.doc, res, b"Font").get(name).and_then(|f| ctx.follows(f));
             }
         }
         b"gs" => {
             if let Some(name) = op.last_name()
-                && let Some(k) = resolve_extgstate_font(ctx.doc, res, name).and_then(|f| ctx.follows(f))
+                && let Some(k) = extgstate_font(ctx.doc, res, name).and_then(|f| ctx.follows(&f))
             {
                 *current_font = Some(k);
             }
@@ -403,7 +401,10 @@ fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8]) {
     if let (FontKey::Ref(r), Some(codes)) = (fk, ctx.codes.as_deref_mut()) {
         let codes = codes.entry(r).or_default();
         if ctx.two_byte.contains(&fk) {
-            codes.extend(bytes.as_chunks::<2>().0.iter().map(|&pair| u32::from(u16::from_be_bytes(pair))));
+            // A lone last byte is a code of its own, as the text reader has it.
+            let (pairs, last) = bytes.as_chunks::<2>();
+            codes.extend(pairs.iter().map(|&pair| u32::from(u16::from_be_bytes(pair))));
+            codes.extend(last.iter().map(|&b| u32::from(b)));
         } else {
             codes.extend(bytes.iter().map(|&b| u32::from(b)));
         }
@@ -454,8 +455,9 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
 
 /// The codes the text of each font object shows on the document's pages, their annotations'
 /// appearances included: two bytes each for the fonts [`crate::font_lists::two_byte`] names, else
-/// single bytes. `None` when the content can't be read in full, or when
-/// a Type 3 font shows text: its glyphs can show text of their own, not read here.
+/// single bytes. `None` when the content can't be read in full, when text is in a composite font
+/// written in place ([`crate::font_lists::placed`]), or when a Type 3 font shows text: its glyphs can show
+/// text of their own, not read here.
 pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>>> {
     let (font_maps, mut used_glyphs, mut seen_forms, mut codes) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
     let mut ctx = ScanContext {
@@ -473,8 +475,9 @@ pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>
         scan_content_stream(&mut ctx, &content, p.obj, &res, None, 0).ok()?;
         scan_appearances(&mut ctx, &p.dict, p.obj, &res).ok()?;
     }
+    let judged = ctx.codes.is_some();
     let type3 = |r: &ObjRef| doc.get(*r).as_dict().is_some_and(|d| crate::subtype(doc, d).as_deref() == Some(b"Type3"));
-    (!codes.keys().any(type3)).then_some(codes)
+    (judged && !codes.keys().any(type3)).then_some(codes)
 }
 
 /// Scan the appearance streams of a page's annotations. A comment, stamp or field can show glyphs

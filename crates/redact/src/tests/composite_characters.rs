@@ -2,8 +2,8 @@
 
 use super::*;
 
-/// The font's ToUnicode map: glyphs 1 to 4 are K, E, Q and Z.
-const MAP: &str = "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <004B> <0002> <0045> endbfchar 1 beginbfrange <0003> <0004> [<0051> <005A>] endbfrange";
+/// The font's ToUnicode map: glyphs 1 to 4 are K, E, Q and Z; glyph 0 has an entry too.
+const MAP: &str = "1 begincodespacerange <0000> <FFFF> endcodespacerange 3 beginbfchar <0000> <FFFD> <0001> <004B> <0002> <0045> endbfchar 1 beginbfrange <0003> <0004> [<0051> <005A>] endbfrange";
 
 /// The page shows glyphs 1 and 2 and, at y 150 under a mark, 3 and 4, in F1; `more` is content after
 /// them. F2 is another font over F1's CIDFont, whose widths are `w`, with the encoding `encoding`.
@@ -35,7 +35,7 @@ fn composite(more: &str, w: &str, encoding: &str) -> Document {
 /// `/CIDToGIDMap` are those in the `/CIDSet`, .notdef aside.
 fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
     let dict = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
-    let data = |n: u32, key: &[u8]| match &*doc.resolve(dict(n).get(key).unwrap()) {
+    let data = |font: Dict, key: &[u8]| match &*doc.resolve(font.get(key).unwrap()) {
         Object::Stream(s) => doc.with_direct_parms(s).decoded().unwrap(),
         other => panic!("{other:?}"),
     };
@@ -46,15 +46,15 @@ fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
             cid => first = cid.as_int().unwrap(),
         }
     }
-    let set: Vec<usize> = data(7, b"CIDSet")
+    let set: Vec<usize> = data(doc.resolve(dict(6).get(b"FontDescriptor").unwrap()).as_dict().cloned().unwrap(), b"CIDSet")
         .iter()
         .enumerate()
         .flat_map(|(i, b)| (0..8).filter(move |bit| b & (0x80 >> bit) != 0).map(move |bit| i * 8 + bit))
         .collect();
-    let gids = data(6, b"CIDToGIDMap");
+    let gids = data(dict(6), b"CIDToGIDMap");
     let mapped: Vec<usize> = gids.as_chunks::<2>().0.iter().enumerate().filter(|(_, gid)| **gid != [0; 2]).map(|(cid, _)| cid).collect();
     assert_eq!(mapped, set[1..], "the CIDs with a glyph");
-    (widths, set, String::from_utf8(data(5, b"ToUnicode")).unwrap())
+    (widths, set, String::from_utf8(data(dict(5), b"ToUnicode")).unwrap())
 }
 
 /// Q and Z leave the three lists, written as runs or as ranges; what the page still shows stays.
@@ -70,14 +70,53 @@ fn characters_only_the_redacted_text_used_leave_a_composite_font() {
     }
 }
 
-/// Another font over the same CIDFont still shows glyph 3: Q stays, only Z goes.
+/// Another font over the same CIDFont still shows glyph 3, the second time as a lone last byte: Q
+/// stays, only Z goes.
 #[test]
 fn a_character_another_font_over_the_same_cid_font_shows_stays() {
+    for shows in ["<0003>", "<000103>"] {
+        let mut doc = composite(&format!("BT /F2 10 Tf 20 50 Td {shows} Tj ET"), "[1 4 500]", "Identity-H");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let (widths, set, map) = lists(&doc);
+        assert_eq!((widths, set), (vec![1, 2, 3], vec![0, 1, 2, 3]), "{shows}");
+        assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
+    }
+}
+
+/// F2 is over a CIDFont of its own that shares F1's descriptor and still shows glyph 3: only F1's
+/// `/CIDSet` changes.
+#[test]
+fn a_descriptor_another_cid_font_shares_keeps_its_set() {
     let mut doc = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "Identity-H");
+    let own = doc.add((*doc.get(ObjRef::new(6, 0))).clone());
+    doc.update_dict(ObjRef::new(10, 0), |f| f.set(b"DescendantFonts".to_vec(), Object::Array(vec![Object::Ref(own)]))).unwrap();
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
-    let (widths, set, map) = lists(&doc);
-    assert_eq!((widths, set), (vec![1, 2, 3], vec![0, 1, 2, 3]));
-    assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
+    assert_eq!(lists(&doc).1, [0, 1, 2]);
+    let own = doc.get(own).as_dict().cloned().unwrap();
+    let descriptor = doc.resolve(own.get(b"FontDescriptor").unwrap()).as_dict().cloned().unwrap();
+    let Object::Stream(set) = &*doc.resolve(descriptor.get(b"CIDSet").unwrap()) else { panic!("no /CIDSet") };
+    assert_eq!(set.decoded().unwrap(), [0b1111_1000]);
+}
+
+/// F2 is written in place, in the page's resources or in the form's: it has no object its text is
+/// listed under, so F1's lists stay.
+#[test]
+fn a_composite_font_written_in_place_leaves_the_lists_alone() {
+    let entry = |key: &[u8], value: Object| Object::Dict([(key.to_vec(), value)].into_iter().collect());
+    for in_form in [false, true] {
+        let mut doc = composite(if in_form { "" } else { "BT /F2 10 Tf 20 50 Td <0003> Tj ET" }, "[1 4 500]", "Identity-H");
+        let f2 = entry(b"F2", (*doc.get(ObjRef::new(10, 0))).clone());
+        if in_form {
+            doc.update_dict(ObjRef::new(1, 0), |c| c.set(b"AcroForm".to_vec(), entry(b"DR", entry(b"Font", f2)))).unwrap();
+        } else {
+            let Object::Dict(mut fonts) = f2 else { panic!("a dictionary") };
+            fonts.set(b"F1".to_vec(), Object::Ref(ObjRef::new(5, 0)));
+            doc.update_dict(ObjRef::new(3, 0), |p| p.set(b"Resources".to_vec(), entry(b"Font", Object::Dict(fonts)))).unwrap();
+        }
+        let before = lists(&doc);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(lists(&doc), before, "in the form: {in_form}");
+    }
 }
 
 /// A font with another encoding over the CIDFont shows CIDs that aren't read here, so its lists stay,
