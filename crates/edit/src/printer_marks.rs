@@ -11,7 +11,7 @@ use pdfcraft_cos::{Dict, Document, Object};
 use pdfcraft_fonts::{literal, win_ansi};
 
 use crate::marks::{MarkKind, n};
-use crate::place::{END, add_resources, begin, check, page_list, place};
+use crate::place::{END, add_page_resources, begin, check, free_font_name, page_fonts, page_list, place};
 use crate::{EditError, remove_marks};
 
 /// Which marks, and how heavy.
@@ -59,6 +59,9 @@ const BAR: f64 = 10.0;
 const INFO_SIZE: f64 = 7.0;
 /// The colour space resource holding registration colour, unless the page uses the name for another.
 const REGISTRATION: &str = "PCReg";
+/// The font resource of the page information line, unless the page uses the name for another font.
+const INFO_FONT: &str = "PCHelv";
+const INFO_FACE: &str = "Helvetica";
 /// The largest page side PDF viewers take (Annex C of ISO 32000-1 lists it as Acrobat's limit).
 const MAX_PAGE_SIDE: f64 = 14_400.0;
 
@@ -73,27 +76,36 @@ fn registration_name(doc: &Document, spaces: &Dict) -> String {
     (1..=spaces.len() + 1).map(|k| format!("{REGISTRATION}_{k}")).find(|name| usable(name)).unwrap_or_else(|| REGISTRATION.to_string())
 }
 
+/// `f` of what `o` is, a reference followed. Unlike [`Document::resolve`] it doesn't copy a direct
+/// object, so looking at one large array under many names stays cheap.
+fn look<T>(doc: &Document, o: &Object, f: impl FnOnce(&Object) -> T) -> T {
+    match o {
+        Object::Ref(_) => f(&doc.resolve(o)),
+        _ => f(o),
+    }
+}
+
 /// Whether `cs` is what [`registration`] writes, its numbers as reals or integers.
 fn is_registration(doc: &Document, cs: &Object) -> bool {
-    let cs = doc.resolve(cs);
-    let Some([kind, colorant, alternate, tint]) = cs.as_array().map(|a| &a[..]) else { return false };
-    let names = [(kind, "Separation"), (colorant, "All"), (alternate, "DeviceCMYK")];
-    if !names.iter().all(|(o, name)| *doc.resolve(o) == Object::name(name)) {
-        return false;
-    }
-    let tint = doc.resolve(tint);
+    let named = |o: &Object, name: &str| look(doc, o, |o| *o == Object::name(name));
+    look(doc, cs, |cs| {
+        let Some([kind, colorant, alternate, tint]) = cs.as_array().map(|a| &a[..]) else { return false };
+        named(kind, "Separation") && named(colorant, "All") && named(alternate, "DeviceCMYK") && look(doc, tint, |t| is_full_tint(doc, t))
+    })
+}
+
+/// Whether `tint` is the function [`registration`] writes: all four process inks at full tint.
+fn is_full_tint(doc: &Document, tint: &Object) -> bool {
     let Some(tint) = tint.as_dict() else { return false };
+    let is = |o: &Object, want: f64| look(doc, o, |o| o.as_f64() == Some(want));
+    let number = |key: &[u8], want: f64| tint.get(key).is_some_and(|v| is(v, want));
     let numbers = |key: &[u8], want: &[f64]| {
-        let value = tint.get(key).map(|v| doc.resolve(v));
-        value
-            .as_ref()
-            .and_then(|v| v.as_array())
-            .is_some_and(|a| a.len() == want.len() && a.iter().zip(want).all(|(x, w)| doc.resolve(x).as_f64() == Some(*w)))
+        let same = |v: &Object| v.as_array().is_some_and(|a| a.len() == want.len() && a.iter().zip(want).all(|(x, w)| is(x, *w)));
+        tint.get(key).is_some_and(|v| look(doc, v, same))
     };
-    let number = |key: &[u8]| tint.get(key).and_then(|v| doc.resolve(v).as_f64());
     tint.len() == 5
-        && number(b"FunctionType") == Some(2.0)
-        && number(b"N") == Some(1.0)
+        && number(b"FunctionType", 2.0)
+        && number(b"N", 1.0)
         && numbers(b"Domain", &[0.0, 1.0])
         && numbers(b"C0", &[0.0; 4])
         && numbers(b"C1", &[1.0; 4])
@@ -139,11 +151,11 @@ impl PrinterMarks {
     /// The marks' content for a page whose trim box is `trim` and bleed box `bleed` (user
     /// space), `page` of `count` (1-based), with registration colour under its usual name.
     pub fn content(&self, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
-        self.content_in(REGISTRATION, trim, bleed, page, count)
+        self.content_in(REGISTRATION, INFO_FONT, trim, bleed, page, count)
     }
 
     /// [`Self::content`] with registration colour as the colour space resource `space`.
-    fn content_in(&self, space: &str, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
+    fn content_in(&self, space: &str, font: &str, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
         let w = self.line_weight.clamp(*Self::WEIGHTS.start(), *Self::WEIGHTS.end());
         // Registration colour: every plate.
         let mut c = format!("/{space} CS 1 SCN /{space} cs 1 scn {} w 0 J\n", n(w));
@@ -244,7 +256,7 @@ impl PrinterMarks {
                 info.push_str(self.date.trim());
             }
             let info: String = info.chars().filter(|ch| pdfcraft_fonts::win_ansi_encodable(*ch)).collect();
-            c.push_str(&format!("BT /PCHelv {} Tf 1 0 0 1 {} {} Tm ", n(INFO_SIZE), n(x0 + LENGTH + GAP + 12.0), n(y0 - GAP - BAR)));
+            c.push_str(&format!("BT /{font} {} Tf 1 0 0 1 {} {} Tm ", n(INFO_SIZE), n(x0 + LENGTH + GAP + 12.0), n(y0 - GAP - BAR)));
             c.push_str(&ascii_literal(&literal(&win_ansi(&info))));
             c.push_str(" Tj ET\n");
         }
@@ -350,11 +362,16 @@ pub fn add_printer_marks(doc: &mut Document, pages: &[usize], marks: &PrinterMar
         }
         let page = page_list(doc)[i].clone();
         let space = registration_name(doc, &color_spaces(doc, &page));
-        let content = marks.content_in(&space, trim, bleed, i + 1, count);
+        let fonts = page_fonts(doc, &page);
+        let font = free_font_name(doc, &fonts, INFO_FONT, INFO_FACE);
+        let content = marks.content_in(&space, &font, trim, bleed, i + 1, count);
         let body = format!("{}{}{}", begin(MarkKind::PrinterMarks, "PrinterMarks", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), content, END);
-        add_resources(doc, &page, None, Some(body.as_bytes()))?;
+        // A name already there is that very font (see `free_font_name`): left as it is.
+        if marks.page_info && !fonts.contains(font.as_bytes()) {
+            add_page_resources(doc, &page, None, &[(font.into_bytes(), INFO_FACE)])?;
+        }
         let page = page_list(doc)[i].clone();
-        // add_resources gave the page resources of its own.
+        // The page gets resources of its own; those it shares or inherits stay untouched.
         let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
         let mut spaces = color_spaces(doc, &page);
         spaces.set(space.into_bytes(), registration());

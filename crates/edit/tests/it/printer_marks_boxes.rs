@@ -155,3 +155,74 @@ fn printer_marks_leave_a_color_space_of_the_same_name_alone() {
         }
     }
 }
+
+/// With `PCReg_1` taken too, the marks go on to the next free name.
+#[test]
+fn printer_marks_pass_over_every_taken_name() {
+    let mut doc = page_with(&[(b"MediaBox", [0.0, 0.0, 612.0, 792.0])]);
+    let mut spaces = Dict::new();
+    spaces.set(b"PCReg".to_vec(), Object::name("DeviceRGB"));
+    spaces.set(b"PCReg_1".to_vec(), Object::name("DeviceGray"));
+    set_resource(&mut doc, b"ColorSpace", spaces);
+    add_printer_marks(&mut doc, &[0], &PrinterMarks::default(), false).unwrap();
+    let (spaces, content) = spaces_and_content(&doc);
+    assert_eq!(spaces.get(b"PCReg_1"), Some(&Object::name("DeviceGray")));
+    assert!(spaces.contains(b"PCReg_2") && content.contains("/PCReg_2 CS"), "{content}");
+}
+
+/// The page information line's font leaves the page's own font of the same name alone, and no
+/// font is added when there is no such line.
+#[test]
+fn printer_marks_leave_a_font_of_the_same_name_alone() {
+    let mut symbol = Dict::new();
+    for (key, value) in [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Symbol")] {
+        symbol.set(key.as_bytes().to_vec(), Object::name(value));
+    }
+    for page_info in [true, false] {
+        let mut doc = page_with(&[(b"MediaBox", [0.0, 0.0, 612.0, 792.0])]);
+        let mut fonts = Dict::new();
+        fonts.set(b"PCHelv".to_vec(), Object::Dict(symbol.clone()));
+        set_resource(&mut doc, b"Font", fonts);
+        let marks = PrinterMarks { page_info, ..PrinterMarks::default() };
+        for replace in [false, true] {
+            add_printer_marks(&mut doc, &[0], &marks, replace).unwrap();
+            let page = pdfcraft_model::pages(&doc).swap_remove(0);
+            let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+            let fonts = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+            let fonts = fonts.as_dict().unwrap();
+            assert_eq!(fonts.get(b"PCHelv"), Some(&Object::Dict(symbol.clone())), "page_info {page_info}");
+            assert_eq!(fonts.len(), 1 + usize::from(page_info), "page_info {page_info}, replace {replace}");
+            let (_, content) = spaces_and_content(&doc);
+            assert_eq!(content.contains("BT /PCHelv_1 7 Tf"), page_info, "{content}");
+            assert!(!content.contains("/PCHelv "), "{content}");
+        }
+    }
+}
+
+/// Thousands of names for one large colour space are told apart without copying it for each.
+#[test]
+fn printer_marks_look_at_many_names_for_one_large_color_space_quickly() {
+    let mut doc = page_with(&[(b"MediaBox", [0.0, 0.0, 612.0, 792.0])]);
+    let mut tint = Dict::new();
+    tint.set(b"C0".to_vec(), Object::Array(vec![Object::Int(0); 60_000]));
+    let names = ["Separation", "All", "DeviceCMYK"].map(Object::name);
+    let large = doc.add(Object::Array(names.into_iter().chain([Object::Dict(tint)]).collect()));
+    let mut spaces = Dict::new();
+    spaces.set(b"PCReg".to_vec(), Object::Ref(large));
+    for k in 1..10_000 {
+        spaces.set(format!("PCReg_{k}").into_bytes(), Object::Ref(large));
+    }
+    set_resource(&mut doc, b"ColorSpace", spaces);
+    let started = std::time::Instant::now();
+    add_printer_marks(&mut doc, &[0], &PrinterMarks::default(), false).unwrap();
+    assert!(started.elapsed() < std::time::Duration::from_secs(5), "took {:?}", started.elapsed());
+    assert!(spaces_and_content(&doc).0.contains(b"PCReg_10000"));
+}
+
+/// Give page 0 resources holding only `entries` under `key`.
+fn set_resource(doc: &mut Document, key: &[u8], entries: Dict) {
+    let mut res = Dict::new();
+    res.set(key.to_vec(), Object::Dict(entries));
+    let page = pdfcraft_model::pages(doc).swap_remove(0).obj;
+    doc.update_dict(page, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+}
