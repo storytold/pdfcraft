@@ -1,6 +1,7 @@
 //! `split --out-dir DIR` creates DIR when it does not exist yet (#249), and says so when it can't.
 //! `--every` must be a positive whole number of pages, checked before the file is opened.
 //! A part that can't be written fails the split with every existing output as it was (#1793).
+//! A `--before` page the document does not have is refused, and nothing is written.
 
 use std::path::PathBuf;
 use std::process::{Command, Output};
@@ -93,6 +94,34 @@ fn a_non_positive_or_unparseable_every_is_refused_before_the_file_is_opened() {
         );
         assert!(!out_dir.exists(), "--every {value}: nothing may be written");
     }
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// A `--before` page past the last one used to be dropped: the whole document came back as one
+/// part and the command reported success. It is refused as `extract --pages` refuses it, alone
+/// or beside a cut that exists, and the last page is still a cut.
+#[test]
+fn a_cut_before_a_page_the_document_does_not_have_is_refused() {
+    let dir = workdir("before");
+    let before = |pages: &str, out_dir: &std::path::Path| {
+        Command::new(BIN)
+            .args(["split", dir.join("report.pdf").to_str().unwrap(), "--before", pages, "--out-dir", out_dir.to_str().unwrap()])
+            .output()
+            .unwrap()
+    };
+    for (pages, missing) in [("4", "page 4"), ("2,9", "page 9")] {
+        let out_dir = dir.join("refused");
+        let out = before(pages, &out_dir);
+        assert!(!out.status.success(), "--before {pages}");
+        let stderr = String::from_utf8_lossy(&out.stderr);
+        assert!(stderr.contains(missing), "--before {pages}: {stderr}");
+        assert!(out.stdout.is_empty(), "--before {pages}: no part is listed when the split fails");
+        assert!(!out_dir.exists(), "--before {pages}: nothing may be written");
+    }
+    let parts = dir.join("parts");
+    let out = before("3", &parts);
+    assert!(out.status.success(), "{}", String::from_utf8_lossy(&out.stderr));
+    assert!(parts.join("report-p1-2.pdf").is_file() && parts.join("report-p3.pdf").is_file(), "{}", String::from_utf8_lossy(&out.stdout));
     let _ = std::fs::remove_dir_all(&dir);
 }
 
