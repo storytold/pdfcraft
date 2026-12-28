@@ -7953,6 +7953,37 @@ fn calculation_order_cache_refreshes_after_inserting_pages() {
 }
 
 #[test]
+fn javascript_sticky_note_and_field_change_undo_together() {
+    let mut s = Session::new();
+    let id = s.open("review.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let before = s.get(id).unwrap().info.annotations.len();
+    let price = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value.clone();
+    let initial = price(&s);
+    let out = s
+        .run_javascript(
+            id,
+            r#"
+        var note = this.addAnnot({type:"Text", page:0, point:[35,155], author:"Reviewer", contents:"Check totals"});
+        if (note.type === "Text" && note.contents === "Check totals") getField("price").value = 17;
+    "#,
+            Some("go"),
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert_ne!(price(&s), initial);
+    let marks = &s.get(id).unwrap().info.annotations;
+    assert_eq!(marks.len(), before + 1);
+    let note = marks.iter().find(|a| a.author.as_deref() == Some("Reviewer")).unwrap();
+    assert_eq!(note.contents.as_deref(), Some("Check totals"));
+    assert_eq!([note.rect[0], note.rect[3]], [35.0, 155.0]);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before);
+    assert_eq!(price(&s), initial);
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.annotations.len(), before + 1);
+}
+
+#[test]
 fn javascript_field_rect_moves_first_widget_and_undoes() {
     let mut s = Session::new();
     let id = s.open("rect.pdf", None, Arc::new(scripted_form()), None).unwrap();

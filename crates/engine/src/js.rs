@@ -180,6 +180,7 @@ impl JsOutput {
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
+                Request::AddNote { .. } => notes.push("An automatic field script cannot use addAnnot".into()),
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
@@ -1355,10 +1356,19 @@ impl Session {
         // push button may change the pages, as for field scripts (`JsOutput`); a target that
         // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
         let button = may_change_pages;
+        let mut note = None;
         let mut pages = Vec::new();
         let (mut over, mut overlaid, mut not_button) = (false, None, false);
         for r in std::mem::take(&mut o.requests) {
             match r {
+                Request::AddNote { .. } if opening || !button => {
+                    o.console.push("An automatic script or a non-button field cannot use addAnnot".into());
+                }
+                Request::AddNote { page, at, author, contents } => {
+                    let shape = crate::Shape::Note { at, icon: crate::NoteIcon::Comment };
+                    let style = crate::Style::default_for(&shape);
+                    note = Some(Edit::AddAnnotation(crate::NewAnnotation { page, shape, style, contents, author }));
+                }
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if !button => not_button = true,
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if pages.len() >= MAX_TEMPLATE_PAGES => over = true,
                 Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
@@ -1409,6 +1419,8 @@ impl Session {
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
         }
+        // The script's page number precedes any template insertions.
+        edits.extend(note);
         edits.extend(pages);
         if !edits.is_empty() {
             self.apply(id, Edit::Batch { label: "Run JavaScript".into(), edits })?;
