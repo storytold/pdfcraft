@@ -162,9 +162,10 @@ pub struct DocView {
     /// Whether this tab is pinned to the beginning of the tab strip.
     pub pinned: bool,
     pub id: DocId,
-    /// The document and attached file this tab was opened from, when a form or the Attachments
-    /// panel opened it: asking for that attachment again comes back to this tab.
-    pub from_attachment: Option<(DocId, String)>,
+    /// The document and attached file (its name, and the SHA-256 digest of the file as embedded)
+    /// this tab was opened from, when a form or the Attachments panel opened it: asking for that
+    /// attachment again comes back to this tab.
+    pub from_attachment: Option<(DocId, String, Vec<u8>)>,
     /// What the page view shows: the page, display, zoom, fit, rotation and scroll offset.
     pub view: PageViewState,
     shown_boxes: crate::shown_boxes::ShownBoxes,
