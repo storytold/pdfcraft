@@ -58,6 +58,7 @@ fn click_only(e: &XfaEffect) -> Option<&'static str> {
         XfaEffect::SaveAs => Some("save"),
         XfaEffect::LaunchUrl(_) => Some("open a link"),
         XfaEffect::OpenAttachment { .. } => Some("open an attached file"),
+        XfaEffect::ZoomStep { .. } => Some("step the zoom"),
         XfaEffect::ShowPanel(_) => Some("show a side panel"),
         XfaEffect::SetFocus(_) => Some("move the focus"),
         _ => None,
@@ -1128,6 +1129,7 @@ impl<'a, 'b> Runner<'a, 'b> {
                 XfaEffect::SaveAs => self.run.out.requests.push(Request::SaveAs),
                 XfaEffect::LaunchUrl(u) => self.run.out.requests.push(Request::LaunchUrl(u.clone())),
                 XfaEffect::OpenAttachment { name, open } => self.run.out.requests.push(Request::OpenAttachment { name: name.clone(), open: *open }),
+                XfaEffect::ZoomStep { zoom_in } => self.run.out.requests.push(Request::ZoomStep { zoom_in: *zoom_in }),
                 XfaEffect::ShowPanel(p) => self.run.out.requests.push(Request::ShowPanel(*p)),
                 XfaEffect::SetFocus(som) => {
                     self.focus_requests.push((self.run.out.requests.len(), Some(som.clone())));

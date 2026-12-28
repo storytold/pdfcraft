@@ -178,6 +178,8 @@ impl JsOutput {
             match r {
                 Request::Print => notes
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
+                // Repeated calculation and formatting must not keep stepping the view.
+                Request::ZoomStep { .. } => notes.push("Zoom step ignored for an automatic script".into()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
                 Request::OpenAttachment { name, .. } => {

@@ -62,6 +62,12 @@ Undo/Redo and completed Save As, without reinitializing script globals.
 - `getPageBox` reads effective/inherited page boxes in rotated user space. `zoom`,
   `app.runtimeHighlight` and `setFocus()` communicate with the native viewer. Automation
   reports viewer requests and does not open an external application or change a real viewer.
+- `app.execMenuItem("ZoomViewIn")` and `app.execMenuItem("ZoomViewOut")` request
+  one Zoom In or Zoom Out step on the source view. The viewer applies the steps in
+  order after the script returns, so a step does not change `this.zoom` during the
+  call. Automatic field, page and document actions and non-click XFA events cannot
+  step the zoom. The console and button scripts can. `js_run` reports each step as
+  `{"zoom_step":"in"}` or `{"zoom_step":"out"}`.
 
 ## Native menus and input
 

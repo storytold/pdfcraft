@@ -353,6 +353,10 @@ pub enum Request {
     },
     Beep,
     Zoom(f64),
+    /// One relative viewer step, resolved against the source view when applied.
+    ZoomStep {
+        zoom_in: bool,
+    },
     Highlight(bool),
     /// `app.execMenuItem("SaveAs")` (XFA forms' Save buttons).
     SaveAs,

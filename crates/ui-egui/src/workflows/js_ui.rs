@@ -209,6 +209,10 @@ impl PdfCraftApp {
                     // Show/Hide: a panel already showing closes.
                     self.set_right((self.right() != Some(panel)).then_some(panel));
                 }
+                Request::ZoomStep { zoom_in } => {
+                    let command = if zoom_in { "view.zoom.in" } else { "view.zoom.out" };
+                    self.run_view_command(ctx, command, view);
+                }
                 Request::Zoom(z) => {
                     if let Some(i) = view {
                         self.views[i].view.zoom = z / 100.0;

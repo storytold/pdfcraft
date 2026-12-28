@@ -231,10 +231,11 @@ fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRes
     Ok(JsValue::undefined())
 }
 
-/// What `app.execMenuItem(name)` asks for, for the menu items forms use: the side panels, Print
+/// What `app.execMenuItem(name)` asks for, for the menu items forms use: side panels, zoom steps, Print
 /// and Save As. Other items do nothing.
 pub(crate) fn menu_item(name: &str) -> Option<Request> {
     Some(match name {
+        "ZoomViewIn" | "ZoomViewOut" => Request::ZoomStep { zoom_in: name == "ZoomViewIn" },
         "ShowHideFileAttachment" => Request::ShowPanel(Panel::Attachments),
         "ShowHideBookmarks" => Request::ShowPanel(Panel::Bookmarks),
         "ShowHideThumbnails" => Request::ShowPanel(Panel::Pages),

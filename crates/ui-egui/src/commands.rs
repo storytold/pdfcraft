@@ -589,7 +589,7 @@ impl PdfCraftApp {
         Some(true)
     }
 
-    fn run_view_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
+    pub(crate) fn run_view_command(&mut self, ctx: &egui::Context, id: &str, active: Option<usize>) -> Option<bool> {
         match id {
             "ui.dock.reset" => {
                 if let Err(e) = crate::side_panels::command(self, true, &serde_json::Value::Null) {
