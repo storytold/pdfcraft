@@ -2015,6 +2015,34 @@ fn dates_convert_between_iso_and_acrobat_patterns() {
 }
 
 #[test]
+fn partial_month_dates_display_without_inventing_a_day() {
+    let xml = r##"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+<pageSet><pageArea><contentArea w="7in" h="9in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+<field name="period" access="nonInteractive" w="2in" h="0.3in"><ui><dateTimeEdit/></ui>
+ <value><date/></value><format><picture>date{MM/YYYY}</picture></format></field>
+<field name="month" id="month" presence="hidden"><ui><dateTimeEdit/></ui>
+ <value><date>2025-03</date></value><format><picture>date{M-YY}</picture></format></field>
+<draw w="4in" h="0.3in"><value><exData contentType="text/html"><body xmlns="http://www.w3.org/1999/xhtml" xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/">
+ <p>Month <span xfa:embed="#month"/></p></body></exData></value></draw>
+</subform></template>"##;
+    let (tpl, _) = parse(xml).unwrap();
+    let data = parse_datasets(
+        r#"<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form><period>1997-07</period></form></xfa:data></xfa:datasets>"#,
+    );
+    let form = layout(&tpl, data.as_ref()).unwrap();
+    assert_eq!(texts(&form.pages[0]), ["07/1997", "Month 3-25"]);
+    let root = form_tree(&tpl, data.as_ref(), &Overrides::default()).root;
+    let field = &root.children[0];
+    assert_eq!(field.value, "1997-07");
+    let picture = field.display_picture.as_deref().unwrap();
+    assert_eq!(formatted_value(picture, &field.value).as_deref(), Some("07/1997"));
+    assert_eq!(formatted_value("date{DD/MM/YYYY}", &field.value), None);
+    for value in ["1997-00", "1997-13", "1997-7", "1997-+7", "1997-07T", "19é-01"] {
+        assert_eq!(formatted_value(picture, value), None, "{value}");
+    }
+}
+
+#[test]
 fn formatted_values_follow_time_display_pictures() {
     let shown = crate::formatted_value;
     assert_eq!(shown("time{h:MM A}|time{HH:MM:SS}", "14:05:29").as_deref(), Some("2:05 PM"));
