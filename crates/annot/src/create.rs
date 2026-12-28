@@ -1,6 +1,6 @@
 use super::draw::draw_appearance;
 use super::lookup::{annot_dict, annot_ref, annots, change_annots, fill_sign_shape, page_ref};
-use super::modify::{free_text_da, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
+use super::modify::{circle_text_style, free_text_da, min_font_size, n, refuse_undrawable_thai, rich_text, set_part_keys, shape_text_box};
 use super::types::{
     FLAG_NO_ROTATE, FLAG_NO_ZOOM, FLAG_PRINT, LineEnding, Markup, Meta, NOTE_SIZE, NewAnnotation, OverlayLook, Rgb, Shape, StampGroup, Style,
 };
@@ -149,7 +149,11 @@ pub(crate) fn base_dict(subtype: &str, rect: [f64; 4], page: ObjRef, contents: &
     d.set(b"Type".to_vec(), Object::name("Annot"));
     d.set(b"Subtype".to_vec(), Object::name(subtype));
     d.set(b"Rect".to_vec(), num_array(&rect));
-    d.set(b"Contents".to_vec(), PdfString::text(contents));
+    // Only a comment with text has `/Contents`, as in Acrobat: macOS Preview marks a markup
+    // comment with the key, even empty, as holding a note (#7434).
+    if !contents.is_empty() {
+        d.set(b"Contents".to_vec(), PdfString::text(contents));
+    }
     if !author.is_empty() {
         d.set(b"T".to_vec(), PdfString::text(author));
     }
@@ -455,25 +459,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             d.set(b"C".to_vec(), rgb(style.color));
             d.set(b"Name".to_vec(), Object::name(icon.name()));
             d.set(b"F".to_vec(), Object::Int(FLAG_PRINT | FLAG_NO_ZOOM | FLAG_NO_ROTATE));
-            // The file: an embedded file stream inside a file specification (§7.11.4).
-            let mut params = Dict::new();
-            params.set(b"Size".to_vec(), Object::Int(data.len() as i64));
-            if let Some(date) = &meta.date {
-                params.set(b"ModDate".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
-            }
-            let mut ef = Dict::new();
-            ef.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
-            ef.set(b"Params".to_vec(), Object::Dict(params));
-            let ef = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(ef, data)));
-            let mut efd = Dict::new();
-            efd.set(b"F".to_vec(), Object::Ref(ef));
-            efd.set(b"UF".to_vec(), Object::Ref(ef));
-            let mut fs = Dict::new();
-            fs.set(b"Type".to_vec(), Object::name("Filespec"));
-            fs.set(b"F".to_vec(), PdfString::text(file.trim()));
-            fs.set(b"UF".to_vec(), PdfString::text(file.trim()));
-            fs.set(b"EF".to_vec(), Object::Dict(efd));
-            d.set(b"FS".to_vec(), Object::Ref(doc.add(Object::Dict(fs))));
+            d.set(b"FS".to_vec(), Object::Ref(attached_file(doc, file.trim(), data, meta)));
             if new.contents.is_empty() {
                 d.set(b"Contents".to_vec(), PdfString::text(file.trim()));
             }
@@ -494,7 +480,7 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
             if matches!(new.shape, Shape::Typewriter { .. }) {
                 d.set(b"IT".to_vec(), Object::name("FreeTextTypeWriter"));
             }
-            let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(1.0, 400.0) } else { 12.0 };
+            let size = if font_size.is_finite() && *font_size > 0.0 { font_size.clamp(min_font_size(doc, new.page), 400.0) } else { 12.0 };
             d.set(b"DA".to_vec(), free_text_da(style.color, style.border_color, size));
             d.set(b"Q".to_vec(), Object::Int(0));
             if let Some(f) = style.fill {
@@ -511,7 +497,8 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
                 let rect = fit_thai_ink(rect, turn, &new.contents, size, 2.0 + appearance::border_width(&d));
                 // An oval or a circle goes around the text box, its text wrapped as displayed:
                 // after `/PCTextRotate`, which swaps the box's sides on a quarter-turned page.
-                shape_text_box(&mut d, rect, style.border_shape, style.width);
+                let text_style = circle_text_style(doc, &d, style.border_shape);
+                shape_text_box(&mut d, rect, style.border_shape, style.width, text_style);
             }
         }
         _ => {}
@@ -537,6 +524,32 @@ pub fn add_annotation(doc: &mut Document, new: &NewAnnotation, meta: &Meta) -> R
     add_popup(doc, r, popup, &mut list)?;
     change_annots(doc, page, list)?;
     Ok(index)
+}
+
+/// A file specification holding `data` as an embedded file stream named `name` (§7.11.4).
+fn attached_file(doc: &mut Document, name: &str, data: &[u8], meta: &Meta) -> ObjRef {
+    let mut params = Dict::new();
+    params.set(b"Size".to_vec(), Object::Int(data.len() as i64));
+    if let Some(date) = &meta.date {
+        params.set(b"ModDate".to_vec(), PdfString::literal(date.as_bytes().to_vec()));
+    }
+    let mut ef = Dict::new();
+    ef.set(b"Type".to_vec(), Object::name("EmbeddedFile"));
+    // The media type, as the document-level attachment writes it.
+    if let Some(m) = pdfcraft_model::mime_for_name(name) {
+        ef.set(b"Subtype".to_vec(), Object::name(m));
+    }
+    ef.set(b"Params".to_vec(), Object::Dict(params));
+    let ef = doc.add(Object::Stream(pdfcraft_cos::Stream::flate(ef, data)));
+    let mut efd = Dict::new();
+    efd.set(b"F".to_vec(), Object::Ref(ef));
+    efd.set(b"UF".to_vec(), Object::Ref(ef));
+    let mut fs = Dict::new();
+    fs.set(b"Type".to_vec(), Object::name("Filespec"));
+    fs.set(b"F".to_vec(), PdfString::text(name));
+    fs.set(b"UF".to_vec(), PdfString::text(name));
+    fs.set(b"EF".to_vec(), Object::Dict(efd));
+    doc.add(Object::Dict(fs))
 }
 
 /// Text box `tb` (user space; its text upright on a page turned by `turn`), grown down as displayed
@@ -613,7 +626,7 @@ pub const CUSTOM_LINE_TEXT: f64 = 0.62;
 pub fn custom_stamp_size(picture: (f64, f64), line: Option<&str>) -> (f64, f64) {
     let Some(line) = line else { return picture };
     let h = picture.1 / (1.0 - CUSTOM_LINE_BAND);
-    let text = appearance::text_width(line, h * CUSTOM_LINE_BAND * CUSTOM_LINE_TEXT) + 8.0;
+    let text = appearance::stamp_line_width(line, h * CUSTOM_LINE_BAND * CUSTOM_LINE_TEXT) + 8.0;
     (picture.0.max(text), h)
 }
 

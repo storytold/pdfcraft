@@ -16,11 +16,21 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   `/W`/`/DW` (composite fonts, embedded CMaps with codespace and CID ranges), Type 3 font
   matrices, and approximations for the standard 14. A glyph goes when it overlaps an area by
   more than a fifth of its size (or a point) both ways; zero-size text goes when its origin is
-  inside;
+  inside.
+  When all glyphs contributing to a text clipping path (render modes 4–7) are removed,
+  an explicit empty clip at `ET` keeps later artwork hidden until the original graphics
+  state is restored. The rewrite tracks clipping runs through `q`/`Q` until `ET`.
+  The empty clip uses an open, move-only path
+  (`0 0 m W n`), avoiding the device pixel a closed zero-area rectangle can retain.
+  Partial removal retains the surviving glyph clip. Type 3 glyphs use their own drawing
+  procedures and do not contribute a text clipping outline, so removing them never causes the
+  empty clip, and a Type 3 glyph that survives does not keep the clip either;
 - **images**: fully covered → removed; partly covered → a copy with the covered pixels cleared
   (8/16-bit and 1/2/4-bit images, image masks; Flate/LZW/RL/A85/AHx, and CCITT fax or JBIG2 as
   the last filter, decoded through `ImageBudget::decode`, a JBIG2 image with its
-  `/JBIG2Globals`; `/DecodeParms` given by reference, numbers inside included, count). The copy
+  `/JBIG2Globals`; `/DecodeParms` given by reference, numbers inside included, count). 8-bit
+  DeviceGray and DeviceRGB DCT (JPEG) images are decoded so unmarked parts of a scan remain, and
+  their decode is charged to the image allowance like any other codec's. The copy
   is Flate, or for a one-bit image of one component (a scan as a rule) CCITT Group 4, or JBIG2
   when it was JBIG2, whichever is smallest as stored, coded from the cleared samples; it refers to
   no globals. Globals hold the shapes of every image that shares them (a scan's pages, often),
@@ -47,7 +57,7 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   run's image allowance, every filter stage and the JBIG2 decoder's own work included, after what
   clearing spent: past it `apply` is refused as one clearing too many images is
   (`RedactError::ImagesPastAllowance`), and `remove_hidden`, which chose no pages, as one past the
-  run's budget. Codecs redaction doesn't decode (DCT, JPX) are
+  run's budget. Codecs redaction doesn't decode (JPX, and the other DCT cases) are
   removed whole (fail-closed), and so is a JBIG2 image whose page isn't its size (the renderer
   draws the whole page into the image, so the rows cleared wouldn't be the ones shown) or of more
   than one bit or component, and Group 3 on bytes (`/K` 0 or more, `/EncodedByteAlign`): PdfCraft's
@@ -61,11 +71,17 @@ clear_marks(&mut doc, None)?;                        // remove marks without app
   filters, decoders and pixels alike) is refused
   and changes nothing: such an image can't be cleared, and removing it whole would take what no mark
   covers with it.
-- **vectors**: covered paths are removed; partly covered paths and shadings are clipped so
+- **vectors**: paths intersecting a mark are removed whole; shadings are clipped so
   nothing paints inside the areas;
 - **form XObjects**: rewritten recursively into new objects (pages sharing the original keep it);
 - **annotations** whose rectangle overlaps (with their pop-ups and their replies, `/IRT`), and **form fields** with a
-  widget under a mark;
+  widget under a mark. On a selected page, a non-popup annotation with no readable `/Rect`
+  (exactly four finite numbers, including referenced coordinates) refuses the entire operation
+  with its page and annotation number. Repair or remove it before applying again; nothing changes
+  on refusal. An unreadable rectangle is not treated as evidence that it misses the marks. An
+  entry of `/Annots` that says it is something else (a `/Type` other than `/Annot` and no
+  annotation `/Subtype`, such as a font a writer listed there) is not an annotation: it is kept
+  and does not block Apply;
 - the marks themselves, replaced by boxes in their fill colour (and overlay text) drawn into the
   page as a `/PCMark /Redaction` stream;
 - **metadata** that repeats the removed text (#2448): `/Info` entries containing it or wholly
@@ -135,7 +151,14 @@ or in a form under an area (a stray `)` or `}` in a `TJ` array, say): the interp
 them, so text they hide, which other readers may draw, would be neither found nor removed. Remove
 hidden information refuses a page for both too, in whatever content it walks. A Redact annotation with neither a usable `/QuadPoints` array nor a usable
 `/Rect` makes it fail with `RedactError::UnreadableMark` before anything changes, instead of
-skipping that mark. The count covers the marks on the pages being applied.
+skipping that mark. The count covers the marks on the pages being applied. Where the walk or a
+cleanup can't read what it must to show something gone (content or forms with bytes the parser
+can't read, or past what one page may read or is followed, a form whose `/Matrix` isn't six
+numbers, a Type 3 font without the entries its cleanup reads), the operation fails with
+`RedactError::PageRefused`, naming the page whose content or forms are the cause, marked or not, or
+with `RedactError::Refused` where no one page is (a Type 3 font, or forms shared across the
+document). `remove_hidden` may have changed the document by then, as for its other refusals: a
+caller passes a copy it can drop.
 
 Tiling-pattern cells are separate streams. Applying a mark removes a pattern resource when no
 surviving paint uses it. If a cell remains reachable after rewriting the selected pages and may
@@ -187,7 +210,8 @@ sanitize::sanitize(&mut doc)?;                             // all of them
 Categories: metadata (`/Info`, XMP), file attachments, comments, form fields (flattened so the
 values stay visible), hidden text (render modes 3 and 7, or wholly off the page), hidden layers
 (content of off optional-content groups, then the groups), bookmarks, links/actions/JavaScript,
-and `/PieceInfo` private data. XMP metadata, private data, associated files (`/AF`) and
+and private data (`/PieceInfo`, prepress `/OPI` and `/Alternates`, and pages' thumbnails, `/Thumb`,
+which picture the page as it was). XMP metadata, private data other than thumbnails, associated files (`/AF`) and
 additional actions (`/AA`) are removed from every object reachable from the catalog that owns
 them (images, fonts, Forms, annotations and fields as well as the catalog and pages), never from
 name maps such as resource dictionaries. Content is read strictly: a page whose content can't be
@@ -204,5 +228,5 @@ Patterns are heuristic: dates, protocol identifiers and longer number runs are r
 `CodeSet::from_id("foia")?.overlay(&["(b)(6)"])` gives the overlay text for the picked codes.
 Custom code sets aren't supported yet.
 
-Not yet: pattern locales, struct-tree/alt-text cleanup, re-encoding of DCT images (they are removed
-instead).
+Not yet: pattern locales, struct-tree/alt-text cleanup, re-encoding of DCT images outside the
+supported 8-bit DeviceGray/DeviceRGB layouts (those are removed whole, fail-closed).
