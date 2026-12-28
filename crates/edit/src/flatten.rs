@@ -10,6 +10,7 @@
 //! form's field tree. An annotation whose appearance cannot be drawn is not flattened: it stays
 //! as it is, so no comment or field value is lost with nothing in its place.
 
+use std::collections::hash_map::Entry;
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
@@ -619,13 +620,38 @@ thread_local! {
     pub(crate) static KEEP_CALLS: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// Whether the field at `r` is a signature field: its `/FT`, or the nearest one up its `/Parent`
+/// chain (field types are inherited). The walk stops after 64 parents, so a cycle ends.
+fn is_signature_field(doc: &Document, r: ObjRef) -> bool {
+    let mut node = r;
+    for _ in 0..=64 {
+        let obj = doc.get(node);
+        let Some(d) = obj.as_dict() else { return false };
+        if let Some(ft) = d.get(b"FT").map(|v| doc.resolve(v)).and_then(|v| v.as_name().map(|n| n.to_vec())) {
+            return ft == b"Sig";
+        }
+        let Some(parent) = d.get(b"Parent").and_then(|p| p.as_ref()) else { return false };
+        node = parent;
+    }
+    false
+}
+
 /// Remove flattened widgets from the AcroForm field tree, and fields left without widgets. With
 /// `on_page`, also the widgets (fields without kids) that are on no page.
+///
+/// A widget that stays on its page (a hidden one, which is not drawn) stays a field. When its
+/// field tree is one `/AcroForm /Fields` does not list (a form whose `/Fields` leaves fields out,
+/// or that has none), viewers find it from the page all the same; its tree is pruned like the
+/// listed ones, and what survives is listed, so the widget left on the page belongs to the form
+/// and its tree no longer holds the widgets flattened away. A document with no form dictionary
+/// gets one only to list such a field.
 fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&HashSet<ObjRef>>) -> Result<(), EditError> {
     let Some(root) = doc.root() else { return Ok(()) };
-    let Some(af) = doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned()) else { return Ok(()) };
-    let af_ref = af.as_ref();
-    let mut af_dict = doc.resolve(&af).as_dict().cloned().unwrap_or_default();
+    let af = doc.get(root).as_dict().and_then(|d| d.get(b"AcroForm").cloned());
+    let af_ref = af.as_ref().and_then(Object::as_ref);
+    let existing = af.as_ref().map(|af| doc.resolve(af)).and_then(|af| af.as_dict().cloned());
+    let had_form = existing.is_some();
+    let mut af_dict = existing.unwrap_or_default();
     let fields = af_dict.get(b"Fields").map(|f| doc.resolve(f)).and_then(|f| f.as_array().cloned()).unwrap_or_default();
     // Returns whether the node survives, and whether that answer depends on the depth cutoff.
     // `known` holds each node's answer once it is visited, so a node listed twice is pruned once,
@@ -654,6 +680,11 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
         }
         known.insert(r, (true, None));
         let Some(d) = doc.get(r).as_dict().cloned() else { return (true, false) };
+        // A page-tree node in a field's /Kids (a malformed file) is not a field (ISO 32000-2
+        // §7.7.3.2, Table 30): it is left as it is, and its pages are not pruned as widgets.
+        if matches!(d.name(b"Type"), Some(b"Pages" | b"Page")) {
+            return (true, false);
+        }
         let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) else {
             let survives = on_page.is_none_or(|p| p.contains(&r));
             known.insert(r, (survives, None));
@@ -678,15 +709,137 @@ fn prune_fields(doc: &mut Document, widgets: &HashSet<ObjRef>, on_page: Option<&
         (!survivors.is_empty(), cut)
     }
     let mut known = HashMap::new();
-    let survivors: Vec<Object> =
+    let mut survivors: Vec<Object> =
         fields.iter().filter(|f| f.as_ref().is_none_or(|r| keep(doc, r, widgets, on_page, &mut known, 0).0)).cloned().collect();
-    if survivors.len() == fields.len() && widgets.is_empty() {
+    // Then the trees of the widgets left on the pages that the listed ones did not reach.
+    let unlisted: Vec<ObjRef> = widget_roots(doc, &known).into_iter().filter(|(_, top)| !known.contains_key(top)).map(|(_, top)| top).collect();
+    let mut adopted = HashSet::new();
+    for top in unlisted {
+        if adopted.insert(top) && keep(doc, top, widgets, on_page, &mut known, 0).0 {
+            survivors.push(Object::Ref(top));
+        }
+    }
+    // And the trees whose widgets were all flattened, which neither reaches: they lose those
+    // widgets too, and are not listed, as no widget of theirs is left on a page.
+    let mut kids_of = HashMap::new();
+    let drawn_tops: Vec<ObjRef> = widgets.iter().filter_map(|w| field_top(doc, *w, &mut kids_of)).collect();
+    for top in drawn_tops {
+        if !known.contains_key(&top) {
+            keep(doc, top, widgets, on_page, &mut known, 0);
+        }
+    }
+    // A field taken out of a kept parent's `/Kids` leaves `/Fields` as long as it was, and still
+    // needs `/CO` and `/SigFlags` cleaned.
+    let removed_any = known.values().any(|&(survives, _)| !survives);
+    if survivors.len() == fields.len() && widgets.is_empty() && adopted.is_empty() && !removed_any {
         return Ok(()); // only looked for fields on no page, and there were none
     }
+    if !had_form && survivors.is_empty() {
+        return Ok(()); // no form, and no field left to list in one
+    }
+    // Every field left in the tree, however deep: `known` stops at the depth cutoff, so walk the
+    // kept tree again from `/Fields`, each node once (a cycle ends where it began).
+    let mut surviving: HashSet<ObjRef> = HashSet::new();
+    let mut stack: Vec<ObjRef> = survivors.iter().filter_map(Object::as_ref).collect();
+    while let Some(r) = stack.pop() {
+        if widgets.contains(&r) || matches!(known.get(&r), Some(&(false, _))) || !surviving.insert(r) {
+            continue;
+        }
+        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        if let Some(kids) = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()) {
+            stack.extend(kids.iter().filter_map(Object::as_ref));
+        }
+    }
     af_dict.set(b"Fields".to_vec(), Object::Array(survivors));
-    match af_ref {
+    // #2670: the calculation order keeps only the fields that are left, and goes once it is empty.
+    // Only the form's keys change: an indirect `/CO` or `/SigFlags` may be shared, so it is neither
+    // freed (that would null the other references) nor rewritten (they would see the shorter
+    // list). A shortened order is the form's own direct array; once nothing refers to the old
+    // object, a full save leaves it out.
+    if let Some(co_obj) = af_dict.get(b"CO").cloned() {
+        let co_array = doc.resolve(&co_obj).as_array().cloned().unwrap_or_default();
+        let before = co_array.len();
+        let co_survivors: Vec<Object> = co_array.into_iter().filter(|item| item.as_ref().is_some_and(|r| surviving.contains(&r))).collect();
+        if co_survivors.is_empty() {
+            af_dict.remove(b"CO");
+        } else if co_survivors.len() != before {
+            af_dict.set(b"CO".to_vec(), Object::Array(co_survivors));
+        }
+    }
+    // #2670: with no signature field left, the form no longer claims to hold signatures.
+    if !surviving.iter().any(|&r| is_signature_field(doc, r)) {
+        af_dict.remove(b"SigFlags");
+    }
+    match af_ref.filter(|_| had_form) {
         Some(r) => doc.set(r, Object::Dict(af_dict)),
         None => doc.update_dict(root, |d| d.set(b"AcroForm".to_vec(), Object::Dict(af_dict)))?,
     }
     Ok(())
+}
+
+/// Most `/Parent` links climbed from a widget to the top of its field tree.
+const MAX_PARENT_DEPTH: usize = 64;
+
+/// Each widget on the pages, with the top of its field tree (see [`field_top`]), in page order.
+/// A widget whose climb does not reach a top is left out, and so is one in `known` (already
+/// visited), which is not climbed.
+fn widget_roots<V>(doc: &Document, known: &HashMap<ObjRef, V>) -> Vec<(ObjRef, ObjRef)> {
+    let mut out = Vec::new();
+    let mut kids_of = HashMap::new();
+    for page in page_list(doc) {
+        let annots = page.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+        for r in annots.iter().filter_map(Object::as_ref) {
+            let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+            if d.name(b"Subtype") != Some(b"Widget") || !(d.contains(b"FT") || d.contains(b"T") || d.contains(b"Parent")) {
+                continue;
+            }
+            if known.contains_key(&r) {
+                continue;
+            }
+            if let Some(top) = field_top(doc, r, &mut kids_of) {
+                out.push((r, top));
+            }
+        }
+    }
+    out
+}
+
+/// The top of a field tree, climbed from `node` through `/Parent`: the first node with no
+/// `/Parent`. Each link counts only when the parent's `/Kids` lists the node climbed from (the
+/// parent is "the field whose Kids array includes this field", ISO 32000-2 §12.7.4.1, Table 226).
+/// `None` when the climb does not reach a top: a cycle, a link to something that is not a field
+/// dictionary (a page-tree node is not one) or does not list the node, or more than
+/// [`MAX_PARENT_DEPTH`] links.
+///
+/// `kids_of` holds the set of `/Kids` each parent listed when it was first climbed through, so a
+/// parent with many widgets is read once per pass, not once per widget. It is only valid while
+/// the document does not change.
+fn field_top(doc: &Document, node: ObjRef, kids_of: &mut HashMap<ObjRef, HashSet<ObjRef>>) -> Option<ObjRef> {
+    let mut top = node;
+    let mut climbed = HashSet::from([node]);
+    for _ in 0..=MAX_PARENT_DEPTH {
+        let parent = match doc.get(top).as_dict()?.get(b"Parent") {
+            None | Some(Object::Null) => return Some(top),
+            Some(p) => p.as_ref()?,
+        };
+        if !climbed.insert(parent) {
+            return None;
+        }
+        let parent_obj = doc.get(parent);
+        let parent_dict = parent_obj.as_dict()?;
+        // A page-tree node is not a field, even one whose /Kids lists the widget (a malformed
+        // page tree): taking it for one would prune its pages as drawn-away kids.
+        if matches!(parent_dict.name(b"Type"), Some(b"Pages" | b"Page")) {
+            return None;
+        }
+        if let Entry::Vacant(e) = kids_of.entry(parent) {
+            let kids = parent_dict.get(b"Kids").map(|k| doc.resolve(k))?;
+            e.insert(kids.as_array()?.iter().filter_map(Object::as_ref).collect());
+        }
+        if !kids_of.get(&parent).is_some_and(|listed| listed.contains(&top)) {
+            return None;
+        }
+        top = parent;
+    }
+    None
 }
