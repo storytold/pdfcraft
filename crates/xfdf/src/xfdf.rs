@@ -69,9 +69,23 @@ fn portable(o: &Object, depth: usize) -> bool {
     }
 }
 
+/// Whether an annotation's entry `k` travels in `pdfcraft:keys`: PdfCraft's own (`/PC…`), and the
+/// fill's opacity (`/ca`, PDF 2.0), which this writer has no attribute for (`opacity`
+/// is `/CA`). Without it, a copy with a faint fill has an opaque one as soon as it is drawn again.
+fn is_own_key(k: &[u8]) -> bool {
+    k.starts_with(b"PC") || k == b"ca"
+}
+
+/// Whether the entry `k` = `v` may travel: an own key ([`is_own_key`]) whose value means the same
+/// here. `/ca` must be a number from 0 to 1, as the PDF opacity entry requires.
+fn travels(k: &[u8], v: &Object) -> bool {
+    is_own_key(k) && portable(v, 0) && (k != b"ca" || v.as_f64().is_some_and(|n| (0.0..=1.0).contains(&n)))
+}
+
 /// The annotation's own PdfCraft keys (`/PC…`: a Fill & Sign item, a turned comment's box and
-/// angle, …) as one PDF dictionary, for a copy that is what the original was. Values that point
-/// into this document stay behind.
+/// angle, …) and its fill's opacity ([`is_own_key`]) as one PDF dictionary, for a copy that is what
+/// the original was. Values that point into this document stay behind, and a dictionary longer than
+/// import reads (`MAX_OWN_KEYS`) is cut down to the fill's opacity.
 fn own_keys(d: &Dict) -> Option<String> {
     let mut keys = Dict::new();
     // Each value must also write as text: XML can't hold raw bytes.
@@ -80,19 +94,27 @@ fn own_keys(d: &Dict) -> Option<String> {
         pdfcraft_cos::serialize(v, &mut out);
         std::str::from_utf8(&out).is_ok()
     };
-    for (k, v) in d.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0) && writes_as_text(v)) {
+    for (k, v) in d.iter().filter(|(k, v)| travels(k, v) && writes_as_text(v)) {
         keys.set(k.clone(), v.clone());
     }
     if keys.is_empty() {
         return None;
     }
     let mut out = Vec::new();
-    pdfcraft_cos::serialize(&Object::Dict(keys), &mut out);
+    pdfcraft_cos::serialize(&Object::Dict(keys.clone()), &mut out);
+    if out.len() > MAX_OWN_KEYS {
+        // Import would drop all of it: keep what is small and matters for how the copy is drawn.
+        let ca = keys.get(b"ca").cloned()?;
+        let mut only = Dict::new();
+        only.set(b"ca".to_vec(), ca);
+        out.clear();
+        pdfcraft_cos::serialize(&Object::Dict(only), &mut out);
+    }
     String::from_utf8(out).ok()
 }
 
-/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: PdfCraft's keys only, with
-/// values that mean the same here. Anything malformed is skipped.
+/// The `pdfcraft:keys` of an XFDF comment back as dictionary entries: the keys [`is_own_key`]
+/// names only, with values that mean the same here. Anything malformed is skipped.
 fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     let mut keys_text = None;
     for (k, v) in &node.attrs {
@@ -110,7 +132,7 @@ fn read_own_keys(node: &craft_xml::El, ns: &[(String, String)], d: &mut Dict) {
     }
     let Some(text) = keys_text.filter(|t| t.len() <= MAX_OWN_KEYS) else { return };
     let Ok(Object::Dict(keys)) = pdfcraft_cos::Lexer::new(text.as_bytes(), 0).object() else { return };
-    for (k, v) in keys.iter().filter(|(k, v)| k.starts_with(b"PC") && portable(v, 0)) {
+    for (k, v) in keys.iter().filter(|(k, v)| travels(k, v)) {
         if !d.contains(k) {
             d.set(k.clone(), v.clone());
         }
@@ -337,7 +359,7 @@ fn xfdf_annot_children(doc: &Document, out: &mut String, d: &Dict, pi: usize, ap
     if let Some(pd) = d.get(b"Popup").map(|p| doc.resolve(p)).and_then(|p| p.as_dict().cloned()) {
         let r = nums_of(doc, pd.get(b"Rect"));
         if r.len() == 4 {
-            let open = matches!(pd.get(b"Open"), Some(Object::Bool(true)));
+            let open = pd.get(b"Open").is_some_and(|o| matches!(&*doc.resolve(o), Object::Bool(true)));
             let _ = write!(
                 out,
                 "<popup page=\"{pi}\" rect=\"{},{},{},{}\" open=\"{}\"/>",
@@ -694,6 +716,26 @@ pub fn comments_bounds(text: &str) -> Option<[f64; 4]> {
     bounds
 }
 
+/// Each comment's rect in an XFDF text (replies left out, as [`comments_bounds`] leaves them out),
+/// with whether it is NoRotate (`norotate` in its `flags`): such a comment is drawn turned upright
+/// about its upper-left corner on a turned page, so a paste centres where it is drawn, not its
+/// rect (#7684).
+pub fn comment_rects(text: &str) -> Vec<([f64; 4], bool)> {
+    let mut out = Vec::new();
+    with_comment_nodes(text, |node| {
+        if node.attr("inreplyto").is_some() {
+            return;
+        }
+        if let [x0, y0, x1, y1] = node.attr("rect").map(csv).unwrap_or_default().as_slice()
+            && [x0, y0, x1, y1].iter().all(|v| v.is_finite())
+        {
+            let no_rotate = node.attr("flags").is_some_and(|f| f.split(',').any(|f| f.trim().eq_ignore_ascii_case("norotate")));
+            out.push(([x0.min(*x1), y0.min(*y1), x0.max(*x1), y0.max(*y1)], no_rotate));
+        }
+    });
+    out
+}
+
 /// Move an annotation's geometry by (dx, dy) in user space: its rect, quads, vertices, ink,
 /// line ends and callout leader (what a copy placed elsewhere needs).
 fn translate(d: &mut Dict, dx: f64, dy: f64) {
@@ -815,10 +857,24 @@ pub(crate) fn apply_values(doc: &mut Document, values: &[(String, Vec<String>)],
     for (name, vals) in values {
         let Some(f) = by_name.get(name.as_str()).and_then(|&i| all.get(i)) else { continue };
         let first = vals.first().cloned().unwrap_or_default();
+        // Form data names a button by its export value, its `/Opt` entry where the field has one
+        // per button, as export writes it; an on-state name is read only where no export value
+        // matches (Field::state_for_export). With `/Opt [(1) (2)]` and states `/0 /1`, "1" is the
+        // first button, not the state `/1` of the second (ISO 32000-2 Table 230).
+        let button = (!first.is_empty() && first != "Off").then(|| f.state_for_export(&first)).flatten().map(str::to_owned);
         let v = match f.kind {
             FieldKind::Text => FieldValue::Text(first),
-            FieldKind::CheckBox => f.check_box_value(Some(first.as_str())),
-            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then_some(first)),
+            // The check box setter trims a name it is given, so a state with spaces around it is
+            // named by a widget that has it: every kid with that state turns on either way.
+            FieldKind::CheckBox => match button {
+                Some(state) if state.trim() != state => match f.widgets.iter().position(|w| w.on_state.as_deref() == Some(state.as_str())) {
+                    Some(i) => FieldValue::Widget(i),
+                    None => FieldValue::Text(state),
+                },
+                Some(state) => FieldValue::Text(state),
+                None => f.check_box_value(Some(first.as_str())),
+            },
+            FieldKind::Radio => FieldValue::Radio((!first.is_empty() && first != "Off").then(|| button.unwrap_or(first))),
             // XML, CSV and text hold a multi-select list's values in one cell, joined by ", "
             // (as export_data writes them); split it into the field's options unless the whole
             // cell is one option.
@@ -1229,29 +1285,33 @@ pub(crate) fn import_xfdf_with(
         return Err(DataError::Malformed(format!("page {} is not in the document", p + 1)));
     }
     // Comments: parents first, then replies (whose /IRT needs the parent's reference).
-    let mut by_name: HashMap<String, ObjRef> = HashMap::new();
-    let mut later: HashMap<ObjRef, String> = HashMap::new();
-    // Fresh names: every copy gets one from its own position, and `name` → the first copy's,
-    // so replies find their copied parent (a name two source comments share, as other tools
-    // write, still gives two copies).
-    let mut renamed: HashMap<String, String> = HashMap::new();
+    let mut by_name = Named::default();
+    let mut later: HashMap<ObjRef, (ObjRef, Option<usize>, String)> = HashMap::new();
     let root_ns: Vec<(String, String)> = root.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())).collect();
-    if let (Some(prefix), Some(annots)) = (fresh, root.child(craft_xml::Local("annots"))) {
-        for (n, node) in annots.elements().enumerate() {
-            if let Some(nm) = node.attr("name") {
-                renamed.entry(nm.to_string()).or_insert_with(|| format!("{prefix}-{}", n + 1));
-            }
-        }
-    }
     if let Some(annots) = root.child(craft_xml::Local("annots")) {
         let mut annot_ns = root_ns;
         annot_ns.extend(annots.ns_decls().map(|(p, u)| (p.to_string(), u.to_string())));
         for (n, node) in annots.elements().enumerate() {
             let tag = node.local().to_ascii_lowercase();
-            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else { continue };
-            let own_page = node.attr("page").and_then(|p| p.parse::<usize>().ok());
-            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else { continue };
-            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else { continue };
+            let own_page = page_attr(node);
+            // A record that is not placed still holds its name on its page (see `Named::skip`).
+            let skip = |by_name: &mut Named| {
+                if let Some(name) = node.attr("name") {
+                    by_name.skip(own_page, name);
+                }
+            };
+            let Some((subtype, _)) = SUBTYPES.iter().find(|(_, t)| *t == tag) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(page) = target_page.or(own_page).and_then(|p| pages.get(p).copied()) else {
+                skip(&mut by_name);
+                continue;
+            };
+            let Some(mut d) = annot_from_xml(node, &annot_ns, subtype, page) else {
+                skip(&mut by_name);
+                continue;
+            };
             // The appearance the file carries (XFDF 3.0 "appearance"), when it can be read.
             // A redaction mark is always drawn by PdfCraft (see `place`): its appearance is not read.
             if let Some(ap) = node.child(craft_xml::Local("appearance")).filter(|_| *subtype != "Redact") {
@@ -1264,10 +1324,10 @@ pub(crate) fn import_xfdf_with(
                     Err(why) => report.skipped.push(format!("{}: {why}", node.attr("name").unwrap_or(&tag))),
                 }
             }
-            let assigned = fresh.map(|prefix| format!("{prefix}-{}", n + 1));
-            if let Some(name) = &assigned {
-                // A copy under a name of its own (one even where the original had none).
-                d.set(b"NM".to_vec(), PdfString::text(name));
+            if let Some(prefix) = fresh {
+                // A copy under a name of its own (one even where the original had none), from
+                // its position: two source comments sharing a name still give two copies.
+                d.set(b"NM".to_vec(), PdfString::text(&format!("{prefix}-{}", n + 1)));
             }
             if let Some([dx, dy]) = offset {
                 translate(&mut d, dx, dy);
@@ -1275,18 +1335,12 @@ pub(crate) fn import_xfdf_with(
             let r = place(doc, page, d)?;
             // A later same-name record replaces this comment, including its reply relation.
             later.remove(&r);
-            if let Some(name) = assigned.clone().or_else(|| node.attr("name").map(str::to_owned)) {
-                by_name.insert(name, r);
+            // By the name the file gives it, which is what a reply's `inreplyto` holds.
+            if let Some(name) = node.attr("name") {
+                by_name.add(own_page, name, r);
             }
             if let Some(irt) = node.attr("inreplyto") {
-                match (fresh, renamed.get(irt)) {
-                    // The parent is among the copies: the reply follows it.
-                    (Some(_), Some(parent)) => later.insert(r, parent.clone()),
-                    // A copy's parent was not copied: the reply stands alone rather than
-                    // attaching to a same-named comment the document happens to have.
-                    (Some(_), None) => None,
-                    (None, _) => later.insert(r, irt.to_string()),
-                };
+                later.insert(r, (page, own_page, irt.to_string()));
             }
             // A pop-up window.
             if let Some(pop) = node.child(craft_xml::Local("popup"))
@@ -1302,8 +1356,29 @@ pub(crate) fn import_xfdf_with(
             report.comments += 1;
         }
     }
-    for (r, irt) in later {
-        if let Some(parent) = by_name.get(&irt).copied().or_else(|| find_by_name(doc, &irt)) {
+    for (r, (page, own_page, irt)) in later {
+        // A reply may bear its parent's name, and never answers itself.
+        let other = |p: &&ObjRef| **p != r;
+        let here = by_name.on_page(own_page, &irt);
+        let anywhere = by_name.anywhere(&irt);
+        let parent = if fresh.is_some() {
+            // A copy answers a copy: the first of that name on its page, else elsewhere. With
+            // none it stands alone rather than attaching to a comment the document happens to
+            // have, and so it does when its page's parent of that name was not copied: a
+            // comment of that name on another page is not its parent.
+            let first = here.iter().find(other).copied();
+            if first.is_none() && by_name.skipped(own_page, &irt) { None } else { first.or_else(|| anywhere.iter().find(other).copied()) }
+        } else {
+            // The comment of that name on the reply's page, from this file (its last record) or
+            // already there, before one on another page: names repeat across pages.
+            here.iter()
+                .rfind(other)
+                .copied()
+                .or_else(|| find_on_page(doc, page, &irt, Some(r)))
+                .or_else(|| anywhere.iter().rfind(other).copied())
+                .or_else(|| find_other(doc, &irt, Some(r)))
+        };
+        if let Some(parent) = parent {
             doc.update_dict(r, |d| d.set(b"IRT".to_vec(), Object::Ref(parent)))?;
         }
     }
@@ -1320,15 +1395,65 @@ pub(crate) fn import_xfdf_with(
     Ok(report)
 }
 
-pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
-    for p in pdfcraft_model::pages(doc) {
-        for a in p.dict.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default() {
-            if let Some(r) = a.as_ref()
-                && doc.get(r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm)
-            {
-                return Some(r);
-            }
-        }
+/// The comments an import placed, by the name the file gives each, in file order. A name is
+/// unique only among the annotations of its page (`/NM`, ISO 32000-2 Table 166), and some tools
+/// number them from the start on every page, so each is kept by its page as the file gives it,
+/// and by the name alone for a file that leaves pages out.
+#[derive(Default)]
+struct Named {
+    on_page: HashMap<(Option<usize>, String), Vec<ObjRef>>,
+    anywhere: HashMap<String, Vec<ObjRef>>,
+    /// The names of records that were not placed, by page: a parent the import left out.
+    skipped: HashSet<(Option<usize>, String)>,
+}
+
+impl Named {
+    /// A record of this name on this page was not placed, so a reply to it has no parent there.
+    fn skip(&mut self, page: Option<usize>, name: &str) {
+        self.skipped.insert((page, name.to_string()));
     }
-    None
+
+    fn skipped(&self, page: Option<usize>, name: &str) -> bool {
+        self.skipped.contains(&(page, name.to_string()))
+    }
+
+    fn add(&mut self, page: Option<usize>, name: &str, r: ObjRef) {
+        self.on_page.entry((page, name.to_string())).or_default().push(r);
+        self.anywhere.entry(name.to_string()).or_default().push(r);
+    }
+
+    fn on_page(&self, page: Option<usize>, name: &str) -> &[ObjRef] {
+        self.on_page.get(&(page, name.to_string())).map_or(&[], Vec::as_slice)
+    }
+
+    fn anywhere(&self, name: &str) -> &[ObjRef] {
+        self.anywhere.get(name).map_or(&[], Vec::as_slice)
+    }
+}
+
+/// The 0-based page a comment's element names.
+fn page_attr(node: &craft_xml::El) -> Option<usize> {
+    node.attr("page").and_then(|p| p.parse().ok())
+}
+
+/// The first comment named `nm` in the document, whatever its page.
+#[cfg(test)]
+pub(crate) fn find_by_name(doc: &Document, nm: &str) -> Option<ObjRef> {
+    find_other(doc, nm, None)
+}
+
+/// The first comment named `nm` in the document other than `not`, whatever its page.
+pub(crate) fn find_other(doc: &Document, nm: &str, not: Option<ObjRef>) -> Option<ObjRef> {
+    pdfcraft_model::pages(doc).iter().find_map(|p| find_on_page(doc, p.obj, nm, not))
+}
+
+/// The first comment named `nm` on `page` other than `not`.
+pub(crate) fn find_on_page(doc: &Document, page: ObjRef, nm: &str, not: Option<ObjRef>) -> Option<ObjRef> {
+    let page = doc.get(page);
+    let annots = doc.resolve(page.as_dict()?.get(b"Annots")?);
+    annots
+        .as_array()?
+        .iter()
+        .filter_map(Object::as_ref)
+        .find(|r| Some(*r) != not && doc.get(*r).as_dict().and_then(|d| text_of(doc, d, b"NM")).as_deref() == Some(nm))
 }
