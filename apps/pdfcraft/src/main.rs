@@ -486,14 +486,14 @@ fn main() -> eframe::Result {
         choice,
         hardware_first,
         || started.get(),
-        |renderer, hardware_only| {
+        |renderer, adapters| {
             (launch.frame, launch.requires_native_frame) = frame_for(renderer);
-            if renderer != first || hardware_only != hardware_first {
+            if renderer != first || adapters != renderer_ladder::first_adapters(hardware_first) {
                 startup_stage(startup_time, if renderer == eframe::Renderer::Glow { "retrying with OpenGL" } else { "retrying with wgpu" });
             }
             eframe::run_native(
                 app_title(),
-                native_options(launch.integrated(), renderer, hardware_only),
+                native_options(launch.integrated(), renderer, adapters),
                 app_creator(
                     launch.clone(),
                     Rc::clone(&started),
@@ -587,9 +587,9 @@ fn retry_with_gl(choice: RendererChoice, app_started: bool) -> bool {
     choice == RendererChoice::Auto && !app_started
 }
 
-/// The window and renderer settings for one run. `hardware_only` leaves software adapters out of
-/// wgpu's choice (`renderer_ladder`).
-fn native_options(integrated: bool, renderer: eframe::Renderer, hardware_only: bool) -> eframe::NativeOptions {
+/// The window and renderer settings for one run. `allowed` are the adapters wgpu may
+/// choose from (`renderer_ladder`).
+fn native_options(integrated: bool, renderer: eframe::Renderer, allowed: renderer_ladder::Adapters) -> eframe::NativeOptions {
     let mut viewport = egui::ViewportBuilder::default()
         .with_title(app_title())
         .with_inner_size([1440.0, 920.0])
@@ -626,7 +626,7 @@ fn native_options(integrated: bool, renderer: eframe::Renderer, hardware_only: b
     // provider would read every installed face, including proprietary ones, into every UI pass.
     native.system_font_fallback = false;
     if renderer == eframe::Renderer::Wgpu {
-        configure_gpu(&mut native, hardware_only);
+        configure_gpu(&mut native, allowed);
     }
     native
 }
@@ -978,7 +978,7 @@ fn notify_failed_update(app: &mut PdfCraftApp, paths: &craft_update::Paths) {
 ///   is being resized, Windows stretched the window's swap chain, still at the old size, to the
 ///   new one, so the text shimmered and the left panel's width bounced for as long as the drag
 ///   lasted (issue #2738). A visual's last frame is shown at its own size instead.
-fn configure_gpu(native: &mut eframe::NativeOptions, hardware_only: bool) {
+fn configure_gpu(native: &mut eframe::NativeOptions, allowed: renderer_ladder::Adapters) {
     let eframe::egui_wgpu::WgpuSetup::CreateNew(setup) = &mut native.wgpu_options.wgpu_setup else { return };
     // Nothing draws or dispatches indirectly, so wgpu's check of indirect arguments only costs a
     // compute shader when the device is created, one that Metal can't compile on an Intel Iris
@@ -1007,11 +1007,10 @@ fn configure_gpu(native: &mut eframe::NativeOptions, hardware_only: bool) {
         if !displays.is_empty() || compositor.is_some() || cfg!(target_os = "windows") {
             let backend_chosen = explicit_renderer || std::env::var_os("WGPU_BACKEND").is_some();
             setup.native_adapter_selector = Some(std::sync::Arc::new(move |adapters, surface| {
-                let usable: Vec<&eframe::wgpu::Adapter> = adapters
-                    .iter()
-                    .filter(|a| surface.is_none_or(|s| a.is_surface_supported(s)))
-                    .filter(|a| !hardware_only || a.get_info().device_type != eframe::wgpu::DeviceType::Cpu)
-                    .collect();
+                let mut usable: Vec<&eframe::wgpu::Adapter> = adapters.iter().filter(|a| surface.is_none_or(|s| a.is_surface_supported(s))).collect();
+                let software = |a: &eframe::wgpu::Adapter| a.get_info().device_type == eframe::wgpu::DeviceType::Cpu;
+                let any_software = usable.iter().any(|a| software(a));
+                usable.retain(|a| allowed.allows(software(a), any_software));
                 let infos: Vec<(u32, u32, eframe::wgpu::DeviceType, eframe::wgpu::Backend)> = usable
                     .iter()
                     .map(|a| {

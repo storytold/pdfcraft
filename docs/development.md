@@ -223,7 +223,8 @@ driver's shader compilation, and explicit `PDFCRAFT_RENDERER=wgpu` still disable
 `PDFCRAFT_RENDERER` skips it or chooses OpenGL from the start.
 
 On Windows with no `PDFCRAFT_RENDERER`, the order is: wgpu on a hardware adapter only, then
-eframe's OpenGL renderer, then wgpu with software adapters (Windows' WARP) allowed. WARP starts
+eframe's OpenGL renderer, then wgpu on a software adapter (Windows' WARP), or on any
+adapter when there is none. WARP starts
 fine but draws and presents every frame on the processor, so a machine whose GPU has only an
 OpenGL driver is faster on OpenGL; a machine with no GPU at all still ends on WARP. eframe panics
 rather than returns an error when it finds no OpenGL configuration to use (`expect` in

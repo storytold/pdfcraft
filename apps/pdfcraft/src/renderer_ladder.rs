@@ -6,6 +6,28 @@
 use super::{RendererChoice, retry_with_gl};
 use eframe::Renderer::{Glow, Wgpu};
 
+/// Which adapters a wgpu run may choose from.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Adapters {
+    All,
+    /// Without software adapters.
+    Hardware,
+    /// Software adapters alone when there are any, otherwise all. The GPU has already failed by
+    /// then, and one with only OpenGL would be ranked above the software adapter and declined.
+    Software,
+}
+
+impl Adapters {
+    /// Whether an adapter may be chosen, given whether any of them draws in software.
+    pub(crate) fn allows(self, software: bool, any_software: bool) -> bool {
+        match self {
+            Self::All => true,
+            Self::Hardware => !software,
+            Self::Software => software || !any_software,
+        }
+    }
+}
+
 /// Whether the first wgpu run leaves out software adapters (Windows' WARP). They start, but draw
 /// and present the whole window on the processor, so a machine whose GPU has only an OpenGL
 /// driver is faster on native OpenGL. `WGPU_POWER_PREF` hands the choice to wgpu, which this
@@ -19,7 +41,7 @@ pub(crate) fn hardware_first(choice: RendererChoice, windows: bool, power_chosen
 /// - `PDFCRAFT_RENDERER=gl`: OpenGL only. `wgpu`: wgpu only.
 /// - Automatic: wgpu, then native OpenGL when wgpu could not start.
 /// - Automatic and `hardware_first`: wgpu without software adapters, then native OpenGL, then
-///   wgpu with them, when OpenGL could not start either.
+///   wgpu on a software adapter, when OpenGL could not start either.
 ///
 /// A renderer that fails after the app was created is never retried. In the hardware-first order,
 /// a panic while OpenGL starts (eframe expects a matching GL config, and a machine with only
@@ -29,12 +51,12 @@ pub(crate) fn run_ladder(
     choice: RendererChoice,
     hardware_first: bool,
     started: impl Fn() -> bool,
-    mut run: impl FnMut(eframe::Renderer, bool) -> eframe::Result,
+    mut run: impl FnMut(eframe::Renderer, Adapters) -> eframe::Result,
 ) -> eframe::Result {
     if choice == RendererChoice::Gl {
-        return run(Glow, false);
+        return run(Glow, Adapters::All);
     }
-    match run(Wgpu, hardware_first) {
+    match run(Wgpu, first_adapters(hardware_first)) {
         Err(e @ eframe::Error::Wgpu(_)) if retry_with_gl(choice, started()) => {
             if hardware_first {
                 log::warn!(
@@ -49,17 +71,22 @@ pub(crate) fn run_ladder(
         result => return result,
     }
     if !hardware_first {
-        return run(Glow, false);
+        return run(Glow, Adapters::All);
     }
-    let opengl = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(Glow, false)));
+    let opengl = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| run(Glow, Adapters::All)));
     let failure = match opengl {
         Ok(Err(e @ (eframe::Error::Glutin(_) | eframe::Error::NoGlutinConfigs(..) | eframe::Error::OpenGL(_)))) if !started() => e.to_string(),
         Ok(result) => return result,
         Err(payload) if started() => std::panic::resume_unwind(payload),
         Err(payload) => format!("it panicked: {}", panic_message(payload.as_ref())),
     };
-    log::warn!("native OpenGL didn't start: {failure}. Trying wgpu with software adapters allowed.");
-    run(Wgpu, false)
+    log::warn!("native OpenGL didn't start: {failure}. Trying wgpu on a software adapter.");
+    run(Wgpu, Adapters::Software)
+}
+
+/// The adapters of the first wgpu run.
+pub(crate) fn first_adapters(hardware_first: bool) -> Adapters {
+    if hardware_first { Adapters::Hardware } else { Adapters::All }
 }
 
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
@@ -79,21 +106,21 @@ mod tests {
         eframe::Error::OpenGL(eframe::egui_glow::PainterError::from("no config".to_string()))
     }
 
-    /// The (renderer, hardware only) steps tried, given what each renderer does when asked.
+    /// The (renderer, adapters) steps tried, given what each renderer does when asked.
     fn steps(
         choice: RendererChoice,
         hardware_first: bool,
         started: &Cell<bool>,
-        mut answer: impl FnMut(eframe::Renderer, bool) -> eframe::Result,
-    ) -> (Vec<(eframe::Renderer, bool)>, eframe::Result) {
+        mut answer: impl FnMut(eframe::Renderer, Adapters) -> eframe::Result,
+    ) -> (Vec<(eframe::Renderer, Adapters)>, eframe::Result) {
         let tried = RefCell::new(Vec::new());
         let result = run_ladder(
             choice,
             hardware_first,
             || started.get(),
-            |renderer, hardware_only| {
-                tried.borrow_mut().push((renderer, hardware_only));
-                answer(renderer, hardware_only)
+            |renderer, adapters| {
+                tried.borrow_mut().push((renderer, adapters));
+                answer(renderer, adapters)
             },
         );
         (tried.into_inner(), result)
@@ -102,33 +129,39 @@ mod tests {
     #[test]
     fn hardware_wgpu_failing_leads_to_opengl_before_a_software_adapter() {
         let started = Cell::new(false);
-        let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, hardware| if r == Wgpu && hardware { Err(no_wgpu()) } else { Ok(()) });
+        let (tried, result) =
+            steps(
+                RendererChoice::Auto,
+                true,
+                &started,
+                |r, adapters| if r == Wgpu && adapters == Adapters::Hardware { Err(no_wgpu()) } else { Ok(()) },
+            );
         assert!(result.is_ok());
-        assert_eq!(tried, [(Wgpu, true), (Glow, false)]);
+        assert_eq!(tried, [(Wgpu, Adapters::Hardware), (Glow, Adapters::All)]);
     }
 
     #[test]
     fn a_software_adapter_is_the_last_resort() {
         let started = Cell::new(false);
-        let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, hardware| match (r, hardware) {
-            (Wgpu, true) => Err(no_wgpu()),
+        let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, adapters| match (r, adapters) {
+            (Wgpu, Adapters::Hardware) => Err(no_wgpu()),
             (Glow, _) => Err(no_opengl()),
             _ => Ok(()),
         });
         assert!(result.is_ok());
-        assert_eq!(tried, [(Wgpu, true), (Glow, false), (Wgpu, false)]);
+        assert_eq!(tried, [(Wgpu, Adapters::Hardware), (Glow, Adapters::All), (Wgpu, Adapters::Software)]);
     }
 
     #[test]
     fn a_panic_while_opengl_starts_falls_through_to_wgpu_with_software() {
         let started = Cell::new(false);
-        let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, hardware| match (r, hardware) {
-            (Wgpu, true) => Err(no_wgpu()),
+        let (tried, result) = steps(RendererChoice::Auto, true, &started, |r, adapters| match (r, adapters) {
+            (Wgpu, Adapters::Hardware) => Err(no_wgpu()),
             (Glow, _) => panic!("simulated: no matching GL config"),
             _ => Ok(()),
         });
         assert!(result.is_ok(), "{result:?}");
-        assert_eq!(tried.last(), Some(&(Wgpu, false)));
+        assert_eq!(tried.last(), Some(&(Wgpu, Adapters::Software)));
     }
 
     #[test]
@@ -144,10 +177,10 @@ mod tests {
         let started = Cell::new(false);
         let (tried, result) = steps(RendererChoice::Auto, false, &started, |_, _| Err(no_wgpu()));
         assert!(result.is_err());
-        assert_eq!(tried, [(Wgpu, false), (Glow, false)]);
+        assert_eq!(tried, [(Wgpu, Adapters::All), (Glow, Adapters::All)]);
         let (tried, result) = steps(RendererChoice::Auto, false, &started, |r, _| if r == Wgpu { Err(no_wgpu()) } else { Err(no_opengl()) });
         assert!(result.is_err());
-        assert_eq!(tried, [(Wgpu, false), (Glow, false)]);
+        assert_eq!(tried, [(Wgpu, Adapters::All), (Glow, Adapters::All)]);
     }
 
     #[test]
@@ -177,10 +210,10 @@ mod tests {
         let started = Cell::new(false);
         let (tried, result) = steps(RendererChoice::Wgpu, false, &started, |_, _| Err(no_wgpu()));
         assert!(result.is_err());
-        assert_eq!(tried, [(Wgpu, false)]);
+        assert_eq!(tried, [(Wgpu, Adapters::All)]);
         let (tried, result) = steps(RendererChoice::Gl, false, &started, |_, _| Err(no_opengl()));
         assert!(result.is_err());
-        assert_eq!(tried, [(Glow, false)]);
+        assert_eq!(tried, [(Glow, Adapters::All)]);
     }
 
     #[test]
