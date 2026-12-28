@@ -592,7 +592,10 @@ impl PdfCraftApp {
             };
             #[cfg(target_arch = "wasm32")]
             let zone_lost: Option<String> = None;
-            app.session.mark_signed(doc_id, signed, Some(path.to_string_lossy().into_owned())).map_err(|e| e.to_string())?;
+            let old_path = app.session.get(doc_id).and_then(|d| d.path.clone());
+            let new_path = path.to_string_lossy().into_owned();
+            app.session.mark_signed(doc_id, signed, Some(new_path.clone())).map_err(|e| e.to_string())?;
+            app.move_export_folder(old_path.as_deref().map(std::path::Path::new), PathBuf::from(new_path));
             // The signed file holds the applied redactions: the next Save writes in place.
             app.clear_redaction_counts(doc_id);
             // Then its postSign scripts; what they change is a change after signing, to save.
@@ -603,8 +606,10 @@ impl PdfCraftApp {
             #[cfg(target_os = "macos")]
             crate::macos_association::repair(&path);
             app.sign_graphic = choice;
-            if let Some(view) = app.views.iter_mut().find(|v| v.id == doc_id) {
+            for view in app.views.iter_mut().filter(|v| v.id == doc_id) {
                 view.invalidate_content();
+                view.imported_image_baseline = None;
+                view.imported_image_dirty.set(None);
             }
             app.set_right(Some(crate::RightPanel::Signatures));
             match zone_lost {
