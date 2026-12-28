@@ -2007,6 +2007,21 @@ mod formcalc {
     }
 
     #[test]
+    fn iso_time_converts_offsets_before_comparing_clocks() {
+        let millis = |s: &str| calc(&format!(r#"IsoTime2Num("{s}")"#));
+        let utc = millis("23:45:12.250Z");
+        assert_ne!(utc, "0");
+        for local in ["2024-02-29T01:15:12.250+01:30", "T004512,250+01", "194512.25-0400"] {
+            assert_eq!(millis(local), utc, "{local}");
+        }
+        assert_eq!(millis("23:59-00:30"), millis("00:29Z"));
+        assert_eq!(millis("20240229T06+01"), millis("05:00:00Z"));
+        for invalid in ["2023-02-29T12Z", "14:80:01", "08:00+25", "07:31:20Zjunk", "18:30+01:60", "16:00:00..5", "12:01:02:03"] {
+            assert_eq!(millis(invalid), "0", "{invalid}");
+        }
+    }
+
+    #[test]
     fn date_and_time_builtins_keep_null_distinct_from_omitted_arguments() {
         for script in [
             "Date2Num(total)",

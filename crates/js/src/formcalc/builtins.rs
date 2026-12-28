@@ -472,7 +472,8 @@ impl Interp<'_> {
                 let s = (ms / 1000.0) as u64;
                 Val::Str(format!("{:02}:{:02}:{:02}", (s / 3600) % 24, (s / 60) % 60, s % 60))
             }
-            "time2num" | "isotime2num" => {
+            "isotime2num" => Val::Num(string(0).as_deref().and_then(super::dates::iso_time_millis).unwrap_or(0) as f64),
+            "time2num" => {
                 let s = string(0).unwrap_or_default();
                 // ISO 8601 allows a leading "T", a trailing "Z" and fractional seconds.
                 let t = s.trim();

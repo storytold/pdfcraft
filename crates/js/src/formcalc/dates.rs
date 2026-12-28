@@ -183,7 +183,7 @@ fn parse_picture(text: &str, picture: &str, whole_final_year: bool) -> Option<(i
 pub(super) fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
     let text = text.trim();
     let date = match text.split_once('T') {
-        Some((date, time)) if is_iso_time(time) => date,
+        Some((date, time)) if iso_clock(time).is_some() => date,
         Some(_) => return None,
         None => text,
     };
@@ -202,27 +202,59 @@ pub(super) fn parse_iso_date(text: &str) -> Option<(i64, u32, u32)> {
     parse_date(date, picture)
 }
 
-/// Whether `text` is an ISO 8601 time of day: `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`, then
-/// an optional fraction of a second and an optional `Z` or `±hh[[:]mm]` zone.
-fn is_iso_time(text: &str) -> bool {
+/// The clock part of an ISO time or date-time. Keep the written calendar
+/// date in IsoDate2Num even if applying the offset here crosses midnight.
+fn iso_clock(text: &str) -> Option<chrono::NaiveTime> {
+    use chrono::{FixedOffset, NaiveTime, TimeDelta, Timelike};
     let (time, zone) = text.find(['Z', 'z', '+', '-']).map_or((text, ""), |i| text.split_at(i));
-    let zone_ok = if zone.is_empty() {
-        true
-    } else if let Some(offset) = zone.strip_prefix(['+', '-']) {
-        time_fields(offset).is_some_and(|f| f.len() <= 2 && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), 0).is_some())
+    let offset = if zone.is_empty() || zone.eq_ignore_ascii_case("z") {
+        FixedOffset::east_opt(0)?
     } else {
-        zone.eq_ignore_ascii_case("z")
+        let f = time_fields(zone.strip_prefix(['+', '-'])?)?;
+        if f.len() > 2 {
+            return None;
+        }
+        let seconds = NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), 0)?.num_seconds_from_midnight() as i32;
+        if zone.starts_with('-') { FixedOffset::west_opt(seconds)? } else { FixedOffset::east_opt(seconds)? }
     };
     let (clock, fraction) = time.split_once(['.', ',']).map_or((time, None), |(c, f)| (c, Some(f)));
-    let fraction_ok = fraction.is_none_or(|f| !f.is_empty() && f.bytes().all(|b| b.is_ascii_digit()));
-    let clock_ok = time_fields(clock).is_some_and(|f| {
-        // IsoDate2Num only keeps the date. Allow leap-second notation at any local
-        // minute without rolling the date forward or consulting a leap-second table.
-        let second = f.get(2).copied().unwrap_or(0);
-        let checked_second = if second == 60 { 59 } else { second };
-        (fraction.is_none() || f.len() == 3) && chrono::NaiveTime::from_hms_opt(f[0], f.get(1).copied().unwrap_or(0), checked_second).is_some()
-    });
-    zone_ok && fraction_ok && clock_ok
+    let fields = time_fields(clock)?;
+    let millis = if let Some(digits) = fraction {
+        if fields.len() != 3 || digits.is_empty() || !digits.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        // Preserve the existing rounding to the nearest millisecond. Only
+        // four digits are needed, however long the supplied fraction is.
+        let mut digits = digits.bytes().map(|b| i64::from(b - b'0'));
+        let mut next = || digits.next().unwrap_or(0);
+        100 * next() + 10 * next() + next() + i64::from(next() >= 5)
+    } else {
+        0
+    };
+    // Accept second 60 at any minute as IsoDate2Num does, without a
+    // historical leap-second table. Let chrono handle the day boundary.
+    let second = fields.get(2).copied().unwrap_or(0);
+    let leap = second == 60;
+    let clock = NaiveTime::from_hms_opt(fields[0], fields.get(1).copied().unwrap_or(0), if leap { 59 } else { second })?;
+    Some(clock - offset + TimeDelta::milliseconds(millis + if leap { 1000 } else { 0 }))
+}
+
+/// IsoTime2Num accepts a leading T or an ISO calendar date and T. Keep
+/// the same zero-based millisecond origin as Time2Num and Num2Time.
+pub(super) fn iso_time_millis(text: &str) -> Option<i64> {
+    let s = text.trim();
+    let time = match s.split_once(['T', 't']) {
+        Some(("", time)) => time,
+        Some((date, time)) => {
+            if date.trim() != date {
+                return None;
+            }
+            parse_iso_date(date)?;
+            time
+        }
+        None => s,
+    };
+    Some(iso_clock(time)?.signed_duration_since(chrono::NaiveTime::MIN).num_milliseconds())
 }
 
 /// The one to three two-digit fields of `hh`, `hhmm`, `hhmmss`, `hh:mm` or `hh:mm:ss`.
