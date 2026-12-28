@@ -1589,7 +1589,7 @@ fn draw_stamp(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawing) -
     Some(form(rect, c.as_bytes(), res))
 }
 
-/// The oval or circle (`shape`) around a text box whose whole box is `full`: its background
+/// The frame (`shape`) around a text box whose whole box is `full`: its background
 /// and border go into `c`; returns the text box inside it.
 #[allow(clippy::too_many_arguments)]
 fn shaped_border(
@@ -1616,6 +1616,7 @@ fn shaped_border(
     let h = bw / 2.0;
     let [x0, y0, x1, y1] = [full[0] + h, full[1] + h, full[2] - h, full[3] - h];
     let path = match shape {
+        crate::BorderShape::Rounded => symbols::rounded_rectangle(x0, y0, x1, y1),
         crate::BorderShape::Circle => {
             let (cx, cy, r) = ((x0 + x1) / 2.0, (y0 + y1) / 2.0, (x1 - x0).min(y1 - y0) / 2.0);
             ellipse(cx - r, cy - r, cx + r, cy + r)
@@ -1737,7 +1738,7 @@ fn draw_free_text(context: &AppearanceContext<'_>, mut drawing: AppearanceDrawin
     let pad = 2.0 + bw;
     let width = (rect[2] - rect[0] - 2.0 * pad).max(1.0);
     // In an oval or a circle the lines are centred in the text box, up and down too.
-    let round = shape != crate::BorderShape::Rectangle;
+    let round = shape.surrounds_text_box();
     let q = if round { 1 } else { d.int(b"Q").unwrap_or(0) };
     // The text at its own opacity, where it has one.
     if parts.text != parts.fill {

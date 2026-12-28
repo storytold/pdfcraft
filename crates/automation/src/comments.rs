@@ -972,10 +972,12 @@ impl Automation {
     }
 }
 
-/// `border_shape`: `rectangle`, `oval` or `circle`.
+/// `border_shape`: `rectangle`, `rounded`, `oval` or `circle`.
 fn border_shape(a: &Args) -> Result<Option<BorderShape>> {
     a.opt_str("border_shape")?
-        .map(|s| BorderShape::parse(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown border_shape {s:?}: rectangle, oval or circle"))))
+        .map(|s| {
+            BorderShape::parse(s).ok_or_else(|| ToolError::InvalidArgs(format!("unknown border_shape {s:?}: rectangle, rounded, oval or circle")))
+        })
         .transpose()
 }
 

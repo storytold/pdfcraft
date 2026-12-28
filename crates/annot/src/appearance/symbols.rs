@@ -397,6 +397,23 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     form(rect, &out, res)
 }
 
+/// A closed path for both the fill and the stroke, with a quarter circle at each corner.
+pub(super) fn rounded_rectangle(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
+    let r = crate::BorderShape::Rounded.corner_radius((x1 - x0).min(y1 - y0));
+    let inset = r * (1.0 - 0.552_284_75);
+    let mut path = format!("{} {} m\n", n(x0 + r), n(y0));
+    for [x, y, a, b, c, d, e, f] in [
+        [x1 - r, y0, x1 - inset, y0, x1, y0 + inset, x1, y0 + r],
+        [x1, y1 - r, x1, y1 - inset, x1 - inset, y1, x1 - r, y1],
+        [x0 + r, y1, x0 + inset, y1, x0, y1 - inset, x0, y1 - r],
+        [x0, y0 + r, x0, y0 + inset, x0 + inset, y0, x0 + r, y0],
+    ] {
+        path.push_str(&format!("{} {} l\n{} {} {} {} {} {} c\n", n(x), n(y), n(a), n(b), n(c), n(d), n(e), n(f)));
+    }
+    path.push_str("h\n");
+    path
+}
+
 /// An ellipse inscribed in a rectangle, as four Bézier arcs.
 pub(super) fn ellipse(x0: f64, y0: f64, x1: f64, y1: f64) -> String {
     let k = 0.552_284_75;

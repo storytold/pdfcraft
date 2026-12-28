@@ -2986,7 +2986,7 @@ fn statuses_set_on_a_reply_chain_on_that_reply_through_tools() {
 
 /// Typed text and text boxes take an oval or a circle for their border through the tools;
 /// comment_list reports it (a rectangle is not reported). Only typed text, dates and text boxes
-/// have one, and only the three shapes.
+/// have one.
 #[test]
 fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
     let dir = workdir("border-shape");
@@ -2997,14 +2997,26 @@ fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
         "fill_sign_add",
         json!({ "doc": doc, "page": 1, "type": "text", "at": [20, 40], "text": "12", "border": 1, "border_shape": "circle" }),
     );
+    let original_bounds = [10.0, 200.0, 190.0, 240.0];
     ok(
         &mut a,
         "comment_add",
-        json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [10, 200, 190, 240], "contents": "Hello", "width": 1, "border_shape": "Oval" }),
+        json!({ "doc": doc, "page": 1, "type": "textbox", "rect": original_bounds, "contents": "Hello", "width": 1, "border_shape": "Oval" }),
     );
     let list = |a: &mut Automation| ok(a, "comment_list", json!({ "doc": doc, "page": 1 }))["comments"].as_array().unwrap().clone();
     let shapes: Vec<Value> = list(&mut a).iter().map(|c| c["border_shape"].clone()).collect();
     assert_eq!(shapes, [json!("circle"), json!("oval")]);
+    // Rounding corners removes the oval's extra space. The new border stays inside the
+    // original text box even when the user makes the line thicker.
+    let boxed = list(&mut a)[1].clone();
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": boxed["index"], "border_shape": "rounded" }));
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": boxed["index"], "width": 3 }));
+    let rounded = list(&mut a)[1].clone();
+    assert_eq!(rounded["border_shape"], "rounded");
+    let bounds: [f64; 4] = serde_json::from_value(rounded["rect"].clone()).unwrap();
+    for (got, original) in bounds.into_iter().zip(original_bounds) {
+        assert!((got - original).abs() < 0.01, "{rounded}");
+    }
     let typed = list(&mut a)[0].clone();
     // Snug around "12": the box no wider than the text needs, the circle as wide as that box.
     let r: Vec<f64> = typed["rect"].as_array().unwrap().iter().map(|v| v.as_f64().unwrap()).collect();
