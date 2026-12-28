@@ -196,10 +196,13 @@ fn click_tab(h: &mut Harness<'static, PdfCraftApp>, c: &ControlClient, label: &s
 }
 
 /// Scrolls the open drop-down list with the mouse wheel until the option `label` is shown, as a
-/// user does: the list lays out only the rows in view, so an option further down has no widget yet.
+/// user does: the list lays out only the rows in view, so an option out of view has no widget yet.
+/// The list opens scrolled to the picked option, so the option sought may be above it (English is
+/// the second row, above 日本語): the wheel goes down first, then back up past the start.
 fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
     use egui::accesskit::Role;
-    for _ in 0..40 {
+    for step in 0..80 {
+        let dy = if step < 40 { -60.0 } else { 60.0 };
         let shown = h.query_all_by_role_and_label(Role::ListBoxOption, label).next().map(|option| option.scroll_to_me()).is_some();
         if shown {
             h.run_steps(3);
@@ -209,7 +212,7 @@ fn scroll_list_to(h: &mut Harness<'static, PdfCraftApp>, label: &str) {
         h.event(egui::Event::PointerMoved(list.center()));
         h.event(egui::Event::MouseWheel {
             unit: egui::MouseWheelUnit::Point,
-            delta: egui::vec2(0.0, -60.0),
+            delta: egui::vec2(0.0, dy),
             phase: egui::TouchPhase::Move,
             modifiers: egui::Modifiers::NONE,
             source: egui::MouseWheelSource::Unknown,
@@ -630,7 +633,13 @@ impl CanvasPosition {
     fn top(&self, h: &Harness<'static, PdfCraftApp>) -> f32 {
         match self.grid {
             Some((columns, row_pitch)) => {
-                let (page, top) = Self::grid_cells(h).into_iter().next().expect("a rendered grid cell");
+                let cells = Self::grid_cells(h);
+                // AccessKit bounds are clamped into the clip a node shows under, so a first row scrolled partly out
+                // of view reports the clip's top edge, not its own. A later rendered row is inside the view: measure
+                // from it and count back its rows.
+                let first_top = cells.iter().map(|(_, top)| *top).fold(f32::INFINITY, f32::min);
+                let (page, top) =
+                    cells.iter().copied().find(|(_, top)| *top > first_top + 1.0).or_else(|| cells.first().copied()).expect("a rendered grid cell");
                 top - ((page - 1) / columns) as f32 * row_pitch
             }
             None => h.state().views[0].page_screen_rect(0).expect("the zoomed viewer page remains visible").top(),
@@ -1261,6 +1270,20 @@ fn cover_page_command_needs_two_page_view() {
 }
 
 #[test]
+fn watermark_text_accepts_only_strings_over_the_control_channel() {
+    let (mut h, c) = harness();
+    ok(&mut h, &c, "ui.command", json!({ "id": "edit.watermark" }));
+    let set = |value| json!({ "dialog": "top", "field": "wm.text", "value": value });
+    ok(&mut h, &c, "ui.dialog.set", set(json!("DRAFT\nFINAL")));
+    let err = call(&mut h, &c, "ui.dialog.set", set(json!(42))).unwrap_err();
+    assert!(err.contains("wm.text"), "{err}");
+    ok(&mut h, &c, "ui.dialog.confirm", json!({ "dialog": "top" }));
+    h.run_steps(3);
+    let app = h.state();
+    assert_eq!(app.session.get(app.views[0].id).unwrap().marks(), [pdfcraft_engine::MarkKind::Watermark]);
+}
+
+#[test]
 fn commands_keys_and_typing() {
     let (mut h, c) = harness();
     let list = ok(&mut h, &c, "ui.commands", json!({}));
@@ -1492,6 +1515,73 @@ fn measurement_tools_draw_live_calibrate_save_and_export() {
 }
 
 #[test]
+fn saved_measurements_leave_room_for_the_scrollable_csv_export() {
+    use pdfcraft_engine::{
+        Style,
+        measure::{Kind, NewMeasurement, Scale},
+    };
+    let dir = std::env::temp_dir().join(format!("pdfcraft-measure-panel-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let csv = dir.join("visible.csv");
+    let files = Arc::new(ScriptedFiles::answering([Picked::Paths(vec![csv.clone()])]));
+    let (mut h, _) = harness_with_files(1, files.clone());
+    let ctx = h.ctx.clone();
+    for (label, y) in [("First segment", 40.0), ("Second segment", 80.0)] {
+        let edit = pdfcraft_engine::Edit::AddMeasurement(NewMeasurement {
+            page: 0,
+            kind: Kind::Distance,
+            points: vec![[20.0, y], [80.0, y]],
+            scale: Scale::default(),
+            style: Style::default(),
+            label: label.into(),
+            author: String::new(),
+        });
+        assert!(h.state_mut().apply_edit(&ctx, edit));
+    }
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    assert!(h.execute("measure.scale"));
+    h.run_steps(5);
+    let list = h.get_by_label("Saved measurements").rect();
+    let first = h.get_by_label_contains("First segment").rect();
+    let second = h.get_by_label_contains("Second segment").rect();
+    assert!(
+        list.bottom() <= second.bottom() + second.height() && list.top() >= first.top() - first.height(),
+        "the list should fit its rows: {list:?}, {first:?}, {second:?}"
+    );
+    let export = h.get_by_label("Export measurements as CSV").rect();
+    assert!(
+        export.top() >= second.bottom() && export.is_positive() && h.ctx.content_rect().contains_rect(export),
+        "the export follows the measurements and fits: {export:?}"
+    );
+
+    // At a larger interface scale and in a shorter window, the whole panel can scroll.
+    h.set_size(egui::vec2(1250.0, 650.0));
+    h.set_option("ui-scale", "150").unwrap();
+    h.run_steps(5);
+    let scroll_area = h.get_by_label("Snap to drawing").rect().intersect(h.ctx.content_rect());
+    assert!(scroll_area.is_positive());
+    let export_visible = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_by_label("Export measurements as CSV").is_some_and(|node| {
+            let rect = node.rect();
+            rect.height() >= export.height() - 0.5 && h.ctx.content_rect().contains_rect(rect)
+        })
+    };
+    for _ in 0..15 {
+        if export_visible(&h) {
+            break;
+        }
+        wheel_over(&mut h, scroll_area, -180.0);
+    }
+    assert!(export_visible(&h), "the export can be scrolled fully into view");
+    h.get_by_label("Export measurements as CSV").click();
+    h.run_steps(4);
+    let written = files.file(&csv).or_else(|| std::fs::read(&csv).ok()).expect("the visible button exports the CSV");
+    let text = String::from_utf8(written).unwrap();
+    assert!(text.contains("First segment") && text.contains("Second segment"));
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn a_1_to_50_scale_in_millimetres_measures_a_10_mm_line_as_500_mm() {
     // #2752: a plan drawn at 1:50 is "1 mm = 50 mm". The page side of the scale was fixed in
     // points, so this stored 1 pt = 50 mm, 72 / 25.4 = 2.835 times too big.
@@ -1584,6 +1674,35 @@ fn a_plan_scale_picked_or_typed_applies_at_once() {
     ok(&mut h, &c, "ui.command", json!({"id":"edit.undo"}));
     h.run_steps(2);
     assert_ne!(read(&h), before);
+}
+
+#[test]
+fn plan_ratios_keep_the_selected_millimetres_and_page_length() {
+    use pdfcraft_engine::measure::PageUnit;
+    let (mut h, c) = harness_pages(1);
+    let doc = h.state().views[0].id;
+    ok(&mut h, &c, "ui.command", json!({"id":"measure.scale"}));
+    h.run_steps(3);
+    let m = &mut h.state_mut().views[0].session.measure;
+    m.unit = "mm".into();
+    m.page_unit = Some(PageUnit::Cm);
+    m.drawing_points = 2.0;
+    h.run_steps(2);
+    let scale = |h: &Harness<'static, PdfCraftApp>| h.state().session.get(doc).unwrap().measurement_scale(0, [20.0, 20.0]).unwrap();
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Common scales").click();
+    h.run_steps(2);
+    h.get_by_label("1:50").click_accesskit();
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 1000 mm");
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").click();
+    h.run_steps(1);
+    h.state_mut().views[0].session.measure.ratio_text.clear();
+    h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Drawing scale").type_text("1:1");
+    h.run_steps(2);
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    assert_eq!(scale(&h).ratio, "2 cm = 20 mm");
+    assert_eq!(h.state().views[0].session.measure.ratio_text, "1:1");
 }
 
 /// The dock's state, as `ui.panel` reports it when it is asked to change nothing.
@@ -2157,4 +2276,85 @@ fn format_text_size_field_keeps_room_for_its_value() {
     assert!(size.width() >= 64.0, "the size field is {} wide: {size:?}", size.width());
     let align = h.get_by_label_contains("Alignment").rect();
     assert!(align.max.x <= 330.0, "the alignment menu stays inside the pane: {align:?}");
+}
+
+#[test]
+fn one_control_escape_closes_a_focused_find_query() {
+    let (mut h, c) = harness();
+    h.set_option("quick", "crop").unwrap();
+    h.run_steps(2);
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop);
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    assert!(h.ctx.text_edit_focused(), "Find owns keyboard focus");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(4);
+    assert!(
+        h.state().views[0].find.is_none(),
+        "one delivered Escape closes Find; query left: {:?}",
+        h.state().views[0].find.as_ref().map(|f| &f.query)
+    );
+    assert_eq!(h.state().quick_tool, pdfcraft_ui_egui::QuickTool::Crop, "closing Find must not also leave the active tool for Select");
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_none());
+}
+
+/// Clearing Find by editing is not the Escape that closes it.
+#[test]
+fn find_query_can_be_deleted_without_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    ok(&mut h, &c, "ui.key", json!({"key": "A", "modifiers": {"command": true}}));
+    ok(&mut h, &c, "ui.key", json!({"key": "Backspace"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some(""));
+    assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Find text").is_some());
+}
+
+/// The options menu owns its Escape; its opener's typed query is not cancelled.
+#[test]
+fn find_options_escape_keeps_the_typed_query_and_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.get_by_label("Find options").click();
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_some(), "the actual Find options menu opened");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.query_by_label("Case-sensitive").is_none(), "Escape dismissed the options menu");
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+}
+
+/// A synthetic IME preedit exercises composition routing, not any OS input method.
+#[test]
+fn find_escape_cancels_composition_before_closing_the_bar() {
+    let (mut h, c) = harness();
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    ok(&mut h, &c, "ui.type", json!({"text": "hello"}));
+    h.run_steps(3);
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: "ka".to_owned(), active_range_chars: Some(0..2) }));
+    h.run_steps(3);
+    assert!(
+        h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("helloka")),
+        "the focused field shows its composition"
+    );
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    // While composing the IME owns Escape; its native integration reports the cancelled
+    // preedit separately. Supply that report rather than treating ui.key as an OS IME.
+    h.event(egui::Event::Ime(egui::ImeEvent::Preedit { text: String::new(), active_range_chars: None }));
+    h.run_steps(3);
+    assert!(h.get_all_by_role(egui::accesskit::Role::TextInput).any(|n| n.value().as_deref() == Some("hello")), "only the preedit was cancelled");
+    ok(&mut h, &c, "ui.key", json!({"key": "Escape"}));
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none(), "the next Escape closes Find");
 }

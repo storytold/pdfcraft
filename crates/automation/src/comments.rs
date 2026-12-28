@@ -82,6 +82,13 @@ pub(crate) fn rect_to_user(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
+/// A new comment's font size, requested in displayed points, held to the 1–400 pt the tool takes
+/// and converted to user units with the page's `/UserUnit` (ISO 32000-2 §7.7.3.3), the scale the
+/// engine checks sizes against. A size that isn't a positive number takes `default` points.
+fn size_to_user(unit: f64, points: Option<f64>, default: f64) -> f64 {
+    points.filter(|p| p.is_finite() && *p > 0.0).map_or(default, |p| p.clamp(1.0, 400.0)) / unit
+}
+
 /// The engine's `at` for a note or attachment icon whose top-left corner *as displayed* is the
 /// view point (x, y): the upper-left corner (`[x0, y1]`) of its `/Rect`. Notes and attachments
 /// are NoRotate, so on a turned page the icon is drawn upright with its top-left at that corner
@@ -95,7 +102,23 @@ fn icon_anchor(p: &PageInfo, x: f64, y: f64) -> [f64; 2] {
 pub(crate) fn rect_to_view(p: &PageInfo, r: [f32; 4]) -> [f32; 4] {
     let (a, b) = (p.user_to_view(r[0], r[1]), p.user_to_view(r[2], r[3]));
     let round = |v: f32| (v * 100.0).round() / 100.0;
-    [round(a[0].min(b[0])), round(a[1].min(b[1])), round(a[0].max(b[0])), round(a[1].max(b[1]))]
+    // Even an edge that fits in user space can overflow after /UserUnit or rounding (#9975).
+    // Fall back to that side of the displayed page, without crossing a finite off-page edge.
+    let span = |a: f32, b: f32, end: f32| {
+        let (lo, hi) = (round(a.min(b)), round(a.max(b)));
+        match (lo.is_finite(), hi.is_finite()) {
+            (true, true) => (lo, hi),
+            (false, true) => (0.0_f32.min(hi), hi),
+            (true, false) => (lo, end.max(lo)),
+            // Both edges past the same side of the page stay on that side.
+            (false, false) if lo == f32::INFINITY => (end, end),
+            (false, false) if hi == f32::NEG_INFINITY => (0.0, 0.0),
+            (false, false) => (0.0, end),
+        }
+    };
+    let (left, right) = span(a[0], b[0], p.width);
+    let (top, bottom) = span(a[1], b[1], p.height);
+    [left, top, right, bottom]
 }
 
 impl Args<'_> {
@@ -335,6 +358,7 @@ impl Automation {
     pub(crate) fn comment_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages[page].clone();
+        let unit = self.doc(a)?.page_user_unit(page);
         let kind = a.str("type")?;
         let endings = line_endings(a)?;
         if endings.is_some() && !matches!(kind, "line" | "arrow" | "polyline" | "callout") {
@@ -385,7 +409,7 @@ impl Automation {
                 "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
                 "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
                 "textbox" => {
-                    let font_size = a.opt_num("font_size")?.unwrap_or(12.0);
+                    let font_size = size_to_user(unit, a.opt_num("font_size")?, 12.0);
                     Shape::TextBox { rect: rect_to_user(&info, a.need::<4>("rect", "a text box")?), font_size }
                 }
                 "line" | "arrow" => {
@@ -450,7 +474,7 @@ impl Automation {
                         rect,
                         knee,
                         point,
-                        font_size: a.opt_num("font_size")?.unwrap_or(10.0),
+                        font_size: size_to_user(unit, a.opt_num("font_size")?, 10.0),
                         ending: match endings.as_deref() {
                             None => LineEnding::OpenArrow,
                             Some([ending]) => *ending,
@@ -803,7 +827,7 @@ impl Automation {
             if !(1.0..=400.0).contains(&size) {
                 return Err(ToolError::InvalidArgs("font_size must be 1–400 pt".into()));
             }
-            edits.push(Edit::FontSizeAnnotation { page, index, size });
+            edits.push(Edit::FontSizeAnnotation { page, index, size: size / self.doc(a)?.page_user_unit(page) });
         }
         if let Some(r) = a.nums::<4>("rect")? {
             // The rectangle as comment_list reports it: where the comment is drawn.
@@ -878,8 +902,13 @@ impl Automation {
             Some([x, y]) => {
                 let info = self.doc(a)?.info.pages.get(page).cloned().ok_or_else(|| failed(format!("no page {}", page + 1)))?;
                 let [cx, cy] = to_user(&info, x, y);
-                let b =
-                    pdfcraft_engine::comments_bounds(&xfdf).ok_or_else(|| ToolError::InvalidArgs("xfdf: no comment with a rect to place".into()))?;
+                // The box the copies are drawn in on this page: a NoRotate note (a sticky note)
+                // turned upright about its upper-left corner on a turned page, as it shows (#7684).
+                let b = pdfcraft_engine::comment_rects(&xfdf)
+                    .into_iter()
+                    .map(|(r, no_rotate)| if no_rotate { pdfcraft_render::upright_rect(r, info.rotation) } else { r })
+                    .reduce(|a, r| [a[0].min(r[0]), a[1].min(r[1]), a[2].max(r[2]), a[3].max(r[3])])
+                    .ok_or_else(|| ToolError::InvalidArgs("xfdf: no comment with a rect to place".into()))?;
                 Some([cx - (b[0] + b[2]) / 2.0, cy - (b[1] + b[3]) / 2.0])
             }
             None => None,
@@ -960,5 +989,18 @@ mod tests {
         assert_eq!(parse_color("black").unwrap(), [0.0, 0.0, 0.0]);
         assert!(parse_color("#12").is_err() && parse_color("chartreuse").is_err());
         assert_eq!(hex([1.0, 0.5, 0.0]), "#FF8000");
+    }
+
+    #[test]
+    fn a_rect_wholly_past_one_side_stays_on_that_side() {
+        let page = PageInfo { width: 612.0, height: 792.0, label: "1".into(), crop: [0.0, 0.0, 612.0, 792.0], rotation: 0 };
+        let beyond = rect_to_view(&page, [4e36, 0.0, 5e36, 10.0]);
+        assert_eq!([beyond[0], beyond[2]], [612.0, 612.0]);
+        assert!(beyond.iter().all(|v| v.is_finite()));
+        let before = rect_to_view(&page, [-5e36, 0.0, -4e36, 10.0]);
+        assert_eq!([before[0], before[2]], [0.0, 0.0]);
+        assert!(before.iter().all(|v| v.is_finite()));
+        let across = rect_to_view(&page, [-5e36, 0.0, 5e36, 10.0]);
+        assert_eq!([across[0], across[2]], [0.0, 612.0]);
     }
 }

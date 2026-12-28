@@ -360,6 +360,30 @@ fn watermark_and_background_dialogs() {
 }
 
 #[test]
+fn multiline_watermark_keeps_dialog_controls_visible() {
+    let mut h = harness();
+    assert!(h.execute("edit.watermark"));
+    h.steps(2);
+    let text = "DRAFT\n".repeat(49) + "FINAL";
+    type_into(&mut h, WATERMARK_TEXT, &text);
+    h.key_press(egui::Key::Enter);
+    h.steps(2);
+    let text = text + "\n";
+    assert_eq!(fields(&h, MarkKind::Watermark).text("wm.text"), Some(text.as_str()));
+
+    let dialog = h.get_by_role_and_label(egui::accesskit::Role::Dialog, "Add Watermark");
+    let viewport = h.ctx.viewport_rect();
+    for label in ["Horizontal offset from centre", "OK", "Cancel"] {
+        let rect = dialog.get_by_label(label).rect();
+        assert!(viewport.contains_rect(rect), "{label} is outside the viewport: {rect:?}");
+    }
+    dialog.get_by_label("OK").click();
+    h.steps(3);
+    assert!(!is_open(&h));
+    assert_eq!(marks(&h), [MarkKind::Watermark]);
+}
+
+#[test]
 fn backgrounds_and_watermarks_from_a_file() {
     let files = Arc::new(craft::host::ScriptedFiles::answering([craft::host::Picked::Contents(vec![("letterhead.pdf".into(), FIXTURE.to_vec())])]));
     let mut h = harness_with_files(FIXTURE.to_vec(), files);
@@ -1066,5 +1090,6 @@ fn a_picture_behind_the_page_is_covered_where_the_page_paints() {
     let (page, ()) = wait_for(&mut h, "the picture behind the page", |h, page| is_red(shown_at(h, on_page(page, 40.0, 320.0))).then_some(()));
     let blue = shown_at(&h, on_page(page, 150.0, 200.0));
     assert!(blue.b() > 200 && blue.r() < 60 && blue.g() < 60, "the blue box stays blue over the picture: {blue:?}");
+    assert_eq!(shown_at(&h, on_page(page, 150.0, 380.0)), egui::Color32::WHITE, "above the picture, white paper");
     assert_eq!(shown_at(&h, on_page(page, 150.0, 20.0)), egui::Color32::WHITE, "below the picture, white paper");
 }

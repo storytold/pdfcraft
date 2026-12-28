@@ -17,6 +17,19 @@ use crate::{DocId, Edit, EditError, Markup, NewAnnotation, NoteIcon, Session, Sh
 /// (the Word and PowerPoint writers keep at most 512 MiB of them as well).
 pub const MAX_EXPORT_IMAGE_BYTES: usize = 512 << 20;
 
+/// One page of a visual compare ([`Session::compare_visual_pages`]).
+#[derive(Clone, Debug, PartialEq)]
+pub struct VisualPage {
+    /// 0-based page.
+    pub page: usize,
+    /// Where the newer page looks different, as user-space boxes in the newer document.
+    pub regions: Vec<[f64; 4]>,
+    /// How alike the two renderings look ([`pdfcraft_compare::structural_similarity`]): 1 for
+    /// the same picture, lower the more they differ. `None` when the page was not compared: a
+    /// render failed or the two pages render at different sizes.
+    pub similarity: Option<f64>,
+}
+
 /// Acrobat's compare colours: replaced blue, inserted green, deleted red.
 pub fn colour(kind: Kind) -> crate::Rgb {
     match kind {
@@ -83,8 +96,17 @@ fn find_run(words: &[pdfcraft_compare::Word], text: &str, from: usize, page: usi
 
 impl crate::Document {
     /// Standards ▸ Verify PDF/A: the rules the document breaks for `level`.
-    pub fn pdfa_verify(&self, level: pdfcraft_preflight::Level) -> Vec<pdfcraft_preflight::Issue> {
-        self.editor.as_ref().map(|e| pdfcraft_preflight::verify(&e.cos, level)).unwrap_or_default()
+    ///
+    /// The checks read the object graph. A document whose objects could not be read (opened
+    /// read-only) was not checked, so it is an error rather than an empty list: no problems found
+    /// must not be said of a file nobody looked at (ISO 19005-2 clause 6 rules are about the file's
+    /// objects).
+    pub fn pdfa_verify(&self, level: pdfcraft_preflight::Level) -> Result<Vec<pdfcraft_preflight::Issue>, EditError> {
+        let editor = self.editor.as_ref().ok_or_else(|| {
+            let why = self.read_only_reason.as_deref().unwrap_or("its structure could not be read");
+            EditError::Invalid(format!("the document's objects could not be read ({why}), so it was not checked for {}", level.label()))
+        })?;
+        Ok(pdfcraft_preflight::verify(&editor.cos, level))
     }
 
     /// The standards the document declares (Standards panel).
@@ -165,6 +187,18 @@ impl Session {
     /// [`Session::compare_visual`] of the 0-based `pages` only (every shared page when
     /// empty): pages not selected are skipped before any of them is rendered.
     pub fn compare_visual_on_pages(&self, old: DocId, new: DocId, dpi: f32, pages: &[usize]) -> Result<Vec<(usize, [f64; 4])>, EditError> {
+        let pages = self.visual_pages(old, new, dpi, pages, false)?;
+        Ok(pages.into_iter().flat_map(|p| p.regions.into_iter().map(move |r| (p.page, r))).collect())
+    }
+
+    /// [`Session::compare_visual_on_pages`] page by page, with each page's structural
+    /// similarity: one entry for every selected page both documents have, in order.
+    pub fn compare_visual_pages(&self, old: DocId, new: DocId, dpi: f32, pages: &[usize]) -> Result<Vec<VisualPage>, EditError> {
+        self.visual_pages(old, new, dpi, pages, true)
+    }
+
+    /// The visual compare, scoring each page's similarity only when `score` is set.
+    fn visual_pages(&self, old: DocId, new: DocId, dpi: f32, pages: &[usize], score: bool) -> Result<Vec<VisualPage>, EditError> {
         let a = self.get(old).ok_or(EditError::NoDocument)?;
         let b = self.get(new).ok_or(EditError::NoDocument)?;
         let renderer = |d: &crate::Document| {
@@ -182,15 +216,18 @@ impl Session {
             }
             let req = pdfcraft_render::RenderRequest { page, scale, ..Default::default() };
             let (x, y) = (ra.render(req), rb.render(req));
-            if x.error.is_some() || y.error.is_some() {
-                continue;
+            let mut entry = VisualPage { page, regions: Vec::new(), similarity: None };
+            if x.error.is_none() && y.error.is_none() {
+                let (x, y) = ((&x.rgba[..], x.width, x.height), (&y.rgba[..], y.width, y.height));
+                entry.similarity = if score { pdfcraft_compare::structural_similarity(x, y) } else { None };
+                let s = y.1 as f32 / info.width.max(1e-3);
+                for r in pdfcraft_compare::visual_regions(y, x, 24) {
+                    let p = info.view_to_user(r[0] as f32 / s, r[1] as f32 / s);
+                    let q = info.view_to_user(r[2] as f32 / s, r[3] as f32 / s);
+                    entry.regions.push([p[0].min(q[0]) as f64, p[1].min(q[1]) as f64, p[0].max(q[0]) as f64, p[1].max(q[1]) as f64]);
+                }
             }
-            let s = y.width as f32 / info.width.max(1e-3);
-            for r in pdfcraft_compare::visual_regions((&y.rgba, y.width, y.height), (&x.rgba, x.width, x.height), 24) {
-                let p = info.view_to_user(r[0] as f32 / s, r[1] as f32 / s);
-                let q = info.view_to_user(r[2] as f32 / s, r[3] as f32 / s);
-                out.push((page, [p[0].min(q[0]) as f64, p[1].min(q[1]) as f64, p[0].max(q[0]) as f64, p[1].max(q[1]) as f64]));
-            }
+            out.push(entry);
         }
         Ok(out)
     }
@@ -461,6 +498,7 @@ impl crate::Document {
         let mut truncated = Vec::new();
         // Each image object is encoded once and shared by every place that draws it.
         let mut encoded: HashMap<ObjRef, PreparedImage> = HashMap::new();
+        let mut masks = pdfcraft_create::Masks::default();
         let mut image_bytes = image_budget;
         let pages = self
             .info
@@ -492,7 +530,8 @@ impl crate::Document {
                             rect: visible_rect(b.rect),
                             size: b.size * unit,
                             bold,
-                            italic,
+                            // Or as reading tells it: by the face's name or italic angle, or letters its matrix leans.
+                            italic: b.italic || italic,
                             color: b.color,
                             rotation: b.rotation - f64::from(info.rotation),
                         }
@@ -506,8 +545,8 @@ impl crate::Document {
                         let object = im.object?;
                         let prepared = encoded.entry(object).or_insert_with(|| {
                             let refused = image_work.refused();
-                            let (ext, bytes) =
-                                pdfcraft_create::image_file_within(cos, object, &mut *image_work).map_err(|_| image_work.refused() > refused)?;
+                            let (ext, bytes) = pdfcraft_create::image_file_reusing(cos, object, &mut *image_work, &mut masks)
+                                .map_err(|_| image_work.refused() > refused)?;
                             image_bytes = image_bytes.checked_sub(bytes.len()).ok_or(true)?;
                             Ok((if ext == "jpg" { "jpg" } else { "png" }, Arc::from(bytes)))
                         });

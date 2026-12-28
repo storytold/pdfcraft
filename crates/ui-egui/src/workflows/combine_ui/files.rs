@@ -412,6 +412,13 @@ pub(crate) enum RowAction {
         revision: u64,
         gap: usize,
     },
+    /// Whole file cards dropped inside an expanded file, moving the selected entries together
+    /// in list order, if the list still has the revision that the gap was calculated from.
+    MoveFilesToPage {
+        file: u64,
+        revision: u64,
+        gap: usize,
+    },
     /// One page's trash (`Some`), or the selected pages: out of the list.
     RemovePages(Option<(u64, usize)>),
     /// A grid card (and the rest of the selection, if it is selected) dropped at `gap`
