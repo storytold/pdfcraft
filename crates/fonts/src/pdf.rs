@@ -1769,7 +1769,7 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
 }
 
 /// `bfchar`/`bfrange` entries of a ToUnicode CMap, at most [`MAX_CMAP_ENTRIES`] mappings of them.
-/// Whether all of them were read.
+/// Whether all of them were read, and as they are: a damaged one is skipped, and a text that is too long is cut.
 fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
     parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES)
 }
@@ -1777,6 +1777,8 @@ fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
 /// [`parse_to_unicode`] with `budget` explicit entries, so tests can use a small one.
 fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) -> bool {
     let mut seq = 0u32;
+    let mut whole = true;
+    let fits = |text: &[u8]| text.len() <= MAX_DESTINATION_UNITS * 2;
     let mut toks = Lexer::new(data);
     'scan: while let Some(t) = toks.next() {
         match t {
@@ -1784,16 +1786,23 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                 while let Some([c, u]) = entry(&mut toks, b"endbfchar") {
                     if let (Tok::Hex(Some(c)), Tok::Hex(Some(u))) = (c, u) {
                         let added = add_explicit(out, &mut budget, &mut seq, be(&c), utf16(&u));
+                        whole &= added && fits(&u);
                         if !added {
                             break 'scan;
                         }
+                    } else {
+                        whole = false;
                     }
                 }
             }
             Tok::Word(b"beginbfrange") => {
                 while let Some([lo, hi, dst]) = entry(&mut toks, b"endbfrange") {
-                    let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else { break };
+                    let (Tok::Hex(Some(lo)), Tok::Hex(Some(hi))) = (lo, hi) else {
+                        whole = false;
+                        break;
+                    };
                     let (lo, hi) = (be(&lo), be(&hi));
+                    whole &= hi >= lo;
                     match dst {
                         // One destination per code, from `lo` up to `hi`.
                         Tok::Open => {
@@ -1809,12 +1818,13 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                                     Tok::Close => break,
                                     Tok::Hex(Some(u)) => {
                                         let added = add_explicit(out, &mut budget, &mut seq, c, utf16(&u));
+                                        whole &= added && fits(&u);
                                         if !added {
                                             break 'scan;
                                         }
                                     }
                                     // A bad entry still stands for its code.
-                                    _ => {}
+                                    _ => whole = false,
                                 }
                                 code = c.checked_add(1).filter(|c| *c <= hi);
                             }
@@ -1825,11 +1835,12 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
                             } else {
                                 add_range(out, &mut budget, &mut seq, lo, hi, code_units(&u).into_boxed_slice())
                             };
+                            whole &= added && fits(&u);
                             if !added {
                                 break 'scan;
                             }
                         }
-                        _ => {}
+                        _ => whole = false,
                     }
                 }
             }
@@ -1839,13 +1850,12 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
-    // Reading stops at the first entry the budget can't pay, and none costs more than two.
-    budget >= 2
+    whole
 }
 
 /// A simple font's ToUnicode CMap `data`, written again without the codes in `drop`; `None` when
 /// it maps none of them, maps a code that isn't in `shown`, one past 255 included (a gap in it would
-/// then point the dropped ones out), has more entries than are read, or builds on another map
+/// then point the dropped ones out), has an entry that is damaged or more of them than are read, or builds on another map
 /// (`usecmap`) that this one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
