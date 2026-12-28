@@ -98,6 +98,16 @@ fn walk(doc: &Document) -> Result<Vec<(ObjRef, Dict)>, OrganizeError> {
     Ok(pages)
 }
 
+/// Destination lookup only needs the page identities. A large inherited
+/// resource must not make a reachable page appear to be missing.
+fn destination_pages(doc: &Document) -> impl Iterator<Item = ObjRef> + '_ {
+    pages_root(doc).into_iter().flat_map(move |root| {
+        let mut pages = PageWalk::new(doc, root);
+        pages.identities_only = true;
+        pages.map(|(r, _)| r)
+    })
+}
+
 /// For each of `INHERITABLE`, the nearest node that sets it, shared rather than copied.
 type Owners = [Option<std::sync::Arc<Object>>; 4];
 
@@ -113,6 +123,7 @@ struct PageWalk<'a> {
     /// Shared next slots allow a nested reference to finish an active array with
     /// its own inherited attributes, without scanning any slot twice.
     kids_scanned: std::collections::HashMap<ObjRef, usize>,
+    identities_only: bool,
     /// Weight left for copying inherited values into the leaves' attributes.
     budget: usize,
     /// Set when the walk gave up before the end of the tree.
@@ -127,6 +138,7 @@ impl<'a> PageWalk<'a> {
             seen: Default::default(),
             pending: vec![(top, 0, Default::default(), None)],
             kids_scanned: Default::default(),
+            identities_only: false,
             budget: pdfcraft_model::MAX_INHERITED_COPIES,
             truncated: false,
         }
@@ -169,6 +181,9 @@ impl Iterator for PageWalk<'_> {
                     self.pending.push((self.doc.resolve(kids), 0, owners, kids.as_ref()));
                 }
             } else {
+                if self.identities_only {
+                    return Some((node, Dict::new()));
+                }
                 let mut attrs = Dict::new();
                 for (k, owner) in INHERITABLE.iter().zip(&owners) {
                     if let Some(v) = owner.as_ref().and_then(|o| o.as_dict()).and_then(|o| o.get(k)) {
@@ -730,6 +745,15 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     if targets.len() != src_pages.len() || targets.is_empty() {
         return Err(OrganizeError::Invalid(format!("{} pages can't replace {}", src_pages.len(), targets.len())));
     }
+    // The combined tree, including temporary pages, may exceed the walk
+    // budget even if both original trees fit. Commit only after cleanup.
+    let mut staged = doc.clone();
+    replace_pages_in(&mut staged, targets, src, src_pages, n)?;
+    *doc = staged;
+    Ok(())
+}
+
+fn replace_pages_in(doc: &mut Document, targets: &[usize], src: &Document, src_pages: &[usize], n: usize) -> Result<(), OrganizeError> {
     let imported = import::import_pages_for_content(doc, src, src_pages, n)?;
     let all = walk(doc)?;
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];

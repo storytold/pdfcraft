@@ -73,6 +73,7 @@ struct RenameWalk {
     seen: HashSet<ObjRef>,
     reserved: HashSet<String>,
     next: HashMap<String, u32>,
+    renamed: HashMap<ObjRef, String>,
 }
 
 /// How deep a field tree is followed: as deep as the form reader reads (`pdfcraft-forms`), so a
@@ -112,6 +113,7 @@ fn plan_renames_under(
                 n = n.saturating_add(1);
             }
             walk.next.insert(fqn.clone(), n.saturating_add(1));
+            walk.renamed.insert(node, variant.clone());
             planned.push((node, variant.clone(), fqn, candidate.clone()));
             taken.insert(candidate);
             name = variant;
@@ -122,7 +124,10 @@ fn plan_renames_under(
     let prefix = qualified_optional(prefix, &name);
     let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        let Some(prefix) = child_prefix(doc, &walk.roots, node, kid, &prefix) else { continue };
+        if depth >= FIELD_DEPTH || walk.seen.contains(&kid) {
+            continue;
+        }
+        let Some(prefix) = child_prefix(doc, &walk.roots, node, kid, &prefix, Some(&walk.renamed)) else { continue };
         plan_renames_under(doc, kid, &prefix, taken, walk, depth + 1, planned);
     }
 }
@@ -183,7 +188,14 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
 
 // Mirror the form reader: listing a separate root in /Kids does not
 // make it a child in the absence of the corresponding /Parent.
-fn child_prefix<'a>(doc: &Document, roots: &HashSet<ObjRef>, parent: ObjRef, kid: ObjRef, prefix: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+fn child_prefix<'a>(
+    doc: &Document,
+    roots: &HashSet<ObjRef>,
+    parent: ObjRef,
+    kid: ObjRef,
+    prefix: &'a str,
+    renamed: Option<&HashMap<ObjRef, String>>,
+) -> Option<std::borrow::Cow<'a, str>> {
     let mut current = doc.get(kid).as_dict().and_then(|d| d.reference(b"Parent"));
     if current == Some(parent) {
         return Some(prefix.into());
@@ -200,7 +212,11 @@ fn child_prefix<'a>(doc: &Document, roots: &HashSet<ObjRef>, parent: ObjRef, kid
         }
         let owner = doc.resolve(&Object::Ref(r));
         let Some(d) = owner.as_dict() else { break };
-        if let Some(name) = d.get(b"T").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())) {
+        // The plan is applied only after this traversal. A mismatched
+        // parent can already have a new partial name in that plan.
+        if let Some(name) = renamed.and_then(|names| names.get(&r)) {
+            parts.push(name.clone());
+        } else if let Some(name) = d.get(b"T").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())) {
             parts.push(name);
         }
         current = d.reference(b"Parent").filter(|p| doc.get(*p).as_dict().is_some());
@@ -230,7 +246,10 @@ fn collect_names(
     }
     let kids = d.get(b"Kids").map(|k| dst.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        if let Some(prefix) = child_prefix(dst, roots, node, kid, &prefix) {
+        if depth >= FIELD_DEPTH || seen.contains(&kid) {
+            continue;
+        }
+        if let Some(prefix) = child_prefix(dst, roots, node, kid, &prefix, None) {
             collect_names(dst, kid, &prefix, seen, depth + 1, out, roots);
         }
     }
@@ -634,5 +653,23 @@ mod tests {
             "<< /Type /Annot /Subtype /Widget /FT /Tx /T (orphan) /Rect [0 0 10 10] >>",
         ]);
         assert_eq!(field_name_conflicts(&dst, &src), [("orphan".to_string(), "orphan-1".to_string())]);
+    }
+
+    #[test]
+    fn a_child_named_through_an_unlisted_parent_uses_its_renamed_ancestor() {
+        let doc = build(&[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 100 100] >>",
+            "<< /Type /Page /Parent 2 0 R >>",
+            "<< /T (a) /Kids [6 0 R 6 0 R 7 0 R] >>",
+            "<< /Parent 4 0 R >>",
+            "<< /T (b) /Parent 5 0 R >>",
+            "<< /T (b) /Parent 4 0 R >>",
+        ]);
+        let plan = plan_renames(&doc, &[ObjRef::new(4, 0)], &mut HashSet::from(["a".to_owned()]));
+        assert_eq!(plan.len(), 2);
+        assert_eq!(plan[0].3, "a-1");
+        assert_eq!(plan[1].0, ObjRef::new(7, 0));
+        assert_eq!(plan[1].3, "a-1.b-1");
     }
 }

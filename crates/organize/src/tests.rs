@@ -5749,4 +5749,10 @@ fn a_kids_array_shared_by_many_nodes_is_walked_once_and_a_cut_walk_is_an_error()
     cut.budget = 0;
     assert_eq!(cut.by_ref().count(), 0);
     assert!(cut.truncated, "a walk over the inherited-copy budget reports it");
+
+    let mut identities = PageWalk::new(&doc, pages_root(&doc).unwrap());
+    identities.budget = 0;
+    identities.identities_only = true;
+    assert_eq!(identities.by_ref().count(), 1);
+    assert!(!identities.truncated);
 }
