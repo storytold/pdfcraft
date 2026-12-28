@@ -296,6 +296,7 @@ impl PdfCraftApp {
             session: Session::new(),
             status_captions_lang: None,
             views: Vec::new(),
+            pages_panel_pass: 0,
             closed_tabs: Vec::new(),
             tab_groups: Vec::new(),
             next_group_id: 1,
@@ -424,6 +425,8 @@ impl PdfCraftApp {
             launch_layout: None,
             #[cfg(not(target_arch = "wasm32"))]
             launch_display_target: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            launch_groups: Vec::new(),
             picks: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             save_flow: Default::default(),
@@ -485,6 +488,7 @@ impl PdfCraftApp {
             a11y_skipped: Default::default(),
             os_key_store_ids: false,
             cert_viewer: None,
+            props_fonts: Default::default(),
             space_audit: Default::default(),
             space_audit_of: None,
             space_audit_pending: Default::default(),
@@ -526,6 +530,7 @@ impl PdfCraftApp {
             window_menu_bar: Default::default(),
             window_title: String::new(),
             page_title: String::new(),
+            auto_ocr_steps: Vec::new(),
             control: None,
             #[cfg(not(target_arch = "wasm32"))]
             control_server: None,
@@ -562,6 +567,7 @@ impl PdfCraftApp {
             redact_search_open: false,
             hidden_draft: None,
             print_draft: PrintDraft::default(),
+            print_preview_pictures: Vec::new(),
             text_style: content_ui::default_style(),
             text_font_page: None,
             edit_more: false,
