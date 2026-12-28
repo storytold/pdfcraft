@@ -98,17 +98,25 @@ fn a_list_of_more_than_the_shown_characters_is_left_alone() {
     }
 }
 
-/// A map that builds on another through its dictionary's `/UseCMap` is left as it is, the link
-/// to its base included: only the widths go.
+/// A map that can't be written again in full is left as it is: one that builds on another through its
+/// dictionary's `/UseCMap`, and one that is damaged after a part that can be read. Only the widths go.
 #[test]
-fn a_map_built_on_another_is_left_as_it_is() {
-    let mut doc = shows_z("");
-    let dict: pdfcraft_cos::Dict = [(b"UseCMap".to_vec(), Object::name("Base"))].into_iter().collect();
-    doc.set(ObjRef::new(7, 0), pdfcraft_cos::Stream::flate(dict, MAP.as_bytes()));
-    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
-    assert_eq!(qzk(&lists(&doc).0)[0], 0.0, "Q's width");
-    let font = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
-    assert_eq!(font.get(b"ToUnicode").and_then(Object::as_ref), Some(ObjRef::new(7, 0)), "the map");
+fn a_map_that_cannot_be_written_again_is_left_as_it_is() {
+    let entry = |key: &str, name: &str| -> pdfcraft_cos::Dict { [(key.as_bytes().to_vec(), Object::name(name))].into_iter().collect() };
+    // A stored block with the map, then a block of a type that doesn't exist.
+    let len = MAP.len() as u16;
+    let damaged = [&[0x78, 1, 0][..], &len.to_le_bytes(), &(!len).to_le_bytes(), MAP.as_bytes(), &[7]].concat();
+    for (case, map) in [
+        ("built on another", pdfcraft_cos::Stream::flate(entry("UseCMap", "Base"), MAP.as_bytes())),
+        ("damaged", pdfcraft_cos::Stream::from_raw(entry("Filter", "FlateDecode"), damaged)),
+    ] {
+        let mut doc = shows_z("");
+        doc.set(ObjRef::new(7, 0), map);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(qzk(&lists(&doc).0)[0], 0.0, "Q's width, {case}");
+        let font = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
+        assert_eq!(font.get(b"ToUnicode").and_then(Object::as_ref), Some(ObjRef::new(7, 0)), "the map, {case}");
+    }
 }
 
 /// Page 2 still shows Q, through a form whose `/Subtype` is given by reference: Q stays.

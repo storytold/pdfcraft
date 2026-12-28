@@ -14,7 +14,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 use pdfcraft_fonts::pdf::to_unicode_without;
 
 mod composite;
@@ -57,9 +57,15 @@ fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
 /// One built on another (`/UseCMap`) can't be written again without its base: it stays.
 fn map_without(doc: &Document, map: &Object, bytes: usize, shown: &HashSet<u32>, gone: &HashSet<u32>) -> Option<Vec<u8>> {
     match &*doc.resolve(map) {
-        Object::Stream(s) if !s.dict.contains(b"UseCMap") => to_unicode_without(&doc.with_direct_parms(s).decoded().ok()?, bytes, shown, gone),
+        Object::Stream(s) if !s.dict.contains(b"UseCMap") => to_unicode_without(&undamaged(doc, s)?, bytes, shown, gone),
         _ => None,
     }
+}
+
+/// The decoded data of `stream`; `None` when it is damaged: written back, what can be read of it would
+/// lose the rest.
+fn undamaged(doc: &Document, stream: &Stream) -> Option<Vec<u8>> {
+    DecodeBudget::page().decode_strict(doc, stream).ok()
 }
 
 /// A simple font loses `gone` from its `/ToUnicode` map (written as a new object, since another
