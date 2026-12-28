@@ -111,15 +111,19 @@ pub(crate) fn run(
             vetoed.extend(unit.iter().copied());
         }
     }
-    for r in vetoed {
-        done.remove(&r);
-    }
+    // By number: a damaged file's references can reach one stream under two generations.
+    let vetoed: BTreeSet<u32> = vetoed.iter().map(|r| r.num).collect();
+    let mut written: BTreeSet<u32> = BTreeSet::new();
     for (r, (outcome, _)) in done {
+        if vetoed.contains(&r.num) || written.contains(&r.num) {
+            continue;
+        }
         if let Outcome::Compacted(s, c) = outcome {
             // Both generations a damaged file's references may use reach the new stream.
             if doc.set_existing(r, Object::Stream(s)).is_err() {
                 continue;
             }
+            written.insert(r.num);
             report.content_streams = report.content_streams.saturating_add(1);
             report.content_ops_removed = report.content_ops_removed.saturating_add(c.ops_removed);
             report.content_bytes_before = report.content_bytes_before.saturating_add(c.bytes_before);
@@ -198,16 +202,20 @@ fn pieces(doc: &Document, unit: Unit, vetoed: &mut BTreeSet<ObjRef>) -> Result<V
         Unit::Page(p) => p,
     };
     let mut refs = |items: &[Object]| {
-        let listed = items.iter().filter_map(Object::as_ref);
         // A piece that is itself a reference or an array is not read: what it leads to is kept.
-        let nested = items.len() > MAX_PIECES || listed.clone().any(|r| matches!(&*doc.get(r), Object::Ref(_) | Object::Array(_)));
+        let nested = items.len() > MAX_PIECES
+            || items.iter().any(|item| match item {
+                Object::Array(_) => true,
+                Object::Ref(r) => matches!(&*doc.get(*r), Object::Ref(_) | Object::Array(_)),
+                _ => false,
+            });
         if nested {
-            for r in listed {
+            for r in listed(items) {
                 follow(doc, r, vetoed);
             }
             Err(())
         } else {
-            Ok(listed.collect())
+            Ok(items.iter().filter_map(Object::as_ref).collect())
         }
     };
     let page = doc.get(page);
@@ -240,10 +248,26 @@ fn follow(doc: &Document, r: ObjRef, named: &mut BTreeSet<ObjRef>) {
         }
         match &*doc.get(at) {
             Object::Ref(next) => todo.push(*next),
-            Object::Array(items) => todo.extend(items.iter().filter_map(Object::as_ref)),
+            Object::Array(items) => todo.extend(listed(items)),
             _ => {}
         }
     }
+}
+
+/// The references in `items` and in the arrays written directly inside it, however deep.
+fn listed(items: &[Object]) -> Vec<ObjRef> {
+    let mut refs = Vec::new();
+    let mut todo = vec![items];
+    while let Some(items) = todo.pop() {
+        for item in items {
+            match item {
+                Object::Ref(r) => refs.push(*r),
+                Object::Array(inner) => todo.push(inner),
+                _ => {}
+            }
+        }
+    }
+    refs
 }
 
 /// `s` compacted, if that is certain to draw the same and is smaller as the later passes store

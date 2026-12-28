@@ -6295,6 +6295,75 @@ fn a_chain_inside_a_contents_array_keeps_its_stream_as_it_is() {
     }
 }
 
+/// A page whose `/Contents` array holds another array written directly inside it is not read, and
+/// the stream listed in the inner array is left as it is, however deep.
+#[test]
+fn an_array_written_inside_a_contents_array_keeps_its_stream_as_it_is() {
+    for depth in [1, 2, 20] {
+        let mut doc = Document::new_empty();
+        let shared = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"\n0 0 m\n   1 1 l   S   q Q  ".to_vec())));
+        let mut list = Object::Ref(shared);
+        for _ in 0..=depth {
+            list = Object::Array(vec![list]);
+        }
+        let nested = page(&mut doc, &[], "");
+        doc.update_dict(nested, |d| d.set(b"Contents".to_vec(), list)).unwrap();
+        let reader = page(&mut doc, &[], "");
+        doc.update_dict(reader, |d| d.set(b"Contents".to_vec(), Object::Ref(shared))).unwrap();
+        let r = optimize(&mut doc, &Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() }).unwrap();
+        assert_eq!(r.content_streams, 0, "{depth} deep: {r:?}");
+        assert_eq!(&stream(&doc, shared).raw[..], b"\n0 0 m\n   1 1 l   S   q Q  ", "{depth} deep");
+    }
+}
+
+/// A file whose cross-reference table gives object 5 generation 1 while its header says 0, so
+/// `5 0 R` and `5 1 R` are one stream. `contents` are the pages' `/Contents`; object 6 is a piece
+/// that ends in the middle of an operator.
+fn one_content_stream_under_two_generations(contents: [&str; 2]) -> Document {
+    let piece = |content: &str| format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len());
+    let pg = |c: &str| format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 100 100] /Resources << >> /Contents {c} >>");
+    let objects = [
+        "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_string(),
+        pg(contents[0]),
+        pg(contents[1]),
+        piece("  1 0 0 1 0 0 cm   0 0 m   5 5 l   S  "),
+        piece("0 0 m 9 9 l S 2"),
+    ];
+    let mut bytes = b"%PDF-1.7\n".to_vec();
+    let mut table = format!("xref\n0 {}\n0000000000 65535 f \n", objects.len() + 1);
+    for (num, object) in (1..).zip(&objects) {
+        table.push_str(&format!("{:010} {:05} n \n", bytes.len(), u8::from(num == 5)));
+        bytes.extend(format!("{num} 0 obj\n{object}\nendobj\n").as_bytes());
+    }
+    let start = bytes.len();
+    bytes.extend(table.as_bytes());
+    bytes.extend(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{start}\n%%EOF\n", objects.len() + 1).as_bytes());
+    let doc = Document::open(Arc::new(bytes)).unwrap();
+    for generation in [0, 1] {
+        assert!(matches!(&*doc.get(ObjRef { num: 5, generation }), Object::Stream(_)), "5 {generation} R finds the stream");
+    }
+    doc
+}
+
+/// A piece one page needs as written is left as it is, also when the page that reads it alone
+/// refers to it with another generation. With no such page it is compacted, and counted once.
+#[test]
+fn a_shared_piece_named_with_another_generation_is_left_as_it_is() {
+    let settings = Settings { optimize_content: true, flate_unencoded: false, ..Settings::default() };
+    for (contents, compacted) in
+        [(["[6 0 R 5 0 R]", "5 1 R"], 0), (["[6 0 R 5 1 R]", "5 0 R"], 0), (["[[5 0 R]]", "5 1 R"], 0), (["5 0 R", "5 1 R"], 1)]
+    {
+        let mut doc = one_content_stream_under_two_generations(contents);
+        let r = optimize(&mut doc, &settings).unwrap();
+        assert_eq!(r.content_streams, compacted, "{contents:?}: {r:?}");
+        for generation in [0, 1] {
+            let raw = stream(&doc, ObjRef { num: 5, generation }).raw;
+            assert_eq!(raw[..] == b"  1 0 0 1 0 0 cm   0 0 m   5 5 l   S  "[..], compacted == 0, "{contents:?}, 5 {generation} R");
+        }
+    }
+}
+
 /// Two pages that can both be read: one lists a piece after another that ends mid-operator, the
 /// other lists that piece alone. The piece is left as it is, or the first page would read differently.
 #[test]
