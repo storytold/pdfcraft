@@ -7,7 +7,7 @@ use pdfcraft_ui_egui::PdfCraftApp;
 
 use crate::support::AppHarness as _;
 
-const NOTICE: &str = "PdfCraft can't show 3D models yet";
+const NOTICE: &str = "Click with the Select tool to show it";
 
 /// One 300×400 pt page whose only content is a PRC model in `rect` (PDF user space), its poster blank.
 fn model_pdf(rect: [i32; 4]) -> Vec<u8> {

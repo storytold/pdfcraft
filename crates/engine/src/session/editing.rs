@@ -1265,7 +1265,7 @@ mod reindex_tests {
     }
 
     fn listed(rect: [f32; 4]) -> Annot3d {
-        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None }
+        Annot3d { page: 0, index: 1, rect, format: Format3d::Prc, view: None, activates_itself: false }
     }
 
     #[test]

@@ -285,3 +285,79 @@ fn a_vertex_too_far_to_measure_gives_an_infinite_reach_not_a_near_one() {
     assert_eq!(reach(&meshes, &bounds), f64::INFINITY);
     assert!(Orbit::named(NamedView::Front, true, Upright::default()).camera(&bounds, reach(&meshes, &bounds), 1.0).is_err());
 }
+
+/// Where `camera` shows `p`: right and up from the picture's centre, in half picture heights.
+fn shows(camera: &Camera, p: Vec3) -> [f64; 2] {
+    let [right, up, forward] = camera.basis().unwrap();
+    let v = sub(p, camera.eye);
+    let half = match camera.projection {
+        Projection::Orthographic { height } => height / 2.0,
+        Projection::Perspective { fov_y } => dot(v, forward) * half_fov(fov_y).tan(),
+    };
+    [dot(v, right) / half, dot(v, up) / half]
+}
+
+/// A saved view: level, tilted, along an axis, in either projection and with a field of view of its own.
+fn saved_views() -> Vec<Camera> {
+    let level = unit([-1.0, 1.0, -1.0]);
+    let up_of = |dir: Vec3, up: Vec3| unit(cross(cross(dir, up), dir));
+    let tilted = unit([0.3, 1.0, 0.8]);
+    [(level, up_of(level, [0.0, 0.0, 1.0])), (level, up_of(level, tilted)), ([0.0, 0.0, -1.0], [0.0, 1.0, 0.0])]
+        .into_iter()
+        .flat_map(|(dir, up)| {
+            [Projection::Perspective { fov_y: 47.0 }, Projection::Orthographic { height: 3.0 }].map(|projection| {
+                let target = [0.3, -0.2, 0.1];
+                Camera { eye: sub(target, scale(dir, 6.0)), target, up, projection }
+            })
+        })
+        .collect()
+}
+
+#[test]
+fn an_orbit_from_a_saved_view_shows_exactly_that_view_and_turns_about_the_point() {
+    let (bounds, about) = (cube(), [0.5, 0.25, -0.5]);
+    for camera in saved_views() {
+        let mut orbit = Orbit::from_camera(&camera, about).unwrap();
+        let first = orbit.camera(&bounds, 2.0, 1.4).unwrap();
+        for p in [[1.0, 1.0, 1.0], [-1.0, 1.0, -1.0], [1.0, -1.0, 0.0], about] {
+            let (a, b) = (shows(&camera, p), shows(&first, p));
+            assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "{camera:?}: {p:?} at {a:?}, then {b:?}");
+        }
+        orbit.turn(0.4, 0.2);
+        let turned = orbit.camera(&bounds, 2.0, 1.4).unwrap();
+        let (a, b) = (shows(&camera, about), shows(&turned, about));
+        assert!((a[0] - b[0]).abs() < 1e-9 && (a[1] - b[1]).abs() < 1e-9, "the point turned about stays: {a:?}, {b:?}");
+        assert!(shows(&camera, [1.0; 3]) != shows(&turned, [1.0; 3]), "the rest turns");
+    }
+}
+
+#[test]
+fn a_level_saved_view_turns_about_the_model_axis_that_is_up() {
+    let level = saved_views()[0];
+    assert!(parallel(Orbit::from_camera(&level, [0.0; 3]).unwrap().axes.up, [0.0, 0.0, 1.0]));
+    // Files round their matrices: one a little off level still turns about the axis.
+    let rounded = Camera { up: level.up.map(|c| (c * 1e5).round() / 1e5), ..level };
+    assert!(parallel(Orbit::from_camera(&rounded, [0.0; 3]).unwrap().axes.up, [0.0, 0.0, 1.0]));
+}
+
+#[test]
+fn a_saved_view_that_forms_no_camera_gives_no_orbit_and_a_point_behind_it_is_not_turned_about() {
+    let level = saved_views()[0];
+    assert!(Orbit::from_camera(&Camera { target: level.eye, ..level }, [0.0; 3]).is_none());
+    let behind = sub(level.eye, sub(level.target, level.eye));
+    assert_eq!(Orbit::from_camera(&level, behind).unwrap().anchor(), Some(level.target));
+}
+
+#[test]
+fn a_dragged_picture_follows_the_pointer() {
+    let bounds = cube();
+    for camera in saved_views() {
+        let mut orbit = Orbit::from_camera(&camera, [0.0; 3]).unwrap();
+        orbit.zoom_at(&bounds, 2.0, 1.4, 1.7, [0.1, 0.2]);
+        let before = shows(&orbit.camera(&bounds, 2.0, 1.4).unwrap(), [0.0; 3]);
+        orbit.drag_by(&bounds, 2.0, 1.4, [0.25, 0.1]);
+        let after = shows(&orbit.camera(&bounds, 2.0, 1.4).unwrap(), [0.0; 3]);
+        // Half picture heights: right by 0.5 and down by 0.2.
+        assert!((after[0] - before[0] - 0.5).abs() < 1e-9 && (after[1] - before[1] + 0.2).abs() < 1e-9, "{before:?} to {after:?}");
+    }
+}

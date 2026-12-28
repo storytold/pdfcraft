@@ -247,7 +247,9 @@ impl<'a> Inspector<'a> {
             Some(selector) => self.select_view(selector, data, true),
             None => self.default_view(data),
         };
-        Annot3d { page, index, rect, format, view: chosen.and_then(|v| self.view_3d(v)) }
+        let activation = annot.get(b"3DA").ok().and_then(|a| self.dict(a)).and_then(|a| self.name(a, b"A"));
+        let activates_itself = matches!(activation.as_deref(), Some("PO" | "PV"));
+        Annot3d { page, index, rect, format, view: chosen.and_then(|v| self.view_3d(v)), activates_itself }
     }
 
     /// The dictionary of the 3D stream `o` names: the stream itself, or, when `follow` and `o` is a 3D

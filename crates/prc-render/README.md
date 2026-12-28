@@ -17,7 +17,8 @@ Camera::fit(&Bounds, direction, up, perspective, aspect) / Camera::fit_meshes(&[
 Camera::from_view(c2w, center_of_orbit, ViewLens, annotation_size, fallback) // a PDF 3D view's camera (§13.6.4)
 render(&[WorldMesh], &Camera, &RenderOptions) -> Result<Image, RenderError>
 nav::Orbit::named(NamedView, perspective, Upright) / nav::Orbit::looking(direction, up, perspective)
-orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / anchor_at(&Camera, point) / centre_on / refit
+nav::Orbit::from_camera(&Camera, about) // a saved view, to turn about a point
+orbit.turn(yaw, pitch) / pan_by([right, up]) / zoom_at(&Bounds, reach, aspect, factor, [right, up]) / drag_by(&Bounds, reach, aspect, [right, down]) / anchor_at(&Camera, point) / centre_on / refit
 orbit.camera(&Bounds, nav::reach(&[WorldMesh], &Bounds), aspect) -> Result<Camera, RenderError>
 ```
 

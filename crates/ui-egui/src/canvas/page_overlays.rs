@@ -26,6 +26,7 @@ use super::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use super::{DocView, PageSession, PageXform};
 use crate::link_ui::{LINK_TOOL_MARGIN, target_label};
 use crate::sign_ui::status_tone;
+use crate::tools::model_view::{Frame, ModelViews, Shown};
 
 /// How long the flash around a jumped-to rectangle takes to fade out, in seconds.
 const FLASH_SECONDS: f64 = 1.6;
@@ -525,6 +526,9 @@ pub(crate) struct PageOverlays<'a> {
     /// while it is over the model's visible part, so they never hide a poster's artwork otherwise.
     #[prop]
     pointer: Option<egui::Pos2>,
+    /// The 3D models shown: each picture is painted in its model's box.
+    #[prop]
+    models: Option<&'a ModelViews>,
     /// The part of the screen that shows pages: a 3D model's mark stays inside it.
     #[prop]
     view: Rect,
@@ -556,6 +560,7 @@ impl<'a> PageOverlays<'a> {
             picked: None,
             paper: Color32::WHITE,
             pointer: None,
+            models: None,
             view: Rect::EVERYTHING,
         }
     }
@@ -671,10 +676,11 @@ impl PageOverlays<'_> {
         }
     }
 
-    /// Marks each 3D model on the page, so a page whose only content is a model (as SOLIDWORKS writes them, with a
-    /// blank poster) doesn't look empty: an outline always, and, while the pointer is over the model, what it holds
-    /// and that it can't be shown. The text waits for the pointer because the poster may be artwork it would cover, and
-    /// it is laid out in the part of the model that shows, so a page or view edge never cuts it.
+    /// Each 3D model on the page: its picture where it is shown, else a mark, so a page whose only content is a model
+    /// (as SOLIDWORKS writes them, with a blank poster) doesn't look empty: an outline always, and, while the pointer is
+    /// over the model or it has the key focus, what it holds and how to show it, or why it can't be shown. The text waits
+    /// for that because the poster may be artwork it would cover, and it is laid out in the part of the model that shows,
+    /// so a page or view edge never cuts it.
     /// Its colours follow the page's paper, not the theme: they are data drawn on the page.
     fn paint_models_3d(&self, draw: &Draw<'_>) {
         let (accent, note) = model_mark_colours(self.paper);
@@ -689,12 +695,28 @@ impl PageOverlays<'_> {
             if !visible.is_positive() {
                 continue;
             }
+            let key = (model.page, model.index);
+            let shown = self.models.map_or(Shown::Poster, |models| models.shown(key));
+            let focused = self.models.is_some_and(|models| models.is_focused(key));
             draw.clipped(visible, |draw| {
                 let outline = PaintShape::Rect(rect, CornerRadius::same(2));
-                draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
+                if let (Shown::Picture(texture), Some(frame)) = (&shown, Frame::of(model, info, &self.xf)) {
+                    draw.texture_quad(frame.corners, *texture, Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0)));
+                    // The one the keys and the wheel go to.
+                    if focused {
+                        draw.stroke(&outline, StrokeWidth::Thick, DataColor::new(accent));
+                    }
+                    return;
+                }
+                if focused {
+                    draw.stroke(&outline, StrokeWidth::Thick, DataColor::new(accent));
+                } else {
+                    draw.faded(0.6, |draw| draw.stroke(&outline, StrokeWidth::Thin, DataColor::new(accent)));
+                }
                 // Too small for text, or the pointer is elsewhere (the poster stays uncovered): the outline alone
                 // says where the model is.
-                if visible.width() < 120.0 || visible.height() < 48.0 || !self.pointer.is_some_and(|p| visible.contains(p)) {
+                let asked = focused || matches!(shown, Shown::Loading) || self.pointer.is_some_and(|p| visible.contains(p));
+                if visible.width() < 120.0 || visible.height() < 48.0 || !asked {
                     return;
                 }
                 let title = match model.format {
@@ -702,7 +724,7 @@ impl PageOverlays<'_> {
                     pdfcraft_render::Format3d::U3d => tl!("3D model (U3D)"),
                     pdfcraft_render::Format3d::Unknown => tl!("3D model"),
                 };
-                let notice = tl!("PdfCraft can't show 3D models yet");
+                let notice = shown.notice(model.format);
                 // Two centred lines, each elided to the visible part's width rather than cut.
                 let line = visible.shrink2(Vec2::new(4.0, 0.0));
                 let mid = line.center().y;
@@ -710,7 +732,7 @@ impl PageOverlays<'_> {
                 let lower = Rect::from_min_max(pos2(line.left(), mid), pos2(line.right(), mid + 24.0));
                 // Document text: its colours are data, following the paper.
                 let title = [DocRun::new(title.to_string(), FontRef::proportional(), 14.0, DataColor::new(accent)).bold()];
-                let notice = [DocRun::new(notice.to_string(), FontRef::proportional(), 11.0, DataColor::new(note))];
+                let notice = [DocRun::new(notice, FontRef::proportional(), 11.0, DataColor::new(note))];
                 let centred = |runs| DocText { align: HAlign::Center, ..DocText::new(runs).elide() };
                 draw.doc(Rect::from_min_max(pos2(upper.left(), upper.bottom() - 20.0), upper.max), &centred(&title));
                 draw.doc(Rect::from_min_max(pos2(lower.left(), lower.top() + 4.0), lower.max), &centred(&notice));

@@ -29,6 +29,7 @@ use pdfcraft_engine::text_links::TextLink;
 use pdfcraft_engine::{DocId, Edit};
 use pdfcraft_render::{DestView, DocInfo, LayerOp, LinkTarget, PageText, RenderRequest, RequestKind};
 
+use crate::tools::model_view;
 use crate::{PdfCraftApp, QuickTool, RightPanel, comments};
 
 mod area;
@@ -406,6 +407,8 @@ pub struct PageSession {
     pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
     pub(crate) pictures: crate::image_pick::PagePictures,
+    /// The 3D models shown on the pages.
+    pub(crate) models: crate::tools::model_view::ModelViews,
     /// Commenting state: selected comment, the comments tool, composer.
     pub comments: crate::comments::CommentView,
     pub measure: crate::measure_ui::MeasureView,
@@ -498,6 +501,7 @@ impl PageSession {
             picked_image: None,
             pending_pick: None,
             pictures: Default::default(),
+            models: Default::default(),
             comments: crate::comments::CommentView::from_info(info),
             measure: Default::default(),
             forms: Default::default(),
@@ -1266,8 +1270,8 @@ struct BodyOut {
     link_arrow: Option<(craft::behavior::NavMove, craft::behavior::MoveMods)>,
 }
 
-/// The part list of a pass, in paint order: pictures, paragraphs and added items, links and text links (only under
-/// Select and Link), comments and fields (only under Select), sign tabs (painted over their fields), then prepare fields,
+/// The part list of a pass, in paint order: pictures, paragraphs and added items, 3D models (only under Select), links
+/// and text links (only under Select and Link), comments and fields (only under Select), sign tabs (painted over their fields), then prepare fields,
 /// selected objects and the frame band. A later part outranks an earlier one of the same layer, so this order is the
 /// stacking order hit testing ranks on.
 fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSession, cx: &PageBodyCx<'_>) -> Vec<PagePart> {
@@ -1294,6 +1298,12 @@ fn page_parts_of(ui: &mut egui::Ui, body: &PageBody<'_>, session: &mut PageSessi
         }
         for placed in body.pages.iter().filter(|placed| Some(placed.page) != cropping) {
             parts.extend(crate::content_ui::page_parts(session, cx.doc, placed.page, placed));
+        }
+    }
+    if cx.tool == QuickTool::Select && !cx.preparing {
+        let pointer = ui.input(|i| i.pointer.hover_pos());
+        for placed in body.pages {
+            parts.extend(model_view::parts(&session.models, cx.info, placed.page, &geo.xform_of(placed), pointer));
         }
     }
     if matches!(cx.tool, QuickTool::Select | QuickTool::Link) {
@@ -1504,6 +1514,11 @@ fn route_press(
             }
         }
         Owner::Badge { .. } => {}
+        Owner::Model3d { index } => {
+            if let Some(frame) = model_frame(session, cx, geo, press.page, *index) {
+                session.models.press(press, &frame, ui.input(|i| i.time));
+            }
+        }
         // PLAN: assumed `prepare::tool::field_press(session, form, press)` (pdf-forms-w9).
         Owner::PrepareField { .. } => crate::prepare::tool::field_press(session, cx.form, press),
         // The Edit text families' presses, a modified press first taking it for the objects selected together.
@@ -1633,6 +1648,7 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
         }
         route_press(ui, session, press, &parts, cx, body, out);
     }
+    model_input(ui, session, cx, body, &parts_out);
     if let Some(at) = parts_out.context {
         background_context(ui, session, cx, body, at);
     }
@@ -1736,6 +1752,44 @@ fn page_before(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallb
     tool_view
 }
 
+/// The box of the 3D model at `index` in the `/Annots` of `page`.
+fn model_frame(session: &PageSession, cx: &PageBodyCx<'_>, geo: PageGeometry<'_>, page: usize, index: usize) -> Option<model_view::Frame> {
+    let model = cx.info.annots_3d.iter().find(|m| (m.page, m.index) == (page, index))?;
+    model_view::Frame::of(model, cx.info, &session.page_xform(page, geo)?)
+}
+
+/// Gives the 3D models the keys and the wheel the page parts read for them, and in the real run has them read and drawn.
+fn model_input(ui: &egui::Ui, session: &mut PageSession, cx: &PageBodyCx<'_>, body: &PageBody<'_>, parts: &page_parts::PagePartsOutput) {
+    let geo = cx.geometry(body);
+    let now = ui.input(|i| i.time);
+    session.models.note_focus(parts.active);
+    if let Some((Owner::Model3d { index }, page)) = parts.activated {
+        session.models.activate((page, index));
+    }
+    if let Some((Owner::Model3d { index }, page, step)) = parts.model_step
+        && let Some(frame) = model_frame(session, cx, geo, page, index)
+    {
+        session.models.step((page, index), step, &frame, now);
+    }
+    if let Some((Owner::Model3d { index }, page, scroll, at)) = parts.wheel
+        && let Some(frame) = model_frame(session, cx, geo, page, index)
+    {
+        session.models.wheel((page, index), scroll, at, &frame, now);
+    }
+    if body.pass.is_none() {
+        return;
+    }
+    let view = body.rect.intersect(ui.clip_rect());
+    let mut in_view = Vec::new();
+    for placed in body.pages {
+        let xf = geo.xform_of(placed);
+        let shows = |frame: &model_view::Frame| Rect::from_points(&frame.corners).intersect(xf.rect).intersect(view).is_positive();
+        let models = cx.info.annots_3d.iter().filter(|m| m.page == placed.page);
+        in_view.extend(models.filter_map(|m| Some((m, model_view::Frame::of(m, cx.info, &xf).filter(shows)?))));
+    }
+    session.models.refresh(ui.ctx(), cx.doc, &in_view, cx.tools.host.jobs_shared(), cx.tools.wake);
+}
+
 /// Where the reader points at the pages, for a 3D model's title and notice: the pointer inside `view`, with no dialog,
 /// menu or other layer over the pages there, and not a pointer full screen has hidden for keeping still.
 fn model_pointer(ui: &egui::Ui, session: &PageSession, cx: &PageBodyCx<'_>, view: Rect) -> Option<Pos2> {
@@ -1793,7 +1847,8 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
             .highlight_fields(session.highlight_fields)
             .paper(cx.paper)
             .view(view)
-            .signature_badges(cx.signature_badges);
+            .signature_badges(cx.signature_badges)
+            .models(&session.models);
         if let Some(pointer) = pointer {
             overlays = overlays.pointer(pointer);
         }
