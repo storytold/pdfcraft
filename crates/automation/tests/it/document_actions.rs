@@ -150,3 +150,30 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+#[test]
+fn widget_prompts_consume_one_answer_sequence_across_chained_actions() {
+    // A generated form with two JavaScript actions on the same Mouse Down.
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /Rect [20 200 180 220] /P 3 0 R /AA << /D 5 0 R >> >>".into(),
+        "<< /S /JavaScript /JS (console.println(app.alert('Ready?',2,2)); console.println(String(app.response('Optional')));) /Next 6 0 R >>".into(),
+        "<< /S /JavaScript /JS (console.println(app.response('Name') || 'skipped');) >>".into(),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pdfcraft-widget-answers-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("widget.pdf"), bytes).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let doc = tool(&mut a, "doc_open", json!({"path":"widget.pdf"}))["doc"].as_u64().unwrap();
+    let mut args = json!({"doc":doc,"field":"log","event":"mouse_down","answers":["4",null,"last"]});
+    let out = tool(&mut a, "js_event", args.clone());
+    assert_eq!(out["console"], json!(["4", "null", "last"]), "{out}");
+    args["answers"] = json!(["4"]);
+    let short = tool(&mut a, "js_event", args.clone());
+    assert_eq!(short["console"], json!(["4", "null", "skipped"]), "{short}");
+    args["answers"] = json!([true]);
+    assert!(a.call("js_event", &args).is_err());
+    let _ = std::fs::remove_dir_all(dir);
+}
