@@ -7192,6 +7192,7 @@ fn unused_descriptions_in_shared_or_inherited_resources_are_retired() {
 }
 
 mod annotation_geometry;
+mod composite_characters;
 mod descriptions;
 mod edited_text;
 mod elsewhere;

@@ -288,9 +288,11 @@ struct ScanContext<'a> {
     /// A form scanned with its inherited font and the resources it draws through: the same form
     /// drawn in another context is scanned again.
     seen_forms: &'a mut HashSet<(ObjRef, Option<FontKey>, ObjRef)>,
-    /// When collecting them ([`shown_codes`]), the bytes each font's text shows, and the scan
+    /// When collecting them ([`shown_codes`]), the codes each font's text shows, and the scan
     /// follows every font; otherwise only Type 3 fonts.
     codes: Option<&'a mut HashMap<ObjRef, HashSet<u32>>>,
+    /// The fonts among them whose codes are two bytes ([`crate::font_lists::two_byte`]).
+    two_byte: HashSet<FontKey>,
     /// When collecting codes, what the forms it reads may decode: a form is read again for each
     /// font text can be in when it is drawn.
     budget: Option<DecodeBudget>,
@@ -298,7 +300,10 @@ struct ScanContext<'a> {
 
 impl ScanContext<'_> {
     /// The font the scan follows text in.
-    fn follows(&self, (key, dict): (FontKey, Dict)) -> Option<FontKey> {
+    fn follows(&mut self, (key, dict): (FontKey, Dict)) -> Option<FontKey> {
+        if self.codes.is_some() && crate::font_lists::two_byte(self.doc, &dict) {
+            self.two_byte.insert(key);
+        }
         (self.codes.is_some() || dict.name(b"Subtype") == Some(b"Type3")).then_some(key)
     }
 }
@@ -395,7 +400,12 @@ fn apply_text_op(ctx: &mut ScanContext<'_>, res: &Dict, op: &pdfcraft_content::O
 fn mark_shown(ctx: &mut ScanContext<'_>, font: Option<FontKey>, bytes: &[u8]) {
     let Some(fk) = font else { return };
     if let (FontKey::Ref(r), Some(codes)) = (fk, ctx.codes.as_deref_mut()) {
-        codes.entry(r).or_default().extend(bytes.iter().map(|&b| u32::from(b)));
+        let codes = codes.entry(r).or_default();
+        if ctx.two_byte.contains(&fk) {
+            codes.extend(bytes.as_chunks::<2>().0.iter().map(|&pair| u32::from(u16::from_be_bytes(pair))));
+        } else {
+            codes.extend(bytes.iter().map(|&b| u32::from(b)));
+        }
     }
     let Some(map) = ctx.font_maps.get(&fk) else { return };
     for b in bytes {
@@ -441,8 +451,9 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
     scan_stream_object(ctx, res, holder_ref, group, None, depth)
 }
 
-/// The bytes the text of each font object shows (a simple font's codes) on the document's pages,
-/// their annotations' appearances included. `None` when the content can't be read in full, or when
+/// The codes the text of each font object shows on the document's pages, their annotations'
+/// appearances included: two bytes each for the fonts [`crate::font_lists::two_byte`] names, else
+/// single bytes. `None` when the content can't be read in full, or when
 /// a Type 3 font shows text: its glyphs can show text of their own, not read here.
 pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>>> {
     let (font_maps, mut used_glyphs, mut seen_forms, mut codes) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());
@@ -452,6 +463,7 @@ pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>
         used_glyphs: &mut used_glyphs,
         seen_forms: &mut seen_forms,
         codes: Some(&mut codes),
+        two_byte: HashSet::new(),
         budget: Some(DecodeBudget::page()),
     };
     for (pi, p) in pdfcraft_model::pages(doc).iter().enumerate() {
@@ -773,8 +785,15 @@ pub(crate) fn unlink_type3(doc: &mut Document) -> Result<(), RedactError> {
     let mut used_glyphs: HashMap<FontKey, HashSet<Vec<u8>>> = HashMap::new();
     let mut seen_drawn_forms = HashSet::new();
 
-    let mut ctx =
-        ScanContext { doc, font_maps: &font_maps, used_glyphs: &mut used_glyphs, seen_forms: &mut seen_drawn_forms, codes: None, budget: None };
+    let mut ctx = ScanContext {
+        doc,
+        font_maps: &font_maps,
+        used_glyphs: &mut used_glyphs,
+        seen_forms: &mut seen_drawn_forms,
+        codes: None,
+        two_byte: HashSet::new(),
+        budget: None,
+    };
 
     for (pi, p) in page_list.iter().enumerate() {
         let (_, content) = page_streams(ctx.doc, &p.dict, pi)?;

@@ -1,0 +1,96 @@
+//! A character only the redacted text showed leaves a composite font's lists.
+
+use super::*;
+
+/// The font's ToUnicode map: glyphs 1 to 4 are K, E, Q and Z.
+const MAP: &str = "1 begincodespacerange <0000> <FFFF> endcodespacerange 2 beginbfchar <0001> <004B> <0002> <0045> endbfchar 1 beginbfrange <0003> <0004> [<0051> <005A>] endbfrange";
+
+/// The page shows glyphs 1 and 2 and, at y 150 under a mark, 3 and 4, in F1; `more` is content after
+/// them. F2 is another font over F1's CIDFont, whose widths are `w`, with the encoding `encoding`.
+fn composite(more: &str, w: &str, encoding: &str) -> Document {
+    let font = |encoding: &str| {
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Some /Encoding /{encoding} /DescendantFonts [6 0 R] /ToUnicode 8 0 R >>")
+            .into_bytes()
+    };
+    let content = format!("BT /F1 10 Tf 20 250 Td <00010002> Tj 0 -100 Td <0003> Tj [<0004>] TJ ET {more}");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 10 0 R >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        font("Identity-H"),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Some /FontDescriptor 7 0 R /DW 0 /W {w} /CIDToGIDMap 11 0 R >>")
+            .into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 4 /CIDSet 9 0 R >>".to_vec(),
+        stream("", MAP.as_bytes()),
+        stream("", [0b1111_1000]),
+        font(encoding),
+        stream("", [0, 0, 0, 9, 0, 8, 0, 7, 0, 6]),
+    ]);
+    mark(&mut doc, 0, &[[10.0, 140.0, 100.0, 165.0]], "");
+    doc
+}
+
+/// The CIDs with a width, those in the `/CIDSet`, and F1's ToUnicode map. The CIDs with a glyph in the
+/// `/CIDToGIDMap` are those in the `/CIDSet`, .notdef aside.
+fn lists(doc: &Document) -> (Vec<i64>, Vec<usize>, String) {
+    let dict = |n: u32| doc.get(ObjRef::new(n, 0)).as_dict().cloned().unwrap();
+    let data = |n: u32, key: &[u8]| match &*doc.resolve(dict(n).get(key).unwrap()) {
+        Object::Stream(s) => doc.with_direct_parms(s).decoded().unwrap(),
+        other => panic!("{other:?}"),
+    };
+    let (mut widths, mut first) = (Vec::new(), 0);
+    for entry in doc.resolve(dict(6).get(b"W").unwrap()).as_array().unwrap() {
+        match entry {
+            Object::Array(run) => widths.extend((first..).take(run.len())),
+            cid => first = cid.as_int().unwrap(),
+        }
+    }
+    let set: Vec<usize> = data(7, b"CIDSet")
+        .iter()
+        .enumerate()
+        .flat_map(|(i, b)| (0..8).filter(move |bit| b & (0x80 >> bit) != 0).map(move |bit| i * 8 + bit))
+        .collect();
+    let gids = data(6, b"CIDToGIDMap");
+    let mapped: Vec<usize> = gids.as_chunks::<2>().0.iter().enumerate().filter(|(_, gid)| **gid != [0; 2]).map(|(cid, _)| cid).collect();
+    assert_eq!(mapped, set[1..], "the CIDs with a glyph");
+    (widths, set, String::from_utf8(data(5, b"ToUnicode")).unwrap())
+}
+
+/// Q and Z leave the three lists, written as runs or as ranges; what the page still shows stays.
+#[test]
+fn characters_only_the_redacted_text_used_leave_a_composite_font() {
+    for w in ["[0 [700 500 500 500 500]]", "[0 [700] 1 4 500]"] {
+        let mut doc = composite("", w, "Identity-H");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let (widths, set, map) = lists(&doc);
+        assert_eq!((widths, set), (vec![0, 1, 2], vec![0, 1, 2]), "{w}");
+        assert!(map.contains("<0001> <004B>") && map.contains("<0002> <0045>"), "{map}");
+        assert!(!map.contains("<0051>") && !map.contains("<005A>"), "{map}");
+    }
+}
+
+/// Another font over the same CIDFont still shows glyph 3: Q stays, only Z goes.
+#[test]
+fn a_character_another_font_over_the_same_cid_font_shows_stays() {
+    let mut doc = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "Identity-H");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let (widths, set, map) = lists(&doc);
+    assert_eq!((widths, set), (vec![1, 2, 3], vec![0, 1, 2, 3]));
+    assert!(map.contains("<0003> <0051>") && !map.contains("<005A>"), "{map}");
+}
+
+/// A font with another encoding over the CIDFont shows CIDs that aren't read here, so its lists stay,
+/// and so do widths that name a glyph nothing showed: a gap would point the removed ones out.
+#[test]
+fn lists_that_cannot_be_judged_are_left_alone() {
+    let mut other = composite("BT /F2 10 Tf 20 50 Td <0003> Tj ET", "[1 4 500]", "UniJIS-UTF16-H");
+    let before = lists(&other).1;
+    assert_eq!(apply(&mut other, None).unwrap().glyphs, 2);
+    assert_eq!(lists(&other).1, before, "another encoding");
+
+    let mut whole = composite("", "[1 [500 500 500 500 500]]", "Identity-H");
+    assert_eq!(apply(&mut whole, None).unwrap().glyphs, 2);
+    assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
+    assert_eq!(lists(&whole).1, [0, 1, 2], "the other lists are judged on their own");
+}

@@ -86,16 +86,16 @@ fn unicode_destinations_are_cut_to_the_cmap_limit() {
 fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041> <42> <0042> endbfchar 1 beginbfrange <61> <63> <0061> endbfrange";
     let shown = HashSet::from([0x41, 0x42, 0x61, 0x62, 0x63]);
-    let out = to_unicode_without(cmap, &shown, &HashSet::from([0x42, 0x62])).unwrap();
+    let out = to_unicode_without(cmap, 1, &shown, &HashSet::from([0x42, 0x62])).unwrap();
     let text = String::from_utf8(out.clone()).unwrap();
     assert!(text.contains("<41> <0041>") && text.contains("<61> <0061>") && text.contains("<63> <0063>"), "{text}");
     assert!(!text.contains("<42>") && !text.contains("<62>"), "{text}");
     assert!(text.contains("/CIDSystemInfo") && text.contains("/CMapName /"), "{text}");
-    assert_eq!(to_unicode_without(&out, &shown, &HashSet::from([0x10])), None, "nothing to drop");
+    assert_eq!(to_unicode_without(&out, 1, &shown, &HashSet::from([0x10])), None, "nothing to drop");
     let without_a = HashSet::from([0x42, 0x61, 0x62, 0x63]);
-    assert_eq!(to_unicode_without(cmap, &without_a, &HashSet::from([0x42])), None, "A was never shown");
+    assert_eq!(to_unicode_without(cmap, 1, &without_a, &HashSet::from([0x42])), None, "A was never shown");
     let built_on = b"/Base usecmap 1 beginbfchar <41> <0041> endbfchar";
-    assert_eq!(to_unicode_without(built_on, &shown, &HashSet::from([0x41])), None, "a map built on another");
+    assert_eq!(to_unicode_without(built_on, 1, &shown, &HashSet::from([0x41])), None, "a map built on another");
 }
 
 /// A font whose ranges cover a few low codes keeps tables that size, not a fixed 64k-entry one.

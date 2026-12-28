@@ -9,18 +9,24 @@
 //!
 //! Left as they were: form field fonts (`/AcroForm /DR`), and all fonts when the document has hidden
 //! page templates or anything can't be read.
-//! Composite fonts, a subset's `/CharSet` and the glyph outlines in the font program stay too.
+//! A subset's `/CharSet` and the glyph outlines in the font program stay too. Composite fonts are in
+//! [`composite`].
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_fonts::pdf::to_unicode_without;
+
+mod composite;
+pub(crate) use composite::two_byte;
 
 /// After an apply: take the codes `before` lists and the document shows nowhere now out of their
-/// simple fonts' lists.
+/// fonts' lists.
 pub(crate) fn prune(doc: &mut Document, before: Option<HashMap<ObjRef, HashSet<u32>>>) -> Result<(), CosError> {
     let Some(before) = before.filter(|b| !b.is_empty()) else { return Ok(()) };
     let Some(after) = crate::type3::shown_codes(doc) else { return Ok(()) };
     let Some(fields) = form_fonts(doc) else { return Ok(()) };
+    composite::prune(doc, &before, &after, &fields)?;
     for (font, mut shown) in before {
         let gone: HashSet<u32> = shown.iter().copied().filter(|c| !after.get(&font).is_some_and(|a| a.contains(c))).collect();
         if !gone.is_empty() && !fields.contains(&font) {
@@ -47,6 +53,15 @@ fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
     Some(dict.iter().filter_map(|(_, v)| v.as_ref()).collect())
 }
 
+/// The `/ToUnicode` map `map`, of codes of `bytes` bytes, without `gone` ([`to_unicode_without`]).
+/// One built on another (`/UseCMap`) can't be written again without its base: it stays.
+fn map_without(doc: &Document, map: &Object, bytes: usize, shown: &HashSet<u32>, gone: &HashSet<u32>) -> Option<Vec<u8>> {
+    match &*doc.resolve(map) {
+        Object::Stream(s) if !s.dict.contains(b"UseCMap") => to_unicode_without(&doc.with_direct_parms(s).decoded().ok()?, bytes, shown, gone),
+        _ => None,
+    }
+}
+
 /// A simple font loses `gone` from its `/ToUnicode` map (written as a new object, since another
 /// font may share it) and from its `/Widths` (set to 0), each only when it names no code but `shown`.
 fn simple_font(doc: &mut Document, font: ObjRef, shown: &HashSet<u32>, gone: &HashSet<u32>) -> Result<(), CosError> {
@@ -55,14 +70,7 @@ fn simple_font(doc: &mut Document, font: ObjRef, shown: &HashSet<u32>, gone: &Ha
     if !matches!(subtype.as_deref().and_then(Object::as_name), Some(b"Type1" | b"TrueType" | b"MMType1")) {
         return Ok(());
     }
-    let map = d.get(b"ToUnicode").map(|m| doc.resolve(m)).and_then(|m| match &*m {
-        // A map built on another (`/UseCMap`) can't be written again without its base: it stays.
-        Object::Stream(s) if !s.dict.contains(b"UseCMap") => {
-            doc.with_direct_parms(s).decoded().ok().and_then(|data| pdfcraft_fonts::pdf::to_unicode_without(&data, shown, gone))
-        }
-        _ => None,
-    });
-    if let Some(map) = map {
+    if let Some(map) = d.get(b"ToUnicode").and_then(|map| map_without(doc, map, 1, shown, gone)) {
         let map = doc.add(Object::Stream(Stream::flate(Dict::new(), &map)));
         doc.update_dict(font, |f| f.set(b"ToUnicode".to_vec(), Object::Ref(map)))?;
     }
