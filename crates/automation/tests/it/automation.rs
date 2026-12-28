@@ -8519,6 +8519,36 @@ fn form_formats_and_calculations_through_tools() {
     ));
 }
 
+#[test]
+fn form_fields_reads_custom_format_and_keystroke_source_independently() {
+    let dir = workdir("field-script-source");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "text", "rect": [20, 20, 180, 42], "name": "code" }));
+    let set = |a: &mut Automation, event: &str, script: &str| {
+        ok(a, "form_set_script", json!({ "doc": doc, "field": "code", "event": event, "script": script }));
+    };
+    let read = |a: &mut Automation| ok(a, "form_fields", json!({ "doc": doc }))["fields"][0].clone();
+    let format = "// Display only\nevent.value = '№ ' + event.value;";
+    let keystroke = "if (event.value.length > 5) event.rc = false;";
+    set(&mut a, "format", format);
+    set(&mut a, "keystroke", keystroke);
+    let field = read(&mut a);
+    assert_eq!(field["format"]["script"], format);
+    assert_eq!(field["keystroke"]["script"], keystroke);
+    assert!(field.get("display").is_none());
+    // A native input mask is reported in format even with a separate custom Format action.
+    set(&mut a, "keystroke", "AFSpecial_KeystrokeEx('999-99');");
+    let field = read(&mut a);
+    assert_eq!(field["format"]["mask"], "999-99");
+    assert_eq!(field["format"]["script"], format);
+    assert!(field.get("keystroke").is_none());
+    ok(&mut a, "form_set_script", json!({ "doc": doc, "field": "code", "event": "format" }));
+    let field = read(&mut a);
+    assert_eq!(field["format"]["mask"], "999-99");
+    assert!(field["format"].get("script").is_none());
+}
+
 /// Renaming a field renames it in the formulas that read it: a sum dropped the field, notation
 /// read it as 0 and a script kept a stale value.
 #[test]
