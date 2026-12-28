@@ -286,6 +286,9 @@ pub(crate) fn printer_options_via_within(
 /// follows. A keyword has no `:`, so it is never one of the driver's choices.
 const QUEUE_TRAY: &str = "queue:";
 
+/// The paper tray's option key, as craft-print names it.
+const TRAY: &str = "InputSlot";
+
 /// The tray `choice` stands for when it is "Use queue default"; `None` for any other choice.
 pub fn queue_tray(choice: &str) -> Option<&str> {
     choice.strip_prefix(QUEUE_TRAY)
@@ -309,11 +312,11 @@ pub(crate) fn offer_queue_tray(options: &mut [PrinterOption], current: &[(String
     }
 }
 
-/// `job` with "Use queue default" replaced by the tray it stands for. The tray has to be named:
-/// `lp_args` asks for Auto Select when a job names none.
+/// `job` with "Use queue default" replaced by the tray it stands for; other options are left alone.
+/// The tray has to be named: `lp_args` asks for Auto Select when a job names none.
 pub(crate) fn with_queue_tray(job: &Job) -> Job {
     let mut named = job.clone();
-    for (_, value) in &mut named.options {
+    for (_, value) in named.options.iter_mut().filter(|(key, _)| key.eq_ignore_ascii_case(TRAY)) {
         if let Some(tray) = queue_tray(value) {
             *value = tray.to_string();
         }

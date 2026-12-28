@@ -1084,6 +1084,8 @@ mod cups_options {
         let args = spool::lp_args(&spool::with_queue_tray(&job));
         assert!(args.contains(&"InputSlot=tray-1".to_string()), "{args:?}");
         assert!(!args.iter().any(|a| a.starts_with("AP_D_InputSlot")), "{args:?}");
+        let other = spool::Job { options: vec![("EFRaster".into(), picked.clone())], ..Default::default() };
+        assert_eq!(spool::with_queue_tray(&other).options, other.options, "only the paper tray stands for the queue's");
         for none in ["InputSlot/Paper tray: tray-1 tray-2", "InputSlot/Paper tray: *Unknown tray-1", ""] {
             assert_eq!(offered(none).choices.len(), 3, "{none:?} names no tray of the driver's");
         }
