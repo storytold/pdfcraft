@@ -224,7 +224,7 @@ pub(crate) struct Scope<'a> {
     fallback: Rc<Metrics>,
     /// The lists of the resources objects that forms have as their own, made once for all the forms with
     /// the same one: the walk adds objects and leaves those that are there as they are.
-    lists: HashMap<ObjRef, Rc<Lists>>,
+    lists: KeptLists,
     depth: usize,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
@@ -259,7 +259,7 @@ impl<'a> Scope<'a> {
             gs_fonts: HashMap::new(),
             last_name: 0,
             fallback: Rc::new(Metrics::fallback()),
-            lists: HashMap::new(),
+            lists: KeptLists::default(),
             depth: 0,
             budget,
         }
@@ -606,6 +606,34 @@ impl Lists {
             xobjects: res_dict(doc, resources, b"XObject"),
             patterns: Held::of(doc, resources, b"Pattern").iter().map(|(n, _)| n.to_vec()).collect(),
         }
+    }
+}
+
+/// The most entries that [`KeptLists`] holds, unless one list alone has more.
+const MAX_KEPT_ENTRIES: usize = 1 << 16;
+
+/// The lists of resources objects, by the object. Many such objects can name one long list, and each has a copy
+/// of it here, so what is kept has a limit: past it, all are dropped and made again when they are needed.
+#[derive(Default)]
+struct KeptLists {
+    kept: HashMap<ObjRef, Rc<Lists>>,
+    entries: usize,
+}
+
+impl KeptLists {
+    fn of(&mut self, doc: &Document, at: ObjRef, resources: &Dict) -> Rc<Lists> {
+        if let Some(lists) = self.kept.get(&at) {
+            return lists.clone();
+        }
+        let lists = Rc::new(Lists::of(doc, resources));
+        let entries = lists.fonts.len() + lists.ext_gstates.len() + lists.xobjects.len() + lists.patterns.len();
+        if self.entries.saturating_add(entries) > MAX_KEPT_ENTRIES {
+            self.kept.clear();
+            self.entries = 0;
+        }
+        self.entries = self.entries.saturating_add(entries);
+        self.kept.insert(at, lists.clone());
+        lists
     }
 }
 
@@ -1496,7 +1524,7 @@ fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>
             let own = s.dict.get(b"Resources").map(|r| (r.as_ref(), doc.resolve(r)));
             let own = own.as_ref().and_then(|(at, own)| Some((*at, own.as_dict()?)));
             let (res, lists_inside) = match own {
-                Some((Some(at), own)) => (own, scope.lists.entry(at).or_insert_with(|| Rc::new(Lists::of(doc, own))).clone()),
+                Some((Some(at), own)) => (own, scope.lists.of(doc, at, own)),
                 Some((None, own)) => (own, Rc::new(Lists::of(doc, own))),
                 None => (resources, lists.clone()),
             };
