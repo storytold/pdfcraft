@@ -58,6 +58,61 @@ fn choosing_a_family_keeps_row_steps() {
     assert!(close(&s, &[12.0, 12.0]), "{s:?}");
 }
 
+/// Three rows justified to 151.2 pt with extra word space (about 7, 1 and 0.4 % of the row), and
+/// a short last one.
+const JUSTIFIED: &str = "BT /F1 10 Tf 72 700 Td [(The)-200( quick)-200( brown)-200( fox)-200( jumps)-200( over)] TJ 0 -12 Td [(the)-23( lazy)-23( dog)-23( and)-23( runs)-23( away)-23( to)-23( the)] TJ 0 -12 Td [(end)-10( of)-10( the)-10( long)-10( and)-10( windy)-10( road)] TJ 0 -12 Td (by the sea.) Tj ET";
+
+/// [`JUSTIFIED`] with a letter of the first row and then one of the second replaced by another
+/// that is as wide, saved and reopened after each edit, as separate editing sessions would.
+fn edited_justified() -> Document {
+    let mut doc = page(JUSTIFIED);
+    for (from, to) in [("jumps over", "jumps ovar"), ("the lazy", "tha lazy")] {
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1, "before {from} -> {to}");
+        let draft = blocks[0].editor_text.replacen(from, to, 1);
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
+        doc = reopen(&doc);
+    }
+    doc
+}
+
+/// The page's rows after `style` is chosen for the whole paragraph, with their widths.
+fn restyled_rows(mut doc: Document, style: &text::BlockStyle) -> Vec<(String, f64)> {
+    let draft = text::text_blocks(&doc, 0).unwrap()[0].editor_text.clone();
+    text::rewrite_block(&mut doc, 0, 0, Some(&draft), style).unwrap();
+    let doc = reopen(&doc);
+    assert_eq!(text::text_blocks(&doc, 0).unwrap().len(), 1);
+    text::text_lines(&doc, 0).unwrap().iter().map(|l| (l.text.replace("ovar", "over").replace("tha ", "the "), l.rect[2] - l.rect[0])).collect()
+}
+
+fn same_rows(got: &[(String, f64)], want: &[(String, f64)]) -> bool {
+    got.len() == want.len() && got.iter().zip(want).all(|(g, w)| g.0 == w.0 && (g.1 - w.1).abs() < 0.5)
+}
+
+/// A justified row's extra word space becomes horizontal scale when the row is edited (about 7 %
+/// here), and the paragraph is still one. A new colour for all of it then leaves every row as
+/// wide as it was.
+#[test]
+fn an_edited_justified_paragraph_stays_one_paragraph() {
+    let source: Vec<_> = text::text_lines(&page(JUSTIFIED), 0).unwrap().iter().map(|l| (l.text.clone(), l.rect[2] - l.rect[0])).collect();
+    let blue = text::BlockStyle { color: Some([0.0, 0.0, 1.0]), ..Default::default() };
+    let rows = restyled_rows(edited_justified(), &blue);
+    assert!(same_rows(&rows, &source), "{source:?} {rows:?}");
+}
+
+/// A family or bold for the whole paragraph sets every row in one scale. The first row's 7 %
+/// would stretch the others too and wrap one more word than in the unedited paragraph.
+#[test]
+fn a_new_face_for_an_edited_justified_paragraph_wraps_as_without_the_edit() {
+    let family = text::BlockStyle { family: Some((Family::Times, false, false)), ..Default::default() };
+    let bold = text::BlockStyle { bold: Some(true), ..Default::default() };
+    for style in [family, bold] {
+        let unedited = restyled_rows(page(JUSTIFIED), &style);
+        let edited = restyled_rows(edited_justified(), &style);
+        assert!(same_rows(&edited, &unedited), "{unedited:?} {edited:?}");
+    }
+}
+
 /// A rewrite gives each row the horizontal scale that keeps its kerned source width, so the rows
 /// of an edited paragraph end up with slightly different scales. They are still one paragraph:
 /// before, each row read back as its own.

@@ -1004,8 +1004,9 @@ struct ParaStyle {
 }
 
 /// Spacing and scaling (text state), with the chosen values. `phrase` is the size an OCR phrase
-/// is drawn at when none is chosen, in place of its first word's own (#3313).
-fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
+/// is drawn at when none is chosen, in place of its first word's own (#3313). `rows` are the
+/// paragraph's source rows.
+fn paragraph_style(o: &Origin, rows: &[&TextLine], style: &BlockStyle, phrase: Option<f64>) -> Result<(String, ParaStyle), EditError> {
     let (font_name, old_size) = o.state.font.clone().ok_or_else(|| EditError::Invalid("the paragraph has no font".into()))?;
     let k = o.k.max(1e-6);
     // The size in text space: points ÷ the text-to-user scale.
@@ -1016,6 +1017,10 @@ fn paragraph_style(o: &Origin, style: &BlockStyle, phrase: Option<f64>) -> Resul
     }
     if let Some(sc) = style.scale {
         state.scale = (sc / 100.0).clamp(0.1, 10.0);
+    } else if phrase.is_none() {
+        // The rows of an edited paragraph may differ in scale. With the least one, no row is
+        // stretched, and wraps, because another one was.
+        state.scale = rows.iter().map(|row| row.origin.state.scale).fold(state.scale, f64::min);
     }
     // At the phrase's size, the first word's text matrix still carries its own width: scale it
     // back, so the line is as wide as the scan whatever size OCR guessed for that word.
@@ -1105,7 +1110,7 @@ pub(crate) fn rewrite_block_from(
     let o = &first.origin;
     let last = members.last().copied().unwrap_or(first);
     let emit = &last.origin;
-    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, style, b.phrase_size())?;
+    let (font_name, ParaStyle { state: o_state, size, old_size, k }) = paragraph_style(o, &members, style, b.phrase_size())?;
     let source = source_font(doc, &fonts_res, &font_name, first, &flat, style);
     let reuse = source.reuse;
     // Preserve every drawable source glyph; cache missing-glyph lookups as well.
