@@ -746,6 +746,16 @@ fn date_languages_are_the_interface_languages() {
     assert_eq!(dates, interface);
 }
 
+/// The Organize pages rows are literal `tl!` calls, so the translation report lists the rows only that
+/// panel shows (#10956).
+#[test]
+fn organize_rows_are_in_translation_scan() {
+    let literals = ui_literals();
+    for row in ["Page templates", "Print pages"] {
+        assert!(literals.contains(row), "{row}");
+    }
+}
+
 /// The stale-draft notice remains discoverable after the UI modules are reorganized.
 #[test]
 fn properties_stale_notice_is_in_translation_scan() {
