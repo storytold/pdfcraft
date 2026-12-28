@@ -5639,10 +5639,11 @@ fn a_page_exports_as_jpeg_xl_at_the_png_size() {
     assert_eq!(jxl_size(&ex.image(0, 144.0, ImageFormat::Jxl).unwrap()), Some(png.dimensions()));
 
     let mut s = Session::new().with_clock(|| 1_700_000_000);
-    let bytes = s.create_blank(3.0, 72.0, 1).unwrap();
+    let bytes = s.create_blank(3.0, 72.0, 2).unwrap();
     let id = s.open("thin.pdf", None, bytes, None).unwrap();
     let mut ex = Exporter::new(s.get(id).unwrap());
-    let refused = ex.image(0, 18.0, ImageFormat::Jxl).unwrap_err();
+    let refused = ex.image(1, 18.0, ImageFormat::Jxl).unwrap_err();
+    assert!(refused.starts_with("page 2: ") && refused.matches("page 2: ").count() == 1, "{refused}");
     assert!(refused.contains("at least 2 × 2 pixels"), "{refused}");
 }
 

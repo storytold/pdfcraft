@@ -15,9 +15,7 @@ use crate::Document;
 
 /// At most this many pages are drawn at once by [`Exporter::images`].
 const MAX_IMAGE_WORKERS: usize = 8;
-/// Bytes of rasters [`Exporter::images`] may hold at once: 1 GiB, about 16 Letter pages at 300 dpi.
-/// Each worker holds one page (the raster, its RGB copy and the encoded file), so large pages run
-/// on fewer workers; a page over the cap still exports, on one worker, as it did before.
+/// Estimated memory budget for concurrent page exports. A page over budget still exports alone.
 const IMAGE_MEMORY: f64 = 1024.0 * 1024.0 * 1024.0;
 
 /// Page `page` drawn at `dpi` and encoded as `format`, saying it was drawn at `used` dpi.
@@ -26,7 +24,7 @@ fn draw_image(renderer: &mut PageRenderer, page: usize, dpi: f64, format: ImageF
     if let Some(e) = r.error {
         return Err(format!("page {}: {e}", page + 1));
     }
-    encode_image(r.width, r.height, &r.rgba, format, used)
+    encode_image(r.width, r.height, &r.rgba, format, used).map_err(|e| format!("page {}: {e}", page + 1))
 }
 
 /// Tells the workers of [`Exporter::images`] to stop when dropped.
@@ -169,7 +167,7 @@ impl Exporter {
         format: ImageFormat,
         sink: impl FnMut(usize, Vec<u8>) -> Result<(), String>,
     ) -> Result<(), String> {
-        let workers = self.image_workers(pages, dpi);
+        let workers = self.image_workers(pages, dpi, format);
         self.images_on(workers, pages, dpi, format, sink)
     }
 
@@ -273,19 +271,21 @@ impl Exporter {
     /// How many pages [`Exporter::images`] draws at once: one per core but one, up to
     /// [`MAX_IMAGE_WORKERS`], as many as [`IMAGE_MEMORY`] holds of the largest page, and one
     /// when there is nothing to share or no threads (wasm).
-    fn image_workers(&self, pages: &[usize], dpi: f64) -> usize {
+    fn image_workers(&self, pages: &[usize], dpi: f64, format: ImageFormat) -> usize {
         if cfg!(target_arch = "wasm32") || pages.len() < 2 {
             return 1;
         }
         // One core is left for the interface, which keeps drawing while an export runs.
         let cores = std::thread::available_parallelism().map_or(1, std::num::NonZeroUsize::get).saturating_sub(1).min(MAX_IMAGE_WORKERS);
-        // The raster (RGBA), the RGB copy the encoders take, and room for the encoded file.
+        // Allow for the RGBA raster, the encoder's copy and the encoded file. JPEG XL peaked
+        // up to 5.8 bytes per pixel above PNG at 600 dpi, so reserve 8 extra for its buffers.
+        let bytes_per_pixel = if matches!(format, ImageFormat::Jxl) { 16.0 } else { 8.0 };
         let largest = pages
             .iter()
             .filter_map(|p| {
                 let (w, h) = *self.sizes.get(*p)?;
                 let k = self.dpi_used(*p, dpi) / 72.0;
-                Some((f64::from(w) * k).ceil() * (f64::from(h) * k).ceil() * 8.0)
+                Some((f64::from(w) * k).ceil() * (f64::from(h) * k).ceil() * bytes_per_pixel)
             })
             .fold(0.0, f64::max);
         // A float-to-integer cast saturates (and NaN is 0).
