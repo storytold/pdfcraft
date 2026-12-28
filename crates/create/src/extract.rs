@@ -361,10 +361,11 @@ fn image(doc: &Document, s: &Stream, budget: &mut ImageBudget, masks: &mut Masks
         }
     }
     drop(samples); // a second buffer of the image's size, up to 400 MB
-    let mut rgb = if matches!(space, Space::Cmyk) { cmyk_as_drawn(&colours)? } else { colours };
+    // The page takes a matte out of the inks too, before they are converted (11.6.5.3).
     if let (Some(a), Some(matte)) = (alpha.as_deref(), matte(doc, s, &space)) {
-        unpremultiply(&mut rgb, a, matte);
+        unpremultiply(&mut colours, a, &matte);
     }
+    let rgb = if matches!(space, Space::Cmyk) { cmyk_as_drawn(&colours)? } else { colours };
     png(w as u32, h as u32, &rgb, alpha.as_deref()).map(|p| ("png", p))
 }
 
@@ -567,31 +568,28 @@ fn keyed_alpha(samples: &[u8], n: usize, bpc: usize, key: &[(u32, u32)]) -> Opti
     )
 }
 
-/// The `/Matte` colour of the image's soft mask (11.6.5.3), in RGB: the colour the image samples
-/// were pre-blended with.
-fn matte(doc: &Document, s: &Stream, space: &Space) -> Option<Vec<u8>> {
+/// The `/Matte` colour of the image's soft mask (11.6.5.3), 0 to 255 in RGB or CMYK: the colour
+/// the image samples were pre-blended with.
+fn matte(doc: &Document, s: &Stream, space: &Space) -> Option<Vec<f64>> {
     let obj = doc.resolve(s.dict.get(b"SMask")?);
     let Object::Stream(m) = &*obj else { return None };
     let a = doc.resolve(m.dict.get(b"Matte")?);
-    let v: Vec<u8> =
-        a.as_array()?.iter().map(|o| doc.resolve(o).as_f64().map(|f| (f.clamp(0.0, 1.0) * 255.0).round() as u8)).collect::<Option<_>>()?;
+    let v: Vec<f64> = a.as_array()?.iter().map(|o| doc.resolve(o).as_f64().map(|f| f.clamp(0.0, 1.0) * 255.0)).collect::<Option<_>>()?;
     match (space, v.len()) {
         (Space::Gray, 1) => Some(vec![v[0]; 3]),
-        (Space::Rgb, 3) => Some(v),
-        (Space::Cmyk, 4) => cmyk_as_drawn(&v).ok(),
+        (Space::Rgb, 3) | (Space::Cmyk, 4) => Some(v),
         _ => None,
     }
 }
 
-/// Undo a pre-blend with `matte`: c = m + (c′ − m) / α.
-fn unpremultiply(rgb: &mut [u8], alpha: &[u8], matte: Vec<u8>) {
-    for (px, &a) in rgb.as_chunks_mut::<3>().0.iter_mut().zip(alpha) {
+/// Undo a pre-blend of `colours` with `matte`: c = m + (c′ − m) / α.
+fn unpremultiply(colours: &mut [u8], alpha: &[u8], matte: &[f64]) {
+    for (px, &a) in colours.chunks_exact_mut(matte.len().max(1)).zip(alpha) {
         if a == 0 {
             continue;
         }
-        for (c, &m) in px.iter_mut().zip(&matte) {
-            let v = m as i32 + (*c as i32 - m as i32) * 255 / a as i32;
-            *c = v.clamp(0, 255) as u8;
+        for (c, m) in px.iter_mut().zip(matte) {
+            *c = (m + (f64::from(*c) - m) * 255.0 / f64::from(a)).round().clamp(0.0, 255.0) as u8;
         }
     }
 }

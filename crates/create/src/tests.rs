@@ -1565,12 +1565,12 @@ fn exported_cmyk_images_show_the_colours_the_page_draws() {
     };
     let all_inverted = [1., 0., 1., 0., 1., 0., 1., 0.];
     let two_inverted = [0., 1., 1., 0., 1., 0., 0., 1.];
-    let masked = |doc: &mut Document, matte: bool| {
+    let masked = |doc: &mut Document, alpha: u8, matte: &[f64]| {
         let mut mask = image_dict(4, 2, "DeviceGray", 8);
-        if matte {
-            mask.set(b"Matte".to_vec(), decode_array(&[0., 0., 0., 1.]));
+        if !matte.is_empty() {
+            mask.set(b"Matte".to_vec(), decode_array(matte));
         }
-        let mask = doc.add(Object::Stream(Stream::from_raw(mask, vec![128; 8])));
+        let mask = doc.add(Object::Stream(Stream::from_raw(mask, vec![alpha; 8])));
         with(cmyk(8, &[20, 60, 100, 143]), b"SMask", Object::Ref(mask))
     };
     type Image<'a> = Box<dyn FnOnce(&mut Document) -> Stream + 'a>;
@@ -1586,8 +1586,9 @@ fn exported_cmyk_images_show_the_colours_the_page_draws() {
         ("a /Decode inverting two inks", Box::new(|_| with(cmyk(8, &ink), b"Decode", decode_array(&two_inverted)))),
         ("an indexed image", Box::new(|_| indexed(1, &[[0; 4], ink].concat()))),
         ("an indexed image past its palette's end", Box::new(|_| indexed(1, &ink))),
-        ("a soft mask", Box::new(|doc| masked(doc, false))),
-        ("a soft mask with a /Matte", Box::new(|doc| masked(doc, true))),
+        ("a soft mask", Box::new(|doc| masked(doc, 128, &[]))),
+        ("a soft mask with a /Matte", Box::new(|doc| masked(doc, 128, &[0., 0., 0., 1.]))),
+        ("a faint soft mask with a /Matte between two levels", Box::new(|doc| masked(doc, 40, &[0.1, 0.25, 0.4, 0.5]))),
         ("a JPEG stored inverted", Box::new(|_| jpeg(inverted, &all_inverted))),
         ("a JPEG with a /Decode inverting two inks", Box::new(|_| jpeg(ink, &two_inverted))),
     ];
