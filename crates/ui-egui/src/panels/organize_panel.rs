@@ -70,14 +70,14 @@ fn page_menu(info: &pdfcraft_render::DocInfo, n: usize) -> Vec<Entry<Vec<usize>>
     use pdfcraft_engine::{PageOrientation as O, PageParity as P, filter_pages};
     let all: Vec<usize> = (0..n).collect();
     let mut entries: Vec<Entry<Vec<usize>>> = [
-        ("All pages", P::Both, O::Both),
-        ("Even pages", P::Even, O::Both),
-        ("Odd pages", P::Odd, O::Both),
-        ("Landscape pages", P::Both, O::Landscape),
-        ("Portrait pages", P::Both, O::Portrait),
+        (tl!("All pages"), P::Both, O::Both),
+        (tl!("Even pages"), P::Even, O::Both),
+        (tl!("Odd pages"), P::Odd, O::Both),
+        (tl!("Landscape pages"), P::Both, O::Landscape),
+        (tl!("Portrait pages"), P::Both, O::Portrait),
     ]
     .into_iter()
-    .map(|(label, parity, orient)| Entry::new(filter_pages(info, &all, parity, orient), tl!(label).to_owned()))
+    .map(|(label, parity, orient)| Entry::new(filter_pages(info, &all, parity, orient), label.to_owned()))
     .collect();
     entries.push(Entry::new(Vec::new(), tl!("None").to_owned()));
     entries
@@ -111,13 +111,13 @@ pub(crate) fn panel(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     let can_delete = editable && targets.len() < n;
     Row::new().show(ui, |ui, _| {
         let buttons = [
-            (IconId::new("rotate_ccw"), "Rotate counterclockwise", editable),
-            (IconId::new("rotate_cw"), "Rotate clockwise", editable),
-            (IconId::new("trash-2"), "Delete pages (Delete)", can_delete),
-            (IconId::new("file-output"), "Extract pages to a new document", editable),
+            (IconId::new("rotate_ccw"), tl!("Rotate counterclockwise"), editable),
+            (IconId::new("rotate_cw"), tl!("Rotate clockwise"), editable),
+            (IconId::new("trash-2"), tl!("Delete pages (Delete)"), can_delete),
+            (IconId::new("file-output"), tl!("Extract pages to a new document"), editable),
         ];
         for (at, (icon, label, enabled)) in buttons.into_iter().enumerate() {
-            if !IconButton::new(icon).label(tl!(label).to_owned()).enabled(enabled).show(ui).clicked() {
+            if !IconButton::new(icon).label(label.to_owned()).enabled(enabled).show(ui).clicked() {
                 continue;
             }
             act = Some(match at {
