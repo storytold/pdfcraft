@@ -32,18 +32,29 @@ enum Codes {
 struct CodeSpace {
     ranges: Vec<(usize, Vec<u8>, Vec<u8>)>,
     by_first: std::sync::Arc<Vec<Vec<u32>>>,
+    dropped: bool,
 }
 
 impl CodeSpace {
     fn new(ranges: Vec<(usize, Vec<u8>, Vec<u8>)>) -> Self {
+        // At most 256 comparisons per code and 256 KiB of indices per font,
+        // even when every range spans all first bytes. Keep file-order prefixes:
+        // a retained match can never override a dropped one.
+        const MAX_CANDIDATES: usize = 256;
+        let mut dropped = false;
         let mut by_first: Vec<Vec<u32>> = vec![Vec::new(); 256];
         for (k, (_, lo, hi)) in ranges.iter().enumerate() {
             let (Some(&lo), Some(&hi), Ok(k)) = (lo.first(), hi.first(), u32::try_from(k)) else { continue };
             for first in lo..=hi {
-                by_first[usize::from(first)].push(k);
+                let bucket = &mut by_first[usize::from(first)];
+                if bucket.len() == MAX_CANDIDATES {
+                    dropped = true;
+                } else {
+                    bucket.push(k);
+                }
             }
         }
-        CodeSpace { ranges, by_first: std::sync::Arc::new(by_first) }
+        CodeSpace { ranges, dropped, by_first: std::sync::Arc::new(by_first) }
     }
 
     /// The length of the code that starts `s`: that of the first range (in file order) holding it.
@@ -1235,7 +1246,9 @@ impl Metrics {
                 let (spaces, cids, dropped) = parse_cmap(&data);
                 m.codespaces_dropped = dropped;
                 if !spaces.is_empty() {
-                    m.codes = Codes::Ranges(CodeSpace::new(spaces));
+                    let space = CodeSpace::new(spaces);
+                    m.codespaces_dropped |= space.dropped;
+                    m.codes = Codes::Ranges(space);
                 }
                 m.cid_map = Spans::new(cids);
             }

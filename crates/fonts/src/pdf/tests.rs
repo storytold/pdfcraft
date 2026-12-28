@@ -2391,3 +2391,15 @@ fn codespace_ranges_are_found_by_first_byte_in_file_order() {
     assert_eq!(space.len_at(&[0xa0, 1, 2, 3]), Some(4));
     assert_eq!(space.len_at(&[]), None);
 }
+
+#[test]
+fn wide_codespace_ranges_have_a_bounded_index_and_report_drops() {
+    let mut ranges = vec![(1, vec![7], vec![7])];
+    ranges.extend((0..1024u16).map(|i| (4, vec![0, (i >> 8) as u8, i as u8, 1], vec![255; 4])));
+    let space = super::CodeSpace::new(ranges);
+    assert!(space.dropped);
+    assert!(space.by_first.iter().all(|bucket| bucket.len() <= 256));
+    assert_eq!(space.len_at(&[7, 8, 9, 10]), Some(1));
+    assert_eq!(space.len_at(&[4, 8, 9, 10]), Some(4));
+    assert_eq!(space.len_at(&[4, 8, 9, 0]), None);
+}

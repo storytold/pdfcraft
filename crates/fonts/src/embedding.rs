@@ -328,6 +328,20 @@ struct Wanted<'a> {
     widths: &'a Object,
 }
 
+// Serialization can turn an integral real into an integer. Match the two
+// levels of /W arrays structurally, and the numbers by their written values.
+fn same_widths(a: &Object, b: &Object) -> bool {
+    fn number(a: &Object, b: &Object) -> bool {
+        a.as_f64().is_some_and(|v| Some(v) == b.as_f64())
+    }
+    let (Some(a), Some(b)) = (a.as_array(), b.as_array()) else { return false };
+    a.len() == b.len()
+        && a.iter().zip(b).all(|(x, y)| match (x.as_array(), y.as_array()) {
+            (Some(x), Some(y)) => x.len() == y.len() && x.iter().zip(y).all(|(x, y)| number(x, y)),
+            _ => number(x, y),
+        })
+}
+
 /// A resource in `fonts` that already is this embedding: the same font name, program, glyph map,
 /// Unicode map and widths, in the places [`build_type0_font_dict`] and [`build_cid_font_dict`] put
 /// them. Editing the same text again reuses it instead of adding another copy; a resource that
@@ -349,7 +363,7 @@ fn same_resource(doc: &Document, fonts: &Dict, want: &Wanted, programs: &mut Pro
             w.top.name(b"BaseFont") == Some(want.name.as_bytes())
                 && glyphs_ok
                 && stream_is(doc, w.top.get(b"ToUnicode"), want.unicode)
-                && w.cid.get(b"W").is_some_and(|v| doc.resolve(v).as_ref() == want.widths)
+                && w.cid.get(b"W").is_some_and(|v| same_widths(&doc.resolve(v), want.widths))
                 && programs.written(doc, w)
         })
         .map(|w| w.resource)
@@ -360,6 +374,13 @@ mod tests {
     use super::*;
     use crate::pdf::Metrics;
     use pdfcraft_cos::Stream;
+
+    #[test]
+    fn reopened_widths_match_integral_reals() {
+        let widths = |n| Object::Array(vec![Object::Int(2), Object::Array(vec![n])]);
+        assert!(same_widths(&widths(Object::Int(601)), &widths(Object::Real(601.0))));
+        assert!(!same_widths(&widths(Object::Int(601)), &widths(Object::Real(601.1))));
+    }
 
     /// Offset of a table in an sfnt, from its table directory.
     fn table(bytes: &[u8], tag: &[u8; 4]) -> usize {
