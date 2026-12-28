@@ -204,6 +204,13 @@ no client configuration of its own; you register plain `pdfcraft-cli mcp`
   handshake); a file a crashed run left is ignored and removed on the next start.
   - `ui_state`, `ui_inspect`, `ui_screenshot`, `ui_open`, `ui_command` and `control_call` (any
     `ui.*` method, such as `ui.click`, `ui.key`, `ui.pick` or `ui.quit`) drive the open window.
+  - In `ui_state` (control method `ui.state`), `active.visible` gives the top and bottom reading positions
+    of the last drawn page view, for example `{"top":{"page":4,"x":306,"y":449.8},"bottom":{"page":5,"x":306,"y":120.3}}`.
+    Pages are 1-based. Each position is midway across the visible part of that page at the corresponding
+    window edge. Coordinates are PDF points from the page's top left with the PDF's own rotation applied
+    and the temporary view rotation undone. At a quarter turn, scrolling vertically changes `x`.
+    In a gap or margin the position falls on the nearest visible page edge. If two pages reach the
+    same edge, the earlier page wins. `visible` is null when no part of a page is displayed.
   - The document tools don't reach the window's tabs yet: while the window is open they run in the
     command's own session, held to the agent folders, and `ui_open` shows a saved result in the
     window.

@@ -93,6 +93,7 @@ impl crate::PdfCraftApp {
                     "evicted": v.textures.evicted,
                 }),
                 "viewport": [v.viewport_rect().min.x, v.viewport_rect().min.y, v.viewport_rect().max.x, v.viewport_rect().max.y],
+                "visible": v.visible_region(ctx.cumulative_frame_nr()).map(|[top, bottom]| json!({"top": top, "bottom": bottom})),
                 "find_open": v.find.is_some(),
                 "rulers": self.show_rulers,
                 "page_errors": v.page_errors().iter().map(|(p, e)| json!({ "page": p + 1, "error": e })).collect::<Vec<_>>(),
