@@ -156,32 +156,11 @@ impl OptimizeJob {
             // the form and multimedia first: discarded, not flattened, as the PDF Optimizer does.
             // With form fields ticked too, the fields are flattened first, by `remove_hidden`, and
             // what is left of the form and the multimedia goes after.
-            let (comments, flatten) = (discard.contains(&Hidden::Comments), discard.contains(&Hidden::FormFields));
-            let mut media = if comments && !flatten { pdfcraft_redact::sanitize::discard_forms_and_multimedia(&mut cos)? } else { 0 };
             // Every ticked category, as `remove_hidden` decides between them: with form fields
             // ticked, discarding hidden text also takes the hidden text the flattened appearances
-            // bring onto the page, which no scan before flattening counts. It refuses when its scan
-            // counts every one as 0, which would end the whole optimization, and may have changed
-            // the copy by then (an empty outline root goes with bookmarks), so the copy from before
-            // it is kept instead.
-            let before = cos.clone();
-            let mut done = match pdfcraft_redact::sanitize::remove_hidden(&mut cos, &discard) {
-                Err(pdfcraft_redact::RedactError::NothingToApply) => {
-                    cos = before;
-                    Vec::new()
-                }
-                r => r?,
-            };
-            if comments && flatten {
-                media = pdfcraft_redact::sanitize::discard_forms_and_multimedia(&mut cos)?;
-            }
-            if media > 0 {
-                match done.iter_mut().find(|(h, _)| *h == Hidden::Comments) {
-                    Some((_, n)) => *n = n.saturating_add(media),
-                    None => done.push((Hidden::Comments, media)),
-                }
-            }
-            done
+            // bring onto the page, which no scan before flattening counts. When it finds nothing
+            // to remove, the copy from before it is kept, with what the media pass discarded.
+            pdfcraft_redact::sanitize::remove_hidden_and_media(&mut cos, &discard)?
         };
         let report = optimize::optimize_with_progress(&mut cos, &settings, &mut |s| {
             step(match s {

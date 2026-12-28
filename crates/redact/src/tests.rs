@@ -2840,6 +2840,76 @@ fn discarding_a_widget_takes_the_jbig2_dictionary_it_shared() {
     assert_eq!(drawn_samples(&reopen(&doc), 1), scan.bits, "the image left keeps its pixels");
 }
 
+/// A multimedia annotation and a comment each draw an image that shares the dictionary; the
+/// comment's data is in another file, so it can't be stored again without it. Taking the comment
+/// after the media pass, with the dictionaries cleaned once at the end, finds it gone too: cleaned
+/// after the media pass alone, the comment's image would count as one that stays and the job fail.
+#[test]
+fn discarding_media_and_comments_cleans_the_jbig2_dictionary_once_both_are_gone() {
+    let scan = shared_scan();
+    let form =
+        |image: u32| stream(&format!("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /Im {image} 0 R >> >>"), DRAWS);
+    let build = || {
+        SharedPages {
+            content: Vec::new(),
+            resources: String::new(),
+            page: "/Annots [10 0 R 12 0 R]".into(),
+            extra: vec![
+                b"<< /Type /Annot /Subtype /Sound /Rect [0 100 200 120] /AP << /N 11 0 R >> >>".to_vec(),
+                form(7),
+                b"<< /Type /Annot /Subtype /Stamp /Rect [0 100 200 120] /AP << /N 13 0 R >> >>".to_vec(),
+                form(14),
+                stream(&shared_image("/F (scan.jb2) /FFilter /JBIG2Decode /FDecodeParms << /JBIG2Globals 9 0 R >>"), scan.page.clone()),
+            ],
+            ..SharedPages::new(&scan)
+        }
+        .build(&scan)
+    };
+    let mut doc = build();
+    let done = crate::sanitize::remove_hidden_and_media(&mut doc, &[crate::sanitize::Hidden::Comments]).unwrap();
+    assert_eq!(done, vec![(crate::sanitize::Hidden::Comments, 2)]);
+    assert_gone(&doc, b"LEAK_GLOBALS");
+    assert_eq!(drawn_samples(&reopen(&doc), 1), scan.bits, "the image left keeps its pixels");
+    // With the fields flattened first, the media pass comes second: the same.
+    let mut doc = build();
+    crate::sanitize::remove_hidden_and_media(&mut doc, &[crate::sanitize::Hidden::Comments, crate::sanitize::Hidden::FormFields]).unwrap();
+    assert_gone(&doc, b"LEAK_GLOBALS");
+}
+
+/// A pop-up whose `/Parent` is a reference to the reference of a discarded annotation goes with it,
+/// and a reply that stays (a file attachment, listed by reference or written in place) loses its
+/// `/IRT` and `/RT`: either kept the Sound annotation, its text and its sound in a full save.
+#[test]
+fn discarding_a_sound_takes_its_pop_up_through_a_reference_and_detaches_replies() {
+    for in_place in [false, true] {
+        let reply = "/Type /Annot /Subtype /FileAttachment /Rect [60 20 80 40] /IRT 4 0 R /RT /R /Contents (kept)";
+        let listed = if in_place { format!("[4 0 R 5 0 R << {reply} >>]") } else { "[4 0 R 5 0 R 8 0 R]".to_string() };
+        let mut doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            format!("<< /Type /Page /Parent 2 0 R /Annots {listed} >>").into_bytes(),
+            b"<< /Type /Annot /Subtype /Sound /Contents (SOUNDNOTE) /Rect [20 20 40 40] /Popup 5 0 R /Sound 7 0 R >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Popup /Parent 6 0 R /Rect [50 20 150 80] >>".to_vec(),
+            b"4 0 R".to_vec(),
+            stream("/Type /Sound /R 8000", b"SOUNDDATA"),
+            format!("<< {reply} >>").into_bytes(),
+        ]);
+        assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
+        assert_gone(&doc, b"SOUNDNOTE");
+        assert_gone(&doc, b"SOUNDDATA");
+        let saved = reopen(&doc);
+        // On the page: one written in place is not an object of its own.
+        let replies: Vec<Dict> = pdfcraft_model::pages(&saved)
+            .iter()
+            .flat_map(|p| crate::annots_of(&saved, &p.dict))
+            .filter_map(|a| saved.resolve(&a).as_dict().cloned())
+            .filter(|d| d.name(b"Subtype") == Some(b"FileAttachment"))
+            .collect();
+        assert_eq!(replies.len(), 1, "in place: {in_place}");
+        assert!(!replies[0].contains(b"IRT") && !replies[0].contains(b"RT"), "in place: {in_place}");
+    }
+}
+
 /// A size given through a reference of another generation is null, as cos reads it (#1143), whatever
 /// another image read through the reference of that number's own: the image can't be stored again, so
 /// the redaction refuses, rather than storing it with the size the other reference read.
