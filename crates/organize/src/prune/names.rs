@@ -1,6 +1,7 @@
 //! Extract and Split, and Combine, Insert and Replace with some of a file's pages: the fonts, patterns and
-//! graphics states (with their soft masks) of the pages' resources that nothing in the part names leave it. They came along with a resource
-//! dictionary the chosen pages share with others, and can hold those pages' text and images.
+//! graphics states (with their soft masks) of the pages' resources that nothing in the part names leave it.
+//! They came along with a resource dictionary the chosen pages share with others, and can hold those pages'
+//! text and images.
 //!
 //! Nothing can use a resource by name without writing the name, so an entry goes only when its
 //! name is written in no stream or string the part uses, whichever dictionary a reader would look
@@ -40,13 +41,6 @@ struct Taken {
     value: Object,
 }
 
-/// Whether `category` is a dictionary of resources, which are dictionaries and streams. In a damaged file
-/// it can be something else the part uses, a comment say, whose own keys nothing names.
-fn holds_resources(doc: &Document, category: &Object) -> bool {
-    let resource = |entry: &Object| matches!(&*doc.resolve(entry), Object::Dict(_) | Object::Stream(_) | Object::Null);
-    doc.resolve(category).as_dict().is_some_and(|d| d.iter().all(|(_, entry)| resource(entry)))
-}
-
 /// Change the resources at `at`, inline in `page` when the two are the same object.
 fn edit(doc: &mut Document, at: ObjRef, page: ObjRef, change: impl FnOnce(&mut Dict)) -> Result<(), OrganizeError> {
     doc.update_dict(at, |d| {
@@ -72,20 +66,28 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
         }
         let Some(res) = doc.resolve(&res).as_dict().cloned() else { continue };
         for category in CATEGORIES.into_iter().chain([&b"XObject"[..]]) {
-            let Some(value) = res.get(category).filter(|v| holds_resources(doc, v)).cloned() else { continue };
+            let Some(value) = res.get(category).cloned() else { continue };
             edit(doc, at, page, |r| drop(r.remove(category)))?;
             taken.push(Taken { at, page, category, value });
         }
     }
     let names = written_names(doc, &taken, roots, apart);
-    let mut removed = 0;
+    // A dictionary that is an object of its own is replaced, not changed: in a damaged file something else can
+    // use it, a comment as its appearances say, whose own keys nothing names.
+    let (mut removed, mut copies) = (0, HashMap::new());
     for Taken { at, page, category, mut value } in taken {
-        if let Some(names) = names.as_ref().filter(|_| category != b"XObject") {
-            match &mut value {
-                Object::Ref(r) => doc.update_dict(*r, |d| removed += super::drop_unused(d, names))?,
-                Object::Dict(d) => removed += super::drop_unused(d, names),
-                _ => {}
-            }
+        if let Some(copy) = value.as_ref().and_then(|r| copies.get(&r)) {
+            value = Object::Ref(*copy);
+        } else if let Some(names) = names.as_ref().filter(|_| category != b"XObject")
+            && let Some(mut dict) = doc.resolve(&value).as_dict().cloned()
+        {
+            let unused = super::drop_unused(&mut dict, names);
+            removed += unused;
+            value = match value.as_ref() {
+                Some(r) if unused > 0 => Object::Ref(*copies.entry(r).or_insert_with(|| doc.add(Object::Dict(dict)))),
+                Some(_) => value,
+                None => Object::Dict(dict),
+            };
         }
         edit(doc, at, page, |r| r.set(category.to_vec(), value))?;
     }

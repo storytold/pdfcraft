@@ -133,18 +133,29 @@ fn a_part_keeps_what_something_else_in_it_may_name() {
     assert_eq!(listed(&unread), ALL, "a stream that can't be read");
 }
 
-/// A resources dictionary whose graphics states are really the page's comment: the comment keeps its
-/// own keys.
+/// In a damaged file a category of the resources can be an object the page's comment uses, here the comment
+/// itself and its appearances: the comment keeps its keys.
 #[test]
-fn a_comment_listed_as_graphics_states_keeps_its_keys() {
+fn a_comment_that_shares_a_category_keeps_its_keys() {
     use pdfcraft_cos::ObjRef;
-    let note = "<< /Type /Annot /Subtype /Text /Rect [0 0 9 9] /Popup << /Subtype /Popup >> >>".to_string();
-    let mut src = doc_shared("/Annots [17 0 R]", &[note]);
-    src.update_dict(ObjRef::new(7, 0), |res| res.set(b"ExtGState".to_vec(), Object::Ref(ObjRef::new(17, 0)))).unwrap();
+    let object = |n| Object::Ref(ObjRef::new(n, 0));
+    let more = [
+        "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP 18 0 R /Popup << /Subtype /Popup >> >>",
+        "<< /N 19 0 R /D 19 0 R >>",
+        "<< /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream",
+    ];
+    let mut src = doc_shared("/Annots [17 0 R]", &more.map(String::from));
+    src.update_dict(ObjRef::new(7, 0), |res| {
+        res.set(b"ExtGState".to_vec(), object(17));
+        res.set(b"Font".to_vec(), object(18));
+    })
+    .unwrap();
     let part = extract_pages(&src, &[0]).unwrap();
     let notes = page_dict(&part, 0).get(b"Annots").and_then(|a| part.resolve(a).as_array().cloned()).expect("comments");
-    let keys = |doc: &Document, note: &Object| {
-        doc.resolve(note).as_dict().map(|d| d.iter().map(|(k, _)| k.clone()).filter(|k| k != b"P").collect::<HashSet<_>>())
+    let keys = |doc: &Document, of: &Object| -> HashSet<Vec<u8>> {
+        let of = doc.resolve(of);
+        let dicts = [of.as_dict().cloned(), of.as_dict().and_then(|d| doc.resolve(d.get(b"AP")?).as_dict().cloned())];
+        dicts.iter().flatten().flat_map(|d| d.iter().map(|(k, _)| k.clone())).filter(|k| k != b"P").collect()
     };
-    assert_eq!(keys(&part, &notes[0]), keys(&src, &Object::Ref(ObjRef::new(17, 0))));
+    assert_eq!(keys(&part, &notes[0]), keys(&src, &object(17)));
 }
