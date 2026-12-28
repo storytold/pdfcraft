@@ -18652,4 +18652,26 @@ fn planning_unembed_fonts_on_a_read_only_document_is_refused() {
     s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
     let planned = s.get(id).expect("open").unembed_fonts_plan(&request);
     assert!(matches!(planned, Err(EditError::ReadOnly(_))), "{planned:?}");
+
+    // Permissions that forbid changes refuse the plan as they refuse the edit.
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    let edit = Edit::UnembedFonts { fonts: None, keep_subset_tag: false };
+    assert_eq!(planned.err(), s.apply(id, edit).err(), "the plan is refused as the edit is");
+}
+
+/// A dry run of Unembed fonts on a signed document is refused as the edit is: the edit rewrites the
+/// whole file, which would invalidate the signatures.
+#[test]
+fn planning_unembed_fonts_on_a_signed_document_is_refused() {
+    let (mut s, id) = open_signed_field_named(64 << 10);
+    let request = pdfcraft_optimize::unembed::Request::default();
+    let planned = s.get(id).expect("open").unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::SignedRewrite(_))), "{planned:?}");
+    assert_eq!(planned.err(), Some(EditError::SignedRewrite("Unembed fonts".into())), "named as the edit names itself");
+    // The fixture has no font to unembed, so the edit itself stops earlier; it changes nothing.
+    assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
+    assert!(!s.get(id).expect("open").dirty);
 }
