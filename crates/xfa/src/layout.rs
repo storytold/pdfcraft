@@ -22,7 +22,7 @@ use crate::model::{
 use crate::text::{self, Block, Face, Span};
 
 mod breaks;
-mod common;
+pub(crate) mod common;
 mod draw;
 mod field;
 mod flow;
@@ -45,6 +45,10 @@ const MAX_DEPTH: usize = 64;
 /// Most size measurements of one layout. Measurements of containers are memoized, so a real
 /// form stays far below this; it bounds the work a hostile template can cause.
 const MAX_MEASURES: usize = 2_000_000;
+/// Most bytes of labelled list values all embedded fields keep together for the layout (the
+/// measuring passes fill them before any text is drawn, so the draw budget does not bound
+/// them). A field past it makes its text again for each ask, as far as the ask takes.
+const MAX_LABEL_CACHE: usize = 8 << 20;
 /// Most characters the draw phase lays out in one layout, each pass counted. A draw re-measures
 /// overflowing text up to six times to shrink it, and a repeating subform draws its text once
 /// per instance, so large text drawn many times would otherwise cost seconds; a real form's
@@ -204,7 +208,7 @@ struct Layouter<'t> {
     /// ([`common::collect_names`]), which a made-up `_2`, `_3` name must not take.
     template_names: HashSet<String>,
     /// Field values by `id`, for embedded fields in rich text.
-    values: HashMap<String, common::EmbedSource>,
+    values: HashMap<String, common::EmbedSource<'t>>,
     warnings: Vec<String>,
     warned: HashSet<String>,
     fields: usize,
@@ -218,6 +222,8 @@ struct Layouter<'t> {
     measured: RefCell<HashMap<MeasureKey, Measured>>,
     /// Measurements made so far (see [`MAX_MEASURES`]).
     measures: Cell<usize>,
+    /// Bytes the embedded fields keep of their labelled values (see [`MAX_LABEL_CACHE`]).
+    label_cache: Cell<usize>,
     /// Characters the draw phase has laid out, each pass counted (see [`MAX_DRAW_CHARS`]).
     drawn_chars: Cell<usize>,
     /// The fields and draws of the block being placed: (first item, one past the last, top,
@@ -318,6 +324,7 @@ fn layout_inner(tpl: &Template, data: Option<&DataNode>, overrides: Option<&crat
         text_bytes: 0,
         measured: RefCell::new(HashMap::new()),
         measures: Cell::new(0),
+        label_cache: Cell::new(0),
         drawn_chars: Cell::new(0),
         leaves: Vec::new(),
         splitting: None,
