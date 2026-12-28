@@ -72,6 +72,7 @@ fn edited_justified() -> Document {
         let draft = blocks[0].editor_text.replacen(from, to, 1);
         text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
         doc = reopen(&doc);
+        assert!(text::text_blocks(&doc, 0).unwrap()[0].editor_text.contains(to), "{from} -> {to}");
     }
     doc
 }
@@ -127,6 +128,30 @@ fn an_edited_paragraph_with_kerned_rows_stays_one_paragraph() {
         text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle::default()).unwrap();
         let after = text::text_blocks(&reopen(&doc), 0).unwrap();
         assert_eq!(after.len(), 1, "{from} -> {to}: {:?}", after.iter().map(|b| &b.text).collect::<Vec<_>>());
+        assert!(after[0].editor_text.replace('\n', " ").contains(to), "{from} -> {to}: {:?}", after[0].editor_text);
+    }
+}
+
+/// The one scale a new family sets a paragraph in is the least of its rows' own. A narrow note
+/// inside a row doesn't count: before, its 50 % would have squeezed the whole paragraph. For
+/// mirrored text, whose scale is negative, the least is the one nearest to 0.
+#[test]
+fn a_new_family_takes_the_least_scale_of_the_rows() {
+    let style = text::BlockStyle { family: Some((Family::Times, false, false)), ..Default::default() };
+    for (source, scale) in [
+        ("BT /F1 12 Tf 105 Tz 72 700 Td (The quick brown fox) Tj 0 -14 Td 100 Tz (jumps over the dog) Tj ET", 100.0),
+        ("BT /F1 12 Tf 72 700 Td (The quick brown fox ) Tj /F1 10 Tf 50 Tz (note) Tj 0 -14 Td /F1 12 Tf 100 Tz (jumps over the dog) Tj ET", 100.0),
+        ("BT /F1 12 Tf -100 Tz 300 700 Td (The quick brown fox) Tj 0 -14 Td -105 Tz (jumps over the dog) Tj ET", -100.0),
+    ] {
+        let mut doc = page(source);
+        let blocks = text::text_blocks(&doc, 0).unwrap();
+        assert_eq!(blocks.len(), 1, "{source}");
+        text::rewrite_block(&mut doc, 0, 0, Some(&blocks[0].editor_text), &style).unwrap();
+        let content = super::tests::page_content(&doc);
+        let shown = content.split("Tj").next().unwrap();
+        let used: Vec<f64> =
+            shown.split_whitespace().collect::<Vec<_>>().windows(2).filter(|w| w[1] == "Tz").map(|w| w[0].parse().unwrap()).collect();
+        assert_eq!(used.last(), Some(&scale), "{source}\n{content}");
     }
 }
 

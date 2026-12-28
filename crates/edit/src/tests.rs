@@ -4833,7 +4833,7 @@ fn region_through_matching_close<'a>(content: &'a str, open: &str) -> &'a str {
     panic!("unbalanced region {open}: {content}");
 }
 
-fn page_content(doc: &Document) -> String {
+pub(crate) fn page_content(doc: &Document) -> String {
     String::from_utf8_lossy(&page_content_bytes(doc, 0)).into_owned()
 }
 
