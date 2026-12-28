@@ -49,6 +49,8 @@ pub struct FieldChange {
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
     pub caption: Option<String>,
+    /// Push-button mouse feedback (`/H`) on all widgets.
+    pub highlight: Option<&'static str>,
     pub text_color: Option<Vec<String>>,
     pub fill_color: Option<Vec<String>>,
     pub rect: Option<[f64; 4]>,
@@ -256,6 +258,26 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
     scripts.rerun_with_english_dates(FieldEvent::Format, js, f, value, &fields(doc), doc).map(|r| r.value)
 }
 
+/// The highlighting mode selects how to use the existing appearances (ISO 32000-1,
+/// Table 188). Preserve the author's normal, rollover and down streams.
+fn apply_highlight(doc: &mut Document, f: &Field, change: &FieldChange) -> Result<(), FormError> {
+    let Some(mode) = change.highlight else { return Ok(()) };
+    if f.kind != FieldKind::PushButton {
+        return Err(FormError::Invalid("highlight requires a push button".into()));
+    }
+    let code = match mode {
+        "none" => b"N",
+        "invert" => b"I",
+        "push" => b"P",
+        "outline" => b"O",
+        _ => return Err(FormError::Invalid("unknown highlight mode".into())),
+    };
+    for w in &f.widgets {
+        doc.update_dict(w.obj, |d| d.set(b"H".to_vec(), Object::Name(code.to_vec())))?;
+    }
+    Ok(())
+}
+
 /// Apply script changes to other fields (values written without re-running their scripts;
 /// read-only, required and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
@@ -289,6 +311,7 @@ pub(crate) fn apply_changes(
 
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        apply_highlight(doc, f, c)?;
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {
