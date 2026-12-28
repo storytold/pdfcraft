@@ -90,7 +90,7 @@ fn png() -> Vec<u8> {
 /// Whether the box called `label` shows as ticked. Preferences holds a pick until OK, so the app's own colours do not
 /// tell.
 fn ticked(h: &Harness<'_, PdfCraftApp>, label: &str) -> bool {
-    h.get_by_label(label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).accesskit_node().toggled() == Some(egui::accesskit::Toggled::True)
 }
 
 #[test]
@@ -111,10 +111,10 @@ fn reading_colours_preference_round_trips() {
         pick_reading_colours(&mut h, preset);
         pick_reading_colours(&mut h, "Custom");
         let label = "Only change the colour of black text or line art";
-        h.get_by_label(label).scroll_to_me();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
         h.run_steps(2);
         let before = ticked(&h, label);
-        h.get_by_label(label).click();
+        h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
         h.run_steps(3);
         assert_ne!(ticked(&h, label), before, "custom controls are editable starting from {preset}");
     }
@@ -173,9 +173,9 @@ fn custom_reading_colours_come_back_after_a_preset() {
     let mut h = preferences(crate::control::new_app());
     pick_reading_colours(&mut h, "Custom");
     let label = "Only change the colour of black text or line art";
-    h.get_by_label(label).scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
     h.run_steps(2);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
     h.run_steps(3);
     apply(&mut h);
     let custom = h.state().reading_colors;
@@ -214,9 +214,9 @@ fn open_custom_reading_colours_do_not_apply_again() {
     let mut h = preferences(app);
     pick_reading_colours(&mut h, "Custom");
     let label = "Only change the colour of black text or line art";
-    h.get_by_label(label).scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).scroll_to_me();
     h.run_steps(2);
-    h.get_by_label(label).click();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, label).click();
     h.run_steps(3);
     apply(&mut h);
     let id = h.state().views[0].id;

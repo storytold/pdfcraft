@@ -71,9 +71,9 @@ fn checkbox_and_multiple_documents_do_not_edit_pdf_state() {
     // The shadows are on the Appearance page: its entry is the first thing in the window that names it.
     h.get_by_role(egui::accesskit::Role::Dialog).query_all_by_label("Appearance").next().expect("the Appearance page entry").click();
     h.run_steps(3);
-    h.get_by_label("Show Page Edge Shadows").scroll_to_me();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").scroll_to_me();
     h.run_steps(3);
-    let checkbox = h.get_by_label("Show Page Edge Shadows");
+    let checkbox = h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows");
     checkbox.click();
     h.run_steps(2);
     // Preferences is staged: the row waits for Apply, which keeps the window open.
@@ -84,7 +84,7 @@ fn checkbox_and_multiple_documents_do_not_edit_pdf_state() {
     assert_eq!(shadows(&h), Some(false), "Apply turns it off");
     // The window's search field shows while it is open.
     assert!(h.query_by_role_and_label(egui::accesskit::Role::TextInput, "Search settings").is_some(), "Apply keeps Preferences open");
-    h.get_by_label("Show Page Edge Shadows").focus();
+    h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Show Page Edge Shadows").focus();
     h.key_press(egui::Key::Space);
     h.run_steps(2);
     h.get_by_label("Apply").click();
