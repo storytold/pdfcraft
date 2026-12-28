@@ -214,8 +214,9 @@ impl PdfCraftApp {
                 match files.read_metadata(path) {
                     Ok((false, _)) => return Err(crate::i18n::fmt(tl!("{name} is not a file."), &[("name", &name)])),
                     Ok((true, size)) if size > u64::try_from(cap).unwrap_or(u64::MAX) => return Err(too_large(&name)),
-                    // With no answer (a browser has none) the read decides.
-                    Ok(_) | Err(_) => {}
+                    // Only a platform with no such answer (a browser) leaves it to the read.
+                    Ok(_) | Err(craft::host::FileError::Unsupported) => {}
+                    Err(e) => return Err(unread(e.to_string())),
                 }
                 let bytes = files.read(path).map_err(|e| unread(e.to_string()))?;
                 (name, bytes)
