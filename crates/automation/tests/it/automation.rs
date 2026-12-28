@@ -18719,6 +18719,46 @@ fn objects_restack_through_tools_with_generation_undo_and_a_refusal() {
     assert!(page_text(&mut a, reopened)[0].contains("Keep me"));
 }
 
+/// `object_list`'s generation also counts layer visibility changes: `object_restack` takes the
+/// current one and refuses one from before an edit.
+#[test]
+fn object_restack_checks_the_inventory_generation_after_a_layer_change() {
+    let dir = workdir("restack-layer-generation");
+    let content = "BT /F1 12 Tf 20 300 Td (First) Tj ET BT /F1 12 Tf 20 200 Td (Second) Tj ET\n";
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /Order [6 0 R] >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Resources << /Font << /F1 5 0 R >> >> /Contents 4 0 R >>".into(),
+        format!("<< /Length {} >>\nstream\n{content}endstream", content.len()),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>".into(),
+        "<< /Type /OCG /Name (Extra) >>".into(),
+    ];
+    let mut pdf = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        pdf.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    pdf.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    std::fs::write(dir.join("layers.pdf"), pdf).unwrap();
+
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({"path":"layers.pdf"}))["doc"].as_u64().unwrap();
+    ok(&mut a, "layer_set", json!({"doc":doc,"layer":"Extra","visible":false}));
+    let listed = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let restack = json!({"doc":doc,"page":1,"generation":listed["generation"],"kind":"text","index":1,"direction":"front"});
+    ok(&mut a, "object_restack", restack.clone());
+    let after = ok(&mut a, "object_list", json!({"doc":doc,"page":1}));
+    let refused = a.call("object_restack", &restack);
+    assert!(matches!(&refused, Err(ToolError::Failed(m)) if m.contains("object_list")), "{refused:?}");
+    assert_eq!(ok(&mut a, "object_list", json!({"doc":doc,"page":1})), after, "a refusal changes nothing");
+}
+
 /// Two paragraphs drawn on top of one another with the same text are told apart only by their
 /// order, which a restack changes: an old number is refused, not resolved to the other copy.
 #[test]

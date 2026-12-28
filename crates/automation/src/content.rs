@@ -590,11 +590,8 @@ impl Automation {
             _ => return Err(bad("direction must be front, forward, backward or back")),
         };
         let doc = self.doc(a)?;
-        if let Some(g) = a.get("generation") {
-            let g = g.as_u64().ok_or_else(|| bad("generation must be a non-negative integer from object_list"))?;
-            if g != doc.edit_generation() {
-                return Err(failed("the document changed; call object_list again before restacking"));
-            }
+        if a.get("generation").is_some() {
+            Self::object_generation(a, doc, "object_restack")?;
         }
         let edit = if targets.len() == 1 {
             Edit::RestackObject { page, object: targets[0], direction }
