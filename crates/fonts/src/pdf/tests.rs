@@ -1161,7 +1161,10 @@ fn type3_glyph_byte_limits_leave_honest_metrics() {
 #[test]
 fn type3_glyph_boxes_are_paid_for_from_the_allowance() {
     let mut doc = Document::new_empty();
-    let procs = ["1 0 0 -20 1 300 d1", "1 0 0 0 1 400 d1"];
+    // Padded, so that each is stored in fewer bytes than it decodes to: a decode pays at least the bytes it reads.
+    let pad = " ".repeat(64);
+    let procs = [format!("1 0 0 -20 1 300 d1{pad}"), format!("1 0 0 0 1 400 d1{pad}")];
+    let procs = [procs[0].as_str(), procs[1].as_str()];
     let f = type3(&mut doc, [1.0, 0.0, 0.0, 1.0, 0.0, 0.0], [0, 0, 0, 0], &procs);
     let cost: usize = procs.iter().map(|p| p.len()).sum();
     let whole = Metrics::from_dict(&doc, &f);
