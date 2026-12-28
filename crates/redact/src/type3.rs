@@ -300,7 +300,8 @@ struct ScanContext<'a> {
 
 impl ScanContext<'_> {
     /// The font the scan follows text in.
-    fn follows(&mut self, (key, dict): (FontKey, Dict)) -> Option<FontKey> {
+    fn follows(&mut self, (FontKey::Ref(font), dict): (FontKey, Dict)) -> Option<FontKey> {
+        let key = FontKey::Ref(if self.codes.is_some() { crate::font_lists::object_of(self.doc, font) } else { font });
         if self.codes.is_some() && crate::font_lists::two_byte(self.doc, &dict) {
             self.two_byte.insert(key);
         }
