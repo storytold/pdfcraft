@@ -514,9 +514,9 @@ pub(crate) struct PageOverlays<'a> {
     /// Snapshot's kept area on this page (view space): outlined until another tool or drag replaces it.
     #[prop]
     kept_area: Option<[f32; 4]>,
-    /// The selected picture on this page (user space): tinted like production's selection.
+    /// The selected pictures on this page (user space): tinted like production's selection.
     #[prop]
-    picked: Option<[f64; 4]>,
+    picked: Vec<[f64; 4]>,
     /// The page's own paper (white, or the reading colours' background): the 3D model marks follow it rather than
     /// the theme, since they are drawn on the page.
     #[prop]
@@ -553,7 +553,7 @@ impl<'a> PageOverlays<'a> {
             highlight_fields: false,
             signature_badges: true,
             kept_area: None,
-            picked: None,
+            picked: Vec::new(),
             paper: Color32::WHITE,
             pointer: None,
             view: Rect::EVERYTHING,
@@ -610,8 +610,8 @@ impl Component for PageOverlays<'_> {
         self.paint_models_3d(&draw);
         self.paint_compare_marks(&draw, style);
         self.paint_flash(&draw, cx);
-        if let Some(rect) = self.picked {
-            let rect = self.xf.user_rect_f64(&self.doc.info, self.page, rect);
+        for rect in &self.picked {
+            let rect = self.xf.user_rect_f64(&self.doc.info, self.page, *rect);
             if rect.is_finite() {
                 draw.faded(50.0 / 255.0, |draw| draw.fill(&PaintShape::Rect(rect, CornerRadius::ZERO), style.flash));
             }

@@ -400,8 +400,8 @@ pub struct PageSession {
     pub image_selection: Option<crate::edit_text_ui::ImageSelection>,
     /// Tells each picture preview cut for a gesture from the one before it under the same name.
     pub(crate) image_serials: craft::ui::primitives::Serials,
-    /// Select tool: the picture clicked, to copy in its original format.
-    pub picked_image: Option<crate::image_pick::PickedImage>,
+    /// Select tool: the pictures clicked, to copy in their original formats.
+    pub picked_images: Vec<crate::image_pick::PickedImage>,
     /// A click whose picture is still being looked for.
     pub(crate) pending_pick: Option<crate::image_pick::PendingPick>,
     /// The pictures of the page last asked about.
@@ -495,7 +495,7 @@ impl PageSession {
             objects: Default::default(),
             image_selection: None,
             image_serials: Default::default(),
-            picked_image: None,
+            picked_images: Vec::new(),
             pending_pick: None,
             pictures: Default::default(),
             comments: crate::comments::CommentView::from_info(info),
@@ -1784,7 +1784,7 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         parts_out.hovered.as_ref().map(|(owner, _)| owner),
     )
     .show_at(ui, body.rect);
-    let view_picked = session.picked_image;
+    let view_picked = session.picked_images.clone();
     let kept = session.area_pick.filter(|_| !session.box_drag.is_active());
     let view = body.rect.intersect(ui.clip_rect());
     let pointer = model_pointer(ui, session, cx, view);
@@ -1797,8 +1797,9 @@ fn page_body(ui: &mut egui::Ui, body: &PageBody<'_>, callbacks: &mut PageCallbac
         if let Some(pointer) = pointer {
             overlays = overlays.pointer(pointer);
         }
-        if let Some(picked) = view_picked.filter(|p| p.page == *page) {
-            overlays = overlays.picked(picked.rect);
+        let page_picked: Vec<[f64; 4]> = view_picked.iter().filter(|p| p.page == *page).map(|p| p.rect).collect();
+        if !page_picked.is_empty() {
+            overlays = overlays.picked(page_picked);
         }
         if let Some((_, area)) = kept.filter(|(p, _)| p == page) {
             overlays = overlays.kept_area(area);
@@ -2629,7 +2630,15 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
         Some(crate::edit_text_ui::ImageAction::Copy(page, index)) => {
             app.copy_page_image(page, index);
         }
-        Some(crate::edit_text_ui::ImageAction::CopyFile(page, index)) => app.copy_page_image_file(page, index),
+        Some(crate::edit_text_ui::ImageAction::CopyFile(page, image)) => {
+            // On one of several pictures picked together it copies them all, as the menu's Copy does.
+            let picked = &app.views[index].session.picked_images;
+            if picked.len() > 1 && picked.iter().any(|p| (p.page, p.index) == (page, image)) {
+                app.copy_picked_image(index);
+            } else {
+                app.copy_page_image_file(page, image);
+            }
+        }
         Some(crate::edit_text_ui::ImageAction::Cut(page, image)) => {
             app.cut_page_image(ctx, page, image);
         }
@@ -2671,11 +2680,20 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
                 app.copy_page_image(sel.page, sel.index);
             } else if app.views[index].selected_text().is_some() || app.views[index].selection_waits_for_text().is_some() {
                 app.execute(ctx, "edit.copy");
-            } else if let Some((page, at)) = app.views[index].session.comments.context_at
-                && let Some(doc) = app.session.get(app.views[index].id)
-                && let Some(image) = doc.page_image_at(page, at)
-            {
-                app.copy_page_image(page, image);
+            } else {
+                let view = &app.views[index];
+                let under = view.session.comments.context_at.and_then(|(page, at)| Some((page, app.session.get(view.id)?.page_image_at(page, at)?)));
+                let picked = &view.session.picked_images;
+                // The picture under the menu is the one meant, unless it is one of several picked together.
+                match under {
+                    Some((page, image)) if picked.len() < 2 || !picked.iter().any(|p| (p.page, p.index) == (page, image)) => {
+                        app.copy_page_image(page, image);
+                    }
+                    _ if !picked.is_empty() => {
+                        app.execute(ctx, "edit.copy");
+                    }
+                    _ => {}
+                }
             }
         }
         Some(PageMenuAction::Paste(page, at)) => {

@@ -30,6 +30,16 @@ pub struct PickedImage {
     pub generation: u64,
 }
 
+/// How a click updates the selected pictures.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum PickMode {
+    /// Plain click: replace any prior selection with the clicked picture (or clear if none).
+    Replace,
+    /// Ctrl/Cmd-click or Shift-click: toggle the clicked picture in or out of the selection,
+    /// leaving existing selections intact when clicking empty space.
+    Toggle,
+}
+
 /// Keep the press location and intent even when finding the pictures takes several frames.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub(crate) struct PendingPick {
@@ -37,6 +47,7 @@ pub(crate) struct PendingPick {
     pub at: [f64; 2],
     pub generation: u64,
     pub explicit_picture: bool,
+    pub mode: PickMode,
 }
 
 /// The picture a click asked for ([`PageSession::pending_pick`]), once the page's pictures are known: the window stays live
@@ -49,7 +60,7 @@ pub(crate) fn resolve_pending(
     jobs: &Arc<dyn Jobs>,
     wake: &Wake,
 ) {
-    let Some(PendingPick { page, at, generation: clicked_in, explicit_picture }) = session.pending_pick else { return };
+    let Some(PendingPick { page, at, generation: clicked_in, explicit_picture, mode }) = session.pending_pick else { return };
     let generation = doc.edit_generation();
     if clicked_in != generation {
         session.pending_pick = None;
@@ -80,7 +91,24 @@ pub(crate) fn resolve_pending(
     if picked.is_some() {
         session.text.selection = None;
     }
-    session.picked_image = picked;
+    match (mode, picked) {
+        (PickMode::Replace, Some(picked)) => {
+            session.picked_images.clear();
+            session.picked_images.push(picked);
+        }
+        (PickMode::Replace, None) => {
+            session.picked_images.clear();
+        }
+        (PickMode::Toggle, Some(picked)) => {
+            session.picked_images.retain(|p| p.generation == generation);
+            if let Some(pos) = session.picked_images.iter().position(|p| p.page == picked.page && p.index == picked.index) {
+                session.picked_images.remove(pos);
+            } else {
+                session.picked_images.push(picked);
+            }
+        }
+        (PickMode::Toggle, None) => {}
+    }
     session.pending_pick = None;
 }
 
@@ -252,7 +280,7 @@ mod picture_tests {
         let (mut h, jobs, at) = open_page(ctx);
         click_still_being_looked_into(&mut h, &at);
         assert!(jobs.waiting() > 0, "the search is queued as a job");
-        assert_eq!(h.state().views[0].session.picked_image, None);
+        assert!(h.state().views[0].session.picked_images.is_empty());
         jobs.run_all();
         h.run_steps(3);
         assert_eq!(h.state().views[0].session.pending_pick, None, "the answer came: no picture there");
@@ -316,31 +344,38 @@ mod picture_tests {
 /// images (or Undo) may have deleted or moved it, and its highlight would stay behind on an empty
 /// spot of the page.
 pub(crate) fn drop_stale(doc: &pdfcraft_engine::Document, session: &mut PageSession) {
-    if session.picked_image.is_some_and(|p| p.generation != doc.edit_generation()) {
-        session.picked_image = None;
-    }
+    let generation = doc.edit_generation();
+    session.picked_images.retain(|p| p.generation == generation);
 }
 
-/// The selected picture's outline in the page body, over the page as shown with the view turned by `rotation`.
+/// The selected pictures' outlines in the page body, over the pages as shown with the view turned by `rotation`.
 // PLAN: pdf-canvas-w8's body calls `selection::show_picked(ui, body, session, cx.info)`; it is here, and takes
 // `cx.rotation` after `session`.
 pub(crate) fn show_picked(ui: &mut egui::Ui, body: &PageBody<'_>, session: &PageSession, rotation: u16, info: &DocInfo) {
-    let Some(picked) = session.picked_image else { return };
-    let Some(info_page) = info.pages.get(picked.page) else { return };
-    if !picked.rect.iter().all(|v| v.is_finite()) {
+    if session.picked_images.is_empty() {
         return;
     }
-    let Some(placed) = session.placed.iter().find(|p| p.page == picked.page) else { return };
-    let xf = PageXform::of(placed, rotation, (info_page.width, info_page.height));
-    let r = xf.user_rect(info, picked.page, picked.rect.map(|v| v as f32));
-    let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| body.view.to_doc(p));
-    let mut path = BezPath::new();
-    path.move_to(corners[0]);
-    for corner in &corners[1..] {
-        path.line_to(*corner);
+    let mut paths = Vec::new();
+    for picked in &session.picked_images {
+        let Some(info_page) = info.pages.get(picked.page) else { continue };
+        if !picked.rect.iter().all(|v| v.is_finite()) {
+            continue;
+        }
+        let Some(placed) = session.placed.iter().find(|p| p.page == picked.page) else { continue };
+        let xf = PageXform::of(placed, rotation, (info_page.width, info_page.height));
+        let r = xf.user_rect(info, picked.page, picked.rect.map(|v| v as f32));
+        let corners = [r.left_top(), r.right_top(), r.right_bottom(), r.left_bottom()].map(|p| body.view.to_doc(p));
+        let mut path = BezPath::new();
+        path.move_to(corners[0]);
+        for corner in &corners[1..] {
+            path.line_to(*corner);
+        }
+        path.close_path();
+        paths.push(path);
     }
-    path.close_path();
-    let _ = SelectionOutline::solid(tl!("Picked picture"), &[path]).show_at(ui, body.rect);
+    if !paths.is_empty() {
+        let _ = SelectionOutline::solid(tl!("Picked picture"), &paths).show_at(ui, body.rect);
+    }
 }
 
 /// A file name without characters file systems refuse.
@@ -387,13 +422,18 @@ fn is_copied_image_name(name: &str) -> bool {
 }
 
 /// Makes `dir` (a real folder, not a link, owned by us and private to us on Unix), removes the
-/// earlier copies PdfCraft wrote there, and writes `bytes` as a new file `name`. Links are never
-/// followed and nothing else in the folder is touched.
+/// earlier copies PdfCraft wrote there, and writes each `(name, bytes)` as a new file. Links are
+/// never followed and nothing else in the folder is touched.
 #[cfg(not(target_arch = "wasm32"))]
-fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+fn write_clipboard_files(dir: &std::path::Path, files: &[(String, Vec<u8>)]) -> Result<Vec<std::path::PathBuf>, String> {
     use std::io::Write;
-    if !is_copied_image_name(name) || name.contains(['/', '\\']) {
-        return Err("the file name is not valid".into());
+    if files.is_empty() {
+        return Err("there are no files to copy".into());
+    }
+    for (name, _) in files {
+        if !is_copied_image_name(name) || name.contains(['/', '\\']) {
+            return Err("the file name is not valid".into());
+        }
     }
     std::fs::create_dir_all(dir).map_err(|e| e.to_string())?;
     let meta = std::fs::symlink_metadata(dir).map_err(|e| e.to_string())?;
@@ -417,28 +457,58 @@ fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Resu
             }
         }
     }
-    let path = dir.join(name);
-    // `create_new` fails on anything already there, a link included, instead of following it.
-    let mut file = std::fs::OpenOptions::new().write(true).create_new(true).open(&path).map_err(|e| e.to_string())?;
-    if let Err(e) = file.write_all(bytes) {
-        drop(file);
-        let _ = std::fs::remove_file(&path);
-        return Err(e.to_string());
+    let mut paths = Vec::with_capacity(files.len());
+    for (name, bytes) in files {
+        let path = dir.join(name);
+        // `create_new` fails on anything already there, a link included, instead of following it.
+        let opened = std::fs::OpenOptions::new().write(true).create_new(true).open(&path);
+        let mut file = match opened {
+            Ok(f) => f,
+            Err(e) => {
+                for written in &paths {
+                    let _ = std::fs::remove_file(written);
+                }
+                return Err(e.to_string());
+            }
+        };
+        if let Err(e) = file.write_all(bytes) {
+            drop(file);
+            let _ = std::fs::remove_file(&path);
+            for written in &paths {
+                let _ = std::fs::remove_file(written);
+            }
+            return Err(e.to_string());
+        }
+        paths.push(path);
     }
-    Ok(path)
+    Ok(paths)
+}
+
+#[cfg(all(test, not(target_arch = "wasm32")))]
+fn write_clipboard_file(dir: &std::path::Path, name: &str, bytes: &[u8]) -> Result<std::path::PathBuf, String> {
+    write_clipboard_files(dir, &[(name.to_owned(), bytes.to_vec())]).map(|mut paths| paths.remove(0))
 }
 
 impl PdfCraftApp {
-    /// ⌘C / Ctrl+C with a picture picked and no text selected: copies the picture in its original format. The document
-    /// may have changed since the click: the same picture must still be there, else it is let go. Returns whether
-    /// there was a picked picture to copy.
+    /// ⌘C / Ctrl+C with one or more pictures picked and no text selected: copies the pictures in
+    /// their original formats. The document may have changed since the click: every picked picture
+    /// must still be from the current generation, else the selection is let go. Returns whether
+    /// there were picked pictures to copy.
     pub(crate) fn copy_picked_image(&mut self, i: usize) -> bool {
-        let Some((id, picked)) = self.views.get(i).and_then(|v| Some((v.id, v.session.picked_image?))) else { return false };
-        if self.session.get(id).is_some_and(|d| d.edit_generation() == picked.generation) {
-            self.copy_page_image_file(picked.page, picked.index);
+        let Some((id, picked)) = self.views.get(i).filter(|v| !v.session.picked_images.is_empty()).map(|v| (v.id, v.session.picked_images.clone()))
+        else {
+            return false;
+        };
+        if self.session.get(id).is_some_and(|d| picked.iter().all(|p| d.edit_generation() == p.generation)) {
+            if picked.len() == 1 {
+                self.copy_page_image_file(picked[0].page, picked[0].index);
+            } else {
+                let targets: Vec<(usize, usize)> = picked.iter().map(|p| (p.page, p.index)).collect();
+                self.copy_page_image_files(&targets);
+            }
         } else {
             if let Some(view) = self.views.get_mut(i) {
-                view.session.picked_image = None;
+                view.session.picked_images.clear();
             }
             self.notify_tr("The page has changed; select the image again");
         }
@@ -459,9 +529,11 @@ impl PdfCraftApp {
         let file = doc.page_image_copy_file(page, index);
         let copied = file.and_then(|(ext, bytes)| {
             let name = format!("{stem} p{} img{}.{ext}", page.saturating_add(1), index.saturating_add(1));
-            self.put_file_on_clipboard(&name, &bytes)?;
+            let files = vec![(name.clone(), bytes.clone())];
+            self.put_files_on_clipboard(&files)?;
             self.last_copied_image = None;
             self.last_copied_file = Some((name, bytes));
+            self.last_copied_files = files;
             Ok(ext)
         });
         match copied {
@@ -470,23 +542,81 @@ impl PdfCraftApp {
         }
     }
 
-    /// Writes `bytes` to PdfCraft's private clipboard folder ([`clipboard_dir`]), replacing the
-    /// previous copy, and puts that file on the system clipboard, where it is newer than any copied
-    /// pages.
+    /// Copy multiple images in their original formats as files on the clipboard. Returns whether they were copied.
+    pub(crate) fn copy_page_image_files(&mut self, targets: &[(usize, usize)]) -> bool {
+        self.cancel_text_copies();
+        let Some((_, id)) = self.active_ids() else { return false };
+        if !self.may_copy(id) {
+            return false;
+        }
+        let Some(doc) = self.session.get(id) else { return false };
+        let stem = safe_name(doc.name.rsplit_once('.').map_or(doc.name.as_str(), |(s, _)| s));
+        let mut files = Vec::with_capacity(targets.len());
+        for &(page, index) in targets {
+            match doc.page_image_copy_file(page, index) {
+                Ok((ext, bytes)) => {
+                    let name = format!("{stem} p{} img{}.{ext}", page.saturating_add(1), index.saturating_add(1));
+                    files.push((name, bytes));
+                }
+                Err(e) => {
+                    self.notify_fmt("Couldn't copy the images: {e}", &[("e", &e)]);
+                    return false;
+                }
+            }
+        }
+        let count = files.len();
+        match self.put_files_on_clipboard(&files) {
+            Ok(()) => {
+                self.last_copied_image = None;
+                self.last_copied_file = files.first().cloned();
+                self.last_copied_files = files;
+                self.notify_fmt("{count} images have been copied as files", &[("count", &count.to_string())]);
+                true
+            }
+            Err(e) => {
+                self.notify_fmt("Couldn't copy the images: {e}", &[("e", &e)]);
+                false
+            }
+        }
+    }
+
+    /// Whether the system clipboard still holds the image files the app copied last
+    /// ([`Self::last_copied_files`]), nothing copied since here or in another application.
     #[cfg(not(target_arch = "wasm32"))]
-    fn put_file_on_clipboard(&mut self, name: &str, bytes: &[u8]) -> Result<(), String> {
+    pub(crate) fn holds_copied_files(&mut self) -> bool {
+        if self.last_copied_files.is_empty() {
+            return false;
+        }
+        let Some(dir) = clipboard_dir() else { return false };
+        let ours: Vec<_> = self.last_copied_files.iter().map(|(name, _)| dir.join(name)).collect();
+        self.clipboard.read_files().ok().flatten().is_some_and(|held| held == ours)
+    }
+
+    /// The web version puts no files on the clipboard.
+    #[cfg(target_arch = "wasm32")]
+    pub(crate) fn holds_copied_files(&mut self) -> bool {
+        false
+    }
+
+    /// Writes `files` to PdfCraft's private clipboard folder ([`clipboard_dir`]), replacing the
+    /// previous copy, and puts those files on the system clipboard, where they are newer than any
+    /// copied pages.
+    #[cfg(not(target_arch = "wasm32"))]
+    fn put_files_on_clipboard(&mut self, files: &[(String, Vec<u8>)]) -> Result<(), String> {
         let dir = clipboard_dir().ok_or("there is no folder for the copied file")?;
-        let files = vec![write_clipboard_file(&dir, name, bytes)?];
+        let paths = write_clipboard_files(&dir, files)?;
         // PLAN: assumed `PdfCraftApp.clipboard: craft::platform::clipboard::Clipboard` (pdf-hub-w1, the services given to `with_host`)
-        self.clipboard.write(&[Flavor::files(&files)]).map(|_| ()).map_err(|e| e.to_string())?;
+        self.clipboard.write(&[Flavor::files(&paths)]).map(|_| ()).map_err(|e| e.to_string())?;
+        // Newer than objects copied in Edit a PDF, unless their copy wrote these files (it sets the mark after).
+        self.object_clip_mark = crate::app::ObjectClipMark::None;
         if let Some(clip) = &mut self.page_clipboard {
-            clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(files));
+            clip.superseded_by_clip = Some(crate::create_ui::Clip::Files(paths));
         }
         Ok(())
     }
 
     #[cfg(target_arch = "wasm32")]
-    fn put_file_on_clipboard(&mut self, _name: &str, _bytes: &[u8]) -> Result<(), String> {
+    fn put_files_on_clipboard(&mut self, _files: &[(String, Vec<u8>)]) -> Result<(), String> {
         Err("the web version can't put files on the clipboard yet; use Save Image As".to_string())
     }
 }
@@ -495,7 +625,7 @@ impl PdfCraftApp {
 mod tests {
     use super::safe_name;
     #[cfg(not(target_arch = "wasm32"))]
-    use super::{is_copied_image_name, write_clipboard_file};
+    use super::{is_copied_image_name, write_clipboard_file, write_clipboard_files};
 
     #[test]
     fn file_names_are_safe() {
@@ -548,6 +678,23 @@ mod tests {
             assert!(write_clipboard_file(&linked, "X p1 img1.png", b"x").is_err());
             let _ = std::fs::remove_file(&linked);
         }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    #[cfg(not(target_arch = "wasm32"))]
+    fn clipboard_folder_writes_multiple_images_and_replaces_previous_batch() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-clipboard-multi-test-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&dir);
+        std::fs::create_dir_all(&dir).unwrap();
+        std::fs::write(dir.join("Old p1 img1.png"), b"old").unwrap();
+        let batch = vec![("Doc p1 img1.png".to_owned(), b"first".to_vec()), ("Doc p1 img2.jpg".to_owned(), b"second".to_vec())];
+        let paths = write_clipboard_files(&dir, &batch).unwrap();
+        assert_eq!(paths.len(), 2);
+        assert_eq!(std::fs::read(&paths[0]).unwrap(), b"first");
+        assert_eq!(std::fs::read(&paths[1]).unwrap(), b"second");
+        assert!(!dir.join("Old p1 img1.png").exists(), "previous copy is removed once before writing the batch");
+        assert!(write_clipboard_files(&dir, &[]).is_err());
         let _ = std::fs::remove_dir_all(&dir);
     }
 }

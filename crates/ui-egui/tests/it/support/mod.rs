@@ -108,7 +108,7 @@ pub fn shown_notices(h: &Harness<'_, PdfCraftApp>) -> Vec<String> {
 
 /// The services the tests give the app: no wake, no autosave folder, the GitHub update source, a fresh
 /// file intake and an inline file watch, over `clipboard`.
-pub fn services(clipboard: RecordingClipboard) -> AppServices {
+pub fn services(clipboard: impl ClipboardBackend + 'static) -> AppServices {
     let (intake, _sender) = FileIntake::new(Wake::none());
     AppServices::new(Wake::none(), Clipboard::new(clipboard), None, None, intake, FileWatch::new(Wake::none()).inline())
 }
