@@ -82,6 +82,9 @@ struct Walk<'a> {
     out: HashMap<ObjRef, ImageMeasurement>,
     /// Reports retain measurable uses separately from unusable transforms.
     reporting: bool,
+    /// A direct placement can win the minimum while a form use remains
+    /// uncertain. Print-check deduplicates direct uses separately.
+    form_images: HashSet<ObjRef>,
     /// Images drawn or listed at least once where `/DefaultGray` or `/DefaultRGB` is in force, by
     /// object number: a reference with another generation reaches the same image.
     defaults: HashSet<u32>,
@@ -157,7 +160,9 @@ impl Walk<'_> {
                 b"Q" if stack.len() > 1 => {
                     stack.pop();
                 }
-                b"cm" => {
+                // Do not let transformations in an untracked scope change
+                // the tracked matrix that Q must restore.
+                b"cm" if over == 0 => {
                     if let Some(m) = Matrix::from_operands(&op.operands)
                         && let Some(t) = stack.last_mut()
                     {
@@ -186,6 +191,9 @@ impl Walk<'_> {
                                 in_form: !self.path.is_empty(),
                                 unmeasurable: 0,
                             };
+                            if self.reporting && measurement.in_form {
+                                self.form_images.insert(r);
+                            }
                             if self.reporting && (!measurable || !ppi.is_finite() || !sx.is_finite() || !sy.is_finite()) {
                                 // An overflowing use must not erase a known low-resolution use.
                                 // Direct unusable placements are counted by the page inventory.
@@ -358,6 +366,7 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn 
         complete: true,
         out: HashMap::new(),
         reporting,
+        form_images: HashSet::new(),
         defaults: HashSet::new(),
         read: Read::default(),
     };
@@ -380,7 +389,14 @@ fn walk_pages(doc: &Document, pages: &[ObjRef], reporting: bool, tick: &mut dyn 
         walk.content(&data, &res, holder, Matrix([unit, 0.0, 0.0, unit, 0.0, 0.0]), false);
     }
     if !walk.complete {
-        walk.out.values_mut().for_each(|v| v.ppi = f64::INFINITY);
+        for (object, image) in &mut walk.out {
+            image.ppi = f64::INFINITY;
+            // A shared image may also have a direct placement, already
+            // reported by print-check. Keep its form uncertainty visible.
+            if walk.form_images.contains(object) {
+                image.unmeasurable = image.unmeasurable.max(1);
+            }
+        }
         walk.defaults.extend(walk.out.keys().map(|r| r.num));
     }
     Ok((walk.out, walk.defaults, walk.read))
@@ -2712,6 +2728,41 @@ mod dimension_tests {
 #[cfg(test)]
 mod tests {
     use pdfcraft_cos::{DecodeBudget, Dict, Document, MAX_PAGE_DECODED, Object, Stream};
+
+    #[test]
+    fn overflowing_saves_preserve_the_outer_matrix_and_report_an_unknown_form_use() {
+        let mut doc = Document::new_empty();
+        let mut image = Dict::new();
+        image.set(b"Subtype".to_vec(), Object::name("Image"));
+        image.set(b"Width".to_vec(), Object::Int(300));
+        image.set(b"Height".to_vec(), Object::Int(300));
+        let image = doc.add(Stream::from_raw(image, Vec::new()));
+        let mut form = Dict::new();
+        form.set(b"Subtype".to_vec(), Object::name("Form"));
+        let form = doc.add(Stream::from_raw(form, b"720 0 0 720 0 0 cm /Im Do".to_vec()));
+        let mut xobjects = Dict::new();
+        xobjects.set(b"Im".to_vec(), Object::Ref(image));
+        xobjects.set(b"Fm".to_vec(), Object::Ref(form));
+        let mut resources = Dict::new();
+        resources.set(b"XObject".to_vec(), Object::Dict(xobjects));
+        for (depth, size) in [(super::MAX_SAVES, 72), (super::MAX_SAVES + 1, 72), (super::MAX_SAVES + 1, 1440)] {
+            let data = format!("q {size} 0 0 {size} 0 0 cm /Im Do Q {}0.01 0 0 0.01 0 0 cm Q /Fm Do", "q ".repeat(depth));
+            let stream = doc.add(Stream::from_raw(Dict::new(), data.into_bytes()));
+            let mut page = Dict::new();
+            page.set(b"Resources".to_vec(), Object::Dict(resources.clone()));
+            page.set(b"Contents".to_vec(), Object::Ref(stream));
+            let page = doc.add(page);
+            let measured = super::image_measurements(&doc, &[page])[&image];
+            assert_eq!(measured.in_form, size < 720);
+            if depth == super::MAX_SAVES {
+                assert_eq!(measured.ppi, 30.0);
+                assert_eq!(measured.unmeasurable, 0);
+            } else {
+                assert!(measured.ppi.is_infinite());
+                assert_eq!(measured.unmeasurable, 1);
+            }
+        }
+    }
 
     #[test]
     fn repeated_content_references_share_one_decode_budget() {
