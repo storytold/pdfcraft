@@ -2827,7 +2827,7 @@ fn the_invert_middle_drag_preference_is_off_by_default_and_kept_in_the_settings(
     assert!(!off.invert_middle_drag, "turned off, that is saved too");
 }
 
-/// A 40 × 30 picture (one red corner) and a harness showing a PDF of it.
+/// A 40 × 30 picture (one red corner) and a harness showing a PDF with it in the middle of its page.
 fn picture_harness() -> (image::RgbaImage, Harness<'static, PdfCraftApp>) {
     picture_harness_sized(egui::vec2(1400.0, 900.0))
 }
@@ -2838,7 +2838,11 @@ fn picture_harness_sized(size: egui::Vec2) -> (image::RgbaImage, Harness<'static
     px.put_pixel(0, 0, image::Rgba([255, 0, 0, 255]));
     let mut png = std::io::Cursor::new(Vec::new());
     image::DynamicImage::ImageRgba8(px.clone()).write_to(&mut png, image::ImageFormat::Png).unwrap();
-    let pdf = pdfcraft_engine::Session::new().create_from_images(&[("p.png".into(), png.into_inner())]).unwrap();
+    // The page is four times as wide: Edit text & images takes a page its picture fills for a scan
+    // and, where the text recognition models are installed, recognizes it.
+    let page = pdfcraft_engine::ImagePage::Fixed { width: 160.0, height: 30.0, turn: false };
+    let images = [("p.png".into(), png.into_inner())];
+    let pdf = pdfcraft_engine::Session::new().create_from_images_with(&images, pdfcraft_engine::ImageResolution::Embedded, page).unwrap();
     let mut h = Harness::builder().with_size(size).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
