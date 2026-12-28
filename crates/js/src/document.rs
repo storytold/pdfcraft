@@ -187,6 +187,19 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         }
         function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
     };
+    let submit_name_get = getter!(ctx, n, |f, c| s(f.submit_name.as_deref().ok_or_else(|| error("cannot read submitName"))?));
+    let submit_name_set = {
+        fn set(_: &JsValue, args: &[JsValue], name: &FieldKey, c: &mut Context) -> JsResult<JsValue> {
+            let value = text(&arg(args, 0), c)?;
+            if value.len() > crate::FieldState::MAX_SUBMIT_NAME_BYTES {
+                return Err(error("submitName is too long"));
+            }
+            charge(c, name, |f| f.submit_name.as_deref().map_or(0, str::len), value.len())?;
+            write(c, name, |f| f.submit_name = Some(value.into()))?;
+            Ok(JsValue::undefined())
+        }
+        function(ctx, NativeFunction::from_copy_closure_with_captures(set, n.clone()))
+    };
     let stroke_color_get = getter!(ctx, n, |f, c| colour(f.stroke_color.as_deref(), c));
     let stroke_color_set = {
         /// Read the bounded stroke-colour array for validation at the form writeback boundary.
@@ -394,6 +407,7 @@ fn field_object_new(ctx: &mut Context, name: &str, id: Option<u64>, token: u64) 
         .accessor(js_string!("lineWidth"), Some(line_width_get), Some(line_width_set), rw)
         .accessor(js_string!("borderStyle"), Some(border_style_get), Some(border_style_set), rw)
         .accessor(js_string!("userName"), Some(user_name_get), Some(user_name_set), rw)
+        .accessor(js_string!("submitName"), Some(submit_name_get), Some(submit_name_set), rw)
         .accessor(js_string!("strokeColor"), Some(stroke_color_get), Some(stroke_color_set), rw)
         .accessor(js_string!("rect"), Some(rect_get), Some(rect_set), rw)
         .function(get_item_at, js_string!("getItemAt"), 2)
