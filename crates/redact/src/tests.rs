@@ -5432,6 +5432,25 @@ fn applying_a_mark_takes_the_pages_thumbnail() {
     assert!(saved_holds(&doc, other), "an untouched page keeps its thumbnail");
 }
 
+/// In a repaired file one picture can be read under two generations, its cross-reference row's and
+/// its header's (#1143). A page naming it under the one the redacted page doesn't use loses it too.
+#[test]
+fn a_thumbnail_named_by_its_other_accepted_generation_leaves_the_file() {
+    let (secret, other) = (b"THUMB-OF-PAGE-1!", b"THUMB-OF-PAGE-3!");
+    for (redacted, shared) in [(0, 1), (1, 0)] {
+        let entries = [format!("/Thumb 9 {redacted} R"), format!("/Thumb 9 {shared} R")];
+        let doc = three_pages("", [&entries[0], &entries[1], "/Thumb 10 0 R"], vec![thumbnail(secret), thumbnail(other)]);
+        let bytes = doc.bytes();
+        let at = bytes.windows(8).position(|w| w == b"\n9 0 obj").unwrap();
+        let mut doc = Document::open(Arc::new([&bytes[..at], b"\n9 1 obj", &bytes[at + 8..]].concat())).unwrap();
+        assert_eq!(doc.accepted_generations(9), [0, 1], "both generations read the picture");
+        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+        apply(&mut doc, None).unwrap();
+        assert!(!saved_holds(&doc, secret), "page 1 names 9 {redacted} R, page 2 names 9 {shared} R");
+        assert!(saved_holds(&doc, other), "an untouched page keeps its thumbnail");
+    }
+}
+
 /// Only the pages being applied lose their thumbnail: a mark still waiting on another page hides
 /// nothing yet.
 #[test]

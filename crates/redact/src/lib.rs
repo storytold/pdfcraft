@@ -910,9 +910,10 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 /// `thumbed` are the pages that had one, with the annotations they listed then. It goes from every
 /// page in `marked`, whatever its marks covered, and from a page that lost annotations with them (a
 /// removed field's widget shows the field's value on each page it is on). Another page can name the
-/// same picture, which would keep it in the file, so it goes from there too.
+/// same picture, under any generation that reads it, which would keep it in the file, so it goes from
+/// there too.
 fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<(), RedactError> {
-    let mut pictures: HashSet<ObjRef> = HashSet::new();
+    let mut pictures: Vec<ObjRef> = Vec::new();
     for (page, annots) in thumbed {
         let object = doc.get(*page);
         let Some(dict) = object.as_dict() else { continue };
@@ -926,6 +927,7 @@ fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], 
     if pictures.is_empty() {
         return Ok(());
     }
+    let pictures = interp::with_aliases(doc, &pictures);
     for page in sanitize::page_thumbnails(doc) {
         if doc.get(page).as_dict().and_then(|d| d.reference(b"Thumb")).is_some_and(|t| pictures.contains(&t)) {
             doc.update_dict(page, |d| {

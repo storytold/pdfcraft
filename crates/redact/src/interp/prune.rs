@@ -366,7 +366,7 @@ pub(crate) fn unlink_doomed(doc: &mut Document, doomed: &[ObjRef], retired_prope
 /// cross-reference row and object header give different generations, cos reads the object under
 /// either (#1143), so a resource may name it under the one the redaction didn't see. A generation
 /// the document doesn't accept for that number reads as null and names nothing, so it isn't added.
-fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
+pub(crate) fn with_aliases(doc: &Document, refs: &[ObjRef]) -> HashSet<ObjRef> {
     let mut all = HashSet::with_capacity(refs.len());
     for r in refs {
         all.insert(*r);
