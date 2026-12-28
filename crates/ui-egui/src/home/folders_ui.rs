@@ -1,4 +1,4 @@
-//! Pinned folders on the Home view: the newest PDFs in folders the user chose (where a scanner
+//! Pinned folders on the Home view: the PDFs in folders the user chose (where a scanner
 //! saves, or a cloud-synced folder such as iCloud Drive, OneDrive or Dropbox), one click away.
 //!
 //! Local only: a pinned folder is read through the file system like any other path, never
@@ -6,6 +6,7 @@
 //! listed on the job queue and at most every few seconds while Home shows, so a slow, huge or
 //! offline synced folder never blocks the frame.
 
+use std::collections::BTreeMap;
 use std::time::SystemTime;
 
 use craft::host::PickRequest;
@@ -18,7 +19,7 @@ use crate::PdfCraftApp;
 
 /// At most this many folders can be pinned.
 pub const MAX_PINNED: usize = 8;
-/// A folder's listing keeps at most this many PDFs (its newest).
+/// A folder's listing keeps at most this many PDFs, in the chosen order.
 pub const MAX_LISTED: usize = 100;
 /// Directory entries read per folder, so a huge folder can't stall the scan.
 const MAX_ENTRIES: usize = 20_000;
@@ -27,6 +28,27 @@ const RESCAN_SECS: f64 = 5.0;
 /// Longest folder path accepted, from the picker or from settings.
 const MAX_PATH_CHARS: usize = 4096;
 
+/// Home lists recently modified files first unless the reader chooses another order.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, serde::Serialize)]
+#[serde(rename_all = "lowercase")]
+pub(crate) enum FolderSort {
+    #[default]
+    Modified,
+    Created,
+    Name,
+}
+
+impl FolderSort {
+    pub(crate) fn parse(id: &str) -> Option<Self> {
+        match id {
+            "modified" => Some(Self::Modified),
+            "created" => Some(Self::Created),
+            "name" => Some(Self::Name),
+            _ => None,
+        }
+    }
+}
+
 /// A PDF in a pinned folder.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderFile {
@@ -34,13 +56,15 @@ pub struct FolderFile {
     pub path: String,
     pub size: u64,
     pub modified: Option<SystemTime>,
+    pub created: Option<SystemTime>,
 }
 
 /// What a pinned folder held when it was last listed.
 #[derive(Clone, Debug, PartialEq, Eq)]
 pub struct FolderListing {
     pub folder: String,
-    /// Newest first (files without a modified time last), at most [`MAX_LISTED`].
+    sort: FolderSort,
+    /// The first [`MAX_LISTED`] files in the chosen order.
     pub files: Vec<FolderFile>,
     /// How many PDFs the folder holds; can be more than `files.len()`.
     pub total: usize,
@@ -60,6 +84,8 @@ pub struct PinnedFolders {
     pub expanded: Vec<String>,
     /// Folders folded down to their heading (#5295); kept in settings.
     pub collapsed: Vec<String>,
+    /// Only non-default orders, keyed by the pinned path.
+    pub(crate) sorts: BTreeMap<String, FolderSort>,
     /// When (egui time) the last listing started.
     last_scan: Option<f64>,
     /// The folders changed since the last listing started: list them on the next frame.
@@ -67,6 +93,32 @@ pub struct PinnedFolders {
 }
 
 impl PinnedFolders {
+    pub(crate) fn sort(&self, folder: &str) -> FolderSort {
+        self.sorts.get(folder).copied().unwrap_or_default()
+    }
+
+    pub(crate) fn set_sort(&mut self, folder: &str, sort: FolderSort) -> bool {
+        if !self.folders.iter().any(|f| f == folder) {
+            return false;
+        }
+        if self.sort(folder) != sort {
+            if sort == FolderSort::default() {
+                self.sorts.remove(folder);
+            } else {
+                self.sorts.insert(folder.to_owned(), sort);
+            }
+            self.listings.retain(|l| l.folder != folder);
+            self.stale = true;
+        }
+        true
+    }
+
+    pub(crate) fn display_name(&self, folder: &str) -> String {
+        let base = folder_name(folder);
+        let shared = self.folders.iter().any(|f| f != folder && folder_name(f) == base);
+        if shared { format!("{base} ({})", location(folder)) } else { base }
+    }
+
     /// The latest listing of `folder`, if one has finished since it was pinned.
     pub fn listing(&self, folder: &str) -> Option<&FolderListing> {
         self.listings.iter().find(|l| l.folder == folder)
@@ -87,6 +139,7 @@ impl PinnedFolders {
             }
         }
         self.folders = folders;
+        self.sorts.clear();
         self.listings.clear();
         self.expanded.clear();
         self.collapsed.clear();
@@ -152,9 +205,13 @@ fn clean(path: &str) -> Option<String> {
 
 /// The PDFs directly inside `folder` (not its subfolders, and not hidden files), newest first.
 pub fn list(folder: &str) -> FolderListing {
+    list_sorted(folder, FolderSort::default())
+}
+
+fn list_sorted(folder: &str, sort: FolderSort) -> FolderListing {
     let mut files = Vec::new();
     let Ok(entries) = std::fs::read_dir(folder) else {
-        return FolderListing { folder: folder.to_string(), files, total: 0, unavailable: true };
+        return FolderListing { folder: folder.to_string(), sort, files: Vec::new(), total: 0, unavailable: true };
     };
     for entry in entries.flatten().take(MAX_ENTRIES) {
         let name = entry.file_name().to_string_lossy().into_owned();
@@ -165,14 +222,30 @@ pub fn list(folder: &str) -> FolderListing {
         // Follows links, like opening the file does.
         let Ok(meta) = std::fs::metadata(&path) else { continue };
         if meta.is_file() {
-            files.push(FolderFile { name, path: path.to_string_lossy().into_owned(), size: meta.len(), modified: meta.modified().ok() });
+            files.push(FolderFile {
+                name,
+                path: path.to_string_lossy().into_owned(),
+                size: meta.len(),
+                modified: meta.modified().ok(),
+                created: meta.created().ok(),
+            });
         }
     }
     let total = files.len();
-    // Newest first; `None` sorts before any time, so files without one come last.
-    files.sort_by(|a, b| b.modified.cmp(&a.modified).then_with(|| a.name.cmp(&b.name)));
+    sort_files(&mut files, sort);
     files.truncate(MAX_LISTED);
-    FolderListing { folder: folder.to_string(), files, total, unavailable: false }
+    files.shrink_to_fit();
+    FolderListing { folder: folder.to_string(), sort, files, total, unavailable: false }
+}
+
+fn sort_files(files: &mut [FolderFile], sort: FolderSort) {
+    let date = |file: &FolderFile| match sort {
+        FolderSort::Modified => file.modified,
+        FolderSort::Created => file.created,
+        FolderSort::Name => None,
+    };
+    // A missing date goes last. Equal or unavailable dates fall back to file name.
+    files.sort_by(|a, b| date(b).cmp(&date(a)).then_with(|| a.name.cmp(&b.name)));
 }
 
 /// The last part of `folder`'s path, for headings and messages.
@@ -267,6 +340,7 @@ impl PdfCraftApp {
         self.pinned.listings.retain(|l| l.folder != folder);
         self.pinned.expanded.retain(|f| f != folder);
         self.pinned.collapsed.retain(|f| f != folder);
+        self.pinned.sorts.remove(folder);
     }
 
     /// `ui.set folder-collapsed <folder>=on|off` (CodeRabbit on #5341): the control channel's
@@ -294,9 +368,7 @@ impl PdfCraftApp {
             .folders
             .iter()
             .map(|folder| {
-                let base = folder_name(folder);
-                let shared = self.pinned.folders.iter().any(|f| f != folder && folder_name(f) == base);
-                let name = if shared { format!("{base} ({})", location(folder)) } else { base };
+                let name = self.pinned.display_name(folder);
                 let listing = match self.pinned.listing(folder) {
                     None => ShellListing::Pending,
                     Some(l) if l.unavailable => ShellListing::Unavailable,
@@ -326,11 +398,11 @@ impl PdfCraftApp {
         }
         self.pinned.stale = false;
         self.pinned.last_scan = Some(now);
-        let folders = self.pinned.folders.clone();
+        let folders: Vec<_> = self.pinned.folders.iter().map(|f| (f.clone(), self.pinned.sort(f))).collect();
         // PLAN: assumed field `pinned_jobs: JobQueue<(), Vec<FolderListing>>` on PdfCraftApp (pdf-hub-w1).
         // A panicking listing delivers nothing; the next due listing makes up for it.
         self.pinned_jobs.submit((), Priority::BACKGROUND, move |_| {
-            pdfcraft_engine::guard(|| folders.iter().map(|f| list(f)).collect::<Vec<FolderListing>>()).unwrap_or_default()
+            pdfcraft_engine::guard(|| folders.iter().map(|(f, sort)| list_sorted(f, *sort)).collect::<Vec<FolderListing>>()).unwrap_or_default()
         });
     }
 
@@ -341,9 +413,9 @@ impl PdfCraftApp {
             latest = Some(done.result);
         }
         if let Some(listings) = latest {
-            // A folder unpinned while it was being listed stays gone.
-            let folders = &self.pinned.folders;
-            self.pinned.listings = listings.into_iter().filter(|l| folders.contains(&l.folder)).collect();
+            // A scan started before a change of order or an unpin may still finish.
+            self.pinned.listings =
+                listings.into_iter().filter(|l| self.pinned.folders.contains(&l.folder) && self.pinned.sort(&l.folder) == l.sort).collect();
         }
     }
 }
@@ -382,6 +454,16 @@ fn pinned_file(file: &FolderFile, env: &Env) -> PinnedFile {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn creation_order_puts_missing_dates_last_and_uses_names_for_ties() {
+        let early = SystemTime::UNIX_EPOCH;
+        let late = early + std::time::Duration::from_secs(60);
+        let file = |name: &str, created| FolderFile { name: name.into(), path: name.into(), size: 0, modified: Some(late), created };
+        let mut files = [file("a.pdf", None), file("c.pdf", Some(early)), file("b.pdf", Some(early)), file("d.pdf", Some(late))];
+        sort_files(&mut files, FolderSort::Created);
+        assert_eq!(files.map(|f| f.name), ["d.pdf", "b.pdf", "c.pdf", "a.pdf"]);
+    }
 
     #[test]
     fn folders_from_settings_must_be_absolute_unique_and_few() {

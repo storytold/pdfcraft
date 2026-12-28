@@ -119,6 +119,72 @@ fn a_pinned_folder_lists_its_newest_pdfs_on_home() {
     assert!(s.h.query_by_label_contains(".hidden.pdf").is_none());
 }
 
+/// #7451: choose the first files in the requested order before limiting a listing.
+#[test]
+fn sorting_a_pinned_folder_by_name_reaches_old_files_and_leaves_other_folders_alone() {
+    use crate::support::AppHarness as _;
+    use pdfcraft_ui_egui::folders_ui::MAX_LISTED;
+    let a = TempFolder::new("sort=a");
+    let b = TempFolder::new("sort=b");
+    for dir in [&a, &b] {
+        dir.file("a.pdf", FIXTURE, Duration::from_secs(86_400));
+        dir.file("z.pdf", FIXTURE, Duration::from_secs(60));
+    }
+    for i in 0..MAX_LISTED {
+        a.file(&format!("x{i}.pdf"), FIXTURE, Duration::from_secs(3600));
+    }
+    let (one, two) = (a.path(), b.path());
+    let mut s = plain(move |app| {
+        app.pin_folder(&one);
+        app.pin_folder(&two);
+    });
+    assert!(!listed(&s, &a.path()).iter().any(|name| name == "a.pdf"));
+    assert!(s.h.set_option("folder-sort", "unknown=name").is_err());
+    s.h.set_option("folder-sort", &format!("{}=name", a.path())).unwrap();
+    s.settle();
+    assert_eq!(listed(&s, &a.path()).first().unwrap(), "a.pdf");
+    assert_eq!(listed(&s, &b.path()), ["z.pdf", "a.pdf"]);
+    assert!(s.h.set_option("folder-sort", &format!("{}=bad", a.path())).is_err());
+    let saved = s.h.state().settings_snapshot();
+    let mut restored = plain(move |app| app.apply_settings(&saved));
+    assert_eq!(listed(&restored, &a.path()).first().unwrap(), "a.pdf");
+    restored.h.state_mut().unpin_folder(&a.path());
+    restored.h.state_mut().pin_folder(&a.path());
+    restored.settle();
+    assert_eq!(listed(&restored, &a.path()).first().unwrap(), "z.pdf");
+}
+
+/// Choosing a sort in Preferences updates the listing on Home without reopening the app.
+#[test]
+fn preferences_change_the_order_of_a_pinned_folders_files() {
+    use egui::accesskit::Role;
+    let dir = TempFolder::new("order");
+    dir.file("a.pdf", FIXTURE, Duration::from_secs(86_400));
+    dir.file("z.pdf", FIXTURE, Duration::from_secs(60));
+    let path = dir.path();
+    let mut s = plain(move |app| {
+        app.pin_folder(&path);
+        app.open_preferences();
+    });
+    let label = folder_name(&dir.path());
+    let h = &mut s.h;
+    let segmented = h.query_by_role_and_label(Role::RadioGroup, &label).is_some();
+    let role = if segmented { Role::RadioGroup } else { Role::ComboBox };
+    h.get_by_role_and_label(role, &label).scroll_to_me();
+    h.run_steps(4);
+    if segmented {
+        h.get_by_role_and_label(role, &label).get_by_label("Name").click();
+    } else {
+        h.get_by_role_and_label(role, &label).click();
+        h.run_steps(3);
+        h.get_all_by_label("Name").last().unwrap().click();
+    }
+    h.run_steps(3);
+    h.get_by_label("OK").click();
+    s.settle();
+    assert_eq!(listed(&s, &dir.path()), ["a.pdf", "z.pdf"]);
+}
+
 /// #9035: the age under a pinned file is the time since it was last modified, not the file's
 /// timestamp: a timestamp is about 56 years of seconds, so the buggy age was "56 years ago".
 #[test]
