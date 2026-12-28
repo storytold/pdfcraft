@@ -692,6 +692,8 @@ impl Reader<'_> {
 
         let (xref, trailer) = match self.resolve_xref_and_trailer() {
             Ok(resolved) => resolved,
+            // A configured decompression ceiling is not a damaged cross-reference table.
+            Err(e @ Error::Decompress(crate::DecompressError::MemoryLimitExceeded { .. })) => return Err(e),
             Err(err) => match self.reconstruct_xref_and_trailer() {
                 Some(reconstructed) => {
                     warn!("cross-reference resolution failed ({err}); recovered by scanning for indirect objects");
@@ -896,6 +898,8 @@ impl Reader<'_> {
         // Fall back to reconstruction only after all standard resolution fails.
         let (xref, trailer) = match self.resolve_xref_and_trailer() {
             Ok(resolved) => resolved,
+            // A configured decompression ceiling is not a damaged cross-reference table.
+            Err(e @ Error::Decompress(crate::DecompressError::MemoryLimitExceeded { .. })) => return Err(e),
             Err(err) => match self.reconstruct_xref_and_trailer() {
                 Some(reconstructed) => {
                     warn!("cross-reference resolution failed ({err}); recovered by scanning for indirect objects");
@@ -1020,6 +1024,7 @@ impl Reader<'_> {
                                 }
                             }
                         }
+                        Err(e @ Error::Decompress(crate::DecompressError::MemoryLimitExceeded { .. })) => return Err(e),
                         Err(e) => {
                             if load_log.stream() {
                                 error!("Object stream load error for container {container_id}: {e:?}");
@@ -1218,6 +1223,8 @@ impl Reader<'_> {
                         self.document.objects.entry(id).or_insert(entry);
                     }
                 }
+                // A caller-supplied memory ceiling must not silently turn a document into a partial one.
+                Err(e @ Error::Decompress(crate::DecompressError::MemoryLimitExceeded { .. })) => return Err(e),
                 // Not an encryption-related loss, so it obeys the same strict-mode policy as
                 // any other load error; a lenient load drops the stream, as it drops any object
                 // that fails to load.
