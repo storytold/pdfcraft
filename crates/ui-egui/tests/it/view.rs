@@ -3471,3 +3471,22 @@ fn rtl_option_sets_the_page_order_in_two_page_view_only() {
     let err = app.set_option(&egui::Context::default(), "rtl", "on").unwrap_err();
     assert!(err.contains("needs an open document"), "rtl needs an open document, not {err:?}");
 }
+
+#[test]
+fn full_screen_esc_closes_typed_find_before_exiting() {
+    let mut h = harness(&[]);
+    h.key_press_modifiers(Modifiers::COMMAND, Key::L);
+    h.run_steps(6);
+    assert!(h.state().full_screen());
+    h.state_mut().views[0].open_find();
+    h.run_steps(3);
+    h.event(egui::Event::Text("hello".to_owned()));
+    h.run_steps(3);
+    assert_eq!(h.state().views[0].find.as_ref().map(|f| f.query.as_str()), Some("hello"));
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(h.state().views[0].find.is_none() && h.state().full_screen());
+    h.key_press(Key::Escape);
+    h.run_steps(3);
+    assert!(!h.state().full_screen());
+}
