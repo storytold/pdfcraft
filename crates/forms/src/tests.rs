@@ -1599,16 +1599,21 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
     set_value(&mut doc, "cn", &FieldValue::Text("𠀋".into())).unwrap();
     assert_eq!(field(&fields(&doc), "cn").value, ["𠀋"]);
     let (ap_cn, mark_cn) = shown(&doc, "cn");
-    if has_cjk {
+    let ext_b_embeddable = pdfcraft_fonts::cjk_has('\u{2000B}');
+    if ext_b_embeddable {
         assert!(!ap_cn.contains('?') && ap_cn.contains("/PCCj"), "{ap_cn}");
         assert_eq!(mark_cn, None);
     } else {
         assert_eq!(mark_cn, Some('𠀋'));
+        assert!(ap_cn.contains('?'), "{ap_cn}");
+        assert!(!ap_cn.contains("/PCCj"), "{ap_cn}");
     }
     let mut undrawn = undrawn_fields(&doc);
     undrawn.sort();
-    if has_cjk {
+    if has_cjk && ext_b_embeddable {
         assert!(undrawn.is_empty());
+    } else if has_cjk {
+        assert_eq!(undrawn, [("cn".to_string(), '\u{2000B}')]);
     } else {
         assert_eq!(undrawn, [("city".to_string(), '北'), ("cn".to_string(), '𠀋'), ("name".to_string(), '签')]);
     }
@@ -1695,6 +1700,116 @@ fn chinese_a_field_font_cannot_hold_is_drawn_from_the_cjk_face() {
     }
 }
 
+fn helv_name_field_objs() -> Vec<String> {
+    vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [50 680 550 740] /P 3 0 R >>".into(),
+    ]
+}
+
+fn deterministic_han_samples(pool: &[char], n: usize) -> Vec<String> {
+    let mut state = 0xDEC0_5EED_u64;
+    let mut out = Vec::with_capacity(n);
+    for _ in 0..n {
+        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+        let len = 1 + (state % 16) as usize;
+        let mut s = String::with_capacity(len);
+        for _ in 0..len {
+            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
+            s.push(pool[(state as usize) % pool.len()]);
+        }
+        out.push(s);
+    }
+    out
+}
+
+fn assert_han_helv_name_field(objs: &[String], text: &str, context: &str) {
+    let missing: Vec<char> = text.chars().filter(|c| pdfcraft_fonts::is_cjk_wide(*c) && !pdfcraft_fonts::cjk_has(*c)).collect();
+    let mut doc = document(objs);
+    set_value(&mut doc, "name", &FieldValue::Text(text.into())).unwrap();
+    let doc = reopen(&doc);
+    let all = fields(&doc);
+    let f = field(&all, "name");
+    assert_eq!(f.value, [text], "{context}: value");
+    if !missing.is_empty() {
+        assert_eq!(
+            undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
+            missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
+            "{context}: undrawn for glyphs the face lacks"
+        );
+        let has_embeddable = text.chars().any(|c| pdfcraft_fonts::is_cjk_wide(c) && pdfcraft_fonts::cjk_has(c));
+        if has_embeddable {
+            let w = &f.widgets[0];
+            let wd = doc.get(w.obj).as_dict().unwrap().clone();
+            let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+            let Object::Stream(s) = &*doc.get(n) else { panic!() };
+            let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+            assert!(ap.contains("/PCCj"), "{context}: embeddable Han should still use PCCj when {text}\n{ap}");
+        }
+        return;
+    }
+    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc), "{context}: {text}");
+    let w = &f.widgets[0];
+    let wd = doc.get(w.obj).as_dict().unwrap().clone();
+    let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+    let Object::Stream(s) = &*doc.get(n) else { panic!() };
+    let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+    assert!(!ap.contains('?') && ap.contains("/PCCj"), "{context}: {text}\n{ap}");
+}
+
+/// One thousand pseudo-random strings from embeddable Han in the CJK unified block.
+#[test]
+fn thousand_embeddable_han_samples_in_helv_fields() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let pool: Vec<char> = ('\u{4e00}'..='\u{9fff}').filter(|c| pdfcraft_fonts::cjk_has(*c)).collect();
+    assert!(pool.len() > 200, "craft-fonts should expose many Han glyphs, got {}", pool.len());
+    let objs = helv_name_field_objs();
+    for (i, text) in deterministic_han_samples(&pool, 1000).into_iter().enumerate() {
+        assert_han_helv_name_field(&objs, &text, &format!("sample-{i}"));
+    }
+}
+
+/// Comb and password fields must not route Han through the CJK gate (no Type3 `/PCCj` beside Helv).
+#[test]
+fn comb_and_password_helv_fields_do_not_draw_han_via_pccj() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
+        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (comb) /DA (/Helv 12 Tf 0 g) /Ff 16777216 /MaxLen 5 /Rect [50 600 250 622] /P 3 0 R >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /DA (/Helv 12 Tf 0 g) /Ff 8192 /Rect [50 500 250 522] /P 3 0 R >>".into(),
+    ];
+    let han = "张三";
+    let mut doc = document(&objs);
+    set_value(&mut doc, "comb", &FieldValue::Text(han.into())).unwrap();
+    set_value(&mut doc, "pin", &FieldValue::Text(han.into())).unwrap();
+    let ap_of = |doc: &Document, name: &str| {
+        let all = fields(doc);
+        let w = &field(&all, name).widgets[0];
+        let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+        let Object::Stream(s) = &*doc.get(n) else { panic!() };
+        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
+    };
+    let comb_ap = ap_of(&doc, "comb");
+    assert!(!comb_ap.contains("/PCCj"), "comb: {comb_ap}");
+    assert_eq!(undrawn_fields(&doc), [("comb".to_string(), '张')]);
+    assert!(need_appearances(&doc));
+    let pin_ap = ap_of(&doc, "pin");
+    assert!(!pin_ap.contains("/PCCj"), "password: {pin_ap}");
+    assert!(pin_ap.contains("(*) Tj") || pin_ap.matches('*').count() >= 2, "password masks value: {pin_ap}");
+}
+
 /// Simplified and Traditional samples in a Helv field: `/V` round-trip, no undrawn when every
 /// wide character has a craft-fonts glyph, `/AP` uses PCCj without `?`. Skips when built without
 /// `CRAFT_FONTS_DIR`.
@@ -1708,38 +1823,10 @@ fn han_word_samples_draw_in_helv_fields_when_cjk_embedded() {
         ("hant", &["簽名測試臺灣", "張三李四王五", "歡迎光臨中國", "軟體硬體網路", "臺北市士林區", "學習普通話"]),
         ("mixed", &["简体繁體對照：软件／軟體", "北京／臺北 上海／高雄"]),
     ];
-    let objs: Vec<String> = vec![
-        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
-        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
-        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
-        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
-        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
-        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [50 680 550 740] /P 3 0 R >>".into(),
-    ];
+    let objs = helv_name_field_objs();
     for (script, lines) in samples {
         for text in *lines {
-            let missing: Vec<char> = text.chars().filter(|c| pdfcraft_fonts::is_cjk_wide(*c) && !pdfcraft_fonts::cjk_has(*c)).collect();
-            let mut doc = document(&objs);
-            set_value(&mut doc, "name", &FieldValue::Text((*text).into())).unwrap();
-            let doc = reopen(&doc);
-            let all = fields(&doc);
-            let f = field(&all, "name");
-            assert_eq!(f.value, [*text], "{script}: value");
-            if !missing.is_empty() {
-                assert_eq!(
-                    undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
-                    missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
-                    "{script}: undrawn for glyphs the face lacks"
-                );
-                continue;
-            }
-            assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc), "{script}: {text}");
-            let w = &f.widgets[0];
-            let wd = doc.get(w.obj).as_dict().unwrap().clone();
-            let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
-            let Object::Stream(s) = &*doc.get(n) else { panic!() };
-            let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
-            assert!(!ap.contains('?') && ap.contains("/PCCj"), "{script}: {text}\n{ap}");
+            assert_han_helv_name_field(&objs, text, script);
         }
     }
 }
