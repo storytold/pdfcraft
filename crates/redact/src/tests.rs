@@ -7196,6 +7196,7 @@ mod composite_characters;
 mod descriptions;
 mod edited_text;
 mod elsewhere;
+mod font_outlines;
 mod form_matrix;
 mod hidden_scope;
 mod identification;

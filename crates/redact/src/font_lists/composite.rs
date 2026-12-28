@@ -7,7 +7,7 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
 
 /// The CIDs shown before and after an apply. CID 0, `.notdef`, is in every font and counts as shown.
-type Shown = (HashSet<u32>, HashSet<u32>);
+pub(super) type Shown = (HashSet<u32>, HashSet<u32>);
 
 /// Whether `font` is a composite font whose codes are two bytes and equal its CIDs.
 pub(crate) fn two_byte(doc: &Document, font: &Dict) -> bool {
@@ -15,14 +15,15 @@ pub(crate) fn two_byte(doc: &Document, font: &Dict) -> bool {
     name(b"Subtype").as_deref() == Some(b"Type0") && matches!(name(b"Encoding").as_deref(), Some(b"Identity-H" | b"Identity-V"))
 }
 
-/// Whether `font` is a composite font written in place, not a reference to one. Its text has no font
-/// object to be listed under, but other fonts can share its CIDFont.
+/// Whether `font` is written in place, not a reference to one, and is a composite font or has a
+/// descriptor. Its text has no font object to be listed under, but other fonts can share its CIDFont or
+/// its embedded program.
 pub(crate) fn placed(font: &Object) -> bool {
-    font.as_dict().is_some_and(|d| d.contains(b"DescendantFonts"))
+    font.as_dict().is_some_and(|d| d.contains(b"DescendantFonts") || d.contains(b"FontDescriptor"))
 }
 
 /// The CIDFont object of the composite font `font`.
-fn cid_font(doc: &Document, font: ObjRef) -> Option<ObjRef> {
+pub(super) fn cid_font(doc: &Document, font: ObjRef) -> Option<ObjRef> {
     let kids = doc.get(font).as_dict()?.get(b"DescendantFonts").cloned()?;
     doc.resolve(&kids).as_array()?.first()?.as_ref().map(|cid| super::object_of(doc, cid))
 }
@@ -51,6 +52,7 @@ pub(super) fn prune(
             _ => *shown = None,
         }
     }
+    super::outlines::prune(doc, before.keys().chain(fields), &cid_fonts)?;
     for font in before.keys() {
         let Some(Some((was, is))) = cid_font(doc, *font).and_then(|cid| cid_fonts.get(&cid)) else { continue };
         let map = doc.get(*font).as_dict().and_then(|d| d.get(b"ToUnicode").cloned());

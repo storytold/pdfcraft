@@ -1,0 +1,70 @@
+//! The glyph outlines of the TrueType programs under composite fonts. Judged by every font that uses
+//! the program: one [`super::composite`] can't judge, a simple font or one a form field writes with
+//! leaves it as it was. So does one without a `/ToUnicode` map: a reader may then take its text from the
+//! program's `cmap`, which goes. Other programs (CFF, Type 1) stay as they are.
+
+use std::collections::{HashMap, HashSet};
+
+use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_fonts::subset::without_glyphs;
+
+use super::composite::{Shown, cid_font};
+
+/// Take the glyphs only the removed text showed out of the programs of `fonts`, all the fonts that show
+/// text or that a form field writes with. `cid_fonts` has the CIDs shown of each CIDFont, `None` for
+/// one that can't be judged.
+pub(super) fn prune<'a>(
+    doc: &mut Document,
+    fonts: impl Iterator<Item = &'a ObjRef>,
+    cid_fonts: &HashMap<ObjRef, Option<Shown>>,
+) -> Result<(), CosError> {
+    // Of each program: the glyphs shown before and after, `None` when it is left alone.
+    let mut programs: HashMap<ObjRef, Option<Shown>> = HashMap::new();
+    for font in fonts {
+        let Some(program) = program_of(doc, *font) else { continue };
+        let judged = cid_font(doc, *font)
+            .filter(|_| doc.get(*font).as_dict().is_some_and(|d| d.contains(b"ToUnicode")))
+            .and_then(|cid| Some((cid, cid_fonts.get(&cid)?.as_ref()?)));
+        let glyphs = judged.and_then(|(cid, (was, is))| Some((glyphs_of(doc, cid, was)?, glyphs_of(doc, cid, is)?)));
+        let known = programs.entry(program).or_insert_with(|| Some(Default::default()));
+        match (known.as_mut(), glyphs) {
+            (Some((was, is)), Some((before, after))) => {
+                was.extend(before);
+                is.extend(after);
+            }
+            _ => *known = None,
+        }
+    }
+    for (program, glyphs) in programs {
+        let Some((was, is)) = glyphs.filter(|(was, is)| was != is) else { continue };
+        let Object::Stream(s) = &*doc.get(program) else { continue };
+        let Some(data) = super::undamaged(doc, s).and_then(|data| without_glyphs(&data, &was, &is)) else { continue };
+        let length: Dict = [(b"Length1".to_vec(), Object::Int(i64::try_from(data.len()).unwrap_or(i64::MAX)))].into_iter().collect();
+        doc.set(program, Object::Stream(Stream::flate(length, &data)));
+    }
+    Ok(())
+}
+
+/// The `/FontFile2` object of `font`, or of the CIDFont under it.
+fn program_of(doc: &Document, font: ObjRef) -> Option<ObjRef> {
+    let font = doc.get(font);
+    let font = font.as_dict()?;
+    let under = font.get(b"DescendantFonts").and_then(|kids| doc.resolve(kids).as_array()?.first().map(|kid| doc.resolve(kid)));
+    let holder = under.as_deref().and_then(Object::as_dict).unwrap_or(font);
+    doc.resolve(holder.get(b"FontDescriptor")?).as_dict()?.get(b"FontFile2")?.as_ref().map(|program| super::object_of(doc, program))
+}
+
+/// The glyphs of the CIDs `cids` of the CIDFont `font`, by its `/CIDToGIDMap`; `None` when that can't be read.
+fn glyphs_of(doc: &Document, font: ObjRef, cids: &HashSet<u32>) -> Option<HashSet<u32>> {
+    let map = doc.get(font).as_dict()?.get(b"CIDToGIDMap").map(|m| doc.resolve(m));
+    match map.as_deref() {
+        None => Some(cids.clone()),
+        Some(Object::Name(name)) if name == b"Identity" => Some(cids.clone()),
+        Some(Object::Stream(s)) => {
+            let map = super::undamaged(doc, s)?;
+            let glyph = |cid: &u32| map.as_chunks::<2>().0.get(*cid as usize).map_or(0, |pair| u32::from(u16::from_be_bytes(*pair)));
+            Some(cids.iter().map(glyph).collect())
+        }
+        Some(_) => None,
+    }
+}

@@ -9,8 +9,8 @@
 //!
 //! Left as they were: form field fonts (`/AcroForm /DR`), and all fonts when the document has hidden
 //! page templates or anything can't be read.
-//! A subset's `/CharSet` and the glyph outlines in the font program stay too. Composite fonts are in
-//! [`composite`].
+//! A subset's `/CharSet` stays too. Composite fonts are in [`composite`], and the glyph outlines of their
+//! TrueType programs in [`outlines`]; a simple font's program stays.
 
 use std::collections::{HashMap, HashSet};
 
@@ -18,6 +18,7 @@ use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object, Strea
 use pdfcraft_fonts::pdf::to_unicode_without;
 
 mod composite;
+mod outlines;
 pub(crate) use composite::{placed, two_byte};
 
 /// After an apply: take the codes `before` lists and the document shows nowhere now out of their
@@ -40,8 +41,8 @@ pub(crate) fn prune(doc: &mut Document, before: Option<HashMap<ObjRef, HashSet<u
 /// The fonts in `/AcroForm /DR`: form fields write new text with them. `None` when the document
 /// has hidden page templates (`/Names /Templates`): a form can show their pages later, and they
 /// are out of the page tree the scan reads. Also `None` when the catalog, `/Names`, `/AcroForm`,
-/// `/DR` or its `/Font` is there but can't be read as a dictionary, or has a composite font written
-/// in place ([`placed`]).
+/// `/DR` or its `/Font` is there but can't be read as a dictionary, or has a font written in
+/// place that could share its lists or its program ([`placed`]).
 fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
     let mut dict = doc.get(doc.root()?).as_dict()?.clone();
     if dict.get(b"Names").is_some_and(|n| doc.resolve(n).as_dict().is_none_or(|n| n.contains(b"Templates"))) {

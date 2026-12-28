@@ -455,8 +455,8 @@ fn scan_soft_mask(ctx: &mut ScanContext<'_>, res: &Dict, holder_ref: ObjRef, nam
 
 /// The codes the text of each font object shows on the document's pages, their annotations'
 /// appearances included: two bytes each for the fonts [`crate::font_lists::two_byte`] names, else
-/// single bytes. `None` when the content can't be read in full, when text is in a composite font
-/// written in place ([`crate::font_lists::placed`]), or when a Type 3 font shows text: its glyphs can show
+/// single bytes. `None` when the content can't be read in full, when text is in a font
+/// written in place that could share its lists or its program ([`crate::font_lists::placed`]), or when a Type 3 font shows text: its glyphs can show
 /// text of their own, not read here.
 pub(crate) fn shown_codes(doc: &Document) -> Option<HashMap<ObjRef, HashSet<u32>>> {
     let (font_maps, mut used_glyphs, mut seen_forms, mut codes) = (HashMap::new(), HashMap::new(), HashSet::new(), HashMap::new());

@@ -1,0 +1,124 @@
+//! A glyph only the redacted text showed leaves the TrueType program under a composite font.
+
+use super::*;
+
+/// A TrueType program of six glyphs: triangles, and 3 is drawn with 1 and 5. The first ones have the
+/// `advances`, the others share the last of them. Its `cmap` maps "Q" to 3.
+fn program(advances: &[u16]) -> Vec<u8> {
+    let be = |words: &[i32]| words.iter().flat_map(|w| (*w as u16).to_be_bytes()).collect::<Vec<u8>>();
+    let triangle = [be(&[1, 0, 0, 500, 500, 2, 0]), vec![1, 1, 1], be(&[0, 500, -500, 0, 0, 500]), vec![0]].concat();
+    let both = be(&[-1, 0, 0, 500, 500, 0x22, 1, 0, 0x02, 5, 0]);
+    let glyphs = [&triangle, &triangle, &triangle, &both, &triangle, &triangle];
+    let mut loca = vec![0u32];
+    loca.extend(glyphs.iter().scan(0, |at, g| {
+        *at += g.len() as u32;
+        Some(*at)
+    }));
+    let tables: Vec<([u8; 4], Vec<u8>)> = vec![
+        (*b"cmap", be(&[0, 1, 1, 0, 0, 12, 6, 12, 0, 81, 1, 3])),
+        (*b"glyf", glyphs.iter().flat_map(|g| g.iter().copied()).collect()),
+        (*b"head", be(&[1, 0, 1, 0, 0, 0, 0x5F0F, 0x3CF5, 0, 1000, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 500, 500, 0, 8, 2, 1, 0])),
+        (*b"hhea", be(&[1, 0, 800, -200, 0, 500, 0, 0, 500, 1, 0, 0, 0, 0, 0, 0, 0, advances.len() as i32])),
+        (*b"hmtx", [advances.iter().flat_map(|a| be(&[i32::from(*a), 0])).collect(), vec![0; 2 * (6 - advances.len())]].concat()),
+        (*b"loca", loca.iter().flat_map(|o| o.to_be_bytes()).collect()),
+        (*b"maxp", be(&[1, 0, 6, 3, 1, 6, 2, 1, 0, 0, 0, 0, 0, 0, 2, 1])),
+        (*b"post", [be(&[2, 0]), vec![0; 28], be(&[6, 0, 258, 259, 260, 261, 262]), b"\x01K\x01E\x01Q\x01Z\x04tail".to_vec()].concat()),
+    ];
+    let mut out = [vec![0, 1, 0, 0], be(&[tables.len() as i32, 64, 2, 0])].concat();
+    let mut at = 12 + 16 * tables.len();
+    for (tag, data) in &tables {
+        out.extend([&tag[..], &[0; 4], &(at as u32).to_be_bytes(), &(data.len() as u32).to_be_bytes()].concat());
+        at += data.len().next_multiple_of(4);
+    }
+    for (_, data) in &tables {
+        out.extend(data);
+        out.resize(out.len().next_multiple_of(4), 0);
+    }
+    out
+}
+
+/// The advances of .notdef, K, E, Q, Z and the part only Q is drawn with, as in a subset.
+const ADVANCES: [u16; 6] = [500, 700, 600, 800, 650, 0];
+
+const UNICODE: &str = "/ToUnicode 10 0 R";
+
+/// The page shows glyphs 1 and 2 and, at y 150 under a mark, 3 and 4 of `program` in F1, and `more`
+/// content after them. F2 and, written in place, F3 are simple fonts with the same program. F1 has the entry `unicode`, and its CIDFont the entry `gids`: object 10 is a
+/// ToUnicode map, and object 11 gives K for the CID 1, E for 2, Q for 3 and 5, and Z for 4.
+fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
+    let content = format!("BT /F1 10 Tf 20 250 Td <00010002> Tj 0 -100 Td <00030004> Tj ET {more}");
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R /F2 9 0 R /F3 << /Type /Font /Subtype /TrueType /FontDescriptor 7 0 R >> >> >> >>".to_vec(),
+        stream("", content.as_bytes()),
+        format!("<< /Type /Font /Subtype /Type0 /BaseFont /ABCDEF+Some /Encoding /Identity-H /DescendantFonts [6 0 R] {unicode} >>").into_bytes(),
+        format!("<< /Type /Font /Subtype /CIDFontType2 /BaseFont /ABCDEF+Some /FontDescriptor 7 0 R /DW 500 {gids} >>").into_bytes(),
+        b"<< /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 4 /FontFile2 8 0 R >>".to_vec(),
+        stream("", program),
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Some /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor 7 0 R >>".to_vec(),
+        stream("", b"1 begincodespacerange <0000> <FFFF> endcodespacerange 1 beginbfchar <0001> <004B> endbfchar"),
+        stream("", [0, 0, 0, 1, 0, 2, 0, 3, 0, 4, 0, 3]),
+    ]);
+    mark(&mut doc, 0, &[[10.0, 140.0, 100.0, 165.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    doc
+}
+
+/// Which of the glyphs 1 to 5 have an outline in the embedded program.
+fn outlined(doc: &Document) -> Vec<usize> {
+    let loca = table(doc, b"loca").unwrap();
+    let offsets = loca.as_chunks::<4>().0;
+    (1..=5).filter(|gid| offsets[*gid] != offsets[gid + 1]).collect()
+}
+
+/// The table `tag` of the embedded program.
+fn table(doc: &Document, tag: &[u8]) -> Option<Vec<u8>> {
+    let Object::Stream(s) = &*doc.get(ObjRef::new(8, 0)) else { panic!("no program") };
+    let data = doc.with_direct_parms(s).decoded().unwrap();
+    let count = usize::from(u16::from_be_bytes([data[4], data[5]]));
+    let record = data[12..12 + 16 * count].as_chunks::<16>().0.iter().find(|r| &r[..4] == tag)?;
+    let number = |at: usize| u32::from_be_bytes(record[at..at + 4].try_into().unwrap()) as usize;
+    Some(data[number(8)..number(8) + number(12)].to_vec())
+}
+
+/// Q and Z leave the program, and so does the part only Q is drawn with; K, which Q is drawn with
+/// too, stays. Their advances and names go as well.
+#[test]
+fn glyphs_only_the_redacted_text_used_leave_the_program() {
+    // Z and the part share Q's advance in the second program.
+    for before in [&ADVANCES[..], &ADVANCES[..4]] {
+        let doc = embedded(&program(before), "", UNICODE, "");
+        assert_eq!(outlined(&doc), [1, 2]);
+        let advances: Vec<u16> = table(&doc, b"hmtx").unwrap().as_chunks::<4>().0.iter().map(|m| u16::from_be_bytes([m[0], m[1]])).collect();
+        assert_eq!(advances, [500, 700, 600, 0, 0, 0]);
+        assert!(!table(&doc, b"post").unwrap().windows(2).any(|w| w == b"\x01Q"), "the glyph names");
+        assert!(table(&doc, b"cmap").is_none(), "the map that names Q");
+    }
+}
+
+/// Q is still shown: it stays with both of its parts, and only Z goes. Also when a map gives the
+/// glyphs of the CIDs.
+#[test]
+fn a_glyph_still_shown_keeps_its_parts() {
+    let doc = embedded(&program(&ADVANCES), "BT /F1 10 Tf 20 50 Td <0003> Tj ET", UNICODE, "");
+    assert_eq!(outlined(&doc), [1, 2, 3, 5]);
+    let doc = embedded(&program(&ADVANCES), "BT /F1 10 Tf 20 50 Td <0005> Tj ET", UNICODE, "/CIDToGIDMap 11 0 R");
+    assert_eq!(outlined(&doc), [1, 2, 3, 5], "CID 5 still shows Q");
+}
+
+/// A program stays as it was when an empty glyph would point the removed ones out, or when a font
+/// that can't be judged uses it too.
+#[test]
+fn a_program_that_cannot_be_judged_is_left_alone() {
+    // Glyph 5 alone is an outline no text needs once Q isn't drawn with it: a whole font.
+    let mut whole = program(&ADVANCES);
+    let both = whole.windows(4).position(|w| w == [0, 0x02, 0, 5]).expect("the second part of Q");
+    whole[both + 3] = 1;
+    assert_eq!(outlined(&embedded(&whole, "", UNICODE, "")), [1, 2, 3, 4, 5], "a whole font");
+    for simple in ["F2", "F3"] {
+        let more = format!("BT /{simple} 10 Tf 20 50 Td (A) Tj ET");
+        assert_eq!(outlined(&embedded(&program(&ADVANCES), &more, UNICODE, "")), [1, 2, 3, 4, 5], "the simple font {simple} uses it too");
+    }
+    assert_eq!(outlined(&embedded(&program(&ADVANCES), "", "", "")), [1, 2, 3, 4, 5], "no ToUnicode map: the cmap may be read");
+}
