@@ -330,6 +330,14 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.caption = f.widgets.first().and_then(|w| w.caption.clone());
     s.caption_mixed = f.widgets.iter().any(|w| w.caption != s.caption);
     s.line_width = look.width;
+    s.quadding = f.quadding;
+    if f.kind == FieldKind::Text {
+        let widget_quadding = |w: &pdfcraft_forms::Widget| {
+            doc.get(w.obj).as_dict().and_then(|d| d.get(b"Q")).and_then(|q| doc.resolve(q).as_int()).unwrap_or(f.quadding)
+        };
+        s.quadding = f.widgets.first().map_or(f.quadding, widget_quadding);
+        s.quadding_mixed = s.quadding != f.quadding || f.widgets.iter().skip(1).any(|w| widget_quadding(w) != s.quadding);
+    }
     s.border_style = match look.style {
         pdfcraft_forms::BorderStyle::Solid => "solid",
         pdfcraft_forms::BorderStyle::Dashed => "dashed",
@@ -419,6 +427,7 @@ fn changes(
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
                 text_size: (a.text_size != b.text_size).then_some(a.text_size),
+                quadding: (a.quadding != b.quadding || (a.quadding_written && b.quadding_mixed)).then_some(a.quadding),
                 line_width: (a.line_width != b.line_width).then_some(a.line_width),
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
@@ -439,6 +448,7 @@ fn changes(
                 || c.rect.is_some()
                 || c.stroke_color.is_some()
                 || c.text_size.is_some()
+                || c.quadding.is_some()
                 || c.line_width.is_some()
                 || c.border_style.is_some()
                 || c.user_name.is_some()
@@ -1263,6 +1273,7 @@ impl Session {
                 rect,
                 stroke_color,
                 text_size,
+                quadding,
                 line_width,
                 border_style,
                 user_name,
@@ -1279,6 +1290,7 @@ impl Session {
                 || rect.is_some()
                 || stroke_color.is_some()
                 || text_size.is_some()
+                || quadding.is_some()
                 || line_width.is_some()
                 || border_style.is_some()
                 || user_name.is_some()

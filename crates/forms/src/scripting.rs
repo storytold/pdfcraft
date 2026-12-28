@@ -54,6 +54,7 @@ pub struct FieldChange {
     pub rect: Option<[f64; 4]>,
     pub stroke_color: Option<Vec<String>>,
     pub text_size: Option<f64>,
+    pub quadding: Option<i64>,
     pub line_width: Option<f64>,
     pub border_style: Option<String>,
     pub user_name: Option<String>,
@@ -289,6 +290,9 @@ pub(crate) fn apply_changes(
 
     for c in changes {
         let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        if c.quadding.is_some() && f.kind != FieldKind::Text {
+            return Err(FormError::Invalid("alignment applies to text fields".into()));
+        }
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {
@@ -302,8 +306,9 @@ pub(crate) fn apply_changes(
         for (trigger, script) in &c.actions {
             set_action(doc, f, trigger, script)?;
         }
+        let event_target = except_object.map_or(c.name == except, |obj| f.obj == obj);
         if let Some(v) = &c.value
-            && !except_object.map_or(c.name == except, |obj| f.obj == obj)
+            && !event_target
             && *v != f.value
         {
             let value = match f.kind {
@@ -318,7 +323,7 @@ pub(crate) fn apply_changes(
                 tmp.flags &= !flags::NO_TOGGLE_TO_OFF;
                 tmp.actions = Default::default();
                 crate::write_value(doc, &tmp, &value, &mut NoScripts)?;
-                if c.formatted {
+                if c.formatted && c.quadding.is_none() {
                     crate::redraw_calculated_value(doc, f, v, scripts)?;
                 }
             }
@@ -372,7 +377,7 @@ pub(crate) fn apply_changes(
                 .transpose()?,
             ..Default::default()
         };
-        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() {
+        if appearance != crate::LookPatch::default() || c.text_size.is_some() || c.user_name.is_some() || c.quadding.is_some() {
             crate::author::set_props_object(
                 doc,
                 &c.name,
@@ -380,6 +385,7 @@ pub(crate) fn apply_changes(
                 &crate::FieldProps {
                     appearance: (appearance != crate::LookPatch::default()).then_some(appearance),
                     font_size: c.text_size,
+                    quadding: c.quadding,
                     tooltip: c.user_name.clone(),
                     ..Default::default()
                 },
@@ -434,6 +440,30 @@ pub(crate) fn apply_changes(
             }
             crate::author::set_props_object(doc, &f.name, f.obj, &crate::FieldProps { caption_all: Some(caption.clone()), ..Default::default() })?;
         }
+        redraw_aligned_format(doc, f, c, event_target, scripts)?;
+    }
+    Ok(())
+}
+
+/// A custom Format script must see the final alignment and value. The event's own field is
+/// drawn by its caller, and the authoring path already draws built-in formats.
+fn redraw_aligned_format(
+    doc: &mut Document,
+    field: &Field,
+    change: &FieldChange,
+    event_target: bool,
+    scripts: &mut dyn Scripts,
+) -> Result<(), FormError> {
+    if change.quadding.is_none() || event_target {
+        return Ok(());
+    }
+    if field.actions.scripts.format.is_none() && !change.actions.iter().any(|(trigger, _)| trigger == "Format") {
+        return Ok(());
+    }
+    if let Some(updated) = fields(doc).into_iter().find(|f| f.obj == field.obj)
+        && updated.actions.scripts.format.is_some()
+    {
+        crate::redraw_calculated_value(doc, &updated, &updated.value, scripts)?;
     }
     Ok(())
 }
