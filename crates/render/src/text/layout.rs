@@ -9,6 +9,7 @@ use super::{HashMap, PageText, TextGlyph};
 pub(super) struct Flow {
     /// The top of the flow's topmost glyph in view space.
     pub(super) top: f32,
+    pub(super) cut: bool,
     /// The quarter turn whose frame the flow was laid out in.
     pub(super) quarter: Option<u8>,
     pub(super) ids: Vec<usize>,
@@ -20,9 +21,9 @@ pub(super) struct Flow {
 pub(super) fn arrange_flow(glyphs: &[Drawn], ids: Vec<usize>, rects: Vec<[f32; 4]>, quarter: Option<u8>) -> Flow {
     let top = ids.iter().filter_map(|&i| glyphs.get(i)).map(|g| g.2.rect[1]).fold(f32::INFINITY, f32::min);
     let framed: Vec<TextGlyph> = ids.iter().zip(rects).filter_map(|(&i, rect)| glyphs.get(i).map(|g| TextGlyph { rect, ..g.2.clone() })).collect();
-    let (order, line_of, space_before, _) = arrange(&framed);
+    let (order, line_of, space_before, cut) = arrange(&framed);
     let ids = order.into_iter().filter_map(|k| ids.get(k).copied()).collect();
-    Flow { top, quarter, ids, line_of, space_before }
+    Flow { top, cut, quarter, ids, line_of, space_before }
 }
 
 /// Boxes for a run of glyphs set along a curve: each glyph's box along its own direction, placed
@@ -440,14 +441,14 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>, bool) {
     'merging: while merged {
         merged = false;
         'outer: for a in 0..segs.len() {
-            work = work.saturating_add(segs.len());
-            if work > MAX_MERGE_WORK {
-                cut = true;
-                break 'merging;
-            }
             for b in 0..segs.len() {
                 if a == b {
                     continue;
+                }
+                work += 1;
+                if work > MAX_MERGE_WORK {
+                    cut = true;
+                    break 'merging;
                 }
                 let (sa, sb) = (&segs[a], &segs[b]);
                 let h = sa.h.min(sb.h);
@@ -465,7 +466,8 @@ fn arrange(glyphs: &[TextGlyph]) -> (Vec<usize>, Vec<u32>, Vec<bool>, bool) {
         if !merged {
             let mut b = 0;
             while b < segs.len() {
-                work = work.saturating_add(segs.len());
+                // The host search always inspects every other segment.
+                work = work.saturating_add(segs.len() - 1);
                 if work > MAX_MERGE_WORK {
                     cut = true;
                     break 'merging;

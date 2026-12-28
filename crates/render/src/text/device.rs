@@ -831,6 +831,7 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
         .collect();
     // Turned text takes the place in the reading order where laying it out among the nearest
     // quarter turn's text puts its first glyph.
+    let mut layout_cut = flows.iter().chain(&extra).any(|f| f.cut);
     let mut rank = Vec::new();
     if !extra.is_empty() {
         rank = vec![usize::MAX; glyphs.len()];
@@ -840,7 +841,9 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
                 q.push(i);
             }
         }
-        for (r, i) in upright(nearest).into_iter().flat_map(|f| f.ids).enumerate() {
+        let ranking = upright(nearest);
+        layout_cut |= ranking.iter().any(|f| f.cut);
+        for (r, i) in ranking.into_iter().flat_map(|f| f.ids).enumerate() {
             rank[i] = r;
         }
     }
@@ -889,7 +892,7 @@ pub(crate) fn extract_page_filtered(pdf: &Pdf, page: usize, settings: &Interpret
     for f in extra {
         emit(&mut text, &f.ids, &f.line_of, &f.space_before, None);
     }
-    text.truncated = cut.load(std::sync::atomic::Ordering::Relaxed);
+    text.truncated = layout_cut || cut.load(std::sync::atomic::Ordering::Relaxed);
     Ok(text)
 }
 
@@ -956,7 +959,11 @@ fn turned_lines_in_place(glyphs: &[Drawn], flows: &mut [Flow]) -> (Option<usize>
         flows.get(main).map_or(&[][..], |f| &f.ids[..]).iter().copied().chain(lines.iter().flat_map(|l| l.ids.iter().copied())).collect();
     let rects = ids.iter().map(|&i| rect(i)).collect();
     let mut place = vec![usize::MAX; glyphs.len()];
-    for (r, i) in arrange_flow(glyphs, ids, rects, Some(0)).ids.into_iter().enumerate() {
+    let ranking = arrange_flow(glyphs, ids, rects, Some(0));
+    if let Some(flow) = flows.get_mut(main) {
+        flow.cut |= ranking.cut;
+    }
+    for (r, i) in ranking.ids.into_iter().enumerate() {
         if let Some(p) = place.get_mut(i) {
             *p = r;
         }
