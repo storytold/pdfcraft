@@ -50,6 +50,8 @@ pub struct FieldState {
     pub default_known: bool,
     pub readonly: bool,
     pub required: bool,
+    /// Absent on fields that do not accept typed text.
+    pub do_not_spell_check: Option<bool>,
     pub display: i32,
     /// Choice options (export value, display text); check boxes and radios: their export
     /// values, one per widget.
@@ -94,6 +96,7 @@ impl FieldState {
             default_known: true,
             readonly: false,
             required: false,
+            do_not_spell_check: (kind == FieldType::Text).then_some(false),
             display: DISPLAY_VISIBLE,
             options: Vec::new(),
             char_limit: None,

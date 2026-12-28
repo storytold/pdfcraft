@@ -22,6 +22,8 @@ struct Due {
     repeat: bool,
     /// When it falls due, in milliseconds.
     at: f64,
+    /// Set by the caller's script or one of its timers: held to what that script may change.
+    caller: bool,
 }
 
 /// How a document's page actions and timers show it while it is read. Nothing here is part of
@@ -54,15 +56,22 @@ impl LiveView {
         &mut self.timers
     }
 
-    /// Keep the timers realm `runtime` reported after a run: new ones count from the clock,
-    /// cleared ones go.
-    fn schedule(&mut self, runtime: &Runtime, reported: &[pdfcraft_js::Timer]) {
+    /// Drop the timers of a realm whose worker was given up.
+    #[cfg(not(target_arch = "wasm32"))]
+    pub(crate) fn forget_timers(&mut self) {
+        self.timers.clear();
+        self.timers_of = None;
+    }
+
+    /// Keep the timers realm `runtime` reported after a run: new ones count from the clock and
+    /// are the caller's when the run was (`caller`), cleared ones go.
+    fn schedule(&mut self, runtime: &Runtime, reported: &[pdfcraft_js::Timer], caller: bool) {
         let clock = self.clock;
         let timers = self.timers(runtime);
         timers.retain(|d| reported.iter().any(|t| t.id == d.id));
         for t in reported {
             if !timers.iter().any(|d| d.id == t.id) {
-                timers.push(Due { id: t.id, period_ms: t.period_ms, repeat: t.repeat, at: clock + f64::from(t.period_ms) });
+                timers.push(Due { id: t.id, period_ms: t.period_ms, repeat: t.repeat, at: clock + f64::from(t.period_ms), caller });
             }
         }
         self.timers_of = (!self.timers.is_empty()).then(|| std::sync::Arc::downgrade(runtime));
@@ -207,10 +216,10 @@ impl Session {
     /// After any script of document `id` ran (a button, the console, a page action, a timer):
     /// keep the timers its realm has, turn layers as it asked, and let a `display` written
     /// into the document win over how page actions and timers showed that field.
-    pub(crate) fn after_script(&mut self, id: DocId, o: &Outcome, written: &[String]) {
+    pub(crate) fn after_script(&mut self, id: DocId, o: &Outcome, written: &[String], caller: bool) {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return };
         let runtime = doc.js_runtime.clone();
-        doc.live.schedule(&runtime, &o.timers);
+        doc.live.schedule(&runtime, &o.timers, caller);
         let before = doc.live.shown.len();
         let icons = doc.live.icons.len();
         doc.live.shown.retain(|name, _| !written.contains(name));
@@ -257,12 +266,14 @@ impl Session {
     /// a reset, changes the document (one undoable step). A timer runs unasked and again and
     /// again, so what it asks of the viewer (alerts, printing, navigation, links) goes to the
     /// console instead.
-    fn live_step(&mut self, id: DocId, script: &str, event: pdfcraft_js::Event, timer: Option<u32>, run: &mut ScriptRun) {
-        let (states, mut o) = match self.run_live(id, script, event, timer) {
+    fn live_step(&mut self, id: DocId, script: &str, event: pdfcraft_js::Event, timer: Option<Due>, run: &mut ScriptRun) {
+        // Page actions are the document's own.
+        let caller = timer.is_some_and(|t| t.caller);
+        let (states, mut o) = match self.run_live(id, script, event, timer.map(|t| t.id)) {
             Ok(r) => r,
             Err(e) => return run.output.errors.push(e.to_string()),
         };
-        let discard = o.execution_refused && !o.realm_untouched;
+        let mut discard = o.execution_refused && !o.realm_untouched;
         let (shown, icons) = take_view_changes(&states, &mut o);
         if timer.is_some() {
             for a in std::mem::take(&mut o.alerts) {
@@ -282,7 +293,7 @@ impl Session {
         let layers_before = layers(self);
         // Page actions and timers run while the document is read: they add or show no template
         // pages (#1429), which would change the document as the reader moves through it.
-        match self.apply_script_outcome(id, &states, o, false, false) {
+        match self.apply_script_outcome(id, &states, o, false, false, caller) {
             Ok(o) => {
                 run.output.absorb(&o);
                 // Only now: a script whose edits are refused shows nothing it did either.
@@ -290,7 +301,11 @@ impl Session {
                     self.show_view_changes(id, shown, icons, run);
                 }
             }
-            Err(e) => run.output.errors.push(e.to_string()),
+            Err(e) => {
+                // Timers a refused run of the caller's set were never marked as the caller's.
+                discard |= caller;
+                run.output.errors.push(e.to_string());
+            }
         }
         run.edited |= self.get(id).map(Document::edit_generation) != generation;
         run.layers |= layers(self) != layers_before;
@@ -400,7 +415,7 @@ impl Session {
             }
             run.ran += 1;
             let event = pdfcraft_js::Event { kind: "App".into(), ..pdfcraft_js::Event::doc("Timer") };
-            self.live_step(id, "", event, Some(due.id), &mut run);
+            self.live_step(id, "", event, Some(due), &mut run);
         }
         run
     }
