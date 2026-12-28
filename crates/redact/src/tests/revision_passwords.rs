@@ -498,6 +498,12 @@ fn the_default_value_a_form_author_wrote_is_not_a_stored_password() {
     // A later element that differs from the default is a value.
     let second = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [(changeme) (realsecret)] /DV (changeme) >>")]));
     assert_eq!(second.stored.len(), 1, "{second:?}");
+    // The field's `value` leaves the stream element out, so it alone would match the default.
+    let hidden = scan(&form_with(
+        "[4 0 R]",
+        &[&format!("<< {PIN} /V [(changeme) 5 0 R] /DV (changeme) >>"), "<< /Length 10 >>\nstream\nrealsecret\nendstream"],
+    ));
+    assert_eq!(hidden.stored.len(), 1, "{hidden:?}");
     // An unreadable element still marks the revision when the readable one is the default.
     let unread = scan(&form_with("[4 0 R]", &[&format!("<< {PIN} /V [(changeme) 5 0 R] /DV (changeme) >>"), BROKEN]));
     assert_eq!(unread.unreadable_revisions, 1, "{unread:?}");
@@ -601,4 +607,28 @@ fn a_widget_its_listed_parent_leaves_out_counts_its_revision_as_unreadable() {
         let found = scan(&assemble(&objs));
         assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 0), "{name:?} {parent}: {found:?}");
     }
+}
+
+#[test]
+fn a_field_written_in_place_counts_its_revision_as_unreadable() {
+    // The form walks go by object reference, so a dictionary written straight into an array is unread.
+    let pin = format!("<< /Subtype /Widget /FT /Tx /Ff {PASSWORD} /T (pin) /Rect [0 0 9 9] /V (hunter2) >>");
+    let file = |fields: &str, annots: &str, group: String| {
+        assemble(&[
+            format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [{fields}] >> >>"),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [{annots}] >>"),
+            group,
+        ])
+    };
+    let group = |kids: &str| format!("<< /T (grp) /Kids [{kids}] >>");
+    for (place, bytes) in
+        [("/Annots", file("4 0 R", &pin, group(""))), ("/Fields", file(&pin, "", group(""))), ("/Kids", file("4 0 R", "", group(&pin)))]
+    {
+        let found = scan(&bytes);
+        assert_eq!((found.unreadable_revisions, found.stored.len()), (1, 0), "{place}: {found:?}");
+    }
+    // A link written in place is no form field.
+    let link = scan(&file("4 0 R", "<< /Subtype /Link /Rect [0 0 9 9] >>", group("")));
+    assert_eq!((link.unreadable_revisions, link.stored.len()), (0, 0), "{link:?}");
 }

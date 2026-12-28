@@ -553,6 +553,12 @@ fn enumerate_tracking(doc: &Document, track: Option<(ObjRef, &mut Vec<ObjRef>)>)
     (out, adopted, seen.truncated)
 }
 
+/// Whether the array `o` holds a field or widget written in place, which the walks (they go by
+/// object reference) do not read.
+fn holds_direct_dict(doc: &Document, o: &Object) -> bool {
+    doc.resolve(o).as_array().is_some_and(|a| a.iter().any(|e| e.as_dict().is_some()))
+}
+
 /// Widget annotations no `/Fields` entry reaches are adopted as fields, as Acrobat and the
 /// browsers do: some writers list only some of the fields, or none at all. Each widget is adopted
 /// through its topmost unlisted `/Parent`, so a field split across several widgets stays one
@@ -570,7 +576,11 @@ fn adopt_page_fields(
         let annots = doc.resolve(&a);
         let Some(annots) = annots.as_array() else { continue };
         for e in annots {
-            let Some(r) = e.as_ref() else { continue };
+            let Some(r) = e.as_ref() else {
+                // Only widgets with an object of their own are read as fields.
+                seen.truncated |= e.as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget"));
+                continue;
+            };
             if seen.fields.contains(&r) || seen.widgets.contains(&r) {
                 continue;
             }
@@ -585,8 +595,8 @@ fn adopt_page_fields(
             if let Some(root) = unlisted_root(doc, r, &seen.fields, &mut seen.truncated) {
                 walk(doc, root, base, page_of, seen, out, 0);
             }
-            // A widget under a listed field whose `/Kids` omit it, or in a `/Parent` loop, is read
-            // by neither walk: what it holds is unread, not absent.
+            // A widget neither walk claimed (left out by a listed ancestor's `/Kids`, or in a
+            // `/Parent` loop) is unread, not absent.
             seen.truncated |= !seen.fields.contains(&r) && !seen.widgets.contains(&r);
         }
     }
@@ -685,7 +695,7 @@ fn form_object_unloadable(doc: &Document) -> bool {
         return true;
     }
     let fields = doc.resolve(&af).as_dict().and_then(|a| a.get(b"Fields").cloned());
-    fields.is_some_and(|f| chain_unloadable(doc, &f))
+    fields.is_some_and(|f| chain_unloadable(doc, &f) || holds_direct_dict(doc, &f))
 }
 
 /// The field a page widget `r` names as its `/Parent`, when `r` is a widget and not a field of its
@@ -765,7 +775,7 @@ fn walk(
     }
     let kids: Vec<ObjRef> =
         d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default().iter().filter_map(|k| k.as_ref()).collect();
-    seen.truncated |= d.get(b"Kids").is_some_and(|k| chain_unloadable(doc, k));
+    seen.truncated |= d.get(b"Kids").is_some_and(|k| chain_unloadable(doc, k) || holds_direct_dict(doc, k));
     seen.truncated |= kids.iter().any(|k| unloadable(doc, *k));
     // Kids with /T are fields; kids without are this field's widgets.
     let (field_kids, mut kids): (Vec<ObjRef>, Vec<ObjRef>) =

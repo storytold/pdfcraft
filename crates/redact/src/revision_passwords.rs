@@ -74,8 +74,8 @@ impl PasswordValueScan {
 /// `open` reads one revision's bytes, with the password the whole file was opened with so an
 /// encrypted file's revisions decrypt. The scan is read-only and never returns a value.
 ///
-/// Revisions are opened newest first, so the bounds cut off the oldest history first. A revision
-/// past a bound, the newest included when it alone is over [`MAX_SCAN_BYTES`], counts as unreadable.
+/// Revisions are opened newest first. One that does not fit in what is left of the bounds, the
+/// newest included when it alone is over [`MAX_SCAN_BYTES`], is skipped and counts as unreadable.
 pub fn scan_stored_password_values<F>(bytes: &[u8], ends: &[usize], mut open: F) -> PasswordValueScan
 where
     F: FnMut(&[u8]) -> Option<Document>,
@@ -140,7 +140,10 @@ pub(crate) fn field_stored(doc: &Document, field: &Field, budget: &mut DecodeBud
         Stored::No => (typed, false),
         other => tally(&other),
     };
-    if typed && field.value == field.default {
+    // `value` leaves out array elements that are not strings or names, so it is compared only when
+    // it holds every element of the stored `/V`.
+    let whole = field.raw_value.as_ref().is_none_or(|v| doc.resolve(v).as_array().is_none_or(|a| a.len() == field.value.len()));
+    if typed && whole && field.value == field.default {
         text = false;
     }
     for (n, widget) in field.widgets.iter().filter(|w| w.obj != field.obj).enumerate() {
