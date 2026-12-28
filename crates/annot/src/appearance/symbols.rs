@@ -1,5 +1,7 @@
-use super::{Dict, Object, PartOpacity, PdfString, Rgb, Stream, color, ext_gstate, form, literal, n, nums, rg, rg_stroke, text_width, win_ansi};
-use pdfcraft_fonts::first_undrawable;
+use super::{
+    Dict, Object, PartOpacity, PdfString, Rgb, Stream, color, ext_gstate, form, literal, n, nums, rg, rg_stroke, show_stamp_line, text_width,
+    win_ansi,
+};
 
 /// The label and colour of a standard rubber stamp name (ISO 32000-2 Table 184), for a stamp
 /// another program wrote without an appearance. Names are matched byte for byte, as PDF names
@@ -338,7 +340,7 @@ pub(crate) fn fold_extra(s: &str) -> String {
     s.chars().map(|c| EXTRA_GLYPHS.iter().find(|g| g.0 == c).map_or(c, |g| g.2)).collect()
 }
 
-/// The font encoding of one stamp: WinAnsi, plus the extra letters its texts need, put on
+/// The font encoding of one stamp label: WinAnsi, plus the extra letters it needs, put on
 /// otherwise unused codes through `/Differences`.
 pub(super) struct StampEncoding {
     extra: Vec<(char, u8, &'static str)>,
@@ -360,11 +362,6 @@ impl StampEncoding {
             }
         }
         Self { extra }
-    }
-
-    /// The first character of `s` this encoding can't draw.
-    pub(super) fn first_undrawable(&self, s: &str) -> Option<char> {
-        s.chars().find(|c| !self.extra.iter().any(|e| e.0 == *c) && first_undrawable(&c.to_string()).is_some())
     }
 
     fn encode(&self, s: &str) -> Vec<u8> {
@@ -389,9 +386,22 @@ impl StampEncoding {
     }
 }
 
-/// The width of a stamp's line at `size` points in Helvetica, as [`stamp`] draws it before fitting it.
-pub(crate) fn line_width(line: &str, size: f64) -> f64 {
-    text_width(&fold_extra(line), size)
+/// The width of a stamp's label at `size` points in Helvetica, as [`stamp`] draws it before fitting it.
+pub(crate) fn line_width(label: &str, size: f64) -> f64 {
+    text_width(&fold_extra(label), size)
+}
+
+/// How thick the frame of a rubber stamp `h` points high is.
+fn frame_width(h: f64) -> f64 {
+    (h * 0.07).clamp(1.0, 3.0)
+}
+
+/// Between which x the texts of a rubber stamp drawn in `rect` are centred, and the usual size of
+/// its "By … at …" line.
+pub(super) fn by_line_place([x0, y0, x1, y1]: [f64; 4], sign_here: bool) -> ([f64; 2], f64) {
+    let h = y1 - y0;
+    let margin = frame_width(h) * 2.0;
+    ([if sign_here { x0 + h * 0.45 } else { x0 + margin }, x1 - margin], h * 0.22)
 }
 
 /// A rubber stamp: a rounded frame (a pointed tag for sign-here stamps) with the label in bold
@@ -403,7 +413,7 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
     if opacity < 1.0 {
         c.push_str("/GS0 gs\n");
     }
-    let lw = (h * 0.07).clamp(1.0, 3.0);
+    let lw = frame_width(h);
     let inset = lw / 2.0 + 0.5;
     if sign_here {
         // A tag pointing left, filled, with white text.
@@ -471,50 +481,39 @@ pub(super) fn stamp(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by: 
             n(b0)
         ));
     }
-    let enc = StampEncoding::new(&[label, by.unwrap_or_default()]);
-    let (title_h, by_h) = if by.is_some() { (h * 0.5, h * 0.22) } else { (h * 0.52, 0.0) };
-    let text_area = if sign_here { (x0 + h * 0.45, x1 - lw * 2.0) } else { (x0 + lw * 2.0, x1 - lw * 2.0) };
+    let enc = StampEncoding::new(&[label]);
+    let title_h = if by.is_some() { h * 0.5 } else { h * 0.52 };
+    let place = by_line_place(rect, sign_here);
+    let ([left, right], _) = place;
     let mut size = title_h;
     let tw = line_width(label, size) * 1.12;
-    if tw > text_area.1 - text_area.0 - 4.0 {
-        size *= (text_area.1 - text_area.0 - 4.0) / tw;
+    if tw > right - left - 4.0 {
+        size *= (right - left - 4.0) / tw;
     }
     let tw = line_width(label, size) * 1.12;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();
-    out.extend(
-        format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(text_area.0 + (text_area.1 - text_area.0 - tw) / 2.0), n(ty))
-            .bytes(),
-    );
+    out.extend(format!("BT\n{}/HelvB {} Tf\n1 0 0 1 {} {} Tm ", rg(text_col), n(size), n(left + (right - left - tw) / 2.0), n(ty)).bytes());
     out.extend(literal(&enc.encode(label)));
     out.extend_from_slice(b" Tj\n");
-    if let Some(b) = by {
-        let mut s = by_h;
-        let bw = line_width(b, s);
-        if bw > text_area.1 - text_area.0 - 4.0 {
-            s *= (text_area.1 - text_area.0 - 4.0) / bw;
-        }
-        let bw = line_width(b, s);
-        out.extend(
-            format!("/Helv {} Tf\n1 0 0 1 {} {} Tm ", n(s), n(text_area.0 + (text_area.1 - text_area.0 - bw) / 2.0), n(y0 + h * 0.18)).bytes(),
-        );
-        out.extend(literal(&enc.encode(b)));
-        out.extend_from_slice(b" Tj\n");
-    }
-    out.extend_from_slice(b"ET\n");
+    // The label's extra letters are Helvetica-Bold's alone: the "By" line is written in plain WinAnsi.
     let encoding = enc.font_encoding();
-    let font = |base: &str| {
+    let font = |base: &str, encoding: Object| {
         let mut f = Dict::new();
         f.set(b"Type".to_vec(), Object::name("Font"));
         f.set(b"Subtype".to_vec(), Object::name("Type1"));
         f.set(b"BaseFont".to_vec(), Object::name(base));
-        f.set(b"Encoding".to_vec(), encoding.clone());
+        f.set(b"Encoding".to_vec(), encoding);
         Object::Dict(f)
     };
     let mut fonts = Dict::new();
-    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold"));
-    fonts.set(b"Helv".to_vec(), font("Helvetica"));
+    fonts.set(b"HelvB".to_vec(), font("Helvetica-Bold", encoding));
+    fonts.set(b"Helv".to_vec(), font("Helvetica", Object::name("WinAnsiEncoding")));
+    if let Some(b) = by {
+        show_stamp_line(&mut out, &mut fonts, b, place, |_| y0 + h * 0.18);
+    }
+    out.extend_from_slice(b"ET\n");
     res.set(b"Font".to_vec(), Object::Dict(fonts));
     form(rect, &out, res)
 }

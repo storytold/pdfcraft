@@ -309,7 +309,7 @@ impl StampKind {
         let h = if self.group() == StampGroup::Dynamic { 42.0 } else { 30.0 };
         // Room for a typical "By" line at its size (h × 0.22), so a short label doesn't
         // shrink it out of sight.
-        let w = if self.group() == StampGroup::Dynamic { w.max(appearance::line_width(&lang.by_sample(), h * 0.22) + 16.0) } else { w };
+        let w = if self.group() == StampGroup::Dynamic { w.max(appearance::stamp_line_width(&lang.by_sample(), h * 0.22) + 16.0) } else { w };
         let w = if self.group() == StampGroup::SignHere { w + 14.0 } else { w };
         (w.max(80.0), h)
     }
