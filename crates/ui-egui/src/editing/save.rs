@@ -61,7 +61,7 @@ type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
-    target: SaveTarget,
+    pub(crate) target: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
