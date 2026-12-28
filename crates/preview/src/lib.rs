@@ -50,10 +50,11 @@ pub(crate) mod tests {
     }
 
     /// Such a page is also given up for the memory it takes, before its time is up.
+    /// Small enough to pass the renderer's own limit, so it is the preview's that stops it.
     #[test]
     fn a_page_with_too_much_content_is_given_up() {
         let cancelled = Arc::new(AtomicBool::new(false));
-        assert!(render_page_until(content_bomb(10), 800, 1000, &cancelled, Duration::from_secs(300)).is_err());
+        assert!(render_page_until(content_bomb(2), 800, 1000, &cancelled, Duration::from_secs(300)).is_err());
         assert!(!cancelled.load(Ordering::Acquire), "it was not the time limit that stopped it");
     }
 

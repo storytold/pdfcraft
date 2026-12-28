@@ -120,10 +120,10 @@ pub(crate) mod tests {
     }
 
     /// The file-size limit doesn't bound what a page draws; a page cut short is an error, not a
-    /// partly drawn thumbnail.
+    /// partly drawn thumbnail. Small enough to pass the renderer's own limit.
     #[test]
     fn a_page_with_too_much_content_is_an_error() {
-        assert!(render_thumbnail(pdf(612, 792, &"10 10 m 600 780 l S\n".repeat(500_000)), 1024).is_err());
+        assert!(render_thumbnail(pdf(612, 792, &"10 10 m 600 780 l S\n".repeat(100_000)), 1024).is_err());
     }
 
     #[test]
