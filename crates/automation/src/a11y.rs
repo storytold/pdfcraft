@@ -412,8 +412,11 @@ impl Automation {
         let path = self.resolve(a.str("path")?, true)?;
         if path.exists() {
             let replace = a.opt_bool("replace")?.unwrap_or(false);
-            if self.resolve(a.str("path")?, false).is_ok() {
-                let prior = read_review_sidecar(&path)?;
+            if let Ok(read_path) = self.resolve(a.str("path")?, false) {
+                if read_path != path {
+                    return Err(failed("the review sidecar path changed during resolution"));
+                }
+                let prior = read_review_sidecar(&read_path)?;
                 let prior = parse_review_sidecar(&prior)?;
                 if prior["sha256"] != hash && !replace {
                     return Err(failed("review sidecar belongs to a different PDF revision; pass replace: true to replace it"));
