@@ -372,7 +372,7 @@ impl Edit {
             Edit::ImportData { name, .. } => Label::with("Import {name}", name.as_str()),
             Edit::AddLink { .. } => Label::of("Add link"),
             Edit::SetLink { .. } => Label::of("Change link properties"),
-            Edit::DeleteLink { .. } => Label::of("Delete link"),
+            Edit::DeleteLink { .. } | Edit::RemoveLinksIn { .. } => Label::of("Delete link"),
             Edit::RemoveLinks { .. } => Label::of("Remove all links"),
             Edit::AddLinks { links, .. } => plural("Create link", "Create links", links.len()),
             Edit::Sanitize => Label::of("Sanitize document"),

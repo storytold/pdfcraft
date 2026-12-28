@@ -1656,6 +1656,25 @@ fn a_widened_stamp_that_had_no_line_can_be_restyled() {
 }
 
 #[test]
+fn removing_links_from_one_page_detaches_a_shared_annotation_array() {
+    let mut doc = doc_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 612 792] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots 5 0 R >>".into(),
+        "[<< /Subtype /Link /Rect [20 20 10 10] >> << /Subtype /Square /Rect [10 10 20 20] >>]".into(),
+    ]);
+    let areas = std::collections::BTreeMap::from([(0, [10.0, 10.0, 20.0, 20.0])]);
+    links::remove_in(&mut doc, &areas).unwrap();
+    let remaining = links::list(&doc);
+    assert_eq!(remaining.len(), 1);
+    assert_eq!(remaining[0].page, 1);
+    let first = annots(&doc, page_ref(&doc, 0).unwrap());
+    assert_eq!(first.len(), 1);
+    assert_eq!(first[0].as_dict().unwrap().name(b"Subtype"), Some(b"Square".as_slice()));
+}
+
+#[test]
 fn links_are_added_edited_listed_and_removed() {
     use crate::links::{self, Highlight, LinkAction, LinkStyle, LinkZoom};
     let mut doc = fixture();

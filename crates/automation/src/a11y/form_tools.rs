@@ -6,6 +6,7 @@ fn request_json(r: &pdfcraft_engine::js::Request) -> Value {
     use pdfcraft_engine::js::Request as R;
     match r {
         R::Reset(n) => json!({ "reset": n }),
+        R::RemoveLinks { page, rect } => json!({"remove_links":{"page":page+1,"rect":rect}}),
         R::Print => json!({ "print": true }),
         R::GoToPage(p) => json!({ "page": p + 1 }),
         R::LaunchUrl(u) => json!({ "url": u }),

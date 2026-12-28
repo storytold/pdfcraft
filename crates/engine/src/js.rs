@@ -180,6 +180,7 @@ impl JsOutput {
                     .push("Print requested by an automatic field script was ignored; use a button or the JavaScript console to print".to_string()),
                 Request::ShowPanel(_) => notes.push("A field script asked to show a side panel; only a button may show a side panel".to_string()),
                 Request::SaveAs => notes.push("A field script asked to save the document as a new file; only a button may open Save As".to_string()),
+                Request::RemoveLinks { .. } => notes.push("An automatic field script cannot use removeLinks".into()),
                 Request::OpenAttachment { name, .. } => {
                     notes.push(format!("A field script asked to open the attached file {name}; only a button may open an attached file"))
                 }
@@ -1355,10 +1356,17 @@ impl Session {
         // push button may change the pages, as for field scripts (`JsOutput`); a target that
         // names another field is refused that (CodeRabbit on #5332, [`may_change_pages`]).
         let button = may_change_pages;
+        let mut link_areas = std::collections::BTreeMap::new();
         let mut pages = Vec::new();
         let (mut over, mut overlaid, mut not_button) = (false, None, false);
         for r in std::mem::take(&mut o.requests) {
             match r {
+                Request::RemoveLinks { .. } if opening || !button => {
+                    o.console.push("An automatic script or a non-button field cannot use removeLinks".into());
+                }
+                Request::RemoveLinks { page, rect } => {
+                    link_areas.insert(page, rect);
+                }
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if !button => not_button = true,
                 Request::SpawnTemplate { .. } | Request::SetTemplateHidden { .. } if pages.len() >= MAX_TEMPLATE_PAGES => over = true,
                 Request::SpawnTemplate { overlay: true, name, .. } => overlaid = overlaid.or(Some(name)),
@@ -1408,6 +1416,14 @@ impl Session {
         let written: Vec<String> = changes.iter().filter(|c| c.display.is_some() || c.icon.is_some()).map(|c| c.name.clone()).collect();
         if !changes.is_empty() {
             edits.push(Edit::ApplyScriptChanges { changes });
+        }
+        // Use the same page numbers the script saw, before any template inserts.
+        if !link_areas.is_empty() {
+            let doc = self.get(id).ok_or(EditError::NoDocument)?;
+            let editor = doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
+            if pdfcraft_annot::links::has_links_in(&editor.cos, &link_areas)? {
+                edits.push(Edit::RemoveLinksIn { areas: link_areas });
+            }
         }
         edits.extend(pages);
         if !edits.is_empty() {

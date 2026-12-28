@@ -453,6 +453,30 @@ fn reset_form_and_field_setters_still_read_short_arrays() {
 }
 
 #[test]
+fn remove_links_uses_rotated_crop_coordinates_and_refuses_unsafe_targets() {
+    let mut doc = doc();
+    doc.page_boxes = vec![[[20.0, 30.0, 200.0, 310.0]; 5]; 2];
+    doc.page_rotations = vec![90, 0];
+    let call = |script, event| run(script, &Event::doc(event), &doc, &[], &[], Limits::default());
+    let out = call("removeLinks(0,[10,100,50,80]); removeLinks(1,getPageBox('Crop',1))", "Console");
+    assert_eq!(out.error, None);
+    assert_eq!(
+        out.requests,
+        [Request::RemoveLinks { page: 0, rect: [100.0, 40.0, 120.0, 80.0] }, Request::RemoveLinks { page: 1, rect: [20.0, 30.0, 200.0, 310.0] },]
+    );
+    for (script, event) in [
+        ("removeLinks(0,getPageBox())", "Open"),
+        ("removeLinks(0,[0,20,NaN,0])", "Console"),
+        ("removeLinks(0,[0,0,20,20])", "Console"),
+        ("removeLinks(2,getPageBox())", "Console"),
+        ("removeLinks(0,[0,20,20])", "Console"),
+    ] {
+        let out = call(script, event);
+        assert!(out.error.is_some() && out.requests.is_empty(), "{script}");
+    }
+}
+
+#[test]
 fn document_requests_and_console() {
     let o = go(
         "console.println('hello ' + this.documentFileName + ' ' + numPages + ' ' + info.title); this.pageNum = 2; \

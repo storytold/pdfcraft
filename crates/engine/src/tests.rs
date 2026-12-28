@@ -6024,6 +6024,27 @@ fn a_zoomed_link_follows_its_page_and_loses_it_when_the_page_is_deleted() {
 }
 
 #[test]
+fn remove_links_only_deletes_enclosed_links_and_undo_restores_the_set() {
+    let (mut s, id) = session_with(2);
+    let inside = [10.0, 10.0, 60.0, 30.0];
+    let across = [55.0, 15.0, 75.0, 25.0];
+    for (page, rect) in [(0, inside), (0, across), (0, [15.0, 15.0, 25.0, 25.0]), (1, inside)] {
+        s.apply(id, Edit::AddLink { page, rect, action: LinkAction::Page { page: 1, zoom: LinkZoom::Percent(100.0) }, style: LinkStyle::default() })
+            .unwrap();
+    }
+    let links = |s: &Session| s.get(id).unwrap().links().iter().map(|l| (l.page, l.rect)).collect::<Vec<_>>();
+    let original = links(&s);
+    let out = s.run_javascript(id, "this.removeLinks({nPage:0, oCoords:[10,30,60,10]})", None).unwrap();
+    assert_eq!(out.error, None);
+    assert!(out.requests.is_empty());
+    assert_eq!(links(&s), [(0, across), (1, inside)]);
+    let miss = s.run_javascript(id, "removeLinks(0,[10,30,60,10])", None).unwrap();
+    assert_eq!(miss.error, None);
+    s.undo(id).unwrap();
+    assert_eq!(links(&s), original, "a miss should not have added an undo step");
+}
+
+#[test]
 fn links_from_urls_and_link_edits() {
     // One page whose text contains a web address.
     let mut objs: Vec<Vec<u8>> =
