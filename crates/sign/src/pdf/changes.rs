@@ -110,7 +110,8 @@ pub(super) fn classify_changes(doc: &Document, old: Option<Document>, p: Option<
     // it and draw another object than the one compared below, so the page could show new content
     // while every comparison here finds the signed object untouched. No writer has a reason to
     // add such an entry after signing: it is never a permitted change.
-    for (_, num) in doc.xref_oddities().iter().filter(|o| !old.xref_oddities().contains(o)) {
+    let signed_oddities: HashSet<_> = old.xref_oddities().iter().copied().collect();
+    for (_, num) in doc.xref_oddities().iter().filter(|o| !signed_oddities.contains(*o)) {
         let what = if old_content.contains(num) || signed_pages.contains(num) { kind::PAGE_CONTENT } else { kind::OTHER };
         if !disallowed.contains(&what) {
             disallowed.push(what);
@@ -1061,7 +1062,7 @@ fn lost_entries(doc: &Document, old: &Document, was: Option<&Object>, now: Optio
     refs(old, was).iter().filter(|r| live(old, r)).any(|r| !now.contains(&r.num))
 }
 
-/// The signed form fields: the annotations the signed pages listed, and the fields above them.
+/// The signed form fields, including invisible widgets listed only in the signed AcroForm.
 fn signed_field_nodes(old: &Document, placed_annots: &HashSet<u32>) -> HashSet<u32> {
     let mut field_nodes: HashSet<u32> = placed_annots.clone();
     for r in placed_annots.iter().take(MAX_ANNOT_ENTRIES) {
@@ -1072,6 +1073,39 @@ fn signed_field_nodes(old: &Document, placed_annots: &HashSet<u32>) -> HashSet<u
                 break;
             }
             at = parent.num;
+        }
+    }
+    // Bound each /Kids expansion by the remaining entry budget, including
+    // repeated and invalid references. Only the signed revision assigns roles.
+    let mut left = MAX_ANNOT_ENTRIES;
+    let mut pending = Vec::new();
+    let mut seen = HashSet::new();
+    let mut enqueue = |list: &Object, pending: &mut Vec<ObjRef>| {
+        if left == 0 {
+            return;
+        }
+        let held = list.as_ref().map(|_| old.resolve(list));
+        let Some(items) = held.as_deref().unwrap_or(list).as_array() else { return };
+        let count = items.len().min(left);
+        left -= count;
+        pending.extend(items.iter().take(count).filter_map(Object::as_ref));
+    };
+    if let Some(form) = acroform(old)
+        && let Some(fields) = form.get(b"Fields")
+    {
+        enqueue(fields, &mut pending);
+    }
+    while let Some(r) = pending.pop() {
+        if !seen.insert(r) {
+            continue;
+        }
+        let obj = old.get(r);
+        let Some(d) = obj.as_dict() else { continue };
+        if d.contains(b"FT") || d.contains(b"T") || d.name(b"Subtype") == Some(b"Widget") {
+            field_nodes.insert(r.num);
+        }
+        if let Some(kids) = d.get(b"Kids") {
+            enqueue(kids, &mut pending);
         }
     }
     field_nodes
@@ -1383,6 +1417,21 @@ mod tests {
         let mut after = before.clone();
         after.set(b"MediaBox".to_vec(), Object::Array(vec![Object::Int(0), Object::Int(0), Object::Int(792), Object::Int(612)]));
         assert_eq!(page_change_kind(&doc, &doc, &after, Some(&before)), Some(kind::PAGE_CONTENT));
+    }
+
+    #[test]
+    fn signed_fields_include_invisible_widgets_and_stop_at_cycles() {
+        let bytes = pdf(
+            &[
+                "<< /Type /Catalog /AcroForm << /Fields [2 0 R] >> >>",
+                "<< /FT /Sig /T (Signature) /Kids 4 0 R >>",
+                "<< /Subtype /Widget /Parent 2 0 R >>",
+                "[3 0 R 2 0 R]",
+            ],
+            "",
+        );
+        let old = Document::open(Arc::new(bytes)).unwrap();
+        assert_eq!(signed_field_nodes(&old, &HashSet::new()), HashSet::from([2, 3]));
     }
 
     /// A PDF of `objs` (numbered from 1) whose trailer also holds `trailer_extra`.

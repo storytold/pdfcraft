@@ -900,3 +900,22 @@ fn verifies_ecdsa_on_p521_and_the_brainpool_curves() {
         assert!(!key.verify(Scheme::Ecdsa, alg, &digest[..digest.len() / 2], &sig).unwrap(), "{name}: short digest");
     }
 }
+
+#[test]
+fn ess_selects_the_matching_certificate_among_identical_key_identifiers() {
+    let id = pkcs12::open(&data("ec-p256.p12"), "test").unwrap();
+    let alg = id.key.preferred_digest();
+    let digest = alg.digest(&[b"document"]);
+    let sig = cms::sign_detached(&id.key, &id.certificate, &id.chain, alg, &digest).unwrap();
+    let mut sd = cms::SignedData::parse(&sig).unwrap();
+    let key = vec![1, 2, 3];
+    sd.signer.sid = cms::SignerId::KeyId(key.clone());
+    sd.certificates[0].subject_key_id = Some(key);
+    let mut different = sd.certificates[0].clone();
+    different.raw.push(0);
+    sd.certificates.insert(0, different);
+    let selected = sd.signer_certificate().unwrap();
+    assert_eq!(selected.raw, id.certificate.raw);
+    assert!(sd.verify_signature(selected, &digest).unwrap());
+    assert!(!sd.verify_signature(&sd.certificates[0], &digest).unwrap());
+}

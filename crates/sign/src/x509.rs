@@ -186,8 +186,8 @@ impl Certificate {
             return true;
         }
         match &leaf.extended_key_usage {
-            Some(used) => own.iter().any(|o| used.contains(o)),
-            None => own.iter().any(|o| DOCUMENT_SIGNING_EKUS.contains(&o.as_str()) || o == EKU_TIME_STAMPING),
+            Some(used) if !used.iter().any(|o| o == "2.5.29.37.0") => own.iter().any(|o| used.contains(o)),
+            _ => own.iter().any(|o| DOCUMENT_SIGNING_EKUS.contains(&o.as_str()) || (o == EKU_TIME_STAMPING && leaf.may_timestamp())),
         }
     }
 }
@@ -614,6 +614,17 @@ pub fn build_chain_noted<'a>(
     pool: impl IntoIterator<Item = &'a Certificate> + Clone,
     at: Option<Time>,
 ) -> (Vec<&'a Certificate>, Option<Detail>) {
+    build_chain_with_anchors(leaf, pool, at, |_| false)
+}
+
+/// As build_chain_noted, with the caller's explicit trust anchors identified
+/// independently of whether their issuer and subject are identical.
+pub(crate) fn build_chain_with_anchors<'a>(
+    leaf: &'a Certificate,
+    pool: impl IntoIterator<Item = &'a Certificate> + Clone,
+    at: Option<Time>,
+    is_anchor: impl Fn(&Certificate) -> bool,
+) -> (Vec<&'a Certificate>, Option<Detail>) {
     let mut chain = vec![leaf];
     let mut refused = None;
     while chain.len() < 10 {
@@ -640,7 +651,7 @@ pub fn build_chain_noted<'a>(
                 Some("The certificate of {} has critical extensions PdfCraft does not recognize, so it is not used to vouch for {}.")
             } else if c.path_len.is_some_and(|n| below > n as usize) {
                 Some("The certificate of {} does not allow this many CA certificates below it (path length), so it is not used to vouch for {}.")
-            } else if !c.is_self_signed() && !c.purposes_cover(leaf) {
+            } else if !c.is_self_signed() && !c.purposes_cover(leaf) && !is_anchor(c) {
                 Some("The certificate of {} is limited to purposes the signer's certificate does not use, so it is not used to vouch for {}.")
             } else if at.is_some_and(|t| !c.valid_at(t)) {
                 Some("The certificate of {} was not valid at the time of signing, so it is not used to vouch for {}.")

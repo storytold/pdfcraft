@@ -177,10 +177,16 @@ impl SignedData {
 
     /// The signer's certificate among those carried.
     pub fn signer_certificate(&self) -> Option<&Certificate> {
-        self.certificates.iter().find(|c| match &self.signer.sid {
+        let mut matching = self.certificates.iter().filter(|c| match &self.signer.sid {
             SignerId::IssuerSerial { issuer, serial } => &c.issuer.raw == issuer && strip(&c.serial) == strip(serial),
             SignerId::KeyId(k) => c.subject_key_id.as_ref() == Some(k),
-        })
+        });
+        let first = matching.next()?;
+        let Some((alg, hash)) = &self.signer.signing_certificate_hash else { return Some(first) };
+        // A renewed certificate can share the signer's key identifier. Prefer the
+        // exact ESS identity. If none matches, keep the SID candidate so the
+        // independent check below still reports an invalid signature.
+        std::iter::once(first).chain(matching).find(|c| alg.digest(&[&c.raw]) == *hash).or(Some(first))
     }
 
     /// Check the signature value with `cert`'s key. `content_digest` is the digest of the

@@ -2,9 +2,8 @@ use super::changes::classify_changes;
 use super::listing::{DigestCache, Field, list, nums, sig_fields, text};
 use super::locks::{Locked, locked_fields};
 use super::types::{Detail, Fill, Modification, Status, TrustSource, TrustStore, kind};
-use super::{
-    Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time, build_chain, build_chain_noted,
-};
+use super::{Certificate, Dict, DigestAlg, Document, HashSet, ObjRef, Object, SignError, SignatureInfo, SignedData, Time};
+use crate::x509::build_chain_with_anchors;
 
 /// Inputs and output target for validating one signature or document timestamp.
 pub(super) struct SignatureValidation<'a> {
@@ -265,9 +264,10 @@ pub(super) fn validate_into(context: SignatureValidation<'_>, v: &Dict) {
                     let mut pool = crate::timestamp::token_certs(raw);
                     pool.extend(trust.certs.iter().cloned());
                     let tsa = t.signer_certificate();
-                    let trusted_tsa = tsa
-                        .as_ref()
-                        .is_some_and(|c| c.valid_at(t.gen_time) && build_chain(c, &pool, Some(t.gen_time)).iter().any(|x| trust.trusts(x)));
+                    let trusted_tsa = tsa.as_ref().is_some_and(|c| {
+                        c.valid_at(t.gen_time)
+                            && build_chain_with_anchors(c, &pool, Some(t.gen_time), |x| trust.trusts(x)).0.iter().any(|x| trust.trusts(x))
+                    });
                     if !trusted_tsa {
                         unverified_time = Some(t.gen_time);
                     } else if tsa.as_ref().is_some_and(Certificate::may_timestamp) {
@@ -386,7 +386,7 @@ fn finish_validation(context: SignatureValidation<'_>, verified: VerifiedSignatu
     info.signing_time = cms_time.or_else(|| info.date.as_deref().and_then(crate::der::time_from_pdf));
     // The time the chain is judged at: trusted timestamp, else the signer's claimed time.
     let at = info.timestamp_time.or(info.signing_time);
-    let (chain, refused) = build_chain_noted(&cert, embedded.iter().chain(trust.anchors()), at);
+    let (chain, refused) = build_chain_with_anchors(&cert, embedded.iter().chain(trust.anchors()), at, |c| trust.source_of(c).is_some());
     let chain: Vec<Certificate> = chain.into_iter().cloned().collect();
     // The first trusted certificate going up the chain, and what makes it trusted.
     let anchor = chain.iter().find_map(|c| trust.source_of(c).map(|s| (c.display_name(), s)));
@@ -836,7 +836,9 @@ pub(super) fn validate_doc_timestamp(context: SignatureValidation<'_>, v: &Dict)
         // nothing either (its detail is already recorded above): never upgrade that to Valid.
         // Nor does one whose certificate is not issued for time stamping.
         let may_stamp = token.signer_certificate().is_some_and(|c| c.valid_at(token.gen_time) && c.may_timestamp());
-        let trusted_tsa = token.signer_certificate().is_some_and(|c| build_chain(&c, &pool, Some(token.gen_time)).iter().any(|x| trust.trusts(x)));
+        let trusted_tsa = token
+            .signer_certificate()
+            .is_some_and(|c| build_chain_with_anchors(&c, &pool, Some(token.gen_time), |x| trust.trusts(x)).0.iter().any(|x| trust.trusts(x)));
         if trusted_tsa && may_stamp {
             info.status = Status::Valid;
             info.details.push(Detail::plain("The timestamp token is valid and its authority is trusted."));

@@ -21,7 +21,7 @@ use crate::cms::SignedData;
 use crate::der::Time;
 use crate::keys::DigestAlg;
 use crate::pkcs12::DigitalId;
-use crate::x509::{Certificate, build_chain, build_chain_noted};
+use crate::x509::Certificate;
 
 mod changes;
 mod listing;
