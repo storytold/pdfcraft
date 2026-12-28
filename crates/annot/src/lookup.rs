@@ -98,7 +98,7 @@ const APPLE_ANNOT_MARKUP: &[u8] = b"AAPL:AKExtras";
 /// Markup signature in its own place and again over a signature added here. Without it, Apple
 /// draws every annotation from its appearance, as other viewers do. The drop is recorded in the
 /// document's repair log (iOS can no longer re-edit those strokes as live ink).
-fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> Result<(), AnnotError> {
+pub(crate) fn drop_apple_markup(doc: &mut Document, page: ObjRef, list: &mut [Object]) -> Result<(), AnnotError> {
     let mut dropped = false;
     if doc.get(page).as_dict().is_some_and(|d| APPLE_PAGE_MARKUP.iter().any(|k| d.contains(k))) {
         doc.update_dict(page, |d| {

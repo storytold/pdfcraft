@@ -341,15 +341,22 @@ pub fn add_annotations(doc: &mut Document, news: &[NewAnnotation], metas: &[Meta
     }
     let pages = page_refs(doc)?;
     let mut lists: HashMap<ObjRef, Vec<Object>> = HashMap::new();
-    let mut order: Vec<ObjRef> = Vec::new();
+    let mut order = Vec::new();
     let mut indices = Vec::with_capacity(news.len());
     for (new, meta) in news.iter().zip(metas) {
         let page = pages.get(new.page).copied().ok_or(AnnotError::NoSuchPage(new.page))?;
         let (r, popup) = create_annotation(doc, new, meta, page)?;
-        let list = match lists.entry(page) {
-            std::collections::hash_map::Entry::Occupied(e) => e.into_mut(),
+        // Match set_annots: edits to one indirect array are visible through every
+        // page that names it. Direct or invalid arrays are replaced on the page.
+        let target = doc.get(page).as_dict().and_then(|d| d.reference(b"Annots")).filter(|&r| doc.get(r).as_array().is_some()).unwrap_or(page);
+        let list = match lists.entry(target) {
+            std::collections::hash_map::Entry::Occupied(e) => {
+                // The list is written once, but each touched page may carry its own stale copy.
+                super::lookup::drop_apple_markup(doc, page, &mut [])?;
+                e.into_mut()
+            }
             std::collections::hash_map::Entry::Vacant(e) => {
-                order.push(page);
+                order.push((target, page));
                 e.insert(annots(doc, page))
             }
         };
@@ -357,8 +364,8 @@ pub fn add_annotations(doc: &mut Document, news: &[NewAnnotation], metas: &[Meta
         list.push(Object::Ref(r));
         add_popup(doc, r, popup, list)?;
     }
-    for page in order {
-        if let Some(list) = lists.remove(&page) {
+    for (target, page) in order {
+        if let Some(list) = lists.remove(&target) {
             change_annots(doc, page, list)?;
         }
     }

@@ -6518,3 +6518,18 @@ fn moving_a_comment_skips_direct_and_indirect_null_entries_but_refuses_dangling_
         if dangling { check_err(&mut doc, label, "/Rect") } else { check_ok(&mut doc, label) }
     }
 }
+
+#[test]
+fn batched_comments_append_to_one_shared_array() {
+    let mut doc = fixture();
+    let pages = page_refs(&doc).unwrap();
+    let shared = doc.add(Object::Array(Vec::new()));
+    for &page in &pages[..2] {
+        doc.update_dict(page, |d| d.set(b"Annots".to_vec(), Object::Ref(shared))).unwrap();
+    }
+    let shape = || Shape::Redact { quads: vec![[10.0, 10.0, 50.0, 10.0, 10.0, 20.0, 50.0, 20.0]], overlay: String::new(), look: Default::default() };
+    let indices = add_annotations(&mut doc, &[new(0, shape()), new(1, shape())], &[meta("a"), meta("b")]).unwrap();
+    assert_eq!(indices, [0, 1]);
+    assert_eq!(annots(&doc, pages[0]).len(), 2);
+    assert_eq!(annots(&doc, pages[0]), annots(&doc, pages[1]));
+}
