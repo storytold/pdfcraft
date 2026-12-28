@@ -3,7 +3,7 @@ use super::CLOCK_EVERY;
 use super::ast::{Expr, Idx};
 use super::value::{Val, num_text, parse_num};
 use super::{
-    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendants_named, instances,
+    HNode, HashSet, Interp, LIST_TOO_LONG, MAX_LIST, MAX_PARSE_DEPTH, MAX_STEPS, R, RAN_TOO_LONG, child_named, descendant_instances, instances,
     resolve_som,
 };
 
@@ -429,7 +429,7 @@ impl Interp<'_> {
             Expr::Descend(base, name) => {
                 let b = self.eval(base)?;
                 for i in self.nodes_list(&b) {
-                    self.gather(&mut out, &mut seen, descendants_named(self.h, i, name, 0))?;
+                    self.gather(&mut out, &mut seen, descendant_instances(self.h, i, name, 0))?;
                 }
             }
             other => {
