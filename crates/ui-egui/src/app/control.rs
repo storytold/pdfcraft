@@ -719,9 +719,9 @@ mod input_authority_tests {
             } else {
                 egui::Event::Key { key: egui::Key::A, physical_key: None, pressed: true, repeat: false, modifiers: egui::Modifiers::NONE }
             };
-            let _ = ctx.run_ui(egui::RawInput { events: vec![event.clone()], ..Default::default() }, |_| app.settle_agent_input(&ctx));
+            ctx.run_ui(egui::RawInput { events: vec![event.clone()], ..Default::default() }, |_| app.settle_agent_input(&ctx)).textures_delta.clear();
             for _ in 0..3 {
-                let _ = ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx));
+                ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx)).textures_delta.clear();
                 assert!(Arc::ptr_eq(&app.agent_scope().expect("held input is confined"), &guard));
             }
             app.retire_agent_input();
@@ -732,10 +732,10 @@ mod input_authority_tests {
                 }
                 other => other,
             };
-            let _ = ctx.run_ui(egui::RawInput { events: vec![released], ..Default::default() }, |_| app.settle_agent_input(&ctx));
+            ctx.run_ui(egui::RawInput { events: vec![released], ..Default::default() }, |_| app.settle_agent_input(&ctx)).textures_delta.clear();
             assert!(app.agent_scope().is_some(), "the release pass still has authority");
             assert!(app.take_agent_command_guard().is_some(), "the next command drain is confined");
-            let _ = ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx));
+            ctx.run_ui(egui::RawInput::default(), |_| app.settle_agent_input(&ctx)).textures_delta.clear();
             assert!(app.agent_scope().is_none(), "the person's later input is unrestricted");
         }
     }
