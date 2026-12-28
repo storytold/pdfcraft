@@ -1218,7 +1218,8 @@ const MULTIMEDIA: [&[u8]; 5] = [b"Screen", b"Movie", b"Sound", b"RichMedia", b"3
 /// The rest of the PDF Optimizer's "Discard all comments, forms and multimedia" ([`remove_hidden`]
 /// takes the comments): every form field widget and multimedia annotation leaves the pages and the
 /// structure tree, with the pop-ups that belong to them, and the catalog's form (`/AcroForm`, XFA included) and named renditions go.
-/// Fields are discarded, not flattened: nothing of them stays on the page. Returns how many
+/// Fields are discarded, not flattened: nothing of them stays on the page, and an action that stays
+/// and names one by reference (`Hide`, `ResetForm`, `SubmitForm`) finds it emptied. Returns how many
 /// annotations went, at least 1 when only a form or renditions did; then the next save is a full
 /// rewrite with a new identifier. A job that also removes comments calls
 /// [`remove_hidden_and_media`] instead, which stores the images that share a JBIG2 dictionary
@@ -1281,14 +1282,11 @@ fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
     let goes = |doc: &Document, d: &Dict| crate::subtype(doc, d).is_some_and(|s| s == b"Widget" || MULTIMEDIA.contains(&s.as_slice()));
     // What goes, from every page first, so a pop-up goes with its parent wherever it is listed, as
     // in `drop_page_annotations`: one left behind keeps its parent (a Sound annotation, its text and
-    // its sound) through `/Parent`.
+    // its sound) through `/Parent`. An entry that is a reference to a reference (`/Annots [6 0 R]`,
+    // `6 0 obj 4 0 R endobj`) stands for the annotation the chain ends in, as the page loop reads it.
     let pages = pdfcraft_model::pages(doc);
-    let going: std::collections::HashSet<ObjRef> = pages
-        .iter()
-        .flat_map(|p| annots_of(doc, &p.dict))
-        .filter_map(|a| a.as_ref())
-        .filter(|&r| doc.get(r).as_dict().is_some_and(|d| goes(doc, d)))
-        .collect();
+    let listed: Vec<ObjRef> = pages.iter().flat_map(|p| annots_of(doc, &p.dict)).filter_map(|a| a.as_ref()).map(|r| last_ref(doc, r)).collect();
+    let going: std::collections::HashSet<ObjRef> = listed.iter().copied().filter(|&r| doc.get(r).as_dict().is_some_and(|d| goes(doc, d))).collect();
     // The annotation a `/Parent` or `/IRT` names, followed through references to references.
     let named = |doc: &Document, d: &Dict, key: &[u8]| d.get(key).and_then(Object::as_ref).map(|r| last_ref(doc, r));
     let popup_of_going = |doc: &Document, d: &Dict| {
@@ -1297,12 +1295,8 @@ fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
     // What goes: those annotations and their pop-ups. A reply that stays to one of them
     // (`/IRT`, ISO 32000-2 §12.5.6.2) loses its `/IRT` and `/RT`, as in `drop_page_annotations`: it
     // would keep what it answered (a Sound annotation, its text and its sound) in a full save.
-    let leaving: std::collections::HashSet<ObjRef> = pages
-        .iter()
-        .flat_map(|p| annots_of(doc, &p.dict))
-        .filter_map(|a| a.as_ref())
-        .filter(|&r| going.contains(&r) || doc.get(r).as_dict().is_some_and(|d| popup_of_going(doc, d)))
-        .collect();
+    let leaving: std::collections::HashSet<ObjRef> =
+        listed.iter().copied().filter(|&r| going.contains(&r) || doc.get(r).as_dict().is_some_and(|d| popup_of_going(doc, d))).collect();
     let answers_leaving = |doc: &Document, d: &Dict| named(doc, d, b"IRT").is_some_and(|x| leaving.contains(&x));
     let listed_before = listed_annotations(doc);
     let mut removed = 0usize;
@@ -1352,6 +1346,12 @@ fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
     // A tagged PDF's structure tree still points at them (#2447): the full rewrite would keep them.
     let gone: std::collections::HashSet<ObjRef> = listed_before.difference(&listed_annotations(doc)).copied().collect();
     crate::tags::drop_object_refs(doc, &gone)?;
+    // An action that stays (a link's `Hide /T`, a `ResetForm` or `SubmitForm` `/Fields`) can still
+    // name a discarded field or widget by reference, and a full save would keep it with its value:
+    // what is named is emptied, wherever the action is.
+    let widgets = going.iter().copied().filter(|&r| doc.get(r).as_dict().is_some_and(|d| crate::subtype(doc, d).is_some_and(|s| s == b"Widget")));
+    let fields: Vec<ObjRef> = widgets.chain(field_dicts(doc).into_iter().filter_map(|(r, _)| r)).collect();
+    empty_fields(doc, fields)?;
     let Some((root, mut cat)) = catalog(doc) else { return Ok(removed) };
     let mut names = sub(doc, &cat, b"Names");
     let renditions = names.as_mut().is_some_and(|n| n.remove(b"Renditions").is_some());
@@ -1368,6 +1368,38 @@ fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
     }
     doc.require_full_save_with_new_id();
     Ok(removed.max(1))
+}
+
+/// Replaces the form fields in `todo`, their widgets and the `/Parent` and `/Kids` they reach, by
+/// empty dictionaries: the fields a discard removes. An action that stays may still name one by
+/// reference, and the full writer would keep it with its `/V`; emptied, what the action names holds
+/// nothing. Each object is visited once, so a cyclic or shared graph ends. Only objects that read
+/// as a field or a widget are emptied: a page, a page tree node, the catalog or another kind of
+/// annotation that a malformed `/Fields` or `/Parent` names stays as it is.
+fn empty_fields(doc: &mut Document, mut todo: Vec<ObjRef>) -> Result<(), RedactError> {
+    let mut seen = std::collections::HashSet::new();
+    while let Some(r) = todo.pop() {
+        let r = last_ref(doc, r);
+        if !seen.insert(r) {
+            continue;
+        }
+        let Some(d) = doc.get(r).as_dict().cloned() else { continue };
+        let field = match crate::subtype(doc, &d) {
+            Some(s) => s == b"Widget",
+            None => {
+                !matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page")) && [&b"FT"[..], b"T", b"V", b"Kids"].iter().any(|k| d.contains(k))
+            }
+        };
+        if !field {
+            continue;
+        }
+        todo.extend(d.get(b"Parent").and_then(Object::as_ref));
+        if let Some(kids) = d.get(b"Kids") {
+            todo.extend(doc.resolve(kids).as_array().into_iter().flatten().filter_map(Object::as_ref));
+        }
+        doc.set_existing(r, Object::Dict(Dict::new()))?;
+    }
+    Ok(())
 }
 
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With

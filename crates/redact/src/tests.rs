@@ -2910,6 +2910,60 @@ fn discarding_a_sound_takes_its_pop_up_through_a_reference_and_detaches_replies(
     }
 }
 
+/// A link that stays can name a discarded field by reference: a `Hide` action's `/T` the widget, a
+/// `ResetForm` or `SubmitForm` action's `/Fields` the field. The full writer would keep them with
+/// the value, so what the action names is emptied; the links stay.
+#[test]
+fn discarding_fields_empties_what_a_kept_action_still_names() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R 6 0 R 7 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Widget /Parent 5 0 R /Rect [20 20 120 40] /V (WIDGETVALUE) >>".to_vec(),
+        b"<< /FT /Tx /T (name) /V (FIELDVALUE) /Kids [4 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 0 10 10] /A << /S /ResetForm /Fields [5 0 R] >> >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Hide /T 4 0 R >> >>".to_vec(),
+    ]);
+    assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
+    assert_gone(&doc, b"FIELDVALUE");
+    assert_gone(&doc, b"WIDGETVALUE");
+    let saved = reopen(&doc);
+    let links = pdfcraft_model::pages(&saved)
+        .iter()
+        .flat_map(|p| crate::annots_of(&saved, &p.dict))
+        .filter_map(|a| saved.resolve(&a).as_dict().cloned())
+        .filter(|d| d.name(b"Subtype") == Some(b"Link"))
+        .count();
+    assert_eq!(links, 2, "the links stay");
+}
+
+/// An annotation listed through a reference to a reference goes with its pop-up and loses its replies'
+/// `/IRT`, as one listed directly does.
+#[test]
+fn a_sound_listed_through_a_reference_to_a_reference_takes_its_pop_up_and_replies() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 5 0 R 8 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Sound /Contents (SOUNDNOTE) /Rect [20 20 40 40] /Popup 5 0 R /Sound 7 0 R >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Popup /Parent 4 0 R /Rect [50 20 150 80] >>".to_vec(),
+        b"4 0 R".to_vec(),
+        stream("/Type /Sound /R 8000", b"SOUNDDATA"),
+        b"<< /Type /Annot /Subtype /FileAttachment /Rect [60 20 80 40] /IRT 4 0 R /RT /R >>".to_vec(),
+    ]);
+    assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
+    assert_gone(&doc, b"SOUNDNOTE");
+    assert_gone(&doc, b"SOUNDDATA");
+    let saved = reopen(&doc);
+    let kept: Vec<Dict> = pdfcraft_model::pages(&saved)
+        .iter()
+        .flat_map(|p| crate::annots_of(&saved, &p.dict))
+        .filter_map(|a| saved.resolve(&a).as_dict().cloned())
+        .collect();
+    assert_eq!(kept.len(), 1, "only the reply stays: {kept:?}");
+    assert!(!kept[0].contains(b"IRT") && !kept[0].contains(b"RT"));
+}
+
 /// A size given through a reference of another generation is null, as cos reads it (#1143), whatever
 /// another image read through the reference of that number's own: the image can't be stored again, so
 /// the redaction refuses, rather than storing it with the size the other reference read.
