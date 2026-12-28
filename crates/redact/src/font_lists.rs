@@ -13,7 +13,7 @@
 
 use std::collections::{HashMap, HashSet};
 
-use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 /// After an apply: take the codes `before` lists and the document shows nowhere now out of their
 /// simple fonts' lists.
@@ -56,9 +56,11 @@ fn simple_font(doc: &mut Document, font: ObjRef, shown: &HashSet<u32>, gone: &Ha
         return Ok(());
     }
     let map = d.get(b"ToUnicode").map(|m| doc.resolve(m)).and_then(|m| match &*m {
-        // A map built on another (`/UseCMap`) can't be written again without its base: it stays.
+        // A map built on another (`/UseCMap`) can't be written again without its base, nor a damaged
+        // one without what comes after the damage: it stays.
         Object::Stream(s) if !s.dict.contains(b"UseCMap") => {
-            doc.with_direct_parms(s).decoded().ok().and_then(|data| pdfcraft_fonts::pdf::to_unicode_without(&data, shown, gone))
+            let data = DecodeBudget::page().decode_strict(doc, s).ok();
+            data.and_then(|data| pdfcraft_fonts::pdf::to_unicode_without(&data, shown, gone))
         }
         _ => None,
     });
