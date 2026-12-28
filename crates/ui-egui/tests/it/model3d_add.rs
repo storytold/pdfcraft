@@ -197,9 +197,9 @@ fn poster_draws_picture(h: &Harness<'static, PdfCraftApp>) -> bool {
     .any(|drawn| drawn == Some(true))
 }
 
-/// Clicks the window's Choose… button (the accessibility tree names it after its row, Poster file).
+/// Clicks the window's Choose… button, found by the words it shows.
 fn choose(h: &mut Harness<'static, PdfCraftApp>) {
-    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Poster file").last().expect("the Choose… button").click();
+    h.get_all_by_role_and_label(egui::accesskit::Role::Button, "Choose…").last().expect("the Choose… button").click();
 }
 
 fn saved(h: &Harness<'static, PdfCraftApp>) -> Arc<Vec<u8>> {

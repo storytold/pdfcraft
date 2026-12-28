@@ -10,9 +10,10 @@ use std::sync::Arc;
 
 use craft::host::{PickRequest, Picked};
 use craft::ui::buttons::Button;
-use craft::ui::contract::{Bind, Show as _, clicked};
+use craft::ui::contract::{Bind, Show as _, ShowContainer as _, clicked};
 use craft::ui::dialog::DialogId;
 use craft::ui::display::Text;
+use craft::ui::layout_components::Row;
 use craft::ui::patterns::form_dialogs::{DialogFields, FieldValue, HostedParamDialog, Param, ParamDialog, ParamKind};
 use craft::ui::runtime::env::Label;
 use pdfcraft_engine::{Activation3d, DocId, Edit, MAX_3D_MODEL_BYTES, MarkFile, Model3dFormat};
@@ -301,14 +302,16 @@ fn window_rows(stem: &str) -> Vec<Param> {
 fn poster_file_row() -> Param {
     Param::custom("poster_file", tl!("Poster file"), |ui, fields, cx| {
         let chosen = fields.text("poster_file").unwrap_or_default().to_string();
-        ui.horizontal(|ui| {
-            let shown = if chosen.is_empty() { tl!("None chosen").to_string() } else { chosen };
+        // In a row of its own the button keeps its visible words as its name, instead of taking the caption's.
+        let row = Row::new().show(ui, |ui, _| {
+            let shown = if chosen.is_empty() { tl!("None chosen").to_string() } else { chosen.clone() };
             let _ = Text::new(Label::from(shown)).show(ui);
-            if clicked(&Button::new(Label::from(tl!("Choose…"))).show(ui)) {
-                cx.request_action(CHOOSE_POSTER);
-            }
-        })
-        .response
+            clicked(&Button::new(Label::from(tl!("Choose…"))).show(ui))
+        });
+        if row.inner == Some(true) {
+            cx.request_action(CHOOSE_POSTER);
+        }
+        row.output
     })
 }
 
