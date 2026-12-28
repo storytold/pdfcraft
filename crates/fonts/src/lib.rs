@@ -19,9 +19,9 @@ pub mod shaped_text;
 mod shaping;
 pub mod source_shaping;
 pub use craft::{
-    CRAFT_FONTS, EmbeddedFace, SHIPPORI_MINCHO, document_arabic_font, document_devanagari_font, document_hebrew_font, document_japanese_font,
-    document_japanese_font_for_style, document_japanese_fonts_for_style, document_latin_fonts, document_thai_font, ui_arabic_fonts, ui_chinese_fonts,
-    ui_cjk_fonts, ui_devanagari_fonts, ui_hebrew_fonts, ui_japanese_fonts, ui_telugu_fonts, ui_thai_fonts,
+    CRAFT_FONTS, EmbeddedFace, SHIPPORI_MINCHO, document_arabic_font, document_cjk_font, document_devanagari_font, document_hebrew_font,
+    document_japanese_font, document_japanese_font_for_style, document_japanese_fonts_for_style, document_latin_fonts, document_thai_font,
+    ui_arabic_fonts, ui_chinese_fonts, ui_cjk_fonts, ui_devanagari_fonts, ui_hebrew_fonts, ui_japanese_fonts, ui_telugu_fonts, ui_thai_fonts,
 };
 pub use craft_pdf::fonts::{
     Std14, Std14Match, UnicodeCMap, encodings, first_non_win_ansi, fits_win_ansi, win_ansi, win_ansi_byte, win_ansi_char, win_ansi_encodable,
@@ -32,8 +32,8 @@ pub use script::{
     script_missing, script_outline,
 };
 pub use shaping::{
-    ShapedCluster, ShapedScript, arabic_glyph, arabic_has, face_glyph, hebrew_has, latin_has, shape_arabic, shape_hebrew, shape_latin, shape_thai,
-    shaped_glyph, thai_has,
+    ShapedCluster, ShapedScript, arabic_glyph, arabic_has, cjk_has, face_glyph, hebrew_has, latin_has, shape_arabic, shape_cjk, shape_hebrew,
+    shape_latin, shape_thai, shaped_glyph, thai_has,
 };
 
 /// Advance of `s` in Helvetica at `size` points, using the exact standard-14 metrics.
@@ -51,7 +51,7 @@ pub fn cjk_width(s: &str, size: f64) -> f64 {
     s.chars()
         .map(|c| match c {
             '\u{ff61}'..='\u{ffdc}' | '\u{ffe8}'..='\u{ffee}' => size * 0.5,
-            _ if is_wide(c) => size,
+            _ if is_cjk_wide(c) => size,
             _ => helvetica_width(c.encode_utf8(&mut buf), size),
         })
         .sum()
@@ -70,7 +70,7 @@ pub fn inter_width(s: &str, size: f64) -> f64 {
 }
 
 /// East Asian wide and full-width characters (Unicode UAX #11 W and F, by block).
-fn is_wide(c: char) -> bool {
+pub fn is_cjk_wide(c: char) -> bool {
     matches!(c,
         '\u{1100}'..='\u{115f}' // Hangul Jamo initials
         | '\u{2e80}'..='\u{303e}' // CJK radicals, Kangxi, ideographic description, CJK symbols

@@ -142,12 +142,27 @@ impl TextBox {
         let holds = |enc: &FontText, s: &str, skip_latin: bool| {
             if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
         };
-        let can_show = |enc: &FontText, skip_latin: bool| {
-            if self.multiline { shown.split(['\n', '\r']).all(|l| holds(enc, l, skip_latin)) } else { holds(enc, &shown, skip_latin) }
+        let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
+            if self.multiline { text.split(['\n', '\r']).all(|l| holds(enc, l, skip_latin)) } else { holds(enc, text, skip_latin) }
         };
-        let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, false));
-        let font = self.font.as_ref().filter(|enc| can_show(enc, latin)).unwrap_or(&FontText::WinAnsi);
-        let width_of = |t: &str, size: f64| shaped_text::fallback_width(t, size, false, latin, |s, size| font.width(s, size));
+        let enc_holds = |enc: &FontText, c: char| {
+            let mut buf = [0u8; 4];
+            enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
+        };
+        let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !self.font.as_ref().is_some_and(|enc| enc_holds(enc, c));
+        let cjk = shown.chars().any(shape_cjk);
+        let latin_text: String = if cjk { shown.chars().filter(|c| !shape_cjk(*c)).collect() } else { shown.clone() };
+        let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, &latin_text, false));
+        let font = self.font.as_ref().filter(|enc| can_show(enc, &latin_text, latin)).unwrap_or(&FontText::WinAnsi);
+        let cjk_gate = |c: char| shaped_text::cjk_fallback(c) && !enc_holds(font, c);
+        let cjk_draw = shown.chars().any(cjk_gate);
+        let width_of = |t: &str, size: f64| {
+            if latin || cjk_draw {
+                shaped_text::fallback_width(t, size, false, latin, cjk_draw, Some(&cjk_gate), |s, size| font.width(s, size))
+            } else {
+                font.width(t, size)
+            }
+        };
         // The smallest an automatic size goes ([`auto_text_size_by`]).
         let size = self.size.unwrap_or(4.0);
         if self.multiline {
@@ -213,7 +228,7 @@ impl TextBox {
     fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
         let enc = self.font.as_ref().filter(|_| !self.password)?;
         // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
-        let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string());
+        let shows = |c: &char| (self.multiline && matches!(c, '\n' | '\r')) || enc.can_encode(&c.to_string()) || shaped_text::cjk_fallback(*c);
         if !prefix.iter().chain(suffix).all(shows) {
             return None;
         }
@@ -827,16 +842,57 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
 
 /// Whether `text` draws in widget `wd` of `f` with no `?`, as [`field_appearance_fit`] picks: in
 /// the field's `/DR` font when that holds it, or else in that font or the Helvetica (WinAnsi)
-/// stand-in with the bundled Inter face drawing the Latin, Greek and Cyrillic they lack.
+/// stand-in with the bundled Inter face and document CJK face drawing what they lack.
 fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
-    let da = parse_da_raw(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
-    let dr = dr_font(doc, &da.font).map(|(_, enc)| enc);
-    if let Some(enc) = dr.as_ref().filter(|enc| enc.can_encode(text)) {
-        return enc.first_unencodable(text).is_none();
+    if text.is_empty() || f.has(flags::PASSWORD) {
+        return true;
     }
-    let rest: String = text.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect();
-    let enc = dr.filter(|enc| enc.can_encode(&rest)).unwrap_or(FontText::WinAnsi);
-    enc.first_unencodable(&rest).is_none()
+    let da = parse_da_raw(wd.get(b"DA").and_then(|o| doc.resolve(o).as_string().map(|s| s.to_text())).as_deref().unwrap_or(&f.da));
+    let dr = dr_font(doc, &da.font);
+    let can_show = |enc: &FontText, t: &str, skip_latin: bool| {
+        let holds = |s: &str| {
+            if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
+        };
+        if f.kind == FieldKind::List {
+            f.options.iter().all(|(_, display)| holds(display))
+        } else if f.kind == FieldKind::Text && f.has(flags::MULTILINE) {
+            t.split(['\n', '\r']).all(holds)
+        } else {
+            holds(t)
+        }
+    };
+    let (ShapedFieldFallback { thai, latin, cjk: _ }, latin_text) = shaped_fallback_for_field(f, text, &dr, can_show);
+    let enc = dr.as_ref().filter(|(_, enc)| can_show(enc, &latin_text, latin)).map(|(_, enc)| enc).unwrap_or(&FontText::WinAnsi);
+    let enc_holds = |c: char| {
+        let mut buf = [0u8; 4];
+        enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
+    };
+    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
+    let cjk_gate = |c: char| shaped_text::cjk_fallback(c) && !enc_holds(c);
+    if thai && shaped_text::thai_refusal(text).is_some() {
+        return false;
+    }
+    let shaped_cjk: String = text.chars().filter(|c| allow_cjk && cjk_gate(*c)).collect();
+    if !shaped_cjk.is_empty() && shaped_text::cjk_refusal(&shaped_cjk).is_some() {
+        return false;
+    }
+    let has_latin = !pdfcraft_fonts::document_latin_fonts(false).is_empty();
+    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    text.chars().all(|c| {
+        if enc_holds(c) {
+            return true;
+        }
+        if latin && shaped_text::latin_fallback(c) && has_latin {
+            return true;
+        }
+        if thai && shaped_text::is_thai(c) {
+            return shaped_text::thai_refusal(&c.to_string()).is_none();
+        }
+        if allow_cjk && cjk_gate(c) && has_cjk {
+            return true;
+        }
+        false
+    })
 }
 
 /// Why text field `f` can't take `text`: it has Thai that a widget's font can't hold and this
@@ -852,6 +908,39 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
         dr_font(doc, &da.font).is_some_and(|(_, enc)| matches!(enc, FontText::Simple(_)) && text.split(['\n', '\r']).all(|l| enc.can_encode(l)))
     };
     if f.widgets.iter().all(held) { None } else { shaped_text::thai_refusal(text) }
+}
+
+#[derive(Copy, Clone)]
+struct ShapedFieldFallback {
+    thai: bool,
+    latin: bool,
+    cjk: bool,
+}
+
+/// Whether Thai, CJK or Inter fallback shapes part of `text`, and what is left for the field font.
+fn shaped_fallback_for_field<F>(f: &Field, text: &str, dr: &Option<(Object, FontText)>, can_show: F) -> (ShapedFieldFallback, String)
+where
+    F: Fn(&FontText, &str, bool) -> bool,
+{
+    let enc_holds = |enc: &FontText, c: char| {
+        let mut buf = [0u8; 4];
+        enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
+    };
+    let enc = dr.as_ref().map(|(_, enc)| enc);
+    let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !enc.is_some_and(|enc| enc_holds(enc, c));
+    let thai = matches!(f.kind, FieldKind::Text | FieldKind::Combo)
+        && !f.is_comb()
+        && text.chars().any(shaped_text::is_thai)
+        && !dr.as_ref().is_some_and(|(_, enc)| matches!(enc, FontText::Simple(_)) && can_show(enc, text, false))
+        && shaped_text::thai_refusal(text).is_none();
+    let cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb() && text.chars().any(shape_cjk);
+    let latin_text: String = if thai || cjk {
+        text.chars().filter(|c| !(thai && shaped_text::is_thai(*c)) && !(cjk && shape_cjk(*c))).collect()
+    } else {
+        text.to_string()
+    };
+    let latin = !dr.as_ref().is_some_and(|(_, enc)| can_show(enc, &latin_text, false));
+    (ShapedFieldFallback { thai, latin, cjk }, latin_text)
 }
 
 /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
@@ -899,25 +988,23 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         }
     };
     let dr = dr_font(doc, &da.font);
-    // Thai the form's font can't hold (it isn't a simple font encoding it) is drawn from the Thai
-    // face, as Add text draws it: Type 3 glyphs beside the form's font, which draws the rest. One
-    // line of a text field or combo box at a time; the `/DA` is kept.
-    let thai = matches!(f.kind, FieldKind::Text | FieldKind::Combo)
-        && !f.is_comb()
-        && text.chars().any(shaped_text::is_thai)
-        && !dr.as_ref().is_some_and(|(_, enc)| matches!(enc, FontText::Simple(_)) && can_show(enc, &text, false))
-        && shaped_text::thai_refusal(&text).is_none();
-    let latin_text: String = if thai { text.chars().filter(|c| !shaped_text::is_thai(*c)).collect() } else { text.clone() };
-    // Latin, Greek and Cyrillic the form's font can't hold, nor Helvetica, are drawn from the
-    // bundled Inter face in the same way, beside the font that draws the rest (#6822): the value is
-    // stored as typed either way, and this keeps its appearance from showing `?`.
-    let latin = !dr.as_ref().is_some_and(|(_, enc)| can_show(enc, &latin_text, false));
+    let (ShapedFieldFallback { thai, latin, cjk: _ }, latin_text) = shaped_fallback_for_field(f, &text, &dr, can_show);
     let (font_name, font_obj, enc) = match dr.filter(|(_, enc)| can_show(enc, &latin_text, latin)) {
         Some((o, enc)) => (da.font, o, enc),
         None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
     };
+    let cjk_gate = |c: char| {
+        let mut buf = [0u8; 4];
+        shaped_text::cjk_fallback(c) && enc.first_unencodable(c.encode_utf8(&mut buf)).is_some()
+    };
+    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
+    let cjk_draw = allow_cjk && text.chars().any(cjk_gate);
     let width_of = |text: &str, size: f64| {
-        if thai || latin { shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size)) } else { enc.width(text, size) }
+        if thai || latin || cjk_draw {
+            shaped_text::fallback_width(text, size, thai, latin, cjk_draw, Some(&cjk_gate), |s, size| enc.width(s, size))
+        } else {
+            enc.width(text, size)
+        }
     };
     // How far a line's ink reaches below and above its baseline (em), where Thai stacks or
     // descenders reach past the form font's (Helvetica's) -0.207 and 0.718; `None` otherwise.
@@ -1037,7 +1124,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
             }
         }
     }
-    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, thai, latin);
+    let (body, fonts, unencodable) = draw_lines(&shown, size, &font_name, font_obj, &enc, ShapedFieldFallback { thai, latin, cjk: cjk_draw });
     // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
     // changes), discarding what came before it (issues #1613, #633). The background and border
     // therefore go inside the marked-content block too, so a redraw keeps them with the text.
@@ -1077,14 +1164,18 @@ fn draw_lines(
     font_name: &[u8],
     font: Object,
     enc: &FontText,
-    thai: bool,
-    latin: bool,
+    fallback: ShapedFieldFallback,
 ) -> (Vec<u8>, Dict, Option<char>) {
+    let ShapedFieldFallback { thai, latin, cjk } = fallback;
     let mut fonts = Dict::new();
     fonts.set(font_name.to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
-    let (pieces, shaped) = if thai || latin {
-        shaped_text::fallback_appearance_lines(&lines, thai, latin, &mut fonts)
+    let cjk_gate = |c: char| {
+        let mut buf = [0u8; 4];
+        shaped_text::cjk_fallback(c) && enc.first_unencodable(c.encode_utf8(&mut buf)).is_some()
+    };
+    let (pieces, shaped) = if thai || latin || cjk {
+        shaped_text::fallback_appearance_lines(&lines, thai, latin, cjk, &mut fonts, Some(&cjk_gate))
     } else {
         (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
     };

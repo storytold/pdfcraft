@@ -9768,7 +9768,11 @@ fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
     let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "who": "Ada" } }));
     assert!(out.get("warnings").is_none(), "{out}");
     let out = ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "who": "张三" } }));
-    warned(&out, &["form field \"who\"", "\"张\" (U+5F20)", "other PDF viewers redraw the field"]);
+    if pdfcraft_fonts::document_cjk_font().is_some() {
+        assert!(out.get("warnings").is_none(), "{out}");
+    } else {
+        warned(&out, &["form field \"who\"", "\"张\" (U+5F20)", "other PDF viewers redraw the field"]);
+    }
     let fields = ok(&mut a, "form_fields", json!({ "doc": doc }));
     assert_eq!(fields["fields"][0]["value"], "张三", "{fields}");
     let out = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "button", "rect": [20, 60, 120, 82], "caption": "提交" }));

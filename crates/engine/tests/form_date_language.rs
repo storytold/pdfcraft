@@ -10,6 +10,10 @@ use pdfcraft_forms::FieldValue;
 use pdfcraft_forms::af::{DateTime, Format, format_date, format_value, keystroke, parse_date};
 use pdfcraft_js::{DocInfo, Event, Limits, run};
 
+fn has_cjk_face() -> bool {
+    pdfcraft_fonts::document_cjk_font().is_some()
+}
+
 /// Held by each test while it changes the process-wide date names, which start as English (a
 /// failed test may have left others).
 fn names_lock() -> MutexGuard<'static, ()> {
@@ -261,7 +265,15 @@ fn date_names_no_field_font_can_draw_are_drawn_in_english() {
         fill(&mut doc, "song");
         let helv = appearance(&doc, "helv");
         if language == "ja" {
-            assert!(contains(&helv, b"(18-Oct-26) Tj"), "{language}: {}", String::from_utf8_lossy(&helv));
+            if has_cjk_face() {
+                assert!(
+                    contains(&helv, b"(18-10) Tj") && contains(&helv, b"/PCCj") && contains(&helv, b"(-26) Tj"),
+                    "{language}: {}",
+                    String::from_utf8_lossy(&helv)
+                );
+            } else {
+                assert!(contains(&helv, b"(18-Oct-26) Tj"), "{language}: {}", String::from_utf8_lossy(&helv));
+            }
         } else {
             assert!(contains(&helv, b"(18-) Tj") && contains(&helv, b"/PCLa"), "{language}: {}", String::from_utf8_lossy(&helv));
             assert!(!contains(&helv, b"Oct"), "{language} keeps its name: {}", String::from_utf8_lossy(&helv));
@@ -292,7 +304,11 @@ fn format_scripts_print_dates_in_english_where_the_field_cannot_draw_them() {
     fill(&mut doc, "helv");
     fill(&mut doc, "song");
     let helv = appearance(&doc, "helv");
-    assert!(contains(&helv, b"(18-Oct-26 !) Tj"), "{}", String::from_utf8_lossy(&helv));
+    if has_cjk_face() {
+        assert!(contains(&helv, b"(18-10) Tj") && contains(&helv, b"/PCCj") && contains(&helv, b"(-26 !) Tj"), "{}", String::from_utf8_lossy(&helv));
+    } else {
+        assert!(contains(&helv, b"(18-Oct-26 !) Tj"), "{}", String::from_utf8_lossy(&helv));
+    }
     assert!(!helv.contains(&b'?'), "{}", String::from_utf8_lossy(&helv));
     assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
     assert!(contains(&appearance(&doc, "song"), &ucs2("18-10月-26 !")));
@@ -300,7 +316,11 @@ fn format_scripts_print_dates_in_english_where_the_field_cannot_draw_them() {
     let greeting = [("hi", "Helv", "event.value = \"你好 \" + util.printd(\"mmm\", new Date(2026, 9, 18));")];
     let mut doc = form(&greeting);
     fill(&mut doc, "hi");
-    assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("hi".to_string(), '你')]);
+    if has_cjk_face() {
+        assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
+    } else {
+        assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("hi".to_string(), '你')]);
+    }
     // The English run is the appearance's alone: scripts go on printing the date language.
     assert_eq!(printd("dd-mmm-yy", "18-10月-26"), "18-10月-26|18-10月-26");
     // Russian names a Helvetica field draws from the bundled face need no English run (#6822).
@@ -325,11 +345,20 @@ fn an_english_run_that_prints_the_stored_value_is_drawn() {
     let mut doc = form(&[("helv", "Helv", script), ("fails", "Helv", "throw new Error(\"no\");")]);
     fill_with(&mut doc, "helv", "18-Oct-26");
     let helv = appearance(&doc, "helv");
-    assert!(contains(&helv, b"(18-Oct-26) Tj"), "{}", String::from_utf8_lossy(&helv));
+    if has_cjk_face() {
+        assert!(contains(&helv, b"(18-10) Tj") && contains(&helv, b"/PCCj") && contains(&helv, b"(-26) Tj"), "{}", String::from_utf8_lossy(&helv));
+        assert!(!contains(&helv, b"Oct"), "{}", String::from_utf8_lossy(&helv));
+    } else {
+        assert!(contains(&helv, b"(18-Oct-26) Tj"), "{}", String::from_utf8_lossy(&helv));
+    }
     assert!(!helv.contains(&b'?'), "{}", String::from_utf8_lossy(&helv));
     assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
     fill_with(&mut doc, "fails", "18-10月-26");
-    assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("fails".to_string(), '月')]);
+    if has_cjk_face() {
+        assert!(pdfcraft_forms::undrawn_fields(&doc).is_empty());
+    } else {
+        assert_eq!(pdfcraft_forms::undrawn_fields(&doc), [("fails".to_string(), '月')]);
+    }
     use_form_date_language("en");
 }
 

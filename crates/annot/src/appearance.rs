@@ -48,13 +48,13 @@ fn stamp_line_thai(line: &str) -> bool {
 
 /// The width of a stamp's text `line` at `size`, as [`stamp_line_pieces`] draws it.
 pub(crate) fn stamp_line_width(line: &str, size: f64) -> f64 {
-    shaped_text::fallback_width(line, size, stamp_line_thai(line), true, pdfcraft_fonts::helvetica_width)
+    shaped_text::fallback_width(line, size, stamp_line_thai(line), true, false, None, pdfcraft_fonts::helvetica_width)
 }
 
 /// A stamp's text `line` as it is drawn: in Helvetica, with what that lacks from the Thai face and
 /// the bundled Inter face, whose fonts go into `fonts`.
 fn stamp_line_pieces(line: &str, fonts: &mut Dict) -> (Vec<Piece>, ShapedFonts) {
-    let (mut lines, shaped) = shaped_text::fallback_appearance_lines(&[line.to_string()], stamp_line_thai(line), true, fonts);
+    let (mut lines, shaped) = shaped_text::fallback_appearance_lines(&[line.to_string()], stamp_line_thai(line), true, false, fonts, None);
     (lines.pop().unwrap_or_default(), shaped)
 }
 

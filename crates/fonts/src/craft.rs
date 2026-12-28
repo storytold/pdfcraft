@@ -58,6 +58,12 @@ pub fn document_thai_font() -> Option<&'static EmbeddedFace> {
     ui_thai_fonts().into_iter().next()
 }
 
+/// The face for CJK text in generated appearances (form fields): Simplified Chinese (`Hans`) when
+/// the build embeds it, else the Japanese document serif. `None` without craft-fonts.
+pub fn document_cjk_font() -> Option<&'static EmbeddedFace> {
+    ui_chinese_fonts().into_iter().next().or_else(document_japanese_font)
+}
+
 /// The `Deva` craft-fonts faces for Devanagari interface text (the Hindi catalog, file names,
 /// document titles), in manifest order. Empty when built without craft-fonts or when its revision
 /// has no Devanagari face; a desktop build then falls back to one font already installed on the
