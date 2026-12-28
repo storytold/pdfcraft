@@ -57,10 +57,47 @@ const TARGET_OFFSET: f64 = 16.0;
 const TARGET_RADIUS: f64 = 4.0;
 const BAR: f64 = 10.0;
 const INFO_SIZE: f64 = 7.0;
-/// The colour space resource holding registration colour.
+/// The colour space resource holding registration colour, unless the page uses the name for another.
 const REGISTRATION: &str = "PCReg";
 /// The largest page side PDF viewers take (Annex C of ISO 32000-1 lists it as Acrobat's limit).
 const MAX_PAGE_SIDE: f64 = 14_400.0;
+
+/// A name in `spaces` for registration colour that can't take over a colour space the page
+/// already draws with: [`REGISTRATION`] when it is free or already registration colour, otherwise
+/// the first such `PCReg_1`, `PCReg_2`… (one of the first `spaces.len() + 1` always is).
+fn registration_name(doc: &Document, spaces: &Dict) -> String {
+    let usable = |name: &str| spaces.get(name.as_bytes()).is_none_or(|cs| is_registration(doc, cs));
+    if usable(REGISTRATION) {
+        return REGISTRATION.to_string();
+    }
+    (1..=spaces.len() + 1).map(|k| format!("{REGISTRATION}_{k}")).find(|name| usable(name)).unwrap_or_else(|| REGISTRATION.to_string())
+}
+
+/// Whether `cs` is what [`registration`] writes, its numbers as reals or integers.
+fn is_registration(doc: &Document, cs: &Object) -> bool {
+    let cs = doc.resolve(cs);
+    let Some([kind, colorant, alternate, tint]) = cs.as_array().map(|a| &a[..]) else { return false };
+    let names = [(kind, "Separation"), (colorant, "All"), (alternate, "DeviceCMYK")];
+    if !names.iter().all(|(o, name)| *doc.resolve(o) == Object::name(name)) {
+        return false;
+    }
+    let tint = doc.resolve(tint);
+    let Some(tint) = tint.as_dict() else { return false };
+    let numbers = |key: &[u8], want: &[f64]| {
+        let value = tint.get(key).map(|v| doc.resolve(v));
+        value
+            .as_ref()
+            .and_then(|v| v.as_array())
+            .is_some_and(|a| a.len() == want.len() && a.iter().zip(want).all(|(x, w)| doc.resolve(x).as_f64() == Some(*w)))
+    };
+    let number = |key: &[u8]| tint.get(key).and_then(|v| doc.resolve(v).as_f64());
+    tint.len() == 5
+        && number(b"FunctionType") == Some(2.0)
+        && number(b"N") == Some(1.0)
+        && numbers(b"Domain", &[0.0, 1.0])
+        && numbers(b"C0", &[0.0; 4])
+        && numbers(b"C1", &[1.0; 4])
+}
 
 /// `[/Separation /All /DeviceCMYK <tint>]`: full tint is all four process inks.
 fn registration() -> Object {
@@ -100,11 +137,16 @@ impl PrinterMarks {
     }
 
     /// The marks' content for a page whose trim box is `trim` and bleed box `bleed` (user
-    /// space), `page` of `count` (1-based).
+    /// space), `page` of `count` (1-based), with registration colour under its usual name.
     pub fn content(&self, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
+        self.content_in(REGISTRATION, trim, bleed, page, count)
+    }
+
+    /// [`Self::content`] with registration colour as the colour space resource `space`.
+    fn content_in(&self, space: &str, trim: [f64; 4], bleed: [f64; 4], page: usize, count: usize) -> String {
         let w = self.line_weight.clamp(*Self::WEIGHTS.start(), *Self::WEIGHTS.end());
         // Registration colour: every plate.
-        let mut c = format!("/{REGISTRATION} CS 1 SCN /{REGISTRATION} cs 1 scn {} w 0 J\n", n(w));
+        let mut c = format!("/{space} CS 1 SCN /{space} cs 1 scn {} w 0 J\n", n(w));
         let [x0, y0, x1, y1] = trim;
         let line = |c: &mut String, ax: f64, ay: f64, bx: f64, by: f64| {
             c.push_str(&format!("{} {} m {} {} l S\n", n(ax), n(ay), n(bx), n(by)));
@@ -188,7 +230,7 @@ impl PrinterMarks {
             for (i, (cy, m, yl, k)) in swatches.iter().enumerate() {
                 c.push_str(&format!("{} {} {} {} k {} {} {} {} re f\n", n(*cy), n(*m), n(*yl), n(*k), n(x + i as f64 * BAR), n(y), n(BAR), n(BAR)));
             }
-            c.push_str(&format!("/{REGISTRATION} cs 1 scn\n"));
+            c.push_str(&format!("/{space} cs 1 scn\n"));
         }
         if self.page_info {
             let mut info = String::new();
@@ -307,20 +349,27 @@ pub fn add_printer_marks(doc: &mut Document, pages: &[usize], marks: &PrinterMar
             widened.push(i);
         }
         let page = page_list(doc)[i].clone();
-        let content = marks.content(trim, bleed, i + 1, count);
+        let space = registration_name(doc, &color_spaces(doc, &page));
+        let content = marks.content_in(&space, trim, bleed, i + 1, count);
         let body = format!("{}{}{}", begin(MarkKind::PrinterMarks, "PrinterMarks", [1.0, 0.0, 0.0, 1.0, 0.0, 0.0]), content, END);
         add_resources(doc, &page, None, Some(body.as_bytes()))?;
         let page = page_list(doc)[i].clone();
         // add_resources gave the page resources of its own.
         let mut res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
-        let mut spaces = res.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default();
-        spaces.set(REGISTRATION.as_bytes().to_vec(), registration());
+        let mut spaces = color_spaces(doc, &page);
+        spaces.set(space.into_bytes(), registration());
         res.set(b"ColorSpace".to_vec(), Object::Dict(spaces));
         doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res)))?;
         let page = page_list(doc)[i].clone();
         place(doc, &page, MarkKind::PrinterMarks, body.into_bytes(), false)?;
     }
     Ok(widened)
+}
+
+/// The colour spaces a page draws with: its own resources' or the ones it inherits.
+fn color_spaces(doc: &Document, page: &pdfcraft_model::Page) -> Dict {
+    let res = page.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
+    res.get(b"ColorSpace").map(|c| doc.resolve(c)).and_then(|c| c.as_dict().cloned()).unwrap_or_default()
 }
 
 /// A page's boxes: media, crop, bleed, trim, art (each inherited or falling back as the

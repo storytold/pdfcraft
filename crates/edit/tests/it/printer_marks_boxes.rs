@@ -1,7 +1,9 @@
 //! Printer marks and the page boxes: the marks must show inside the crop box, and running
 //! again must not move the trim box or grow the page.
 
-use pdfcraft_cos::{Dict, Document, Object};
+use std::sync::Arc;
+
+use pdfcraft_cos::{Dict, Document, Object, SaveOptions, write_full};
 use pdfcraft_edit::{PrinterMarks, add_printer_marks};
 
 fn rect(r: [f64; 4]) -> Object {
@@ -105,4 +107,51 @@ fn printer_marks_use_the_all_separation() {
     let cs = cs.as_array().unwrap();
     assert_eq!(cs[..3], [Object::name("Separation"), Object::name("All"), Object::name("DeviceCMYK")]);
     assert!(cs[3].as_dict().unwrap().int(b"FunctionType") == Some(2));
+}
+
+/// The colour spaces in page 0's resources, and its page content.
+fn spaces_and_content(doc: &Document) -> (Dict, String) {
+    let page = pdfcraft_model::pages(doc).swap_remove(0);
+    let res = doc.resolve(page.dict.get(b"Resources").unwrap());
+    let spaces = doc.resolve(res.as_dict().unwrap().get(b"ColorSpace").unwrap());
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap());
+    let streams = contents.as_array().map(|a| a.to_vec()).unwrap_or_else(|| vec![(*contents).clone()]);
+    let content = streams.iter().map(|s| match &*doc.resolve(s) {
+        Object::Stream(s) => String::from_utf8_lossy(&s.decoded().unwrap()).into_owned(),
+        _ => String::new(),
+    });
+    let content = content.collect();
+    (spaces.as_dict().unwrap().clone(), content)
+}
+
+/// A page whose artwork already names a colour space `PCReg` keeps it, own or inherited: the marks
+/// take another name, and the same one again when they are replaced or the file is saved and
+/// marked anew.
+#[test]
+fn printer_marks_leave_a_color_space_of_the_same_name_alone() {
+    for inherited in [false, true] {
+        let mut doc = page_with(&[(b"MediaBox", [0.0, 0.0, 612.0, 792.0])]);
+        let mut spaces = Dict::new();
+        spaces.set(b"PCReg".to_vec(), Object::name("DeviceRGB"));
+        let mut res = Dict::new();
+        res.set(b"ColorSpace".to_vec(), Object::Dict(spaces));
+        let page = pdfcraft_model::pages(&doc).swap_remove(0).obj;
+        let holder = if inherited { doc.get(page).as_dict().unwrap().reference(b"Parent").unwrap() } else { page };
+        doc.update_dict(holder, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+
+        add_printer_marks(&mut doc, &[0], &PrinterMarks::default(), false).unwrap();
+        for run in 0..3 {
+            let (spaces, content) = spaces_and_content(&doc);
+            assert_eq!(spaces.get(b"PCReg"), Some(&Object::name("DeviceRGB")), "inherited {inherited}, run {run}");
+            assert_eq!(spaces.len(), 2, "one name for the marks: inherited {inherited}, run {run}");
+            assert_eq!(doc.resolve(spaces.get(b"PCReg_1").unwrap()).as_array().unwrap()[1], Object::name("All"));
+            assert!(content.contains("/PCReg_1 CS 1 SCN /PCReg_1 cs 1 scn"), "{content}");
+            assert!(!content.contains("/PCReg "), "the marks don't draw in the page's own colour space: {content}");
+            if run == 1 {
+                let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
+                doc = Document::open(Arc::new(bytes)).unwrap();
+            }
+            add_printer_marks(&mut doc, &[0], &PrinterMarks::default(), true).unwrap();
+        }
+    }
 }
