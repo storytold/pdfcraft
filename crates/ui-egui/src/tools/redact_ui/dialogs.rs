@@ -301,7 +301,7 @@ pub(crate) fn open_apply(app: &mut PdfCraftApp) {
 
 /// Opens the Sanitize prompt; `prompts_pass` routes a Proceed to `finish_sanitize`.
 pub(crate) fn open_sanitize(app: &mut PdfCraftApp) {
-    let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
+    let prompt = StandardPrompt::custom(tl!("Sanitizing removes hidden information from the document: metadata, file attachments, comments, form fields (flattened, and page templates kept off the pages are deleted with the values on them), hidden text and layers, bookmarks, links, actions and scripts, and private application data."))
         .title(tl!("Sanitize document"))
         .paragraph(tl!("Save the document afterwards; saving rewrites the whole file so nothing removed stays in it."))
         .button(PromptChoice::Proceed, tl!("Sanitize"))
@@ -329,7 +329,7 @@ pub(crate) fn show_hidden(app: &mut PdfCraftApp, ui: &mut Ui) {
                     Text::new(count).shade(Shade::Muted).show(ui);
                 });
             }
-            Text::new(tl!("Form fields are flattened: their values stay visible. Saving rewrites the whole file.")).shade(Shade::Muted).show(ui);
+            Text::new(tl!("Form fields are flattened: the values on the pages stay visible, and page templates kept off the pages are deleted with the values on them. Saving rewrites the whole file.")).shade(Shade::Muted).show(ui);
             true
         });
     match (shown.accepted, shown.closed) {

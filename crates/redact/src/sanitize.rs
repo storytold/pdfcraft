@@ -19,7 +19,8 @@ pub enum Hidden {
     Attachments,
     /// Comments and markup annotations (with their pop-ups).
     Comments,
-    /// Interactive form fields (flattened: their appearance stays as page content).
+    /// Interactive form fields (flattened: their appearance stays as page content), and the page
+    /// templates a form keeps out of the page tree to add pages from.
     FormFields,
     /// Text drawn invisibly (render modes 3 and 7) or wholly off the page.
     HiddenText,
@@ -144,6 +145,709 @@ fn name_tree_len_seen(doc: &Document, node: &Dict, depth: usize, seen: &mut std:
         }
     }
     n
+}
+
+/// Calls `f` on each key and value of a name tree, in the tree's order, within the budget of
+/// [`name_tree_len`]: each value costs a step as each node does, so kids sharing one long
+/// `/Names` array can't make the walk read more values than the budget. Returns whether the walk
+/// was cut short (so the tree may hold more than was read).
+pub(crate) fn name_tree_values(doc: &Document, node: &Dict, f: &mut impl FnMut(&Object, &Object)) -> bool {
+    let (mut seen, mut visited) = (std::collections::HashSet::new(), 0);
+    name_tree_values_seen(doc, node, 0, &mut seen, &mut visited, f)
+}
+
+fn name_tree_values_seen(
+    doc: &Document,
+    node: &Dict,
+    depth: usize,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    visited: &mut usize,
+    f: &mut impl FnMut(&Object, &Object),
+) -> bool {
+    *visited = visited.saturating_add(1);
+    if depth > 32 || *visited > NAME_TREE_NODE_BUDGET {
+        return true;
+    }
+    if let Some(names) = node.get(b"Names").map(|n| doc.resolve(n))
+        && let Some(names) = names.as_array()
+    {
+        for [key, value] in names.as_chunks::<2>().0 {
+            *visited = visited.saturating_add(1);
+            if *visited > NAME_TREE_NODE_BUDGET {
+                return true;
+            }
+            f(key, value);
+        }
+    }
+    let mut cut = false;
+    let kids = node.get(b"Kids").map(|k| doc.resolve(k));
+    for k in kids.as_deref().and_then(Object::as_array).map_or(&[][..], Vec::as_slice) {
+        if *visited > NAME_TREE_NODE_BUDGET {
+            return true;
+        }
+        let held;
+        let kid = match k {
+            Object::Ref(r) if !seen.insert(*r) => None,
+            Object::Ref(r) => {
+                held = doc.get(*r);
+                held.as_dict()
+            }
+            other => other.as_dict(),
+        };
+        match kid {
+            Some(kid) => cut |= name_tree_values_seen(doc, kid, depth + 1, seen, visited, f),
+            None => *visited = visited.saturating_add(1),
+        }
+    }
+    cut
+}
+
+/// Pages a form keeps out of the page tree (ISO 32000-2 §7.7.4, §12.7.7): each page the catalog's
+/// `/Names /Templates` or `/Names /Pages` tree names that the page tree doesn't hold. Nothing that
+/// walks the pages reaches them, yet a full save writes them with whatever they hold (#7919).
+/// Returns how many there are (a tree too large to read whole counts one more), and whether the
+/// `/Pages` tree names any.
+pub(crate) fn hidden_templates(doc: &Document) -> (usize, bool) {
+    let hidden = hidden_pages(doc, false);
+    (hidden.count, hidden.outside)
+}
+
+/// The most `/Annots` entries [`hidden_pages`] reads from the pages written in place in the trees.
+/// Kids sharing one `/Names` array can repeat such a page as often as the name-tree budget allows,
+/// so the entries are counted: past the budget the inventory is incomplete, and the removal checks
+/// whatever the trees reached instead.
+const TEMPLATE_ANNOTS_BUDGET: usize = 100_000;
+
+/// Adds to `found` the annotations `page` holds by reference, read where they are rather than
+/// copied. An `/Annots` array held by reference is read only the first time (`arrays`), however
+/// many pages list it. How many entries were read.
+fn annot_refs_into(
+    doc: &Document,
+    page: &Dict,
+    arrays: &mut std::collections::HashSet<ObjRef>,
+    found: &mut std::collections::HashSet<ObjRef>,
+) -> usize {
+    let held;
+    let list = match page.get(b"Annots") {
+        Some(Object::Ref(r)) if !arrays.insert(*r) => return 0,
+        Some(Object::Array(list)) => list.as_slice(),
+        Some(annots) => {
+            held = doc.resolve(annots);
+            held.as_array().map_or(&[][..], Vec::as_slice)
+        }
+        None => return 0,
+    };
+    #[cfg(test)]
+    crate::ANNOT_ENTRIES_READ.with(|n| n.set(n.get() + list.len()));
+    found.extend(list.iter().filter_map(Object::as_ref));
+    list.len()
+}
+
+/// What [`hidden_templates`] finds, with the pages held by reference.
+#[derive(Default)]
+struct HiddenPages {
+    count: usize,
+    outside: bool,
+    refs: std::collections::HashSet<ObjRef>,
+    /// The annotations held by reference of the pages written in place in a tree, which `refs`
+    /// can't name: they go with their page.
+    annots: std::collections::HashSet<ObjRef>,
+    /// A tree was too large to read whole, or its pages' annotations were: `refs` may miss pages
+    /// past where it stopped, and `annots` their annotations.
+    incomplete: bool,
+}
+
+/// [`hidden_templates`]' walk; `with_annots` also gathers the annotations of the pages written in
+/// place, which only the removal needs.
+fn hidden_pages(doc: &Document, with_annots: bool) -> HiddenPages {
+    let mut refs = std::collections::HashSet::new();
+    let (mut annots, mut arrays, mut annots_read) = (std::collections::HashSet::new(), std::collections::HashSet::new(), 0usize);
+    let Some(names) = catalog(doc).and_then(|(_, cat)| sub(doc, &cat, b"Names")) else {
+        return HiddenPages::default();
+    };
+    let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
+    // A value written in place is read where it is, not copied.
+    let mut hidden = |v: &Object| match v {
+        Object::Ref(r) if tree.contains(r) => false,
+        Object::Ref(r) => {
+            doc.get(*r).as_dict().is_some() && {
+                refs.insert(*r);
+                true
+            }
+        }
+        other => other.as_dict().is_some_and(|page| {
+            if with_annots && annots_read <= TEMPLATE_ANNOTS_BUDGET {
+                annots_read = annots_read.saturating_add(annot_refs_into(doc, page, &mut arrays, &mut annots));
+            }
+            true
+        }),
+    };
+    let mut incomplete = false;
+    let mut count_in = |key: &[u8]| {
+        sub(doc, &names, key).map_or(0, |t| {
+            let mut n = 0usize;
+            let cut = name_tree_values(doc, &t, &mut |_, v| n += usize::from(hidden(v)));
+            incomplete |= cut;
+            n + usize::from(cut)
+        })
+    };
+    let templates = count_in(b"Templates");
+    let outside = count_in(b"Pages");
+    let incomplete = incomplete || annots_read > TEMPLATE_ANNOTS_BUDGET;
+    HiddenPages { count: templates + outside, outside: outside > 0, refs, annots, incomplete }
+}
+
+/// Every object `roots` reach by reference, through dictionaries, arrays and stream dictionaries
+/// (not stream data), as a full save follows them. Each object is read once, so the walk is
+/// bounded by the number of objects in the file.
+fn reachable_from<'a>(doc: &Document, roots: impl IntoIterator<Item = &'a Object>) -> std::collections::HashSet<u32> {
+    let mut seen = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = Vec::new();
+    let refs_in = |o: &Object, todo: &mut Vec<ObjRef>| {
+        let mut inside = vec![o];
+        while let Some(o) = inside.pop() {
+            match o {
+                Object::Ref(r) => todo.push(*r),
+                Object::Array(items) => inside.extend(items.iter()),
+                Object::Dict(d) => inside.extend(d.iter().map(|(_, v)| v)),
+                Object::Stream(s) => inside.extend(s.dict.iter().map(|(_, v)| v)),
+                _ => {}
+            }
+        }
+    };
+    for root in roots {
+        refs_in(root, &mut todo);
+    }
+    while let Some(r) = todo.pop() {
+        if seen.insert(r.num) {
+            refs_in(&doc.get(ObjRef::new(r.num, doc.generation(r.num))), &mut todo);
+        }
+    }
+    seen
+}
+
+/// What a part of a page is to [`drawn_from`], which says which of its entries to follow.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum PagePart {
+    /// A node of a name tree whose values are pages.
+    NameTree,
+    /// A page or a node of the page tree.
+    Node,
+    /// A page's `/Annots` array.
+    Annots,
+    /// One annotation of a page.
+    Annot,
+    /// Something a page draws, or a part of it.
+    Drawn(Drawn),
+    /// A resource dictionary, whose entries are the maps of [`RESOURCE_MAPS`].
+    Resources,
+    /// An annotation's `/AP`, whose entries are each an appearance or a map of them by state.
+    Appearance,
+    /// A map whose keys are names the file chose (a font's, an appearance state's): every entry is
+    /// drawn, whatever its name. One that holds a stream or an array instead is that thing, drawn.
+    Named(Drawn),
+}
+
+/// How [`drawn_from`] came to something a page draws.
+#[derive(Clone, Copy, PartialEq, Eq, Hash)]
+enum Drawn {
+    /// As a content stream, an annotation's appearance, a Type 3 glyph or a mask.
+    Content,
+    /// As an entry of its `/XObject` resources.
+    XObject,
+    /// As an entry of its `/Pattern` resources.
+    Pattern,
+    /// As an entry of its `/Shading` resources.
+    Shading,
+    /// As an entry of its other resources, none of which is a stream: a font, a graphics state, a
+    /// colour space or a property list.
+    Resource,
+    /// As a part of one of these, or a page's `/Group`.
+    Part,
+}
+
+impl Drawn {
+    /// What an entry of `map`, one of [`RESOURCE_MAPS`], is.
+    fn entry_of(map: &[u8]) -> Self {
+        match map {
+            b"XObject" => Self::XObject,
+            b"Pattern" => Self::Pattern,
+            b"Shading" => Self::Shading,
+            _ => Self::Resource,
+        }
+    }
+
+    /// Whether a stream with dictionary `d` can be this: an entry of the resources has to be the
+    /// kind its map holds. A form may leave out its `/Subtype`.
+    fn fits(self, d: &Dict) -> bool {
+        match self {
+            Self::Content | Self::Part => true,
+            Self::XObject => match d.name(b"Subtype") {
+                Some(kind) => matches!(kind, b"Form" | b"Image" | b"PS"),
+                None => d.contains(b"BBox") && !d.contains(b"PatternType"),
+            },
+            Self::Pattern => d.contains(b"PatternType"),
+            Self::Shading => d.contains(b"ShadingType"),
+            Self::Resource => false,
+        }
+    }
+}
+
+/// Keys [`drawn_from`] never follows in what a page draws: they name a page, an annotation or
+/// a destination rather than something drawn.
+const NOT_DRAWN: [&[u8]; 8] = [b"Annots", b"Kids", b"Parent", b"P", b"Pg", b"Dest", b"A", b"AA"];
+
+/// The entries of a resource dictionary that map names the file chose to resources (ISO 32000-2
+/// §7.8.3, Table 34).
+const RESOURCE_MAPS: [&[u8]; 7] = [b"ExtGState", b"ColorSpace", b"Pattern", b"Shading", b"XObject", b"Font", b"Properties"];
+
+/// Whether a dictionary is a page, an annotation or a form field, by its type or by an entry only
+/// those have: nothing a page draws is one, whatever names it. An artifact's property list may
+/// describe it in `/Contents`, as text.
+fn is_page_or_annotation(doc: &Document, d: &Dict) -> bool {
+    matches!(d.name(b"Type"), Some(b"Page" | b"Pages" | b"Template" | b"Annot"))
+        || [&b"Annots"[..], b"MediaBox", b"Rect", b"FT", b"Kids"].into_iter().any(|key| d.contains(key))
+        || d.get(b"Contents").is_some_and(|c| matches!(&*doc.resolve(c), Object::Array(_) | Object::Stream(_)))
+}
+
+/// Whether `value` can be an entry of a map of resources, glyphs, colorants or appearances: a
+/// dictionary, a stream or a colour space (a name, or an array that starts with one). An entry
+/// that names a missing object is one too.
+fn is_map_entry(doc: &Document, value: &Object) -> bool {
+    match &*doc.resolve(value) {
+        Object::Dict(_) | Object::Stream(_) | Object::Name(_) | Object::Null => true,
+        Object::Array(items) => items.first().is_some_and(|first| matches!(&*doc.resolve(first), Object::Name(_))),
+        _ => false,
+    }
+}
+
+/// Whether a stream with dictionary `d` draws, by itself: a form, an image, a pattern or a shading.
+/// A font file, a profile, a function or metadata doesn't.
+fn paints(d: &Dict) -> bool {
+    [Drawn::XObject, Drawn::Pattern, Drawn::Shading].into_iter().any(|kind| kind.fits(d))
+}
+
+/// What [`drawn_from`] finds.
+#[derive(Default)]
+struct DrawnObjects {
+    /// Every object the pages show.
+    shown: std::collections::HashSet<u32>,
+    /// What holds the pages' own text and pictures: the pages, their annotations, and each stream
+    /// they reach that draws (a content stream, an appearance, a glyph, a mask, a form, an image, a
+    /// pattern or a shading), however it is reached, or that is listed as a resource it can't be.
+    content: std::collections::HashSet<u32>,
+}
+
+/// The objects the pages under `roots` show: the tree's nodes and pages, their `/Annots` arrays
+/// and annotations, and what the pages draw (their `/Resources`, `/Contents` and `/Group`, and
+/// their annotations' `/AP`), with what that reaches in turn. The pages numbered `skip` are left
+/// out. A page's other references, such as a link's destination or an annotation's `/P`, aren't
+/// followed: what they name isn't shown, only pointed at (#7919). A name the file chose for a
+/// resource, a glyph, a colorant or an appearance state isn't such a reference, even when it is
+/// spelled `/A` or `/P`. An entry of the resources counts as shown whether or not the content uses
+/// it, unless it can't be a resource at all: a page, an annotation or a field
+/// ([`is_page_or_annotation`]), or a stream of another kind than its map holds ([`Drawn::fits`]),
+/// such as a form listed as a font or a page's content stream. Each object is read once for each
+/// part it plays, so the walk is bounded by the number of objects in the file.
+fn drawn_from<'a>(doc: &Document, roots: impl IntoIterator<Item = (&'a Object, PagePart)>, skip: impl IntoIterator<Item = u32>) -> DrawnObjects {
+    let mut todo: Vec<(ObjRef, PagePart)> = Vec::new();
+    // Queues what `o` names, and returns whether all of it that is written in place is what `part`
+    // says.
+    let parts_in = |o: &Object, part: PagePart, todo: &mut Vec<(ObjRef, PagePart)>| {
+        let mut fits = true;
+        let mut inside = vec![(o, part)];
+        while let Some((o, part)) = inside.pop() {
+            let (dict, part) = match o {
+                Object::Ref(r) => {
+                    todo.push((*r, part));
+                    continue;
+                }
+                Object::Array(items) => {
+                    let part = match part {
+                        PagePart::Annots => PagePart::Annot,
+                        PagePart::Drawn(Drawn::Content) => part,
+                        PagePart::Resources | PagePart::Appearance | PagePart::Named(_) | PagePart::Drawn(_) => PagePart::Drawn(Drawn::Part),
+                        PagePart::NameTree | PagePart::Node | PagePart::Annot => part,
+                    };
+                    inside.extend(items.iter().map(|item| (item, part)));
+                    continue;
+                }
+                Object::Dict(d) => {
+                    if matches!(part, PagePart::Resources | PagePart::Appearance | PagePart::Drawn(_)) && is_page_or_annotation(doc, d) {
+                        fits = false;
+                        continue;
+                    }
+                    (d, part)
+                }
+                // A stream is never one of the maps: its entries are its own.
+                Object::Stream(s) => {
+                    let drawn = match part {
+                        PagePart::Drawn(drawn) | PagePart::Named(drawn @ (Drawn::Content | Drawn::Part)) => Some(drawn),
+                        // A resource dictionary or one of its maps is a dictionary.
+                        PagePart::Resources | PagePart::Appearance | PagePart::Named(_) => Some(Drawn::Resource),
+                        _ => None,
+                    };
+                    if drawn.is_some_and(|drawn| !drawn.fits(&s.dict)) {
+                        fits = false;
+                        continue;
+                    }
+                    (&s.dict, drawn.map_or(part, PagePart::Drawn))
+                }
+                _ => continue,
+            };
+            for (key, value) in dict.iter() {
+                let key = key.as_slice();
+                let next = match part {
+                    PagePart::NameTree => match key {
+                        b"Kids" => Some(PagePart::NameTree),
+                        b"Names" => Some(PagePart::Node),
+                        _ => None,
+                    },
+                    PagePart::Node => match key {
+                        b"Kids" => Some(PagePart::Node),
+                        b"Annots" => Some(PagePart::Annots),
+                        b"Resources" => Some(PagePart::Resources),
+                        b"Contents" => Some(PagePart::Drawn(Drawn::Content)),
+                        b"Group" => Some(PagePart::Drawn(Drawn::Part)),
+                        _ => None,
+                    },
+                    PagePart::Annots | PagePart::Annot => (key == b"AP").then_some(PagePart::Appearance),
+                    PagePart::Named(drawn) => {
+                        let entry = is_map_entry(doc, value);
+                        fits &= entry;
+                        entry.then_some(PagePart::Drawn(drawn))
+                    }
+                    PagePart::Drawn(_) | PagePart::Resources | PagePart::Appearance if NOT_DRAWN.contains(&key) => None,
+                    PagePart::Resources if RESOURCE_MAPS.contains(&key) => Some(PagePart::Named(Drawn::entry_of(key))),
+                    PagePart::Appearance => Some(PagePart::Named(Drawn::Content)),
+                    PagePart::Drawn(_) | PagePart::Resources => Some(match key {
+                        b"Resources" => PagePart::Resources,
+                        // A Type 3 font's glyphs by name, and a DeviceN space's colorants by name.
+                        b"CharProcs" => PagePart::Named(Drawn::Content),
+                        b"Colorants" => PagePart::Named(Drawn::Part),
+                        // An image's masks, and a graphics state's soft mask with its form.
+                        b"SMask" | b"Mask" | b"G" => PagePart::Drawn(Drawn::Content),
+                        _ => PagePart::Drawn(Drawn::Part),
+                    }),
+                };
+                if let Some(next) = next {
+                    inside.push((value, next));
+                }
+            }
+        }
+        fits
+    };
+    for (root, part) in roots {
+        parts_in(root, part, &mut todo);
+    }
+    let mut seen: std::collections::HashSet<(u32, PagePart)> = skip.into_iter().map(|num| (num, PagePart::Node)).collect();
+    let mut found = DrawnObjects::default();
+    while let Some((r, part)) = todo.pop() {
+        if !seen.insert((r.num, part)) {
+            continue;
+        }
+        let object = doc.get(ObjRef::new(r.num, doc.generation(r.num)));
+        let fits = parts_in(&object, part, &mut todo);
+        if fits {
+            found.shown.insert(r.num);
+        }
+        let content = match (&*object, part) {
+            (_, PagePart::Annots | PagePart::Annot) | (Object::Dict(_), PagePart::Node) => true,
+            (Object::Stream(s), _) => !fits || matches!(part, PagePart::Drawn(Drawn::Content) | PagePart::Named(Drawn::Content)) || paints(&s.dict),
+            _ => false,
+        };
+        if content {
+            found.content.insert(r.num);
+        }
+    }
+    found
+}
+
+/// Drop what still names the hidden template pages `hidden` found (and their annotations) once
+/// their trees are gone (#7919): the structure tree's object references to their annotations,
+/// named destinations that open them, and a bookmark's, link's or the document's destination or
+/// GoTo action that goes to them. Then refuse if a full save would still write one of them, naming
+/// the object that keeps it (a structure element's `/Pg`, say): the template and what it holds
+/// would stay in the file. It also refuses if any object of `went_with` (what [`remove_counted`]
+/// found the trees held, before they went) is still in the file and not shown by the visible pages
+/// ([`drawn_from`]), whatever holds it, a visible page's link included. When a tree was too large
+/// to read whole, the pages it held past the cut are unknown: every page still reachable outside
+/// the page tree ([`stray_pages`]) is cleaned as one too.
+fn drop_template_references(doc: &mut Document, hidden: &HiddenPages, went_with: &std::collections::HashSet<u32>) -> Result<(), RedactError> {
+    let mut pages = hidden.refs.clone();
+    if hidden.incomplete {
+        pages.extend(stray_pages(doc)?);
+    }
+    let pages = &pages;
+    let mut doomed = pages.clone();
+    doomed.extend(hidden.annots.iter().copied());
+    // Each page is read once, and an `/Annots` array the pages share once in all.
+    let mut arrays = std::collections::HashSet::new();
+    for p in pages {
+        if let Some(page) = doc.get(*p).as_dict() {
+            annot_refs_into(doc, page, &mut arrays, &mut doomed);
+        }
+    }
+    if doomed.is_empty() && went_with.is_empty() {
+        return Ok(());
+    }
+    crate::tags::drop_object_refs(doc, &doomed)?;
+    let nums: std::collections::HashSet<u32> = pages.iter().map(|r| r.num).collect();
+    if !nums.is_empty() {
+        let gone = drop_named_destinations_to(doc, &nums)?;
+        let reachable = pdfcraft_cos::reachable_objects(doc)?;
+        let mut order: Vec<u32> = reachable.into_iter().collect();
+        order.sort_unstable();
+        for &num in &order {
+            let r = ObjRef::new(num, doc.generation(num));
+            // A dictionary written in place (a link in a page's `/Annots`, say) is cleaned where it is.
+            let mut object = match &*doc.get(r) {
+                o @ (Object::Dict(_) | Object::Array(_)) => o.clone(),
+                _ => continue,
+            };
+            if drop_destinations_in(doc, &mut object, &nums, &gone, 0)? {
+                doc.set_existing(r, object)?;
+            }
+        }
+    }
+    let reachable = pdfcraft_cos::reachable_objects(doc)?;
+    let mut kept: std::collections::HashSet<u32> = doomed.iter().map(|r| r.num).filter(|n| reachable.contains(n)).collect();
+    if went_with.iter().any(|n| reachable.contains(n)) {
+        // What the visible pages show (a font a template shares with one, say) stays; what they
+        // only point at (a link's destination, say) doesn't count as shown.
+        let cat = catalog(doc).map(|(_, cat)| cat).unwrap_or_default();
+        let shown = drawn_from(doc, cat.get(b"Pages").map(|pages| (pages, PagePart::Node)), []).shown;
+        kept.extend(went_with.iter().filter(|n| reachable.contains(n) && !shown.contains(n)));
+    }
+    if kept.is_empty() {
+        return Ok(());
+    }
+    let mut order: Vec<u32> = reachable.into_iter().filter(|n| !kept.contains(n)).collect();
+    order.sort_unstable();
+    let held = order.into_iter().find_map(|by| names_any(&doc.get(ObjRef::new(by, doc.generation(by))), &kept, 0).map(|t| (t, Some(by))));
+    let (template, by) = held.unwrap_or_else(|| {
+        let first_page = kept.iter().copied().filter(|n| nums.contains(n)).min();
+        (first_page.or_else(|| kept.iter().copied().min()).unwrap_or_default(), None)
+    });
+    Err(RedactError::TemplateKept { template, by })
+}
+
+/// Pages outside the page tree that a full save would still write: each reachable dictionary not
+/// in the tree whose `/Type` is `/Page` or `/Template`, or that has a `/MediaBox` and `/Contents`.
+fn stray_pages(doc: &Document) -> Result<Vec<ObjRef>, RedactError> {
+    let tree: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
+    let mut found = Vec::new();
+    for num in pdfcraft_cos::reachable_objects(doc)? {
+        let r = ObjRef::new(num, doc.generation(num));
+        let held = doc.get(r);
+        let Some(d) = held.as_dict() else { continue };
+        let page_like = matches!(d.name(b"Type"), Some(b"Page" | b"Template")) || d.get(b"MediaBox").is_some() && d.get(b"Contents").is_some();
+        if page_like && !tree.contains(&r) {
+            found.push(r);
+        }
+    }
+    Ok(found)
+}
+
+/// The named destinations [`drop_named_destinations_to`] removed, by how a reference spells them.
+/// A string is looked up in the catalog's `/Names /Dests` tree and a name in its legacy `/Dests`
+/// (ISO 32000-2 §12.3.2.4), and in the other when the first doesn't define it, as readers do: a
+/// spelling the first of its two still defines isn't gone.
+#[derive(Default)]
+struct GoneNames {
+    strings: std::collections::HashSet<Vec<u8>>,
+    names: std::collections::HashSet<Vec<u8>>,
+}
+
+/// Removes, from `object` and the dictionaries and arrays it holds in place, each `/Dest`,
+/// `/OpenAction` or GoTo `/A` that goes to one of the pages numbered `pages`, itself or by one of
+/// the names in `gone`. Whether anything changed. Nesting past the parser's own limit is an error.
+fn drop_destinations_in(
+    doc: &Document,
+    object: &mut Object,
+    pages: &std::collections::HashSet<u32>,
+    gone: &GoneNames,
+    depth: usize,
+) -> Result<bool, RedactError> {
+    if depth > 256 {
+        return Err(RedactError::TooDeep);
+    }
+    let mut changed = false;
+    match object {
+        Object::Array(items) => {
+            for item in items {
+                changed |= drop_destinations_in(doc, item, pages, gone, depth + 1)?;
+            }
+        }
+        Object::Dict(d) => {
+            let goes_there = |dest: &Object| match &*doc.resolve(dest) {
+                Object::String(s) => gone.strings.contains(&s.bytes),
+                Object::Name(n) => gone.names.contains(n),
+                dest => goes_to(doc, dest, pages),
+            };
+            for key in [&b"Dest"[..], b"A", b"OpenAction"] {
+                let Some(value) = d.get(key).map(|v| doc.resolve(v)) else { continue };
+                let goes = match value.as_dict() {
+                    Some(action) => action.name(b"S") == Some(b"GoTo") && action.get(b"D").is_some_and(goes_there),
+                    None => key != b"A" && goes_there(&value),
+                };
+                if goes {
+                    d.remove(key);
+                    changed = true;
+                }
+            }
+            let keys: Vec<Vec<u8>> = d.iter().map(|(k, _)| k.clone()).collect();
+            for key in keys {
+                if let Some(value) = d.get_mut(&key)
+                    && matches!(value, Object::Dict(_) | Object::Array(_))
+                {
+                    changed |= drop_destinations_in(doc, value, pages, gone, depth + 1)?;
+                }
+            }
+        }
+        _ => {}
+    }
+    Ok(changed)
+}
+
+/// Whether destination `dest` (an array, a dictionary whose `/D` is one, or held by reference)
+/// opens one of the pages numbered `pages`.
+fn goes_to(doc: &Document, dest: &Object, pages: &std::collections::HashSet<u32>) -> bool {
+    let dest = doc.resolve(dest);
+    let array = match dest.as_dict() {
+        Some(d) => d.get(b"D").map(|d| doc.resolve(d)),
+        None => Some(dest),
+    };
+    array.and_then(|a| a.as_array().and_then(|a| a.first()).and_then(Object::as_ref)).is_some_and(|r| pages.contains(&r.num))
+}
+
+/// Remove the named destinations that open one of the pages numbered `pages`: entries of the
+/// catalog's legacy `/Dests` dictionary, and of its `/Names /Dests` tree, which becomes one leaf
+/// with the rest in the tree's order. A tree too large to read whole is left as it is: the check
+/// after the cleanup refuses if it still reaches a template. Returns the names that went, for what
+/// refers to them by name.
+fn drop_named_destinations_to(doc: &mut Document, pages: &std::collections::HashSet<u32>) -> Result<GoneNames, RedactError> {
+    let Some((root, mut cat)) = catalog(doc) else { return Ok(GoneNames::default()) };
+    let mut cat_changed = false;
+    let mut legacy_gone = Vec::new();
+    let (mut tree_gone, mut tree_kept, mut tree_cut) = (Vec::new(), std::collections::HashSet::new(), false);
+    match cat.get(b"Dests").cloned() {
+        Some(Object::Ref(r)) => {
+            if let Some(mut d) = doc.get(r).as_dict().cloned() {
+                legacy_gone = drop_entries_to(doc, &mut d, pages);
+                if !legacy_gone.is_empty() {
+                    doc.set_existing(r, Object::Dict(d))?;
+                }
+            }
+        }
+        Some(Object::Dict(mut d)) => {
+            legacy_gone = drop_entries_to(doc, &mut d, pages);
+            if !legacy_gone.is_empty() {
+                cat.set(b"Dests".to_vec(), Object::Dict(d));
+                cat_changed = true;
+            }
+        }
+        _ => {}
+    }
+    let names_ref = cat.get(b"Names").and_then(Object::as_ref);
+    if let Some(mut names) = sub(doc, &cat, b"Names")
+        && let Some(tree) = sub(doc, &names, b"Dests")
+    {
+        let mut kept = Vec::new();
+        tree_cut = name_tree_values(doc, &tree, &mut |k, v| {
+            let name = doc.resolve(k).as_string().map(|s| s.bytes.clone()).unwrap_or_default();
+            if goes_to(doc, v, pages) {
+                tree_gone.push(name);
+            } else {
+                tree_kept.insert(name);
+                kept.extend([k.clone(), v.clone()]);
+            }
+        });
+        if tree_cut {
+            tree_gone.clear();
+        }
+        if !tree_gone.is_empty() {
+            names.set(b"Dests".to_vec(), Object::Dict([(b"Names".to_vec(), Object::Array(kept))].into_iter().collect()));
+            match names_ref {
+                Some(r) => doc.set_existing(r, Object::Dict(names))?,
+                None => {
+                    cat.set(b"Names".to_vec(), Object::Dict(names));
+                    cat_changed = true;
+                }
+            }
+        }
+    }
+    let legacy_kept = sub(doc, &cat, b"Dests").unwrap_or_default();
+    if cat_changed {
+        doc.set_existing(root, Object::Dict(cat))?;
+    }
+    let in_either = || tree_gone.iter().chain(&legacy_gone).cloned();
+    Ok(GoneNames {
+        // A tree cut short may still define any of them.
+        strings: in_either().filter(|name| !tree_cut && !tree_kept.contains(name)).collect(),
+        names: in_either().filter(|name| !legacy_kept.contains(name)).collect(),
+    })
+}
+
+/// Remove the entries of a legacy `/Dests` dictionary that open one of `pages`: the names that went.
+fn drop_entries_to(doc: &Document, dests: &mut Dict, pages: &std::collections::HashSet<u32>) -> Vec<Vec<u8>> {
+    let gone: Vec<Vec<u8>> = dests.iter().filter(|(_, v)| goes_to(doc, v, pages)).map(|(k, _)| k.to_vec()).collect();
+    for k in &gone {
+        dests.remove(k);
+    }
+    gone
+}
+
+/// The first of `nums` that `o` refers to itself or through what it holds in place.
+fn names_any(o: &Object, nums: &std::collections::HashSet<u32>, depth: usize) -> Option<u32> {
+    if depth > MAX_DIRECT_DEPTH {
+        return None;
+    }
+    match o {
+        Object::Ref(r) => nums.contains(&r.num).then_some(r.num),
+        Object::Array(items) => items.iter().find_map(|item| names_any(item, nums, depth + 1)),
+        Object::Dict(d) => d.iter().find_map(|(_, v)| names_any(v, nums, depth + 1)),
+        Object::Stream(s) => s.dict.iter().find_map(|(_, v)| names_any(v, nums, depth + 1)),
+        _ => None,
+    }
+}
+
+/// The `/Names` tree at `key` (`/Pages` or `/Templates`) with only the entries that name a page the
+/// page tree holds, as one leaf in the tree's order: what the tree becomes once the pages it names
+/// off the page tree are removed. `None` when no such entry is left, or when the tree is too large
+/// to read whole (it is then removed as a whole, rather than kept with hidden pages beyond what was
+/// read).
+fn visible_named_pages(doc: &Document, names: &Dict, key: &[u8]) -> Option<Dict> {
+    let tree = sub(doc, names, key)?;
+    let pages: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj).collect();
+    let mut kept = Vec::new();
+    let cut = name_tree_values(doc, &tree, &mut |k, v| {
+        if v.as_ref().is_some_and(|r| pages.contains(&r)) {
+            kept.extend([k.clone(), v.clone()]);
+        }
+    });
+    if cut || kept.is_empty() {
+        return None;
+    }
+    Some([(b"Names".to_vec(), Object::Array(kept))].into_iter().collect())
+}
+
+/// Takes the hidden pages' entries out of the `/Names` dictionary `names`: `/Templates`, and with
+/// `pages_outside` `/Pages`, each become [`visible_named_pages`], or go when that leaves nothing.
+fn drop_hidden_names(doc: &Document, names: &mut Dict, pages_outside: bool) {
+    for key in [&b"Templates"[..], b"Pages"] {
+        if key == b"Pages" && !pages_outside {
+            continue;
+        }
+        match visible_named_pages(doc, names, key) {
+            Some(kept) => {
+                names.set(key.to_vec(), Object::Dict(kept));
+            }
+            None => {
+                names.remove(key);
+            }
+        }
+    }
 }
 
 /// The most distinct outline items one count reads, over all levels together.
@@ -1009,13 +1713,14 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                 Hidden::Comments => annots().iter().filter(|a| is_comment(a.name(b"Subtype").unwrap_or(b""))).count(),
                 Hidden::FormFields => {
                     let n = pdfcraft_forms::fields(doc).len();
-                    if n > 0 {
+                    let form = if n > 0 {
                         n
                     } else if cat.contains(b"AcroForm") {
                         1
                     } else {
                         0
-                    }
+                    };
+                    form + hidden_templates(doc).0
                 }
                 Hidden::HiddenText => content_pass(&mut doc2, true, false, false).map(|(n, _)| n).unwrap_or(0),
                 Hidden::HiddenLayers => {
@@ -1261,8 +1966,22 @@ pub(crate) fn remove_counted(
         crate::tags::drop_object_refs(doc, &gone)?;
     }
     let off = hidden_layers(doc);
+    let hidden = if which.contains(&Hidden::FormFields) { hidden_pages(doc, true) } else { HiddenPages::default() };
+    let pages_outside = hidden.outside;
     let mut cat = doc.get(root).as_dict().cloned().unwrap_or_default();
     let mut names = sub(doc, &cat, b"Names");
+    // What the hidden pages hold is read now, before their trees go, so the check after the cleanup
+    // can find any of it left: the text and pictures they draw, and when a tree was cut short, which
+    // may leave pages of any shape past the cut, everything the trees reach.
+    let mut went_with = std::collections::HashSet::new();
+    if let Some(n) = names.as_ref().filter(|_| hidden.count > 0) {
+        let trees = || [n.get(b"Templates"), n.get(b"Pages")].into_iter().flatten();
+        let visible = pdfcraft_model::pages(doc).into_iter().map(|p| p.obj.num);
+        went_with = drawn_from(doc, trees().map(|tree| (tree, PagePart::NameTree)), visible).content;
+        if hidden.incomplete {
+            went_with.extend(reachable_from(doc, trees()));
+        }
+    }
     for &h in which {
         match h {
             Hidden::Metadata => {
@@ -1318,6 +2037,12 @@ pub(crate) fn remove_counted(
             }
             Hidden::FormFields => {
                 cat.remove(b"AcroForm");
+                // Page templates go with the form: nothing above flattened or cleaned them, and
+                // their fields' values (a Password field's included) stay on them (#7919). The
+                // trees lose only the names of hidden pages: visible ones keep theirs.
+                if let Some(n) = names.as_mut() {
+                    drop_hidden_names(doc, n, pages_outside);
+                }
             }
             Hidden::PrivateData => {
                 for page in page_thumbnails(doc) {
@@ -1360,6 +2085,9 @@ pub(crate) fn remove_counted(
     // Images taken off their page (Delete Image, Replace Image) are still listed in its
     // resources: the full rewrite would keep them. Unlinking them is a removal of its own.
     let unlinked = crate::interp::unlink_undrawn(doc)?;
+    // The template pages are off the form's trees now, and what the chosen categories take has
+    // gone, with any reference it held to a template: nothing that stays may keep one.
+    drop_template_references(doc, &hidden, &went_with)?;
     if done.is_empty() && unlinked == 0 {
         return Err(RedactError::NothingToApply);
     }

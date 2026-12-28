@@ -89,6 +89,19 @@ pub enum RedactError {
     Pattern { page: usize, reason: PatternProblem },
     #[error("{0}")]
     Undrawable(String),
+    /// The document keeps pages out of the page tree as page templates (`/Names /Templates`, or
+    /// `/Names /Pages` naming a page the tree doesn't hold). Redaction reaches only the page
+    /// tree, so text a mark removes could stay on a template and in the saved file (#7919).
+    #[error(
+        "the document has {0} page template(s) kept off its pages, which redaction can't reach, so what the marks remove could stay in the file on them; nothing was changed. Remove hidden information (Form fields) removes them, unless something else in the file still refers to them, which it then names; after that, apply again"
+    )]
+    HiddenTemplates(usize),
+    /// Removing form fields took a page template off the form's trees, but object `by` (the
+    /// trailer when `None`) still refers to it or to one of its annotations, through a reference
+    /// that isn't cleaned (a structure element's `/Pg`, say), so a full save would keep the template
+    /// and what it holds (#7919).
+    #[error("{}", template_kept_text(*template, *by))]
+    TemplateKept { template: u32, by: Option<u32> },
     #[error(
         "page {0} has vertical-writing text, and PdfCraft cannot tell whether that text lies under a redaction mark or off the page yet, so the operation was refused"
     )]
@@ -154,6 +167,14 @@ pub enum RedactError {
     Form(#[from] pdfcraft_forms::FormError),
     #[error(transparent)]
     Cos(#[from] pdfcraft_cos::CosError),
+}
+
+/// [`RedactError::TemplateKept`]'s text, which says what keeps the template.
+fn template_kept_text(template: u32, by: Option<u32>) -> String {
+    let holder = by.map_or_else(|| "the document trailer".to_string(), |by| format!("object {by}"));
+    format!(
+        "a page template or something on it (object {template}) is still referred to by {holder}, which removing form fields doesn't clean (a structure element that names the template's page, for example), so a saved file would keep the template and what it holds; nothing was removed"
+    )
 }
 
 /// What a `DecodeBudget` said when it refused: a filter's message as it stands, another error as
@@ -316,7 +337,23 @@ fn color(doc: &Document, d: &Dict, key: &[u8]) -> Option<Rgb> {
 }
 
 pub(crate) fn annots_of(doc: &Document, page: &Dict) -> Vec<Object> {
-    page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default()
+    let annots = page.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
+    #[cfg(test)]
+    ANNOT_ENTRIES_READ.with(|n| n.set(n.get() + annots.len()));
+    annots
+}
+
+#[cfg(test)]
+thread_local! {
+    /// Entries of `/Annots` arrays read on this thread, by [`annots_of`] and the page-template
+    /// walk, for tests to count the work.
+    pub(crate) static ANNOT_ENTRIES_READ: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
+}
+
+/// How many `/Annots` entries this thread has read, for tests to count the work.
+#[cfg(test)]
+pub(crate) fn annot_entries_read() -> usize {
+    ANNOT_ENTRIES_READ.with(std::cell::Cell::get)
 }
 
 /// An annotation's `/Subtype`, resolved: it may be an indirect reference (ISO 32000-2 §7.3.10),
@@ -631,6 +668,12 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
             "{}; change or clear that mark's overlay text, then apply again (nothing was redacted)",
             pdfcraft_fonts::undrawable_message(&format!("the overlay text of a redaction mark on page {}", m.page + 1), c)
         )));
+    }
+    // Pages kept off the page tree are not redacted below, yet a full save writes them: one can
+    // repeat what a mark removes, or share the content stream a marked page had.
+    let templates = sanitize::hidden_templates(doc).0;
+    if templates > 0 {
+        return Err(RedactError::HiddenTemplates(templates));
     }
     let kept_before = globals::kept(doc)?;
     let mut report = Report { marks: chosen.len(), ..Report::default() };
