@@ -112,7 +112,7 @@ impl Layouter<'_> {
                         // A list's labels are made once, not for each span that embeds it.
                         src.first_labelled(max, &self.label_cache).unwrap_or_else(|| text::prefix(&src.value, max).to_string())
                     } else {
-                        let shown = src.shown(src.data_value(self.data, &at));
+                        let shown = src.shown_at(self.data, &at, self.overrides);
                         match &src.labels {
                             Some(labels) => labels.display(&shown, max),
                             None => text::prefix(&shown, max).to_string(),

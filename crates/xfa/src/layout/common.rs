@@ -3,11 +3,13 @@ use std::cell::{Cell, RefCell};
 use super::items::{Action, BorderShape, Item, Rounded, Widget, WidgetBorder};
 use super::{DataNode, DataPath, HashMap, HashSet, Layout, MAX_DEPTH, Node, Rect, Script, Template, Ui, data_path, date_letters, iso_to_pattern};
 use crate::data::{canonical_to_pattern, data_date_letters, data_to_iso, fields_with_ids, is_time_field, time_letters};
+use crate::script::Overrides;
 
 /// The value of each field with an `id`, for the rich text that embeds it (floating fields,
 /// XFA 3.3 pp. 221–222, p. 1222), with its data path and its template default: the data's value
-/// as the field shows it (a multi-select list's picks on separate lines), else the default.
-pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> HashMap<String, EmbedSource<'t>> {
+/// as the field shows it (a multi-select list's picks on separate lines), else the default, or
+/// nothing where a script cleared it.
+pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>, ov: Option<&Overrides>) -> HashMap<String, EmbedSource<'t>> {
     let mut out = HashMap::new();
     for (id, som, f) in fields_with_ids(tpl) {
         let path = data_path(tpl, &som);
@@ -26,7 +28,7 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
         let mut src =
             EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
-        src.value = src.shown(src.data_value(data, &src.path));
+        src.value = src.shown_at(data, &src.path, ov);
         out.insert(id.to_string(), src);
     }
     out
@@ -181,6 +183,14 @@ impl EmbedSource<'_> {
             at += line.len();
         }
         all.get(start?..end).map(str::to_string)
+    }
+
+    /// What the field shows for the data at `path`: nothing where a script cleared it.
+    pub(super) fn shown_at(&self, data: Option<&DataNode>, path: &DataPath, ov: Option<&Overrides>) -> String {
+        match self.data_value(data, path) {
+            None if ov.is_some_and(|ov| ov.cleared.contains(path)) => String::new(),
+            value => self.shown(value),
+        }
     }
 
     /// What the field shows for the data's value `data` (the default without one).
