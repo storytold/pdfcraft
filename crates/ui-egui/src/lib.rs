@@ -216,6 +216,8 @@ struct PendingOpen {
     reopen: bool,
     /// Optional tab group and originating pane to join once the opened tab is created ("New tab in group").
     target_group: Option<last_session::OpenGroup>,
+    /// A clean tab to close once this open puts its document in front (next PDF in folder).
+    replace_clean: Option<DocId>,
 }
 
 /// A named destination being looked up in a document.
@@ -571,6 +573,8 @@ pub struct PdfCraftApp {
     pub pinned: folders_ui::PinnedFolders,
     /// The pinned folders being listed off the UI thread.
     pub(crate) pinned_jobs: Queue<(), Vec<folders_ui::FolderListing>>,
+    /// Folder scans behind File ▸ Open next / previous PDF in folder.
+    pub(crate) folder_step_jobs: Queue<(), state::FolderStepDone>,
     /// The recent files restored from settings, checked off the UI thread (#5682).
     recent_check: persist::recent_check::RecentCheck,
     /// Tools pinned to Home, in user-defined order.

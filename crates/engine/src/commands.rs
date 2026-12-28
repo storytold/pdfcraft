@@ -191,6 +191,9 @@ pub const COMMANDS: &[CommandSpec] = &[
     c("view.hand_tool", "Hand", None, Some(Shortcut { command: false, shift: false, mac_ctrl: false, key: "H" }), Document, "hand"),
     c("file.open", "Open…", FILE, Some(Shortcut::cmd("O")), Nothing, "folder_open"),
     c("file.open_recent", "Open Recent", FILE, None, Nothing, "clock"),
+    // Ctrl+Shift+←/→ extends a selection in a text field, so a focused field keeps the shortcut.
+    ct("file.open_next_in_folder", "Open next PDF in folder", FILE, Some(Shortcut::cmd_shift("→")), Document, "chevron_right"),
+    ct("file.open_previous_in_folder", "Open previous PDF in folder", FILE, Some(Shortcut::cmd_shift("←")), Document, "chevron_left"),
     // Shown at the foot of File ▸ Open Recent and on Home, not as its own File menu item.
     c("file.clear_recent", "Clear Recent Files", None, None, Nothing, "trash-2"),
     c("file.pin_folder", "Pin folder to Home…", FILE, None, Nothing, "folder-plus"),
@@ -591,6 +594,15 @@ mod tests {
         assert_eq!(s.label(false), "Ctrl+Shift+S");
         assert_eq!(command("view.read_mode").unwrap().shortcut.unwrap().label(true), "⌃⌘H");
         assert_eq!(command("comment.list").unwrap().shortcut_for(false).unwrap().label(false), "Ctrl+M");
+        let next = command("file.open_next_in_folder").unwrap();
+        assert_eq!(next.shortcut_for(false), Some(Shortcut::cmd_shift("→")));
+        assert_eq!(next.shortcut.unwrap().label(false), "Ctrl+Shift+→");
+        assert_eq!(next.shortcut.unwrap().label(true), "⇧⌘→");
+        assert!(!next.in_text, "a text field keeps Ctrl+Shift+→ to extend its selection");
+        let previous = command("file.open_previous_in_folder").unwrap();
+        assert_eq!(previous.shortcut_for(false), Some(Shortcut::cmd_shift("←")));
+        assert_eq!(previous.shortcut.unwrap().label(false), "Ctrl+Shift+←");
+        assert!(!previous.in_text, "a text field keeps Ctrl+Shift+← to extend its selection");
         assert_eq!(Shortcut::cmd("+").label(false), "Ctrl++");
         assert_eq!(Shortcut::cmd_shift("−").label(true), "⇧⌘−");
         assert_eq!(Shortcut::cmd_shift("−").label(false), "Ctrl+Shift+−");
@@ -613,8 +625,14 @@ mod tests {
         let save = command("file.save").unwrap();
         assert!(!is_enabled(save, &s, None));
         assert!(is_enabled(command("file.open").unwrap(), &s, None));
+        let next = command("file.open_next_in_folder").unwrap();
+        let previous = command("file.open_previous_in_folder").unwrap();
+        assert!(!is_enabled(next, &s, None));
+        assert!(!is_enabled(previous, &s, None));
         let id = s.open("a.pdf", None, std::sync::Arc::new(crate::tests::fixture(2)), None).unwrap();
         assert!(is_enabled(save, &s, Some(id)));
+        assert!(is_enabled(next, &s, Some(id)));
+        assert!(is_enabled(previous, &s, Some(id)));
         assert!(!is_enabled(undo, &s, Some(id)));
         s.apply(id, crate::Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
         assert!(is_enabled(undo, &s, Some(id)));

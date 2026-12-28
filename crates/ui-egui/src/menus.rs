@@ -102,6 +102,8 @@ const SEP: &str = "---";
 const FILE: &[&str] = &[
     "file.open",
     "file.open_recent",
+    "file.open_next_in_folder",
+    "file.open_previous_in_folder",
     "file.pin_folder",
     SEP,
     "file.save",
@@ -706,7 +708,7 @@ mod tests {
         assert_eq!(
             sections(file),
             [
-                vec!["file.open", recent.as_str(), "file.pin_folder", ">Create"],
+                vec!["file.open", recent.as_str(), "file.open_next_in_folder", "file.open_previous_in_folder", "file.pin_folder", ">Create"],
                 vec!["file.save", "file.save_as"],
                 vec!["optimize.reduce", "optimize.advanced", ">Export"],
                 vec![">Protect"],

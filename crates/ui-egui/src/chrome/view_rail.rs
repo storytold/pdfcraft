@@ -104,6 +104,9 @@ fn controls(app: &mut PdfCraftApp, ui: &mut Ui, top: bool) {
     IconButton::command(IconId::new("chevron_right"), "view.next_view").show(ui);
     IconButton::command(IconId::new("chevron_up"), "view.previous_page").show(ui);
     IconButton::command(IconId::new("chevron_down"), "view.next_page").show(ui);
+    // The PDFs beside the open document (#4267): double chevrons set them apart from view history.
+    IconButton::command(IconId::new("chevrons_left"), "file.open_previous_in_folder").show(ui);
+    IconButton::command(IconId::new("chevrons_right"), "file.open_next_in_folder").show(ui);
 
     // The percent suffix and three digits need the rail's full width, not an icon button's width.
     // In a row the field takes a fixed width, not what is left.

@@ -685,6 +685,18 @@ evidence = ["crates/ui-egui/tests/it/ui.rs::dropping_a_pdf_on_the_window_opens_i
 notes = "desktop: the dropped file opens in a tab (by path, or its bytes); web: read asynchronously; a drop with a filesystem path matching an open document focuses that tab (#1620); pathless bytes have nothing to match and open another tab"
 
 [[feature]]
+id = "core.open-next-in-folder"
+title = "Open the next or previous PDF in the same folder"
+area = "A"
+tier = "P1"
+milestone = "M3"
+status = "shipped"
+commands = ["file.open_next_in_folder", "file.open_previous_in_folder"]
+tools = ["doc_open_next_in_folder", "doc_open_previous_in_folder"]
+evidence = ["crates/engine/src/folder_nav.rs::the_next_and_previous_pdfs_follow_natural_order", "crates/engine/src/folder_nav.rs::only_visible_pdf_files_count_in_any_case", "crates/engine/src/folder_nav.rs::windows_hidden_and_system_attributes_are_skipped", "crates/automation/tests/it/automation.rs::folder_navigation_opens_neighbors_in_natural_order_and_reports_ends", "crates/ui-egui/tests/it/folder_nav.rs::next_and_previous_replace_a_clean_tab_in_natural_order", "crates/ui-egui/tests/it/folder_nav.rs::dirty_tab_stays_open_and_the_neighbor_opens_in_a_new_tab", "crates/ui-egui/tests/it/folder_nav.rs::windows_shortcuts_step_through_the_folder", "crates/ui-egui/tests/it/folder_nav.rs::view_rail_buttons_step_through_the_folder", "crates/ui-egui/tests/it/folder_nav.rs::an_unsaved_document_is_told_it_has_no_folder"]
+notes = "Desktop (File ▸ Open next / previous PDF in folder, Ctrl+Shift+→ / Ctrl+Shift+← on Windows and Linux, and the view rail's double-chevron buttons): steps through the visible regular PDF files in the open document's folder in natural, case-insensitive order (scan2.pdf before scan10.pdf), skipping dotfiles, subfolders, non-PDFs and Windows hidden/system files, up to 10,000 folder entries. A clean source tab is replaced by the neighbor; a tab with unsaved work stays and the neighbor opens in a new tab. The first and last PDF, a document not saved in a folder, an unreadable folder and a folder above the scan limit say so. No wrap-around. Weights: the folder is read on a background job, one scan at a time; the web build disables the commands. Headless tools doc_open_next_in_folder / doc_open_previous_in_folder open the neighbor as a new document and report the ends with opened: false. Not supported: the web build."
+
+[[feature]]
 id = "core.recent-files"
 title = "Local recent-files list"
 area = "A"

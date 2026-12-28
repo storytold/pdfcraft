@@ -50,6 +50,7 @@ impl PdfCraftApp {
             then: None,
             priority: craft::host::queue::Priority::NEAR,
             target_group: None,
+            replace_clean: None,
         });
     }
 

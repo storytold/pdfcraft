@@ -321,6 +321,17 @@ pub struct PasswordPrompt {
     pub(crate) attachment: bool,
 }
 
+/// A folder scan started by File ▸ Open next / previous PDF in folder, waiting on the UI thread.
+pub(crate) struct FolderStepDone {
+    /// The step was toward the next PDF (else the previous one).
+    pub(crate) forward: bool,
+    /// The document the keypress stepped from.
+    pub(crate) source: DocId,
+    /// The source tab to close once the neighbor opens, when it had no unsaved work when asked.
+    pub(crate) replace_clean: Option<DocId>,
+    pub(crate) result: Result<Option<std::path::PathBuf>, pdfcraft_engine::FolderError>,
+}
+
 #[cfg(not(target_arch = "wasm32"))]
 pub(crate) struct OpenRequest {
     pub(crate) name: String,
@@ -337,6 +348,8 @@ pub(crate) struct OpenRequest {
     pub(crate) priority: craft::host::queue::Priority,
     /// Optional tab group and originating pane to join once opened ("New tab in group").
     pub(crate) target_group: Option<crate::last_session::OpenGroup>,
+    /// A clean tab to close once this open puts its document in front (next PDF in folder).
+    pub(crate) replace_clean: Option<DocId>,
 }
 
 /// Asks for the permissions password of an open document whose security restricts it, which

@@ -28,6 +28,7 @@ mod clipboard;
 mod commands;
 mod control;
 mod files;
+mod folder_nav;
 mod frame;
 mod input;
 mod keys;
@@ -260,6 +261,7 @@ impl PdfCraftApp {
             #[cfg(not(target_arch = "wasm32"))]
             pending_destinations: Vec::new(),
             pinned_jobs: queue(&host, &wake, "pdfcraft-pinned-folders"),
+            folder_step_jobs: queue(&host, &wake, "pdfcraft-folder-step"),
             recent_check: persist::recent_check::RecentCheck::new(queue(&host, &wake, "pdfcraft-recent-check")),
             text_copies: queue(&host, &wake, "pdfcraft-copy-text"),
             text_copies_inline: cfg!(target_arch = "wasm32"),
@@ -884,6 +886,7 @@ impl PdfCraftApp {
         #[cfg(not(target_arch = "wasm32"))]
         {
             self.poll_pending_opens(ctx);
+            self.poll_folder_step();
             self.poll_pending_destinations();
         }
         self.check_restored_recent();
