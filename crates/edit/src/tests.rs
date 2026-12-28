@@ -12949,6 +12949,23 @@ fn formatting_visual_order_indic_text_is_refused() {
     assert!(text::rewrite_block(&mut doc, 0, 0, Some("\u{0926}\u{093F}\u{0928}"), &style).is_err());
 }
 
+/// A paragraph in a font drawn in visual order, rewritten with a conjunct, is measured by the glyphs
+/// it is drawn with, three for the five characters of क्षमा, and keeps its whole text (#2509).
+#[test]
+fn a_rewritten_visual_order_paragraph_is_measured_by_its_conjunct_glyphs() {
+    let mut doc = shaped_indic_page("ABCDEF+NotoSansDevanagari-Regular", "BT /F1 12 Tf 40 500 Td (BFGEA) Tj ET");
+    let typed = "\u{0915}\u{094D}\u{0937}\u{092E}\u{093E}";
+    let style = text::BlockStyle { width: Some(300.0), align: Some(added::Align::Right), ..Default::default() };
+    assert_eq!(text::rewrite_block(&mut doc, 0, 0, Some(typed), &style).unwrap().substituted, None);
+    let content = String::from_utf8_lossy(&page_content_bytes(&doc, 0)).into_owned();
+    assert!(content.contains("(KIE)"), "{content}");
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap();
+    assert_eq!(lines.len(), 1, "{content}");
+    assert_eq!(lines[0].text, typed, "{content}");
+    // Right-aligned in 40..340: three glyphs of 500/1000 at 12 pt are 18 pt wide.
+    assert!((lines[0].rect[0] - 322.0).abs() < 0.1 && (lines[0].rect[2] - 340.0).abs() < 0.1, "{:?} {content}", lines[0].rect);
+}
+
 /// A paragraph in a font drawn in visual order whose lines differ in colour is refused, not
 /// written back in its first line's colour (#2509).
 #[test]
