@@ -1064,3 +1064,21 @@ fn restoring_proportions_applies_to_every_selected_picture() {
     h.run_steps(4);
     assert!(picture_sides(&h).iter().all(|(w, h)| (w / h - 2.0).abs() > 0.1), "one undo step brings both stretches back");
 }
+
+#[test]
+fn the_context_menu_copies_the_objects_selected_together() {
+    let (mut h, _copies) = harness_copying(false, false);
+    keys(&mut h, Modifiers::COMMAND, Key::A);
+    let p = at(&h, 55.0, 70.0);
+    h.hover_at(p);
+    h.run_steps(1);
+    for pressed in [true, false] {
+        h.event(egui::Event::PointerButton { pos: p, button: egui::PointerButton::Secondary, pressed, modifiers: Modifiers::NONE });
+        h.run_steps(1);
+    }
+    h.run_steps(2);
+    assert!(h.state().object_clipboard.is_none());
+    h.get_by_label("Copy").click();
+    h.run_steps(4);
+    assert!(h.state().object_clipboard.is_some(), "the selected objects are copied");
+}

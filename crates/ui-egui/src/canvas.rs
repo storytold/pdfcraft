@@ -2725,7 +2725,9 @@ fn apply_frame_requests(app: &mut PdfCraftApp, ctx: &egui::Context, index: usize
     }
     match page_action {
         Some(PageMenuAction::Copy) => {
-            if let Some(sel) = app.views[index].session.image_selection.clone() {
+            if app.quick_tool == QuickTool::EditText && app.views[index].session.objects.count() > 0 {
+                app.copy_objects(ctx, index, false);
+            } else if let Some(sel) = app.views[index].session.image_selection.clone() {
                 app.copy_page_image(sel.page, sel.index);
             } else if app.views[index].selected_text().is_some() || app.views[index].selection_waits_for_text().is_some() {
                 app.execute(ctx, "edit.copy");
