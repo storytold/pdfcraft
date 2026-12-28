@@ -2076,6 +2076,10 @@ fn cmap_only_sfnt_named(mac: Option<&[(u8, u8)]>, windows: &[(u16, u16)], named:
         post.resize(34, 0);
         tables.push((*b"post", post));
     }
+    synthetic_sfnt(tables)
+}
+
+fn synthetic_sfnt(tables: Vec<([u8; 4], Vec<u8>)>) -> Vec<u8> {
     let mut out = vec![0, 1, 0, 0];
     out.extend_from_slice(&(tables.len() as u16).to_be_bytes());
     out.extend([0; 6]);
@@ -2548,16 +2552,137 @@ fn format4_cmap(entries: &[(u16, u16)]) -> Vec<u8> {
 }
 
 fn sfnt_with_cmaps(subtables: &[(u16, u16, Vec<u8>)]) -> Vec<u8> {
-    let cmap = cmap_table(subtables);
-    let mut out = vec![0, 1, 0, 0];
-    out.extend_from_slice(&1u16.to_be_bytes());
-    out.extend_from_slice(&[0; 6]);
-    out.extend_from_slice(b"cmap");
-    out.extend_from_slice(&0u32.to_be_bytes());
-    out.extend_from_slice(&28u32.to_be_bytes());
-    out.extend_from_slice(&(cmap.len() as u32).to_be_bytes());
-    out.extend(cmap);
-    out
+    synthetic_sfnt(vec![(*b"cmap", cmap_table(subtables))])
+}
+
+/// #10682. Without an encoding character only a Windows Symbol table may supply the raw byte.
+#[test]
+fn simple_glyph_without_a_character_does_not_pick_an_unrelated_letter() {
+    use skrifa::{MetadataProvider as _, raw::TableProvider as _};
+    let lookup = |program: &[u8], nonsymbolic| {
+        let face = skrifa::FontRef::new(program).expect("synthetic sfnt");
+        simple_glyph(&face.charmap(), face.cmap().ok().as_ref(), &Unicode::default(), 65, nonsymbolic).map(|g| g.to_u32())
+    };
+    let mac = mac_format6(&[(65, 1)]);
+    let unicode = format4_cmap(&[(65, 1)]);
+    let mixed = sfnt_with_cmaps(&[(1, 0, mac.clone()), (3, 1, unicode.clone())]);
+    assert_eq!(lookup(&mixed, true), None);
+    assert_eq!(lookup(&mixed, false), Some(1), "a symbolic font can use the byte");
+    let symbol = sfnt_with_cmaps(&[(1, 0, mac), (3, 1, unicode), (3, 0, format4_cmap(&[(0xF041, 7)]))]);
+    assert_eq!(lookup(&symbol, true), Some(7));
+}
+
+fn difference_at_65(name: &str) -> Object {
+    Object::Dict(Dict::from_iter([
+        (b"BaseEncoding".to_vec(), Object::name("WinAnsiEncoding")),
+        (b"Differences".to_vec(), Object::Array(vec![Object::Int(65), Object::name(name)])),
+    ]))
+}
+
+/// #10682. The subset has A, but the encoding asks for é at A's byte.
+#[test]
+fn simple_glyph_differences_do_not_take_the_raw_unicode_glyph() {
+    let encoding = difference_at_65("eacute");
+    for entries in [&[(65, 1)][..], &[(65, 1), (66, 2)]] {
+        let program = sfnt_with_cmaps(&[(3, 1, format4_cmap(entries))]);
+        let plain = simple_with_program(program.clone(), 32, Some(Object::name("WinAnsiEncoding")));
+        assert_eq!(plain.encode("A").as_deref(), Some(b"A".as_slice()));
+        let remapped = simple_with_program(program, 32, Some(encoding.clone()));
+        assert_eq!(remapped.text_of(65).as_deref(), Some("é"));
+        assert_eq!(remapped.encode("é"), None, "a positive width does not supply a missing glyph");
+        assert_eq!(remapped.encode("B").is_some(), entries.len() == 2);
+    }
+}
+
+#[test]
+fn simple_glyph_mac_only_subset_ignores_widths_for_dropped_letters() {
+    let subset = simple_with_program(mac_roman_only_sfnt(&[(65, 1)]), 32, Some(Object::name("WinAnsiEncoding")));
+    assert_eq!(subset.encode("A").as_deref(), Some(b"A".as_slice()));
+    assert_eq!(subset.encode("B"), None);
+}
+
+#[test]
+fn simple_glyph_variation_selectors_alone_do_not_override_widths() {
+    // An empty format 14 subtable describes variants only, not a character-to-glyph map.
+    let variants = vec![0, 14, 0, 0, 0, 10, 0, 0, 0, 0];
+    let cmap = cmap_table(&[(0, 5, variants)]);
+    for program in [synthetic_sfnt(vec![(*b"cmap", cmap.clone())]), with_post_name(cmap, "B")] {
+        let subset = simple_with_program(program, 32, Some(Object::name("WinAnsiEncoding")));
+        assert_eq!(subset.encode("A").as_deref(), Some(b"A".as_slice()));
+    }
+}
+
+/// Synthetic post 2.0: .notdef and a custom name at glyph 1.
+fn with_post_name(cmap: Vec<u8>, name: &str) -> Vec<u8> {
+    let mut post = vec![0, 2, 0, 0];
+    post.resize(32, 0);
+    post.extend([0, 2, 0, 0, 1, 2, u8::try_from(name.len()).expect("short test name")]);
+    post.extend(name.as_bytes());
+    synthetic_sfnt(vec![(*b"cmap", cmap), (*b"post", post)])
+}
+
+/// The renderer can find eacute by its post name after a Unicode lookup misses.
+#[test]
+fn simple_glyph_from_post_keeps_only_the_named_letter() {
+    for name in ["eacute", "eacute.alt", "uni00E9", "u00E9"] {
+        let program = with_post_name(cmap_table(&[(3, 1, format4_cmap(&[(65, 2)]))]), name);
+        let subset = simple_with_program(program.clone(), 32, Some(difference_at_65(name)));
+        assert!(subset.has_glyph(65), "{name} is present by name");
+        assert!(!subset.has_glyph(66), "positive widths do not make B present");
+        let plain = simple_with_program(program, 32, Some(difference_at_65("eacute")));
+        assert_eq!(plain.has_glyph(65), name != "eacute.alt", "eacute.alt is not eacute");
+    }
+}
+
+#[test]
+fn simple_glyph_mac_only_subset_measures_the_retained_letter_without_widths() {
+    // Synthetic two-glyph sfnt. Only A has an advance. No PDF /Widths.
+    let mut head = vec![0; 54];
+    head[18..20].copy_from_slice(&1000u16.to_be_bytes());
+    let mut hhea = vec![0; 36];
+    hhea[35] = 2;
+    let bytes = synthetic_sfnt(vec![
+        (*b"cmap", cmap_table(&[(1, 0, mac_format6(&[(65, 1)]))])),
+        (*b"head", head),
+        (*b"hhea", hhea),
+        (*b"hmtx", vec![0, 0, 0, 0, 2, 0, 0, 0]),
+        (*b"maxp", vec![0, 0, 0x50, 0, 0, 2]),
+    ]);
+    let mut doc = Document::new_empty();
+    let program = doc.add(Object::Stream(Stream::flate(Dict::new(), &bytes)));
+    let descriptor = Dict::from_iter([(b"Flags".to_vec(), Object::Int(32)), (b"FontFile2".to_vec(), Object::Ref(program))]);
+    let f = font(
+        &mut doc,
+        vec![
+            ("Subtype", Object::name("TrueType")),
+            ("BaseFont", Object::name("ABCDEF+Sample")),
+            ("Encoding", Object::name("WinAnsiEncoding")),
+            ("FontDescriptor", Object::Dict(descriptor)),
+        ],
+    );
+    let subset = Metrics::from_dict(&doc, &f);
+    assert!(subset.width(65) > 0.0 && subset.width(66) == 0.0);
+    assert_eq!(subset.encode("A").as_deref(), Some(b"A".as_slice()));
+}
+
+#[test]
+fn simple_glyph_unicode_only_keeps_each_space_at_its_own_code() {
+    for (encoding, second) in [("WinAnsiEncoding", 0xA0), ("MacRomanEncoding", 0xCA)] {
+        let program = sfnt_with_cmaps(&[(3, 1, format4_cmap(&[(0xA0, 1)]))]);
+        let subset = simple_with_program(program, 32, Some(Object::name(encoding)));
+        assert_eq!(subset.encode(" "), Some(vec![second]), "{encoding} keeps only nbspace");
+        let by_name = with_post_name(cmap_table(&[(3, 1, format4_cmap(&[(65, 2)]))]), "space");
+        assert!(!simple_with_program(by_name, 32, Some(Object::name(encoding))).has_glyph(u32::from(second)));
+    }
+}
+
+#[test]
+fn simple_glyph_distinguishes_dot_names_from_notdef() {
+    for name in [".alt", ".notdef"] {
+        let program = with_post_name(cmap_table(&[(3, 1, format4_cmap(&[(66, 2)]))]), name);
+        let subset = simple_with_program(program, 32, Some(difference_at_65(name)));
+        assert_eq!(subset.has_glyph(65), name == ".alt", "{name}");
+    }
 }
 
 /// The bundled Inter program with its Unicode cmap replaced by a Macintosh Roman (1, 0) one.

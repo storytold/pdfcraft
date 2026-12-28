@@ -397,10 +397,10 @@ fn embedded_widths(doc: &Document, font: &Dict, m: &mut Metrics, reads: &mut Rea
         }
         let advances = face.glyph_metrics(Size::unscaled(), LocationRef::default());
         let (charmap, cmap) = (face.charmap(), face.cmap().ok());
-        let remap_mac = nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman);
+        let named = named_glyphs(&face, &m.unicode, nonsymbolic && charmap.has_map() && !charmap.is_symbol());
         m.widths = (0..=255u32)
             .map(|code| {
-                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode, code, remap_mac);
+                let glyph = simple_glyph(&charmap, cmap.as_ref(), &m.unicode, code, nonsymbolic).or_else(|| named(code));
                 // A subset holds only the glyphs it draws: 0 keeps `has_glyph` false for the rest.
                 match glyph {
                     None if m.subset => 0.0,
@@ -432,31 +432,72 @@ fn has_mac_roman(cmap: &skrifa::raw::tables::cmap::Cmap) -> bool {
 /// Prefer the encoding's character in the Unicode cmap. In a non-symbolic font, the
 /// Macintosh Roman subtable takes the character's Mac Roman code, not the PDF byte:
 /// WinAnsi 0xE9 (é) is Mac Roman 0x8E, whereas Mac Roman 0xE9 is È.
-/// `code` itself, also at 0xF000, 0xF100 and 0xF200, is tried last: only in a Windows
-/// Symbol (3, 0) table after a Mac Roman lookup, else in any table.
+/// A non-symbolic font can use the raw byte only in a Windows Symbol (3, 0) table,
+/// even when the encoding has no character or the font has no Mac Roman table.
 fn simple_glyph(
     charmap: &skrifa::charmap::Charmap,
     cmap: Option<&skrifa::raw::tables::cmap::Cmap>,
     unicode: &Unicode,
     code: u32,
-    remap_mac: bool,
+    nonsymbolic: bool,
 ) -> Option<skrifa::GlyphId> {
     let found = |g: Option<skrifa::GlyphId>| g.filter(|g| *g != skrifa::GlyphId::NOTDEF);
-    // WinAnsi 0xA0 and MacRoman 0xCA read as spaces (ISO 32000-1 Annex D.2), but the renderer
-    // looks up `nbspace` in both cmaps. A `/Differences` entry names its own glyph.
-    let character = match unicode.encoding.get(&code).and_then(|t| only_char(t)) {
-        Some(' ') if remap_mac && matches!(code, 0xA0 | 0xCA) && !unicode.differences.contains(&code) => Some('\u{a0}'),
-        other => other,
-    };
+    let character = unicode.glyph_character(code, nonsymbolic);
     if let Some(glyph) = found(character.and_then(|c| charmap.map(c))) {
         return Some(glyph);
     }
     let cmap = cmap?;
     let offsets = [0, 0xF000, 0xF100, 0xF200];
-    if remap_mac && let Some(c) = character {
-        return mac_roman_glyph(cmap, c).or_else(|| offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o)));
+    if nonsymbolic {
+        return character
+            .and_then(|c| mac_roman_glyph(cmap, c))
+            .or_else(|| offsets.into_iter().find_map(|o| raw_glyph_in_symbol_table(cmap, code + o)));
     }
     offsets.into_iter().find_map(|o| found(cmap.map_codepoint(code + o)))
+}
+
+/// A non-symbolic font can draw a glyph by its `post` name when the cmap misses it.
+/// Index names once on the first miss. Without a usable Unicode map keep the
+/// existing width fallback rather than making a partial name list authoritative.
+fn named_glyphs(face: &skrifa::FontRef<'_>, unicode: &Unicode, enabled: bool) -> impl Fn(u32) -> Option<skrifa::GlyphId> {
+    use skrifa::raw::TableProvider as _;
+    let names = std::cell::LazyCell::new(|| {
+        let post = face.post().ok()?;
+        let count = u16::try_from(post.num_names()).ok()?;
+        if count <= 1 {
+            return None;
+        }
+        let custom = post_custom_names(&post);
+        let mut glyphs = HashMap::new();
+        for id in 1..count {
+            if let Some(name) = post_name(&post, &custom, id) {
+                glyphs.insert(name, skrifa::GlyphId::new(u32::from(id)));
+            }
+        }
+        Some(glyphs)
+    });
+    move |code| {
+        if !enabled {
+            return None;
+        }
+        let names = names.as_ref()?;
+        // An explicit name can select a variant. Never use a variant for the base name.
+        if let Some(name) = unicode.differences.get(&code) {
+            if name == ".notdef" {
+                return None;
+            }
+            let stem = name.split_once('.').map(|(stem, _)| stem).filter(|s| !s.is_empty());
+            if let Some(gid) = names.get(name.as_str()).or_else(|| stem.and_then(|s| names.get(s))) {
+                return Some(*gid);
+            }
+        }
+        let cp = u32::from(unicode.glyph_character(code, true)?);
+        let agl = crate::encodings::NAMES.iter().find(|(_, u)| *u == cp);
+        agl.and_then(|(name, _)| names.get(name))
+            .or_else(|| names.get(format!("uni{cp:04X}").as_str()))
+            .or_else(|| names.get(format!("u{cp:04X}").as_str()))
+            .copied()
+    }
 }
 
 /// `code` in the cmap's Windows Symbol (3, 0) table. ISO 32000-1 9.6.6.4 looks a string's bytes up
@@ -502,7 +543,8 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, unicode: &Unicode, reads: &mut
         let Some(bytes) = reads.decode(stream, MAX_SFNT) else { continue };
         let Ok(face) = skrifa::FontRef::from_index(&bytes, 0) else { continue };
         let (charmap, cmap, loca) = (face.charmap(), face.cmap().ok(), face.loca(None).ok());
-        let remap_mac = nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman);
+        let unicode_map = nonsymbolic && charmap.has_map() && !charmap.is_symbol();
+        let named = named_glyphs(&face, unicode, unicode_map);
         let outlined = |gid: skrifa::GlyphId| {
             let gid = gid.to_u32() as usize;
             loca.as_ref().is_none_or(|loca| loca.get_raw(gid).zip(loca.get_raw(gid + 1)).is_some_and(|(start, end)| end > start))
@@ -510,7 +552,7 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, unicode: &Unicode, reads: &mut
         let mut bits = [0u64; 4];
         let mut resolved = false;
         for code in 0..=255u32 {
-            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), unicode, code, remap_mac) else { continue };
+            let Some(gid) = simple_glyph(&charmap, cmap.as_ref(), unicode, code, nonsymbolic).or_else(|| named(code)) else { continue };
             resolved = true;
             let blank = unicode.encoding.get(&code).and_then(|t| only_char(t)).is_some_and(char::is_whitespace);
             if (blank || outlined(gid))
@@ -519,11 +561,9 @@ fn codes_with_glyphs(doc: &Document, font: &Dict, unicode: &Unicode, reads: &mut
                 *word |= 1u64 << (code % 64);
             }
         }
-        // No usable cmap, or no code resolves in it: the renderer may still find the glyphs
-        // another way (`post` names, code as glyph id), so the program says nothing about them.
-        // A non-symbolic font's Mac Roman table counts even when no character resolves in it:
-        // the subset is taken to have none of the glyphs, and an edit sets new text in another font.
-        if !resolved && !remap_mac {
+        // A usable non-symbolic map can also establish that no character survived.
+        // A variation-only or unreadable cmap says nothing, so keep the width fallback.
+        if !resolved && !unicode_map && !(nonsymbolic && cmap.as_ref().is_some_and(has_mac_roman)) {
             continue;
         }
         return Some(bits);
@@ -815,8 +855,8 @@ fn text_y_extent(r: [f64; 4], b: f64, d: f64, f: f64) -> Option<(f64, f64)> {
 struct Unicode {
     /// Simple fonts: the encoding table and `/Differences`, which ToUnicode overrides.
     encoding: HashMap<u32, String>,
-    /// Simple fonts: the codes a `/Differences` name sets, read or not.
-    differences: HashSet<u32>,
+    /// Simple fonts: the glyph name at each code set by `/Differences`, read or not.
+    differences: HashMap<u32, String>,
     /// `bfchar` and array-form entries: the text of each code, with the declaration order of its last one.
     explicit: HashMap<u32, (u32, String)>,
     /// Sequential `bfrange` records, in declaration order.
@@ -844,6 +884,16 @@ struct BfRange {
 }
 
 impl Unicode {
+    /// WinAnsi 0xA0 and MacRoman 0xCA read as spaces (ISO 32000-1 Annex D.2), but
+    /// the renderer looks up `nbspace`. A `/Differences` entry names its own glyph.
+    fn glyph_character(&self, code: u32, nonsymbolic: bool) -> Option<char> {
+        let c = only_char(self.encoding.get(&code)?)?;
+        if nonsymbolic && c == ' ' && matches!(code, 0xA0 | 0xCA) && !self.differences.contains_key(&code) {
+            return Some('\u{a0}');
+        }
+        Some(c)
+    }
+
     /// Whether `code` may have an explicit entry; false is certain for codes below 65 536 without one.
     #[inline]
     fn may_be_explicit(&self, code: u32) -> bool {
@@ -2125,6 +2175,9 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                         // A name we cannot read removes any inherited meaning for that code,
                         // rather than leaving the base encoding's letter standing in for it.
                         let name = String::from_utf8_lossy(n);
+                        if code <= 255 {
+                            out.differences.insert(code, name.to_string());
+                        }
                         match glyph_text(&name) {
                             Some(t) => {
                                 unread.remove(&code);
@@ -2135,7 +2188,6 @@ fn unicode_map(doc: &Document, font: &Dict, composite: bool, reads: &mut Reads<'
                                 out.encoding.remove(&code)
                             }
                         };
-                        out.differences.insert(code);
                         code = code.saturating_add(1);
                     }
                     _ => {}
