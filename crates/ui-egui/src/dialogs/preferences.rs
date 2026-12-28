@@ -23,6 +23,7 @@ use egui::Ui;
 use crate::PdfCraftApp;
 use crate::canvas::{Fit, PageDisplay, ViewDefaults};
 use crate::colour_picker::PickerHost;
+use crate::folders_ui::FolderSort;
 use crate::i18n::{self, Lang};
 use crate::scroll_speed::ScrollSpeed;
 use crate::state::Mode;
@@ -223,6 +224,14 @@ impl PreferencesSession {
     }
 }
 
+#[derive(Clone, PartialEq)]
+struct FolderOrder {
+    key: String,
+    path: String,
+    label: String,
+    sort: FolderSort,
+}
+
 /// Every setting the window edits, copied from the app when the window opens and applied as it changes.
 #[derive(Clone, PartialEq)]
 struct PrefsDraft {
@@ -241,6 +250,7 @@ struct PrefsDraft {
     show_signature_badges: bool,
     recent_limit: usize,
     system_title_bar: bool,
+    folder_orders: Vec<FolderOrder>,
     show_page_edge_shadows: bool,
     reading_colors: pdfcraft_render::ReadingColors,
     // The picker stays editable even when the custom palette currently equals a preset.
@@ -286,6 +296,18 @@ impl PrefsDraft {
             show_signature_badges: app.show_signature_badges,
             recent_limit: app.recent_limit,
             system_title_bar: app.title_bar_choice == TitleBarPref::System,
+            folder_orders: app
+                .pinned
+                .folders
+                .iter()
+                .enumerate()
+                .map(|(i, path)| FolderOrder {
+                    key: format!("general.folder_sort.{i}"),
+                    path: path.clone(),
+                    label: app.pinned.display_name(path),
+                    sort: app.pinned.sort(path),
+                })
+                .collect(),
             show_page_edge_shadows: app.show_page_edge_shadows,
             reading_colors: app.reading_colors,
             custom_reading_colors: app.reading_colors.mode_name() == "custom",
@@ -334,6 +356,7 @@ impl PrefsDraft {
             show_signature_badges: true,
             recent_limit: crate::RECENT_FILES_DEFAULT,
             system_title_bar: false,
+            folder_orders: Vec::new(),
             show_page_edge_shadows: true,
             reading_colors: Default::default(),
             custom_reading_colors: false,
@@ -685,6 +708,13 @@ impl PreferencesModel for Prefs<'_> {
             ("general.signature_badges", PrefValue::Bool(v)) => d.show_signature_badges = v,
             ("general.recent", PrefValue::Int(v)) => d.recent_limit = usize::try_from(v).unwrap_or(0).min(crate::RECENT_FILES_MAX),
             ("general.title_bar", PrefValue::Bool(v)) => d.system_title_bar = v,
+            (key, PrefValue::Choice(id)) if key.starts_with("general.folder_sort.") => {
+                if let Some(row) = d.folder_orders.iter_mut().find(|row| row.key == key)
+                    && let Some(sort) = FolderSort::parse(&id)
+                {
+                    row.sort = sort;
+                }
+            }
             ("appearance.edge_shadows", PrefValue::Bool(v)) => d.show_page_edge_shadows = v,
             ("view.form_reminder", PrefValue::Bool(v)) => d.show_form_field_reminder = v,
             ("appearance.highlight_fields", PrefValue::Bool(v)) => d.highlight_fields = v,
@@ -836,6 +866,9 @@ impl PreferencesModel for Prefs<'_> {
                 d.show_signature_badges = fresh.show_signature_badges;
                 d.recent_limit = fresh.recent_limit;
                 d.system_title_bar = fresh.system_title_bar;
+                for row in &mut d.folder_orders {
+                    row.sort = FolderSort::default();
+                }
             }
             "appearance" => {
                 *self.selection = SelectionChange::default();
@@ -946,6 +979,9 @@ impl PreferencesDraft for Prefs<'_> {
         self.app.show_signature_badges = d.show_signature_badges;
         self.app.recent_limit = d.recent_limit;
         self.app.recent.truncate(d.recent_limit);
+        for row in &d.folder_orders {
+            self.app.pinned.set_sort(&row.path, row.sort);
+        }
         let title_bar = if d.system_title_bar { TitleBarPref::System } else { TitleBarPref::Integrated };
         if title_bar != self.app.title_bar_choice {
             self.app.title_bar_choice = title_bar;
@@ -1066,7 +1102,18 @@ impl Prefs<'_> {
                 })
                 .visible(self.app.system_title_bar_available(self.ctx)),
         );
-        PageSpec::new("general", tl!("General & Interface"), rows)
+        let page = PageSpec::new("general", tl!("General & Interface"), rows);
+        if d.folder_orders.is_empty() {
+            return page;
+        }
+        let choices = vec![
+            (FolderSort::Modified, "modified", tl!("Date modified")),
+            (FolderSort::Created, "created", tl!("Date created")),
+            (FolderSort::Name, "name", tl!("Name")),
+        ];
+        let folders = d.folder_orders.iter().map(|row| choice_row(&row.key, &row.label, row.sort, &choices)).collect();
+        page.group(GroupSpec::new(Some(tl!("Sort files in pinned folders")), folders))
+            .footnote(tl!("Dates sort newest first. Files without a date come last in name order."))
     }
 
     fn appearance_page(&self) -> PageSpec<'_> {

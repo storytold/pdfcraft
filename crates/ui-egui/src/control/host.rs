@@ -144,6 +144,7 @@ impl crate::PdfCraftApp {
             "hotbar": { "tools": self.hotbar.tools },
             "comment_tool_pinned": self.comment_prefs.pinned,
             // Home's pinned folders, in order, and whether each is folded down to its heading.
+            "pinned_folder_sorts": self.pinned.folders.iter().map(|f| (f, self.pinned.sort(f))).collect::<std::collections::BTreeMap<_, _>>(),
             "pinned_folders": self.pinned.folders.iter().map(|f| json!({ "folder": f, "collapsed": self.pinned.collapsed.contains(f) })).collect::<Vec<_>>(),
             "left_panel": if self.left_open() { json!(format!("{:?}", self.left)) } else { Value::Null },
             "tools_side": dock["tools_side"].clone(),

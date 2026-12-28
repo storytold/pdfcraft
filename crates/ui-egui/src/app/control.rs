@@ -443,6 +443,13 @@ impl PdfCraftApp {
             }
             ("author", _) => self.comment_prefs.author = value.to_string(),
             ("folder-collapsed", _) => self.set_folder_collapsed(value)?,
+            ("folder-sort", _) => {
+                let (folder, order) = value.rsplit_once('=').ok_or("folder-sort must be <folder>=modified|created|name")?;
+                let sort = crate::folders_ui::FolderSort::parse(order).ok_or("folder-sort must be <folder>=modified|created|name")?;
+                if !self.pinned.set_sort(folder, sort) {
+                    return Err("folder-sort: not a pinned folder (ui.state lists them)".into());
+                }
+            }
             ("comment-tool-pinned", _) => {
                 self.comment_prefs.pinned = match value {
                     "true" => true,

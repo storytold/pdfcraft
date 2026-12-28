@@ -155,6 +155,7 @@ impl PdfCraftApp {
             selection_footer_percent: Some(self.selection_footer_percent),
             pinned_folders: json_text(&self.pinned.folders),
             pinned_folders_collapsed: json_text(&self.pinned.collapsed),
+            pinned_folder_sorts: json_text(&self.pinned.sorts),
             pinned_tools: Some(self.pinned_tools.clone()),
             theme: Some(self.theme_preference),
             scroll_speed: Some(self.scroll_speed),
@@ -389,6 +390,13 @@ impl PdfCraftApp {
         }
         self.pinned.restore(&parsed(&s.pinned_folders).unwrap_or(serde_json::Value::Null));
         self.pinned.restore_collapsed(&parsed(&s.pinned_folders_collapsed).unwrap_or(serde_json::Value::Null));
+        if let Some(sorts) = parsed(&s.pinned_folder_sorts) {
+            for folder in self.pinned.folders.clone() {
+                if let Some(order) = sorts.get(&folder).and_then(|v| v.as_str()).and_then(crate::folders_ui::FolderSort::parse) {
+                    self.pinned.set_sort(&folder, order);
+                }
+            }
+        }
         if let Some(items) = &s.pinned_tools {
             let mut tools: Vec<String> = Vec::new();
             for id in items {
