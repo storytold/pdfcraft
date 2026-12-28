@@ -19,6 +19,10 @@
 //!   `platform`, `setTimeOut`), `util` (`printf`, `printd`, `printx`, `scand`), `console` (`println`,
 //!   `show`, `clear`), `display` and `color`.
 //!
+//! File picker and file read calls (`app.browseForDoc`, `util.readFileIntoStream`
+//! and `Field.browseForFileToSubmit`) throw a catchable `NotSupportedError`.
+//! They do not open a dialog or access files.
+//!
 //! The native engine uses [`session::ScriptSession`] to preserve document globals across events.
 //! Stateless runners remain available for callers that need isolation per invocation.
 //!
