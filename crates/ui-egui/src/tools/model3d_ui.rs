@@ -24,6 +24,8 @@ const DIALOG: &str = "model3d.add";
 const CHOOSE_POSTER: &str = "model3d.choose-poster";
 /// The smallest side of a box, in points: the engine refuses a smaller one.
 const LEAST_SIDE: f64 = 1.0;
+/// The most a poster file may be: the largest picture the window takes in.
+const MAX_POSTER_BYTES: usize = crate::create_ui::MAX_IMAGE_BYTES;
 const IMAGE_TYPES: [&str; 10] = ["png", "jpg", "jpeg", "tif", "tiff", "gif", "bmp", "jp2", "j2k", "jpx"];
 
 /// A model file read and checked, waiting for its box to be drawn.
@@ -64,18 +66,10 @@ impl PdfCraftApp {
 
     /// The file the picker answered with: refused at once when it is no model; otherwise the box tool starts.
     fn model3d_picked(&mut self, doc: DocId, picked: Picked) {
-        if let Picked::Paths(paths) = &picked
-            && let Some(why) = paths.first().and_then(|path| model_path_refusal(path))
-        {
-            self.notify(why);
-            return;
-        }
-        let (file, bytes) = match self.read_picked(picked) {
-            Ok(files) => match files.into_iter().next() {
-                Some(file) => file,
-                None => return,
-            },
-            Err((name, e)) => return self.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
+        let (file, bytes) = match self.read_within(picked, MAX_3D_MODEL_BYTES, model_too_large) {
+            Ok(Some(file)) => file,
+            Ok(None) => return,
+            Err(why) => return self.notify(why),
         };
         if let Some(why) = model_file_refusal(&file, &bytes) {
             self.notify(why);
@@ -170,13 +164,12 @@ impl PdfCraftApp {
             .title(tl!("Choose the poster").to_string())
             .filter(tl!("Images and PDF files"), &[&IMAGE_TYPES[..], &["pdf"]].concat());
         let target = self.pick_target(Some(doc));
-        self.pick_file(request, target, move |app: &mut PdfCraftApp, _: &egui::Context, picked| match app.read_picked(picked) {
-            Ok(files) => {
-                if let Some((name, bytes)) = files.into_iter().next() {
-                    app.model3d_poster_chosen(name, bytes);
-                }
+        self.pick_file(request, target, move |app: &mut PdfCraftApp, _: &egui::Context, picked| {
+            match app.read_within(picked, MAX_POSTER_BYTES, poster_too_large) {
+                Ok(Some((name, bytes))) => app.model3d_poster_chosen(name, bytes),
+                Ok(None) => {}
+                Err(why) => app.notify(why),
             }
-            Err((name, e)) => app.notify_fmt("Couldn't read {name}: {e}", &[("name", &name), ("e", &e)]),
         });
     }
 
@@ -207,16 +200,46 @@ impl PdfCraftApp {
     }
 }
 
-/// Why the file at `path` is no 3D model the engine takes, from its size and first bytes, so a large file that is not
-/// one is never loaded. None also when it cannot be read: reading it whole then says why.
-fn model_path_refusal(path: &Path) -> Option<String> {
-    use std::io::Read as _;
-    let mut file = std::fs::File::open(path).ok()?;
-    let size = usize::try_from(file.metadata().ok()?.len()).unwrap_or(usize::MAX);
-    let mut start = Vec::new();
-    (&mut file).take(4).read_to_end(&mut start).ok()?;
-    let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
-    refusal(&name, size, &start)
+impl PdfCraftApp {
+    /// The first file `picked` chose, read through the host's file service (the agent folders apply to it) and kept
+    /// only when it is at most `cap` bytes: a path's size is asked of the service before its bytes are read, and
+    /// the bytes read are counted again. `Ok(None)` when nothing was chosen; `Err` says why a file is not used.
+    fn read_within(&self, picked: Picked, cap: usize, too_large: fn(&str) -> String) -> Result<Option<(String, Vec<u8>)>, String> {
+        let (name, bytes) = match picked {
+            Picked::Paths(paths) => {
+                let Some(path) = paths.first() else { return Ok(None) };
+                let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
+                let unread = |e: String| crate::i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &name), ("e", &e)]);
+                let files = self.host.files();
+                if let Ok((_, size)) = files.read_metadata(path)
+                    && size > u64::try_from(cap).unwrap_or(u64::MAX)
+                {
+                    return Err(too_large(&name));
+                }
+                let bytes = files.read(path).map_err(|e| unread(e.to_string()))?;
+                (name, bytes)
+            }
+            Picked::Contents(files) => match files.into_iter().next() {
+                Some(file) => file,
+                None => return Ok(None),
+            },
+            _ => return Ok(None),
+        };
+        if bytes.len() > cap {
+            return Err(too_large(&name));
+        }
+        Ok(Some((name, bytes)))
+    }
+}
+
+fn model_too_large(name: &str) -> String {
+    let max = (MAX_3D_MODEL_BYTES >> 20).to_string();
+    crate::i18n::fmt(tl!("{name} is larger than {max} MB, the most a 3D model can be."), &[("name", name), ("max", &max)])
+}
+
+fn poster_too_large(name: &str) -> String {
+    let max = (MAX_POSTER_BYTES >> 20).to_string();
+    crate::i18n::fmt(tl!("{name} is larger than {max} MB, the most a poster can be."), &[("name", name), ("max", &max)])
 }
 
 /// Why `bytes` of `file` are no 3D model the engine takes, if they are not.
@@ -227,8 +250,7 @@ fn model_file_refusal(file: &str, bytes: &[u8]) -> Option<String> {
 /// Why `file` of `size` bytes, starting with `start`, is no 3D model the engine takes, if it is not.
 fn refusal(file: &str, size: usize, start: &[u8]) -> Option<String> {
     if size > MAX_3D_MODEL_BYTES {
-        let max = (MAX_3D_MODEL_BYTES >> 20).to_string();
-        return Some(crate::i18n::fmt(tl!("{name} is larger than {max} MB, the most a 3D model can be."), &[("name", file), ("max", &max)]));
+        return Some(model_too_large(file));
     }
     Model3dFormat::detect(start).err().map(|_| crate::i18n::fmt(tl!("{name} is not a U3D or PRC 3D model file."), &[("name", file)]))
 }
@@ -320,21 +342,11 @@ mod tests {
     use super::*;
 
     #[test]
-    fn a_file_is_refused_by_its_size_and_first_bytes_before_it_is_loaded() {
-        let dir = std::env::temp_dir().join(format!("pdfcraft-model3d-path-{}", std::process::id()));
-        std::fs::create_dir_all(&dir).unwrap();
-        let file = |name: &str, start: &[u8], size: u64| {
-            let path = dir.join(name);
-            std::fs::write(&path, start).unwrap();
-            std::fs::OpenOptions::new().write(true).open(&path).unwrap().set_len(size).unwrap();
-            model_path_refusal(&path)
-        };
-        let max = MAX_3D_MODEL_BYTES as u64;
-        assert_eq!(file("part.prc", b"PRC", 4096), None);
-        assert!(file("huge.prc", b"PRC", max + 1).is_some_and(|w| w.contains("huge.prc is larger than")));
-        assert!(file("film.u3d", b"RIFF", 4096).is_some_and(|w| w.contains("film.u3d is not a U3D or PRC")));
-        assert_eq!(model_path_refusal(&dir.join("gone.prc")), None, "reading it says why");
-        let _ = std::fs::remove_dir_all(&dir);
+    fn a_model_is_refused_by_its_size_and_first_bytes() {
+        let max = MAX_3D_MODEL_BYTES;
+        assert_eq!(refusal("part.prc", 4096, b"PRC"), None);
+        assert!(refusal("huge.prc", max + 1, b"PRC").is_some_and(|w| w.contains("huge.prc is larger than")));
+        assert!(refusal("film.u3d", 4096, b"RIFF").is_some_and(|w| w.contains("film.u3d is not a U3D or PRC")));
     }
 
     #[test]
@@ -347,5 +359,88 @@ mod tests {
         assert!(app.model3d.window.is_none());
         let said = craft::ui::notices::PostedNotice::new("Choose Add 3D model first, then draw its box.");
         assert!(app.posted_notices.contains(&said), "{:?}", app.posted_notices);
+    }
+
+    /// The app over `files` held to the agent folders, with a one-page document open; the document's id.
+    fn app_over(files: &Arc<craft::host::ScriptedFiles>) -> (PdfCraftApp, DocId) {
+        let confined = crate::confined_files::ConfinedFiles::new(files.clone());
+        let host = craft::host::Host::builder(crate::APP_INFO).files(Arc::new(confined)).build();
+        let mut app = PdfCraftApp::for_unit_tests_on(Arc::new(host));
+        app.open_bytes(&egui::Context::default(), "form.pdf", None, include_bytes!("../../tests/data/form.pdf").to_vec()).unwrap();
+        let doc = app.views[0].id;
+        (app, doc)
+    }
+
+    fn said(app: &PdfCraftApp, words: &str) -> bool {
+        app.posted_notices.iter().any(|n| format!("{n:?}").contains(words))
+    }
+
+    #[test]
+    fn a_picked_model_outside_the_agent_folders_is_neither_sized_nor_opened() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-model3d-scope-{}", std::process::id()));
+        let (inside, outside) = (dir.join("agents"), dir.join("elsewhere"));
+        std::fs::create_dir_all(&inside).unwrap();
+        std::fs::create_dir_all(&outside).unwrap();
+        let (kept, secret) = (inside.join("part.prc"), outside.join("secret.u3d"));
+        std::fs::write(&kept, b"PRC and a body").unwrap();
+        std::fs::write(&secret, b"words that are no model").unwrap();
+        let files = Arc::new(
+            craft::host::ScriptedFiles::held().with_file(&kept, b"PRC and a body".to_vec()).with_file(&secret, b"words that are no model".to_vec()),
+        );
+        let (mut app, doc) = app_over(&files);
+        let allowed = inside.clone();
+        let guard: crate::agent_scope::Guard =
+            Arc::new(move |path, _| if path.starts_with(&allowed) { Ok(()) } else { Err(format!("outside the agent folders: {}", path.display())) });
+        let ctx = egui::Context::default();
+
+        crate::agent_scope::confine(Some(&guard), || {
+            app.add_model3d_dialog();
+            assert!(files.answer(Picked::Paths(vec![secret.clone()])).is_some());
+            app.process_picks(&ctx);
+        });
+        assert!(app.model3d.drawing.is_none(), "a file outside the folders starts nothing");
+        assert!(said(&app, "outside the agent folders"), "{:?}", app.posted_notices);
+        assert!(!said(&app, "is not a U3D"), "its first bytes were not looked at: {:?}", app.posted_notices);
+
+        crate::agent_scope::confine(Some(&guard), || {
+            app.add_model3d_dialog();
+            assert!(files.answer(Picked::Paths(vec![kept.clone()])).is_some());
+            app.process_picks(&ctx);
+        });
+        assert_eq!(app.model3d.drawing.as_ref().map(|d| (d.doc, d.file.as_str())), Some((doc, "part.prc")), "one inside them is taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn a_poster_over_the_size_cap_is_refused_before_it_is_kept() {
+        let big = std::path::PathBuf::from("big-poster.png");
+        let small = std::path::PathBuf::from("small-poster.png");
+        let files = Arc::new(
+            craft::host::ScriptedFiles::held().with_file(&big, vec![0u8; MAX_POSTER_BYTES + 1]).with_file(&small, vec![0u8; MAX_POSTER_BYTES]),
+        );
+        let (mut app, doc) = app_over(&files);
+        let ctx = egui::Context::default();
+        app.model3d.drawing = Some(Drawing {
+            doc,
+            generation: app.session.get(doc).map_or(0, |d| d.content_generation()),
+            file: "part.prc".into(),
+            model: Arc::new(b"PRC".to_vec()),
+        });
+        app.model3d_drawn(&ctx, doc, 0, [10.0, 10.0, 90.0, 90.0]);
+        assert!(app.model3d.window.is_some(), "the window is open");
+
+        app.choose_model3d_poster(doc);
+        assert!(files.answer(Picked::Paths(vec![big.clone()])).is_some());
+        app.process_picks(&ctx);
+        assert!(app.model3d.window.as_ref().is_some_and(|w| w.poster.is_none()), "nothing is kept");
+        assert!(said(&app, "big-poster.png is larger than 64 MB, the most a poster can be"), "{:?}", app.posted_notices);
+
+        app.choose_model3d_poster(doc);
+        assert!(files.answer(Picked::Paths(vec![small.clone()])).is_some());
+        app.process_picks(&ctx);
+        assert!(
+            app.model3d.window.as_ref().is_some_and(|w| w.poster.as_ref().is_some_and(|(n, _)| n == "small-poster.png")),
+            "one at the cap is kept"
+        );
     }
 }
