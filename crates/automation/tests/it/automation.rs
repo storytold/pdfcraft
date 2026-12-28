@@ -13369,6 +13369,29 @@ fn measurements_bad_arguments_leave_document_and_history_unchanged() {
 }
 
 #[test]
+fn measurement_snap_to_a_tangent_uses_display_coordinates_for_both_points() {
+    let dir = workdir("measurement-tangent");
+    let mut a = auto(&dir);
+    let source = String::from_utf8(fixture(1)).unwrap();
+    let old = "BT /F1 24 Tf 20 150 Td (Page 1) Tj ET";
+    // A quarter circle of radius 50 in our generated page's lower left.
+    let drawing = "50 0 m 50 27.614 27.614 50 0 50 c S";
+    assert!(drawing.len() <= old.len());
+    let source = source.replace(old, &format!("{drawing:<width$}", width = old.len()));
+    std::fs::write(dir.join("arc.pdf"), source).unwrap();
+    let doc = ok(&mut a, "doc_open", json!({"path":"arc.pdf"}))["doc"].as_u64().unwrap();
+    let mut args = json!({"doc":doc,"page":1,"at":[31,260],"tolerance":2,"intersections":false});
+    assert_eq!(ok(&mut a, "measure_snap", args.clone())["snap"]["kind"], "path");
+    args["tangent_from"] = json!([70, 290]);
+    let hit = ok(&mut a, "measure_snap", args);
+    assert_eq!(hit["snap"]["kind"], "tangent");
+    for (i, expected) in [30.0, 260.0].into_iter().enumerate() {
+        assert!((hit["snap"]["point"][i].as_f64().unwrap() - expected).abs() < 1e-6);
+    }
+    let _ = std::fs::remove_dir_all(dir);
+}
+
+#[test]
 fn measurement_snap_tool_covers_all_targets() {
     let dir = workdir("measurement-snap");
     let mut a = auto(&dir);

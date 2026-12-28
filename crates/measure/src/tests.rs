@@ -118,6 +118,28 @@ fn filled_open_triangle_snaps_to_closing_edge() {
     }
 }
 #[test]
+fn tangent_contacts_stay_on_the_painted_circular_span() {
+    let opts = snap::SnapOptions { endpoints: false, midpoints: false, intersections: false, paths: false };
+    let arc = "100 0 m 100 55.228 55.228 100 0 100 c";
+    // Reversed, translated arc. The other contact from (140,20) is (80,-60),
+    // outside this quarter of the circle.
+    let doc = fixture("1 0 0 1 10 70 cm 0 100 m 55.228 100 100 55.228 100 0 c S", "", &[]);
+    let paths = snap::geometry(&doc, 0).unwrap();
+    let snap = |at, from| paths.snap_from(at, 2.0, opts, Some(from)).unwrap();
+    let from = [150.0, 90.0];
+    let hit = snap([71.0, 150.0], from).unwrap();
+    assert!(distance(hit.point, [70.0, 150.0]) < 1e-6);
+    assert!(snap([90.0, 10.0], from).is_none());
+    assert!(snap([70.0, 150.0], [10.0, 70.0]).is_none());
+    assert!(snap([74.0, 150.0], from).is_none());
+    for content in [format!("{arc} n"), format!("2 0 0 1 0 0 cm {arc} S")] {
+        let doc = fixture(&content, "", &[]);
+        let paths = snap::geometry(&doc, 0).unwrap();
+        assert!(paths.snap_from([60.0, 80.0], 300.0, opts, Some([300.0, 20.0])).unwrap().is_none());
+    }
+}
+
+#[test]
 fn snap_paths_endpoints_midpoints_and_intersections() {
     let d = fixture("10 20 m 110 20 l S 60 0 m 60 80 l S 10 100 100 40 re S", "", &[]);
     let paths = snap::geometry(&d, 0).unwrap();

@@ -1453,6 +1453,25 @@ fn control_default_workspace_and_session_override() {
 }
 
 #[test]
+fn tangent_snapping_can_be_enabled_from_the_keyboard() {
+    use egui::accesskit::{Role, Toggled};
+    use egui_kittest::kittest::NodeT;
+    let (mut h, _) = harness();
+    h.set_size(egui::vec2(1400.0, 1200.0));
+    assert!(h.execute("measure.scale"));
+    h.run_steps(5);
+    let label = "Tangents to circular arcs";
+    let toggle = h.get_by_role_and_label(Role::CheckBox, label);
+    assert_eq!(toggle.accesskit_node().toggled(), Some(Toggled::False));
+    toggle.focus();
+    h.run_steps(2);
+    h.key_press(egui::Key::Space);
+    h.run_steps(2);
+    assert_eq!(h.get_by_role_and_label(Role::CheckBox, label).accesskit_node().toggled(), Some(Toggled::True));
+    assert!(h.state().views[0].session.measure.tangents);
+}
+
+#[test]
 fn measurement_tools_draw_live_calibrate_save_and_export() {
     let dir = std::env::temp_dir().join(format!("pdfcraft-measure-ui-{}", std::process::id()));
     std::fs::create_dir_all(&dir).unwrap();
