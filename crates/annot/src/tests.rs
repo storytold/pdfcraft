@@ -3442,7 +3442,9 @@ fn tiny_font_sizes_keep_their_precision_on_a_huge_user_unit_page() {
     set_border_color(&mut doc, 0, index, Some([1.0, 0.0, 0.0]), &meta("")).unwrap();
     assert!(near(props(&doc, 0, index).unwrap().font_size, size), "kept by a restyle");
     set_font_size(&mut doc, 0, index, 3.0 * size, &meta("")).unwrap();
+    set_text_alignment(&mut doc, 0, index, 2, &meta("")).unwrap();
     let doc = reopen(&doc);
+    assert_eq!(props(&doc, 0, index).unwrap().text_alignment, Some(2));
     let d = &list(&doc, 0)[index];
     assert!(near(props(&doc, 0, index).unwrap().font_size, 3.0 * size), "edited");
     for key in [&b"DA"[..], b"DS", b"RC"] {
