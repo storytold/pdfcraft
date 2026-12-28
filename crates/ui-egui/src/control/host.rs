@@ -179,7 +179,10 @@ impl crate::PdfCraftApp {
         if !self.command_enabled(spec) {
             return Err(format!("{id} is disabled right now"));
         }
-        self.execute(ctx, id);
+        let ran = self.execute(ctx, id);
+        if id == "edit.paste_image" && !ran {
+            return Err(tl!("Could not paste an image from the clipboard").to_string());
+        }
         Ok(json!({ "ran": id }))
     }
 
