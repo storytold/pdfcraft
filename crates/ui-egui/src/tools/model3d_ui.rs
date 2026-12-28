@@ -1,3 +1,6 @@
+// Portions adapted from pdfcer-gui (https://github.com/KenM76/pdfcer-gui).
+// Copyright (c) 2026 Ken Mantle (KenM76). MIT License; the permission notice is in LICENSE-MIT.
+
 //! Edit ▸ Add 3D model: pick a U3D or PRC file, drag the box it fills on the page, then name it and choose its poster
 //! and when it starts in one window. The model is added by one [`Edit::AddModel3d`], so one Undo takes it back.
 
