@@ -124,9 +124,14 @@ fn delete_and_backspace_remove_the_clicked_bookmark() {
     }
 
     menu(&mut h, "Method", "Rename");
+    h.key_press(Key::End);
     h.key_press(Key::Backspace);
     h.run_steps(2);
+    field(&h, "Metho");
     assert_eq!(titles(&h), before, "Backspace edits the title being typed");
+    h.key_press(Key::Enter);
+    h.run_steps(3);
+    assert_eq!(titles(&h), ["Intro", "Metho", "Results"]);
 }
 
 #[test]
