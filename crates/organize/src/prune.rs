@@ -1,4 +1,5 @@
-//! Keeps only the XObjects a part's pages actually draw (Split / Extract Pages, #204).
+//! Keeps only the XObjects a part's pages actually draw (Split / Extract Pages, #204), or copies of
+//! some of a file's pages in another document ([`prune_copies`]).
 //!
 //! In a real book all pages share one `/Resources` dictionary, so every split part carried all
 //! ~2,900 image XObjects while its 1,500 pages drew ~300 of them, and the part saved out at the
@@ -342,9 +343,26 @@ fn filter_at(doc: &mut Document, key: XKey, names: &HashSet<Vec<u8>>) -> Result<
     }
 }
 
-/// Drop the page-resource entries the document's pages never draw. Returns how many were removed.
-pub(crate) fn prune_unused_xobjects(doc: &mut Document) -> Result<usize, OrganizeError> {
-    let pages = crate::walk(doc)?;
+/// After an import of some of a file's pages: what their copies `pages` only shared with the pages left
+/// behind leaves their resources. These are copies too, so nothing else in `doc` draws through them but
+/// what `also` holds.
+pub(crate) fn prune_copies(doc: &mut Document, pages: &[ObjRef], also: &[Object]) -> Result<(), OrganizeError> {
+    let copies: HashSet<ObjRef> = pages.iter().copied().collect();
+    // Where a link or a field on a copy leads to another page, that page isn't read, and neither is the
+    // page tree above the copies: they draw through resources of their own.
+    let above = pages.iter().filter_map(|page| doc.get(*page).as_dict()?.reference(b"Parent"));
+    let apart: Vec<ObjRef> = crate::walk(doc)?.into_iter().map(|(page, _)| page).filter(|page| !copies.contains(page)).chain(above).collect();
+    let roots = pages.iter().map(|page| Object::Ref(*page)).chain(also.iter().cloned()).collect();
+    names::prune_unnamed(doc, pages, roots, &apart)?;
+    prune_unused_xobjects(doc, pages)?;
+    Ok(())
+}
+
+/// Drop the resource entries `pages` never draw. Returns how many were removed.
+pub(crate) fn prune_unused_xobjects(doc: &mut Document, pages: &[ObjRef]) -> Result<usize, OrganizeError> {
+    let wanted: HashSet<ObjRef> = pages.iter().copied().collect();
+    let mut pages = crate::walk(doc)?;
+    pages.retain(|(page, _)| wanted.contains(page));
     let mut pruner = Pruner {
         doc,
         used: HashMap::new(),

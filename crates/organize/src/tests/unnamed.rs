@@ -43,14 +43,22 @@ fn doc_shared(extra: &str, more: &[String]) -> Document {
     open(build(&b, "/Root 1 0 R"))
 }
 
+/// The names in the resource category `key` of the page `page`, from 0.
+fn category(doc: &Document, page: usize, key: &[u8]) -> Vec<String> {
+    let pages = crate::walk(doc).unwrap();
+    let resources = pages[page].1.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).expect("page resources");
+    let category = resources.get(key).and_then(|c| doc.resolve(c).as_dict().cloned()).unwrap_or_default();
+    category.iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect()
+}
+
 /// The fonts, patterns and graphics states page 1 of `doc` lists, sorted.
 fn listed(doc: &Document) -> Vec<String> {
-    let resources = page_dict(doc, 0).get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).expect("page resources");
-    let category = |key: &[u8]| resources.get(key).and_then(|c| doc.resolve(c).as_dict().cloned()).unwrap_or_default();
-    let mut names: Vec<String> = [&b"Font"[..], b"Pattern", b"ExtGState"]
-        .into_iter()
-        .flat_map(|key| category(key).iter().map(|(k, _)| String::from_utf8_lossy(k).into_owned()).collect::<Vec<_>>())
-        .collect();
+    listed_on(doc, 0)
+}
+
+/// Those of the page `page`, from 0.
+fn listed_on(doc: &Document, page: usize) -> Vec<String> {
+    let mut names: Vec<String> = [&b"Font"[..], b"Pattern", b"ExtGState"].into_iter().flat_map(|key| category(doc, page, key)).collect();
     names.sort();
     names
 }
@@ -64,11 +72,48 @@ fn a_part_leaves_the_fonts_patterns_and_masks_of_other_pages() {
     let src = doc_shared("", &[]);
     let part = extract_pages(&src, &[0]).unwrap();
     assert_eq!(listed(&part), ["F1", "G1", "P1"]);
-    let saved = write_full(&part, &SaveOptions::default()).expect("writes");
-    for gone in [&b"SECRET"[..], b"Courier"] {
-        assert!(!saved.windows(gone.len()).any(|w| w == gone), "{} left with the part", String::from_utf8_lossy(gone));
-    }
+    assert_no_secret(&write_full(&part, &SaveOptions::default()).expect("writes"));
     assert_eq!(listed(&extract_pages(&src, &[0, 1]).unwrap()), ALL, "both pages");
+}
+
+/// Nothing of page 2's pattern, mask and font is in the file `saved`.
+fn assert_no_secret(saved: &[u8]) {
+    for gone in [&b"SECRET"[..], b"Courier"] {
+        assert!(!saved.windows(gone.len()).any(|w| w == gone), "{} left with page 1", String::from_utf8_lossy(gone));
+    }
+}
+
+/// The same when page 1 alone goes into another document, whose own pages keep what they list. With
+/// all of the file's pages everything comes along.
+#[test]
+fn a_page_combined_inserted_or_replacing_another_leaves_them_too() {
+    let (src, other) = (doc_shared("", &[]), doc_images());
+    let insert = |mut into: Document, from: &Document, pages: &[usize]| {
+        crate::insert_file_pages(&mut into, from, "from", pages, 0, crate::FieldConflicts::Rename).unwrap();
+        into
+    };
+    let replace = |mut into: Document| {
+        crate::replace_pages(&mut into, &[0], &src, &[0]).unwrap();
+        into
+    };
+    let combined = crate::combine_selected(&[("from", &src, Some(&[0])), ("other", &other, None)]).unwrap();
+    for (case, doc) in [("combined", combined), ("inserted", insert(doc_images(), &src, &[0])), ("replacing", replace(doc_images()))] {
+        assert_eq!(listed(&doc), ["F1", "G1", "P1"], "{case}");
+        assert_eq!(category(&doc, 1, b"XObject"), ["ImA", "ImB"], "the other document's page, {case}");
+        let options = SaveOptions { drop_unlinked: true, ..SaveOptions::default() };
+        assert_no_secret(&pdfcraft_cos::write_incremental(&doc, &options).expect("writes"));
+    }
+
+    // The destination's own page names /F2 for itself.
+    let inserted = insert(doc_shared("", &[]), &src, &[0]);
+    assert_eq!(listed(&inserted), ["F1", "G1", "P1"], "the new page");
+    assert_eq!(listed_on(&inserted, 1), ALL, "the page that was there");
+    assert_eq!(category(&insert(doc_shared("", &[]), &other, &[0]), 0, b"XObject"), ["ImA"], "pictures");
+    assert_eq!(listed(&insert(doc_images(), &src, &[0, 1])), ALL, "both pages");
+
+    // The replaced page's comment stays, and names /F2.
+    let note = "<< /Type /Annot /Subtype /FreeText /Rect [0 0 9 9] /DA (/F2 9 Tf) >>".to_string();
+    assert_eq!(listed(&replace(doc_shared("/Annots [17 0 R]", &[note]))), ["F1", "F2", "G1", "P1"], "a comment on the page");
 }
 
 /// A name written anywhere in the part keeps its entry: in a comment's `/DA` (in UTF-16 too, and

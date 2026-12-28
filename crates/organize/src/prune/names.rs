@@ -1,5 +1,5 @@
-//! Extract and Split: the fonts, patterns and graphics states (with their soft masks) of a part's
-//! page resources that nothing in the part names leave it. They came along with a resource
+//! Extract and Split, and Combine, Insert and Replace with some of a file's pages: the fonts, patterns and
+//! graphics states (with their soft masks) of the pages' resources that nothing in the part names leave it. They came along with a resource
 //! dictionary the chosen pages share with others, and can hold those pages' text and images.
 //!
 //! Nothing can use a resource by name without writing the name, so an entry goes only when its
@@ -52,11 +52,12 @@ fn edit(doc: &mut Document, at: ObjRef, page: ObjRef, change: impl FnOnce(&mut D
     Ok(())
 }
 
-/// Drop the fonts, patterns and graphics states the pages list and nothing names. Returns how many
-/// went. The form's `/DR` is not one of these dictionaries: the import gives the part its own.
-pub(crate) fn prune_unnamed(doc: &mut Document) -> Result<usize, OrganizeError> {
+/// Drop the fonts, patterns and graphics states that `pages` list and nothing `roots` lead to names,
+/// the objects `apart` aside. Returns how many went. The form's `/DR` is not one of these dictionaries:
+/// the import gives the part its own.
+pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Object>, apart: &[ObjRef]) -> Result<usize, OrganizeError> {
     let (mut taken, mut seen) = (Vec::new(), HashSet::new());
-    for (page, _) in crate::walk(doc)? {
+    for &page in pages {
         let Some(res) = doc.get(page).as_dict().and_then(|p| p.get(b"Resources").cloned()) else { continue };
         let at = res.as_ref().unwrap_or(page);
         if !seen.insert(at) {
@@ -69,7 +70,7 @@ pub(crate) fn prune_unnamed(doc: &mut Document) -> Result<usize, OrganizeError> 
             taken.push(Taken { at, page, category, value });
         }
     }
-    let names = written_names(doc, &taken);
+    let names = written_names(doc, &taken, roots, apart);
     let mut removed = 0;
     for Taken { at, page, category, mut value } in taken {
         if let Some(names) = names.as_ref().filter(|_| category != b"XObject") {
@@ -84,9 +85,9 @@ pub(crate) fn prune_unnamed(doc: &mut Document) -> Result<usize, OrganizeError> 
     Ok(removed)
 }
 
-/// The names of the `taken` entries written in what `doc` still uses, and in what the entries so
-/// named lead to. `None` when a stream can't be read whole.
-fn written_names(doc: &Document, taken: &[Taken]) -> Option<HashSet<Vec<u8>>> {
+/// The names of the `taken` entries written in what `todo` leads to, and in what the entries so named
+/// lead to, the objects `apart` aside. `None` when a stream can't be read whole.
+fn written_names(doc: &Document, taken: &[Taken], todo: Vec<Object>, apart: &[ObjRef]) -> Option<HashSet<Vec<u8>>> {
     let mut held: HashMap<Vec<u8>, Vec<(Object, Use)>> = HashMap::new();
     for t in taken {
         let how = if t.category == b"XObject" { Use::Picture } else { Use::Other };
@@ -96,8 +97,9 @@ fn written_names(doc: &Document, taken: &[Taken]) -> Option<HashSet<Vec<u8>>> {
     }
     let wanted: HashSet<Vec<u8>> = held.keys().cloned().collect();
     let longest = wanted.iter().map(Vec::len).max().unwrap_or(0);
-    let (mut written, mut seen, mut budget) = (HashSet::new(), HashSet::new(), DecodeBudget::new(MAX_READ, 0));
-    let mut todo: Vec<(Object, Use)> = doc.trailer().iter().map(|(_, v)| (v.clone(), Use::Other)).collect();
+    let (mut written, mut budget) = (HashSet::new(), DecodeBudget::new(MAX_READ, 0));
+    let mut seen: HashSet<(ObjRef, Use)> = apart.iter().map(|r| (*r, Use::Other)).collect();
+    let mut todo: Vec<(Object, Use)> = todo.into_iter().map(|object| (object, Use::Other)).collect();
     while !held.is_empty()
         && let Some((object, how)) = todo.pop()
     {

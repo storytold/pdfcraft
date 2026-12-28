@@ -4096,7 +4096,8 @@ fn a_long_chain_of_forms_is_read_only_to_the_depth_limit() {
             names = [(b"C".to_vec(), Object::Ref(next))].into_iter().collect();
         }
         doc.update_dict(ObjRef::new(3, 0), |p| p.set(b"Resources".to_vec(), xobjects(names))).unwrap();
-        assert!(matches!(crate::prune::prune_unused_xobjects(&mut doc), Ok(0)), "damaged: {damaged}");
+        let pages: Vec<ObjRef> = crate::walk(&doc).unwrap().into_iter().map(|(page, _)| page).collect();
+        assert!(matches!(crate::prune::prune_unused_xobjects(&mut doc, &pages), Ok(0)), "damaged: {damaged}");
     }
 }
 

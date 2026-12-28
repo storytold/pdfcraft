@@ -697,7 +697,9 @@ pub fn replace_pages(doc: &mut Document, targets: &[usize], src: &Document, src_
     if targets.len() != src_pages.len() || targets.is_empty() {
         return Err(OrganizeError::Invalid(format!("{} pages can't replace {}", src_pages.len(), targets.len())));
     }
-    let imported = import::import_pages_for_content(doc, src, src_pages, n)?;
+    let old = walk(doc)?;
+    let annotations: Vec<Object> = targets.iter().filter_map(|t| doc.get(old.get(*t)?.0).as_dict()?.get(b"Annots").cloned()).collect();
+    let imported = import::import_pages_for_content(doc, src, src_pages, n, &annotations)?;
     let all = walk(doc)?;
     const SHOWN: [&[u8]; 8] = [b"Contents", b"Resources", b"MediaBox", b"CropBox", b"BleedBox", b"TrimBox", b"ArtBox", b"Rotate"];
     for (t, new) in targets.iter().zip(&imported) {
