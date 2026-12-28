@@ -285,9 +285,8 @@ fn ocrs_loaded() -> bool {
 }
 
 /// Whether the default engine (ocrs) can run, which is what a test reading with default settings
-/// needs: [`available`] is also true with Tesseract alone.
-#[cfg(test)]
-pub(crate) fn default_engine_available() -> bool {
+/// needs: [`available`] is also true with Tesseract alone. Never probes Tesseract.
+pub fn default_engine_available() -> bool {
     ocrs_loaded() || Models::find().is_some()
 }
 

@@ -7,15 +7,9 @@ use crate::support::AppHarness as _;
 use craft::host::{InlineJobs, Picked, ScriptedFiles};
 use egui_kittest::Harness;
 use egui_kittest::kittest::Queryable;
-use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord};
+use pdfcraft_engine::ocr::{OcrPage, OcrSettings, PlacedWord, default_engine_available};
 use pdfcraft_engine::{AddedText, Edit, Session, export};
 use pdfcraft_ui_egui::PdfCraftApp;
-
-/// Whether the default engine (ocrs) can run, which is what these tests read with:
-/// `ocr::available` is also true with Tesseract alone.
-fn default_engine_available() -> bool {
-    pdfcraft_engine::ocr::engines_status()[0].available
-}
 
 /// The app on a host whose jobs run at once and whose pickers answer from `files`.
 fn app_on(files: Arc<ScriptedFiles>) -> PdfCraftApp {
