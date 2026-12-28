@@ -216,7 +216,7 @@ pub fn tools() -> Vec<ToolDef> {
             .ro()
             .cmd("file.properties")
             .with(schema(json!({ "doc": doc(), "box_pages": pages("whose page boxes to list (none when omitted, so a long document's reply stays small)") }), &["doc"])),
-        t("doc_close", "Close a document", "Close a document. Fails if it has unsaved changes unless discard_changes is true.")
+        t("doc_close", "Close a document", "Close a document. Fails if it has unsaved changes unless discard_changes is true. Returns any XFA docClose script output in doc_close.")
             .cmd("file.close")
             .with(schema(json!({ "doc": doc(), "discard_changes": { "type": "boolean" } }), &["doc"])),
         t(

@@ -190,12 +190,26 @@ impl PdfCraftApp {
         }
         let dirty = self.dirty_documents();
         if !dirty.is_empty() {
+            self.quit_after_scripts = false;
             // A second close of the window while the quit is asking leaves the question as it is.
             if !self.close_guard.as_ref().is_some_and(|g| g.scope() == CloseScope::Quit) {
                 self.begin_close(ctx, CloseScope::Quit, dirty);
             }
             return CloseDecision::Hold;
         }
+        if !self.quit_after_scripts {
+            let ids: Vec<_> = self.session.docs().iter().map(|doc| doc.id).collect();
+            for id in ids {
+                let scripts = self.session.close_script_output(id);
+                self.quit_after_scripts |= !scripts.alerts.is_empty() || !scripts.errors.is_empty();
+                self.report_close_scripts(scripts);
+            }
+        }
+        if self.quit_after_scripts && (self.script_shown.is_some() || !self.script_messages.is_empty() || self.script_messages_dropped > 0) {
+            ctx.request_repaint();
+            return CloseDecision::Hold;
+        }
+        self.quit_after_scripts = false;
         self.shutdown_recovery();
         CloseDecision::Close
     }
@@ -203,6 +217,9 @@ impl PdfCraftApp {
     /// Takes the answer of the unsaved-changes dialog and runs what follows. Called once per
     /// frame with the dialogs' other results.
     pub(crate) fn close_guard_pass(&mut self, ctx: &egui::Context) {
+        if self.quit_after_scripts && self.script_shown.is_none() && self.script_messages.is_empty() && self.script_messages_dropped == 0 {
+            close_root_window(ctx);
+        }
         let Some(result) = self.dialogs.take::<HostedUnsavedChangesDialog>() else { return };
         let (answer, all) = result.ok().map_or((CloseAnswer::Cancel, false), |a| (a.answer, a.apply_to_all));
         self.answer_close(ctx, answer, all);
@@ -399,6 +416,23 @@ mod tests {
 
     /// The window's close is held, and the quit question asked, while a document has unsaved
     /// changes; a clean one closes.
+    #[test]
+    fn window_close_shows_xfa_messages_once_before_leaving() {
+        let ctx = egui::Context::default();
+        let mut app = app();
+        let xml = pdfcraft_xfa::fixtures::scripted_template().replacen(
+            "</validate></field>",
+            r#"</validate><event activity="docClose" ref="$host"><script contentType="application/x-javascript">xfa.host.messageBox("Done");</script></event></field>"#,
+            1,
+        );
+        app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(&xml)).unwrap();
+        assert_eq!(app.close_requested(&ctx), CloseDecision::Hold);
+        assert_eq!(app.close_requested(&ctx), CloseDecision::Hold);
+        assert_eq!(app.script_messages.len(), 1);
+        assert_eq!(app.script_messages.pop_front().unwrap().text, "Done");
+        assert_eq!(app.close_requested(&ctx), CloseDecision::Close);
+    }
+
     #[test]
     fn the_window_close_holds_while_work_is_at_risk_and_closes_when_clean() {
         let mut app = app();

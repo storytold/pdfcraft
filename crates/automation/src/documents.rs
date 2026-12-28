@@ -309,13 +309,17 @@ impl Automation {
         if doc.dirty && !discard_changes {
             return Err(failed("the document has unsaved changes: save it with doc_save, or pass discard_changes: true"));
         }
-        self.session.close(id);
+        let scripts = self.session.close_with_scripts(id);
         self.renderers.remove(&id);
         self.texts.remove(&id);
         self.listed.retain(|(d, _), _| *d != id);
         self.evicted.remove(&id);
         self.ocr_reviews.remove(&id);
-        Ok(json!({ "closed": id.0 }))
+        let mut result = json!({ "closed": id.0 });
+        if !scripts.is_empty() {
+            result["doc_close"] = crate::a11y::form_tools::js_output_json(&scripts);
+        }
+        Ok(result)
     }
 
     pub(crate) fn doc_save(&mut self, a: &Args) -> Result<Value> {
