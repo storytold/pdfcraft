@@ -39,12 +39,13 @@ pub fn without_glyphs(program: &[u8], was: &HashSet<u32>, is: &HashSet<u32>) -> 
         }
         offsets.push(u32::try_from(outlines.len()).ok()?);
     }
+    let long = face.head().ok()?.index_to_loc_format() != 0;
+    let table = |tag: &[u8; 4]| face.table_data(Tag::new(tag)).map(|data| data.as_bytes());
+    let hmtx = table(b"hmtx")?;
+    let mut metrics = metrics(hmtx, usize::from(face.hhea().ok()?.number_of_h_metrics()), count, &was, gone, &mut changed)?;
     if !changed {
         return None;
     }
-    let long = face.head().ok()?.index_to_loc_format() != 0;
-    let table = |tag: &[u8; 4]| face.table_data(Tag::new(tag)).map(|data| data.as_bytes());
-    let mut metrics = metrics(table(b"hmtx")?, usize::from(face.hhea().ok()?.number_of_h_metrics()), count, &was, gone)?;
     let mut tables = Vec::new();
     for tag in TABLES {
         let Some(data) = table(tag) else { continue };
@@ -82,20 +83,26 @@ fn drawn_with(face: &FontRef<'_>, loca: &Loca<'_>, text: &HashSet<u32>, count: u
 }
 
 /// `hmtx`, whose first `long` glyphs have an advance and the others share the last one, with an advance
-/// and side bearing for each glyph: 0 for those that are `gone`. `None` when it can't be read or
-/// has an advance for a glyph not in `was`: it is a whole font's, and says nothing about the text.
-fn metrics(hmtx: &[u8], long: usize, count: u32, was: &HashSet<u32>, gone: impl Fn(u32) -> bool) -> Option<Vec<u8>> {
+/// and side bearing for each glyph: 0 for those that are `gone`, and `changed` when one of these had an
+/// advance. `None` when it can't be read whole or has an advance for a glyph not in `was`: it is a whole
+/// font's, and says nothing about the text.
+fn metrics(hmtx: &[u8], long: usize, count: u32, was: &HashSet<u32>, gone: impl Fn(u32) -> bool, changed: &mut bool) -> Option<Vec<u8>> {
     let (full, bearings) = hmtx.split_at_checked(long.checked_mul(4)?)?;
     let (full, bearings) = (full.as_chunks::<4>().0, bearings.as_chunks::<2>().0);
+    if long + bearings.len() < count as usize {
+        return None;
+    }
     let [a, b, ..] = *full.last()?;
     let mut out = Vec::with_capacity(count as usize * 4);
     for gid in 0..count {
         let at = gid as usize;
         let [c, d] = at.checked_sub(long).and_then(|i| bearings.get(i)).copied().unwrap_or_default();
         let metric = full.get(at).copied().unwrap_or([a, b, c, d]);
-        if gid != 0 && !was.contains(&gid) && !metric.starts_with(&[0, 0]) {
+        let advances = !metric.starts_with(&[0, 0]);
+        if gid != 0 && !was.contains(&gid) && advances {
             return None;
         }
+        *changed |= gone(gid) && advances;
         out.extend(if gone(gid) { [0; 4] } else { metric });
     }
     Some(out)

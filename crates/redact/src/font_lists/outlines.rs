@@ -1,12 +1,14 @@
 //! The glyph outlines of the TrueType programs under composite fonts. Judged by every font that uses
 //! the program: one [`super::composite`] can't judge, a simple font or one a form field writes with
-//! leaves it as it was. So does one without a `/ToUnicode` map, as a reader may then take its text from
-//! the program's `cmap`, which goes, and one with an encoding other than Identity-H, for which PdfCraft's
-//! editor can't make a new `cmap`. Other programs (CFF, Type 1) stay as they are.
+//! leaves it as it was. So does one whose `/ToUnicode` map gives no text for what it still shows, as a
+//! reader may then take it from the program's `cmap`, which goes, and one with an encoding other than
+//! Identity-H, for which PdfCraft's editor can't make a new `cmap`. Other programs (CFF, Type 1) stay as
+//! they are.
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_fonts::pdf::Metrics;
 use pdfcraft_fonts::subset::without_glyphs;
 
 use super::Shown;
@@ -23,10 +25,14 @@ pub(super) fn prune<'a>(
     // Of each program: the glyphs shown before and after, `None` when it is left alone.
     let mut programs: HashMap<ObjRef, Option<Shown>> = HashMap::new();
     for font in fonts {
-        let Some(program) = program_of(doc, *font) else { continue };
+        let (program, others) = programs_of(doc, *font);
+        for other in others {
+            programs.insert(other, None);
+        }
+        let Some(program) = program else { continue };
         let judged = cid_font(doc, *font)
-            .filter(|_| doc.get(*font).as_dict().is_some_and(|d| d.contains(b"ToUnicode") && horizontal(doc, d)))
-            .and_then(|cid| Some((cid, cid_fonts.get(&cid)?.as_ref()?)));
+            .and_then(|cid| Some((cid, cid_fonts.get(&cid)?.as_ref()?)))
+            .filter(|(_, (_, is))| doc.get(*font).as_dict().is_some_and(|d| horizontal(doc, d) && has_text(doc, d, is)));
         let glyphs = judged.and_then(|(cid, (was, is))| Some((glyphs_of(doc, cid, was)?, glyphs_of(doc, cid, is)?)));
         let known = programs.entry(program).or_insert_with(|| Some(Default::default()));
         match (known.as_mut(), glyphs) {
@@ -52,13 +58,24 @@ fn horizontal(doc: &Document, font: &Dict) -> bool {
     font.get(b"Encoding").is_some_and(|name| doc.resolve(name).as_name() == Some(b"Identity-H".as_slice()))
 }
 
-/// The `/FontFile2` object of `font`, or of the CIDFont under it.
-fn program_of(doc: &Document, font: ObjRef) -> Option<ObjRef> {
+/// Whether the `/ToUnicode` map of `font` gives a text for one of the CIDs `is` at least, if there are any
+/// but `.notdef`.
+fn has_text(doc: &Document, font: &Dict, is: &HashSet<u32>) -> bool {
+    let metrics = Metrics::from_dict(doc, font);
+    let mut shown = is.iter().filter(|cid| **cid != 0).peekable();
+    font.contains(b"ToUnicode") && (shown.peek().is_none() || shown.any(|cid| metrics.text_of(*cid).is_some()))
+}
+
+/// The `/FontFile2` object of `font`, or of the CIDFont under it, and those it names as programs of another
+/// kind.
+fn programs_of(doc: &Document, font: ObjRef) -> (Option<ObjRef>, Vec<ObjRef>) {
     let font = doc.get(font);
-    let font = font.as_dict()?;
+    let Some(font) = font.as_dict() else { return Default::default() };
     let under = font.get(b"DescendantFonts").and_then(|kids| doc.resolve(kids).as_array()?.first().map(|kid| doc.resolve(kid)));
     let holder = under.as_deref().and_then(Object::as_dict).unwrap_or(font);
-    doc.resolve(holder.get(b"FontDescriptor")?).as_dict()?.get(b"FontFile2")?.as_ref().map(|program| super::object_of(doc, program))
+    let Some(descriptor) = holder.get(b"FontDescriptor").map(|d| doc.resolve(d)) else { return Default::default() };
+    let program = |key: &[u8]| descriptor.as_dict()?.get(key)?.as_ref().map(|program| super::object_of(doc, program));
+    (program(b"FontFile2"), [&b"FontFile"[..], b"FontFile3"].into_iter().filter_map(program).collect())
 }
 
 /// The glyphs of the CIDs `cids` of the CIDFont `font`, by its `/CIDToGIDMap`; `None` when that can't be read.

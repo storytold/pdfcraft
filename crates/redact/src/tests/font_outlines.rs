@@ -43,15 +43,16 @@ const ADVANCES: [u16; 6] = [500, 700, 600, 800, 650, 0];
 const UNICODE: &str = "/ToUnicode 10 0 R";
 
 /// The page shows glyphs 1 and 2 and, at y 150 under a mark, 3 and 4 of `program` in F1, and `more`
-/// content after them. F2 and, written in place, F3 are simple fonts with the same program. F4 is over
-/// F1's CIDFont and writes vertically, so `more` goes to page 2 when it uses F4. F1 and F4 have the entry
+/// content after them. F2 and, written in place, F3 are simple fonts with the same program, and F5 is one
+/// that names it as a `/FontFile3`. F4 is over F1's CIDFont and writes vertically, so `more` goes to page 2
+/// when it uses F4. F1 and F4 have the entry
 /// `unicode`, and their CIDFont the entry `gids`: object 10 is a ToUnicode map, and object 11 gives K for
 /// the CID 1, E for 2, Q for 3 and 5, and Z for 4.
 fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
     let (more, second) = if more.contains("/F4") { ("", more) } else { (more, "") };
     let content = format!("BT /F1 10 Tf 20 250 Td <00010002> Tj 0 -100 Td <00030004> Tj ET {more}");
     let page = |content: u32| {
-        let fonts = "/F1 5 0 R /F2 9 0 R /F3 << /Type /Font /Subtype /TrueType /FontDescriptor 7 0 R >> /F4 14 0 R";
+        let fonts = "/F1 5 0 R /F2 9 0 R /F3 << /Type /Font /Subtype /TrueType /FontDescriptor 7 0 R >> /F4 14 0 R /F5 15 0 R";
         format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {content} 0 R /Resources << /Font << {fonts} >> >> >>").into_bytes()
     };
     let composite = |encoding: &str| {
@@ -72,6 +73,7 @@ fn embedded(program: &[u8], more: &str, unicode: &str, gids: &str) -> Document {
         page(13),
         stream("", second.as_bytes()),
         composite("Identity-V"),
+        b"<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+Some /FirstChar 65 /LastChar 65 /Widths [500] /FontDescriptor << /Type /FontDescriptor /FontName /ABCDEF+Some /Flags 4 /FontFile3 8 0 R >> >>".to_vec(),
     ]);
     mark(&mut doc, 0, &[[10.0, 140.0, 100.0, 165.0]], "");
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
@@ -129,8 +131,23 @@ fn a_glyph_still_shown_keeps_its_parts() {
     assert_eq!(outlined(&doc), [1, 2, 3, 5], "CID 5 still shows Q");
 }
 
-/// A program stays as it was when an empty glyph would point the removed ones out, or when a font
-/// that can't be judged uses it too.
+/// Q is still shown and Z has no outline, only an advance: it goes all the same.
+#[test]
+fn a_glyph_that_is_only_an_advance_leaves_the_program() {
+    let mut program = program(&ADVANCES);
+    let end = place(&program, b"loca").unwrap().end;
+    program.copy_within(end - 12..end - 8, end - 8);
+    let doc = embedded(&program, "BT /F1 10 Tf 20 50 Td <0003> Tj ET", UNICODE, "");
+    let advances =
+        |program: &[u8]| -> Vec<[u8; 2]> { program[place(program, b"hmtx").unwrap()].as_chunks::<4>().0.iter().map(|m| [m[0], m[1]]).collect() };
+    let (before, mut after) = (advances(&program), advances(&embedded_program(&doc)));
+    assert_eq!(after[4], [0; 2], "Z");
+    after[4] = before[4];
+    assert_eq!(after, before);
+}
+
+/// A program stays as it was when an empty glyph would point the removed ones out, when a font that can't
+/// be judged uses it too, or when it is damaged.
 #[test]
 fn a_program_that_cannot_be_judged_is_left_alone() {
     // Glyph 5 alone is an outline no text needs once Q isn't drawn with it: a whole font.
@@ -146,9 +163,16 @@ fn a_program_that_cannot_be_judged_is_left_alone() {
     let end = place(&spaced, b"loca").unwrap().end;
     spaced.copy_within(end - 8..end - 4, end - 4);
     assert!(embedded_program(&embedded(&spaced, "", UNICODE, "")) == spaced, "a whole font by its advances");
-    for (font, text) in [("F2", "(A)"), ("F3", "(A)"), ("F4", "<0001>")] {
+    // The side bearings of the last two glyphs are missing.
+    let mut short = program(&ADVANCES[..4]);
+    let record = short.windows(4).position(|w| w == b"hmtx").unwrap();
+    short[record + 15] -= 4;
+    assert!(embedded_program(&embedded(&short, "", UNICODE, "")) == short, "a table that ends early");
+    for (font, text) in [("F2", "(A)"), ("F3", "(A)"), ("F4", "<0001>"), ("F5", "(A)")] {
         let more = format!("BT /{font} 10 Tf 20 50 Td {text} Tj ET");
         assert_eq!(outlined(&embedded(&program(&ADVANCES), &more, UNICODE, "")), [1, 2, 3, 4, 5], "{font} uses it too");
     }
-    assert_eq!(outlined(&embedded(&program(&ADVANCES), "", "", "")), [1, 2, 3, 4, 5], "no ToUnicode map: the cmap may be read");
+    for unicode in ["", "/ToUnicode 11 0 R"] {
+        assert_eq!(outlined(&embedded(&program(&ADVANCES), "", unicode, "")), [1, 2, 3, 4, 5], "the cmap may be read: {unicode:?}");
+    }
 }
