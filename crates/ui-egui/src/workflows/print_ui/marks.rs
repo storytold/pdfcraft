@@ -38,9 +38,11 @@ pub struct MarkChoices {
     /// pass from the document.
     pub document_low_res: bool,
     /// The page sizes the marks make, kept for the key they were made for.
-    sizes: Option<(SizesKey, Vec<(f64, f64)>)>,
+    sizes: Option<(SizesKey, MarkedSizes)>,
 }
 
+/// The marked page sizes, or why the marks do not fit.
+type MarkedSizes = Result<Vec<(f64, f64)>, String>;
 type SizesKey = (DocId, u64, Vec<usize>, [bool; 5], u64);
 
 impl Default for MarkChoices {
@@ -133,6 +135,12 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
     if c.on && why.is_none() && !c.kinds.contains(&true) {
         rows.push(note("note.marks_none", tl!("No kind of mark is ticked, so none print.")));
     }
+    if c.on
+        && why.is_none()
+        && let Some((_, Err(reason))) = &c.sizes
+    {
+        rows.push(note("note.marks_fail", reason.clone()));
+    }
     rows.push(note(
         "note.marks",
         tl!("The marks print around each page and the document is not changed. The sheet grows to hold them, so with Fit or Shrink the page prints smaller. The preview shows that room, not the marks themselves."),
@@ -196,11 +204,11 @@ impl PdfCraftApp {
         if let Some((held, sizes)) = &self.print_draft.marks.sizes
             && *held == key
         {
-            return Some(sizes.clone());
+            return sizes.clone().ok();
         }
-        let sizes = self.session.check_printer_marks(id, pages, &marks).ok()?;
+        let sizes = self.session.check_printer_marks(id, pages, &marks).map_err(|e| e.to_string());
         self.print_draft.marks.sizes = Some((key, sizes.clone()));
-        Some(sizes)
+        sizes.ok()
     }
 
     /// Whether the marks fit on the pages the dialog prints: refused before the Will Print actions

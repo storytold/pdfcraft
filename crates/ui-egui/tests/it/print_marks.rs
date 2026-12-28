@@ -4,8 +4,8 @@ use crate::print::{harness, harness_restarted};
 use pdfcraft_ui_egui::PrintHandling;
 use serde_json::json;
 
-/// The bytes Save as PDF wrote for the form, with marks on or off.
-fn saved_bytes(marks: bool) -> Vec<u8> {
+/// The bytes Save as PDF wrote for the form, with marks on or off and `kinds` ticked (all when `None`).
+fn saved_with(marks: bool, kinds: Option<&[&str]>) -> Vec<u8> {
     let mut h = harness();
     h.open();
     h.settle();
@@ -13,15 +13,34 @@ fn saved_bytes(marks: bool) -> Vec<u8> {
     if marks {
         h.set("marks", json!(true));
     }
+    if let Some(kinds) = kinds {
+        for key in ["mark_trim", "mark_bleed", "mark_registration", "mark_color_bars", "mark_page_info"] {
+            h.set(key, json!(kinds.contains(&key)));
+        }
+    }
     h.ok();
     h.settle();
     h.saved_bytes(0)
+}
+
+fn saved_bytes(marks: bool) -> Vec<u8> {
+    saved_with(marks, None)
 }
 
 #[test]
 fn marks_ticked_in_the_dialog_are_printed() {
     let (plain, marked) = (saved_bytes(false), saved_bytes(true));
     assert!(marked.len() > plain.len(), "the marked print carries the marks ({} vs {})", marked.len(), plain.len());
+    let some = saved_with(true, Some(&["mark_trim"]));
+    assert!(
+        some.len() > plain.len() && some.len() < marked.len(),
+        "only the ticked kinds print ({} / {} / {})",
+        plain.len(),
+        some.len(),
+        marked.len()
+    );
+    let none = saved_with(true, Some(&[]));
+    assert_eq!(none.len(), plain.len(), "no kind ticked prints no marks");
 }
 
 #[test]
