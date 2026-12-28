@@ -131,7 +131,25 @@ impl Parser<'_> {
                         b'b' => out.push(0x08),
                         b'f' => out.push(0x0C),
                         b'v' => out.push(0x0B),
-                        b'0' => out.push(0),
+                        // A legacy octal escape, as non-strict JavaScript reads it (ECMA-262 Annex B):
+                        // up to three octal digits from `\0`–`\3`, up to two from `\4`–`\7`, so the
+                        // value is at most `\377`. `\0` alone is NUL; `\8` and `\9` keep the digit.
+                        b'0'..=b'7' => {
+                            let most = if e <= b'3' { 3 } else { 2 };
+                            let mut code = u32::from(e - b'0');
+                            for _ in 1..most {
+                                match self.s.get(self.i) {
+                                    Some(&d @ b'0'..=b'7') => {
+                                        code = code * 8 + u32::from(d - b'0');
+                                        self.i += 1;
+                                    }
+                                    _ => break,
+                                }
+                            }
+                            let ch = char::from_u32(code).unwrap_or('\u{FFFD}');
+                            let mut encoded = [0u8; 4];
+                            out.extend_from_slice(ch.encode_utf8(&mut encoded).as_bytes());
+                        }
                         b'x' => {
                             let digits = self.s.get(self.i..self.i.checked_add(2)?)?;
                             let code = hex4(&[b'0', b'0', digits[0], digits[1]])?;
@@ -525,6 +543,29 @@ mod tests {
         for escape in ["\\u{}", "\\u{110000}", "\\u{xyz}", "\\u{41"] {
             assert_eq!(parse_format(&format!("AFDate_FormatEx(\"{escape}\")")), None);
         }
+    }
+
+    /// #10271: a legacy octal escape reads as the code point JavaScript gives it, so the native
+    /// reader passes the helper the same argument a JavaScript engine would.
+    #[test]
+    fn string_reads_legacy_octal_escapes_as_javascript_does() {
+        for (escaped, read) in [
+            (r"\141", "a"),
+            (r"\01", "\u{1}"),
+            (r"\0", "\0"),
+            (r"\08", "\u{0}8"),
+            (r"\101\102", "AB"),
+            (r"\377", "\u{FF}"),
+            (r"\351t\351", "été"),
+            (r"\400", " 0"),
+            (r"\7777", "\u{3F}77"),
+            (r"\8\9", "89"),
+        ] {
+            assert_eq!(parse_format(&format!("AFDate_FormatEx(\"{escaped}\")")), Some(Format::Date(read.to_owned())), "{escaped}");
+        }
+        let named = parse_calculate(r#"AFSimple_Calculate("SUM", ["a"])"#);
+        assert!(named.is_some());
+        assert_eq!(parse_calculate(r#"AFSimple_Calculate("SUM", ["\141"])"#), named, "a field named by an octal escape");
     }
 
     #[test]

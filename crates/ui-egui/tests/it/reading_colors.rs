@@ -106,9 +106,10 @@ fn reading_colours_preference_round_trips() {
         let label = "Only change the colour of black text or line art";
         h.get_by_label(label).scroll_to_me();
         h.run_steps(2);
+        let before = h.state().reading_colors.params.unwrap().only_black;
         h.get_by_label(label).click();
         h.run_steps(3);
-        assert!(h.state().reading_colors.params.unwrap().only_black, "custom controls are editable starting from {preset}");
+        assert_ne!(h.state().reading_colors.params.unwrap().only_black, before, "custom controls are editable starting from {preset}");
     }
     pick_reading_colours(&mut h, "White on black");
     assert_eq!(h.state().reading_colors, ReadingColors::WHITE_ON_BLACK, "the row applies immediately");
@@ -136,6 +137,105 @@ fn reading_colours_preference_round_trips() {
     assert_eq!(fresh.reading_colors, ReadingColors::default());
     restore(&mut fresh, r#"{"reading_colors": 7}"#);
     assert_eq!(fresh.reading_colors, ReadingColors::default());
+}
+
+/// Preferences open over a fresh app.
+fn preferences(app: PdfCraftApp) -> Harness<'static, PdfCraftApp> {
+    let mut app = Some(app);
+    let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
+        crate::support::install_runtime(&cc.egui_ctx);
+        let mut app = app.take().expect("built once");
+        app.set_option(&egui::Context::default(), "language", "en").unwrap();
+        app.set_option(&egui::Context::default(), "dialog", "preferences").unwrap();
+        app
+    });
+    h.run_steps(4);
+    h
+}
+
+/// #10208: custom reading colours come back when Custom is chosen again after a preset or Off,
+/// and after a restart.
+#[test]
+fn custom_reading_colours_come_back_after_a_preset() {
+    let mut h = preferences(crate::control::new_app());
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    let custom = h.state().reading_colors;
+    assert!(custom.params.is_some_and(|p| p.only_black), "the custom colours differ from every preset");
+
+    for preset in ["White on black", "Off"] {
+        pick_reading_colours(&mut h, preset);
+        assert_ne!(h.state().reading_colors, custom, "{preset} applies");
+        pick_reading_colours(&mut h, "Custom");
+        assert_eq!(h.state().reading_colors, custom, "Custom after {preset} brings the custom colours back");
+    }
+
+    // Leave a preset chosen, then restart through the path the settings file uses.
+    pick_reading_colours(&mut h, "Yellow on black");
+    h.get_by_label("OK").click();
+    h.run_steps(3);
+    assert_eq!(h.state().reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(&h.state().settings_snapshot());
+    assert_eq!(restored.reading_colors, ReadingColors::YELLOW_ON_BLACK);
+    let mut h = preferences(restored);
+    pick_reading_colours(&mut h, "Custom");
+    assert_eq!(h.state().reading_colors, custom, "Custom after a restart brings the custom colours back");
+}
+
+/// An open Preferences with a changed Custom palette has nothing left to apply, so a document's own reading colours
+/// (the `view_reading_colors` tool sets them) are not overwritten on every frame.
+#[test]
+fn open_custom_reading_colours_do_not_apply_again() {
+    let mut app = crate::control::new_app();
+    app.open_bytes(&egui::Context::default(), "doc.pdf", None, pdf()).expect("opens");
+    let mut h = preferences(app);
+    pick_reading_colours(&mut h, "Custom");
+    let label = "Only change the colour of black text or line art";
+    h.get_by_label(label).scroll_to_me();
+    h.run_steps(2);
+    h.get_by_label(label).click();
+    h.run_steps(3);
+    let id = h.state().views[0].id;
+    let custom = h.state().reading_colors;
+    assert_eq!(h.state().session.reading_colors(id), Some(custom), "the edited palette applies");
+
+    h.state_mut().session.set_reading_colors(id, ReadingColors::GREEN_ON_BLACK);
+    h.run_steps(3);
+    assert_eq!(h.state().session.reading_colors(id), Some(ReadingColors::GREEN_ON_BLACK), "nothing changed in Preferences");
+    assert_eq!(h.state().reading_colors, custom);
+}
+
+/// The settings file keeps the remembered custom palette beside an active preset, and settings without one keep the
+/// palette the app has.
+#[test]
+fn the_settings_file_keeps_the_custom_palette_beside_a_preset() {
+    use craft::settings::{Location, OpenOptions, SettingsStore};
+    use pdfcraft_ui_egui::settings::PdfCraftSettings;
+    let custom = ReadingColors::parse("custom", Some("#eeeeee"), Some("#182430"), Some(true), None).unwrap();
+    let dir = std::env::temp_dir().join(format!("pdfcraft-reading-colours-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    let open = || SettingsStore::open_with(OpenOptions::<PdfCraftSettings>::new(Location::Dir(dir.clone()))).0;
+
+    let mut app = crate::control::new_app();
+    app.reading_colors = ReadingColors::YELLOW_ON_BLACK;
+    app.custom_reading_colors = custom.params;
+    let mut store = open();
+    store.set(app.settings_snapshot());
+    store.flush().unwrap();
+
+    let mut restored = crate::control::new_app();
+    restored.apply_settings(open().get());
+    let _ = std::fs::remove_dir_all(&dir);
+    assert_eq!(restored.reading_colors, ReadingColors::YELLOW_ON_BLACK, "the preset stays active");
+    assert_eq!(restored.custom_reading_colors, custom.params, "the remembered palette is a separate value");
+
+    restored.apply_settings(&pdfcraft_ui_egui::settings::import_json(r#"{"theme": "dark"}"#).0);
+    assert_eq!(restored.custom_reading_colors, custom.params, "settings without a palette keep it");
 }
 
 #[test]
