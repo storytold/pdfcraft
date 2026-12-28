@@ -1,3 +1,4 @@
+use boa_engine::{object::JsObject, property::PropertyDescriptor};
 use std::collections::HashSet;
 
 use super::host::host;
@@ -221,7 +222,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
     if !this_node.as_object().is_some_and(|o| o.set_prototype(node.as_object())) {
         return Err(super::error("could not bind the current XFA node"));
     }
-    ctx.register_global_property(js_string!("globalThis"), global, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
+    ctx.register_global_property(js_string!("globalThis"), global.clone(), Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     let host_obj = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(message_box), js_string!("messageBox"), 4)
         .function(NativeFunction::from_fn_ptr(reset_data), js_string!("resetData"), 1)
@@ -323,7 +324,7 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .build();
     ctx.register_global_property(js_string!("xfa"), xfa, rw)?;
     ctx.register_global_property(js_string!("event"), acrobat_ev, rw)?;
-    ctx.register_global_property(js_string!("__xfa_this"), this_node, rw)?;
+    ctx.register_global_property(js_string!("__xfa_this"), this_node.clone(), rw)?;
     let highlight_get = function(ctx, NativeFunction::from_fn_ptr(runtime_highlight));
     let highlight_set = function(ctx, NativeFunction::from_fn_ptr(set_runtime_highlight));
     let app = ObjectInitializer::new(ctx)
@@ -358,6 +359,25 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
         .function(NativeFunction::from_fn_ptr(scand), js_string!("scand"), 2)
         .build();
     ctx.register_global_property(js_string!("util"), util, rw)?;
+    // Sloppy helper calls receive the same receiver as the top-level script.
+    // Preserve host globals there while node properties still use the proxy.
+    if let Some(receiver) = this_node.as_object() {
+        for name in ["xfa", "event", "app", "console", "util", "globalThis"] {
+            if super::nodes::child_named(&host(ctx)?.borrow(), current, name).is_some() {
+                continue;
+            }
+            let key = JsString::from(name);
+            let value = global.get(key.clone(), ctx)?;
+            receiver.define_property_or_throw(key, PropertyDescriptor::builder().value(value).configurable(true), ctx)?;
+        }
+    }
+    // A fresh realm hosts one script. Keep field bindings inherited so var
+    // declarations create their own initially undefined slots on that realm,
+    // including in strict scripts, while bare field reads still see the nodes.
+    let fields = JsObject::with_object_proto(ctx.intrinsics());
+    if !global.set_prototype(Some(fields.clone())) {
+        return Err(super::error("could not install the XFA field scope"));
+    }
     // Unqualified names: the current node's children, its siblings, then each ancestor's
     // children, the nearest first. Instance managers as `_name`.
     let scopes: Vec<usize> = {
@@ -443,13 +463,13 @@ pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current
                 continue;
             }
             let obj = node_object(ctx, c)?;
-            ctx.register_global_property(JsString::from(name.as_str()), obj, rw)?;
+            fields.define_property_or_throw(JsString::from(name.as_str()), PropertyDescriptor::builder().value(obj).configurable(true), ctx)?;
             // The instance manager's name is resolved nearest first too: a nearer `_name`
             // keeps it, and a farther one doesn't replace it.
             let alias = format!("_{name}");
             if repeatable && !defined.contains(&alias) {
                 let im = instance_manager(ctx, scope, &name)?;
-                ctx.register_global_property(JsString::from(alias.as_str()), im, rw)?;
+                fields.define_property_or_throw(JsString::from(alias.as_str()), PropertyDescriptor::builder().value(im).configurable(true), ctx)?;
                 defined.insert(alias);
             }
             defined.insert(name);

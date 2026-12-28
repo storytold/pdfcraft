@@ -1006,6 +1006,15 @@ mod xfa_model {
         let run = |script| crate::xfa::run_here(script, &event, &XfaDoc::default(), Arc::new(form()), false, Limits::default(), &|| {});
         let normal = run("this.rawValue = 42; this === xfa.event.target && this.rawValue == 42 && globalThis.xfa === xfa");
         assert_eq!(normal.result_bool, Some(true), "{normal:?}");
+        for source in [
+            "function f(){ return this.xfa.host.numPages; } f() === xfa.host.numPages",
+            "var qty = 2; qty === 2",
+            "'use strict'; var qty = 2; qty === 2",
+            "typeof qty === 'undefined'; var qty",
+        ] {
+            let result = run(source);
+            assert_eq!(result.result_bool, Some(true), "{source}: {result:?}");
+        }
         crate::interrupt::set_stop(Some(Arc::new(AtomicBool::new(true))));
         let stopped = run("for (var i = 0; i < 10000; i++) {} 42");
         crate::interrupt::set_stop(None);

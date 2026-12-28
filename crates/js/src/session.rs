@@ -123,11 +123,12 @@ impl Realm {
     }
     /// Validate sources, initialize once when needed, and execute this job in the retained document realm.
     fn run(&mut self, job: Job) -> Outcome {
-        let out = self.run_job(job);
+        let mut out = self.run_job(job);
         if out.execution_refused && !out.realm_untouched {
             // A pending Boa frame may have been abandoned. Never run another
             // callback or initializer in that context.
             self.context = None;
+            out.timers.clear();
             return out;
         }
         // The realm keeps its globals and field objects, not the job's field snapshot: the engine
