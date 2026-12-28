@@ -1,4 +1,4 @@
-use super::error::{Result, ToolError, failed};
+use super::error::{Result, ToolError, failed, unnamed_character};
 use super::json::{Args, document_attachment_keys, info, one_based, parse_style_ranges, security, summary, text_style_levels};
 use super::paths::{read_input, write_atomic};
 use super::{Arc, Automation, Edit, Value, a11y, block_overlapping, comments, content, json, tools};
@@ -84,6 +84,7 @@ impl Automation {
                 self.apply(&a, edit)?
             }
             "page_render" => return self.page_render(&a),
+            "doc_compare_overlay" => return self.doc_compare_overlay(&a),
             "model_render" => return self.model_render(&a),
             "comment_image_preview" => return self.comment_image_preview(&a),
             "text_extract" => self.text_extract(&a)?,
@@ -364,13 +365,20 @@ impl Automation {
                 let id = self.doc(&a)?.id;
                 let before = self.doc(&a)?.bytes.len();
                 let path = self.resolve(a.str("path")?, true)?;
-                let (bytes, merged, images_refused) = self.session.reduced_bytes(id).map_err(failed)?;
-                // As in the app, a copy that isn't smaller is not written (#490).
+                use pdfcraft_engine::optimize::ReduceQuality;
+                let quality = match a.opt_str("quality")? {
+                    None => ReduceQuality::default(),
+                    Some(name) => ReduceQuality::from_name(name)
+                        .ok_or_else(|| ToolError::InvalidArgs(format!("unknown reduce quality {name:?} (screen, print)")))?,
+                };
+                let (bytes, report, check) = self.session.optimized_candidate(id, &quality.settings(), &[]).map_err(failed)?;
+                // As in the app, only check copies that would be written (#490).
                 let written = bytes.len() < before;
                 if written {
+                    check.check(&bytes, pdfcraft_engine::CopyOf::Reduce).map_err(failed)?;
                     write_atomic(&path, &bytes)?;
                 }
-                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": merged, "images_refused": images_refused })
+                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": report.merged, "images_refused": report.optimize.images_refused })
             }
             "doc_optimize" => self.doc_optimize(&a)?,
             "doc_initial_view" => self.doc_initial_view(&a)?,
@@ -634,7 +642,8 @@ impl Automation {
                     ranges: parse_style_ranges(a.get("ranges"))?,
                     ..Default::default()
                 };
-                let layout = doc.text_edit_layout(page, index, text, &style).map_err(failed)?;
+                let own_text = a.get("text").is_none() && !doc.allows_copying();
+                let layout = doc.text_edit_layout(page, index, text, &style).map_err(|e| unnamed_character(failed(e), own_text))?;
                 let info = &doc.info.pages[page];
                 let view_rect = |r: [f64; 4]| {
                     let a = info.user_to_view(r[0] as f32, r[1] as f32);
@@ -702,7 +711,9 @@ impl Automation {
                 let [dx, dy] = style.offset.unwrap_or([0.0, 0.0]);
                 let moved = [block.rect[0] + dx, block.rect[1] + dy, block.rect[2] + dx, block.rect[3] + dy];
                 let wanted: String = text.split_whitespace().collect();
-                let mut out = self.apply(&a, Edit::EditTextBlock { page, block: index, text, style })?;
+                let own_text = a.get("text").is_none() && !self.doc(&a)?.allows_copying();
+                let edit = Edit::EditTextBlock { page, block: index, text, style };
+                let mut out = self.apply(&a, edit).map_err(|e| unnamed_character(e, own_text))?;
                 let doc = self.doc(&a)?;
                 let after = doc.text_blocks(page);
                 // Without `text` the paragraph keeps the document's own words: not echoed when

@@ -45,6 +45,14 @@ DeviceCMYK `k`), so text added to a print file can be 100 K black. `content_list
 - With a root set, every read and write path must resolve inside it (symlinks and `..` included). Relative paths resolve inside the root, and `..` is resolved by name before the check. Every path outside the root gets the same refusal (`<path> is outside the allowed directory <root>`), whether or not it exists, so a confined agent can't probe the rest of the disk; on Windows another network share or device path (`\\host\share`, `\\?\UNC\…`, `\\.\…`) is refused without being contacted. "Not found" and other filesystem errors are reported only for paths inside the root. Tools that write several files into a folder name them after the document or input file, with separators, colons and control characters replaced by `_`, so a name can't lead them out of the folder. The root itself must be a folder.
 - `Automation::with_automation_roots` holds a read folder and a write folder (`pdfcraft-cli mcp --automation-read-root DIR --automation-write-root DIR`, see [docs/mcp.md](../../docs/mcp.md)). Reads must lie inside the read root and writes inside the write root, links followed. A root left out grants none of its access. Refusals read `automation path rejected: outside the read root <root>: <path>`. As with a root set, on Windows a path on another network share or device path is refused with that refusal without being contacted (#4003). It applies on top of `with_root`.
 
+## Reduce File Size
+
+`doc_reduce` accepts an optional `quality` of `screen` (the default) or `print`. Screen uses the
+standard reduction settings. Print reduces supported unmasked JPEGs to 300 ppi above 450 ppi
+at JPEG quality 85 and keeps lossless graphics and masked images at their original resolution
+and samples. The tool writes the destination only when the output is smaller and leaves the
+open document unchanged.
+
 ## Text search and cache limits
 
 `text_word_count` counts the current snapshot without filling the text cache. It returns totals
@@ -317,9 +325,16 @@ Example: `form_set_props doc=1 field=agree export_value=Accepted widget=1`.
 
 `model_render` draws a page's 3D model (a 3D annotation's PRC stream, directly or through a 3D
 reference) to a PNG, without the viewer. `model` picks the page's Nth 3D model (default 1);
+`view` is `"saved"` or `"fit"`. `"saved"` draws the model as the PDF opens it: the annotation's
+default 3D view (`/3DV`, else the stream's `/DV`, else its first view), with that view's camera,
+projection and background, in an image of the annotation's shape (512 pixels on its longer
+side) unless `width` or `height` is given; a side that would pass 4096 pixels that way is an
+error. `"fit"` frames the model to fill the image and shades it by a headlight on white. With
+no `view`, the saved view is used when the annotation has one and none of `direction`,
+`perspective` and `orbit` is given, else `"fit"`; with `"saved"` they are an error.
 `width` and `height` are 1 to 4096 (default 512); `direction` is the view direction from the eye
 (default `[-1, 1, -1]`, with Z up unless the view looks along Z); `perspective` defaults to true.
-The model is framed to fill the image and shaded by a headlight on white. `orbit`, instead of
+Under `"fit"`, `orbit`, instead of
 `direction`, frames it as a viewer's orbit control would: `{view, up, front, turn, zoom,
 zoom_at, pan}`, all optional. `view` is `iso` (default), `front`, `right`, `top` or `back`
 about the `up` axis (default `+z`) and the `front` axis (perpendicular to `up`); `turn` is
@@ -327,7 +342,7 @@ about the `up` axis (default `+z`) and the `front` axis (perpendicular to `up`);
 in picture heights from the centre, where the point under it stays still; `pan` `[right, up]`
 moves the target, in model radii, so the model moves the other way. Every view frames the model
 at the same size, whatever its direction. U3D models are refused
-with an error, and the annotation's own views, lighting and render modes are not applied yet.
+with an error, and the annotation's lighting and render modes are not applied yet.
 
 ## Viewer navigation history
 
