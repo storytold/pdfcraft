@@ -32,6 +32,10 @@ pub fn pdf_date_seconds(text: &str) -> Option<i64> {
 /// The seconds a PDF date's zone (`Z`, `+HH'mm'`, `-HH'mm'`, or none) lies east of UTC.
 fn zone_seconds(zone: &str) -> Option<i64> {
     let mut chars = zone.chars();
+    // Only offset digits and their separators may follow the sign or `Z`.
+    if !zone.chars().skip(1).all(|c| c.is_ascii_digit() || matches!(c, '\'' | ':')) {
+        return None;
+    }
     let sign = match chars.next() {
         None | Some('Z') => return Some(0),
         Some('+') => 1,
@@ -822,6 +826,17 @@ mod tests {
 
     fn in_lang(fmt: &str, code: &str) -> String {
         format_day(fmt, DAY, date_language(code).unwrap())
+    }
+
+    #[test]
+    fn a_zone_with_stray_text_is_not_a_date() {
+        for text in ["D:20260101120000Zjunk", "D:20260101120000+ab05", "D:20260101120000-05'00'x"] {
+            assert_eq!(pdf_date_seconds(text), None, "{text}");
+        }
+        let utc = pdf_date_seconds("D:20260101120000Z").unwrap();
+        for text in ["D:20260101120000Z00'00'", "D:20260101130000+01'00'", "D:20260101130000+01:00", "D:20260101130000+01"] {
+            assert_eq!(pdf_date_seconds(text), Some(utc), "{text}");
+        }
     }
 
     #[test]
