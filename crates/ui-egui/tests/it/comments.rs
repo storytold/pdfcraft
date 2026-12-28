@@ -494,6 +494,28 @@ fn the_quick_bar_other_fill_colour_fills_the_selected_text_box() {
     assert_eq!(then.1, now.1, "and leaves its fill");
 }
 
+/// #10500: Colour ▸ Other colour… sets the colour new comments get, as a colour swatch does, also with nothing selected.
+#[test]
+fn the_quick_bar_other_colour_sets_the_colour_new_comments_get() {
+    use pdfcraft_ui_egui::comments::CommentTool;
+
+    let mut h = harness(|app| app.set_option(&egui::Context::default(), "quick", "freetext").unwrap());
+    h.run_steps(3);
+    let before = h.state().comment_prefs.style(CommentTool::TextBox).color;
+    h.get_by_label("Colour").click();
+    h.run_steps(2);
+    h.get_by_label("Other colour…").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(Role::TextInput, "Hex color").click();
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::A);
+    h.get_by_role_and_label(Role::TextInput, "Hex color").type_text("FF00FF");
+    h.key_press(egui::Key::Enter);
+    h.run_steps(3);
+    let after = h.state().comment_prefs.style(CommentTool::TextBox).color;
+    assert_ne!(after, before, "the picked colour is the one new text boxes take");
+    assert!((after[0] - 1.0).abs() < 0.01 && after[1].abs() < 0.01 && (after[2] - 1.0).abs() < 0.01, "{after:?}");
+}
+
 #[test]
 fn the_quick_bar_colour_changes_the_selected_arrow() {
     use pdfcraft_ui_egui::comments::CommentTool;
@@ -1903,6 +1925,42 @@ fn text_box_properties_choose_the_border_shape() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Oval, "the default for new text boxes");
 }
 
+/// On a page with a `/UserUnit`, a text size under 1 user unit (2 pt is 0.8 units at 2.5) is a
+/// valid size: Comment Properties leaves it alone when another setting changes (#7277).
+#[test]
+fn a_text_size_under_one_unit_survives_comment_properties() {
+    use pdfcraft_engine::BorderShape;
+    let fixture = std::str::from_utf8(TEXT_FIXTURE).unwrap();
+    let bytes = fixture.replacen("/Type /Page ", "/Type /Page /UserUnit 2.5 ", 1);
+    assert_ne!(bytes, fixture, "the page takes the unit");
+    let mut h = harness_with_bytes(bytes.into_bytes(), |_| {});
+    let shape = pdfcraft_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 0.8 };
+    let mut style = pdfcraft_engine::Style::default_for(&shape);
+    style.width = 1.0;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: "Pos. 3".into(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    let props = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap()
+    };
+    assert_eq!(props(&h).font_size, Some(0.8), "stored as asked");
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    set_prop(&mut h, "border_shape", FieldValue::Text(BorderShape::Oval.name().into()));
+    accept_props(&mut h);
+    assert_eq!((props(&h).border_shape, props(&h).font_size), (Some(BorderShape::Oval), Some(0.8)));
+}
+
 /// Thickness 0 in Comment Properties takes a circle away with the line, as Border ▸ None does on
 /// the toolbar, and a default made from it draws no circle either.
 #[test]
@@ -2467,6 +2525,17 @@ fn undo_and_redo_close_a_reply_editor_left_open() {
     assert_eq!(note(&h), None, "the editor closes on redo");
     assert_eq!(edit_fields(&h), 0, "no draft is left to save over C");
     assert_eq!(h.query_all_by_label("Cancel").count(), 0, "the inline edit controls closed");
+
+    // Deleting a reply after the edited one moves nothing under the editor, so the draft stays.
+    h.state_mut().views[0].session.comments.select_only((0, 0));
+    h.run_steps(2);
+    draft_reply(&mut h, "Reply B", "B's draft");
+    reply_options(&h, "Reply C").click();
+    h.run_steps(2);
+    h.get_by_label("Delete").click();
+    h.run_steps(3);
+    assert_eq!(texts(&h), ["The comment", "Reply B"]);
+    assert_eq!(note(&h).as_deref(), Some("B's draft"), "the draft on the earlier reply is kept");
 }
 
 // Contributor-original PDF. Page 1: an unnamed comment with a reply and a reply to that reply,

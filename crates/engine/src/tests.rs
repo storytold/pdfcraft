@@ -893,6 +893,39 @@ fn undo_and_redo_restore_exact_states() {
     assert_eq!(s.get(id).unwrap().info.pages.len(), 4);
 }
 
+/// A step keeps its identity while older steps are dropped past the undo limit and while it moves
+/// between Undo and Redo, unlike its depth in the history (#6655).
+#[test]
+fn a_history_step_keeps_its_identity() {
+    let (mut s, id) = session_with(1);
+    let title = |n: usize| Edit::SetInfo { key: "Title".into(), value: format!("T{n}") };
+    for n in 0..crate::history::MAX_UNDO - 1 {
+        s.apply(id, title(n)).unwrap();
+    }
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let doc = s.get(id).unwrap();
+    let (rotate, depth) = (doc.undo_step().unwrap(), doc.undo_depth());
+    assert_eq!(depth, crate::history::MAX_UNDO);
+    // The oldest step goes, so the rotation now sits one place lower.
+    s.apply(id, title(1000)).unwrap();
+    s.undo(id).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_eq!(doc.undo_depth(), depth - 1);
+    assert_eq!((doc.can_undo(), doc.undo_step()), (Some("Rotate page"), Some(rotate)));
+    assert!(doc.holds_step(rotate));
+    s.undo(id).unwrap();
+    assert!(s.get(id).unwrap().holds_step(rotate), "a step to redo is still in the history");
+    assert_ne!(s.get(id).unwrap().undo_step(), Some(rotate));
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().undo_step(), Some(rotate));
+    // The same edit again is another step.
+    s.undo(id).unwrap();
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    let doc = s.get(id).unwrap();
+    assert_ne!(doc.undo_step(), Some(rotate));
+    assert!(!doc.holds_step(rotate), "a new edit drops the step it replaced");
+}
+
 #[test]
 fn failed_edit_changes_nothing() {
     let (mut s, id) = session_with(2);
@@ -4144,6 +4177,28 @@ fn paint_beside_a_narrow_mark_on_a_large_page_is_not_under_it() {
     let mut s = Session::new();
     let id = s.open("large.pdf", None, Arc::new(page), None).unwrap();
     s.apply(id, Edit::ApplyRedactions { pages: None }).unwrap();
+}
+
+/// On a page a million points wide, the inner part of a long, narrow mark holds no whole pixel of
+/// the page's drawing, and a tile of it at most 4000 pixels long would be finer than the renderer
+/// draws a tile (0.01 pixel a point). Read at the finer scale, its pixels would be taken for the
+/// wrong part of the page: a Type 3 glyph's paint under the mark, 500 points above the glyph's
+/// box, would be missed. The apply is refused and the document is left as it was.
+#[test]
+fn a_mark_too_long_for_a_fine_enough_tile_refuses_the_apply() {
+    let glyph = "100 0 d0 0 5000 100 1000 re f";
+    let font = [
+        "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /CharProcs << /a 7 0 R >> /Encoding << /Type /Encoding /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [100] /Resources << >> >>".to_string(),
+        format!("<< /Length {} >>\nstream\n{glyph}\nendstream", glyph.len()),
+    ];
+    let body = "BT /T3 10 Tf 1000 100 Td (a) Tj ET";
+    let page = page_with_mark([1_000_000.0, 1000.0], "/Font << /T3 6 0 R >>", body, &font, [10.0, 513.0, 900_034.0, 987.0]);
+    let mut s = Session::new();
+    let id = s.open("long.pdf", None, Arc::new(page), None).unwrap();
+    let applied = s.apply(id, Edit::ApplyRedactions { pages: None });
+    let changed = s.get(id).unwrap().dirty;
+    let refused = matches!(applied, Err(EditError::Redact(pdfcraft_redact::RedactError::Unreadable(1) | pdfcraft_redact::RedactError::Residue(_))));
+    assert!(refused && !changed, "the paint under the mark was not caught: {applied:?}, document changed: {changed}");
 }
 
 /// Marks whose inner part lies past the left or top edge of the page as shown, partly or wholly,
@@ -10734,6 +10789,59 @@ fn xfa_scripts_initialize_calculate_validate_toggle_and_add_rows() {
     assert!(!d2.dirty);
 }
 
+#[test]
+fn xfa_inactive_containers_skip_events_until_reactivated() {
+    let template = pdfcraft_xfa::fixtures::scripted_template()
+        .replace(r#"? "visible" : "hidden";"#, r#"? "visible" : "inactive";"#)
+        .replace(
+            r#"<subform name="details" layout="tb" presence="hidden">"#,
+            r#"<field name="hiddenControl" presence="hidden"><ui><textEdit/></ui>
+               <calculate><script contentType="application/x-javascript">console.println("hidden calculation"); 1</script></calculate></field>
+            <subform presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed inactive initialize");</script></event>
+              <subform><event activity="initialize"><script contentType="application/x-javascript">console.println("unnamed descendant initialize");</script></event></subform>
+              <field name="inactiveChild"><ui><textEdit/></ui><calculate><script contentType="application/x-javascript">console.println("unnamed inactive calculation"); 1</script></calculate></field>
+            </subform>
+            <subform name="details" layout="tb" presence="inactive">
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive container initialize");</script></event>"#,
+        )
+        .replace(
+            r#"<value><text>Note</text></value></caption></field>"#,
+            r#"<value><text>Note</text></value></caption>
+              <event activity="initialize"><script contentType="application/x-javascript">console.println("inactive field initialize");</script></event>
+              <calculate><script contentType="application/x-javascript">console.println("details calculation"); qty.rawValue * 2</script></calculate>
+              <event activity="change"><script contentType="application/x-javascript">xfa.form.form.page1.details.presence = "inactive";</script></event>
+              <event activity="change"><script contentType="application/x-javascript">console.println("late details change");</script></event>
+              <event activity="exit"><script contentType="application/x-javascript">console.println("details exit");</script></event>
+              <validate><script contentType="application/x-javascript">console.println("details validate"); false</script><message><text name="scriptTest">Inactive details must not validate</text></message></validate>
+            </field>"#,
+        );
+    let mut s = Session::new();
+    let id = s.open("activity.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let open = s.take_js_output(id);
+    assert!(open.console.iter().any(|line| line.contains("hidden calculation")), "hidden fields still calculate: {open:?}");
+    assert!(
+        !open.console.iter().any(|line| line.contains("inactive") || line.contains("unnamed descendant") || line.contains("details calculation")),
+        "{open:?}"
+    );
+
+    s.apply(id, Edit::SetFieldValue { name: "more".into(), value: FieldValue::Check(true) }).unwrap();
+    let activated = s.take_js_output(id);
+    assert!(activated.console.iter().any(|line| line.contains("details calculation")), "{activated:?}");
+    assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "note").unwrap().value, ["4"]);
+
+    // The first change handler makes its container inactive. The other change handler, exit,
+    // validation and calculation must observe that new state, retaining the typed data.
+    s.apply(id, Edit::SetFieldValue { name: "note".into(), value: FieldValue::Text("manual".into()) }).unwrap();
+    let deactivated = s.take_js_output(id);
+    assert!(!deactivated.console.iter().any(|line| line.contains("details")), "{deactivated:?}");
+    assert!(!deactivated.alerts.iter().any(|a| a.text.contains("Inactive details")), "{deactivated:?}");
+    let doc = s.get(id).unwrap();
+    assert!(!doc.form.iter().any(|f| f.name == "note"));
+    let data = pdfcraft_xfa::data_of(&doc.editor.as_ref().unwrap().cos).unwrap();
+    assert_eq!(data.text_at(&pdfcraft_xfa::som_to_path("form[0].page1[0].details[0].note[0]")), Some("manual"));
+}
+
 /// An XFA button's click returns only what the click produced. The alerts and errors of the
 /// scripts that ran on open stay in the document's output.
 #[test]
@@ -12415,6 +12523,28 @@ fn fonts_added_by_a_content_edit_show_after_refresh_fonts() {
     assert_eq!(format!("{:?}", session.get(id).unwrap().info.fonts), fonts);
 }
 
+/// A font only a form XObject names is listed on demand, after opening and after an edit that
+/// inspects the document again: neither reads the forms, which would read every image too.
+#[test]
+fn fonts_of_form_xobjects_show_after_refresh_fonts() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /FormSans >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdf), None).unwrap();
+    let names = |s: &Session| s.get(id).unwrap().info.fonts.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert!(names(&s).is_empty(), "opening does not read the forms");
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"]);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"], "listed again after an edit");
+}
+
 /// Gap 13: every edit writes a new working file (the original plus one revision). Before the
 /// next one is written, the current one is let go of by the working bytes, the display bytes and
 /// the renderer: on a 1 GiB file, keeping it is a whole extra gigabyte at the peak of each edit.
@@ -13640,6 +13770,7 @@ fn text_blocks_stay_cached_after_an_edit_and_follow_undo_and_redo() {
     assert_eq!(before[0].editor_text, "Page 1");
     let edit = Edit::EditTextBlock { page: 0, block: 0, text: "Edited".into(), style: pdfcraft_edit::BlockStyle::default() };
     session.apply(id, edit).unwrap();
+    assert_eq!(session.get(id).unwrap().can_undo(), Some("Edit text"));
     let edited = blocks(&session);
     assert_eq!(edited[0].editor_text, "Edited");
     assert!(Arc::ptr_eq(&edited, &blocks(&session)), "the edited page is grouped once");
@@ -17776,6 +17907,57 @@ fn imported_bookmarks_undo_in_one_step() {
     let err = s.apply(id, Edit::ImportBookmarks { parent: vec![4], index: 0, bookmarks, replace: false }).unwrap_err();
     assert!(err.to_string().contains("no bookmark"), "{err}");
     assert!(s.get(id).unwrap().info.outline.is_empty());
+}
+
+#[test]
+fn deleting_a_comment_before_a_3d_model_moves_its_listed_position() {
+    let pdf = pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /C [1 0 0] >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /F 2 >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] >>",
+        ]
+        .map(String::from),
+    );
+    let mut s = Session::new();
+    let id = s.open("models.pdf", None, Arc::new(pdf), None).expect("opens");
+    let indexes = |s: &Session| s.get(id).unwrap().info.annots_3d.iter().map(|a| a.index).collect::<Vec<_>>();
+    // The hidden model is not listed.
+    assert_eq!(indexes(&s), [2]);
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    assert_eq!(indexes(&s), [1]);
+    s.undo(id).unwrap();
+    assert_eq!(indexes(&s), [2]);
+}
+
+#[test]
+fn deleting_a_comment_before_a_repeated_3d_model_keeps_the_list_right() {
+    // The model at 6 is listed twice; the inspector counts it once, at position 1.
+    let pdf = pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 6 0 R 6 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /C [1 0 0] >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /Contents (second) >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /Contents (first) >>",
+        ]
+        .map(String::from),
+    );
+    let mut s = Session::new();
+    let id = s.open("models.pdf", None, Arc::new(pdf), None).expect("opens");
+    let indexes = |s: &Session| s.get(id).unwrap().info.annots_3d.iter().map(|a| a.index).collect::<Vec<_>>();
+    assert_eq!(indexes(&s), [1, 3]);
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    assert_eq!(indexes(&s), [0, 2]);
+    s.undo(id).unwrap();
+    assert_eq!(indexes(&s), [1, 3]);
+    // A model is not a comment, so Delete refuses it and the list stays as it was.
+    assert!(s.apply(id, Edit::DeleteAnnotation { page: 0, index: 3 }).is_err());
+    assert_eq!(indexes(&s), [1, 3]);
 }
 
 /// Rejected host writeback must invalidate globals for both synchronous and native completion.

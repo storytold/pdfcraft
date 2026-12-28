@@ -38,6 +38,14 @@ fn mark(doc: &mut Document, page: usize, rects: &[[f64; 4]], overlay: &str) {
     add_annotation(doc, &NewAnnotation { page, shape, style, contents: String::new(), author: "Tester".into() }, &Meta::default()).unwrap();
 }
 
+/// `bytes` without the trailer's `/ID` value. A redacted copy gets a random identifier written as hex
+/// digits, which can hold any short run of digits a test looks for.
+fn without_file_id(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.windows(5).rposition(|w| w == b"/ID [").expect("the file has an identifier");
+    let len = bytes[start..].iter().position(|&b| b == b']').expect("the identifier ends");
+    [&bytes[..start], &bytes[start + len + 1..]].concat()
+}
+
 /// The decoded content streams of a page, joined.
 fn content(doc: &Document, page: usize) -> String {
     let p = &pdfcraft_model::pages(doc)[page];
@@ -752,7 +760,7 @@ fn added_text_parameters_do_not_keep_redacted_text() {
     apply(&mut doc, None).unwrap();
     assert!(!content(&doc, 0).contains("1234"));
     let bytes = write_full(&doc, &SaveOptions::default()).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
 }
 
 #[test]
@@ -6977,12 +6985,13 @@ fn an_icc_based_image_is_cleared_in_place_through_any_references() {
     }
 }
 
-/// A cleared copy keeps the parameters for data in another file only while it has one: `/FFilter`
-/// and `/FDecodeParms` mean nothing without a `/F` that isn't null, and may name a JBIG2
-/// dictionary that would then stay.
+/// A cleared copy never keeps the parameters for data in another file: `/FFilter` and
+/// `/FDecodeParms` mean nothing without a `/F` that isn't null, and may name a JBIG2 dictionary
+/// that would then stay. An image with such a `/F` has no cleared copy at all: it is removed whole
+/// (#10616), since a reader that follows `/F` draws that file's samples.
 #[test]
-fn a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one() {
-    for (f, kept) in [("/F (scan.jb2)", true), ("/F 9 0 R", true), ("/F null", false), ("/F 8 0 R", false), ("/F 99 0 R", false), ("", false)] {
+fn a_cleared_copy_keeps_no_parameters_for_data_in_another_file() {
+    for (f, elsewhere) in [("/F (scan.jb2)", true), ("/F 9 0 R", true), ("/F null", false), ("/F 8 0 R", false), ("/F 99 0 R", false), ("", false)] {
         let dict = format!(
             "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {f} /FFilter /JBIG2Decode /FDecodeParms << /JBIG2Globals 10 0 R >>"
         );
@@ -6991,8 +7000,12 @@ fn a_cleared_copy_keeps_parameters_for_data_in_another_file_only_with_one() {
         let Object::Stream(s) = &*doc.get(ObjRef::new(7, 0)) else { panic!("object 7 is the image") };
         let left = [[0.0, 0.0, 0.4, 1.0]];
         let copy = crate::image::clear(&doc, s, &pdfcraft_content::Matrix::IDENTITY, &left, &mut pdfcraft_cos::ImageBudget::with_work(u64::MAX));
+        if elsewhere {
+            assert!(copy.is_err(), "{f}: removed whole, not cleared in a copy");
+            continue;
+        }
         let Ok(Some(copy)) = copy else { panic!("{f}: cleared in a copy") };
-        assert_eq!((copy.dict.contains(b"FFilter"), copy.dict.contains(b"FDecodeParms")), (kept, kept), "{f}");
+        assert_eq!((copy.dict.contains(b"FFilter"), copy.dict.contains(b"FDecodeParms")), (false, false), "{f}");
     }
 }
 
@@ -8005,7 +8018,7 @@ fn a_redacted_form_xobject_drops_the_source_text_of_added_content() {
     mark(&mut doc, 0, &[[20.0, 95.0, 40.0, 110.0]], "");
     apply(&mut doc, None).unwrap();
     let bytes = write_full(&doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"1234"), "redacted text left in the saved file");
 }
 
 /// 2 000 elements share one indirect `/K` array that lists one leaf element 2 000 times: the walk
@@ -8678,4 +8691,26 @@ fn an_image_whose_size_is_a_reference_is_charged_its_pixels() {
         budget.work_left()
     };
     assert_eq!(spent("8 0 R"), spent("16"));
+}
+
+/// #10616: an image whose data is in another file (`/F`) is removed whole when a mark covers it:
+/// a reader that follows `/F` draws that file's samples, not cleared ones here. The JPEG and JBIG2
+/// paths already did so; this is Flate and unfiltered data. One no mark touches is kept as it was.
+#[test]
+fn an_image_on_data_in_another_file_is_removed_whole() {
+    let gray = "/Type /XObject /Subtype /Image /Width 2 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8";
+    for dict in [format!("{gray} /F (other.bin)"), format!("{gray} /Filter /FlateDecode /F (other.bin) /FFilter /FlateDecode")] {
+        let data = if dict.contains("/Filter") { pdfcraft_filters::encode_flate(&[123, 234]) } else { vec![123, 234] };
+        let mut doc = one_page(b"q 200 0 0 100 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, data.clone())]);
+        mark(&mut doc, 0, &[[10.0, 10.0, 20.0, 90.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed), (0, 1), "{dict}");
+        assert!(!content(&doc, 0).contains("Do"), "{dict}: {}", content(&doc, 0));
+        // A mark elsewhere on the page leaves it drawn as it was.
+        let mut doc = one_page(b"q 200 0 0 100 0 0 cm /Im Do Q", "/XObject << /Im 7 0 R >>", vec![stream(&dict, data)]);
+        mark(&mut doc, 0, &[[300.0, 300.0, 320.0, 320.0]], "");
+        let report = apply(&mut doc, None).unwrap();
+        assert_eq!((report.images_cleared, report.images_removed), (0, 0), "{dict}");
+        assert!(content(&doc, 0).contains("/Im Do"), "{dict}: {}", content(&doc, 0));
+    }
 }

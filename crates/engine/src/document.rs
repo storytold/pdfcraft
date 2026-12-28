@@ -76,8 +76,9 @@ pub struct Document {
     /// run away: the next edit turns the form's scripts off, as it would have had the click been
     /// kept (it may have been dropped: the document changed, or the app stopped waiting).
     pub(crate) xfa_ran_away: std::sync::Arc<std::sync::atomic::AtomicBool>,
-    /// A content-only refresh keeps `info` from before the edit; an edit may have added or
-    /// embedded fonts, so the font list is read again on demand ([`Session::refresh_fonts`]).
+    /// The font list in `info` is incomplete: inspection leaves out the fonts only form XObjects
+    /// name, and a content-only refresh keeps `info` from before an edit that may have added or
+    /// embedded fonts. The list is read on demand ([`Session::refresh_fonts`]).
     pub(crate) fonts_stale: bool,
     /// XFA forms: what was approximated, rewritten or could not be written to the XFA data
     /// (also in `info.warnings`, kept there when the document is re-read).
@@ -662,6 +663,16 @@ impl Document {
         self.editor.as_ref().map_or(0, |e| e.undo.len())
     }
 
+    /// Which step Undo would take back (see [`crate::HistoryStep`]).
+    pub fn undo_step(&self) -> Option<crate::HistoryStep> {
+        self.editor.as_ref().and_then(|e| e.undo.last()).map(|s| s.5)
+    }
+
+    /// Whether `step` is still in this document's history, to undo or to redo.
+    pub fn holds_step(&self, step: crate::HistoryStep) -> bool {
+        self.editor.as_ref().is_some_and(|e| e.undo.iter().chain(&e.redo).any(|s| s.5 == step))
+    }
+
     /// What Undo would undo, in parts, for an interface that says it in another language.
     pub fn undo_label(&self) -> Option<&Label> {
         self.editor.as_ref().and_then(|e| e.undo.last()).map(|(l, ..)| l)
@@ -889,6 +900,14 @@ impl Document {
     /// Every page's media, crop, bleed, trim and art boxes (user space), for Set Page Boxes.
     pub fn page_boxes(&self) -> Vec<[[f64; 4]; 5]> {
         self.editor.as_ref().and_then(|e| pdfcraft_organize::page_boxes(&e.cos).ok()).unwrap_or_default()
+    }
+
+    /// The crop, bleed, trim and art boxes on `pages` (0-based) that their page's media box does not
+    /// contain (see [`pdfcraft_organize::boxes_outside_media`]). An error when the pages can't be read,
+    /// never an empty list.
+    pub fn boxes_outside_media(&self, pages: &[usize]) -> Result<Vec<pdfcraft_organize::BoxOutside>, String> {
+        let editor = self.editor.as_ref().ok_or("the document can't be read")?;
+        pdfcraft_organize::boxes_outside_media(&editor.cos, pages).map_err(|e| e.to_string())
     }
 
     /// The page-defined bleed, trim and art boxes in user space, without fallback boxes.
@@ -1283,6 +1302,11 @@ pub(crate) fn shown_under_redactions(
                 None => {
                     let (dx, dy) = (hi[0] - lo[0], hi[1] - lo[1]);
                     let fine = (4.0 / dx.min(dy)).clamp(2.0, 400.0).min(4000.0 / dx.max(dy));
+                    // The renderer draws a tile at 0.01 pixel a point or more: one asked for finer (a
+                    // part over 400,000 points long) would be drawn at another scale than it is read at.
+                    if fine < 0.01 {
+                        return Err(RedactError::Unreadable(pi + 1).into());
+                    }
                     let corner = |v: f32| (v * fine).floor() as u32;
                     let length = |v: f32| ((v * fine).ceil() as u32).saturating_add(2);
                     let tile = pdfcraft_render::Tile { x: corner(lo[0]), y: corner(lo[1]), w: length(dx), h: length(dy) };

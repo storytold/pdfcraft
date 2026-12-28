@@ -4,13 +4,17 @@ Layer L4: the PDF Optimizer (execution plan M11.1; Acrobat's Reduce File Size an
 Advanced optimization).
 
 ```rust
-let report = optimize(&mut doc, &Settings::default())?;   // Reduce File Size's choices
+let report = optimize(&mut doc, &ReduceQuality::Print.settings())?; // Reduce File Size for print
 let report = optimize(&mut doc, &Preset::Mobile.settings())?; // smaller, for screens
 // Or with progress: called before each image and the clean-up; `false` cancels.
 let report = optimize_with_progress(&mut doc, &settings, &mut |stage| keep_going)?;
 ```
 
-- **Presets:** Standard (Reduce File Size's choices: images above 225 ppi to 150 ppi, JPEG
+- **Reduce File Size:** Screen / email uses the Standard settings. Print uses JPEG quality 85
+  for supported unmasked JPEGs and downsamples them to 300 ppi above 450 ppi. Lossless and
+  masked images keep their samples and resolution. Print keeps alternate images and disables
+  fragment merging and monochrome resampling.
+- **Presets:** Standard (colour and grey images above 225 ppi to 150 ppi, JPEG
   medium) and Mobile (above 144 ppi to 96 ppi, JPEG high), as in Acrobat's Settings menu. In
   both, black-and-white images are averaged down to 300 ppi above 450 ppi, and stored as CCITT
   Group 4 whenever that is smaller.

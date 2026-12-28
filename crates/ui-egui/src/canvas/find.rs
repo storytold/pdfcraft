@@ -2,32 +2,14 @@
 use craft::behavior::kurbo::Point;
 use craft::behavior::overlay::Align;
 use craft::pages::ui::{PageTexts as _, TextMark, TextSelection};
-use craft::text::find::{FindMatches, FindOptions};
+use craft::text::find::{FindMatch, FindMatches, FindOptions};
 use craft::text::ui::find::{FindBar, FindBarState, FindRequest};
 use craft::ui::canvas_controls::TaskBar;
+use craft::ui::runtime::{focus, keys};
 
 use std::ops::Range;
 
 use super::{DocView, Rect, ViewAction};
-
-fn escape_id() -> egui::Id {
-    egui::Id::unique("pdfcraft-escape-in-frame")
-}
-
-/// Notes the frame of an Escape press seen in the raw input, before the runtime and the find bar's field take it.
-/// The runtime can hold the press back (after a click into the field, say), so `find_bar` still counts it for the
-/// next two frames. Frames, not passes: one frame can run several passes.
-pub(crate) fn note_escape(ctx: &egui::Context, pressed: bool) {
-    if pressed {
-        let frame = ctx.cumulative_frame_nr();
-        ctx.data_mut(|d| d.insert_temp(escape_id(), frame));
-    }
-}
-
-fn escape_in_frame(ctx: &egui::Context) -> bool {
-    let seen = ctx.data(|d| d.get_temp::<u64>(escape_id()));
-    seen.is_some_and(|at| ctx.cumulative_frame_nr().saturating_sub(at) <= 2)
-}
 
 /// The find bar (⌘F): query, matches across the document, current match.
 #[derive(Default)]
@@ -43,6 +25,9 @@ pub struct Find {
     pub case_query: String,
     /// Shown in the Search panel (Advanced Search) instead of the find bar.
     pub in_panel: bool,
+    /// What the Search panel's list was last scrolled to (the search and its current match), so it scrolls to the
+    /// current match when either changes and not on every pass, which would fight the reader's own scrolling.
+    pub revealed: Option<Revealed>,
     /// Find and replace (in Edit text mode): the Replace row shows, with what replaces a match.
     pub replacing: bool,
     pub replacement: String,
@@ -55,6 +40,16 @@ pub struct Find {
     /// The pass [`Find::bar_rect`] was drawn in: a tab in the background keeps the rect from when it was last shown,
     /// so only the bars drawn in the latest pass take a click.
     pub bar_pass: u64,
+}
+
+/// The search and the current match the Search panel's list was last scrolled to.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub struct Revealed {
+    pub query: String,
+    pub whole_word: bool,
+    pub match_case: bool,
+    /// The match itself, not its index, which moves when an earlier page's matches arrive.
+    pub current: Option<FindMatch>,
 }
 
 impl Find {
@@ -274,25 +269,36 @@ pub(super) fn find_bar(view: &mut DocView, pages: usize, area: Rect, editing: bo
     // The query field clears itself on the first Escape and only passes the next one on. Esc
     // takes the reader back to reading in one press, as in 0.22.0 (#9254), so an Escape that
     // emptied a typed query closes the bar in the same pass.
-    let had_query = !find.query.is_empty();
-    let escape = escape_in_frame(ui.ctx());
     // One id per pane, so two panes' bars do not share a field id (and so the focus).
     let shown = ui
         .push_id(("find-bar", key), |ui| {
             TaskBar::at_edge(tl!("Find"), Align::End).show(ui, area.shrink2(egui::vec2(6.0, 12.0)), |ui, _cx| {
+                // Observe the delivered Cancel here, after injection and focus deferral, not the
+                // raw platform Escape. Keep its owner only for this call: no other pane or later
+                // clear can borrow it. A popup's focus is not a text stop in this bar.
+                let escape = focus::open_scope(ui.ctx())
+                    .filter(|&scope| focus::focus_in_scope(ui.ctx(), scope) == Some(true))
+                    .and_then(|_| focus::focused_rec(ui.ctx()))
+                    .filter(|rec| rec.stop.text)
+                    .map(|rec| rec.stop.id)
+                    .filter(|&id| keys::intents_of(ui.ctx(), Some(id), false).untaken(&keys::Intent::Cancel));
+                let had_query = !find.query.is_empty();
                 let Find { query, options, matches, bar, replacement, replacing, .. } = &mut *find;
                 let mut find_bar = FindBar::new(query, options, matches).state(bar).progress(searched, pages);
                 if editing {
                     find_bar = find_bar.replace(replacement, replacing);
                 }
-                find_bar.show(ui)
+                let out = find_bar.show(ui);
+                let cleared_by_escape = had_query
+                    && query.is_empty()
+                    && escape.is_some_and(|id| !keys::intents_of(ui.ctx(), Some(id), false).untaken(&keys::Intent::Cancel));
+                (out, cleared_by_escape)
             })
         })
         .inner;
     find.bar_rect = Some(shown.response.rect);
     find.bar_pass = ui.ctx().cumulative_pass_nr();
-    let Some(out) = shown.inner else { return };
-    let cleared_by_escape = escape && had_query && view.find.as_ref().is_some_and(|f| f.query.is_empty());
+    let Some((out, cleared_by_escape)) = shown.inner else { return };
     if out.closed || cleared_by_escape {
         view.find = None;
         return;
