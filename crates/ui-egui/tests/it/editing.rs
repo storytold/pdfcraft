@@ -1921,6 +1921,7 @@ fn a_folder_adds_its_pdfs_images_and_text_in_order_and_optionally_its_subfolders
     queue_pick(&[dir.as_path()]);
     h.get_by_label("More ways to add files").click();
     h.run_steps(2);
+    assert_eq!(combine_names(&h).len(), 3, "the arrow opens the menu alone, not the file picker");
     h.get_by_label("Add folder and subfolders…").click();
     h.run_steps(4);
     assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf"]);
@@ -2360,7 +2361,7 @@ fn files_dropped_on_the_pages_panel_are_inserted_there() {
     h.hover_at(thumb.center() - egui::vec2(0.0, thumb.height() * 0.25));
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
-    h.step();
+    h.run_steps(2);
     assert_eq!(h.state().views[0].panel_gap, Some(1));
     drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
     h.run_steps(4);
@@ -3178,6 +3179,29 @@ fn a_secured_form_shows_its_form_notice_and_its_security() {
     h.get_by_label("Hide field highlights");
     h.get_by_label("Security settings");
     h.get_by_label("Unlock…");
+}
+
+#[test]
+fn disabled_field_commands_identify_the_missing_fields() {
+    let mut h = harness(1, |_| {});
+    for id in ["form.tab_order.row", "form.tab_order.column", "form.tab_order.structure", "form.field.properties"] {
+        assert!(!h.execute(id));
+        h.run_steps(3);
+        assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields."), "{id}");
+    }
+    assert!(!h.execute("form.flatten"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("This document has no form fields to flatten"));
+}
+
+#[test]
+fn disabled_field_commands_explain_a_change_restriction() {
+    let mut h = harness(1, |app| {
+        app.open_bytes(&egui::Context::default(), "locked.pdf", None, protected("", "owner", -1 ^ 8)).unwrap();
+    });
+    assert!(!h.execute("form.tab_order.row"));
+    h.run_steps(3);
+    assert_eq!(support::shown_notice(&h).as_deref(), Some("The document's security settings don't allow this change"));
 }
 
 #[test]
@@ -5164,14 +5188,12 @@ fn edit_text_does_not_offer_text_drawn_as_a_clipping_path() {
 
 #[test]
 fn image_right_click_context_menu_items_and_actions() {
-    let mut png = Vec::new();
-    image::RgbImage::from_pixel(80, 40, image::Rgb([200, 40, 40])).write_to(&mut std::io::Cursor::new(&mut png), image::ImageFormat::Png).unwrap();
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
             let mut app = crate::control::new_app();
             app.set_option(&egui::Context::default(), "language", "en").unwrap();
-            app.open_bytes(&egui::Context::default(), "picture.png", None, png.clone()).expect("opens");
+            app.open_bytes(&egui::Context::default(), "picture.pdf", None, crate::object_properties::picture_page()).expect("opens");
             app
         }
     });
@@ -11934,9 +11956,14 @@ fn a_paragraph_selected_by_its_frame_deletes_with_one_key() {
         assert!(h.query_all_by_label_contains("object selected").next().is_none(), "the deleted paragraph is no longer selected");
         assert_eq!(h.state().session.get(id).unwrap().text_blocks(1)[0].text, "Page 2", "the next page keeps its text");
         assert_eq!(h.state().session.get(id).unwrap().info.pages.len(), 2, "Delete removed the paragraph, not a page");
-        assert!(h.execute("edit.undo"));
-        h.run_steps(2);
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Undo Delete text").click();
+        h.run_steps(3);
         assert_eq!(blocks(&h).iter().map(|b| b.text.as_str()).collect::<Vec<_>>(), ["Page 1"], "undo restores it");
+        support::open_menu(&mut h, "Edit");
+        support::menu_row(&h, "Redo Delete text").click();
+        h.run_steps(3);
+        assert!(blocks(&h).is_empty(), "redo deletes the paragraph again");
     }
 }
 

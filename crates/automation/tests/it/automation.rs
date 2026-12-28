@@ -948,6 +948,14 @@ fn err(a: &mut Automation, tool: &str, args: Value) -> ToolError {
     a.call(tool, &args).unwrap_err()
 }
 
+/// `bytes` without the trailer's `/ID` value. A redacted copy gets a random identifier written as hex
+/// digits, which can hold any short run of digits a test looks for.
+fn without_file_id(bytes: &[u8]) -> Vec<u8> {
+    let start = bytes.windows(5).rposition(|w| w == b"/ID [").expect("the file has an identifier");
+    let len = bytes[start..].iter().position(|&b| b == b']').expect("the identifier ends");
+    [&bytes[..start], &bytes[start + len + 1..]].concat()
+}
+
 fn page_text(a: &mut Automation, doc: u64) -> Vec<String> {
     ok(a, "text_extract", json!({ "doc": doc }))["pages"].as_array().unwrap().iter().map(|p| p["text"].as_str().unwrap().trim().to_string()).collect()
 }
@@ -2725,6 +2733,75 @@ fn links_resolve_relative_addresses_and_report_their_quad_points() {
     assert_eq!(info["links"][0]["target"]["uri"], "https://example.com/base/page.html", "{info}");
 }
 
+/// `doc_info` spells a named action `menu`, as `form_fields` spells a button's, and reports the
+/// hide and reset-form actions a link chains (ISO 32000-2 §12.6.4.11, 12.6.4.12, 12.7.6.3).
+#[test]
+fn doc_info_reports_named_hide_and_reset_form_link_actions() {
+    let dir = workdir("link-named-actions");
+    let objs: Vec<&str> = vec![
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>",
+        "<< /Type /Annot /Subtype /Link /Rect [72 700 300 716] /Border [0 0 0] /A << /S /Named /N /NextPage /Next [<< /S /Hide /T (a) >> << /S /ResetForm /Fields [(b)] /Flags 1 >>] >> >>",
+    ];
+    let mut pdf = b"%PDF-1.7
+"
+    .to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(pdf.len());
+        pdf.extend_from_slice(
+            format!(
+                "{} 0 obj
+{o}
+endobj
+",
+                i + 1
+            )
+            .as_bytes(),
+        );
+    }
+    let xref = pdf.len();
+    pdf.extend_from_slice(
+        format!(
+            "xref
+0 {}
+0000000000 65535 f 
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    for o in offsets {
+        pdf.extend_from_slice(
+            format!(
+                "{o:010} 00000 n 
+"
+            )
+            .as_bytes(),
+        );
+    }
+    pdf.extend_from_slice(
+        format!(
+            "trailer
+<< /Size {} /Root 1 0 R >>
+startxref
+{xref}
+%%EOF
+",
+            objs.len() + 1
+        )
+        .as_bytes(),
+    );
+    std::fs::write(dir.join("named.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "named.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": doc }));
+    let link = &info["links"][0];
+    assert_eq!(link["target"], json!({ "menu": "NextPage" }), "{info}");
+    assert_eq!(link["next"], json!([{ "hide": ["a"] }, { "reset_form": ["b"], "exclude": true }]), "{info}");
+}
+
 /// Once inspection's text budget is spent, a relative address stays raw, and the viewer opens it
 /// as written: `link_list` reports that address, not a second resolution against `/URI /Base`.
 #[test]
@@ -2954,6 +3031,149 @@ fn text_borders_take_an_oval_or_a_circle_through_the_tools() {
         a.call("comment_edit", &json!({ "doc": doc, "page": 1, "index": callout["comment"]["index"], "border_shape": "oval" })),
         Err(ToolError::Failed(_))
     ));
+}
+
+/// A comment's `font_size` is in displayed points, like its rectangle: on a `/UserUnit` page the
+/// text is written in user units, so it stays the requested physical size (#7277). A size that
+/// isn't positive, or is left out, takes the default in points too, and a page less than a point
+/// wide (which is shown a point wide) still takes 1 pt.
+#[test]
+fn comment_font_sizes_are_points_on_a_user_unit_page() {
+    use pdfcraft_cos::Object;
+    /// One blank page `width` × `height` user units.
+    fn page(width: f64, height: f64, unit: f64) -> Vec<u8> {
+        let objs = [
+            "<< /Type /Catalog /Pages 2 0 R >>".to_string(),
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_string(),
+            format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 {width} {height}] /UserUnit {unit} >>"),
+        ];
+        let mut out = b"%PDF-1.7\n".to_vec();
+        let mut offsets = Vec::new();
+        for (i, o) in objs.iter().enumerate() {
+            offsets.push(out.len());
+            out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+        }
+        let xref = out.len();
+        out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+        for o in offsets {
+            out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+        }
+        out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+        out
+    }
+    /// The `Tf` size in the `/DA` of each FreeText comment on the first page of the saved `name`.
+    fn sizes(dir: &Path, name: &str) -> Vec<f64> {
+        let d = pdfcraft_cos::Document::open(std::sync::Arc::new(std::fs::read(dir.join(name)).unwrap())).unwrap();
+        let pages = d.get(d.root().unwrap()).as_dict().unwrap().reference(b"Pages").unwrap();
+        let kids = d.get(pages).as_dict().unwrap().get(b"Kids").unwrap().clone();
+        let kid = d.resolve(&kids).as_array().unwrap()[0].clone();
+        let annots = d.resolve(&kid).as_dict().unwrap().get(b"Annots").unwrap().clone();
+        let annots = d.resolve(&annots).as_array().unwrap().to_vec();
+        annots
+            .iter()
+            .filter_map(|r| {
+                let annot = d.resolve(r);
+                let annot = annot.as_dict()?;
+                (annot.name(b"Subtype") == Some(&b"FreeText"[..])).then_some(())?;
+                let Object::String(da) = &*d.resolve(annot.get(b"DA")?) else { return None };
+                let da = String::from_utf8_lossy(&da.bytes).into_owned();
+                let words: Vec<&str> = da.split_whitespace().collect();
+                let tf = words.iter().position(|w| *w == "Tf")?;
+                words.get(tf.checked_sub(1)?)?.parse().ok()
+            })
+            .collect()
+    }
+    let close = |got: &[f64], want: &[f64]| got.len() == want.len() && got.iter().zip(want).all(|(g, w)| (g - w).abs() < 0.01);
+    for unit in [1.0, 2.0, 2.5] {
+        let dir = workdir("comment-font-user-unit");
+        // Shown as 400×400 pt.
+        std::fs::write(dir.join("u.pdf"), page(400.0 / unit, 400.0 / unit, unit)).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "u.pdf" }))["doc"].as_u64().unwrap();
+        let text_box = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 50, 300, 100], "font_size": 12, "contents": "UNITS TEST" }),
+        );
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "callout", "rect": [40, 200, 300, 250], "to": [20, 350], "font_size": 14, "contents": "Look" }),
+        );
+        // 2 pt is 0.8 user units on a /UserUnit 2.5 page, above the creator's 1 pt floor (0.4 units).
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 300, 300, 350], "font_size": 2, "contents": "Tiny" }),
+        );
+        let grow = ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 370, 300, 400], "font_size": 3, "contents": "Grow" }),
+        );
+        // A size of 0 takes the 12 pt default, not 12 user units.
+        ok(
+            &mut a,
+            "comment_add",
+            json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 120, 300, 160], "font_size": 0, "contents": "Zero" }),
+        );
+        // So does a text box with no size at all.
+        ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [40, 165, 300, 195], "contents": "Unsized" }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
+        let got = sizes(&dir, "added.pdf");
+        assert!(close(&got, &[12.0 / unit, 14.0 / unit, 2.0 / unit, 3.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: added at {got:?}");
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": text_box["comment"]["index"], "font_size": 16 }));
+        // Editing to 2 pt (0.8 user units on the 2.5 page) passes the writer's 1 pt check.
+        ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": grow["comment"]["index"], "font_size": 2 }));
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+        let got = sizes(&dir, "edited.pdf");
+        assert!(close(&got, &[16.0 / unit, 14.0 / unit, 2.0 / unit, 2.0 / unit, 12.0 / unit, 12.0 / unit]), "UserUnit {unit}: edited to {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    for unit in [1.0, 2.5] {
+        let dir = workdir("comment-font-narrow-page");
+        std::fs::write(dir.join("n.pdf"), page(0.5 / unit, 400.0 / unit, unit)).unwrap();
+        let mut a = auto(&dir);
+        let doc = ok(&mut a, "doc_open", json!({ "path": "n.pdf" }))["doc"].as_u64().unwrap();
+        let text_box =
+            ok(&mut a, "comment_add", json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [0, 10, 60, 40], "font_size": 1, "contents": "N" }));
+        let index = &text_box["comment"]["index"];
+        for size in [1.5, 1.0] {
+            ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": size }));
+        }
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": "narrow.pdf" }));
+        let got = sizes(&dir, "narrow.pdf");
+        assert!(close(&got, &[1.0 / unit]), "UserUnit {unit}, narrow page: {got:?}");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+    // On a /UserUnit 4096 page 1 pt is 0.000244 user units: `/DA` and `/DS` keep it rather than
+    // rounding it to 0 (which readers take as no size, so a later edit would restyle at 12 units).
+    let unit = 4096.0;
+    let dir = workdir("comment-font-huge-unit");
+    // Shown as 8192×8192 pt; a text box is at least 1 user unit (4096 pt) each way.
+    std::fs::write(dir.join("h.pdf"), page(2.0, 2.0, unit)).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "h.pdf" }))["doc"].as_u64().unwrap();
+    let text_box = ok(
+        &mut a,
+        "comment_add",
+        json!({ "doc": doc, "page": 1, "type": "textbox", "rect": [100, 100, 7000, 7000], "font_size": 1, "contents": "H" }),
+    );
+    let index = &text_box["comment"]["index"];
+    let near = |got: &[f64], want: f64| got.len() == 1 && ((got[0] - want) / want).abs() < 1e-3;
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "added.pdf" }));
+    let got = sizes(&dir, "added.pdf");
+    assert!(near(&got, 1.0 / unit), "added at {got:?}");
+    // A later edit that keeps the size reads it back from the comment.
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "border_color": "#ff0000" }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "restyled.pdf" }));
+    let got = sizes(&dir, "restyled.pdf");
+    assert!(near(&got, 1.0 / unit), "kept by a border edit at {got:?}");
+    ok(&mut a, "comment_edit", json!({ "doc": doc, "page": 1, "index": index, "font_size": 3 }));
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "edited.pdf" }));
+    let got = sizes(&dir, "edited.pdf");
+    assert!(near(&got, 3.0 / unit), "edited to {got:?}");
+    let _ = std::fs::remove_dir_all(&dir);
 }
 
 /// A rectangle's fill and a text box's text each take an opacity of their own through the tools
@@ -6833,6 +7053,86 @@ fn inserting_a_file_brings_its_bookmarks() {
     assert_eq!(kids, [("Annex intro", json!(2)), ("Annex table", json!(3))], "{list}");
 }
 
+/// One page with a text field `field` whose `/DA` names the form's `/DR` font `alias`, the
+/// standard-14 face `face`; its appearance names the same font.
+fn field_font_pdf(face: &str, field: &str, alias: &str) -> Vec<u8> {
+    let ap = format!("BT /{alias} 18 Tf 2 14 Td (INITIAL) Tj ET");
+    let objs = [
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DR << /Font << /{alias} 4 0 R >> >> /DA (/{alias} 18 Tf 0 g) >> >>"),
+        "<< /Type /Pages /Count 1 /Kids [3 0 R] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 160] /Resources << >> /Annots [5 0 R] >>".into(),
+        format!("<< /Type /Font /Subtype /Type1 /BaseFont /{face} >>"),
+        format!(
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T ({field}) /V (INITIAL) /DA (/{alias} 18 Tf 0 g) /Rect [25 70 275 110] /P 3 0 R /AP << /N 6 0 R >> >>"
+        ),
+        format!(
+            "<< /Length {} /Type /XObject /Subtype /Form /BBox [0 0 250 40] /Resources << /Font << /{alias} 4 0 R >> >> >>\nstream\n{ap}\nendstream",
+            ap.len()
+        ),
+    ];
+    let mut out = b"%PDF-1.7\n".to_vec();
+    let mut offsets = Vec::new();
+    for (i, o) in objs.iter().enumerate() {
+        offsets.push(out.len());
+        out.extend_from_slice(format!("{} 0 obj\n{o}\nendobj\n", i + 1).as_bytes());
+    }
+    let xref = out.len();
+    out.extend_from_slice(format!("xref\n0 {}\n0000000000 65535 f \n", objs.len() + 1).as_bytes());
+    for o in offsets {
+        out.extend_from_slice(format!("{o:010} 00000 n \n").as_bytes());
+    }
+    out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
+    out
+}
+
+/// The base fonts the normal appearance of the widget of field `name` draws with, in `pdf`.
+fn appearance_fonts(pdf: Vec<u8>, name: &str) -> Vec<String> {
+    let doc = pdfcraft_cos::Document::open(std::sync::Arc::new(pdf)).unwrap();
+    let mut fonts = Vec::new();
+    for n in doc.object_numbers() {
+        let obj = doc.get(pdfcraft_cos::ObjRef::new(n, doc.generation(n)));
+        let Some(w) = obj.as_dict().filter(|w| w.name(b"Subtype") == Some(b"Widget")) else { continue };
+        // A widget that is its own field, or the widget child the insert split it into.
+        let field = w.get(b"Parent").map_or_else(|| obj.clone(), |p| doc.resolve(p));
+        if field.as_dict().and_then(|f| f.get(b"T")).and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())).as_deref() != Some(name) {
+            continue;
+        }
+        let ap = doc.resolve(w.get(b"AP").unwrap());
+        let normal = doc.resolve(ap.as_dict().unwrap().get(b"N").unwrap());
+        let pdfcraft_cos::Object::Stream(stream) = normal.as_ref() else { continue };
+        let res = doc.resolve(stream.dict.get(b"Resources").unwrap());
+        let list = doc.resolve(res.as_dict().unwrap().get(b"Font").unwrap());
+        for (_, font) in list.as_dict().unwrap().iter() {
+            let font = doc.resolve(font);
+            fonts.push(String::from_utf8_lossy(font.as_dict().unwrap().name(b"BaseFont").unwrap()).into_owned());
+        }
+    }
+    fonts
+}
+
+/// #7279: a form field inserted from another file keeps its font when its value is edited, also
+/// when the destination's form gives the font's name to another font, and when it lacks the name.
+#[test]
+fn an_inserted_field_keeps_its_font_when_filled() {
+    let dir = workdir("insert-field-font");
+    std::fs::write(dir.join("dest.pdf"), field_font_pdf("Helvetica", "destination", "F1")).unwrap();
+    std::fs::write(dir.join("same-alias.pdf"), field_font_pdf("Courier", "imported", "F1")).unwrap();
+    std::fs::write(dir.join("own-alias.pdf"), field_font_pdf("Courier", "imported", "F2")).unwrap();
+    let mut a = auto(&dir);
+    for source in ["same-alias.pdf", "own-alias.pdf"] {
+        let doc = ok(&mut a, "doc_open", json!({ "path": "dest.pdf" }))["doc"].as_u64().unwrap();
+        ok(&mut a, "page_insert_file", json!({ "doc": doc, "path": source, "at": 2 }));
+        // Both are filled, so both appearances are redrawn from the saved form's fonts.
+        ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "imported": "MMMM iii 123", "destination": "MMMM iii 123" } }));
+        let out = format!("out/{source}");
+        ok(&mut a, "doc_save", json!({ "doc": doc, "path": out }));
+        let saved = std::fs::read(dir.join(&out)).unwrap();
+        assert_eq!(appearance_fonts(saved.clone(), "imported"), ["Courier"], "{source}");
+        assert_eq!(appearance_fonts(saved, "destination"), ["Helvetica"], "{source}");
+        ok(&mut a, "doc_close", json!({ "doc": doc }));
+    }
+}
+
 #[test]
 fn replacing_pages_through_tools() {
     let dir = workdir("replace");
@@ -7136,6 +7436,12 @@ fn redact_mark_respects_single_page_and_rejects_conflicting_selectors() {
 }
 
 #[test]
+fn only_the_file_id_is_left_out_of_a_digit_search() {
+    let file = b"(4567) Tj trailer <</Root 1 0 R/ID [<D104F400189430D6456705AD> <D104F400189430D6456705AD>]/Size 4567>>";
+    assert_eq!(without_file_id(file), b"(4567) Tj trailer <</Root 1 0 R/Size 4567>>");
+}
+
+#[test]
 fn redacting_through_tools() {
     let dir = workdir("redact");
     std::fs::write(dir.join("memo.txt"), "Call 555-123-4567 today\nSSN 123-45-6789 is private\nPublic line").unwrap();
@@ -7153,7 +7459,7 @@ fn redacting_through_tools() {
     assert!(text.contains("Call") && text.contains("today") && text.contains("Public line"), "{text}");
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": "memo.pdf" }));
     let bytes = std::fs::read(dir.join("memo.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the saved file has no trace of the number");
     assert!(matches!(a.call("redact_apply", &json!({ "doc": doc })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc, "find": "nowhere to be found" })), Err(ToolError::Failed(_))));
     assert!(matches!(a.call("redact_mark", &json!({ "doc": doc })), Err(ToolError::InvalidArgs(_))));
@@ -7316,7 +7622,7 @@ fn applying_redactions_proposes_the_name_with_redacted() {
     ok(&mut a, "doc_save", json!({ "doc": doc, "path": r["save_as"] }));
     assert_eq!(std::fs::read(dir.join("contract.pdf")).unwrap(), original, "the opened file is left as it was");
     let bytes = std::fs::read(dir.join("contract_Redacted.pdf")).unwrap();
-    assert!(!bytes.windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
+    assert!(!without_file_id(&bytes).windows(4).any(|w| w == b"4567"), "the copy has no trace of the number");
     // Redacting the redacted copy again proposes the same name, with one suffix.
     let copy = ok(&mut a, "doc_open", json!({ "path": "contract_Redacted.pdf" }))["doc"].as_u64().unwrap();
     ok(&mut a, "redact_mark", json!({ "doc": copy, "find": "today" }));
@@ -13292,6 +13598,48 @@ fn repeated_xfa_print_buttons_work_through_tools_and_after_reopen() {
     check(&mut a, doc);
 }
 
+/// A globally bound field (`<bind match="global"/>`) a master page repeats on every page shows
+/// one value: form_fill into one copy fills them all, on the pages and after saving and
+/// reopening (#5485).
+#[test]
+fn filling_one_copy_of_a_global_xfa_field_fills_every_copy_through_tools() {
+    let dir = workdir("xfa-global-copies");
+    let template = pdfcraft_xfa::fixtures::repeated_print_button_template().replace(
+        "</pageArea>",
+        r#"<field name="client" x="200pt" y="24pt" w="200pt" h="25pt"><ui><textEdit/></ui><bind match="global"/></field></pageArea>"#,
+    );
+    std::fs::write(dir.join("global.pdf"), pdfcraft_xfa::fixtures::shell(&template)).unwrap();
+    let mut a = auto(&dir).with_xfa_time_scale(100);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "global.pdf" }))["doc"].as_u64().unwrap();
+    // The copies: the text fields that aren't a page's own note.
+    let copies = |a: &mut Automation, doc| -> Vec<serde_json::Value> {
+        let fields = ok(a, "form_fields", json!({ "doc": doc }));
+        fields["fields"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .filter(|f| f["type"] == "text" && !f["name"].as_str().unwrap().starts_with("note"))
+            .cloned()
+            .collect()
+    };
+    let before = copies(&mut a, doc);
+    assert_eq!(before.iter().map(|f| f["page"].as_u64().unwrap()).collect::<Vec<_>>(), [1, 2, 3], "{before:?}");
+    let mut values = serde_json::Map::new();
+    values.insert(before[1]["name"].as_str().unwrap().into(), json!("Ada Lovelace"));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": values }));
+    let check = |a: &mut Automation, doc| {
+        let after = copies(a, doc);
+        assert!(after.iter().all(|f| f["value"] == "Ada Lovelace"), "{after:?}");
+        let found = ok(a, "text_find", json!({ "doc": doc, "query": "Ada Lovelace" }));
+        assert_eq!(found["count"], 3, "every page shows it: {found}");
+    };
+    check(&mut a, doc);
+    ok(&mut a, "doc_save", json!({ "doc": doc, "path": "saved.pdf" }));
+    ok(&mut a, "doc_close", json!({ "doc": doc }));
+    let doc = ok(&mut a, "doc_open", json!({ "path": "saved.pdf" }))["doc"].as_u64().unwrap();
+    check(&mut a, doc);
+}
+
 /// form_focus runs a field's XFA enter and exit scripts on every focus change; scripts that
 /// change nothing leave no edit, a radio button's own scripts run for its widget, and unknown
 /// fields, widgets and events are refused.
@@ -18268,6 +18616,36 @@ fn extract_page_ranges_refuse_invalid_selections_before_output() {
         assert!(std::sync::Arc::ptr_eq(&bytes, &a.session().get(pdfcraft_engine::DocId(doc)).unwrap().bytes));
         assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty);
     }
+}
+
+/// Once page 1 is extracted and deleted, the next page is page 1: its file must not replace the
+/// first one, the only copy left. If a page can't be written, no page is deleted and no file is left.
+#[test]
+fn separate_extraction_with_delete_never_replaces_an_earlier_file() {
+    let dir = workdir("extract-separate-again");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    let args = json!({ "doc": doc, "pages": [1], "separate": true, "delete": true, "out_dir": "parts" });
+    for text in ["Page 1", "Page 2"] {
+        let written = ok(&mut a, "page_extract", args.clone())["files"][0].as_str().unwrap().to_string();
+        let part = ok(&mut a, "doc_open", json!({ "path": written }))["doc"].as_u64().unwrap();
+        assert_eq!(page_text(&mut a, part), [text], "the result names the file that was written");
+    }
+    assert_eq!(std::fs::read_dir(dir.join("parts")).unwrap().count(), 2, "both files are kept");
+
+    // The second page has no free name left.
+    let doc = ok(&mut a, "doc_open", json!({ "path": "b.pdf" }))["doc"].as_u64().unwrap();
+    let full = dir.join("full");
+    std::fs::create_dir(&full).unwrap();
+    std::fs::write(full.join("b-page2.pdf"), "keep").unwrap();
+    for n in 2..10_000 {
+        std::fs::write(full.join(format!("b-page2 ({n}).pdf")), "").unwrap();
+    }
+    let args = json!({ "doc": doc, "subset": "all", "separate": true, "delete": true, "out_dir": "full" });
+    assert!(matches!(a.call("page_extract", &args), Err(ToolError::Failed(ref message)) if message.contains("no unused output name")));
+    assert!(!full.join("b-page1.pdf").exists(), "the file of the first page is removed");
+    assert_eq!(std::fs::read_to_string(full.join("b-page2.pdf")).unwrap(), "keep");
+    assert!(!a.session().get(pdfcraft_engine::DocId(doc)).unwrap().dirty, "no page is deleted");
 }
 
 /// Deleting pages must keep the extracted copy, regardless of how the pages were selected.
