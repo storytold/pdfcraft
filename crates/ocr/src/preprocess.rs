@@ -23,9 +23,10 @@ pub struct PreprocessOptions {
     pub auto_rotate: bool,
     /// Straighten skewed text lines.
     pub deskew: bool,
-    /// Remove scan noise: a 3×3 median filter on a noisy page, specks of up to 2×2 pixels on a page
-    /// with a few all over it (under 100 dpi the median too), and on a clean one isolated pixels
-    /// only, at 300 dpi or more (under that, a full stop can be a single pixel, and stays).
+    /// Remove scan noise: a 3×3 median filter on a noisy page; on a page with a few specks all over,
+    /// those of up to 2×2 pixels, with the median too where they are hard to tell from the parts of
+    /// letters; and on a clean one isolated pixels only, at 300 dpi or more (under that, a full stop
+    /// can be a single pixel, and stays).
     pub denoise: bool,
     /// Sauvola binarization (window 8, k 0.34); a page already in black and white, blended
     /// edges included, is left alone.
@@ -71,15 +72,20 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
     let options = PreprocessOptions { binarize: options.binarize && !is_bilevel(&gray, w, h), ..*options };
     let noisy = options.denoise && is_noisy(&gray, w, h);
     let dust = if options.denoise && !noisy { find_dust(&gray, w, h) } else { None };
-    // Under 100 dpi whole letters are drawn in strokes of one pixel, and taking two-pixel specks
-    // eats them: a speckled page gets the median there. The limit is 99 because a 100 dpi scan
-    // measures a little less when its page box was rounded up to whole points.
-    let median = noisy || (dust.is_some() && dpi < 99.0);
-    if options.denoise && !median {
+    let mut median = noisy;
+    if options.denoise && !noisy {
         current = match dust {
-            // The end pixels of strokes one pixel wide go with the specks of two pixels.
-            Some(Dust::Fine) => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
-            Some(Dust::Coarse) => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1) || in_small_group(&gray, w, h, x, y)),
+            // The end pixels of strokes one pixel wide go with the specks of two pixels. Under 100 dpi
+            // whole letters are drawn in such strokes. The limit is 99 because a 100 dpi scan measures
+            // a little less when its page box was rounded up to whole points.
+            Some(Dust::Fine) if dpi >= 99.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1)),
+            // Under 300 dpi the dots and broken strokes of ordinary type are as small as this dust.
+            Some(Dust::Coarse) if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 1) || in_small_group(&gray, w, h, x, y, 2)),
+            // The specks clear of the type go, and the median smooths what is left.
+            Some(_) => {
+                median = true;
+                median3(&current, |x, y| stands_clear(&gray, w, h, x, y))
+            }
             None if dpi >= 300.0 => median3(&current, |x, y| is_speck(&gray, w, h, x, y, 0)),
             // Under 300 dpi a lone pixel can be a decimal point or the dot of an "i", so it stays.
             None => current,
@@ -113,7 +119,7 @@ pub fn preprocess(image: OcrImage, source_dpi: f32, options: &PreprocessOptions)
         inverse = compose(&inverse, &back);
     }
     // (d) Denoise: 3×3 median with edge clamping (opt-in; dimensions never change). Any other
-    // page lost at most its specks, above: a median erases strokes one pixel wide.
+    // page only lost its specks, above: a median erases strokes one pixel wide.
     if median {
         current = median3(&current, |_, _| true);
     }
@@ -521,17 +527,19 @@ fn is_noisy(gray: &[u8], w: usize, h: usize) -> bool {
     specks(0) * 100 >= gray.len() * 3 || specks(1) * 100 >= gray.len() * 7
 }
 
-/// Specks spread all over a page, by their size.
+/// Specks spread all over a page, by what tells them from the parts of its letters.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum Dust {
     /// Nearly all of one or two pixels.
     Fine,
     /// Many of three or four pixels too, which take the dots of small letters with them.
     Coarse,
+    /// Some larger than 2×2 pixels, or the type itself has parts as small as the specks.
+    Mixed,
 }
 
 /// The specks of a page that has too few for [`is_noisy`] but has them all over, as a scan has dust.
-/// A speck is a group of dark pixels that fits in 2×2 ([`in_small_group`]).
+/// A speck is a group of dark pixels that fits in 3×3 ([`in_small_group`]).
 ///
 /// Counting them is not enough: small type full of decimal points has more of them than a lightly
 /// speckled page. But points stay with the type, and dust also falls on the bare paper. So the page
@@ -542,7 +550,7 @@ enum Dust {
 /// at least one speck in six is not one.
 fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
     const SIDE: usize = 32;
-    let small: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| in_small_group(gray, w, h, x, y))).collect();
+    let small: Vec<bool> = (0..h).flat_map(|y| (0..w).map(move |x| in_small_group(gray, w, h, x, y, 3))).collect();
     let is_small = |x: usize, y: usize| x < w && small.get(y * w + x) == Some(&true);
     // Each speck is counted once, at its first pixel: the pixels before it are not in it.
     let is_first = |x: usize, y: usize| {
@@ -556,8 +564,8 @@ fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
     let count = first.iter().filter(|&&f| f).count();
     let reach = (0.3 * first.len() as f64 / count.max(1) as f64).min(32.0) as isize;
     let (across, down) = (w.div_ceil(SIDE), h.div_ceil(SIDE));
-    // The specks of each square, `None` for one with more strokes than specks.
-    let squares: Vec<Option<Vec<(usize, usize)>>> = (0..across * down)
+    // Each square: whether it has more strokes than specks, its pixels of paper and its specks.
+    let squares: Vec<_> = (0..across * down)
         .map(|i| {
             let (left, top) = (i % across * SIDE, i / across * SIDE);
             let pixels = || (top..(top + SIDE).min(h)).flat_map(move |y| (left..(left + SIDE).min(w)).map(move |x| (x, y)));
@@ -565,13 +573,13 @@ fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
             let paper = pixels().map(grey).max().unwrap_or(255);
             let ink = pixels().filter(|&at| paper - grey(at) >= 64).count();
             let in_specks = pixels().filter(|&(x, y)| is_small(x, y)).count();
-            (in_specks * 2 >= ink).then(|| pixels().filter(|&(x, y)| first.get(y * w + x) == Some(&true)).collect())
+            let specks: Vec<(usize, usize)> = pixels().filter(|&(x, y)| first.get(y * w + x) == Some(&true)).collect();
+            (in_specks * 2 < ink, pixels().count() - ink, specks)
         })
         .collect();
-    let strokes: Vec<u8> = squares.iter().map(|square| u8::from(square.is_none())).collect();
+    let strokes: Vec<u8> = squares.iter().map(|square| u8::from(square.0)).collect();
     let (mut bare, mut speckled) = (0usize, 0usize);
-    for (i, square) in squares.iter().enumerate() {
-        let Some(specks) = square else { continue };
+    for (i, (_, _, specks)) in squares.iter().enumerate().filter(|(_, square)| !square.0) {
         if specks.len() == 1 && neighbours(&strokes, across, down, i % across, i / across).any(|s| s == 1) {
             continue;
         }
@@ -583,20 +591,45 @@ fn find_dust(gray: &[u8], w: usize, h: usize) -> Option<Dust> {
     if speckled < 8 || speckled * 2 < bare {
         return None;
     }
+    // Specks and paper of the squares with strokes, or of the others.
+    let sum = |with_strokes: bool| {
+        let some = squares.iter().filter(|square| square.0 == with_strokes);
+        some.fold((0usize, 0usize), |(specks, paper), square| (specks + square.2.len(), paper + square.1))
+    };
+    let ((among_type, type_paper), (on_paper, bare_paper)) = (sum(true), sum(false));
+    // Dust falls evenly, so where the paper between letters holds more, the letters have parts as small.
+    let broken_type = among_type as f64 * bare_paper as f64 > on_paper as f64 * type_paper as f64;
     // Single pixels scattered over a page seldom touch three together; one speck in ten that large
     // is dust of that size.
     let area = |x: usize, y: usize| {
         let around = (y..y + 2).flat_map(|ny| (x.saturating_sub(1)..x + 2).map(move |nx| (nx, ny)));
         around.filter(|&(nx, ny)| is_small(nx, ny)).count()
     };
-    let specks = || squares.iter().flatten().flatten();
-    let large = specks().filter(|&&(x, y)| area(x, y) >= 3).count();
-    Some(if large * 10 >= specks().count() { Dust::Coarse } else { Dust::Fine })
+    let on_bare = || squares.iter().filter(|square| !square.0).flat_map(|square| square.2.iter().copied());
+    let fits = |x: usize, y: usize| in_small_group(gray, w, h, x, y, 2);
+    let many = |specks: usize| specks * 10 >= on_paper;
+    Some(if broken_type || many(on_bare().filter(|&(x, y)| !fits(x, y)).count()) {
+        Dust::Mixed
+    } else if many(on_bare().filter(|&(x, y)| area(x, y) >= 3).count()) {
+        Dust::Coarse
+    } else {
+        Dust::Fine
+    })
 }
 
-/// Whether the pixel at `x`, `y` is dark and belongs to a group of pixels that fits in 2×2: around one
-/// of the four squares of 2×2 that hold it, everything is lighter than it by a quarter of the range.
-fn in_small_group(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
+/// Whether the pixel at `x`, `y` belongs to a speck of up to 2×2 pixels with no stroke within three
+/// pixels, or five below it, where the stem of an "i" would be. Other specks nearby don't count.
+fn stands_clear(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
+    let Some(&g) = gray.get(y * w + x) else { return false };
+    let is_stroke = |nx: usize, ny: usize| gray.get(ny * w + nx).is_some_and(|v| v.saturating_sub(g) < 64) && !in_small_group(gray, w, h, nx, ny, 2);
+    in_small_group(gray, w, h, x, y, 2)
+        && !(y.saturating_sub(3)..(y + 6).min(h)).any(|ny| (x.saturating_sub(3)..(x + 4).min(w)).any(|nx| is_stroke(nx, ny)))
+}
+
+/// Whether the pixel at `x`, `y` is dark and belongs to a group of pixels that fits in a square of
+/// `side` pixels: around one of the squares that hold it, everything is lighter than it by a quarter
+/// of the range.
+fn in_small_group(gray: &[u8], w: usize, h: usize, x: usize, y: usize, side: isize) -> bool {
     let Some(&g) = gray.get(y * w + x) else { return false };
     if g >= 192 {
         return false; // nothing is that much lighter
@@ -606,10 +639,12 @@ fn in_small_group(gray: &[u8], w: usize, h: usize, x: usize, y: usize) -> bool {
         (Some(nx), Some(ny)) if nx < w && ny < h => gray.get(ny * w + nx).is_none_or(|v| v.saturating_sub(g) >= 64),
         _ => true,
     };
-    // The square's first column and row, from the pixel's.
-    [(0, 0), (-1, 0), (0, -1), (-1, -1)].iter().any(|&(left, top)| {
-        let inside = |dx: isize, dy: isize| (left..left + 2).contains(&dx) && (top..top + 2).contains(&dy);
-        (top - 1..top + 3).all(|dy| (left - 1..left + 3).all(|dx| inside(dx, dy) || lighter(dx, dy)))
+    // `left` and `top` are the square's first column and row, from the pixel's.
+    (1 - side..=0).any(|top| {
+        (1 - side..=0).any(|left| {
+            let inside = |dx: isize, dy: isize| (left..left + side).contains(&dx) && (top..top + side).contains(&dy);
+            (top - 1..=top + side).all(|dy| (left - 1..=left + side).all(|dx| inside(dx, dy) || lighter(dx, dy)))
+        })
     })
 }
 
@@ -1273,6 +1308,53 @@ mod tests {
             let p = preprocess(src.clone(), dpi, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
             assert!(dark(&p.image) * 10 < dark(&src), "{dpi} dpi: {} from {}", dark(&p.image), dark(&src));
         }
+    }
+
+    /// Under 300 dpi the dots of ordinary type are as small as dust of up to 2×2 pixels, and finer dust
+    /// is like the parts of broken letters: they stay, and the dust away from them goes.
+    #[test]
+    fn denoise_keeps_the_small_parts_of_letters_on_a_dusty_150_dpi_scan() {
+        // The dust's largest side, and one letter in how many has a dot.
+        for (side, every) in [(2u32, 4usize), (1, 1)] {
+            let mut src = white(600, 600);
+            let letters = || (0..20u32).flat_map(|row| (0..40u32).map(move |i| (20 + i * 7, 20 + row * 14)));
+            for (x, y) in letters() {
+                fill(&mut src, x, y + 4, 1, 5);
+            }
+            for (x, y) in letters().step_by(every) {
+                fill(&mut src, x, y, 2, side);
+            }
+            let mut seed = 7u64;
+            for _ in 0..700 {
+                seed = seed.wrapping_mul(6364136223846793005).wrapping_add(1442695040888963407);
+                let at = (seed >> 33) as u32;
+                fill(&mut src, at % 599, 300 + at / 599 % 299, 1 + (seed >> 62) as u32 % side, 1 + (seed >> 63) as u32 % side);
+            }
+            let dark = |img: &OcrImage, top: u32| grayscale(img).iter().skip((img.width * top) as usize).filter(|&&g| g < 128).count();
+            let p = preprocess(src.clone(), 150.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+            let kept = letters().step_by(every).all(|(x, y)| p.image.byte(f64::from(x * 2 + 1), f64::from(y * 2 + 1), 0) < 128);
+            assert!(kept, "side {side}: the dots are still dark");
+            // Each pixel of the scan is four of the enlarged page.
+            assert!(dark(&p.image, 640) * 10 < dark(&src, 320) * 4, "side {side}: {} from {}", dark(&p.image, 640), dark(&src, 320));
+        }
+    }
+
+    /// Dust with specks of up to three pixels a side is seen too, and loses its smaller specks.
+    #[test]
+    fn denoise_clears_the_small_specks_of_larger_dust() {
+        let mut src = white(640, 640);
+        let mut small = Vec::new();
+        // One speck in three squares of 32 pixels in five, out of line with the others.
+        for i in (0..400u32).filter(|i| i * 7 % 25 >= 10) {
+            let (x, y) = (i % 20 * 32 + 1 + i * i * 7 % 29, i / 20 * 32 + 1 + i * i * 11 % 28);
+            let (across, down) = (1 + i % 3, 1 + i / 3 % 3);
+            fill(&mut src, x, y, across, down);
+            if across < 3 && down < 3 {
+                small.push((x, y));
+            }
+        }
+        let p = preprocess(src, 200.0, &PreprocessOptions { denoise: true, ..Default::default() }).unwrap();
+        assert!(small.iter().all(|&(x, y)| p.image.byte(((f64::from(x) + 0.5) * 1.5).floor(), ((f64::from(y) + 0.5) * 1.5).floor(), 0) == 255));
     }
 
     /// Specks can miss many squares of bare paper, as they do between lines of dense type, and
