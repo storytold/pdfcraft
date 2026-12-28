@@ -10,7 +10,7 @@ use pdfcraft_content::{Matrix, Op, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use super::fit::{Pt, Seg, Subpath};
-use super::layers::{Layers, Visibility};
+use super::layers::Layers;
 
 /// Deepest form-within-form a walk enters.
 const MAX_DEPTH: usize = 32;
@@ -30,9 +30,10 @@ pub(crate) struct Walked {
     pub(crate) images: usize,
     /// A bound stopped the walk; what was found before it is kept.
     pub(crate) truncated: bool,
-    /// Content streams that could not be decoded and were skipped.
+    /// Content streams that could not be decoded and were skipped, and those damaged partway,
+    /// of which what decoded before the damage was read.
     pub(crate) unreadable: usize,
-    /// Paths, forms, images and text objects in switched-off layers, left out.
+    /// Paths, shadings, forms, images and text objects in switched-off layers, left out.
     pub(crate) hidden: usize,
     /// `sh` operators drawn outside switched-off layers.
     pub(crate) shadings: usize,
@@ -46,17 +47,24 @@ pub(crate) struct Walked {
 
 /// The painted paths of the content `contents` (a page's `/Contents`), starting from `initial`
 /// (user space to display space), keeping at most `max_segments` segments and decoding within
-/// `budget` ([`DecodeBudget::page`] for a page).
-pub(crate) fn walk(doc: &Document, contents: &Object, resources: &Dict, initial: Matrix, max_segments: usize, budget: DecodeBudget) -> Walked {
-    let mut w =
-        Walker { doc, layers: Layers::read(doc), budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0, inherited: [false; 2] };
+/// `budget` ([`DecodeBudget::page`] for a page), judging optional content by `layers`.
+pub(crate) fn walk(
+    doc: &Document,
+    contents: &Object,
+    resources: &Dict,
+    initial: Matrix,
+    max_segments: usize,
+    budget: DecodeBudget,
+    layers: &mut Layers,
+) -> Walked {
+    let mut w = Walker { doc, layers, budget, seen: HashSet::new(), out: Walked::default(), max_segments, held: 0, inherited: [false; 2] };
     w.contents(contents, resources, initial, 0);
     w.out
 }
 
 struct Walker<'a> {
     doc: &'a Document,
-    layers: Layers,
+    layers: &'a mut Layers,
     budget: DecodeBudget,
     /// Forms being drawn, so a form that draws itself is not entered again.
     seen: HashSet<ObjRef>,
@@ -103,7 +111,9 @@ impl Walker<'_> {
     }
 
     /// A content stream, or an array of them joined as one, decoded within the budget, with
-    /// parameters given by reference read in the document. A part the budget refuses ends it; a part that fails to decode otherwise is counted and skipped.
+    /// parameters given by reference read in the document. A part the budget refuses ends it; a
+    /// part that fails to decode otherwise is counted and skipped; one damaged partway is read as
+    /// far as it decodes and counted.
     fn decode(&mut self, o: &Object) -> Vec<u8> {
         let resolved = self.doc.resolve(o);
         let parts: Vec<Object> = match &*resolved {
@@ -115,8 +125,9 @@ impl Walker<'_> {
             let s = self.doc.resolve(part);
             let Object::Stream(s) = &*s else { continue };
             let refused = self.budget.refused();
-            match self.budget.decode_stages_within(self.doc, s, self.budget.remaining()) {
-                Ok(data) => {
+            match self.budget.decode_with_damage(self.doc, s, self.budget.remaining()) {
+                Ok((data, damaged)) => {
+                    self.out.unreadable = self.out.unreadable.saturating_add(usize::from(damaged));
                     joined.extend(data);
                     // A space, so an operator at the end of one part and the start of the next
                     // stay two.
@@ -172,7 +183,7 @@ impl Walker<'_> {
                 b"BT" => self.out.text_objects = self.out.text_objects.saturating_add(1),
                 b"BI" => self.out.images = self.out.images.saturating_add(1),
                 b"Do" => {
-                    if let Some(name) = op.name(0) {
+                    if let Some(name) = op.last_name() {
                         self.held = self.held.saturating_add(st.pending);
                         let outer = std::mem::replace(&mut self.inherited, st.pattern);
                         self.xobject(name, resources, st.m, depth);
@@ -194,7 +205,7 @@ impl Walker<'_> {
             }
             return;
         }
-        let off = op.op.as_slice() == b"BDC" && op.name(0) == Some(b"OC".as_slice()) && self.property_off(op, resources);
+        let off = op.op.as_slice() == b"BDC" && op.name_back(1) == Some(b"OC".as_slice()) && self.property_off(op, resources);
         if st.marked.len() >= MAX_STACK {
             self.out.truncated = true;
             return;
@@ -205,23 +216,19 @@ impl Walker<'_> {
 
     /// Whether the property list of a `BDC` (a name in `/Properties`) is a layer that is off.
     fn property_off(&mut self, op: &Op, resources: &Dict) -> bool {
-        let Some(name) = op.name(1) else { return false };
+        let Some(name) = op.name_back(0) else { return false };
         let props = resources.get(b"Properties").map(|o| self.doc.resolve(o));
         let Some(oc) = props.as_ref().and_then(|p| p.as_dict()).and_then(|d| d.get(name)).cloned() else { return false };
         self.hides(&oc)
     }
 
     /// Whether the `/OC` entry `oc` switches its content off; one that cannot be read is
-    /// counted and taken as shown.
+    /// counted, and a membership dictionary's unreadable expression is replaced by its groups
+    /// and policy.
     fn hides(&mut self, oc: &Object) -> bool {
-        match self.layers.visibility(self.doc, oc) {
-            Visibility::Shown => false,
-            Visibility::Hidden => true,
-            Visibility::Unreadable => {
-                self.out.unreadable_visibility = self.out.unreadable_visibility.saturating_add(1);
-                false
-            }
-        }
+        let verdict = self.layers.visibility(self.doc, oc);
+        self.out.unreadable_visibility = self.out.unreadable_visibility.saturating_add(usize::from(verdict.unreadable));
+        verdict.hidden
     }
 
     /// Paint the current path: its subpaths join the output, each closed when the operator
@@ -298,7 +305,7 @@ impl State {
             b"q" => self.stack.push((self.m, self.pattern)),
             b"Q" => (self.m, self.pattern) = self.stack.pop().unwrap_or((initial, self.base)),
             _ => {
-                if let Some(c) = Matrix::from_operands(&op.operands).filter(|c| c.0.iter().all(|v| v.is_finite())) {
+                if let Some(c) = op.nums::<6>().map(Matrix).filter(|c| c.0.iter().all(|v| v.is_finite())) {
                     self.m = c.then(&self.m);
                 }
             }
@@ -391,9 +398,11 @@ impl State {
 
     /// The subpath being built joins the path, unless it has no segments.
     fn finish(&mut self) {
-        if let Some(cur) = self.cur.take()
+        if let Some(mut cur) = self.cur.take()
             && !cur.segs.is_empty()
         {
+            // Exact size: a one-segment subpath would otherwise hold room for four.
+            cur.segs.shrink_to_fit();
             self.path.push(cur);
         }
     }

@@ -8,7 +8,11 @@
 //! ARC, another cubic an exact SPLINE. Text, images, patterns, shadings and annotations are not written; [`DxfOutcome`] counts
 //! what was left out, as far as each count says, so a caller can say so. Stroke widths, colours, dashes and clipping are
 //! not carried either: every entity is on layer `0`, ByLayer. Content in optional-content layers
-//! that the default configuration switches off is left out and counted.
+//! that the default configuration switches off is left out and counted. A file with no
+//! `/OCProperties` has its optional content ignored, so everything shows (ISO 32000-2 8.11.4.2).
+//!
+//! Known limit: the `/AS` usage events of the default configuration (the View state a viewer
+//! applies) are not read, so a group they would switch off is drawn.
 
 mod annots;
 mod fit;
@@ -24,14 +28,19 @@ use fit::{Placement, Pt};
 
 pub use craft_dxf::model::write::Format as DxfVersion;
 
-/// Most segments one export reads. Each is held as at most about 100 bytes while the page is
-/// read (a cubic and, for a one-segment subpath, the subpath around it), about 100 MB at the cap.
+/// Most segments one export reads. A segment is 56 bytes and a subpath 48, kept at its exact
+/// length, so the worst case, a subpath of one segment, is under 200 bytes with the allocator's
+/// share and the room the list of subpaths grows into: under 200 MB at the cap, held until the
+/// entities are built. The decoded content (at most 256 MB) is separate.
 pub const MAX_DXF_SEGMENTS: usize = 1_000_000;
 
 /// Most points one export writes: polyline vertices (chords included), centres and control
-/// points, with one more for each entity. Each becomes a few hundred bytes of model, tags and
-/// text while the file is built; with the tag strings and the final text alive together the
-/// peak at the cap is about 1 GB.
+/// points, with one more for each entity. The cost is mostly per entity: at the pinned DXF
+/// library an entity is 640 bytes as it is found and 792 as the model, of which the two lists
+/// are alive together while one is built from the other, then about 40 bytes and a short string
+/// for each of its tags, then the text. The worst case, entities of two points, is about 900
+/// bytes a point, so the peak at the cap is under 1 GB, on top of the path above. These figures
+/// come from the type sizes, not from a measurement.
 pub const MAX_DXF_POINTS: usize = 1_000_000;
 
 /// What one export may read and write.
@@ -129,19 +138,26 @@ pub struct DxfOutcome {
     /// through `q` and `Q` and into the forms drawn from that state; patterns used by text
     /// or only named by a colour space without `scn` are not counted.
     pub skipped_patterns: usize,
-    /// Annotations that would show over the page, not written: those with a normal appearance
-    /// (`/AP` `/N`) that are not pop-ups, not flagged Hidden or NoView, and not in a switched-off
-    /// layer. One without an appearance stream, which a viewer may still draw itself, is not
-    /// counted.
+    /// Annotations that would show over the page, not written: those whose normal appearance
+    /// (`/AP` `/N`) is a stream, or a set of states with a stream for the annotation's `/AS`,
+    /// and that are not pop-ups, replies (`/IRT` without `/RT /Group`), flagged Hidden or NoView,
+    /// flagged Invisible when of a type the standard does not define, or in a switched-off
+    /// layer. An annotation without such an appearance, which a viewer may still draw itself,
+    /// is not counted. An annotation in a switched-off layer is counted nowhere, not even in
+    /// `skipped_hidden`.
     pub skipped_annotations: usize,
-    /// Optional-content entries (`/OC`) or visibility expressions (`/VE`) that were malformed
-    /// or past a depth or size cap. What they mark is taken as shown, and each use counts once.
+    /// Optional-content entries (`/OC`) that were malformed or past a cap or the work budget of
+    /// the export, and visibility expressions (`/VE`) that were. An entry is taken as shown; a
+    /// malformed expression is replaced by its `/OCGs` and `/P`. Each use counts once.
     pub unreadable_visibility: usize,
-    /// Content streams that could not be decoded.
+    /// Content streams that could not be decoded, and those damaged partway (read as far as
+    /// they decode).
     pub unreadable_streams: usize,
-    /// Paths, forms, images and text objects in layers that are switched off, not written.
+    /// Paths, shadings, forms, images and text objects in layers that are switched off, not
+    /// written. Annotations are not counted here.
     pub skipped_hidden: usize,
-    /// A limit stopped reading the page: the file holds what came before it.
+    /// A limit stopped reading the page: the file holds what came before it. The caps on the
+    /// annotations and on the optional-content lists (100,000 entries each) are limits too.
     pub truncated: bool,
 }
 
@@ -191,13 +207,15 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLi
     let resources = page.dict.get(b"Resources").map(|o| doc.resolve(o));
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
+    let mut layers = layers::Layers::read(doc);
     let mut walked = match page.dict.get(b"Contents") {
-        Some(c) => walk::walk(doc, c, resources, view, limits.segments, DecodeBudget::page()),
+        Some(c) => walk::walk(doc, c, resources, view, limits.segments, DecodeBudget::page(), &mut layers),
         None => walk::Walked::default(),
     };
-    let annots = annots::count(doc, &page.dict, &layers::Layers::read(doc));
+    let annots = annots::count(doc, &page.dict, &mut layers);
     walked.annotations = annots.shown;
     walked.unreadable_visibility = walked.unreadable_visibility.saturating_add(annots.unreadable_visibility);
+    walked.truncated |= annots.truncated || layers.cut();
     write(&walked, [w, h], opts, limits.points)
 }
 

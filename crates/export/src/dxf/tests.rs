@@ -274,20 +274,84 @@ fn a_visibility_expression_is_evaluated_and_takes_precedence() {
     }
 }
 
-/// A malformed or over-cap expression is counted and what it marks is drawn.
+/// A malformed or over-cap expression is counted, then the groups and policy decide: here group
+/// 5 is off and the policy is AllOn, so what it marks is left out.
 #[test]
-fn a_malformed_or_oversized_visibility_expression_is_counted_and_drawn() {
-    let deep = format!("{}8 0 R{}", "[/Not ".repeat(20), "]".repeat(20));
+fn a_malformed_or_oversized_visibility_expression_is_counted_and_falls_back_to_the_groups() {
+    let deep = format!("{}8 0 R{}", "[/Not ".repeat(40), "]".repeat(40));
     let wide = format!("[/Or {}]", "8 0 R ".repeat(5000));
-    for ve in ["[/Xor 8 0 R]", "[/Not 5 0 R 8 0 R]", "[/And]", "[]", "8 0 R", "[/Not 9 0 R]", "[/Not 3 0 R]", deep.as_str(), wide.as_str()] {
+    for ve in [
+        "[/Xor 8 0 R]",
+        "[/Not 5 0 R 8 0 R]",
+        "[/And]",
+        "[]",
+        "8 0 R",
+        "[/Not 9 0 R]",
+        "[/Not 3 0 R]",
+        "[/Not << /Type /OCG >>]",
+        deep.as_str(),
+        wide.as_str(),
+    ] {
         let ocmd = format!("<< /Type /OCMD /VE {ve} /OCGs [5 0 R] /P /AllOn >>");
         let outcome = membership("/OFF [5 0 R]", &ocmd);
+        assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (1, 1), "{}", &ve[..ve.len().min(40)]);
+        // With the groups all on the same fallback shows it.
+        let outcome = membership("", &ocmd);
         assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (0, 1), "{}", &ve[..ve.len().min(40)]);
     }
-    // Within the caps, nesting 16 deep is read.
-    let ok = format!("{}8 0 R{}", "[/Not ".repeat(16), "]".repeat(16));
-    let outcome = membership("/OFF [5 0 R]", &format!("<< /Type /OCMD /VE {ok} >>"));
-    assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (0, 0));
+    // Within the caps, nesting 33 arrays deep (depth 32) is read, and a deeper one is not.
+    let nested = |n: usize| format!("{}8 0 R{}", "[/Not ".repeat(n), "]".repeat(n));
+    let outcome = membership("/OFF [5 0 R]", &format!("<< /Type /OCMD /VE {} >>", nested(33)));
+    assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (1, 0));
+    let outcome = membership("/OFF [5 0 R]", &format!("<< /Type /OCMD /VE {} /OCGs [5 0 R] >>", nested(34)));
+    assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (1, 1));
+}
+
+/// `/Type`, `/P` and `/VE` given by reference are read as if direct.
+#[test]
+fn indirect_type_policy_and_expression_are_read() {
+    let with = |ocmd: &str, tail: &str| {
+        let props = "<< /OCGs [5 0 R 8 0 R] /D << >> >>";
+        let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+        let doc = layered("/F Do", props, &[LAYER, &marked, ocmd, LAYER, tail]);
+        dxf(&doc, 0, &R2000).unwrap().1
+    };
+    // Both groups are on: AllOff hides, the default AnyOn shows.
+    let o = with("<< /Type /OCMD /OCGs [5 0 R 8 0 R] /P 9 0 R >>", "/AllOff");
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (1, 0));
+    let o = with("<< /Type 9 0 R /OCGs [5 0 R 8 0 R] /P /AllOff >>", "/OCMD");
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (1, 0));
+    let o = with("<< /Type /OCMD /VE 9 0 R >>", "[/Not 8 0 R]");
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (1, 0));
+}
+
+/// An entry used again is answered from what was found the first time, so reading it costs
+/// once however often it marks content; and the whole export shares one budget, past which an
+/// entry is counted and drawn.
+#[test]
+fn optional_content_work_is_cached_by_reference_and_budgeted_for_the_export() {
+    let groups = "5 0 R ".repeat(80_000);
+    let build = |entries: usize, uses: usize| {
+        let mut pdf = Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>");
+        let props: String = (0..entries).map(|i| format!("/P{i} {} 0 R ", 6 + i)).collect();
+        let content: String = (0..uses).map(|i| format!("/OC /P{} BDC 0 0 5 5 re S EMC ", i % entries)).collect();
+        pdf = pdf
+            .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << {props} >> >> >>"))
+            .stream("", content)
+            .obj(LAYER);
+        for _ in 0..entries {
+            pdf = pdf.obj(format!("<< /Type /OCMD /OCGs [{groups}] >>"));
+        }
+        dxf(&Document::open(Arc::new(pdf.build())).unwrap(), 0, &R2000).unwrap().1
+    };
+    // One entry used 100 times: read once, so every use hides and none is unreadable.
+    let o = build(1, 100);
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (100, 0));
+    // Thirteen different entries of 80,000 groups each are more than the budget holds.
+    let o = build(13, 13);
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (12, 1));
 }
 
 /// Null and dangling entries name no group, so a membership dictionary of nothing shows.
@@ -844,6 +908,7 @@ fn walk_parts(parts: &[&str], bytes: usize) -> super::walk::Walked {
         pdfcraft_content::Matrix::default(),
         1000,
         pdfcraft_cos::DecodeBudget::new(bytes, 10),
+        &mut super::layers::Layers::read(&doc),
     )
 }
 
@@ -924,5 +989,131 @@ fn the_origin_moves_the_whole_drawing() {
     assert!((plain[1][0] - 12.7).abs() < 1e-6 && (plain[1][1] - 25.4).abs() < 1e-6, "{plain:?}");
     for bad in [[f64::NAN, 0.0], [0.0, f64::INFINITY]] {
         assert_eq!(dxf(&page("", "", &[]), 0, &DxfOptions { origin: bad, ..R2000 }), Err(DxfError::BadOptions));
+    }
+}
+
+/// Only an appearance a viewer would draw counts: a stream, or the state stream the annotation's
+/// `/AS` names. Replies and Invisible annotations of types the standard does not define do not.
+#[test]
+fn annotations_count_only_with_a_drawable_appearance_and_not_as_replies() {
+    let annot = |sub: &str, extra: &str| format!("<< /Type /Annot /Subtype /{sub} /Rect [0 0 10 10] {extra} >>");
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] >>")
+        .stream("", "")
+        .obj(form("0 0 5 5 re S", ""))
+        .obj(LAYER)
+        // Unchecked box: no stream under its state.
+        .obj(annot("Widget", "/AS /Off /AP << /N << /Yes 5 0 R >> >>"))
+        // Checked box.
+        .obj(annot("Widget", "/AS /Yes /AP << /N << /Yes 5 0 R >> >>"))
+        // States without an /AS.
+        .obj(annot("Widget", "/AP << /N << /Yes 5 0 R >> >>"))
+        // A reply (no /RT is the default, R).
+        .obj(annot("Text", "/IRT 8 0 R /AP << /N 5 0 R >>"))
+        // A reply in a group is shown with the one it answers.
+        .obj(annot("Text", "/IRT 8 0 R /RT /Group /AP << /N 5 0 R >>"))
+        // Invisible, of a type the standard does not define.
+        .obj(annot("Vendor", "/F 1 /AP << /N 5 0 R >>"))
+        // Invisible only matters for those; a defined type with the flag shows.
+        .obj(annot("Square", "/F 1 /AP << /N 5 0 R >>"));
+    let doc = Document::open(Arc::new(pdf.obj(annot("Square", "/AP << /N 6 0 R >>")).build())).unwrap();
+    // 8, 11 and 13 show; 14's /N is a dictionary of no streams (the group) and is not an appearance.
+    assert_eq!(dxf(&doc, 0, &R2000).unwrap().1.skipped_annotations, 3);
+}
+
+/// An annotation list or optional-content list past its cap is read in part and says so.
+#[test]
+fn lists_past_their_caps_say_the_export_is_truncated() {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [{}] >>", "null ".repeat(100_001)))
+        .stream("", "");
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    assert!(dxf(&doc, 0, &R2000).unwrap().1.truncated);
+    let long = "99 0 R ".repeat(100_001);
+    let doc = layered("", &format!("<< /OCGs [5 0 R] /D << /OFF [{long}] >> >>"), &[LAYER]);
+    assert!(dxf(&doc, 0, &R2000).unwrap().1.truncated);
+    let doc = layered("", OFF_LAYER, &[LAYER]);
+    assert!(!dxf(&doc, 0, &R2000).unwrap().1.truncated);
+}
+
+/// `Do`, `cm` and `BDC` read their operands from the end, as the renderer does: surplus
+/// operands in front are ignored.
+#[test]
+fn operands_are_read_from_the_end() {
+    let f = form("0 0 5 5 re S", "");
+    let (file, _) = dxf(&page("(x) /F Do", "", &[&f]), 0, &R2000).unwrap();
+    assert_eq!(entities(&file).len(), 1);
+    let (file, _) = export("9 1 0 0 1 10 0 cm 0 0 m 5 0 l S", &POINTS);
+    assert_eq!(edges(&file), vec![([10.0, 0.0], [15.0, 0.0])]);
+    let doc = layered("/Junk /OC /L BDC 0 0 5 5 re S EMC", OFF_LAYER, &[LAYER]);
+    assert_eq!(dxf(&doc, 0, &R2000).unwrap().1.skipped_hidden, 1);
+}
+
+/// A stream damaged partway is read as far as it decodes and counted.
+#[test]
+fn a_damaged_content_stream_is_counted_and_what_decoded_is_drawn() {
+    use pdfcraft_cos::{Dict, Stream};
+    let content = "0 0 m 1 0 l S ".repeat(50_000);
+    let whole = Stream::flate(Dict::new(), content.as_bytes());
+    let cut = whole.raw.get(..whole.raw.len() / 2).unwrap_or_default().to_vec();
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+        .stream("/Filter /FlateDecode", cut);
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let (file, outcome) = dxf(&doc, 0, &R2000).unwrap();
+    assert_eq!(outcome.unreadable_streams, 1);
+    assert!(!entities(&file).is_empty());
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R >>")
+        .stream("/Filter /FlateDecode", &whole.raw);
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    assert_eq!(dxf(&doc, 0, &R2000).unwrap().1.unreadable_streams, 0);
+}
+
+/// `/BaseState /OFF` switches off every listed group but those in `/ON`; `/OFF` then wins for a
+/// group in both lists.
+#[test]
+fn base_state_off_applies_the_on_list_and_then_the_off_list() {
+    let hidden = |config: &str| {
+        let doc = layered("/OC /L BDC 0 0 5 5 re S EMC", &format!("<< /OCGs [5 0 R 8 0 R] /D << {config} >> >>"), &[LAYER]);
+        dxf(&doc, 0, &R2000).unwrap().1.skipped_hidden
+    };
+    assert_eq!(hidden("/BaseState /OFF"), 1);
+    assert_eq!(hidden("/BaseState /OFF /ON [5 0 R]"), 0);
+    assert_eq!(hidden("/BaseState /OFF /ON [5 0 R] /OFF [5 0 R]"), 1);
+    assert_eq!(hidden("/BaseState /ON /ON [5 0 R]"), 0);
+}
+
+/// With no `/OCProperties` the file's optional content is ignored: nothing is hidden or counted,
+/// whatever a membership dictionary's policy says.
+#[test]
+fn without_optional_content_properties_everything_shows() {
+    let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+    let ocmd = "<< /Type /OCMD /OCGs [5 0 R] /P /AllOff >>";
+    let doc = layered("/F Do /OC /L BDC 0 0 5 5 re S EMC", "null", &[LAYER, &marked, ocmd]);
+    let o = dxf(&doc, 0, &R2000).unwrap().1;
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (0, 0));
+    // The same file with its properties hides the form.
+    let doc = layered("/F Do", "<< /OCGs [5 0 R] /D << >> >>", &[LAYER, &marked, ocmd]);
+    assert_eq!(dxf(&doc, 0, &R2000).unwrap().1.skipped_hidden, 1);
+}
+
+/// Subpaths are kept at their exact length, which the memory figures in the module docs rely on.
+#[test]
+fn subpaths_are_held_at_their_exact_length_and_the_sizes_are_as_documented() {
+    use super::fit::{Seg, Subpath};
+    assert_eq!((std::mem::size_of::<Seg>(), std::mem::size_of::<Subpath>()), (56, 48));
+    let walked = walk_parts(&["0 0 m 5 0 l 10 0 m 15 0 l 20 0 l 0 0 5 5 re S"], 1 << 20);
+    assert!(walked.subpaths.len() >= 3);
+    for sp in &walked.subpaths {
+        assert_eq!(sp.segs.capacity(), sp.segs.len(), "{sp:?}");
     }
 }
