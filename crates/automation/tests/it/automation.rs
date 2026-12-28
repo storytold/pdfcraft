@@ -13525,6 +13525,18 @@ fn doc_info_lists_the_layers_of_one_page() {
         let refused = a.call("doc_info", &json!({ "doc": doc, "layers_page": page }));
         assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "page {page} is outside the document");
     }
+
+    // A document that can't be edited still reports its info; only the page's list is unknown.
+    let junk = [vec![b'x'; 5000], std::fs::read(dir.join("pages.pdf")).unwrap()].concat();
+    std::fs::write(dir.join("junk.pdf"), junk).unwrap();
+    let read_only = ok(&mut a, "doc_open", json!({ "path": "junk.pdf" }))["doc"].as_u64().unwrap();
+    let info = ok(&mut a, "doc_info", json!({ "doc": read_only, "layers_page": 1 }));
+    assert!(info["pages"].is_array(), "{info}");
+    let on_page = &info["layers_on_page"];
+    assert_eq!((&on_page["page"], &on_page["layers"], &on_page["complete"]), (&json!(1), &json!([]), &json!(false)), "{on_page}");
+    assert!(on_page["reason"].as_str().is_some_and(|r| r.starts_with("the page's layers can't be read")), "{on_page}");
+    let refused = a.call("doc_info", &json!({ "doc": read_only, "layers_page": 99 }));
+    assert!(matches!(refused, Err(ToolError::InvalidArgs(_))), "{refused:?}");
 }
 
 mod close_argument_tests {
