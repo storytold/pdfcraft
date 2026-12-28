@@ -569,8 +569,8 @@ fn localize_resources(doc: &mut Document, selected: &[usize]) -> Result<(), pdfc
 pub fn apply(doc: &mut Document, pages: Option<&[usize]>) -> Result<Report, RedactError> {
     let mut work = doc.clone();
     // The space removed text leaves on its line is widened to whole points. Where that moves the
-    // rest of the line under another mark, the check refuses it, and a page whose longer numbers
-    // pass its decode allowance can't be read back: then the gaps stay exact.
+    // rest of the line under another mark or over the edge of the page, it is refused, and a page
+    // whose longer numbers pass its decode allowance can't be read back: then the gaps stay exact.
     let report = match apply_to(&mut work, pages, true) {
         Err(RedactError::Residue(_) | RedactError::Unreadable(_)) => {
             work = doc.clone();
@@ -967,15 +967,17 @@ fn redact_page_content(
     let (list, data) = page_streams_within(doc, &page.dict, pi, &mut budget)?;
     let resources = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
     // What the walk leaves of the page's allowance, the cleanups below spend.
-    let (out, mut budget) = {
+    let (out, mut budget, off_page) = {
         let mut scope = Scope::new(rects, Mode::Apply, report, budget, images).with_removed_room(*removed_room);
         scope.whole_point_gaps = applying.whole_point_gaps;
+        scope.page_box = Some(page.crop(doc));
         let out = process(doc, &mut scope, &data, &resources, pdfcraft_content::Matrix::IDENTITY);
         scope.flush();
         removed_text.append(&mut scope.removed_text);
         *removed_cut |= scope.removed_cut;
         *removed_room = scope.removed_room;
-        (out, scope.into_budget())
+        let off_page = scope.off_page;
+        (out, scope.into_budget(), off_page)
     };
     // Fail closed: the interpreter lays vertical-writing text out horizontally, so it cannot
     // tell whether those glyphs lie under a mark. Rather than report success and possibly
@@ -990,6 +992,11 @@ fn redact_page_content(
     }
     if out.dropped_codes {
         return Err(RedactError::DroppedCodespace(pi + 1));
+    }
+    // Only with widened gaps, so nobody sees it: `apply` starts again with exact ones, as for text
+    // they moved under another mark.
+    if off_page {
+        return Err(RedactError::Residue(1));
     }
     // An inline image the renderer reads no image for (no `EI` it accepts, or parameters it
     // can't read): where the page's operators resume after it is a guess, so neither removal

@@ -173,6 +173,10 @@ pub(crate) struct Scope<'a> {
     pub mode: Mode,
     /// Apply: widen the space removed text leaves on its line to whole points (see [`show`]).
     pub whole_point_gaps: bool,
+    /// Apply: the page's crop box, which text moved by a widened gap must not leave.
+    pub page_box: Option<[f64; 4]>,
+    /// A widened gap moved text that stays over an edge of `page_box`: the gaps must stay exact.
+    pub off_page: bool,
     pub report: &'a mut Report,
     /// What the images it clears may spend, shared by all the pages of a run.
     pub images: &'a mut ImageBudget,
@@ -235,6 +239,8 @@ impl<'a> Scope<'a> {
             rects,
             mode,
             whole_point_gaps: false,
+            page_box: None,
+            off_page: false,
             report,
             images,
             hidden_text: None,
@@ -439,6 +445,8 @@ struct Glyph {
     hit: bool,
     /// The regions it lies under (empty for hidden text).
     rects: Vec<usize>,
+    /// Where it is on the page.
+    area: [f64; 4],
 }
 
 /// Record the patterns an operator paints with, so [`prune_patterns`] keeps them. Only path
@@ -587,7 +595,8 @@ struct Walk {
     /// With each saved state, the text and text line matrices: inside a text object `q`/`Q`
     /// save and restore them too (ISO 32000-2 §9.4.1 as corrected by the PDF Association's
     /// errata, issue 368), as the renderer does.
-    stack: Vec<(Gs, Matrix, Matrix)>,
+    /// The states `q` saved, each with its text matrix, text line matrix and `shift`.
+    stack: Vec<(Gs, Matrix, Matrix, f64)>,
     /// A `q` went past [`MAX_GS_STACK`](crate::verify::limits::MAX_GS_STACK) (#10335): what the
     /// content draws after it can't be followed, and it is said once.
     too_deep: bool,
@@ -874,10 +883,10 @@ impl Walk {
             // Each saved state is a copy of the whole state: the stack is bounded, as the proof's
             // and the renderer's are, and content that goes deeper fails closed (#10335).
             b"q" if self.stack.len() >= crate::verify::limits::MAX_GS_STACK => self.stack_too_deep(scope),
-            b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm)),
+            b"q" => self.stack.push((self.gs.clone(), self.tm, self.tlm, self.shift)),
             b"Q" => {
-                if let Some((g, m, lm)) = self.stack.pop() {
-                    (self.gs, self.tm, self.tlm) = (g, m, lm);
+                if let Some((g, m, lm, shift)) = self.stack.pop() {
+                    (self.gs, self.tm, self.tlm, self.shift) = (g, m, lm, shift);
                 }
             }
             b"cm" => {
@@ -1175,6 +1184,8 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, shift: &mut f64, items:
     let mut removed = 0;
     // The items in `out` that move the text past removed glyphs.
     let mut gaps: Vec<usize> = Vec::new();
+    // The glyphs that stay, each with how many of those come before it.
+    let mut kept: Vec<(usize, [f64; 4])> = Vec::new();
     scope.shown += 1;
     let op = scope.shown;
     let push_num = |out: &mut Vec<Object>, v: f64| {
@@ -1246,7 +1257,7 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, shift: &mut f64, items:
                             scope.flush();
                         }
                     }
-                    glyphs.push(Glyph { bytes: pos..pos + len, advance, hit, rects });
+                    glyphs.push(Glyph { bytes: pos..pos + len, advance, hit, rects, area: b });
                     *tm = Matrix::translate(advance * gs.scale, 0.0).then(tm);
                     pos += len;
                 }
@@ -1297,6 +1308,9 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, shift: &mut f64, items:
                             }
                         }
                     } else {
+                        if scope.whole_point_gaps && (*shift != 0.0 || !gaps.is_empty()) {
+                            kept.push((gaps.len(), g.area));
+                        }
                         run.extend_from_slice(&bytes[g.bytes.clone()]);
                     }
                 }
@@ -1313,7 +1327,15 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, shift: &mut f64, items:
         }
     }
     if scope.whole_point_gaps {
-        widen_to_whole_points(&mut out, &gaps, size * gs.scale, &tm.then(&gs.ctm), shift);
+        let m = tm.then(&gs.ctm);
+        let shifts = widen_to_whole_points(&mut out, &gaps, size * gs.scale, &m, shift);
+        if let Some(page) = scope.page_box {
+            let ([a, b, ..], along) = (m.0, m.0[0].hypot(m.0[1]));
+            scope.off_page |= kept.iter().any(|&(gaps, area)| {
+                let by = shifts.get(gaps).copied().unwrap_or(*shift) / along;
+                moves_off(page, area, by * a, by * b)
+            });
+        }
     }
     (out, removed)
 }
@@ -1324,12 +1346,15 @@ fn show(scope: &mut Scope<'_>, gs: &Gs, tm: &mut Matrix, shift: &mut f64, items:
 /// matrix then the CTM) scales that. `shift` is how far the gaps before them on the line moved
 /// the text: each distance is rounded, up or (backwards) down, net of it, so the text after every
 /// gap lands less than a point from where it was, away from the mark, however many gaps there are.
-fn widen_to_whole_points(items: &mut [Object], at: &[usize], size: f64, m: &Matrix, shift: &mut f64) {
+/// Returns `shift` before the first gap and after each.
+fn widen_to_whole_points(items: &mut [Object], at: &[usize], size: f64, m: &Matrix, shift: &mut f64) -> Vec<f64> {
+    let mut shifts = vec![*shift];
     let [a, b, ..] = m.0;
-    // A negative size or `Th` mirrors the text and its gaps alike: a unit is as long either way.
-    let unit = size.abs() * a.hypot(b) / 1000.0;
+    // A negative size or `Th` mirrors the text and its gaps alike, and `Tz` can change on a line:
+    // the unit has that sign, so distances, and `shift`, count along the text matrix's x axis.
+    let unit = size * a.hypot(b) / 1000.0;
     if !unit.is_normal() {
-        return;
+        return shifts;
     }
     for &i in at {
         if let Some(item) = items.get_mut(i)
@@ -1344,7 +1369,16 @@ fn widen_to_whole_points(items: &mut [Object], at: &[usize], size: f64, m: &Matr
                 *item = num(wider);
             }
         }
+        shifts.push(*shift);
     }
+    shifts
+}
+
+/// Whether moving `area`, some of it on `page`, by (`dx`, `dy`) takes it over an edge of the page,
+/// or further over one.
+fn moves_off(page: [f64; 4], area: [f64; 4], dx: f64, dy: f64) -> bool {
+    let over = |by: f64, low: usize, high: usize| (by < -1e-6 && area[low] + by < page[low]) || (by > 1e-6 && area[high] + by > page[high]);
+    overlaps(page, area, 0.0) && (over(dx, 0, 2) || over(dy, 1, 3))
 }
 
 /// The content of form `s` (named `name`, object `r`) for [`xobject`], or what `xobject` returns

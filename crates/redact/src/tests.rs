@@ -972,6 +972,47 @@ fn the_shift_of_several_gaps_on_a_line_stays_under_a_point() {
     }
 }
 
+/// `Q` puts the text matrix back, and with it how far the gaps before the `q` moved the line: the
+/// second gap still counts the first one's widening. `-100 Tz` halfway mirrors the text, not the
+/// side the line has moved to. Either way the text after them is less than a point from its place.
+#[test]
+fn the_shift_of_a_line_survives_a_saved_state_and_a_change_of_scale() {
+    for (body, marks) in [
+        // A runs from x 20 to 25.25, B to 30.5: 0.75 pt more for each would be 1.5 pt.
+        (&b"BT /F1 10.5 Tf 20 250 Td (A) Tj q 1 0 0 1 200 100 Tm Q (B) Tj (C) Tj ET"[..], [[21.0, 245.0, 24.0, 260.0], [26.5, 245.0, 29.5, 260.0]]),
+        // A runs from x 100 to 105.25; the mirrored B from there back to 100, and C on to 94.75.
+        (b"BT /F1 10.5 Tf 100 250 Td (A) Tj -100 Tz (B) Tj (C) Tj ET", [[101.0, 245.0, 104.0, 260.0]; 2]),
+    ] {
+        let mut doc = one_page(body, "", vec![]);
+        mark(&mut doc, 0, &marks, "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let c = content(&doc, 0);
+        // How far the text moved along the line: A's gap, then B's, mirrored in the second body.
+        let mirrored = if c.contains("Tz") { -1.0 } else { 1.0 };
+        let gaps: Vec<f64> = tj_numbers(&c).iter().map(|n| -n * 10.5 / 1000.0).collect();
+        let [a, b] = gaps[..] else { panic!("two gaps in {c}") };
+        assert!((a - 6.0).abs() < 1e-3, "{c}");
+        let moved = (a - 5.25) + (b - 5.25) * mirrored;
+        assert!(moved.abs() < 0.999, "the rest of the line moved {moved} pt: {c}");
+    }
+}
+
+/// Text that ends at the edge of the page stays on it: widening the gap before it would move it
+/// over the edge, so that apply keeps the exact gap. A point further in, the gap is widened.
+#[test]
+fn a_widened_gap_moves_no_text_off_the_page() {
+    // Name runs over 14 pt, "Bob" over 10.5 pt, and " ok" over 10.5 pt, to 35 pt from the start.
+    for (start, gap) in [(264.9, 10.5), (264.0, 11.0), (260.0, 11.0)] {
+        let body = format!("BT /F1 7 Tf {start} 250 Td (NameBob ok) Tj ET");
+        let mut doc = one_page(body.as_bytes(), "", vec![]);
+        mark(&mut doc, 0, &[[start + 14.5, 245.0, start + 24.0, 260.0]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 3);
+        let c = content(&doc, 0);
+        let numbers = tj_numbers(&c);
+        assert!(numbers.iter().any(|n| (n.abs() * 7.0 / 1000.0 - gap).abs() < 1e-3), "from x {start}, a gap of {gap} pt: {numbers:?}");
+    }
+}
+
 /// Two marks close together on one line: widening the first gap would move the text between them
 /// under the second mark, so that apply keeps the exact gaps and still removes both.
 #[test]
