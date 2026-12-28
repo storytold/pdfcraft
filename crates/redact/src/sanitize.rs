@@ -1032,7 +1032,7 @@ pub fn scan_only(doc: &Document, which: &[Hidden]) -> Vec<(Hidden, usize)> {
                         // fields no page lists (a listed widget is counted with the annotations above)
                         + field_dicts(doc)
                             .into_iter()
-                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&r)) && d.contains(b"A") && !d.contains(b"AA"))
+                            .filter(|(r, d)| r.is_none_or(|r| !listed.contains(&last_ref(doc, r))) && d.contains(b"A") && !d.contains(b"AA"))
                             .count()
                         // widgets and screens reached neither way (one with `/AA` is counted through it)
                         + unreached_actions(doc).map_or(0, |found| {
@@ -1106,7 +1106,7 @@ pub fn remove_hidden(doc: &mut Document, which: &[Hidden]) -> Result<Vec<(Hidden
 
 /// The reference that holds the object `r` leads to through references to references, followed as
 /// far as `Document::resolve` follows them (32).
-fn last_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
+pub(crate) fn last_ref(doc: &Document, mut r: ObjRef) -> ObjRef {
     for _ in 0..32 {
         match &*doc.get(r) {
             Object::Ref(next) => r = *next,
@@ -1373,33 +1373,57 @@ fn discard_media(doc: &mut Document) -> Result<usize, RedactError> {
 /// Replaces the form fields in `todo`, their widgets and the `/Parent` and `/Kids` they reach, by
 /// empty dictionaries: the fields a discard removes. An action that stays may still name one by
 /// reference, and the full writer would keep it with its `/V`; emptied, what the action names holds
-/// nothing. Each object is visited once, so a cyclic or shared graph ends. Only objects that read
-/// as a field or a widget are emptied: a page, a page tree node, the catalog or another kind of
-/// annotation that a malformed `/Fields` or `/Parent` names stays as it is.
+/// nothing. Each object is visited once, a `/Kids` array of its own included, so a cyclic or
+/// shared graph ends without following one array again for every field that names it. Only
+/// objects that read as a field or a widget are emptied, one that holds nothing but a default
+/// value (`/DV`) or a rich text value (`/RV`) included: a page, a page tree node (which needs no
+/// `/Type`), the catalog or another kind of annotation that a malformed `/Fields` or `/Parent`
+/// names stays as it is.
 fn empty_fields(doc: &mut Document, mut todo: Vec<ObjRef>) -> Result<(), RedactError> {
+    let tree = page_tree_objects(doc);
     let mut seen = std::collections::HashSet::new();
     while let Some(r) = todo.pop() {
         let r = last_ref(doc, r);
-        if !seen.insert(r) {
+        if tree.contains(&r) || !seen.insert(r) {
             continue;
         }
         let Some(d) = doc.get(r).as_dict().cloned() else { continue };
         let field = match crate::subtype(doc, &d) {
             Some(s) => s == b"Widget",
             None => {
-                !matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page")) && [&b"FT"[..], b"T", b"V", b"Kids"].iter().any(|k| d.contains(k))
+                !matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page"))
+                    && [&b"FT"[..], b"T", b"V", b"DV", b"RV", b"Kids"].iter().any(|k| d.contains(k))
             }
         };
         if !field {
             continue;
         }
         todo.extend(d.get(b"Parent").and_then(Object::as_ref));
-        if let Some(kids) = d.get(b"Kids") {
+        if let Some(kids) = d.get(b"Kids").filter(|k| k.as_ref().is_none_or(|k| seen.insert(last_ref(doc, k)))) {
             todo.extend(doc.resolve(kids).as_array().into_iter().flatten().filter_map(Object::as_ref));
         }
         doc.set_existing(r, Object::Dict(Dict::new()))?;
     }
     Ok(())
+}
+
+/// The objects of the page tree as the page reader walks it: the pages, and the nodes above them
+/// whatever `/Type` they name (a node needs only `/Kids`), with the arrays that list them.
+fn page_tree_objects(doc: &Document) -> std::collections::HashSet<ObjRef> {
+    let pages: std::collections::HashSet<ObjRef> = pdfcraft_model::pages(doc).iter().map(|p| p.obj).collect();
+    let mut tree = std::collections::HashSet::new();
+    let mut todo: Vec<ObjRef> = catalog(doc).and_then(|(_, cat)| cat.reference(b"Pages")).into_iter().collect();
+    while let Some(r) = todo.pop() {
+        if !tree.insert(r) || pages.contains(&r) {
+            continue;
+        }
+        let node = doc.get(r);
+        let Some(kids) = node.as_dict().and_then(|d| d.get(b"Kids")) else { continue };
+        if kids.as_ref().is_none_or(|k| tree.insert(k)) {
+            todo.extend(doc.resolve(kids).as_array().into_iter().flatten().filter_map(Object::as_ref));
+        }
+    }
+    tree
 }
 
 /// [`remove_hidden`] with `counts` from a scan of at least the categories in `which`. With

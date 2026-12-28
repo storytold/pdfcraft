@@ -2937,12 +2937,52 @@ fn discarding_fields_empties_what_a_kept_action_still_names() {
     assert_eq!(links, 2, "the links stay");
 }
 
-/// An annotation listed through a reference to a reference goes with its pop-up and loses its replies'
-/// `/IRT`, as one listed directly does.
+/// A child field that holds only a default value, or only a rich text value, is a field too: a link
+/// that stays and names it must not keep that value.
+#[test]
+fn discarding_fields_empties_a_child_with_only_a_default_value() {
+    for key in ["DV", "RV"] {
+        let mut doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            b"<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".to_vec(),
+            b"<< /Type /Annot /Subtype /Link /Rect [0 20 10 30] /A << /S /Hide /T 6 0 R >> >>".to_vec(),
+            b"<< /FT /Tx /T (name) /Kids [6 0 R] >>".to_vec(),
+            format!("<< /Parent 5 0 R /{key} (ONLYVALUE) >>").into_bytes(),
+        ]);
+        crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap();
+        assert_gone(&doc, b"ONLYVALUE");
+    }
+}
+
+/// A widget whose `/Parent` names a page tree node: the node needs no `/Type`, and with its `/Kids`
+/// it reads like a field. It stays, and so do its pages.
+#[test]
+fn discarding_fields_leaves_a_page_tree_node_a_widget_names() {
+    for kids in ["[7 0 R]", "6 0 R"] {
+        let mut doc = pdf(vec![
+            b"<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R] >> >>".to_vec(),
+            b"<< /Type /Pages /Kids [5 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
+            stream("", b"BT ET"),
+            b"<< /Type /Annot /Subtype /Widget /Parent 5 0 R /T (name) /V (FIELDVALUE) /Rect [20 20 120 40] >>".to_vec(),
+            format!("<< /Parent 2 0 R /Kids {kids} /Count 1 >>").into_bytes(),
+            b"[7 0 R]".to_vec(),
+            b"<< /Type /Page /Parent 5 0 R /Contents 3 0 R /Annots [4 0 R] >>".to_vec(),
+        ]);
+        assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
+        assert_gone(&doc, b"FIELDVALUE");
+        // An emptied node would read as a page of its own, a blank one.
+        let pages: Vec<ObjRef> = pdfcraft_model::pages(&doc).iter().map(|p| p.obj).collect();
+        assert_eq!(pages, [ObjRef::new(7, 0)], "{kids}");
+    }
+}
+
+/// An annotation listed through a reference to a reference goes with its pop-up, its replies lose
+/// their `/IRT` and the structure tree its reference to it, as for one listed directly.
 #[test]
 fn a_sound_listed_through_a_reference_to_a_reference_takes_its_pop_up_and_replies() {
     let mut doc = pdf(vec![
-        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Catalog /Pages 2 0 R /StructTreeRoot 9 0 R >>".to_vec(),
         b"<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 300] >>".to_vec(),
         b"<< /Type /Page /Parent 2 0 R /Annots [6 0 R 5 0 R 8 0 R] >>".to_vec(),
         b"<< /Type /Annot /Subtype /Sound /Contents (SOUNDNOTE) /Rect [20 20 40 40] /Popup 5 0 R /Sound 7 0 R >>".to_vec(),
@@ -2950,6 +2990,8 @@ fn a_sound_listed_through_a_reference_to_a_reference_takes_its_pop_up_and_replie
         b"4 0 R".to_vec(),
         stream("/Type /Sound /R 8000", b"SOUNDDATA"),
         b"<< /Type /Annot /Subtype /FileAttachment /Rect [60 20 80 40] /IRT 4 0 R /RT /R >>".to_vec(),
+        b"<< /Type /StructTreeRoot /K 10 0 R >>".to_vec(),
+        b"<< /Type /StructElem /S /Annot /P 9 0 R /K [<< /Type /OBJR /Obj 4 0 R /Pg 3 0 R >>] >>".to_vec(),
     ]);
     assert_eq!(crate::sanitize::discard_forms_and_multimedia(&mut doc).unwrap(), 1);
     assert_gone(&doc, b"SOUNDNOTE");

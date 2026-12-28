@@ -476,11 +476,12 @@ fn kids_of(doc: &Document, d: &Dict) -> Vec<Object> {
 /// The most ancestors [`inherited_page`] looks through; deeper trees, and cycles, go unanswered.
 const MAX_PARENTS: usize = 256;
 
-/// Whether `o` is an object reference (`/Type /OBJR`, direct or indirect) to one of `gone`.
+/// Whether `o` is an object reference (`/Type /OBJR`, direct or indirect) to one of `gone`, itself
+/// or through references to references.
 fn refers_to(doc: &Document, o: &Object, gone: &HashSet<ObjRef>) -> bool {
-    doc.resolve(o)
-        .as_dict()
-        .is_some_and(|d| d.name(b"Type") == Some(b"OBJR") && d.get(b"Obj").and_then(Object::as_ref).is_some_and(|r| gone.contains(&r)))
+    doc.resolve(o).as_dict().is_some_and(|d| {
+        d.name(b"Type") == Some(b"OBJR") && d.get(b"Obj").and_then(Object::as_ref).is_some_and(|r| gone.contains(&crate::sanitize::last_ref(doc, r)))
+    })
 }
 
 /// What a number or name tree node leads on to: its `/Nums` or `/Names` array (keys and values
