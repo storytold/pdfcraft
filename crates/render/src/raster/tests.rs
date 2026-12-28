@@ -210,13 +210,27 @@ fn a_pool_without_replacements_never_runs_a_second_thread() {
 #[test]
 fn a_preview_pool_starts_one_replacement_at_most() {
     let mut pool = RenderPool::for_preview(Arc::new(ONE_PAGE_TWICE.to_vec()), RenderConfig::default());
-    pool.set_stuck_after(std::time::Duration::from_millis(50));
-    *lock(&pool.shared.slow_page) = Some((0, std::time::Duration::from_secs(2)));
-    pool.set_queue(vec![RenderRequest { page: 0, scale: 1.0, ..Default::default() }]);
-    let page = receive_before_deadline(&pool);
-    assert!(page.error.is_some(), "the slow page is given up on");
-    // The second give-up would start a third thread if the budget allowed one.
+    pool.set_stuck_after(std::time::Duration::ZERO);
+    // The test holds each render at a gate, so each give-up happens when the test lets the watchdog run.
+    let shared = render_gate(0, true);
+    let private = render_gate(0, false);
+    *lock(&pool.shared.render_gates) = vec![shared.clone(), private.clone()];
+    let bad = RenderRequest { page: 0, scale: 1.0, tag: 50, ..Default::default() };
+    pool.set_queue(vec![bad]);
+    shared.entered.wait();
+    // First give-up: the page is retried on the one replacement.
+    assert!(pool.try_recv().is_none(), "the shared render is retried privately, not answered");
     assert_eq!(lock(&pool._workers).len(), 2, "the worker and its one replacement");
+    shared.release.wait();
+    shared.finished.wait();
+    private.entered.wait();
+    // Second give-up, on the replacement: the page is answered with an error and no third worker starts.
+    let page = receive_before_deadline(&pool);
+    assert!(page.error.as_deref().is_some_and(|message| message.contains("took longer")), "{:?}", page.error);
+    assert_eq!(*lock(&pool.retired_workers), 2, "both threads were given up on");
+    assert_eq!(lock(&pool._workers).len(), 2, "no third worker after the second give-up");
+    private.release.wait();
+    private.finished.wait();
 }
 
 #[cfg(not(target_arch = "wasm32"))]
