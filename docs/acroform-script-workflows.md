@@ -142,6 +142,11 @@ a page action or timer is one undoable edit.
 
 `this.getOCGs()` lists the document's layers (`name`, `state`, `initState`); setting
 `ocg.state` turns a layer as the Layers panel does.
+`this.getOCGOrder()` reads the panel hierarchy from the default configuration.
+A folder is an array starting with its label. An array after a layer contains
+its children. The layer objects control the same visibility as `getOCGs()`.
+The result is `null` for a document without layers and `[]` when layers exist
+but there are no display order rows. Editing the array does not reorder the panel.
 
 ## Automation
 

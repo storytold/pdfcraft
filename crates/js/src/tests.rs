@@ -3808,6 +3808,16 @@ fn layer_page_filter_reports_document_wide_results() {
     assert!(o.console.iter().all(|line| !line.contains("getOCGs")), "the notice was added again");
 }
 
+#[test]
+fn get_ocg_order_distinguishes_an_empty_panel_from_no_layers() {
+    let mut d = doc();
+    let none = run("this.getOCGOrder() === null", &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(none.result.as_deref(), Some("true"));
+    d.layers.push(crate::Layer::default());
+    let empty = run("this.getOCGOrder().length === 0", &Event::doc("Console"), &d, &[], &[], Default::default());
+    assert_eq!(empty.result.as_deref(), Some("true"));
+}
+
 /// `getOCGs` lists the document's layers; setting `state` turns one, which the run reports, and
 /// a document without layers gives `null` (#169, from #4751).
 #[test]

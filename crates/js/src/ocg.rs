@@ -16,6 +16,56 @@ pub struct Layer {
     pub initial: bool,
 }
 
+/// The layer at an index in `DocInfo::layers`, or the label starting a folder.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum LayerOrderItem {
+    Layer(usize),
+    Label(String),
+}
+
+/// [getOCGOrder](https://opensource.adobe.com/dc-acrobat-sdk-docs/library/jsapiref/doc.html#getocgorder)
+/// returns the order shown in the Layers panel. A folder starts with its label. An
+/// unlabelled array following a layer holds that layer's children.
+pub(crate) fn get_ocg_order(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let (count, rows) = {
+        let h = host(ctx)?.borrow();
+        (h.doc.layers.len(), h.doc.layer_order.clone())
+    };
+    if count == 0 {
+        return Ok(JsValue::null());
+    }
+    let mut objects = std::collections::HashMap::new();
+    let mut parents: Vec<Vec<JsValue>> = Vec::new();
+    let mut items = Vec::new();
+    // Complete each array before exposing it to scripts. Close the root last.
+    let mut rows = rows.iter().peekable();
+    loop {
+        let depth = rows.peek().map_or(0, |(depth, _)| usize::from(*depth));
+        while parents.len() > depth {
+            let Some(mut parent) = parents.pop() else { break };
+            parent.push(JsArray::from_iter(items, ctx).into());
+            items = parent;
+        }
+        let Some((_, row)) = rows.next() else { break };
+        while parents.len() < depth {
+            parents.push(std::mem::take(&mut items));
+        }
+        match row {
+            LayerOrderItem::Layer(i) => {
+                if *i >= count {
+                    return Err(error("the layer is no longer available"));
+                }
+                items.push(objects.entry(*i).or_insert_with(|| ocg(ctx, *i)).clone());
+            }
+            LayerOrderItem::Label(label) => {
+                parents.push(std::mem::take(&mut items));
+                items.push(s(label));
+            }
+        }
+    }
+    Ok(JsArray::from_iter(items, ctx).into())
+}
+
 const IGNORED_PAGE_FILTER: &str = "PdfCraft ignores the getOCGs page filter and returns all document layers.";
 
 /// `this.getOCGs(nPage)`: every layer of the document, whatever the page (which pages a layer
