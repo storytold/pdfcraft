@@ -1695,6 +1695,55 @@ fn chinese_a_field_font_cannot_hold_is_drawn_from_the_cjk_face() {
     }
 }
 
+/// Simplified and Traditional samples in a Helv field: `/V` round-trip, no undrawn when every
+/// wide character has a craft-fonts glyph, `/AP` uses PCCj without `?`. Skips when built without
+/// `CRAFT_FONTS_DIR`.
+#[test]
+fn han_word_samples_draw_in_helv_fields_when_cjk_embedded() {
+    if pdfcraft_fonts::document_cjk_font().is_none() {
+        return;
+    }
+    let samples: &[(&str, &[&str])] = &[
+        ("hans", &["签名测试", "张三李四王五", "欢迎光临中国", "软件硬件云计算", "北京市海淀区", "学习普通话"]),
+        ("hant", &["簽名測試臺灣", "張三李四王五", "歡迎光臨中國", "軟體硬體網路", "臺北市士林區", "學習普通話"]),
+        ("mixed", &["简体繁體對照：软件／軟體", "北京／臺北 上海／高雄"]),
+    ];
+    let objs: Vec<String> = vec![
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
+        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [50 680 550 740] /P 3 0 R >>".into(),
+    ];
+    for (script, lines) in samples {
+        for text in *lines {
+            let missing: Vec<char> = text.chars().filter(|c| pdfcraft_fonts::is_cjk_wide(*c) && !pdfcraft_fonts::cjk_has(*c)).collect();
+            let mut doc = document(&objs);
+            set_value(&mut doc, "name", &FieldValue::Text((*text).into())).unwrap();
+            let doc = reopen(&doc);
+            let all = fields(&doc);
+            let f = field(&all, "name");
+            assert_eq!(f.value, [*text], "{script}: value");
+            if !missing.is_empty() {
+                assert_eq!(
+                    undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
+                    missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
+                    "{script}: undrawn for glyphs the face lacks"
+                );
+                continue;
+            }
+            assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc), "{script}: {text}");
+            let w = &f.widgets[0];
+            let wd = doc.get(w.obj).as_dict().unwrap().clone();
+            let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
+            let Object::Stream(s) = &*doc.get(n) else { panic!() };
+            let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
+            assert!(!ap.contains('?') && ap.contains("/PCCj"), "{script}: {text}\n{ap}");
+        }
+    }
+}
+
 /// Thai typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
 /// Thai face as Add text draws it: Type 3 glyphs (stream objects of their own, with a ToUnicode
 /// map) beside the field's font, which draws the rest, so every viewer shows the same glyphs. The
