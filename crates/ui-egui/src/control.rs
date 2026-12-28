@@ -13,6 +13,8 @@
 //! Methods (JSON in, JSON out):
 //! - `ui.state`: open documents, active document, page, zoom, page errors, mode, panels, dialog,
 //!   notice and observed window dimensions in logical points.
+//! - `ui.tabs`: list open tabs with their stable `tab_key`, path, name and unsaved state.
+//! - `ui.tab.close {tab_key|path}`: close one clean tab. Ambiguous paths and unsaved changes return an error.
 //! - `ui.inspect {query?, role?, focused?, limit?}`: widgets in tree order with `id` (a string), `role`, `label`,
 //!   `value`, `rect` (points), `enabled`, `toggled`, `selected`, `clickable`, `focusable`, `focused`, `depth`, and
 //!   the `dock` workspace.
