@@ -180,14 +180,27 @@ fn a_reference_to_nothing_or_another_document_is_left_as_it_is() {
     assert!(close(other.common.w, 72.0), "a prototype is of the referencing element's class");
 }
 
+/// The most nodes expanding looks at within its budgets: the merge walks each child it charged
+/// for at most twice (to write it, and to match it to the layer above), and a SOM search looks
+/// at each element it charged for once. A merge or search that looks before charging, or keeps
+/// going past a budget, passes this however fast the machine.
+const LOOK_BOUND: usize = 2 * super::MAX_WORK + super::MAX_SEARCH;
+
+/// `f` run with expanding's look counters from zero: its result, the nodes looked at and the
+/// prototype references looked up.
+fn counted<T>(f: impl FnOnce() -> T) -> (T, usize, usize) {
+    super::looked::reset();
+    let out = f();
+    (out, super::looked::NODES.get(), super::looked::REFERENCES.get())
+}
+
 #[test]
 fn an_expansion_past_its_budget_leaves_the_template_unresolved_with_a_warning() {
     // 200 references to a 20 kB prototype would write 4 MB from a template of a few kB.
     let styles = format!(r#"<draw id="Big" w="10mm"><value><text>{}</text></value></draw>"#, "x".repeat(20_000));
     let body: String = (0..200).map(|i| format!(r##"<draw name="d{i}" use="#Big"/>"##)).collect();
-    let started = std::time::Instant::now();
-    let (t, warnings) = parse(&form(&styles, &body)).unwrap();
-    assert!(started.elapsed().as_secs() < 10);
+    let ((t, warnings), looked, _) = counted(|| parse(&form(&styles, &body)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("larger than 1 MB")), "{warnings:?}");
     let Some(Node::Draw(d)) = nodes(&t).first() else { panic!() };
     assert_eq!((d.common.w, &d.value), (None, &Value::Empty), "read as written");
@@ -222,9 +235,8 @@ fn hostile_references_neither_panic_nor_run_away() {
         let refs: String = (0..10).map(|_| format!(r##"<subform use="#P{next}"/>"##)).collect();
         styles.push_str(&format!(r#"<subform id="P{level}">{refs}</subform>"#));
     }
-    let started = std::time::Instant::now();
-    let (_, warnings) = parse(&form(&styles, r##"<subform name="big" use="#P1"/>"##)).unwrap();
-    assert!(started.elapsed().as_secs() < 10);
+    let ((_, warnings), looked, _) = counted(|| parse(&form(&styles, r##"<subform name="big" use="#P1"/>"##)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("larger than")), "{warnings:?}");
 }
 
@@ -249,16 +261,15 @@ fn prototype_children_that_write_nothing_still_count_against_a_budget() {
     let protos = "<proto/>".repeat(20_000);
     let styles = format!(r#"<field id="P" w="1mm">{protos}</field>"#);
     let body = r##"<field use="#P"/>"##.repeat(20_000).replacen("<field ", r#"<field name="first" "#, 1);
-    let started = std::time::Instant::now();
-    let (t, warnings) = parse(&form(&styles, &body)).unwrap();
-    assert!(started.elapsed().as_secs() < 10, "{:?}", started.elapsed());
+    let ((t, warnings), looked, _) = counted(|| parse(&form(&styles, &body)).unwrap());
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(warnings.iter().any(|w| w.contains("children, attributes and namespaces") && w.contains("read without resolving")), "{warnings:?}");
     assert_eq!(field(&t, "first").common.w, None, "read as written");
 }
 
 /// The template of `xml` written again by `expand`, parsed.
 fn expanded(xml: &str) -> String {
-    let doc = roxmltree::Document::parse(xml).unwrap();
+    let doc = crate::xml::Document::parse(xml).unwrap();
     let template = doc.descendants().find(|n| n.tag_name().name() == "template").unwrap();
     let (out, warnings) = crate::proto::expand(template);
     assert!(warnings.is_empty(), "{warnings:?}");
@@ -276,7 +287,7 @@ fn namespaces_bound_again_inside_the_template_keep_their_own_uri() {
   <draw name="none" x="0mm" y="40mm" w="40mm"><extras><free xmlns=""/></extras></draw>"##;
     let xml = form(styles, body);
     let out = expanded(&xml);
-    let doc = roxmltree::Document::parse(&out).unwrap();
+    let doc = crate::xml::Document::parse(&out).unwrap();
     let bodies: Vec<_> = doc.descendants().filter(|n| n.tag_name().name() == "body").collect();
     assert_eq!(bodies.len(), 2, "{out}");
     for b in &bodies {
@@ -306,7 +317,7 @@ fn inherited_attributes_keep_their_namespace_where_the_prefix_is_bound_again() {
     let styles = r#"<field id="P" xmlns:q="urn:prototype" q:kind="k" q:own="2" xml:lang="en" w="1in"/>"#;
     let body = r##"<field name="f" xmlns:q="urn:instance" q:own="1" use="#P"/>"##;
     let out = expanded(&form(styles, body));
-    let doc = roxmltree::Document::parse(&out).unwrap();
+    let doc = crate::xml::Document::parse(&out).unwrap();
     let f = doc.descendants().find(|n| n.attribute("name") == Some("f")).unwrap();
     assert_eq!(f.attribute(("urn:instance", "own")), Some("1"), "{out}");
     assert_eq!(f.attribute(("urn:prototype", "own")), Some("2"), "{out}");
@@ -316,13 +327,13 @@ fn inherited_attributes_keep_their_namespace_where_the_prefix_is_bound_again() {
     assert_eq!(f.attribute("w"), Some("1in"), "{out}");
 }
 
-/// `expand` on the template of `xml`, timed.
-fn expand_timed(xml: &str) -> (Option<String>, Vec<String>, std::time::Duration) {
-    let doc = roxmltree::Document::parse(xml).unwrap();
+/// `expand` on the template of `xml`: what it writes, its warnings, the nodes it looked at and
+/// the prototype references it looked up.
+fn expand_counted(xml: &str) -> (Option<String>, Vec<String>, usize, usize) {
+    let doc = crate::xml::Document::parse(xml).unwrap();
     let template = doc.descendants().find(|n| n.tag_name().name() == "template").unwrap();
-    let started = std::time::Instant::now();
-    let (out, warnings) = crate::proto::expand(template);
-    (out, warnings, started.elapsed())
+    let ((out, warnings), looked, references) = counted(|| crate::proto::expand(template));
+    (out, warnings, looked, references)
 }
 
 #[test]
@@ -337,8 +348,8 @@ fn billion_laughs_prototypes_fail_whole_within_the_output_cap() {
     }
     let xml = form(&styles, r##"<subform name="bomb" use="#L1"/><field name="plain" w="1in"/>"##);
     assert!(xml.len() < 3_000, "{}", xml.len());
-    let (out, warnings, took) = expand_timed(&xml);
-    assert!(took.as_secs() < 5, "{took:?}");
+    let (out, warnings, looked, _) = expand_counted(&xml);
+    assert!(looked <= LOOK_BOUND, "{looked}");
     assert!(out.is_none(), "a failed expansion writes nothing for the parser to read");
     assert!(warnings.iter().any(|w| w.contains("larger than 1 MB") && w.contains("read without resolving")), "{warnings:?}");
     let (t, _) = parse(&xml).unwrap();
@@ -356,9 +367,9 @@ fn a_designer_style_sheet_on_a_long_form_resolves_in_full() {
         .map(|i| format!(r##"<field name="f{i}" w="20mm" usehref=".#som($template.#subform.designer__stylesheet.S{})"/>"##, i % 40))
         .collect();
     let xml = form(&styles, &body);
-    let (out, warnings, took) = expand_timed(&xml);
+    let (out, warnings, looked, _) = expand_counted(&xml);
     assert!(warnings.is_empty(), "{warnings:?}");
-    assert!(out.is_some() && took.as_secs() < 5, "{took:?}");
+    assert!(out.is_some() && looked <= LOOK_BOUND, "{looked}");
     let (t, warnings) = parse(&xml).unwrap();
     assert!(warnings.is_empty(), "{warnings:?}");
     for i in [0usize, 39, 1_234, 2_999] {
@@ -377,8 +388,9 @@ fn a_long_reference_shared_by_many_elements_is_resolved_once() {
     let styles = format!(r#"<field id="P" w="1mm" use="{long}"/><field id="{long}" h="2mm"/>"#);
     let body = r##"<field use="#P"/>"##.repeat(60_000).replacen("<field ", r#"<field name="first" "#, 1);
     let xml = form(&styles, &body);
-    let (out, warnings, took) = expand_timed(&xml);
-    assert!(took.as_secs() < 3, "{took:?}");
+    let (out, warnings, _, references) = expand_counted(&xml);
+    let elements = crate::xml::Document::parse(&xml).unwrap().descendants().filter(|n| n.is_element()).count();
+    assert!(references <= elements, "{references} look-ups for {elements} elements: one was looked up again");
     assert!(out.is_some(), "{warnings:?}");
     let (t, _) = parse(&xml).unwrap();
     let first = field(&t, "first");
@@ -398,4 +410,64 @@ fn a_som_expression_past_its_length_limit_is_not_followed() {
     assert!(warnings.iter().any(|w| w.contains("names nothing")), "{warnings:?}");
     assert_eq!(field(&t, "long").common.h, None);
     assert!(close(field(&t, "short").common.h, 2.0 * MM));
+}
+
+#[test]
+fn cached_child_counts_preserve_truncation_and_charge_when_budget_shrinks() {
+    let doc = crate::xml::Document::parse("<root><a/><b/><c/></root>").unwrap();
+    let node = doc.root_element();
+    let mut cache = std::collections::HashMap::new();
+    assert_eq!(super::child_count(node, 1, &mut cache), 2);
+    assert!(cache.is_empty(), "truncated counts are not reusable");
+    assert_eq!(super::child_count(node, 10, &mut cache), 3);
+    assert_eq!(cache.get(&node.id()), Some(&3));
+    for remaining in 0..=5 {
+        assert_eq!(super::child_count(node, remaining, &mut cache), node.children().take(remaining + 1).count());
+    }
+    assert_eq!(super::child_count(node, 10, &mut cache), 3, "a cached use is still charged");
+}
+
+#[test]
+fn child_count_memoization_has_a_fixed_entry_limit() {
+    let doc = crate::xml::Document::parse(&format!("<root>{}</root>", "<a/>".repeat(5_000))).unwrap();
+    let mut cache = std::collections::HashMap::new();
+    for node in doc.root_element().children() {
+        assert_eq!(super::child_count(node, 1, &mut cache), 0);
+    }
+    assert_eq!(cache.len(), 4_096);
+}
+
+#[test]
+fn cached_layers_still_subtract_work_and_stop_at_the_budget() {
+    let doc = crate::xml::Document::parse("<root><a/><b/><c/></root>").unwrap();
+    let node = doc.root_element();
+    let mut writer = super::Writer {
+        template: node,
+        out: String::new(),
+        limit: super::MAX_OUTPUT,
+        failed: None,
+        ids: None,
+        refs: std::collections::HashMap::new(),
+        soms: std::collections::HashMap::new(),
+        search: super::MAX_SEARCH,
+        work: 100,
+        child_counts: std::collections::HashMap::new(),
+        active: std::collections::HashMap::new(),
+        missing: false,
+        external: false,
+        looped: false,
+        layers_cut: false,
+    };
+    writer.element(&[node], &super::Scope::new(), 0);
+    assert!(writer.failed.is_none());
+    let first_cost = 100 - writer.work;
+    assert!(first_cost > 0);
+    assert!(!writer.child_counts.is_empty());
+    let before = writer.work;
+    writer.element(&[node], &super::Scope::new(), 0);
+    assert!(writer.failed.is_none());
+    assert_eq!(before - writer.work, first_cost, "cached layers pay the same work charge");
+    writer.work = 0;
+    writer.element(&[node], &super::Scope::new(), 0);
+    assert!(writer.failed.as_ref().is_some_and(|why| why.contains("children, attributes and namespaces")));
 }
