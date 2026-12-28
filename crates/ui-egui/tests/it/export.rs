@@ -19,7 +19,7 @@ trailer << /Root 1 0 R >>
 
 #[test]
 fn export_dialogs_write_images_and_text() {
-    let files = Arc::new(ScriptedFiles::answering((0..4).map(|_| Picked::Paths(vec!["/out".into()]))));
+    let files = Arc::new(ScriptedFiles::answering((0..5).map(|_| Picked::Paths(vec!["/out".into()]))));
     let jobs = Arc::new(ManualJobs::new());
     let host = crate::support::host_with(jobs.clone(), files.clone());
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(move |cc| {
@@ -43,6 +43,18 @@ fn export_dialogs_write_images_and_text() {
     let second = files.file(Path::new("/out/doc_page_2.png")).expect("page 2 written");
     assert_ne!(first, second, "one file per page");
     h.get_by_label_contains("Exported 2 images");
+    // Another format, picked in the dialog.
+    assert!(h.execute("export.image"));
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::ComboBox, "Format").click();
+    h.run_steps(2);
+    h.get_by_role_and_label(egui::accesskit::Role::ListBoxOption, "JPEG XL").click();
+    h.run_steps(2);
+    h.get_by_label("Export").click();
+    h.run_steps(4);
+    jobs.run_all();
+    h.run_steps(4);
+    assert!(files.file(Path::new("/out/doc_page_2.jxl")).is_some_and(|f| f.starts_with(&[0xFF, 0x0A])));
     assert!(h.execute("export.text"));
     h.run_steps(2);
     h.get_by_label("Export").click();

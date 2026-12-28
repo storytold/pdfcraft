@@ -45,7 +45,7 @@ fn a_png_name_gets_a_png() {
 }
 
 #[test]
-fn jpeg_and_tiff_names_get_those_formats() {
+fn jpeg_tiff_and_jpeg_xl_names_get_those_formats() {
     let pdf = fixture("jpg");
     let jpg = tmp("jpg", "p1.JPG");
     assert!(render(&pdf, &jpg).status.success());
@@ -54,6 +54,9 @@ fn jpeg_and_tiff_names_get_those_formats() {
     assert!(render(&pdf, &tif).status.success());
     let bytes = std::fs::read(&tif).unwrap();
     assert!(bytes.starts_with(b"II*\0") || bytes.starts_with(b"MM\0*"), "not a TIFF: {:?}", &bytes[..4]);
+    let jxl = tmp("jpg", "p1.jxl");
+    assert!(render(&pdf, &jxl).status.success());
+    assert_eq!(&std::fs::read(&jxl).unwrap()[..2], b"\xff\x0a");
 }
 
 #[test]
@@ -85,7 +88,7 @@ fn an_unknown_extension_fails_and_writes_nothing() {
     let r = render(&pdf, &out);
     assert!(!r.status.success());
     let stderr = String::from_utf8_lossy(&r.stderr);
-    assert!(stderr.contains(".png, .jpg, .tif or .pam"), "{stderr}");
+    assert!(stderr.contains(".png, .jpg, .tif, .jxl or .pam"), "{stderr}");
     assert!(!out.exists());
 }
 

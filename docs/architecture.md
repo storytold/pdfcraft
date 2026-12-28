@@ -78,7 +78,7 @@ The PDF object graph *is* the model (`crates/engine/README.md` §The editing mod
   and the optimizer, and through the renderer for display. Export ▸ Images decodes JPEG itself.
 - PDF out: incremental or full saves, object streams, re-encryption, resource de-duplication when
   combining.
-- Other formats: images and text in (`create`); PNG/JPEG/TIFF, text, RTF, Word and HTML out
+- Other formats: images and text in (`create`); PNG/JPEG/TIFF/JPEG XL, text, RTF, Word and HTML out
   (`export`, `render`); FDF/XFDF/XML/CSV/TXT form and comment data (`xfdf`); PKCS #12, X.509,
   PEM/DER certificates (`sign`). Full matrix: [file-format-parity.md](file-format-parity.md).
 

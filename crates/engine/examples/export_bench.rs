@@ -1,6 +1,6 @@
 //! Times Export ▸ Image over every page of a PDF, for before and after comparisons.
 //!
-//! Usage: `export_bench FILE [DPI] [png|jpeg|tiff] [RUNS]` (defaults: 150 dpi, PNG, 7 runs). Each
+//! Usage: `export_bench FILE [DPI] [png|jpeg|tiff|jxl] [RUNS]` (defaults: 150 dpi, PNG, 7 runs). Each
 //! run exports every page through [`Exporter::images`] from a fresh exporter, as Export ▸ Image
 //! does, and prints its wall time; the summary gives the median and the minimum, the total size
 //! and an FNV-1a hash of every file in page order. Equal hashes mean equal output. Build with
@@ -18,12 +18,13 @@ const FNV_PRIME: u64 = 0x0000_0100_0000_01b3;
 
 fn main() -> Result<(), Box<dyn Error>> {
     let mut args = std::env::args().skip(1);
-    let path = args.next().ok_or("usage: export_bench FILE [DPI] [png|jpeg|tiff] [RUNS]")?;
+    let path = args.next().ok_or("usage: export_bench FILE [DPI] [png|jpeg|tiff|jxl] [RUNS]")?;
     let dpi: f64 = args.next().map_or(Ok(150.0), |s| s.parse())?;
     let format = match args.next().as_deref() {
         None | Some("png") => ImageFormat::Png,
         Some("jpeg" | "jpg") => ImageFormat::Jpeg { quality: 85 },
         Some("tiff" | "tif") => ImageFormat::Tiff,
+        Some("jxl") => ImageFormat::Jxl,
         Some(other) => return Err(format!("unknown format {other:?}").into()),
     };
     let runs: usize = args.next().map_or(Ok(7), |s| s.parse())?;

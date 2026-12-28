@@ -1002,7 +1002,8 @@ impl Automation {
             "png" => pdfcraft_engine::export::ImageFormat::Png,
             "jpeg" | "jpg" => pdfcraft_engine::export::ImageFormat::Jpeg { quality },
             "tiff" | "tif" => pdfcraft_engine::export::ImageFormat::Tiff,
-            f => return Err(ToolError::InvalidArgs(format!("unknown format {f:?} (png, jpeg, tiff)"))),
+            "jxl" => pdfcraft_engine::export::ImageFormat::Jxl,
+            f => return Err(ToolError::InvalidArgs(format!("unknown format {f:?} (png, jpeg, tiff, jxl)"))),
         };
         let mut files = Vec::new();
         let mut lowered = Vec::new();

@@ -5609,6 +5609,43 @@ fn pages_export_as_png_jpeg_and_tiff() {
     assert_eq!((compression, predictor), (5, 2), "LZW, with horizontal predictor");
 }
 
+/// The width and height a bare JPEG XL codestream starts with (ISO/IEC 18181-1, SizeHeader).
+fn jxl_size(bytes: &[u8]) -> Option<(u32, u32)> {
+    let header = bytes.strip_prefix(&[0xFF, 0x0A])?;
+    let mut bits = header.iter().flat_map(|byte| (0..8).map(move |i| u32::from(byte >> i & 1)));
+    let mut take = |n: u32| (0..n).try_fold(0, |v, i| Some(v | bits.next()? << i));
+    let side = |take: &mut dyn FnMut(u32) -> Option<u32>| {
+        let width = [9, 13, 18, 30][take(2)? as usize];
+        Some(take(width)? + 1)
+    };
+    if take(1)? != 0 {
+        return None;
+    }
+    let height = side(&mut take)?;
+    if take(3)? != 0 {
+        return None;
+    }
+    Some((side(&mut take)?, height))
+}
+
+/// A JPEG XL export has the page's size in pixels, as the PNG has. A page one pixel wide, which the
+/// encoder cannot write, is refused with the reason.
+#[test]
+fn a_page_exports_as_jpeg_xl_at_the_png_size() {
+    use crate::export::{Exporter, ImageFormat};
+    let (s, id) = session_with(1);
+    let mut ex = Exporter::new(s.get(id).unwrap());
+    let png = craft_image_codecs::decode(&ex.image(0, 144.0, ImageFormat::Png).unwrap()).unwrap();
+    assert_eq!(jxl_size(&ex.image(0, 144.0, ImageFormat::Jxl).unwrap()), Some(png.dimensions()));
+
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let bytes = s.create_blank(3.0, 72.0, 1).unwrap();
+    let id = s.open("thin.pdf", None, bytes, None).unwrap();
+    let mut ex = Exporter::new(s.get(id).unwrap());
+    let refused = ex.image(0, 18.0, ImageFormat::Jxl).unwrap_err();
+    assert!(refused.contains("at least 2 × 2 pixels"), "{refused}");
+}
+
 /// Export ▸ Image draws several pages at once: each file is the one exporting that page alone
 /// writes, handed over in the order asked for, whatever the number of pages drawn at once.
 #[test]
@@ -5616,7 +5653,7 @@ fn pages_exported_at_once_are_the_files_each_page_exports_alone_in_order() {
     use crate::export::{Exporter, ImageFormat};
     let (s, id) = session_with(12);
     let pages = [3, 0, 11, 5, 5, 7, 1, 2, 10, 9, 8, 6, 4];
-    for format in [ImageFormat::Png, ImageFormat::Jpeg { quality: 85 }, ImageFormat::Tiff] {
+    for format in [ImageFormat::Png, ImageFormat::Jpeg { quality: 85 }, ImageFormat::Tiff, ImageFormat::Jxl] {
         let alone: Vec<(usize, Vec<u8>)> = pages.iter().map(|&p| (p, Exporter::new(s.get(id).unwrap()).image(p, 96.0, format).unwrap())).collect();
         for workers in [1, 2, 4, 8] {
             let mut got = Vec::new();
