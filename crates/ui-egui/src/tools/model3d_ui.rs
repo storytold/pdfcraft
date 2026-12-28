@@ -202,8 +202,8 @@ impl PdfCraftApp {
 
 impl PdfCraftApp {
     /// The first file `picked` chose, read through the host's file service (the agent folders apply to it) and kept
-    /// only when it is at most `cap` bytes: a path's size is asked of the service before its bytes are read, and
-    /// the bytes read are counted again. `Ok(None)` when nothing was chosen; `Err` says why a file is not used.
+    /// only when it is a file of at most `cap` bytes: both are asked of the service before a path's bytes are read
+    /// (a device or a pipe has no size and may never end), and the bytes read are counted again. `Ok(None)` when nothing was chosen; `Err` says why a file is not used.
     fn read_within(&self, picked: Picked, cap: usize, too_large: fn(&str) -> String) -> Result<Option<(String, Vec<u8>)>, String> {
         let (name, bytes) = match picked {
             Picked::Paths(paths) => {
@@ -211,10 +211,11 @@ impl PdfCraftApp {
                 let name = path.file_name().map(|n| n.to_string_lossy().into_owned()).unwrap_or_default();
                 let unread = |e: String| crate::i18n::fmt(tl!("Couldn't read {name}: {e}"), &[("name", &name), ("e", &e)]);
                 let files = self.host.files();
-                if let Ok((_, size)) = files.read_metadata(path)
-                    && size > u64::try_from(cap).unwrap_or(u64::MAX)
-                {
-                    return Err(too_large(&name));
+                match files.read_metadata(path) {
+                    Ok((false, _)) => return Err(crate::i18n::fmt(tl!("{name} is not a file."), &[("name", &name)])),
+                    Ok((true, size)) if size > u64::try_from(cap).unwrap_or(u64::MAX) => return Err(too_large(&name)),
+                    // With no answer (a browser has none) the read decides.
+                    Ok(_) | Err(_) => {}
                 }
                 let bytes = files.read(path).map_err(|e| unread(e.to_string()))?;
                 (name, bytes)
@@ -408,6 +409,16 @@ mod tests {
             app.process_picks(&ctx);
         });
         assert_eq!(app.model3d.drawing.as_ref().map(|d| (d.doc, d.file.as_str())), Some((doc, "part.prc")), "one inside them is taken");
+        let _ = std::fs::remove_dir_all(&dir);
+    }
+
+    #[test]
+    fn what_is_not_a_regular_file_is_refused_before_it_is_read() {
+        let dir = std::env::temp_dir().join(format!("pdfcraft-model3d-folder-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let app = PdfCraftApp::for_unit_tests();
+        let refused = app.read_within(Picked::Paths(vec![dir.clone()]), MAX_POSTER_BYTES, poster_too_large).unwrap_err();
+        assert!(refused.ends_with("is not a file."), "{refused}");
         let _ = std::fs::remove_dir_all(&dir);
     }
 
