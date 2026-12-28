@@ -6,10 +6,11 @@
 //! at its bottom-left, after `/Rotate` and `/UserUnit`) at the chosen units, scale and origin.
 //! Curves are kept as curves ([`fit`]): a PDF circle, four cubics, is one CIRCLE, a circular cubic an
 //! ARC, another cubic an exact SPLINE. Text, images, patterns, shadings and annotations are not written; [`DxfOutcome`] counts
-//! what was left out, so a caller can say so. Stroke widths, colours, dashes and clipping are
+//! what was left out, as far as each count says, so a caller can say so. Stroke widths, colours, dashes and clipping are
 //! not carried either: every entity is on layer `0`, ByLayer. Content in optional-content layers
 //! that the default configuration switches off is left out and counted.
 
+mod annots;
 mod fit;
 mod layers;
 mod walk;
@@ -120,6 +121,22 @@ pub struct DxfOutcome {
     pub skipped_text: usize,
     /// Images on the page, not written.
     pub skipped_images: usize,
+    /// `sh` operators (shading fills) outside switched-off layers, not written.
+    pub skipped_shadings: usize,
+    /// Path-painting operators (`S`, `s`, `f`, `F`, `f*`, `B`, `B*`, `b`, `b*`) whose fill or
+    /// stroke colour is a pattern, outside switched-off layers. The path is written as an
+    /// outline; the pattern is not. A pattern is seen when `scn` or `SCN` ends in a name, tracked
+    /// through `q` and `Q` and into the forms drawn from that state; patterns used by text
+    /// or only named by a colour space without `scn` are not counted.
+    pub skipped_patterns: usize,
+    /// Annotations that would show over the page, not written: those with a normal appearance
+    /// (`/AP` `/N`) that are not pop-ups, not flagged Hidden or NoView, and not in a switched-off
+    /// layer. One without an appearance stream, which a viewer may still draw itself, is not
+    /// counted.
+    pub skipped_annotations: usize,
+    /// Optional-content entries (`/OC`) or visibility expressions (`/VE`) that were malformed
+    /// or past a depth or size cap. What they mark is taken as shown, and each use counts once.
+    pub unreadable_visibility: usize,
     /// Content streams that could not be decoded.
     pub unreadable_streams: usize,
     /// Paths, forms, images and text objects in layers that are switched off, not written.
@@ -174,10 +191,13 @@ pub fn dxf_within(doc: &Document, index: usize, opts: &DxfOptions, limits: DxfLi
     let resources = page.dict.get(b"Resources").map(|o| doc.resolve(o));
     let empty = Dict::new();
     let resources = resources.as_ref().and_then(|o| o.as_dict()).unwrap_or(&empty);
-    let walked = match page.dict.get(b"Contents") {
+    let mut walked = match page.dict.get(b"Contents") {
         Some(c) => walk::walk(doc, c, resources, view, limits.segments, DecodeBudget::page()),
         None => walk::Walked::default(),
     };
+    let annots = annots::count(doc, &page.dict, &layers::Layers::read(doc));
+    walked.annotations = annots.shown;
+    walked.unreadable_visibility = walked.unreadable_visibility.saturating_add(annots.unreadable_visibility);
     write(&walked, [w, h], opts, limits.points)
 }
 
@@ -189,6 +209,10 @@ fn write(walked: &walk::Walked, size: [f64; 2], opts: &DxfOptions, max_points: u
         skipped_images: walked.images,
         unreadable_streams: walked.unreadable,
         skipped_hidden: walked.hidden,
+        skipped_shadings: walked.shadings,
+        skipped_patterns: walked.patterns,
+        skipped_annotations: walked.annotations,
+        unreadable_visibility: walked.unreadable_visibility,
         truncated: walked.truncated,
         ..DxfOutcome::default()
     };

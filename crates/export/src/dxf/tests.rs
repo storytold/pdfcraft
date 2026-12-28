@@ -232,6 +232,117 @@ fn membership_dictionaries_read_single_empty_and_indirect_group_lists() {
     }
 }
 
+/// Groups 5 and 8 with 5 off or both on; the form `/F` (6) is marked by the membership
+/// dictionary 7 holding `ocmd`'s tail.
+fn membership(config: &str, ocmd: &str) -> DxfOutcome {
+    let props = format!("<< /OCGs [5 0 R 8 0 R] /D << {config} >> >>");
+    let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+    let doc = layered("/F Do", &props, &[LAYER, &marked, ocmd, LAYER]);
+    dxf(&doc, 0, &R2000).unwrap().1
+}
+
+/// Every policy is evaluated whatever the group states, so a policy over groups that are all on
+/// can hide (AnyOff, AllOff) and one over groups that are partly off can show.
+#[test]
+fn membership_policies_are_evaluated_over_groups_that_are_all_on_or_partly_off() {
+    let ocmd = |p: &str| format!("<< /Type /OCMD /OCGs [5 0 R 8 0 R] /P /{p} >>");
+    // (policy, hidden with both on, hidden with 5 off)
+    for (policy, all_on, some_off) in [("AllOn", 0, 1), ("AnyOn", 0, 0), ("AnyOff", 1, 0), ("AllOff", 1, 1)] {
+        assert_eq!(membership("", &ocmd(policy)).skipped_hidden, all_on, "{policy} all on");
+        assert_eq!(membership("/OFF [5 0 R]", &ocmd(policy)).skipped_hidden, some_off, "{policy} some off");
+    }
+    assert_eq!(membership("", "<< /Type /OCMD /OCGs [5 0 R 8 0 R] >>").skipped_hidden, 0, "default AnyOn");
+}
+
+/// A visibility expression decides, ahead of `/OCGs` and `/P`.
+#[test]
+fn a_visibility_expression_is_evaluated_and_takes_precedence() {
+    // Group 5 is off, 8 is on.
+    for (ve, hidden) in [
+        ("[/Not 5 0 R]", 0),
+        ("[/Not 8 0 R]", 1),
+        ("[/And 5 0 R 8 0 R]", 1),
+        ("[/And 8 0 R 8 0 R]", 0),
+        ("[/Or 5 0 R 8 0 R]", 0),
+        ("[/Or 5 0 R 5 0 R]", 1),
+        ("[/Or 5 0 R [/And 8 0 R [/Not 5 0 R]]]", 0),
+        ("[/And 8 0 R [/Not [/Or 5 0 R 8 0 R]]]", 1),
+    ] {
+        let ocmd = format!("<< /Type /OCMD /VE {ve} /OCGs [5 0 R] /P /AllOn >>");
+        let outcome = membership("/OFF [5 0 R]", &ocmd);
+        assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (hidden, 0), "{ve}");
+    }
+}
+
+/// A malformed or over-cap expression is counted and what it marks is drawn.
+#[test]
+fn a_malformed_or_oversized_visibility_expression_is_counted_and_drawn() {
+    let deep = format!("{}8 0 R{}", "[/Not ".repeat(20), "]".repeat(20));
+    let wide = format!("[/Or {}]", "8 0 R ".repeat(5000));
+    for ve in ["[/Xor 8 0 R]", "[/Not 5 0 R 8 0 R]", "[/And]", "[]", "8 0 R", "[/Not 9 0 R]", "[/Not 3 0 R]", deep.as_str(), wide.as_str()] {
+        let ocmd = format!("<< /Type /OCMD /VE {ve} /OCGs [5 0 R] /P /AllOn >>");
+        let outcome = membership("/OFF [5 0 R]", &ocmd);
+        assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (0, 1), "{}", &ve[..ve.len().min(40)]);
+    }
+    // Within the caps, nesting 16 deep is read.
+    let ok = format!("{}8 0 R{}", "[/Not ".repeat(16), "]".repeat(16));
+    let outcome = membership("/OFF [5 0 R]", &format!("<< /Type /OCMD /VE {ok} >>"));
+    assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (0, 0));
+}
+
+/// Null and dangling entries name no group, so a membership dictionary of nothing shows.
+#[test]
+fn null_and_dangling_group_entries_name_nothing() {
+    for ocgs in ["[null]", "[99 0 R]", "99 0 R", "null"] {
+        let outcome = membership("/OFF [5 0 R]", &format!("<< /Type /OCMD /OCGs {ocgs} /P /AllOff >>"));
+        assert_eq!((outcome.skipped_hidden, outcome.unreadable_visibility), (0, 0), "{ocgs}");
+    }
+}
+
+/// Patterns, shadings and annotations are counted where they would have drawn.
+#[test]
+fn patterns_shadings_and_annotations_are_counted() {
+    let content = "/Pattern cs /P1 scn 0 0 10 10 re f /Pattern CS /P1 SCN 20 0 10 10 re S 0 g 40 0 10 10 re f \
+                   q /Pattern cs /P1 scn 60 0 10 10 re f Q 80 0 10 10 re f 100 0 10 10 re B";
+    let (file, outcome) = export(content, &R2000);
+    assert_eq!((outcome.skipped_patterns, outcome.skipped_shadings, entities(&file).len()), (4, 0, 6));
+    // A form drawn under a pattern fill inherits it; a plain fill does not.
+    let inner = form("0 0 5 5 re f", "");
+    let (_, outcome) = dxf(&page("/Pattern cs /P1 scn /F Do 0 g /F Do", "", &[&inner]), 0, &R2000).unwrap();
+    assert_eq!(outcome.skipped_patterns, 1);
+    let (_, outcome) = export("/S1 sh 0 0 5 5 re S /S1 sh", &R2000);
+    assert_eq!(outcome.skipped_shadings, 2);
+    // Inside a switched-off layer they are left out and counted as hidden only.
+    let doc = layered("/OC /L BDC /S1 sh /Pattern cs /P1 scn 0 0 5 5 re f EMC", OFF_LAYER, &[LAYER]);
+    let outcome = dxf(&doc, 0, &R2000).unwrap().1;
+    assert_eq!((outcome.skipped_shadings, outcome.skipped_patterns, outcome.skipped_hidden), (0, 0, 2));
+}
+
+#[test]
+fn annotations_that_would_show_are_counted() {
+    let ap = "/AP << /N 5 0 R >>";
+    let square = |extra: &str| format!("<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] {extra} >>");
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [6 0 R] /D << /OFF [6 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Annots [7 0 R 8 0 R 9 0 R 10 0 R 11 0 R 12 0 R 13 0 R 14 0 R] >>")
+        .stream("", "")
+        .obj(form("0 0 5 5 re S", ""))
+        .obj(LAYER)
+        .obj(square(ap))
+        .obj(square(&format!("{ap} /F 2")))
+        .obj(square(&format!("{ap} /F 32")))
+        .obj(format!("<< /Type /Annot /Subtype /Popup /Rect [0 0 1 1] {ap} >>"))
+        .obj(square(""))
+        .obj(square(&format!("{ap} /OC 6 0 R")))
+        .obj(square(&format!("{ap} /F 4")))
+        .obj(square(&format!("{ap} /OC 99 0 R")));
+    let doc = Document::open(Arc::new(pdf.build())).unwrap();
+    let outcome = dxf(&doc, 0, &R2000).unwrap().1;
+    // Shown: 7, 13 and 14 (the dangling /OC is null, not unreadable).
+    assert_eq!((outcome.skipped_annotations, outcome.unreadable_visibility), (3, 0));
+}
+
 #[test]
 fn a_closed_rectangle_is_one_polyline_with_the_close_flag() {
     for content in ["10 10 100 50 re S", "10 10 m 110 10 l 110 60 l 10 60 l h S", "10 10 m 110 10 l 110 60 l 10 60 l f"] {
