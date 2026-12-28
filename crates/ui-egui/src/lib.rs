@@ -301,6 +301,8 @@ pub struct PdfCraftApp {
     /// Documents and view). Continuous scrolling at fit width by default, which never snaps
     /// between pages.
     pub view_defaults: canvas::ViewDefaults,
+    /// Show the first page by itself when the default display is two-page view.
+    pub(crate) default_cover: bool,
     /// Whether to show ordinary AcroForm reminders across documents and restarts.
     pub show_form_field_reminder: bool,
     /// Preferences ▸ Highlight fields for newly opened forms (saved as `highlight_fields`).

@@ -249,6 +249,13 @@ impl PdfCraftApp {
                     canvas::parse_display_token(value).ok_or("default-layout must be single, continuous, two-up or two-page")?;
                 (self.view_defaults.display, self.view_defaults.continuous) = (display, continuous);
             }
+            ("default-cover", _) => {
+                self.default_cover = match value {
+                    "on" => true,
+                    "off" => false,
+                    _ => return Err("default-cover must be on or off".into()),
+                };
+            }
             ("default-continuous", _) => {
                 self.view_defaults.continuous = match value {
                     "on" => true,
