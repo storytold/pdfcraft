@@ -373,8 +373,17 @@ pub fn list_added(doc: &Document) -> Vec<Added> {
 
 /// Add an item to a page (0-based). Returns its index among the page's added items.
 pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize, EditError> {
-    write(doc, page, c, None)?;
-    Ok(list_added(doc).iter().filter(|a| a.page == page).count() - 1)
+    // Confirm the actual new reference made it through the bounded scan.
+    // A truncated list could otherwise return an older item's index.
+    let mut working = doc.clone();
+    let obj = write(&mut working, page, c, None)?;
+    let index = list_added(&working)
+        .iter()
+        .filter(|a| a.page == page)
+        .position(|a| a.obj == obj)
+        .ok_or_else(|| EditError::Invalid("the new content could not be listed within the scan limit".into()))?;
+    *doc = working;
+    Ok(index)
 }
 
 fn find(doc: &Document, page: usize, index: usize) -> Result<Added, EditError> {

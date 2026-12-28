@@ -1118,8 +1118,13 @@ pub fn page_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, EditEr
 /// [`page_images`] for each of `pages` (0-based), walking the page tree once for all of them
 /// rather than once per page. A page that does not exist or cannot be read gives its error.
 pub fn page_images_for(doc: &Document, pages: &[usize]) -> Vec<Result<Vec<PageImage>, EditError>> {
+    map_page_images(doc, pages, std::convert::identity)
+}
+
+/// Reduce each inventory before reading the next page, using one page-tree traversal.
+pub fn map_page_images<T>(doc: &Document, pages: &[usize], mut reduce: impl FnMut(Result<Vec<PageImage>, EditError>) -> T) -> Vec<T> {
     let all = pdfcraft_model::pages(doc);
-    pages.iter().map(|&page| page_images_in(doc, all.get(page).ok_or(EditError::NoSuchPage(page))?)).collect()
+    pages.iter().map(|&page| reduce(all.get(page).ok_or(EditError::NoSuchPage(page)).and_then(|p| page_images_in(doc, p)))).collect()
 }
 
 fn page_images_in(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PageImage>, EditError> {

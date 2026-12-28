@@ -1048,8 +1048,8 @@ impl Session {
         // One walk of the page tree for every selected page, not one per page.
         let wanted: Vec<usize> = (0..all).filter(|&p| seen.get(p) == Some(&true)).collect();
         let mut native = vec![None; all];
-        for (&p, images) in wanted.iter().zip(doc.page_images_for(&wanted)) {
-            native[p] = images
+        let maxima = doc.map_page_images(&wanted, |images| {
+            images
                 .iter()
                 .filter(|i| i.width > 1 && i.height > 1)
                 .map(|i| {
@@ -1057,7 +1057,10 @@ impl Session {
                     let (w, h) = (m[0].hypot(m[1]), m[2].hypot(m[3]));
                     (i.width as f64 / w.max(1e-6)).max(i.height as f64 / h.max(1e-6)) as f32
                 })
-                .reduce(f32::max);
+                .reduce(f32::max)
+        });
+        for (&p, maximum) in wanted.iter().zip(maxima) {
+            native[p] = maximum;
         }
         let guard = OcrGuard { doc: id, pages: all, revisions: doc.revision_ends().len(), bytes: doc.bytes.clone() };
         Some(OcrJob { bytes: doc.bytes.clone(), password: doc.password.clone(), infos: doc.info.pages.clone(), native, pages, settings, guard })

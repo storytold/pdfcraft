@@ -503,7 +503,14 @@ fn wrap_within(text: &str, width: f64, advance: impl Fn(&str) -> f64, mut measur
             let gap_here = std::mem::take(&mut gap);
             let spaces = " ".repeat(gap_here);
             for (i, piece) in crate::linebreak::pieces(word).into_iter().enumerate() {
-                let candidate = if i == 0 { format!("{line}{spaces}{piece}") } else { format!("{line}{piece}") };
+                let separator = if i == 0 { spaces.as_str() } else { "" };
+                if line.len().saturating_add(separator.len()).saturating_add(piece.len()) > measurable {
+                    // This row can only grow. Append in place past the measuring limit.
+                    line.push_str(separator);
+                    line.push_str(piece);
+                    continue;
+                }
+                let candidate = format!("{line}{separator}{piece}");
                 // A row holding only the spaces that indent it doesn't wrap before its first word.
                 let too_wide = || advance(&candidate) > width;
                 let fits_not = match measurable.checked_sub(candidate.len()) {

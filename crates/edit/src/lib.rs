@@ -59,8 +59,8 @@ pub mod images;
 pub use image_opacity::image_opacities;
 mod ungroup;
 pub use images::{
-    ArrangeOrder, ClipWindings, ImageChange, PageImage, change_image, page_images, page_images_for, reading_images, rect_to_rect, turn_about_centre,
-    turn_by_degrees,
+    ArrangeOrder, ClipWindings, ImageChange, PageImage, change_image, map_page_images, page_images, page_images_for, reading_images, rect_to_rect,
+    turn_about_centre, turn_by_degrees,
 };
 pub mod bidi;
 pub mod indic;

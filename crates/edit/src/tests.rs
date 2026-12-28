@@ -2180,8 +2180,10 @@ fn combined_marker_scan_matches_the_independent_scans() {
     let added = tagged_stream(&mut shared, "Added", Some(Object::Dict(added_text_params())));
     let mark = tagged_stream(&mut shared, "Background", None);
     set_page_contents(&mut shared, Object::Array(vec![added.clone(), mark.clone(), added.clone(), mark]), None);
-    let shared_scan = assert_marker_scan_matches_legacy(&shared, "repeated shared stream references", &[MarkKind::Background], 2);
-    assert_eq!(shared_scan.added[0].obj, shared_scan.added[1].obj);
+    // Repeating an object on one page still identifies one editable item.
+    let shared_scan = assert_marker_scan_matches_legacy(&shared, "repeated shared stream references", &[MarkKind::Background], 1);
+    assert_eq!(Some(shared_scan.added[0].obj), Object::as_ref(&added));
+    assert!(!shared_scan.truncated);
 
     let mut user_unit = fixture();
     let added = tagged_stream(&mut user_unit, "Added", Some(Object::Dict(added_text_params())));
@@ -12567,8 +12569,17 @@ fn removing_marks_keeps_wrappers_needed_by_later_external_content() {
 }
 
 #[test]
-fn new_marks_wrap_unfinished_text_paths_and_operands_whole() {
-    for data in ["BT", "ET", "BT BT ET", "0 0 10 10 re", "q 0 0 m Q", "50"] {
+fn new_marks_refuse_unparsed_trailing_operands() {
+    let mut doc = isolation_fixture(&[("Background", "q Q"), ("", "50")]);
+    let page = page_list(&doc).remove(0);
+    let err = place_tagged(&mut doc, &page, "Probe", b"q /PCProbe Do Q".to_vec(), false).unwrap_err();
+    assert!(err.to_string().contains("cannot be read"));
+    assert_eq!(streams(&doc, 0), ["q Q", "50"]);
+}
+
+#[test]
+fn new_marks_wrap_unfinished_text_and_paths_whole() {
+    for data in ["BT", "ET", "BT BT ET", "0 0 10 10 re", "q 0 0 m Q"] {
         let mut doc = isolation_fixture(&[("Background", "q Q"), ("", data)]);
         let page = page_list(&doc).remove(0);
         place_tagged(&mut doc, &page, "Probe", b"q /PCProbe Do Q".to_vec(), false).unwrap();
