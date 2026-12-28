@@ -372,12 +372,10 @@ pub fn stamp_contents(label: &str, sign_here: bool, rect: [f64; 4], col: Rgb, by
     let title_h = if by.is_some() { h * 0.5 } else { h * 0.52 };
     let place = by_line_place(rect, sign_here);
     let ([left, right], _) = place;
-    let mut size = title_h;
-    let tw = text_width(label, size) * 1.12;
-    if tw > right - left - 4.0 {
-        size *= (right - left - 4.0) / tw;
-    }
-    let tw = text_width(label, size) * 1.12;
+    let advance = pdfcraft_fonts::Std14::HelveticaBold.text_width(label, 1.0);
+    let available = right - left - 4.0;
+    let size = if advance > 0.0 { title_h.min(available / advance) } else { title_h };
+    let tw = advance * size;
     let text_col = if sign_here { [1.0, 1.0, 1.0] } else { col };
     let ty = if by.is_some() { y0 + h * 0.48 } else { y0 + (h - size * 0.72) / 2.0 };
     let mut out = c.into_bytes();

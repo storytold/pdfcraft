@@ -32,12 +32,30 @@ fn creating_a_text_stamp() {
     h.get_by_label("Orange").click();
     h.run_steps(2);
     assert_eq!(h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").value().as_deref(), Some("VALIDÉ"));
+    h.get_by_label("Add name, date and time").click();
+    h.run_steps(2);
     h.get_by_label("Continue…").click();
     h.run_steps(3);
     h.get_by_label("OK").click();
     h.run_steps(3);
     assert_eq!(h.state().quick_tool, QuickTool::CustomStamp(0));
     h.get_by_label("VALIDÉ");
+
+    let saved = &h.state().custom_stamps[0];
+    assert_eq!(saved.line.as_deref(), Some("By {name} at {time}, {date}"));
+    let mut renderer = pdfcraft_render::PageRenderer::new(saved.data.clone(), Default::default());
+    let page = renderer.render(pdfcraft_render::RenderRequest { page: saved.page, scale: 2., ..Default::default() });
+    assert!(page.error.is_none(), "{:?}", page.error);
+    let rgb = |x, y| {
+        let offset = ((y * page.width + x) * 4) as usize;
+        &page.rgba[offset..offset + 3]
+    };
+    // A filled left arrow has ink at the tip and body, but leaves the upper left clear.
+    let orange = pdfcraft_engine::StampKind::Witness.color().map(|v| (v * 255.).round() as u8);
+    for x in [page.height / 10, page.width / 6] {
+        assert!(rgb(x, page.height / 2).iter().zip(orange).all(|(&actual, expected)| actual.abs_diff(expected) <= 1));
+    }
+    assert!(rgb(page.height / 10, page.height / 5).iter().all(|&channel| channel > orange[0]));
 }
 
 #[test]

@@ -375,6 +375,10 @@ impl PdfCraftApp {
 
     /// Open the Create Custom Stamp dialog for a file.
     pub fn start_custom_stamp(&mut self, ctx: &egui::Context, file: String, bytes: Vec<u8>) {
+        self.start_stamp_dialog(ctx, file, bytes, false);
+    }
+
+    fn start_stamp_dialog(&mut self, ctx: &egui::Context, file: String, bytes: Vec<u8>, dynamic: bool) {
         if bytes.len() > MAX_STAMP_BYTES {
             self.notify_fmt("{file} is too large for a stamp (at most {n} MB)", &[("file", &file), ("n", &(MAX_STAMP_BYTES >> 20).to_string())]);
             return;
@@ -389,7 +393,8 @@ impl PdfCraftApp {
         let name = file.rsplit_once('.').map_or(file.as_str(), |(s, _)| s).to_string();
         let category = self.custom_stamps.last().map(|s| s.category.clone()).unwrap_or_else(|| tl!("My stamps").into());
         let existing = categories(&self.custom_stamps);
-        let fields = DialogFields::from_pairs([(CATEGORY, category), (NAME, name), (LINE, DEFAULT_LINE.to_owned())]);
+        let mut fields = DialogFields::from_pairs([(CATEGORY, category), (NAME, name), (LINE, DEFAULT_LINE.to_owned())]);
+        fields.set(DYNAMIC, dynamic);
         let shown_file = file.clone();
         let dialog = HostedParamDialog::new(ctx, DIALOG_KEY, fields, move |fields| {
             ParamDialog::new(DIALOG_KEY, tl!("Create Custom Stamp"), create_params(&shown_file, &existing))
@@ -441,6 +446,7 @@ pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
 pub(crate) struct StampEditor {
     label: String,
     arrow: bool,
+    dynamic: bool,
     ink: String,
     preview: Option<(Vec<u8>, egui::TextureHandle)>,
     focus: bool,
@@ -476,10 +482,11 @@ impl StampEditor {
 /// Show the editor above the palette, leaving the built-in choices available when closed.
 pub(crate) fn text_editor(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     use craft::ui::buttons::Button;
-    use craft::ui::choice::{Radio, RadioGroup};
+    use craft::ui::choice::{Checkbox, Radio, RadioGroup};
     let Some(editor) = app.stamp_editor.as_mut() else {
         if Button::new(tl!("Create text stamp…")).show(ui).clicked() {
-            app.stamp_editor = Some(StampEditor { label: String::new(), arrow: false, ink: ink_hex(StampKind::Draft), preview: None, focus: true });
+            app.stamp_editor =
+                Some(StampEditor { label: String::new(), arrow: false, dynamic: false, ink: ink_hex(StampKind::Draft), preview: None, focus: true });
         }
         return false;
     };
@@ -526,11 +533,16 @@ pub(crate) fn text_editor(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
         let width = ui.available_width();
         ui.add(egui::Image::new(texture).fit_to_exact_size(egui::vec2(width, width / 6.)).alt_text(format!("{} {}", tl!("Preview"), editor.label)));
     }
+    Checkbox::new(Bind::bound(&mut editor.dynamic)).label(tl!("Add name, date and time")).show(ui);
+    if editor.dynamic {
+        ui.label(tl!("Edit the line in the next step. It fills in when you place the stamp."));
+    }
     if ui.add_enabled(editor.preview.is_some(), egui::Button::new(tl!("Continue…"))).clicked()
         && let Some((pdf, _)) = editor.preview.take()
     {
         let file = format!("{}.pdf", editor.label.trim());
-        app.start_custom_stamp(ui.ctx(), file, pdf);
+        let dynamic = editor.dynamic;
+        app.start_stamp_dialog(ui.ctx(), file, pdf, dynamic);
     } else if Button::new(tl!("Cancel")).show(ui).clicked() {
         app.stamp_editor = None;
     }
