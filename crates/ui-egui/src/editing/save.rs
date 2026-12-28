@@ -796,6 +796,7 @@ mod delivery_tests {
                 redactions: (false, false),
                 prompt: None,
             });
+            assert!(!app.file_dialog_pending(), "background comparison is not a dialog");
             assert!(!app.run_save_step(&ctx, SaveStep::AskChangedOnDisk { key, path: PathBuf::from("fixture.pdf") }));
             if confined {
                 assert!(app.pending_save.is_none(), "the agent's asynchronous question is refused and ended");

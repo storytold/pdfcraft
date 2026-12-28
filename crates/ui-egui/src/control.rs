@@ -73,11 +73,12 @@ static NEXT_CAPTURE: AtomicU64 = AtomicU64::new(1);
 impl PdfCraftApp {
     /// File dialogs and their save questions are person-only while agent control is confined.
     pub(crate) fn file_dialog_pending(&self) -> bool {
-        if self.host.files().pending_pick().is_some() || self.pending_save.is_some() || self.pending_lock.is_some() {
+        if self.host.files().pending_pick().is_some() || self.pending_lock.is_some() {
             return true;
         }
         #[cfg(not(target_arch = "wasm32"))]
-        if self.dialogs.is_open::<craft::dialogs::ui::FileChooser>()
+        if self.pending_save.as_ref().is_some_and(|pending| pending.asking())
+            || self.dialogs.is_open::<craft::dialogs::ui::FileChooser>()
             || self.file_panels.as_ref().is_some_and(|panels| panels.open_questions().next().is_some())
         {
             return true;
