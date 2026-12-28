@@ -335,7 +335,12 @@ pub(super) fn register_fields(dst: &mut Document, fields: &[ObjRef]) -> Result<(
 /// viewers to redraw, and a field's `/DA` may name a font no resource dictionary holds. A `/DR`
 /// the import already wrote ([`carry_form_fonts`] puts the fonts the fields' `/DA` name there) is
 /// joined: the source's other resources fill the kinds and names it lacks.
-pub(super) fn carry_form_defaults(dst: &mut Document, src: &Document, copied: HashMap<ObjRef, ObjRef>) -> Result<(), OrganizeError> {
+pub(super) fn carry_form_defaults(
+    dst: &mut Document,
+    src: &Document,
+    copied: HashMap<ObjRef, ObjRef>,
+    pages: &HashMap<ObjRef, ObjRef>,
+) -> Result<(), OrganizeError> {
     let form_of = |doc: &Document| {
         let catalog = doc.root().and_then(|r| doc.get(r).as_dict().cloned())?;
         let entry = catalog.get(b"AcroForm")?.clone();
@@ -349,7 +354,7 @@ pub(super) fn carry_form_defaults(dst: &mut Document, src: &Document, copied: Ha
         let Some(value) = from.get(key).filter(|_| key == b"DR" || !form.contains(key)) else { continue };
         let value = match key {
             // The resource dictionary holds fonts by reference: copied, or shared with the pages'.
-            b"DR" => match copy_resources(dst, src, value, map.take().unwrap_or_default())? {
+            b"DR" => match copy_resources(dst, src, value, map.take().unwrap_or_default(), pages)? {
                 Some(Object::Dict(dr)) => match form.get(b"DR").cloned() {
                     // Updated in place: the form itself does not change.
                     Some(Object::Ref(r)) => {
@@ -420,12 +425,21 @@ const RESOURCE_KINDS: [&[u8]; 8] = [b"ExtGState", b"ColorSpace", b"Pattern", b"S
 /// not copied whole: a name such as `/P` or `/Rect` is a resource's name, which copying the
 /// dictionary as an object could take for an annotation's entry and drop. A value that is the
 /// catalog or a page-tree node is no resource, and copying it would bring along pages left
-/// behind, so it is left out, as is a `/DR` that is one.
-fn copy_resources(dst: &mut Document, src: &Document, value: &Object, map: HashMap<ObjRef, ObjRef>) -> Result<Option<Object>, OrganizeError> {
-    let page_tree = |o: &Object| o.as_dict().is_some_and(|d| matches!(d.name(b"Type"), Some(b"Catalog" | b"Pages" | b"Page")));
+/// behind, so it is left out, as is a `/DR` that is one. Deeper down (a font naming a page) such
+/// a node is copied as null, unless it is one of the copied `pages` (source → copy), which is
+/// named by its copy.
+fn copy_resources(
+    dst: &mut Document,
+    src: &Document,
+    value: &Object,
+    map: HashMap<ObjRef, ObjRef>,
+    pages: &HashMap<ObjRef, ObjRef>,
+) -> Result<Option<Object>, OrganizeError> {
+    let page_tree = super::copy::is_page_tree;
     let resolved = src.resolve(value);
     let Some(dr) = resolved.as_dict().filter(|_| !page_tree(&resolved)) else { return Ok(None) };
-    let mut copier = super::Copier::new(src, map, HashMap::new());
+    let mut copier = super::Copier::new(src, map, pages.clone());
+    copier.fence_pages = true;
     let mut out = Dict::new();
     for kind in RESOURCE_KINDS {
         let Some(entries) = dr.get(kind).map(|e| src.resolve(e)) else { continue };
@@ -657,8 +671,11 @@ fn place_font(
         n = n.saturating_add(1);
         target = [name, b"_", n.to_string().as_bytes()].concat();
     }
-    let copied = copier.copy_value(dst, &entry, None)?;
-    fonts.set(target.clone(), copied);
+    // A font is no page: a page it names comes along only as the copy the import made of it.
+    let fence = std::mem::replace(&mut copier.fence_pages, true);
+    let copied = copier.copy_value(dst, &entry, None);
+    copier.fence_pages = fence;
+    fonts.set(target.clone(), copied?);
     *changed = true;
     Ok(Some(target))
 }

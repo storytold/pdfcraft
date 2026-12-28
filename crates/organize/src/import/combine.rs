@@ -16,7 +16,7 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
     let imported = import_pages_mapped(&mut out, src, pages, 0, FieldConflicts::Merge)?;
     crate::labels::finish_page_labels(&mut out, &labels, has_labels)?;
     // The bookmarks of these pages come along, mapped to the copies (#4020).
-    let outline = kept_bookmarks(source_outline(src, imported.page_map));
+    let outline = kept_bookmarks(source_outline(src, imported.page_map.clone()));
     if !outline.is_empty() {
         let root = crate::outline::container(&mut out, &[])?;
         if let Some((first, last, _)) = write_outline_level(&mut out, root, &outline)? {
@@ -34,7 +34,7 @@ pub fn extract_pages(src: &Document, pages: &[usize]) -> Result<Document, Organi
         }
     }
     // The form's own drawing settings come with its fields.
-    super::fields::carry_form_defaults(&mut out, src, imported.objects.clone())?;
+    super::fields::carry_form_defaults(&mut out, src, imported.objects.clone(), &imported.page_map)?;
     // After the title: the XMP packet repeats it.
     crate::pdfx::carry(&mut out, Some(src), &crate::pdfx::PrintStandard::of(src), imported.objects, None)?;
     // The pages share their source's resource dictionary, so the part would otherwise carry every

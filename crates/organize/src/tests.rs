@@ -1444,6 +1444,64 @@ fn an_extracted_forms_resources_are_copied_as_resources() {
     assert!(form(&part).get(b"DR").is_none(), "and is not carried");
 }
 
+/// A `/DR` font that names a page deep inside it (here through a nested dictionary, and directly)
+/// brings no page left behind into an extracted part, nor what that page draws: the part's form
+/// reaches its `/DR`, so a full save would write them. That holds for the font a field's `/DA`
+/// names and for one only the `/DR` lists. A page the part keeps is named by its copy, and the
+/// field on it keeps its value, `/DA` and font.
+#[test]
+fn an_extracted_forms_resources_bring_no_page_left_behind() {
+    let st = |dict: &str, body: &str| {
+        format!(
+            "<< {dict} /Length {} >>
+stream
+{body}
+endstream",
+            body.len()
+        )
+    };
+    let src = open(build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 6 0 R /Only 9 0 R >> >> >> >>"
+                .into(),
+            "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Annots [5 0 R] /Contents 7 0 R >>".into(),
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 8 0 R >>".into(),
+            "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /V (Ada) /DA (/Helv 10 Tf 0 g) /Rect [10 10 150 30] /P 3 0 R >>".into(),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Extra << /Deep [4 0 R] /Kept 3 0 R >> /Other 4 0 R >>".into(),
+            st("", "BT (KEPT-PAGE) Tj ET"),
+            st("", "BT (LEFT-BEHIND) Tj ET"),
+            "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /Extra << /Deep 4 0 R >> >>".into(),
+        ],
+        "/Root 1 0 R",
+    ));
+    let part = extract_pages(&src, &[0]).unwrap();
+    let bytes = write_full(&part, &SaveOptions::default()).unwrap();
+    let has = |needle: &[u8]| bytes.windows(needle.len()).any(|w| w == needle);
+    assert!(!has(b"LEFT-BEHIND"), "the page left behind and its content stay out of the part");
+    assert!(has(b"KEPT-PAGE"));
+    let out = full_roundtrip(&part);
+    assert_eq!(pages(&out).unwrap().len(), 1);
+    let kept = pages(&out).unwrap()[0].obj;
+    let catalog = out.get(out.root().unwrap()).as_dict().cloned().unwrap();
+    let form = out.resolve(catalog.get(b"AcroForm").expect("a form")).as_dict().cloned().unwrap();
+    let dr = out.resolve(form.get(b"DR").expect("/DR")).as_dict().cloned().unwrap();
+    let fonts = out.resolve(dr.get(b"Font").expect("/Font")).as_dict().cloned().unwrap();
+    let helv = out.resolve(fonts.get(b"Helv").expect("/Helv")).as_dict().cloned().unwrap();
+    assert_eq!(helv.name(b"BaseFont"), Some(&b"Helvetica"[..]));
+    assert!(matches!(helv.get(b"Other"), None | Some(Object::Null)), "{helv:?}");
+    let extra = out.resolve(helv.get(b"Extra").unwrap()).as_dict().cloned().unwrap();
+    assert_eq!(out.resolve(extra.get(b"Deep").unwrap()).as_array().cloned(), Some(vec![Object::Null]));
+    assert_eq!(extra.get(b"Kept"), Some(&Object::Ref(kept)), "the kept page is named by its copy");
+    let only = out.resolve(fonts.get(b"Only").expect("/Only")).as_dict().cloned().unwrap();
+    assert_eq!(only.name(b"BaseFont"), Some(&b"Courier"[..]), "the /DR-only font comes along");
+    // The field on the kept page still has its value and draws with the form's font.
+    let fields = out.resolve(form.get(b"Fields").unwrap()).as_array().cloned().unwrap();
+    let field = out.resolve(fields.first().expect("the field")).as_dict().cloned().unwrap();
+    assert!(matches!(field.get(b"V"), Some(Object::String(s)) if s.bytes == b"Ada"), "{field:?}");
+    assert!(matches!(field.get(b"DA"), Some(Object::String(s)) if s.bytes == b"/Helv 10 Tf 0 g"), "{field:?}");
+}
+
 /// Write in full, reopen with our reader, and require hayro to agree on the page count.
 fn full_roundtrip(doc: &Document) -> Document {
     let bytes = write_full(doc, &SaveOptions::default()).expect("writes");
