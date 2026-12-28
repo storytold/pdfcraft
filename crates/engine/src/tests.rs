@@ -18564,6 +18564,621 @@ fn inline_conversions_refuse_office_documents_without_running_libreoffice() {
     assert!(s.as_pdf_inline("scan.jpg", &Arc::new(jpeg_bytes())).unwrap().starts_with(b"%PDF-"));
 }
 
+// Copies of a globally bound field (`<bind match="global"/>`) share one data value (XFA 3.3
+// pp. 87 and 176): an edit to any copy reaches every other copy, on screen, in the saved data
+// and after reopening (#5485). Some of these tests are adapted from wireless89's on #5368.
+
+/// The page-master copies of `shared` in [`master_round_trip_review_template`], one per page.
+fn shared_master_names(s: &Session, id: DocId) -> Vec<String> {
+    let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+    (0..3).map(|page| by_som.get(&format!("master[{page}].shared[0]")).unwrap_or_else(|| panic!("no copy on page {page}")).clone()).collect()
+}
+
+/// What each copy of `shared` shows.
+fn shared_master_shown(s: &Session, id: DocId) -> Vec<Vec<String>> {
+    let d = s.get(id).unwrap();
+    shared_master_names(s, id).iter().map(|name| d.form.iter().find(|f| &f.name == name).unwrap().value.clone()).collect()
+}
+
+/// The text the saved data holds for `shared`.
+fn shared_master_stored(saved: &Arc<Vec<u8>>) -> Option<String> {
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    pdfcraft_xfa::data_of(&cos).unwrap().text_at(&pdfcraft_xfa::som_to_path("master[0].shared[0]")).map(str::to_string)
+}
+
+fn shown_as(text: &str) -> Vec<Vec<String>> {
+    vec![vec![text.to_string()]; 3]
+}
+
+/// An unchanged copy no longer overwrites the edit when all the fields are written back.
+#[test]
+fn xfa_editing_a_global_master_field_keeps_the_new_shared_value() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("global.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&master_round_trip_review_template())), None).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("GLOBAL_VALUE"));
+    let names = shared_master_names(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Text("GLOBAL_CHANGED".into()) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty());
+    let shown = shared_master_shown(&s, id);
+    let saved = s.save_bytes(id).unwrap();
+    let stored = shared_master_stored(&saved);
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    let reopened = shared_master_shown(&s, again);
+    assert_eq!(
+        (shown, stored.as_deref(), reopened),
+        (shown_as("GLOBAL_CHANGED"), Some("GLOBAL_CHANGED"), shown_as("GLOBAL_CHANGED")),
+        "shown, stored, reopened"
+    );
+}
+
+/// With no data yet, typing in one copy fills the blank copies, and they stay filled after a
+/// save and reopen; a page-local master field next to it keeps its own value on each page.
+#[test]
+fn xfa_typing_in_one_global_master_copy_fills_the_blank_copies() {
+    let blank = master_round_trip_review_template().replace("<master><shared>GLOBAL_VALUE</shared></master>", "");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("blank.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&blank)), None).unwrap();
+    assert!(shared_master_shown(&s, id).iter().all(|v| v.iter().all(String::is_empty)), "{:?}", shared_master_shown(&s, id));
+    let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+    let stamp = by_som.get("master[2].stamp[0]").unwrap().clone();
+    s.apply(id, Edit::SetFieldValue { name: stamp, value: FieldValue::Text("ONLY_PAGE_3".into()) }).unwrap();
+    let names = shared_master_names(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Text("Ada Lovelace".into()) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty());
+    assert_eq!(shared_master_shown(&s, id), shown_as("Ada Lovelace"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("Ada Lovelace"));
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("Ada Lovelace"));
+    let d = s.get(again).unwrap();
+    let by_som = pdfcraft_xfa::fields_by_som(&d.editor.as_ref().unwrap().cos);
+    let stamps: Vec<Vec<String>> = (0..3)
+        .map(|page| {
+            let n = by_som.get(&format!("master[{page}].stamp[0]")).unwrap();
+            d.form.iter().find(|f| &f.name == n).unwrap().value.clone()
+        })
+        .collect();
+    assert!(stamps[0].iter().chain(&stamps[1]).all(String::is_empty), "{stamps:?}");
+    assert_eq!(stamps[2], ["ONLY_PAGE_3"]);
+}
+
+/// In one batch the last copy given a value wins and other fields keep theirs; undo and redo
+/// take every copy back and forth together; clearing one copy clears them all. With scripts
+/// on and off.
+#[test]
+fn xfa_global_copies_share_batches_clearing_and_undo() {
+    for javascript in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        s.set_javascript(javascript);
+        let id = s.open("shared.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&master_round_trip_review_template())), None).unwrap();
+        let names = shared_master_names(&s, id);
+        let fill = |name: &str, text: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(text.into()) };
+        let note = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "note1").unwrap().value.clone();
+        let before = note(&s);
+        let edits = vec![fill(&names[0], "FIRST"), fill(&names[2], "LAST"), fill("note1", "INDEPENDENT")];
+        s.apply(id, Edit::Batch { label: "Fill in".into(), edits }).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("LAST"), "javascript {javascript}: the last edit wins");
+        assert_eq!(note(&s), ["INDEPENDENT"]);
+        s.undo(id).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("GLOBAL_VALUE"), "javascript {javascript}: undo");
+        assert_eq!(note(&s), before);
+        s.redo(id).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("LAST"), "javascript {javascript}: redo");
+        s.apply(id, fill(&names[1], "")).unwrap();
+        assert!(shared_master_shown(&s, id).iter().all(|v| v.iter().all(String::is_empty)), "javascript {javascript}: cleared");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert!(shared_master_shown(&s, again).iter().all(|v| v.iter().all(String::is_empty)));
+        assert_eq!(s.get(again).unwrap().form.iter().find(|f| f.name == "note1").unwrap().value, ["INDEPENDENT"]);
+    }
+}
+
+/// A copy a script made read-only still shows the shared value, and stays read-only.
+#[test]
+fn xfa_global_copies_update_read_only_copies_without_unlocking_them() {
+    let template = master_round_trip_review_template().replace(r#"stamp.rawValue = "MASTER_B_CLICK";"#, r#"shared.access = "readOnly";"#);
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("protected.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let mark = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos).get("master[2].mark[0]").unwrap().clone();
+    assert_eq!(s.run_javascript(id, "", Some(&mark)).unwrap().error, None);
+    let names = shared_master_names(&s, id);
+    let locked = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == names[2]).unwrap().flags & 1 != 0;
+    assert!(locked(&s));
+    s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Text("NEW_SHARED".into()) }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW_SHARED"));
+    assert!(locked(&s), "still read-only");
+    assert!(s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Text("REFUSED".into()) }).is_err());
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW_SHARED"));
+}
+
+/// A date goes through each copy's own display picture, and into the data as a date.
+#[test]
+fn xfa_global_copies_share_dates_through_their_pictures() {
+    let template = master_round_trip_review_template()
+        .replace(
+            r#"<ui><textEdit/></ui><bind match="global"/>"#,
+            r#"<ui><dateTimeEdit/><picture>date{MM/DD/YYYY}</picture></ui><value><date/></value><bind match="global"/>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>2026-10-18</shared>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000);
+    let id = s.open("dates.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("10/18/2026"));
+    let names = shared_master_names(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Text("12/24/2026".into()) }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("12/24/2026"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("2026-12-24"));
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("12/24/2026"));
+}
+
+/// Check boxes and lists share their state and saved value.
+#[test]
+fn xfa_global_copies_share_check_box_states_and_list_values() {
+    for checkbox in [true, false] {
+        let (ui, initial) = if checkbox {
+            (r#"<ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><bind match="global"/>"#, "1")
+        } else {
+            (
+                r#"<ui><choiceList/></ui><items><text>Alpha</text><text>Beta</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+                "A",
+            )
+        };
+        let template = master_round_trip_review_template()
+            .replace(r#"<ui><textEdit/></ui><bind match="global"/>"#, ui)
+            .replace("<shared>GLOBAL_VALUE</shared>", &format!("<shared>{initial}</shared>"));
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        let id = s.open("typed.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let names = shared_master_names(&s, id);
+        let value = if checkbox { FieldValue::Check(false) } else { FieldValue::Choice(vec!["B".into()]) };
+        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value }).unwrap();
+        let expected = if checkbox { Vec::new() } else { vec!["B".to_string()] };
+        assert_eq!(shared_master_shown(&s, id), vec![expected.clone(); 3], "checkbox {checkbox}");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(if checkbox { "0" } else { "B" }));
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), vec![expected; 3], "checkbox {checkbox}: reopened");
+    }
+}
+
+/// [`master_round_trip_review_template`] with every event script taken out, so the form has no
+/// scripts at all (and the session keeps no template for it).
+fn script_free_master_template() -> String {
+    let mut xml = master_round_trip_review_template();
+    while let Some(start) = xml.find("<event ") {
+        let end = start + xml[start..].find("</event>").unwrap() + "</event>".len();
+        xml.replace_range(start..end, "");
+    }
+    xml
+}
+
+/// A form with no scripts shares a global field's value too: its template is parsed for the
+/// binding even though no script needs it.
+#[test]
+fn xfa_global_copies_share_values_in_a_form_without_scripts() {
+    let xml = script_free_master_template();
+    let shell = Arc::new(pdfcraft_xfa::fixtures::shell(&xml));
+    let cos = pdfcraft_cos::Document::open(shell.clone()).unwrap();
+    assert!(!pdfcraft_xfa::has_scripts(&pdfcraft_xfa::template_of(&cos).unwrap()), "the fixture has no scripts");
+    for javascript in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000);
+        s.set_javascript(javascript);
+        let id = s.open("plain.pdf", None, shell.clone(), None).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("GLOBAL_VALUE"));
+        let names = shared_master_names(&s, id);
+        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Text("FIRST".into()) }).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("FIRST"), "javascript {javascript}: first edit");
+        // The template read for the first edit is kept for the next ones.
+        s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Text("NO_SCRIPTS".into()) }).unwrap();
+        assert_eq!(shared_master_shown(&s, id), shown_as("NO_SCRIPTS"), "javascript {javascript}: shown");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some("NO_SCRIPTS"), "javascript {javascript}: stored");
+        let again = s.open("again.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), shown_as("NO_SCRIPTS"), "javascript {javascript}: reopened");
+    }
+}
+
+/// A value a script change writes counts as much as a typed one: in a batch mixing the two,
+/// whichever comes last reaches every copy, and a script change alone reaches them too.
+#[test]
+fn xfa_global_copies_share_the_last_value_of_a_batch_mixing_typed_and_script_changes() {
+    for javascript in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        s.set_javascript(javascript);
+        let id = s.open("mixed.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&master_round_trip_review_template())), None).unwrap();
+        let names = shared_master_names(&s, id);
+        let typed = |name: &str, text: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(text.into()) };
+        let scripted = |name: &str, text: &str| Edit::ApplyScriptChanges {
+            changes: vec![pdfcraft_forms::FieldChange { name: name.into(), value: Some(vec![text.into()]), ..Default::default() }],
+        };
+        let cases = [
+            (vec![typed(&names[0], "TYPED"), scripted(&names[2], "SCRIPTED")], "SCRIPTED"),
+            (vec![scripted(&names[2], "SCRIPTED_FIRST"), typed(&names[0], "TYPED_LAST")], "TYPED_LAST"),
+            (vec![scripted(&names[1], "SCRIPT_ALONE")], "SCRIPT_ALONE"),
+        ];
+        for (edits, last) in cases {
+            s.apply(id, Edit::Batch { label: "Fill in".into(), edits }).unwrap();
+            assert_eq!(shared_master_shown(&s, id), shown_as(last), "javascript {javascript}: shown");
+            let saved = s.save_bytes(id).unwrap();
+            assert_eq!(shared_master_stored(&saved).as_deref(), Some(last), "javascript {javascript}: stored");
+        }
+    }
+}
+
+/// A named reset in a batch counts as a value write, in batch order: after a typed value it
+/// puts every copy back to the default; before one, the typed value still reaches every copy.
+#[test]
+fn xfa_global_copies_share_a_reset_in_batch_order() {
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("reset.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&master_round_trip_review_template())), None).unwrap();
+    let names = shared_master_names(&s, id);
+    let typed = |name: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text("NEW".into()) };
+    let reset = |name: &str| Edit::ResetForm { names: Some(vec![name.to_string()]) };
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![typed(&names[0]), reset(&names[1])] }).unwrap();
+    let shown = shared_master_shown(&s, id);
+    assert!(shown.iter().all(|v| *v == shown[0]) && shown[0] != ["NEW"], "the reset after the value wins: {shown:?}");
+    let stored = shared_master_stored(&s.save_bytes(id).unwrap());
+    assert_ne!(stored.as_deref(), Some("NEW"));
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![reset(&names[1]), typed(&names[0])] }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW"), "the value after the reset wins");
+    assert_eq!(shared_master_stored(&s.save_bytes(id).unwrap()).as_deref(), Some("NEW"));
+}
+
+/// A copy whose input limit is shorter than the value typed into another copy still takes it:
+/// its limit is for typing into it, not for what the shared data holds. The edit is kept.
+#[test]
+fn xfa_global_copies_take_a_value_longer_than_their_own_input_limit() {
+    // Areas are not data scopes: both fields bind to `page1.limited`.
+    let template = master_round_trip_review_template().replace(
+        r#"<subform name="page1" layout="tb">"#,
+        r#"<subform name="page1" layout="tb">
+ <area name="wide"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><value><text maxChars="30"/></value><bind match="global"/></field></area>
+ <area name="narrow"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><value><text maxChars="5"/></value><bind match="global"/></field></area>"#,
+    );
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("limits.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let copies = |s: &Session| -> Vec<pdfcraft_forms::Field> {
+        let d = s.get(id).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&d.editor.as_ref().unwrap().cos);
+        d.form.iter().filter(|f| by_som.iter().any(|(som, n)| som.contains("limited") && *n == f.name)).cloned().collect()
+    };
+    let all = copies(&s);
+    assert!(all.iter().any(|f| f.max_len == Some(5)), "{:?}", all.iter().map(|f| (&f.name, f.max_len)).collect::<Vec<_>>());
+    let wide = all.iter().find(|f| f.max_len == Some(30)).unwrap().name.clone();
+    s.apply(id, Edit::SetFieldValue { name: wide, value: FieldValue::Text("TEN_CHARS!".into()) }).unwrap();
+    let shown: Vec<Vec<String>> = copies(&s).into_iter().map(|f| f.value).collect();
+    assert!(shown.len() == 2 && shown.iter().all(|v| *v == ["TEN_CHARS!"]), "{shown:?}");
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved).unwrap();
+    let som = pdfcraft_xfa::fields_by_som(&cos).into_keys().find(|k| k.contains("limited")).unwrap();
+    let path = pdfcraft_xfa::data_path(&pdfcraft_xfa::template_of(&cos).unwrap(), &som);
+    assert_eq!(pdfcraft_xfa::data_of(&cos).unwrap().text_at(&path), Some("TEN_CHARS!"), "{som}");
+}
+
+/// When one shared node can't take its value (its data is structured) and another can, the one
+/// written still reaches its copies and survives a save and reopen; the other is reported.
+#[test]
+fn xfa_global_copies_keep_the_written_node_when_another_node_is_skipped() {
+    let template = master_round_trip_review_template()
+        .replace(
+            "</pageArea>",
+            r#"<field name="other" x="200pt" y="50pt" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"/></field>
+ </pageArea>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>GLOBAL_VALUE</shared><other><child>OLD</child></other>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("partial.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = shared_master_names(&s, id);
+    let other = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos).get("master[0].other[0]").unwrap().clone();
+    let fill = |name: &str, text: &str| Edit::SetFieldValue { name: name.into(), value: FieldValue::Text(text.into()) };
+    let _ = s.take_js_output(id);
+    s.apply(id, Edit::Batch { label: "Fill in".into(), edits: vec![fill(&names[0], "NEW"), fill(&other, "NEW_OTHER")] }).unwrap();
+    assert!(!s.take_js_output(id).errors.is_empty(), "the skipped node is reported");
+    assert_eq!(shared_master_shown(&s, id), shown_as("NEW"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("NEW"));
+    let again = s.open("again.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("NEW"));
+}
+
+/// Clearing or resetting one copy of a globally bound single-select choice list or drop-down
+/// clears every copy, persists through save/reopen, and distinguishes no selection from a
+/// selected option whose export value is empty.
+#[test]
+fn xfa_global_copies_share_clearing_and_resetting_a_choice_list() {
+    for ui in [
+        r#"<ui><choiceList open="always"/></ui><items><text>Alpha</text><text>Beta</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+        r#"<ui><choiceList/></ui><items><text>Alpha</text><text>Beta</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+    ] {
+        let template = master_round_trip_review_template()
+            .replace(r#"<ui><textEdit/></ui><bind match="global"/>"#, ui)
+            .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        let id = s.open("clear-list.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let names = shared_master_names(&s, id);
+        let empty: Vec<Vec<String>> = vec![Vec::new(); 3];
+
+        // Clearing via Choice([]) clears all copies and survives save/reopen.
+        let _ = s.take_js_output(id);
+        s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Choice(Vec::new()) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+        let again = s.open("again-clear.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), empty, "{ui}: reopened");
+        assert!(s.get(again).unwrap().info.warnings.iter().all(|w| !w.contains("XFA data")), "{:?}", s.get(again).unwrap().info.warnings);
+
+        // Clearing via empty Text("") clears all copies.
+        s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["B".into()]) }).unwrap();
+        s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Text(String::new()) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}: text clear");
+
+        // Resetting one copy by name clears all copies and survives save/reopen.
+        s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["A".into()]) }).unwrap();
+        s.apply(id, Edit::ResetForm { names: Some(vec![names[1].clone()]) }).unwrap();
+        assert!(s.take_js_output(id).errors.is_empty());
+        assert_eq!(shared_master_shown(&s, id), empty, "{ui}: reset");
+        let saved = s.save_bytes(id).unwrap();
+        assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+        let again = s.open("again-reset.pdf", None, saved, None).unwrap();
+        assert_eq!(shared_master_shown(&s, again), empty, "{ui}: reset reopened");
+    }
+
+    // Empty data means no selection ([]), distinct from a selected option whose export is "".
+    let tpl_empty_export = master_round_trip_review_template()
+        .replace(
+            r#"<ui><textEdit/></ui><bind match="global"/>"#,
+            r#"<ui><choiceList/></ui><items><text>None</text><text>Alpha</text></items><items save="1" presence="hidden"><text></text><text>A</text></items><bind match="global"/>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&tpl_empty_export))).unwrap();
+    crate::xfa_form::xfa_layout(&mut cos).unwrap();
+    let tpl = pdfcraft_xfa::template_of(&cos).unwrap();
+    let data = crate::xfa_form::xfa_field_data(&cos);
+    let som = pdfcraft_xfa::fields_by_som(&cos).into_keys().find(|k| k == "master[0].shared[0]").unwrap();
+    let path = pdfcraft_xfa::data_path(&tpl, &som);
+    pdfcraft_xfa::write_data_value(&mut cos, &path, "None").unwrap();
+    let selected_empty = crate::xfa_form::xfa_updates_from_datasets(&cos, Some(&tpl), &data);
+    assert!(selected_empty.iter().any(|(_, v)| *v == FieldValue::Choice(vec![String::new()])), "{selected_empty:?}");
+    pdfcraft_xfa::write_data_value(&mut cos, &path, "").unwrap();
+    let cleared = crate::xfa_form::xfa_updates_from_datasets(&cos, Some(&tpl), &data);
+    assert!(cleared.iter().any(|(_, v)| *v == FieldValue::Choice(Vec::new())), "{cleared:?}");
+
+    // Selecting the empty-export option via SetFieldValue propagates [ "" ] and index 0 across all
+    // copies and survives save/reopen, distinct from clearing to [].
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("empty-export.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&tpl_empty_export)), None).unwrap();
+    let names = shared_master_names(&s, id);
+    let selected_of = |s: &Session, id: DocId| -> Vec<Vec<usize>> {
+        let form = &s.get(id).unwrap().form;
+        names.iter().map(|n| form.iter().find(|f| &f.name == n).unwrap().selected.clone()).collect()
+    };
+    let empty_export = vec![vec![String::new()]; 3];
+    let cleared_vals: Vec<Vec<String>> = vec![Vec::new(); 3];
+    let _ = s.take_js_output(id);
+    s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec![String::new()]) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty());
+    assert_eq!(shared_master_shown(&s, id), empty_export);
+    assert_eq!(selected_of(&s, id), vec![vec![0]; 3]);
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some(""));
+    let again = s.open("again-empty-export.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), empty_export);
+    assert_eq!(selected_of(&s, again), vec![vec![0]; 3]);
+
+    s.apply(id, Edit::SetFieldValue { name: names[1].clone(), value: FieldValue::Choice(Vec::new()) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty());
+    assert_eq!(shared_master_shown(&s, id), cleared_vals);
+    assert_eq!(selected_of(&s, id), vec![Vec::<usize>::new(); 3]);
+    let saved = s.save_bytes(id).unwrap();
+    let again_cleared = s.open("again-cleared-export.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again_cleared), cleared_vals);
+    assert_eq!(selected_of(&s, again_cleared), vec![Vec::<usize>::new(); 3]);
+
+    s.apply(id, Edit::SetFieldValue { name: names[2].clone(), value: FieldValue::Choice(vec!["None".into()]) }).unwrap();
+    assert!(s.take_js_output(id).errors.is_empty());
+    assert_eq!(shared_master_shown(&s, id), empty_export);
+    assert_eq!(selected_of(&s, id), vec![vec![0]; 3]);
+}
+
+/// Three globally bound choice copies (`wide` and `also_wide` offering A/B/C; `narrow` offering A/B)
+/// built on `master_round_trip_review_template`.
+fn partial_choice_template() -> String {
+    master_round_trip_review_template()
+        .replace(
+            r#"<subform name="page1" layout="tb">"#,
+            r#"<subform name="page1" layout="tb">
+ <area name="wide"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text><text>C</text></items><bind match="global"/></field></area>
+ <area name="narrow"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text></items><bind match="global"/></field></area>
+ <area name="also_wide"><field name="limited" w="150pt" h="25pt"><ui><choiceList/></ui><items><text>A</text><text>B</text><text>C</text></items><bind match="global"/></field></area>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>GLOBAL_VALUE</shared></master><form><page1><limited>A</limited></page1></form><master>")
+}
+
+/// When one globally bound copy cannot take the edited value (e.g. a choice option it does not
+/// offer), the edit is kept on the edited copy and accepting peers, the refusing copy keeps its
+/// old value without overwriting the data on this or later unrelated edits, and a warning is reported.
+#[test]
+fn xfa_global_copies_keep_the_edit_when_another_copy_refuses_the_value() {
+    let template = partial_choice_template();
+    for javascript in [false, true] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        s.set_javascript(javascript);
+        let id = s.open("partial-choice.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+        let som_of = |area: &str| by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap().clone();
+        let (wide, narrow, also_wide) = (som_of("wide"), som_of("narrow"), som_of("also_wide"));
+        assert_ne!(wide, narrow);
+        assert_ne!(wide, also_wide);
+        assert_ne!(narrow, also_wide);
+        let _ = s.take_js_output(id);
+        s.apply(id, Edit::SetFieldValue { name: wide.clone(), value: FieldValue::Choice(vec!["C".into()]) }).unwrap();
+        let out = s.take_js_output(id);
+        assert!(!out.errors.is_empty(), "javascript {javascript}: refusing peer should be reported");
+        let shown = |s: &Session, id: DocId, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+        assert_eq!(shown(&s, id, &wide), ["C"], "javascript {javascript}");
+        assert_eq!(shown(&s, id, &also_wide), ["C"], "javascript {javascript}");
+        assert_eq!(shown(&s, id, &narrow), ["A"], "javascript {javascript}");
+
+        // A later unrelated edit must keep the shared node authoritative ("C") instead of letting
+        // the refusing copy ("A") overwrite it.
+        s.apply(id, Edit::SetFieldValue { name: "note1".into(), value: FieldValue::Text("UNRELATED".into()) }).unwrap();
+        let saved = s.save_bytes(id).unwrap();
+        let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+        let path = pdfcraft_xfa::data_path(&pdfcraft_xfa::template_of(&cos).unwrap(), "form[0].page1[0].wide[0].limited[0]");
+        assert_eq!(pdfcraft_xfa::data_of(&cos).unwrap().text_at(&path), Some("C"), "javascript {javascript}");
+        assert_eq!(shown(&s, id, "note1"), ["UNRELATED"], "javascript {javascript}");
+
+        let again = s.open("again-partial.pdf", None, saved, None).unwrap();
+        assert_eq!(shown(&s, again, &wide), ["C"], "javascript {javascript}: reopened");
+        assert_eq!(shown(&s, again, &also_wide), ["C"], "javascript {javascript}: reopened");
+        assert_eq!(shown(&s, again, &narrow), ["A"], "javascript {javascript}: reopened");
+        s.apply(again, Edit::SetFieldValue { name: "note1".into(), value: FieldValue::Text("UNRELATED_2".into()) }).unwrap();
+        let saved_again = s.save_bytes(again).unwrap();
+        let cos_again = pdfcraft_cos::Document::open(saved_again).unwrap();
+        assert_eq!(pdfcraft_xfa::data_of(&cos_again).unwrap().text_at(&path), Some("C"), "javascript {javascript}: after reopen edit");
+
+        // Deliberately changing the previously refusing copy propagates to all copies and data.
+        s.apply(id, Edit::SetFieldValue { name: narrow.clone(), value: FieldValue::Choice(vec!["B".into()]) }).unwrap();
+        assert_eq!(shown(&s, id, &wide), ["B"], "javascript {javascript}");
+        assert_eq!(shown(&s, id, &narrow), ["B"], "javascript {javascript}");
+        assert_eq!(shown(&s, id, &also_wide), ["B"], "javascript {javascript}");
+        let saved_b = s.save_bytes(id).unwrap();
+        let cos_b = pdfcraft_cos::Document::open(saved_b).unwrap();
+        assert_eq!(pdfcraft_xfa::data_of(&cos_b).unwrap().text_at(&path), Some("B"), "javascript {javascript}");
+    }
+}
+
+/// Importing XFA data (which lays the form out again and sets `cx.xfa_relaid`) followed by an edit
+/// to a shared choice field in one batch must keep the refusing copy excluded rather than clearing
+/// the newly recorded exclusions from the earlier relayout.
+#[test]
+fn xfa_import_then_edit_batch_keeps_refusing_copy_excluded() {
+    let template = partial_choice_template().replace("<limited>A</limited>", "<limited>B</limited>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("import-then-edit.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+    let som_of = |area: &str| by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap().clone();
+    let (wide, narrow, also_wide) = (som_of("wide"), som_of("narrow"), som_of("also_wide"));
+    let xml = b"<xfa:datasets xmlns:xfa=\"http://www.xfa.org/schema/xfa-data/1.0/\"><xfa:data><master><shared>GLOBAL_VALUE</shared></master><form><page1><limited>A</limited></page1></form></xfa:data></xfa:datasets>";
+    let _ = s.take_js_output(id);
+    s.apply(
+        id,
+        Edit::Batch {
+            label: "Import and edit".into(),
+            edits: vec![
+                Edit::ImportData { name: "data.xml".into(), bytes: Arc::new(xml.to_vec()) },
+                Edit::SetFieldValue { name: wide.clone(), value: FieldValue::Choice(vec!["C".into()]) },
+            ],
+        },
+    )
+    .unwrap();
+    let out = s.take_js_output(id);
+    assert!(!out.errors.is_empty(), "refusing peer should be reported");
+    let shown = |s: &Session, id: DocId, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+    assert_eq!(shown(&s, id, &wide), ["C"]);
+    assert_eq!(shown(&s, id, &also_wide), ["C"]);
+    assert_eq!(shown(&s, id, &narrow), ["A"]);
+    let saved = s.save_bytes(id).unwrap();
+    let cos = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    let path = pdfcraft_xfa::data_path(&pdfcraft_xfa::template_of(&cos).unwrap(), "form[0].page1[0].wide[0].limited[0]");
+    assert_eq!(pdfcraft_xfa::data_of(&cos).unwrap().text_at(&path), Some("C"));
+    let again = s.open("again-import-batch.pdf", None, saved, None).unwrap();
+    assert_eq!(shown(&s, again, &wide), ["C"]);
+    assert_eq!(shown(&s, again, &also_wide), ["C"]);
+}
+
+/// Three text copies named `limited` in separate areas of one subform, binding `match="global"`
+/// with the data references given, on top of [`master_round_trip_review_template`].
+fn bound_text_copies_template(binds: [&str; 3], value: &str) -> String {
+    let field = |area: &str, bind: &str| {
+        format!(r#"<area name="{area}"><field name="limited" w="150pt" h="25pt"><ui><textEdit/></ui><bind match="global"{bind}/></field></area>"#)
+    };
+    let copies = format!("{}\n{}\n{}", field("first", binds[0]), field("second", binds[1]), field("third", binds[2]));
+    master_round_trip_review_template()
+        .replace(r#"<subform name="page1" layout="tb">"#, &format!(r#"<subform name="page1" layout="tb">{copies}"#))
+        .replace(
+            "<shared>GLOBAL_VALUE</shared>",
+            &format!("<shared>GLOBAL_VALUE</shared></master><form><page1><limited>{value}</limited></page1></form><master>"),
+        )
+}
+
+/// Fields with the same data path whose binds name different data references are not copies of one
+/// value: typing into one reaches only the fields whose bind has the same reference.
+#[test]
+fn xfa_global_fields_with_different_data_references_do_not_overwrite_each_other() {
+    let template = bound_text_copies_template([r#" ref="$record.a""#, r#" ref="$record.b""#, r#" ref="$record.a""#], "BBB");
+    for javascript in [true, false] {
+        let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+        s.set_javascript(javascript);
+        let id = s.open("refs.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+        let by_som = pdfcraft_xfa::fields_by_som(&s.get(id).unwrap().editor.as_ref().unwrap().cos);
+        let [first, second, third] =
+            ["first", "second", "third"].map(|area| by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap().clone());
+        let shown = |s: &Session, name: &str| s.get(id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone();
+        assert_eq!([&first, &second, &third].map(|n| shown(&s, n)), [["BBB"], ["BBB"], ["BBB"]], "javascript {javascript}: opened");
+        s.apply(id, Edit::SetFieldValue { name: first.clone(), value: FieldValue::Text("AAA".into()) }).unwrap();
+        assert_eq!(shown(&s, &first), ["AAA"], "javascript {javascript}");
+        assert_eq!(shown(&s, &third), ["AAA"], "javascript {javascript}: same reference");
+        assert_eq!(shown(&s, &second), ["BBB"], "javascript {javascript}: another reference keeps its value");
+    }
+}
+
+/// A script change that names a field object among same-named fields (a file whose copies were
+/// given one name) is shared from that object, not from the first field of the name.
+#[test]
+fn xfa_global_copies_share_a_script_change_to_one_of_several_same_named_fields() {
+    let template = bound_text_copies_template(["", "", ""], "A");
+    let mut cos = pdfcraft_cos::Document::open(Arc::new(pdfcraft_xfa::fixtures::shell(&template))).unwrap();
+    crate::xfa_form::xfa_layout(&mut cos).unwrap();
+    let tpl = pdfcraft_xfa::template_of(&cos).unwrap();
+    let by_som = pdfcraft_xfa::fields_by_som(&cos);
+    let objs: Vec<pdfcraft_cos::ObjRef> = ["first", "second", "third"]
+        .iter()
+        .map(|area| {
+            let name = by_som.get(&format!("form[0].page1[0].{area}[0].limited[0]")).unwrap();
+            pdfcraft_forms::fields(&cos).into_iter().find(|f| &f.name == name).unwrap().obj
+        })
+        .collect();
+    for obj in &objs {
+        cos.update_dict(*obj, |d| d.set(b"T".to_vec(), pdfcraft_cos::PdfString::text("dup"))).unwrap();
+    }
+    let value_of = |cos: &pdfcraft_cos::Document, obj| pdfcraft_forms::fields(cos).into_iter().find(|f| f.obj == obj).unwrap().value;
+    let change = pdfcraft_forms::FieldChange { name: "dup".into(), object: Some(objs[1]), value: Some(vec!["SECOND".into()]), ..Default::default() };
+    pdfcraft_forms::apply_script_changes(&mut cos, &[change], &mut pdfcraft_forms::NoScripts).unwrap();
+    assert_eq!(value_of(&cos, objs[0]), ["A"]);
+    assert_eq!(value_of(&cos, objs[1]), ["SECOND"]);
+    let shared = crate::xfa_form::xfa_share_bound_values(&mut cos, &tpl, &[("dup".into(), Some(objs[1]))], &mut None).unwrap();
+    assert!(shared.warnings.is_empty() && shared.skipped.is_empty(), "{:?}", shared.warnings);
+    for obj in &objs {
+        assert_eq!(value_of(&cos, *obj), ["SECOND"], "{obj:?}");
+    }
+}
+
+/// An option's export value is read before another option's shown text: with options (export A,
+/// shown B) and (export B, shown C), choosing export B in one copy gives every copy B, not A.
+#[test]
+fn xfa_global_copies_read_an_export_value_before_another_options_shown_text() {
+    let template = master_round_trip_review_template()
+        .replace(
+            r#"<ui><textEdit/></ui><bind match="global"/>"#,
+            r#"<ui><choiceList/></ui><items><text>B</text><text>C</text></items><items save="1" presence="hidden"><text>A</text><text>B</text></items><bind match="global"/>"#,
+        )
+        .replace("<shared>GLOBAL_VALUE</shared>", "<shared>A</shared>");
+    let mut s = Session::new().with_clock(|| 1_700_000_000).with_xfa_time_scale(100);
+    let id = s.open("export-first.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&template)), None).unwrap();
+    let names = shared_master_names(&s, id);
+    s.apply(id, Edit::SetFieldValue { name: names[0].clone(), value: FieldValue::Choice(vec!["B".into()]) }).unwrap();
+    assert_eq!(shared_master_shown(&s, id), shown_as("B"));
+    let saved = s.save_bytes(id).unwrap();
+    assert_eq!(shared_master_stored(&saved).as_deref(), Some("B"));
+    let again = s.open("again-export-first.pdf", None, saved, None).unwrap();
+    assert_eq!(shared_master_shown(&s, again), shown_as("B"));
+}
+
 /// A file encrypted with revision 4 whose crypt filter names AESV3 (AES-256) with a 16-byte
 /// key: PdfCraft opens it, but a rewrite puts its objects in an object stream encrypted in a
 /// way no reader can open again. User password empty, owner password "o". `pad` zeros in an
@@ -18718,4 +19333,38 @@ fn planning_untagged_artifacts_on_a_read_only_document_is_refused() {
     let planned = s.get(id).unwrap().untagged_artifacts(&[]);
     assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
     assert_eq!(planned.err(), s.apply(id, Edit::MarkUntaggedArtifact { pages: Vec::new() }).err(), "the plan is refused as the edit is");
+}
+
+/// A dry run of Unembed fonts on a read-only document is refused as the edit is, not answered
+/// with an empty plan that reads as "nothing to do".
+#[test]
+fn planning_unembed_fonts_on_a_read_only_document_is_refused() {
+    let (mut s, id) = session_with(1);
+    let request = pdfcraft_optimize::unembed::Request::default();
+    assert!(s.get(id).expect("open").unembed_fonts_plan(&request).is_ok());
+    s.docs.iter_mut().find(|d| d.id == id).expect("open").editor = None;
+    let planned = s.get(id).expect("open").unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::ReadOnly(_))), "{planned:?}");
+
+    // Permissions that forbid changes refuse the plan as they refuse the edit.
+    let mut s = Session::new();
+    let id = s.open("r.pdf", None, protected("", "owner", 0b0100), None).unwrap();
+    let planned = s.get(id).unwrap().unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::NotPermitted(_))), "{planned:?}");
+    let edit = Edit::UnembedFonts { fonts: None, keep_subset_tag: false };
+    assert_eq!(planned.err(), s.apply(id, edit).err(), "the plan is refused as the edit is");
+}
+
+/// A dry run of Unembed fonts on a signed document is refused as the edit is: the edit rewrites the
+/// whole file, which would invalidate the signatures.
+#[test]
+fn planning_unembed_fonts_on_a_signed_document_is_refused() {
+    let (mut s, id) = open_signed_field_named(64 << 10);
+    let request = pdfcraft_optimize::unembed::Request::default();
+    let planned = s.get(id).expect("open").unembed_fonts_plan(&request);
+    assert!(matches!(planned, Err(EditError::SignedRewrite(_))), "{planned:?}");
+    assert_eq!(planned.err(), Some(EditError::SignedRewrite("Unembed fonts".into())), "named as the edit names itself");
+    // The fixture has no font to unembed, so the edit itself stops earlier; it changes nothing.
+    assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
+    assert!(!s.get(id).expect("open").dirty);
 }
