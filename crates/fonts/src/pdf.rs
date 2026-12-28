@@ -25,18 +25,39 @@ enum Codes {
     Ranges(CodeSpace),
 }
 
-/// The codespace ranges of an embedded CMap, in file order, with for each first byte the ranges
-/// whose first byte span holds it: a code is matched against those only, so a font with tens of
-/// thousands of ranges does not compare every code with every one of them.
+/// The codespace ranges in file order. Disjoint spans are indexed by
+/// length and lower bound; overlapping spans use bounded first-byte lists.
 #[derive(Clone, Debug, PartialEq)]
 struct CodeSpace {
     ranges: Vec<(usize, Vec<u8>, Vec<u8>)>,
-    by_first: std::sync::Arc<Vec<Vec<u32>>>,
+    index: std::sync::Arc<CodeIndex>,
     dropped: bool,
+}
+
+#[derive(Clone, Debug, PartialEq)]
+enum CodeIndex {
+    Sorted([Vec<u32>; 4]),
+    ByFirst(Vec<Vec<u32>>),
 }
 
 impl CodeSpace {
     fn new(ranges: Vec<(usize, Vec<u8>, Vec<u8>)>) -> Self {
+        // Ranges of different lengths may share any prefix. Within a
+        // length, disjoint byte spans need just one binary search, even if
+        // all 65,536 ranges start with the same byte.
+        let mut sorted: [Vec<u32>; 4] = Default::default();
+        for (i, (len, _, _)) in ranges.iter().enumerate() {
+            if let Some(bucket) = sorted.get_mut(len.wrapping_sub(1)) {
+                bucket.push(i as u32);
+            }
+        }
+        let disjoint = sorted.iter_mut().all(|bucket| {
+            bucket.sort_unstable_by(|&a, &b| ranges[a as usize].1.cmp(&ranges[b as usize].1));
+            bucket.windows(2).all(|pair| ranges[pair[0] as usize].2 < ranges[pair[1] as usize].1)
+        });
+        if disjoint && ranges.iter().all(|(_, lo, hi)| lo <= hi) {
+            return Self { ranges, dropped: false, index: std::sync::Arc::new(CodeIndex::Sorted(sorted)) };
+        }
         // At most 256 comparisons per code and 256 KiB of indices per font,
         // even when every range spans all first bytes. Keep file-order prefixes:
         // a retained match can never override a dropped one.
@@ -54,18 +75,40 @@ impl CodeSpace {
                 }
             }
         }
-        CodeSpace { ranges, dropped, by_first: std::sync::Arc::new(by_first) }
+        CodeSpace { ranges, dropped, index: std::sync::Arc::new(CodeIndex::ByFirst(by_first)) }
     }
 
     /// The length of the code that starts `s`: that of the first range (in file order) holding it.
     fn len_at(&self, s: &[u8]) -> Option<usize> {
-        let candidates = self.by_first.get(usize::from(*s.first()?))?;
-        candidates
-            .iter()
-            .filter_map(|&k| self.ranges.get(k as usize))
-            .find(|(len, lo, hi)| s.get(..*len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h)))
-            .map(|r| r.0)
+        let matches = |&k: &u32| {
+            let (len, lo, hi) = &self.ranges[k as usize];
+            s.get(..*len).is_some_and(|b| b.iter().zip(lo.iter().zip(hi)).all(|(x, (l, h))| x >= l && x <= h))
+        };
+        let first = match self.index.as_ref() {
+            CodeIndex::ByFirst(buckets) => buckets.get(usize::from(*s.first()?))?.iter().copied().find(matches),
+            CodeIndex::Sorted(buckets) => buckets
+                .iter()
+                .enumerate()
+                .filter_map(|(i, bucket)| {
+                    let prefix = s.get(..=i)?;
+                    let pos = bucket.partition_point(|&k| self.ranges[k as usize].1.as_slice() <= prefix);
+                    bucket.get(pos.checked_sub(1)?).copied().filter(matches)
+                })
+                .min(),
+        }?;
+        Some(self.ranges[first as usize].0)
     }
+}
+
+#[test]
+fn dense_disjoint_prefix_retains_four_byte_code() {
+    let mut ranges: Vec<_> = (0..=255).map(|b| (3, vec![1, 0, b], vec![1, 0, b])).collect();
+    ranges.push((4, vec![1, 1, 0, 0], vec![1, 1, 0, 0]));
+    let codes = CodeSpace::new(ranges);
+    assert!(!codes.dropped);
+    assert_eq!(codes.len_at(&[1, 0, 255, 0]), Some(3));
+    assert_eq!(codes.len_at(&[1, 1, 0, 0]), Some(4));
+    assert_eq!(codes.len_at(&[1, 1, 0]), None);
 }
 
 #[derive(Clone, Debug, PartialEq)]
