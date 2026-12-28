@@ -204,11 +204,18 @@ impl Automation {
         let focus = match a.str("event")? {
             "enter" => FieldFocus::Enter,
             "exit" => FieldFocus::Exit,
-            other => return Err(ToolError::InvalidArgs(format!("event must be enter or exit, not {other:?}"))),
+            "preOpen" => FieldFocus::PreOpen,
+            "postOpen" => FieldFocus::PostOpen,
+            other => return Err(ToolError::InvalidArgs(format!("event must be enter, exit, preOpen or postOpen, not {other:?}"))),
         };
         let name = a.str("field")?;
         let doc = self.doc(a)?;
         let field = doc.form.iter().find(|f| f.name == name).ok_or_else(|| failed(format!("there is no field named {name:?} (see form_fields)")))?;
+        if matches!(focus, FieldFocus::PreOpen | FieldFocus::PostOpen)
+            && (field.kind != pdfcraft_engine::FormFieldKind::Combo || doc.info.xfa.is_none())
+        {
+            return Err(ToolError::InvalidArgs("preOpen and postOpen need an XFA drop-down field".into()));
+        }
         // A field with no widget (one only scripts or calculations use) has nothing to focus.
         let widgets = field.widgets.len();
         let widget = a.opt_int("widget")?.unwrap_or(1);

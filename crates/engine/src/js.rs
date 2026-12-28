@@ -100,6 +100,10 @@ pub enum FieldFocus {
     Enter,
     /// The field lost focus: its `exit` scripts run.
     Exit,
+    /// An XFA combo box is about to show its list.
+    PreOpen,
+    /// The attempt to show the list has finished.
+    PostOpen,
 }
 
 /// What scripts produced for the viewer since it last looked.
@@ -955,6 +959,7 @@ impl Session {
             let trigger = match focus {
                 FieldFocus::Enter => pdfcraft_forms::Trigger::OnFocus,
                 FieldFocus::Exit => pdfcraft_forms::Trigger::OnBlur,
+                FieldFocus::PreOpen | FieldFocus::PostOpen => return Ok(false),
             };
             return self.field_trigger_target(id, name, target, widget, trigger);
         };
@@ -963,6 +968,7 @@ impl Session {
             .form
             .iter()
             .find(|f| f.name == name && target.is_none_or(|t| field_object_id(f.obj) == t))
+            .filter(|f| matches!(focus, FieldFocus::Enter | FieldFocus::Exit) || f.kind == pdfcraft_forms::FieldKind::Combo)
             .and_then(|f| crate::xfa::widget_som(cos, f, widget))
         else {
             return Ok(false);
@@ -970,13 +976,18 @@ impl Session {
         let activity = match focus {
             FieldFocus::Enter => "enter",
             FieldFocus::Exit => "exit",
+            FieldFocus::PreOpen => "preOpen",
+            FieldFocus::PostOpen => "postOpen",
         };
+        let is_focus = matches!(focus, FieldFocus::Enter | FieldFocus::Exit);
         if !crate::xfa::has_event(cos, &tpl, &som, activity) {
-            doc.xfa_exited.remove(&som);
+            if is_focus {
+                doc.xfa_exited.remove(&som);
+            }
             return Ok(false);
         }
         // Gaining focus starts afresh; losing it runs the exit unless the change just did.
-        if doc.xfa_exited.remove(&som) && focus == FieldFocus::Exit {
+        if is_focus && doc.xfa_exited.remove(&som) && focus == FieldFocus::Exit {
             return Ok(false);
         }
         let before = doc.generation;
