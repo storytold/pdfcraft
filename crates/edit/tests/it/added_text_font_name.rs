@@ -210,3 +210,12 @@ fn stamped_times_and_courier_take_free_names_too() {
     assert_eq!(base_font(&doc, "PCCour").as_deref(), Some("Courier"));
     assert_eq!(base_font(&doc, "PCHelv").as_deref(), Some("Times-Bold"));
 }
+
+#[test]
+fn stamped_text_keeps_using_the_name_an_earlier_version_wrote() {
+    let ours = "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>";
+    let mut doc = page_with_own_font(ours, Fonts::Direct);
+    stamp(&mut doc, 0, "OCR", b"/OCR BMC BT /PCHelv 1 Tf (a) Tj ET EMC\n".to_vec()).unwrap();
+    assert_eq!(font_names(&doc), ["PCHelv"]);
+    assert_eq!(font_drawn_by(&doc, "/OCR BMC"), "PCHelv");
+}

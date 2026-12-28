@@ -607,8 +607,9 @@ pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
 
 /// Draw `content` on top of a page (0-based) as permanent page content. A standard face it names
 /// (`/PCHelv`, `/PCTimes`, `/PCCour`) is added to the page, under another name where the page
-/// already uses that one for a font of its own. The stream is tagged `tag` (not a mark kind, so Remove never takes
-/// it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
+/// already uses that one for a font of its own. Names are found as a content stream's tokens
+/// (not inside inline images). The stream is tagged `tag` (not a mark kind, so Remove never
+/// takes it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
 /// Returns the new content stream.
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     stamp_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)

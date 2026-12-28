@@ -31,6 +31,7 @@ fn for_each_name(content: &[u8], mut found: impl FnMut(usize, usize)) {
                     }
                 }
             }
+            b'<' if content.get(i.saturating_add(1)) == Some(&b'<') => i = i.saturating_add(2),
             b'<' if content.get(i.saturating_add(1)) != Some(&b'<') => {
                 i = rest(content, i).iter().position(|&c| c == b'>').map_or(content.len(), |n| i.saturating_add(n).saturating_add(1));
             }
@@ -76,4 +77,38 @@ pub(crate) fn rename_names<'a>(content: &'a [u8], renames: &[(&[u8], &[u8])]) ->
     }
     out.extend_from_slice(content.get(at..).unwrap_or_default());
     Cow::Owned(out)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn renamed(content: &str) -> String {
+        String::from_utf8_lossy(&rename_names(content.as_bytes(), &[(b"PCHelv", b"PCHelv_1")])).into_owned()
+    }
+
+    #[test]
+    fn only_name_operands_are_renamed() {
+        assert_eq!(renamed("BT /PCHelv 9 Tf ET"), "BT /PCHelv_1 9 Tf ET");
+        assert_eq!(renamed("(a /PCHelv b) Tj /PCHelv 1 Tf"), "(a /PCHelv b) Tj /PCHelv_1 1 Tf");
+        assert_eq!(renamed("(a \\) /PCHelv (b)) /PCHelv 1 Tf"), "(a \\) /PCHelv (b)) /PCHelv_1 1 Tf");
+        assert_eq!(renamed("(x (/PCHelv) y) /PCHelv 1 Tf"), "(x (/PCHelv) y) /PCHelv_1 1 Tf");
+        assert_eq!(renamed("% /PCHelv\n/PCHelv 1 Tf"), "% /PCHelv\n/PCHelv_1 1 Tf");
+        assert_eq!(renamed("<2F50> /PCHelv 1 Tf"), "<2F50> /PCHelv_1 1 Tf");
+        assert_eq!(renamed("/PCHelvetica 1 Tf"), "/PCHelvetica 1 Tf");
+    }
+
+    #[test]
+    fn a_dictionary_is_not_a_hex_string() {
+        assert_eq!(renamed("<< /K (a>b) >> BDC /PCHelv 1 Tf"), "<< /K (a>b) >> BDC /PCHelv_1 1 Tf");
+        assert!(uses_name(b"<</Font /PCHelv>>", b"PCHelv"));
+    }
+
+    #[test]
+    fn broken_content_does_not_panic_or_hang() {
+        for content in ["(unterminated /PCHelv", "<2F50", "%", "(\\", "/", "<<", ""] {
+            let _ = rename_names(content.as_bytes(), &[(b"PCHelv", b"x")]);
+            let _ = uses_name(content.as_bytes(), b"PCHelv");
+        }
+    }
 }
