@@ -102,6 +102,15 @@ impl PdfCraftApp {
             ("update_check_at_start", _) => {
                 self.update_check_at_start = value.parse::<bool>().map_err(|_| "update_check_at_start must be true or false")?;
             }
+            ("snapshot_ppi", _) if value == "auto" => self.snapshot_ppi = None,
+            ("snapshot_ppi", _) => {
+                let ppi = value
+                    .parse::<u16>()
+                    .ok()
+                    .filter(|ppi| crate::zoom_snap::SNAPSHOT_PPI.contains(ppi))
+                    .ok_or("snapshot_ppi must be auto, 72, 150, 300 or 600")?;
+                self.snapshot_ppi = Some(ppi);
+            }
             ("scroll_speed", _) => {
                 self.scroll_speed = scroll_speed::ScrollSpeed::parse(value).ok_or("scroll_speed must be slow, normal, or fast")?;
             }

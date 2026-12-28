@@ -346,6 +346,7 @@ impl PdfCraftApp {
             show_page_edge_shadows: true,
             show_rulers: false,
             scroll_speed: scroll_speed::ScrollSpeed::default(),
+            snapshot_ppi: None,
             invert_middle_drag: false,
             animation_effects: craft::theme::MotionChoice::System,
             full_screen_escape_exits: true,
