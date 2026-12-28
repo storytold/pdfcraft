@@ -149,7 +149,7 @@ impl PdfCraftApp {
     }
 
     /// Lets go of a picked model whose box will not be drawn: another tool was taken (Escape takes Select), or
-    /// another document is active, where the box tool ends too.
+    /// another document is active, where the box tool ends too and the user is told.
     fn model3d_drop_abandoned(&mut self) {
         let Some(doc) = self.model3d.drawing.as_ref().map(|d| d.doc) else { return };
         let here = self.active_ids().is_some_and(|(_, active)| active == doc);
@@ -160,6 +160,7 @@ impl PdfCraftApp {
         self.model3d.drawing = None;
         if drawing {
             self.quick_tool = QuickTool::Select;
+            self.notify_tr("Another document is open now, so no 3D model was added. Choose Add 3D model again.");
         }
     }
 

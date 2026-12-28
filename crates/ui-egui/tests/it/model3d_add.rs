@@ -426,6 +426,8 @@ fn a_model_whose_box_was_given_up_is_not_added_by_a_later_box() {
         }
         h.run_steps(3);
         assert_eq!(h.state().quick_tool, QuickTool::Select, "other document: {other_document}");
+        let told = support::shown_notices(&h).iter().any(|n| n.contains("Another document is open now"));
+        assert_eq!(told, other_document, "only the switch to another document is explained");
         h.state_mut().quick_tool = QuickTool::Model3d;
         h.run_steps(2);
         let (a, b) = (at(&h, 40.0, 150.0), at(&h, 220.0, 40.0));
