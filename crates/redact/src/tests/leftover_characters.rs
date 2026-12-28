@@ -229,3 +229,80 @@ fn a_hidden_page_template_keeps_its_characters() {
         assert!(map.contains("<51> <0051>"), "{map}");
     }
 }
+
+/// An encoding and a descriptor that name the characters "EKPQZab", and `more`.
+fn named(more: &str) -> [Vec<u8>; 2] {
+    let code = more.bytes().next().map(|c| format!("{c} /{more}")).unwrap_or_default();
+    let set = if more.is_empty() { String::new() } else { format!("/{more}") };
+    [
+        format!("<< /Type /Encoding /BaseEncoding /WinAnsiEncoding /Differences [32 /space 69 /E 75 /K 80 /P /Q {code} 90 /Z 97 /a /b] >>")
+            .into_bytes(),
+        format!("<< /Type /FontDescriptor /FontName /ABCDEF+Helvetica /Flags 32 /CharSet (/space/E/K/P/Q{set}/Z/a/b) >>").into_bytes(),
+    ]
+}
+
+/// F1 with object 10 as its encoding, written in the font when `inside`, and object 11 as its descriptor.
+fn name_glyphs(doc: &mut Document, inside: bool) {
+    let encoding = if inside { (*doc.get(ObjRef::new(10, 0))).clone() } else { Object::Ref(ObjRef::new(10, 0)) };
+    doc.update_dict(ObjRef::new(5, 0), |font| {
+        font.set(b"Encoding".to_vec(), encoding);
+        font.set(b"FontDescriptor".to_vec(), Object::Ref(ObjRef::new(11, 0)));
+    })
+    .unwrap();
+}
+
+/// F1's `/Differences` with a code for every name, and its `/CharSet`.
+fn glyph_names(doc: &Document) -> (Vec<(i64, String)>, String) {
+    let font = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
+    let under = |key: &[u8]| doc.resolve(font.get(key).unwrap()).as_dict().cloned().unwrap();
+    let (mut names, mut code) = (Vec::new(), 0);
+    for item in under(b"Encoding").get(b"Differences").unwrap().as_array().unwrap() {
+        if let Object::Name(name) = item {
+            names.push((code, String::from_utf8_lossy(name).into_owned()));
+            code += 1;
+        } else {
+            code = item.as_int().unwrap();
+        }
+    }
+    let set = under(b"FontDescriptor").get(b"CharSet").unwrap().as_string().unwrap().bytes.clone();
+    (names, String::from_utf8(set).unwrap())
+}
+
+/// The name of Q leaves the encoding, written in the font or not, and the `/CharSet`. The other names keep
+/// their codes.
+#[test]
+fn the_names_of_characters_only_the_redacted_text_used_leave_the_font() {
+    for inside in [false, true] {
+        let mut doc = two_pages("", b"BT /F1 10 Tf 20 250 Td (Z) Tj ET", "/Font << /F1 5 0 R >>", named("").to_vec());
+        name_glyphs(&mut doc, inside);
+        let (mut names, set) = glyph_names(&doc);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        names.retain(|(_, name)| name != "Q");
+        assert_eq!(glyph_names(&doc), (names, set.replace("/Q", "")), "in the font: {inside}");
+    }
+}
+
+/// Names stay when another font over the same encoding and descriptor still shows Q, also one written in
+/// place, when the form's fields write with it, and in a list of more names than the text used.
+#[test]
+fn names_that_cannot_be_judged_stay() {
+    let other = "/Type /Font /Subtype /Type1 /BaseFont /ABCDEF+Helvetica /Encoding 10 0 R /FontDescriptor 11 0 R";
+    let shows_q = b"BT /F2 10 Tf 20 250 Td (Q) Tj ET";
+    let field = "/AcroForm << /DR << /Font << /Helv 12 0 R >> >> >>";
+    for (form, page2, placed) in [("", &shows_q[..], false), ("", shows_q, true), (field, b"", false)] {
+        let res2 = if placed { format!("/Font << /F2 << {other} >> >>") } else { "/Font << /F2 12 0 R >>".into() };
+        let mut doc = two_pages(form, page2, &res2, [&named("")[..], &[format!("<< {other} >>").into_bytes()]].concat());
+        name_glyphs(&mut doc, false);
+        let before = glyph_names(&doc);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(glyph_names(&doc), before, "{form} placed: {placed}");
+    }
+
+    let mut doc = two_pages("", b"", "", vec![named("X")[0].clone(), named("")[1].clone()]);
+    name_glyphs(&mut doc, false);
+    let before = glyph_names(&doc);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let after = glyph_names(&doc);
+    assert_eq!(after.0, before.0, "an encoding that names X");
+    assert!(!after.1.contains("/Q"), "the set is judged on its own: {}", after.1);
+}

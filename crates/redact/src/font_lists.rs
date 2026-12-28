@@ -9,12 +9,14 @@
 //!
 //! Left as they were: form field fonts (`/AcroForm /DR`), and all fonts when the document has hidden
 //! page templates or anything can't be read.
-//! Composite fonts, a subset's `/CharSet` and the glyph outlines in the font program stay too.
+//! Composite fonts and the font program stay too. The glyph names a font lists are in [`names`].
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{CosError, DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 use pdfcraft_fonts::pdf::to_unicode_without;
+
+mod names;
 
 /// The codes shown before and after an apply.
 type Shown = (HashSet<u32>, HashSet<u32>);
@@ -26,6 +28,7 @@ pub(crate) fn prune(doc: &mut Document, before: Option<HashMap<ObjRef, HashSet<u
     let Some(after) = crate::type3::shown_codes(doc) else { return Ok(()) };
     let Some(fields) = form_fonts(doc) else { return Ok(()) };
     maps(doc, &before, &after, &fields);
+    names::prune(doc, &before, &after, &fields)?;
     for (font, mut shown) in before {
         let gone: HashSet<u32> = shown.iter().copied().filter(|c| !after.get(&font).is_some_and(|a| a.contains(c))).collect();
         if !gone.is_empty() && !fields.contains(&font) && is_simple(doc, font) {
@@ -82,7 +85,7 @@ fn is_simple(doc: &Document, font: ObjRef) -> bool {
 /// has hidden page templates (`/Names /Templates`): a form can show their pages later, and they
 /// are out of the page tree the scan reads. Also `None` when the catalog, `/Names`, `/AcroForm`,
 /// `/DR` or its `/Font` is there but can't be read as a dictionary, or has a font written in
-/// place that could share its map ([`placed`]).
+/// place that could share its lists ([`placed`]).
 fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
     let mut dict = doc.get(doc.root()?).as_dict()?.clone();
     if dict.get(b"Names").is_some_and(|n| doc.resolve(n).as_dict().is_none_or(|n| n.contains(b"Templates"))) {
@@ -104,10 +107,11 @@ pub(crate) fn object_of(doc: &Document, object: ObjRef) -> ObjRef {
     (0..32).fold(object, |object, _| doc.get(object).as_ref().as_ref().unwrap_or(object))
 }
 
-/// Whether `font` is written in place, not a reference to one, and is a Type 3 font or has a
-/// `/ToUnicode` map. Its text has no font object to be listed under, but other fonts can share its map.
+/// Whether `font` is written in place, not a reference to one, and is a Type 3 font or has a map, an
+/// encoding or a descriptor that other fonts can share. Its text has no font object to be listed under.
 pub(crate) fn placed(doc: &Document, font: &Object) -> bool {
-    font.as_dict().is_some_and(|d| d.contains(b"ToUnicode") || crate::subtype(doc, d).as_deref() == Some(b"Type3"))
+    let shares = |d: &Dict| [&b"ToUnicode"[..], b"Encoding", b"FontDescriptor"].iter().any(|key| d.reference(key).is_some());
+    font.as_dict().is_some_and(|d| shares(d) || crate::subtype(doc, d).as_deref() == Some(b"Type3"))
 }
 
 /// The simple font `font` loses `gone` from its `/Widths` (set to 0), when it names no code but `shown`.
