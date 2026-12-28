@@ -10,6 +10,7 @@ use craft::ui::contract::{Bind, CollectionEvent, Pad, Props as _, Show as _, Sho
 use craft::ui::layout_components::Row;
 use craft::ui::menu::{HelpEntry, SearchIndex, SearchWords, Synonyms};
 use craft::ui::patterns::panels::CommandPalette;
+use craft::ui::primitives::IconSpec;
 use craft::ui::runtime::env::Env;
 use craft::ui::tabs::{Tab, TabKind, TabStrip};
 
@@ -112,19 +113,36 @@ pub(super) fn show(app: &mut PdfCraftApp, ui: &mut egui::Ui) {
     }
 }
 
-/// What the palette searches: the menus' commands, each ready tool group, and the catalogue items
+/// What the palette searches: the reading tools, menus, ready tool groups and catalogue items
 /// that are not commands of their own.
 fn palette_entries(app: &PdfCraftApp, ctx: &egui::Context) -> Vec<HelpEntry> {
-    let mut entries = app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options());
+    // Select and Hand live on the quick toolbar, outside the menus. The palette starts
+    // with the first entries until it has recent commands to show.
+    let mut entries = Vec::new();
+    for id in ["view.select_tool", "view.hand_tool"] {
+        if let Some(spec) = pdfcraft_engine::commands::command(id) {
+            entries.push(HelpEntry::new(id, tl!(spec.label)).with_english(spec.label));
+        }
+    }
+    for entry in app.menu_bar(ctx).help_entries(crate::menus::shell_target(ctx), &crate::menus::layout_options()) {
+        // Show just the top-level menu beside the command. Keep the full path searchable.
+        let menu = entry.path().first().cloned();
+        entries.push(match menu {
+            Some(menu) => entry.with_home(menu),
+            None => entry,
+        });
+    }
     for group in TOOL_GROUPS {
         if group.availability == Availability::Ready {
             let select = CommandRef::with_params("tool.group", serde_json::json!({ "group": group.id }));
-            entries.push(HelpEntry::new(select, tl!(group.label)).with_path([tl!("Tool")]));
+            entries.push(HelpEntry::new(select, tl!(group.label)).with_path([tl!("Tool")]).with_icon(IconSpec::svg(IconId::new(group.icon))));
         }
         for section in group.sections {
             for item in section.items {
                 if item.availability == Availability::Ready && pdfcraft_engine::commands::command(item.command).is_none() {
-                    entries.push(HelpEntry::new(item.command, tl!(item.label)).with_path([tl!(group.label)]));
+                    entries.push(
+                        HelpEntry::new(item.command, tl!(item.label)).with_path([tl!(group.label)]).with_icon(IconSpec::svg(IconId::new(item.icon))),
+                    );
                 }
             }
         }
