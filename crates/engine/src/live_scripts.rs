@@ -234,6 +234,7 @@ impl Session {
         let cos = doc.editor.as_ref().map(|e| e.cos.clone()).ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?;
         let mut runner = crate::js::JsRunner::new(&cos, &doc.name, self.field_highlight);
         runner.doc.zoom = doc.js_zoom;
+        runner.doc.layout = doc.js_layout;
         runner.doc.page = doc.live.page.unwrap_or(doc.js_page);
         runner.doc.layers = js_layers(&doc.info);
         let fields = pdfcraft_forms::fields(&cos);

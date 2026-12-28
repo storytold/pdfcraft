@@ -121,6 +121,23 @@ fn short_doc_error(error: &str) -> String {
 }
 
 impl PdfCraftApp {
+    /// Publish the active view's current layout to scripts.
+    pub(crate) fn sync_script_layout(&mut self, id: DocId) {
+        use craft::pages::PageDisplay;
+        use pdfcraft_engine::js::DocLayout::*;
+        let Some(view) = self.views.iter().find(|v| v.id == id).map(|v| &v.view) else { return };
+        let layout = match (view.display, view.continuous, view.cover) {
+            (PageDisplay::Single, false, _) => Some(SinglePage),
+            (PageDisplay::Single, true, _) => Some(OneColumn),
+            (PageDisplay::TwoUp, false, false) => Some(TwoPageLeft),
+            (PageDisplay::TwoUp, false, true) => Some(TwoPageRight),
+            (PageDisplay::TwoUp, true, false) => Some(TwoColumnLeft),
+            (PageDisplay::TwoUp, true, true) => Some(TwoColumnRight),
+            (PageDisplay::Columns, _, _) => None,
+        };
+        self.session.set_javascript_layout(id, layout);
+    }
+
     /// Act on what scripts produced in document `id`: alerts are shown, console output goes to
     /// the console, print and page requests are carried out, links wait for the user's permission
     /// (form submissions are reported, never sent).
@@ -208,6 +225,22 @@ impl PdfCraftApp {
                     };
                     // Show/Hide: a panel already showing closes.
                     self.set_right((self.right() != Some(panel)).then_some(panel));
+                }
+                Request::Layout(layout) => {
+                    use craft::pages::PageDisplay;
+                    use pdfcraft_engine::js::DocLayout::*;
+                    if let Some(i) = view {
+                        let v = &mut self.views[i];
+                        v.view.continuous = matches!(layout, OneColumn | TwoColumnLeft | TwoColumnRight);
+                        if matches!(layout, SinglePage | OneColumn) {
+                            v.view.display = PageDisplay::Single;
+                        } else {
+                            v.view.display = PageDisplay::TwoUp;
+                            v.view.cover = matches!(layout, TwoPageRight | TwoColumnRight);
+                        }
+                        v.view.go_to(v.current());
+                        self.session.set_javascript_layout(id, Some(layout));
+                    }
                 }
                 Request::Zoom(z) => {
                     if let Some(i) = view {
@@ -473,6 +506,7 @@ impl PdfCraftApp {
     /// before printing) and show what it said. What it changed is part of what is saved or
     /// printed. A failing script is reported and the save or print still goes ahead.
     pub(crate) fn run_document_actions(&mut self, ctx: &egui::Context, id: DocId, event: pdfcraft_engine::js::DocumentScriptEvent) {
+        self.sync_script_layout(id);
         let before = self.session.get(id).map(|d| d.edit_generation());
         let out = self.session.run_document_actions(id, event);
         if self.session.get(id).map(|d| d.edit_generation()) != before
@@ -507,6 +541,7 @@ impl PdfCraftApp {
         if !self.commit_form_typing(ctx) {
             return;
         }
+        self.sync_script_layout(id);
         // On a worker, so its questions can be asked: an XFA button's click too (#4291).
         #[cfg(not(target_arch = "wasm32"))]
         self.start_ui_script(id, script, Some(field), identity);
@@ -559,6 +594,7 @@ impl PdfCraftApp {
     /// Run the JavaScript action of link `index` on page `page` (0-based; its place in the page's
     /// annotations), clicked in document `id` (#2081). A failed script changes nothing.
     pub fn run_link_script(&mut self, ctx: &egui::Context, id: DocId, page: usize, index: usize) {
+        self.sync_script_layout(id);
         if !self.commit_form_typing(ctx) {
             return;
         }
@@ -621,6 +657,7 @@ impl PdfCraftApp {
             return;
         }
         self.js_console.log.push(format!("> {}", script.trim()));
+        self.sync_script_layout(id);
         match self.session.run_javascript(id, &script, None) {
             Ok(o) => {
                 if let Some(info) = self.session.get(id).map(|d| d.info.clone()) {

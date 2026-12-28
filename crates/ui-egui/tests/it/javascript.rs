@@ -60,6 +60,32 @@ fn value(h: &Harness<'static, PdfCraftApp>, name: &str) -> Vec<String> {
 }
 
 #[test]
+fn console_layout_tracks_the_view_and_applies_cover_and_scrolling() {
+    use craft::pages::PageDisplay;
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    let app = h.state_mut();
+    app.views[0].view.display = PageDisplay::Single;
+    app.views[0].view.continuous = true;
+    app.js_console.input = "var oldLayout = this.layout; this.layout = 'TwoPageRight'; oldLayout + '/' + this.layout".into();
+    app.run_console(&ctx);
+    assert_eq!(app.js_console.log.last().unwrap(), "OneColumn/TwoPageRight");
+    let view = &app.views[0].view;
+    assert_eq!(view.display, PageDisplay::TwoUp);
+    assert!(view.cover && !view.continuous);
+    // A native change between calls must supersede the script's last write.
+    app.views[0].view.cover = false;
+    app.js_console.input = "this.layout".into();
+    app.run_console(&ctx);
+    assert_eq!(app.js_console.log.last().unwrap(), "TwoPageLeft");
+    app.js_console.input = "this.layout = 'TwoColumnLeft'".into();
+    app.run_console(&ctx);
+    let view = &app.views[0].view;
+    assert!(!view.cover && view.continuous);
+    assert!(!app.session.get(app.views[0].id).unwrap().dirty);
+}
+
+#[test]
 fn console_runs_scripts_against_the_document() {
     let mut h = harness();
     assert!(h.execute("tools.js_console"));
