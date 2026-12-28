@@ -45,6 +45,14 @@ fn cjk_when_winansi_gap(c: char, enc: &FontText) -> bool {
     shaped_text::cjk_fallback(c) && !enc_holds(enc, c)
 }
 
+fn cjk_gate_fn(enc: &FontText) -> impl Fn(char) -> bool {
+    move |c| cjk_when_winansi_gap(c, enc)
+}
+
+fn field_allow_cjk(f: &Field) -> bool {
+    matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb()
+}
+
 /// Format a number for content streams (up to three decimals).
 pub fn fmt(v: f64) -> String {
     n(v)
@@ -155,16 +163,15 @@ impl TextBox {
         let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
             if self.multiline { text.split(['\n', '\r']).all(|l| holds(enc, l, skip_latin)) } else { holds(enc, text, skip_latin) }
         };
-        let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !self.font.as_ref().is_some_and(|enc| enc_holds(enc, c));
-        let cjk = shown.chars().any(shape_cjk);
-        let latin_text: String = if cjk { shown.chars().filter(|c| !shape_cjk(*c)).collect() } else { shown.clone() };
+        let dr_enc = self.font.as_ref().unwrap_or(&FontText::WinAnsi);
+        let cjk = shown.chars().any(cjk_gate_fn(dr_enc));
+        let latin_text: String = if cjk { shown.chars().filter(|c| !cjk_when_winansi_gap(*c, dr_enc)).collect() } else { shown.clone() };
         let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, &latin_text, false));
         let font = self.font.as_ref().filter(|enc| can_show(enc, &latin_text, latin)).unwrap_or(&FontText::WinAnsi);
-        let cjk_gate = |c: char| cjk_when_winansi_gap(c, font);
-        let cjk_draw = shown.chars().any(cjk_gate);
+        let cjk_draw = shown.chars().any(cjk_gate_fn(font));
         let width_of = |t: &str, size: f64| {
             if latin || cjk_draw {
-                shaped_text::fallback_width(t, size, false, latin, cjk_draw, Some(&cjk_gate), |s, size| font.width(s, size))
+                shaped_text::fallback_width(t, size, false, latin, cjk_draw, Some(&cjk_gate_fn(font)), |s, size| font.width(s, size))
             } else {
                 font.width(t, size)
             }
@@ -869,12 +876,11 @@ fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
     };
     let (ShapedFieldFallback { thai, latin, cjk: _ }, latin_text) = shaped_fallback_for_field(f, text, &dr, can_show);
     let enc = dr.as_ref().filter(|(_, enc)| can_show(enc, &latin_text, latin)).map(|(_, enc)| enc).unwrap_or(&FontText::WinAnsi);
-    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
-    let cjk_gate = |c: char| cjk_when_winansi_gap(c, enc);
+    let allow_cjk = field_allow_cjk(f);
     if thai && shaped_text::thai_refusal(text).is_some() {
         return false;
     }
-    let shaped_cjk: String = text.chars().filter(|c| allow_cjk && cjk_gate(*c)).collect();
+    let shaped_cjk: String = text.chars().filter(|c| allow_cjk && cjk_when_winansi_gap(*c, enc)).collect();
     if !shaped_cjk.is_empty() && shaped_text::cjk_refusal(&shaped_cjk).is_some() {
         return false;
     }
@@ -890,7 +896,7 @@ fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
         if thai && shaped_text::is_thai(c) {
             return shaped_text::thai_refusal(&c.to_string()).is_none();
         }
-        if allow_cjk && cjk_gate(c) && has_cjk {
+        if allow_cjk && cjk_when_winansi_gap(c, enc) && has_cjk {
             return true;
         }
         false
@@ -924,16 +930,15 @@ fn shaped_fallback_for_field<F>(f: &Field, text: &str, dr: &Option<(Object, Font
 where
     F: Fn(&FontText, &str, bool) -> bool,
 {
-    let enc = dr.as_ref().map(|(_, enc)| enc);
-    let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !enc.is_some_and(|enc| enc_holds(enc, c));
-    let thai = matches!(f.kind, FieldKind::Text | FieldKind::Combo)
-        && !f.is_comb()
+    let enc = dr.as_ref().map_or(&FontText::WinAnsi, |(_, enc)| enc);
+    let allow_cjk = field_allow_cjk(f);
+    let thai = allow_cjk
         && text.chars().any(shaped_text::is_thai)
         && !dr.as_ref().is_some_and(|(_, enc)| matches!(enc, FontText::Simple(_)) && can_show(enc, text, false))
         && shaped_text::thai_refusal(text).is_none();
-    let cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb() && text.chars().any(shape_cjk);
+    let cjk = allow_cjk && text.chars().any(cjk_gate_fn(enc));
     let latin_text: String = if thai || cjk {
-        text.chars().filter(|c| !(thai && shaped_text::is_thai(*c)) && !(cjk && shape_cjk(*c))).collect()
+        text.chars().filter(|c| !(thai && shaped_text::is_thai(*c)) && !(cjk && cjk_when_winansi_gap(*c, enc))).collect()
     } else {
         text.to_string()
     };
@@ -991,12 +996,10 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
         Some((o, enc)) => (da.font, o, enc),
         None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
     };
-    let cjk_gate = |c: char| cjk_when_winansi_gap(c, &enc);
-    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
-    let cjk_draw = allow_cjk && text.chars().any(cjk_gate);
+    let cjk_draw = field_allow_cjk(f) && text.chars().any(cjk_gate_fn(&enc));
     let width_of = |text: &str, size: f64| {
         if thai || latin || cjk_draw {
-            shaped_text::fallback_width(text, size, thai, latin, cjk_draw, Some(&cjk_gate), |s, size| enc.width(s, size))
+            shaped_text::fallback_width(text, size, thai, latin, cjk_draw, Some(&cjk_gate_fn(&enc)), |s, size| enc.width(s, size))
         } else {
             enc.width(text, size)
         }
@@ -1165,9 +1168,8 @@ fn draw_lines(
     let mut fonts = Dict::new();
     fonts.set(font_name.to_vec(), font);
     let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
-    let cjk_gate = |c: char| cjk_when_winansi_gap(c, enc);
     let (pieces, shaped) = if thai || latin || cjk {
-        shaped_text::fallback_appearance_lines(&lines, thai, latin, cjk, &mut fonts, Some(&cjk_gate))
+        shaped_text::fallback_appearance_lines(&lines, thai, latin, cjk, &mut fonts, Some(&cjk_gate_fn(enc)))
     } else {
         (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
     };
