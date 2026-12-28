@@ -660,6 +660,41 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
     Ok(())
 }
 
+#[cfg(target_arch = "wasm32")]
+pub(crate) fn platform() -> &'static str {
+    // A calculation can read $host.platform in a loop. Cross into the browser once
+    // per thread and keep only the family exposed to forms.
+    thread_local! {
+        static FAMILY: &'static str = {
+            let reported = js_sys::Reflect::get(&js_sys::global(), &"navigator".into())
+                .and_then(|navigator| js_sys::Reflect::get(&navigator, &"platform".into()))
+                .ok()
+                .and_then(|v| v.as_string());
+            browser_platform(reported.as_deref())
+        };
+    }
+    FAMILY.with(|family| *family)
+}
+
+#[cfg(any(target_arch = "wasm32", test))]
+fn browser_platform(reported: Option<&str>) -> &'static str {
+    match reported {
+        Some(p) if p.starts_with("Win") => "WIN",
+        Some(p) if p.starts_with("Mac") => "MAC",
+        _ => "UNIX",
+    }
+}
+
+#[test]
+fn browser_scripts_get_the_platform_family_without_the_architecture() {
+    assert_eq!(browser_platform(Some("Win32")), "WIN");
+    assert_eq!(browser_platform(Some("MacIntel")), "MAC");
+    assert_eq!(browser_platform(Some("Linux x86_64")), "UNIX");
+    assert_eq!(browser_platform(Some("Unknown")), "UNIX");
+    assert_eq!(browser_platform(None), "UNIX");
+}
+
+#[cfg(not(target_arch = "wasm32"))]
 pub(crate) fn platform() -> &'static str {
     if cfg!(target_os = "macos") {
         "MAC"
