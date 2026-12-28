@@ -97,11 +97,23 @@ impl FieldAction {
     }
 }
 
+#[test]
+fn a_refused_script_does_not_match_an_empty_replacement() {
+    let doc = Document::new_empty();
+    let mut d = Dict::new();
+    d.set(b"S".to_vec(), Object::name("JavaScript"));
+    d.set(b"JS".to_vec(), PdfString::literal(b"abc".to_vec()));
+    let mut budget = crate::read::ScriptBudget::new(2);
+    assert_eq!(read(&doc, &Object::Dict(d.clone()), &[], &mut budget), None);
+    d.set(b"JS".to_vec(), PdfString::literal(Vec::new()));
+    assert_eq!(read(&doc, &Object::Dict(d), &[], &mut budget), Some(FieldAction::JavaScript(String::new())));
+}
+
 fn read(doc: &Document, o: &Object, pages: &[pdfcraft_cos::ObjRef], scripts: &mut crate::read::ScriptBudget) -> Option<FieldAction> {
-    let a = doc.resolve(o);
-    let d = a.as_dict()?;
+    let held = o.as_ref().map(|_| doc.resolve(o));
+    let d = held.as_deref().unwrap_or(o).as_dict()?;
     Some(match d.name(b"S")? {
-        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts).unwrap_or_default()),
+        b"JavaScript" => FieldAction::JavaScript(crate::script(doc, o, scripts)?),
         b"URI" => FieldAction::Uri(d.get(b"URI").and_then(|u| doc.resolve(u).as_string().map(|s| s.to_text())).unwrap_or_default()),
         b"ResetForm" => FieldAction::Reset(d.get(b"Fields").map(|f| crate::read::action_fields(doc, f)).unwrap_or_default()),
         b"Named" => FieldAction::Named(d.name(b"N").map(|n| String::from_utf8_lossy(n).into_owned()).unwrap_or_default()),

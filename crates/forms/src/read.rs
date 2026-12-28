@@ -161,14 +161,66 @@ impl ScriptBudget {
         Self { streams: DecodeBudget::new(bytes, 0), text_left: bytes }
     }
 
-    /// Charge `bytes` of copied text; `false` (and nothing charged) once the allowance is spent.
+    fn string(&mut self, s: &PdfString) -> Option<String> {
+        if self.text_left == 0 && !s.bytes.is_empty() {
+            return None;
+        }
+        let mut out = String::new();
+        for c in s.text_chars() {
+            if !self.take_text(c.len_utf8()) {
+                return None;
+            }
+            out.push(c);
+        }
+        Some(out)
+    }
+
+    // Equivalent to from_utf8_lossy, charging each replacement character as
+    // three UTF-8 bytes and never materializing an over-budget output.
+    fn stream_text(&mut self, bytes: &[u8]) -> Option<String> {
+        if bytes.len() > self.text_left {
+            return None;
+        }
+        let mut out = String::new();
+        for chunk in bytes.utf8_chunks() {
+            if !self.take_text(chunk.valid().len()) {
+                return None;
+            }
+            out.push_str(chunk.valid());
+            if !chunk.invalid().is_empty() {
+                if !self.take_text(char::REPLACEMENT_CHARACTER.len_utf8()) {
+                    return None;
+                }
+                out.push(char::REPLACEMENT_CHARACTER);
+            }
+        }
+        Some(out)
+    }
+
+    fn value(&mut self, o: &Object) -> Option<String> {
+        match o {
+            Object::String(s) => self.string(s),
+            Object::Name(n) if n.len() <= self.text_left => {
+                // Charge escaped bytes before name_text allocates the output.
+                let valid = std::str::from_utf8(n).is_ok();
+                let escapes = n.iter().filter(|&&b| b == b'#' || (!valid && !(0x21..=0x7e).contains(&b))).count();
+                self.take_text(n.len().saturating_add(escapes.saturating_mul(2))).then(|| name_text(n))
+            }
+            _ => None,
+        }
+    }
+
+    /// Exhaust the allowance on refusal so aliases cannot repeatedly decode a prefix.
     fn take_text(&mut self, bytes: usize) -> bool {
         match self.text_left.checked_sub(bytes) {
             Some(left) => {
                 self.text_left = left;
                 true
             }
-            None => false,
+            None => {
+                self.text_left = 0;
+                false
+            }
         }
     }
 }
@@ -194,11 +246,12 @@ pub(crate) fn script_budget() -> ScriptBudget {
 /// The JavaScript of an action dictionary (`/JS` string or stream). A stream is decoded against
 /// `budget`, and is `None` once it is spent.
 pub(crate) fn script(doc: &Document, action: &Object, budget: &mut ScriptBudget) -> Option<String> {
-    let a = doc.resolve(action);
-    let js = a.as_dict()?.get(b"JS")?.clone();
-    match &*doc.resolve(&js) {
-        Object::String(s) => budget.take_text(s.bytes.len()).then(|| s.to_text()),
-        Object::Stream(s) => budget.decode(s).ok().map(|b| String::from_utf8_lossy(&b).into_owned()),
+    let held = action.as_ref().map(|_| doc.resolve(action));
+    let js = held.as_deref().unwrap_or(action).as_dict()?.get(b"JS")?;
+    let resolved = js.as_ref().map(|_| doc.resolve(js));
+    match resolved.as_deref().unwrap_or(js) {
+        Object::String(s) => budget.string(s),
+        Object::Stream(s) => budget.decode(s).ok().and_then(|b| budget.stream_text(&b)),
         _ => None,
     }
 }
@@ -288,11 +341,17 @@ fn values_of(doc: &Document, o: Option<&Object>, budget: &mut ScriptBudget) -> V
     let Some(o) = o else { return Vec::new() };
     // A string value is charged too: an array of references to one long string, listed by many
     // fields, would copy it once per entry. Past the allowance an entry reads as no value.
-    let charged = |t: Option<String>, budget: &mut ScriptBudget| t.filter(|t| budget.take_text(t.len()));
-    match &*doc.resolve(o) {
-        Object::Array(a) => a.iter().filter_map(|x| charged(text_of(&doc.resolve(x)), budget)).collect(),
-        Object::Stream(s) => budget.decode(s).ok().map(|b| PdfString::literal(b).to_text()).into_iter().collect(),
-        other => charged(text_of(other).filter(|s| s != "Off" && !s.is_empty()), budget).into_iter().collect(),
+    let resolved = o.as_ref().map(|_| doc.resolve(o));
+    match resolved.as_deref().unwrap_or(o) {
+        Object::Array(a) => a
+            .iter()
+            .filter_map(|x| {
+                let resolved = x.as_ref().map(|_| doc.resolve(x));
+                budget.value(resolved.as_deref().unwrap_or(x))
+            })
+            .collect(),
+        Object::Stream(s) => budget.decode(s).ok().and_then(|b| budget.string(&PdfString::literal(b))).into_iter().collect(),
+        other => budget.value(other).filter(|s| s != "Off" && !s.is_empty()).into_iter().collect(),
     }
 }
 
@@ -891,4 +950,17 @@ fn walk(
 
 pub(crate) fn field_flags(doc: &Document, dict: &Dict) -> Option<u32> {
     dict.get(b"Ff").and_then(|value| doc.resolve(value).as_int()).and_then(|value| u32::try_from(value).ok())
+}
+
+#[test]
+fn charge_decoded_text_before_returning_a_script_or_value() {
+    let s = PdfString::literal(vec![0xfe, 0xff, 0x4e, 0, 0x4e, 0, 0x4e, 0]);
+    assert_eq!(ScriptBudget::new(9).string(&s).unwrap(), "一一一");
+    assert!(ScriptBudget::new(2).stream_text(&[0xff]).is_none());
+    assert_eq!(ScriptBudget::new(3).stream_text(&[0xff]).as_deref(), Some("�"));
+    let mut budget = ScriptBudget::new(8);
+    assert!(budget.string(&s).is_none());
+    assert_eq!(budget.text_left, 0);
+    assert!(budget.value(&Object::String(s)).is_none());
+    assert!(ScriptBudget::new(2).value(&Object::Name(vec![b'#'])).is_none());
 }
