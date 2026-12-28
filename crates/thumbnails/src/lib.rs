@@ -9,7 +9,7 @@
 use std::panic::{AssertUnwindSafe, catch_unwind};
 use std::sync::Arc;
 
-use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RequestKind};
+use pdfcraft_render::{PageRenderer, RenderConfig, RenderRequest, RenderWarning, RequestKind};
 
 #[cfg(windows)]
 #[allow(unsafe_code)]
@@ -18,6 +18,10 @@ pub mod windows;
 /// The largest square a thumbnail is fitted into. File Explorer asks for at most 2560 pixels
 /// (its biggest thumbnail cache); larger requests are reduced to it.
 pub const MAX_SIDE: u32 = 2560;
+
+/// Coverage values one page may keep while it renders, which bounds the thumbnail host's memory: a
+/// small file can decode to far more content than its size suggests.
+const MAX_COVERAGE: usize = 1 << 28;
 
 /// A rendered thumbnail: `width` × `height` pixels, top-down rows, 4 bytes per pixel in B, G, R, A
 /// order (a Windows 32-bit DIB), opaque.
@@ -38,7 +42,7 @@ pub fn render_thumbnail(bytes: impl Into<Arc<Vec<u8>>>, side: u32) -> Result<Thu
 }
 
 fn render(bytes: Arc<Vec<u8>>, side: u32) -> Result<Thumbnail, String> {
-    let mut renderer = PageRenderer::new(bytes, RenderConfig::default());
+    let mut renderer = PageRenderer::new(bytes, RenderConfig { max_coverage: Some(MAX_COVERAGE), ..RenderConfig::default() });
     if renderer.page_count() == 0 {
         return Err("the document could not be opened or has no pages".into());
     }
@@ -51,6 +55,9 @@ fn render(bytes: Arc<Vec<u8>>, side: u32) -> Result<Thumbnail, String> {
     let page = renderer.render(RenderRequest { page: 0, kind: RequestKind::Pixels, tile: None, scale, tag: 0, preview: true });
     if let Some(e) = page.error {
         return Err(e);
+    }
+    if page.warnings.contains(&RenderWarning::ContentTruncated) {
+        return Err("the first page has too much content for a thumbnail".into());
     }
     let pixels =
         usize::try_from(page.width).ok().and_then(|w| w.checked_mul(usize::try_from(page.height).ok()?)).ok_or("the thumbnail is too large")?;
@@ -110,6 +117,13 @@ pub(crate) mod tests {
         // Portrait pages are fitted by their height.
         let t = render_thumbnail(pdf(100, 200, ""), 96).unwrap();
         assert_eq!((t.width, t.height), (48, 96));
+    }
+
+    /// The file-size limit doesn't bound what a page draws; a page cut short is an error, not a
+    /// partly drawn thumbnail.
+    #[test]
+    fn a_page_with_too_much_content_is_an_error() {
+        assert!(render_thumbnail(pdf(612, 792, &"10 10 m 600 780 l S\n".repeat(500_000)), 1024).is_err());
     }
 
     #[test]
