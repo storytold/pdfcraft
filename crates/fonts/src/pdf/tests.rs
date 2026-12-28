@@ -105,7 +105,7 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
         "1 beginbfchar <4> <0042> endbfchar",
         "2 beginbfrange <42> /b <0042> <63> <63> <0063> endbfrange",
         "1 beginbfrange <42> <61> [<0042> /b] endbfrange",
-        "1 beginbfrange <63> <61> <0061> endbfrange",
+        "1 beginbfrange <63> <61> [<0063> <0062> <0061>] endbfrange",
         "1 beginbfrange <000000> <010000> <0041> endbfrange",
         &cut,
     ] {
