@@ -498,33 +498,46 @@ fn referenced_content(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)])
 /// 12.7.2) draws nothing, so it needn't be: an appearance stream that does draw with it names it in
 /// its own `/Resources`.
 ///
-/// These are the fonts named by reference. One written directly in the resources has no object to
-/// name; [`check_direct_fonts`] checks those.
+/// These are the fonts named by reference. [`check_direct_fonts`] checks those written directly in
+/// the resources, which have no object to name, and those the resources of such a font name.
 fn drawing_fonts(doc: &Document, objs: &[(ObjRef, std::sync::Arc<Object>)]) -> std::collections::HashSet<ObjRef> {
     let mut out = std::collections::HashSet::new();
-    let mut seen = std::collections::HashSet::new();
-    for d in objs.iter().filter_map(|(_, o)| dict_of(o)) {
-        resource_fonts(doc, d, &mut seen, &mut |_, f| out.extend(f.as_ref().map(|r| font_object(doc, r))));
+    for (_, o) in objs {
+        let Some(resources) = dict_of(o).and_then(|d| d.get(b"Resources")).map(|r| doc.resolve(r)) else { continue };
+        let Some(fonts) = resources.as_dict().and_then(|r| r.get(b"Font")).map(|f| doc.resolve(f)) else { continue };
+        if let Some(fonts) = fonts.as_dict() {
+            out.extend(fonts.iter().filter_map(|(_, f)| f.as_ref()).map(|r| font_object(doc, r)));
+        }
     }
     out
 }
 
 /// Give `found` each entry, by name, of the `/Font` table in `holder`'s `/Resources`, and of the
-/// tables in the resources of the (Type 3) fonts written directly in it.
+/// tables in the resources of each (Type 3) font written directly in it for which `found` returns
+/// true. `found` is also told whether the entry is from such an inner table.
 ///
-/// `seen` holds the references followed for those inner tables, each read once however many fonts
-/// share it: their resources can lead back to the table that holds them.
-fn resource_fonts(doc: &Document, holder: &Dict, seen: &mut std::collections::HashSet<ObjRef>, found: &mut impl FnMut(&[u8], &Object)) {
-    let table = |d: &Dict, first: &mut dyn FnMut(&Object) -> bool| {
-        let resources = d.get(b"Resources").filter(|r| first(r)).map(|r| doc.resolve(r))?;
-        resources.as_dict()?.get(b"Font").filter(|f| first(f)).map(|f| doc.resolve(f))
+/// `seen` holds the references followed to tables, each read once however many holders and fonts
+/// share it: a font's resources can lead back to the table that holds it. With `again`, the
+/// holder's own table is read even so.
+fn resource_fonts(
+    doc: &Document,
+    holder: &Dict,
+    again: bool,
+    seen: &mut std::collections::HashSet<ObjRef>,
+    found: &mut impl FnMut(&[u8], &Object, bool) -> bool,
+) {
+    let mut table = |d: &Dict, again: bool| {
+        let mut unread = |o: &Object| again || o.as_ref().is_none_or(|r| seen.insert(r));
+        let resources = d.get(b"Resources").filter(|r| unread(r)).map(|r| doc.resolve(r))?;
+        resources.as_dict()?.get(b"Font").filter(|f| unread(f)).map(|f| doc.resolve(f))
     };
-    let mut tables: Vec<_> = table(holder, &mut |_| true).into_iter().collect();
-    while let Some(t) = tables.pop() {
+    let mut tables: Vec<_> = table(holder, again).map(|t| (t, false)).into_iter().collect();
+    while let Some((t, inner)) = tables.pop() {
         for (name, font) in t.as_dict().into_iter().flat_map(Dict::iter) {
-            found(name, font);
-            if let Object::Dict(d) = font {
-                tables.extend(table(d, &mut |o| o.as_ref().is_none_or(|r| seen.insert(r))));
+            if found(name, font, inner)
+                && let Object::Dict(d) = font
+            {
+                tables.extend(table(d, false).map(|t| (t, true)));
             }
         }
     }
@@ -547,8 +560,8 @@ fn font_object(doc: &Document, mut r: ObjRef) -> ObjRef {
 #[derive(Default)]
 struct SelectedFonts {
     names: std::collections::HashSet<Vec<u8>>,
-    /// Some content couldn't be read, or has a `Tf` without its font (a page's `/Contents` array
-    /// can split the two): any font may be selected.
+    /// Some content couldn't be read reliably, or has a `Tf` without its font (a page's `/Contents`
+    /// array can split the two): any font may be selected.
     unknown: bool,
 }
 
@@ -559,12 +572,13 @@ impl SelectedFonts {
         if self.unknown {
             return;
         }
-        // Of a stream damaged partway, what decodes is what draws.
-        let Ok((data, _)) = budget.decode_with_damage(doc, stream, usize::MAX) else {
+        // Other readers may still draw what follows the damage in a stream damaged partway.
+        let Ok((data, false)) = budget.decode_with_damage(doc, stream, usize::MAX) else {
             self.unknown = true;
             return;
         };
-        for op in pdfcraft_content::ops(&data).filter(|op| op.op == b"Tf") {
+        let mut ops = pdfcraft_content::ops(&data);
+        for op in ops.by_ref().filter(|op| op.op == b"Tf") {
             match op.back(1).and_then(Object::as_name) {
                 Some(name) if wanted.contains(name) => {
                     self.names.insert(name.to_vec());
@@ -573,6 +587,8 @@ impl SelectedFonts {
                 None => self.unknown = true,
             }
         }
+        // After an inline image whose end is a guess, the operators read may not be those drawn.
+        self.unknown |= ops.ambiguous_images() > 0;
     }
 
     fn may_select(&self, name: &[u8]) -> bool {
@@ -589,24 +605,36 @@ impl SelectedFonts {
 /// as selected when a `Tf` names it in the stream whose resources hold it, or in any content that
 /// draws with resources from elsewhere (pages, glyphs, and forms without their own). Which of
 /// them isn't worked out: that can report a font too many, where a wrong guess would miss one.
+/// Fonts in the resources of an inline Type 3 font, by reference too, are checked the same way,
+/// when that font is itself selected.
 fn check_direct_fonts(
     doc: &Document,
     objs: &[(ObjRef, std::sync::Arc<Object>)],
     issue: &mut impl FnMut(&'static str, &'static str, Option<String>, Option<usize>, bool),
 ) {
+    // Fonts named by reference in a holder's own table are in `drawing_fonts`.
+    let checked = |font: &Object, inner: bool| matches!(font, Object::Dict(_)) || inner && font.as_ref().is_some();
     let mut wanted = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
+    // The glyphs of inline fonts, which can nest deeper than `referenced_content` looks.
+    let mut glyphs = std::collections::HashSet::new();
+    let mut procs_read = std::collections::HashSet::new();
     for d in objs.iter().filter_map(|(_, o)| dict_of(o)) {
-        resource_fonts(doc, d, &mut seen, &mut |name, font| {
-            if matches!(font, Object::Dict(_)) && !wanted.contains(name) {
+        resource_fonts(doc, d, false, &mut seen, &mut |name, font, inner| {
+            if checked(font, inner) && !wanted.contains(name) {
                 wanted.insert(name.to_vec());
             }
+            if let Object::Dict(font) = font {
+                type3_procs(doc, font, 0, &mut procs_read, &mut glyphs);
+            }
+            true
         });
     }
     if wanted.is_empty() {
         return;
     }
-    let referenced = referenced_content(doc, objs);
+    let mut referenced = referenced_content(doc, objs);
+    referenced.extend(glyphs);
     let mut budget = pdfcraft_cos::DecodeBudget::new(MAX_FONT_DECODED, usize::MAX);
     let mut elsewhere = SelectedFonts::default();
     for (r, o) in objs {
@@ -617,25 +645,36 @@ fn check_direct_fonts(
         }
     }
     seen.clear();
+    // Each font is reported once: many streams can share one table.
+    let mut reported = std::collections::HashSet::new();
+    let mut issue = |clause, pattern, value: Option<String>, page, fixable| {
+        if reported.insert(value.clone()) {
+            issue(clause, pattern, value, page, fixable);
+        }
+    };
     for (_, o) in objs {
         let Some(d) = dict_of(o) else { continue };
+        let stream = if let Object::Stream(s) = &**o { Some(s) } else { None };
         // What the holder's own content selects, read when a font first asks.
         let mut own: Option<SelectedFonts> = None;
-        resource_fonts(doc, d, &mut seen, &mut |name, font| {
-            let Object::Dict(font) = font else { return };
+        // Without content of its own, a holder adds nothing to what its table gave another.
+        resource_fonts(doc, d, stream.is_some(), &mut seen, &mut |name, font, inner| {
+            if !checked(font, inner) {
+                return false;
+            }
             let selected = elsewhere.may_select(name)
-                || own
-                    .get_or_insert_with(|| {
+                || stream.is_some_and(|s| {
+                    own.get_or_insert_with(|| {
                         let mut own = SelectedFonts::default();
-                        if let Object::Stream(s) = &**o {
-                            own.read(doc, s, &wanted, &mut budget);
-                        }
+                        own.read(doc, s, &wanted, &mut budget);
                         own
                     })
-                    .may_select(name);
-            if selected {
-                check_font(doc, font, issue);
+                    .may_select(name)
+                });
+            if selected && let Some(font) = doc.resolve(font).as_dict() {
+                check_font(doc, font, &mut issue);
             }
+            selected
         });
     }
 }

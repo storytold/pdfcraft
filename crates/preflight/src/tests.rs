@@ -2749,6 +2749,85 @@ fn rendering_intents_are_standard_wherever_given_clause_6_2_6() {
     assert_eq!(intents("", "BT (/Custom ri) Tj ET", ""), none);
 }
 
+/// Content read only in part may select an inline font in the rest: a stream damaged partway, and
+/// one with an inline image whose end is a guess.
+#[test]
+fn an_inline_font_is_reported_when_content_is_read_only_in_part() {
+    use std::io::Write as _;
+    let mut z = flate2::write::ZlibEncoder::new(Vec::new(), flate2::Compression::none());
+    z.write_all(b"0 0 10 10 re f ").unwrap();
+    z.flush().unwrap();
+    // A deflate block of the reserved type, where the next one would start.
+    let hex: String = z.get_ref().iter().chain(&[0xff; 4]).map(|b| format!("{b:02x}")).collect();
+    let damaged = format!("<< /Filter [/ASCIIHexDecode /FlateDecode] /Length {} >>\nstream\n{hex}>\nendstream", hex.len() + 1);
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 200] >>",
+            &format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << {INLINE_GARAMOND} >> >>"),
+            &damaged,
+        ],
+        "",
+    );
+    let content = doc.get(ObjRef::new(4, 0));
+    let Object::Stream(s) = &*content else { panic!("not a stream") };
+    let read = pdfcraft_cos::DecodeBudget::new(1000, 1000).decode_with_damage(&doc, s, 1000).unwrap();
+    assert_eq!(read, (b"0 0 10 10 re f ".to_vec(), true));
+    assert_eq!(font_findings(&doc), ["The font Garamond isn't embedded"]);
+
+    let guessed = "BI /W 1 /H ] ID x EI 0 0 10 10 re f";
+    assert_eq!(font_findings(&drawing(guessed, INLINE_GARAMOND, &[])), ["The font Garamond isn't embedded"]);
+}
+
+/// The fonts in the resources of an inline Type 3 font need to be embedded only when its glyphs
+/// select them and content selects it, however deep such fonts nest.
+#[test]
+fn fonts_of_inline_type_3_fonts_are_checked_when_selected() {
+    let glyph = |font: &str| {
+        let content = format!("9 0 d0 BT /{font} 1 Tf (a) Tj ET");
+        format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len())
+    };
+    let type3 = |name: &str, glyph: u32, fonts: &str| {
+        format!("/{name} << /Type /Font /Subtype /Type3 /CharProcs << /a {glyph} 0 R >> /Resources << /Font << {fonts} >> >> >>")
+    };
+    let caslon = "<< /Type /Font /Subtype /Type1 /BaseFont /Caslon >>";
+    let by_reference = format!("/Font << {} >>", type3("T1", 5, "/F1 6 0 R"));
+    let text = "BT /T1 12 Tf (a) Tj ET";
+    let none = Vec::<String>::new();
+    assert_eq!(font_findings(&drawing(text, &by_reference, &[&glyph("F1"), caslon])), ["The font Caslon isn't embedded"]);
+    assert_eq!(font_findings(&drawing(text, &by_reference, &[&glyph("Other"), caslon])), none);
+    assert_eq!(font_findings(&drawing("0 0 10 10 re f", &by_reference, &[&glyph("F1"), caslon])), none);
+
+    let garamond = "/F1 << /Type /Font /Subtype /Type1 /BaseFont /Garamond >>";
+    let nested = format!("/Font << {} >>", type3("T1", 5, &type3("T2", 6, &type3("T3", 7, garamond))));
+    let doc = drawing(text, &nested, &[&glyph("T2"), &glyph("T3"), &glyph("F1")]);
+    assert_eq!(font_findings(&doc), ["The font Garamond isn't embedded"]);
+}
+
+/// A table of inline fonts that many pages or forms share gives each finding once, so the list
+/// doesn't grow as holders times fonts.
+#[test]
+fn inline_fonts_in_a_shared_table_are_reported_once() {
+    let form = "<< /Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources 5 0 R /Length 22 >>\nstream\nBT /F1 12 Tf (a) Tj ET\nendstream";
+    let page = "<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources 5 0 R >>";
+    let doc = build(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R 6 0 R] /Count 2 /MediaBox [0 0 200 200] >>",
+            page,
+            "<< /Length 22 >>\nstream\nBT /F1 12 Tf (a) Tj ET\nendstream",
+            &format!("<< {INLINE_GARAMOND} >>"),
+            page,
+            form,
+            form,
+        ],
+        "",
+    );
+    let mut found = Vec::new();
+    check_direct_fonts(&doc, &objects(&doc), &mut |_, _, value, _, _| found.push(value));
+    assert_eq!(found, [Some("Garamond".to_string())]);
+}
+
 /// Content whose `/DecodeParms` is an object of its own is decoded with them: a PNG predictor left
 /// undone would hide the `ri` operator.
 #[test]
