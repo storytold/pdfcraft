@@ -520,6 +520,8 @@ pub struct PdfCraftApp {
     /// leaves the signer's own appearance uncovered; validation and the Signatures panel are
     /// unchanged (#4221). Kept in the settings.
     pub show_signature_badges: bool,
+    /// Allow closing documents directly on their tabs, including by middle click.
+    pub(crate) show_tab_close_buttons: bool,
     /// Preferences: web and email addresses written as plain page text open on a click, like
     /// links (#4207).
     pub text_links: bool,

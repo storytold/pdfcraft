@@ -2538,6 +2538,40 @@ fn close_named_tab(h: &mut Harness<'static, PdfCraftApp>, name: &str) {
     h.run_steps(3);
 }
 
+/// #7577: after restart, pressing the end of a tab selects it and the Close shortcut still works.
+#[test]
+fn hiding_tab_close_buttons_keeps_pointer_switches_safe_and_keyboard_close_available() {
+    use egui::accesskit::Role;
+    let mut prefs = harness(|_| {});
+    prefs.set_option("dialog", "preferences").unwrap();
+    prefs.run_steps(3);
+    let setting = "Show close buttons on document tabs";
+    prefs.get_by_role_and_label(Role::CheckBox, setting).scroll_to_me();
+    prefs.run_steps(3);
+    prefs.get_by_role_and_label(Role::CheckBox, setting).click();
+    prefs.run_steps(2);
+    prefs.get_by_label("OK").click();
+    prefs.run_steps(3);
+    let saved = prefs.state().settings_snapshot();
+    let mut h = three_tab_harness();
+    h.state_mut().apply_settings(&saved);
+    h.run_steps(3);
+    let first = h.state().views[0].id;
+    close_named_tab(&mut h, "first.pdf");
+    assert_eq!(h.state().active_ids().map(|(_, id)| id), Some(first));
+    h.get_by_label("middle.pdf").click_button(egui::PointerButton::Middle);
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 3);
+    h.key_press_modifiers(egui::Modifiers::COMMAND, egui::Key::W);
+    h.run_steps(3);
+    assert_eq!(h.state().views.len(), 2);
+    assert!(h.state().session.get(first).is_none());
+    h.set_option("show_tab_close_buttons", "true").unwrap();
+    h.run_steps(2);
+    close_named_tab(&mut h, "middle.pdf");
+    assert_eq!(h.state().views.len(), 1);
+}
+
 #[test]
 fn closing_tabs_keeps_the_selected_document_or_selects_its_neighbor() {
     for removed in [0, 1, 2] {
