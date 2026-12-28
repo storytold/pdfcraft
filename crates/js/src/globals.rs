@@ -221,6 +221,44 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
     Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
+/// A script supplies the data itself. Do not clip the contents or silently change the requested file name.
+fn create_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    if !matches!(host(ctx)?.borrow().event_name.as_str(), "Console" | "Mouse Up") {
+        return Err(error("createDataObject requires a click or the console"));
+    }
+    let first = arg(args, 0);
+    let named = first.as_object().filter(|o| !o.is_array() && !o.is_callable());
+    let mut get = |key: &str, index| match &named {
+        Some(o) => o.get(JsString::from(key), ctx),
+        None => Ok(arg(args, index)),
+    };
+    let name = get("cName", 0)?;
+    let value = get("cValue", 1)?;
+    let mime = get("cMIMEType", 2)?;
+    let filter = get("cCryptFilter", 3)?;
+    if !filter.is_null() && !filter.is_undefined() {
+        return Err(error("createDataObject does not support cCryptFilter"));
+    }
+    let string = |v: &JsValue, limit: usize| {
+        let s = v.as_string().filter(|s| s.len() <= limit).ok_or_else(|| error("createDataObject needs a string within the script limits"))?;
+        s.to_std_string().map_err(|_| error("createDataObject needs valid Unicode"))
+    };
+    let name = string(&name, crate::xfa::MAX_LINE)?;
+    if name.trim() != name || matches!(name.as_str(), "" | "." | "..") || name.contains(['/', '\\']) || name.chars().any(char::is_control) {
+        return Err(error("createDataObject needs a file name without a path"));
+    }
+    let mime = if mime.is_null() || mime.is_undefined() { "text/plain".to_owned() } else { string(&mime, crate::xfa::MAX_LINE)? };
+    if mime.trim().is_empty() || mime.chars().any(char::is_control) {
+        return Err(error("createDataObject needs a MIME type"));
+    }
+    let mut h = host(ctx)?.borrow_mut();
+    let value = string(&value, crate::xfa::MAX_PAYLOAD.saturating_sub(h.kept))?;
+    if !h.request(Request::CreateDataObject { name, value, mime }) {
+        return Err(error("createDataObject exceeds the script request budget"));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -545,7 +583,7 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
@@ -559,6 +597,7 @@ pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
         ("dirty", 0, NativeFunction::from_fn_ptr(noop)),
         ("getTemplate", 1, NativeFunction::from_fn_ptr(get_template)),
         ("spawnPageFromTemplate", 5, NativeFunction::from_fn_ptr(spawn_page_from_template)),
+        ("createDataObject", 4, NativeFunction::from_fn_ptr(create_data_object)),
         ("exportDataObject", 4, NativeFunction::from_fn_ptr(export_data_object)),
         ("getOCGs", 1, NativeFunction::from_fn_ptr(crate::ocg::get_ocgs)),
     ];

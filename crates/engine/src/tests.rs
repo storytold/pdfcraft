@@ -8228,6 +8228,48 @@ fn form_calculations_cannot_print_but_buttons_and_console_can() {
 }
 
 #[test]
+fn script_data_object_and_field_changes_share_one_undo_step() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let qty = |s: &Session| s.get(id).unwrap().form.iter().find(|f| f.name == "qty").unwrap().value.clone();
+    let before = qty(&s);
+    let out = s
+        .run_javascript(
+            id,
+            "getField('qty').value = 7; this.createDataObject({cName:'log.csv', cValue:'količina,7', cMIMEType:'text/csv'})",
+            Some("go"),
+        )
+        .unwrap();
+    assert_eq!(out.error, None);
+    assert!(out.requests.is_empty());
+    let doc = s.get(id).unwrap();
+    let attachment = doc.info.attachments.iter().find(|a| a.name == "log.csv").unwrap();
+    assert_eq!(pdfcraft_render::attachment_data(&doc.bytes, None, attachment).unwrap(), "količina,7".as_bytes());
+    assert_eq!(qty(&s), ["7"]);
+    s.undo(id).unwrap();
+    assert_eq!(qty(&s), before);
+    assert!(s.get(id).unwrap().info.attachments.is_empty());
+    s.redo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().info.attachments.len(), 1);
+}
+
+#[test]
+fn script_data_object_refuses_automatic_changes_and_name_collisions() {
+    let mut s = Session::new();
+    let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
+    let script = "createDataObject('log.txt', 'hello')";
+    let automatic = s.run_javascript(id, script, Some("qty")).unwrap();
+    assert!(automatic.console.iter().any(|line| line.contains("createDataObject")));
+    assert!(s.get(id).unwrap().info.attachments.is_empty());
+    let two = "createDataObject('first', 'a'); createDataObject('second', 'b')";
+    assert!(s.run_javascript(id, two, None).is_err());
+    assert!(s.get(id).unwrap().info.attachments.is_empty(), "the limit rejects both files");
+    assert_eq!(s.run_javascript(id, script, None).unwrap().error, None);
+    assert!(s.run_javascript(id, script, None).is_err());
+    assert_eq!(s.get(id).unwrap().info.attachments.len(), 1);
+}
+
+#[test]
 fn edit_history_does_not_replay_field_script_side_effects() {
     let mut s = Session::new().with_clock(|| 1_700_000_000);
     let id = s.open("order.pdf", None, Arc::new(scripted_form()), None).unwrap();
@@ -16438,6 +16480,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     let id = s.open("order.pdf", None, encrypt(scripted_form(), -1 ^ 0b1000), None).unwrap();
     assert!(s.get(id).unwrap().allows_form_filling() && !s.get(id).unwrap().allows_modification());
     assert_eq!(s.run_javascript(id, "getField('total').readonly = true;", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "createDataObject('log.txt', 'hello');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('total').display = display.hidden;", None).map(|_| ()), refused);
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);

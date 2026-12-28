@@ -359,6 +359,12 @@ pub enum Request {
     /// `app.openDoc(cPath)`: the path as the script gave it (relative to this document's
     /// folder). A request only: the viewer asks the user before opening any file.
     OpenDoc(String),
+    /// `createDataObject`: UTF-8 data to embed, never a path for the host to read.
+    CreateDataObject {
+        name: String,
+        value: String,
+        mime: String,
+    },
     /// `this.exportDataObject(cName, …, nLaunch)`: the attached file `name`, to open (`nLaunch`
     /// 1 or 2) or to save (0).
     OpenAttachment {
