@@ -6509,10 +6509,12 @@ fn document_wide_scans_copy_a_shared_annots_array_once() {
     let note = doc.add(note);
     let shared = doc.add(Object::Array(std::iter::repeat_n(Object::Ref(note), 100).collect()));
     let pages: Vec<Object> = (0..500)
-        .map(|_| {
+        .map(|i| {
             let mut d = Dict::new();
             d.set(b"Type".to_vec(), Object::name("Page"));
-            d.set(b"Annots".to_vec(), Object::Ref(shared));
+            // A missing generation on the first page must not hide the live array.
+            let array = if i == 0 { ObjRef { generation: 1, ..shared } } else { shared };
+            d.set(b"Annots".to_vec(), Object::Ref(array));
             Object::Ref(doc.add(d))
         })
         .collect();

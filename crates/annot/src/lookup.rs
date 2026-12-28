@@ -80,7 +80,7 @@ pub(crate) fn with_distinct_annots<'a>(doc: &'a Document, pages: Vec<ObjRef>) ->
     let mut seen = std::collections::HashSet::new();
     // Lazy: a caller that stops at the first answer (a visible Fill & Sign annotation on page 1)
     // does not read the later pages or grow the set for them.
-    pages.into_iter().filter(move |p| doc.get(*p).as_dict().and_then(|d| d.reference(b"Annots")).is_none_or(|r| seen.insert(r.num)))
+    pages.into_iter().filter(move |p| doc.get(*p).as_dict().and_then(|d| d.reference(b"Annots")).is_none_or(|r| seen.insert(r)))
 }
 
 /// The entries of a page's `/Annots` (references or inline dictionaries).
