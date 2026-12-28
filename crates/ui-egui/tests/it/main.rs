@@ -65,6 +65,7 @@ mod macos_localizations;
 mod marks;
 mod min_window;
 mod model3d_add;
+mod model_marks;
 mod object_properties;
 mod object_selection;
 mod ocr;
