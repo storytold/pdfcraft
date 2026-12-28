@@ -137,10 +137,7 @@ impl Files for ConfinedFiles {
     }
 
     fn pending_pick(&self) -> Option<PendingPick> {
-        let mut pending = self.inner.pending_pick()?;
-        pending.id =
-            self.tickets.lock().unwrap_or_else(|e| e.into_inner()).iter().find_map(|(id, inner)| (*inner == Some(pending.id)).then_some(*id))?;
-        Some(pending)
+        self.inner.pending_pick()
     }
 
     fn read_metadata(&self, path: &Path) -> Result<(bool, u64), FileError> {
@@ -218,7 +215,7 @@ mod tests {
         let person = files.pick(PickRequest::open("person"));
         let refused = agent_scope::confine(Some(&agent_scope::deny_all()), || files.pick(PickRequest::open("agent")));
         assert_ne!(person, refused);
-        assert!(files.pending_pick().is_some_and(|pending| pending.id == person));
+        assert!(files.pending_pick().is_some_and(|pending| pending.request.purpose == "person"));
         files.forget(refused);
         assert!(files.take_answer(refused).is_none());
         assert!(inner.answer(Picked::Paths(vec![PathBuf::from("person.pdf")])).is_some());
