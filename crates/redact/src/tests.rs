@@ -5847,6 +5847,34 @@ fn a_thumbnail_shown_through_a_font_with_an_indirect_subtype_is_not_lost() {
     assert!(saved_holds(&doc, LISTED));
 }
 
+/// An image is redacted on page 1. What a comment on page 2 draws is no reason to refuse, however
+/// hard it is to follow, unless the comment can reach that image.
+#[test]
+fn an_unrelated_comment_does_not_refuse_a_redacted_image() {
+    let cell = stream(&format!("{CELL} /Resources << >>"), b"0 0 5 5 re f");
+    for (name, entries, content) in [
+        ("one Q too many", "/Resources << >>", "q 0 0 50 50 re f Q Q"),
+        ("a picture it doesn't list", "/Resources << >>", "0 0 50 50 re f /Gone Do"),
+        ("a pattern on a curve", "/Resources << /Pattern << /P 12 0 R >> >>", "/Pattern cs /P scn 0 0 m 50 0 50 50 0 50 c f"),
+        ("an unknown filter", "/Filter /NoSuchFilter", "x"),
+    ] {
+        for (listed, refused) in [("", false), ("/XObject << /Im 9 0 R >>", true)] {
+            let page = format!("/Resources << {listed} >> /Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 100 100] /AP << /N 10 0 R >> >>]");
+            // With /Resources of its own the comment reaches the image through those instead.
+            let entries = entries.replace("/Resources <<", &format!("/Resources << {listed}"));
+            let mut doc = three_pages(
+                "",
+                ["/Resources << /XObject << /Im 9 0 R >> >>", &page, ""],
+                vec![picture(LISTED, ""), stream(&format!("{FORM} {entries}"), content.as_bytes()), stream("", DRAW_IT), cell.clone()],
+            );
+            set_contents(&mut doc, 0, 11);
+            mark(&mut doc, 0, &[[0.0, 0.0, 100.0, 100.0]], "");
+            let applied = apply(&mut doc, None);
+            assert_eq!(applied.is_err(), refused, "{name}, image listed: {refused}: {applied:?}");
+        }
+    }
+}
+
 /// A page outside the page tree that a full save still writes keeps a picture it shows.
 #[test]
 fn a_thumbnail_a_template_page_shows_stays() {

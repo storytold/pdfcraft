@@ -97,8 +97,12 @@ pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<()
         in_pattern: false,
     };
     for page in pdfcraft_model::pages(doc) {
-        walk.budget = DecodeBudget::page();
         let res = page.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap_or_default();
+        // What an unrelated comment draws can't cost it a picture, so it is no reason to refuse.
+        if !appearances_can_reach(doc, &page.dict, &res, &removed) {
+            continue;
+        }
+        walk.budget = DecodeBudget::page();
         walk.appearances(page.obj, &page.dict, &res);
     }
     if walk.uncertain_paint {
@@ -111,6 +115,44 @@ pub(crate) fn guard_appearances(doc: &Document, removed: &[ObjRef]) -> Result<()
         return Err(refused("an image or form being removed is also used by a surviving annotation appearance; nothing was applied"));
     }
     Ok(())
+}
+
+/// Whether the appearances of `page`'s annotations refer to one of `removed`, through anything
+/// they hold or, for a stream without /Resources, through the page's `res`. Nothing is decoded: an
+/// appearance can only draw what it can reach.
+fn appearances_can_reach(doc: &Document, page: &Dict, res: &Dict, removed: &HashSet<u32>) -> bool {
+    let mut pending: Vec<Object> = Vec::new();
+    for annot in annots_of(doc, page) {
+        if let Some(annot) = doc.resolve(&annot).as_dict() {
+            pending.extend([b"AP", b"MK"].into_iter().filter_map(|key| annot.get(key).cloned()));
+        }
+    }
+    let mut seen = HashSet::new();
+    let mut with_page = false;
+    while let Some(value) = pending.pop() {
+        match value {
+            Object::Ref(r) => {
+                if removed.contains(&r.num) {
+                    return true;
+                }
+                if seen.insert(r) {
+                    pending.push((*doc.get(r)).clone());
+                }
+            }
+            Object::Array(items) => pending.extend(items.iter().cloned()),
+            Object::Dict(dict) => pending.extend(dict.iter().map(|(_, value)| value.clone())),
+            Object::Stream(s) => {
+                let own = s.dict.get(b"Resources").is_some_and(|o| doc.resolve(o).as_dict().is_some());
+                if !own && !with_page && !is_image(doc, &s.dict) {
+                    with_page = true;
+                    pending.push(Object::Dict(res.clone()));
+                }
+                pending.extend(s.dict.iter().map(|(_, value)| value.clone()));
+            }
+            _ => {}
+        }
+    }
+    false
 }
 
 /// Every object from `value` to what it leads to ([`reference_chain`]), refused when that is too far to follow.
