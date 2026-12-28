@@ -363,12 +363,12 @@ impl Session {
         self.docs.iter().find(|d| d.id == id)
     }
 
-    /// Read document `id`'s font list again if content edits since the last full inspection may
-    /// have changed it (Document Properties ▸ Fonts, `doc_info`). A no-op otherwise.
+    /// Read document `id`'s whole font list, form XObjects included, if that was not done since it
+    /// was opened or last edited (Document Properties ▸ Fonts, `doc_info`). A no-op otherwise.
     pub fn refresh_fonts(&mut self, id: DocId) {
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id && d.fonts_stale) else { return };
-        if let Ok(info) = pdfcraft_render::inspect(doc.bytes.clone(), doc.password.as_deref()) {
-            doc.info.fonts = info.fonts;
+        if let Some(fonts) = pdfcraft_render::inspect_fonts(doc.bytes.clone(), doc.password.as_deref(), doc.info.pages.len()) {
+            doc.info.fonts = fonts;
         }
         doc.fonts_stale = false;
     }
