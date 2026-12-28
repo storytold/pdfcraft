@@ -6,7 +6,7 @@
 //! calculation order, Format when the appearance is drawn — and applies what the script asks
 //! for: the event's value, `rc`, and changes to other fields.
 
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 
 use pdfcraft_cos::{Document, ObjRef, Object, PdfString};
 
@@ -754,11 +754,47 @@ const MAX_PAGE_ANNOTATIONS: usize = 10_000;
 /// actions chained with `/Next`, are left out.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
+    read_page_scripts(doc, page_ref, event, true, true)
+}
+
+/// Visit the scripts for a change of current page or viewport (0-based). Look up the page
+/// tree once and read one page's scripts at a time, even when many pages enter view together.
+pub fn page_script_changes(
+    doc: &Document,
+    previous: Option<usize>,
+    current: usize,
+    old_visible: &BTreeSet<usize>,
+    visible: &BTreeSet<usize>,
+    mut run: impl FnMut(PageEvent, PageScript),
+) {
+    let pages = crate::page_refs(doc);
+    for (event, focus, from, to) in [(PageEvent::Close, previous, old_visible, visible), (PageEvent::Open, Some(current), visible, old_visible)] {
+        // When both triggers apply, visit the page once to keep /Annots order.
+        let changed = focus.filter(|_| previous != Some(current));
+        let others = from.difference(to).copied().filter(|p| Some(*p) != changed);
+        for page in changed.into_iter().chain(others) {
+            let Some(&page_ref) = pages.get(page) else { continue };
+            let visibility = from.contains(&page) && !to.contains(&page);
+            for script in read_page_scripts(doc, page_ref, event, Some(page) == changed, visibility) {
+                run(event, script);
+            }
+        }
+    }
+}
+
+fn read_page_scripts(doc: &Document, page_ref: ObjRef, event: PageEvent, current: bool, visibility: bool) -> Vec<PageScript> {
     let page_obj = doc.get(page_ref);
     let Some(pd) = page_obj.as_dict() else { return Vec::new() };
     let (own, keys): (&[u8], [&[u8]; 2]) = match event {
         PageEvent::Open => (b"O", [b"PO", b"PV"]),
         PageEvent::Close => (b"C", [b"PC", b"PI"]),
+    };
+    let keys = if !current {
+        &keys[1..]
+    } else if !visibility {
+        &keys[..1]
+    } else {
+        &keys[..]
     };
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
@@ -768,7 +804,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
         let script = javascript(doc, &action, budget)?;
         Some(PageScript { field: None, script })
     };
-    if event == PageEvent::Open {
+    if current && event == PageEvent::Open {
         out.extend(own_script(&mut budget));
     }
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
@@ -780,7 +816,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
             Object::Ref(r) if ad.name(b"Subtype") == Some(b"Widget".as_slice()) => crate::qualified_name(doc, *r),
             _ => None,
         };
-        for k in keys {
+        for &k in keys {
             if let Some(action) = aa.get(k)
                 && let Some(script) = javascript(doc, action, &mut budget)
             {
@@ -788,7 +824,7 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
             }
         }
     }
-    if event == PageEvent::Close {
+    if current && event == PageEvent::Close {
         out.extend(own_script(&mut budget));
     }
     out

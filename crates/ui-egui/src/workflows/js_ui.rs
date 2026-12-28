@@ -438,7 +438,7 @@ impl PdfCraftApp {
             let run = if timers {
                 self.session.run_timers_while(id, now_ms, pdfcraft_engine::MAX_TIMER_RUNS, &mut within_frame)
             } else {
-                self.session.show_page(id, page, now_ms)
+                self.session.show_pages(id, page, &self.views[i].script_pages, now_ms)
             };
             if run.is_empty() {
                 continue;

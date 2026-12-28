@@ -187,6 +187,8 @@ pub struct DocView {
     pub spacing: Option<PageSpacing>,
     /// The document area on screen in the last pass (written by [`document_area_at`]).
     viewport: Rect,
+    /// The pages intersecting the viewport for the next script tick.
+    pub(crate) script_pages: Vec<usize>,
     /// The canvas view of the last pass (written by [`document_area_at`]), for the zoom field between frames.
     canvas: Option<CanvasView>,
     /// A latched or held middle-button scroll ran in the last pass (written by [`document_area_at`]).
@@ -670,6 +672,7 @@ impl DocView {
             textures: TextureStatistics::default(),
             spacing: None,
             viewport: Rect::NOTHING,
+            script_pages: Vec::new(),
             canvas: None,
             middle_scrolling: false,
             organize: false,
@@ -2339,6 +2342,15 @@ pub fn document_area_at(app: &mut PdfCraftApp, index: usize, rect: Rect, ui: &mu
     view.textures = out.textures;
     view.spacing = Some(out.spacing);
     view.viewport = rect;
+    // The page body places only pages in view. A facing page outside it can
+    // be a partner of a placed page without being placed itself.
+    // The script tick runs before layout, so wake it even if rendering is idle.
+    let visible = view.session.placed.iter().map(|p| p.page);
+    if !view.script_pages.iter().copied().eq(visible.clone()) {
+        view.script_pages.clear();
+        view.script_pages.extend(visible);
+        ui.ctx().request_repaint();
+    }
     view.canvas = body_out.shown;
     view.middle_scrolling = out.canvas.auto_scrolling;
     if let Some(outer) = ruler_outer {

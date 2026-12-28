@@ -3,7 +3,7 @@
 //! viewer's clock, and what they show or hide (an animation's frames) changes only the view.
 //! Everything runs in the document's script realm (#5699), shared with its buttons.
 
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, BTreeSet};
 
 use pdfcraft_js::{Outcome, Request};
 
@@ -30,6 +30,8 @@ struct Due {
 pub(crate) struct LiveView {
     /// The page whose open actions ran last.
     page: Option<usize>,
+    /// Pages at least partly visible at the last update, including any neighbouring pages.
+    visible: BTreeSet<usize>,
     timers: Vec<Due>,
     /// The realm the timers were set in: a fresh realm (an edit's reset, Revert, a full
     /// save) starts without them.
@@ -318,31 +320,37 @@ impl Session {
         use_live_view(doc);
     }
 
-    /// Document `id` is read at page `page` (0-based), at `now_ms` on the caller's clock (on
-    /// which its timers fall due). When the page changed, the close actions of the page it was
-    /// at run, then `page`'s open actions (the page's own `/AA /O`, then each annotation's
-    /// page-open and page-visible actions, such as an animation's widget). Cheap when nothing
-    /// changed; call it as often as the page can change. With JavaScript off nothing runs.
+    /// Read a single page at a time. See [`Session::show_pages`] for multi-page views.
     pub fn show_page(&mut self, id: DocId, page: usize, now_ms: f64) -> ScriptRun {
+        self.show_pages(id, page, &[page], now_ms)
+    }
+
+    /// Update the current page and the pages in view (0-based) on the caller's timer clock.
+    /// Run close and invisible actions before open and visible actions. Repeated frames with
+    /// the same pages only advance the clock.
+    pub fn show_pages(&mut self, id: DocId, page: usize, visible: &[usize], now_ms: f64) -> ScriptRun {
         let mut run = ScriptRun::default();
         let js_off = self.js_off;
         let Some(doc) = self.docs.iter_mut().find(|d| d.id == id) else { return run };
         doc.live.clock = now_ms;
-        if js_off || doc.live.page == Some(page) || doc.xfa_template.is_some() {
+        if js_off || doc.xfa_template.is_some() || (doc.live.page == Some(page) && doc.live.visible.iter().eq(visible)) {
+            return run;
+        }
+        let visible = visible.iter().copied().collect::<BTreeSet<_>>();
+        if doc.live.page == Some(page) && doc.live.visible == visible {
             return run;
         }
         let before = doc.live.page.replace(page);
+        let old_visible = std::mem::replace(&mut doc.live.visible, visible.clone());
         let Some(cos) = doc.editor.as_ref().map(|e| e.cos.clone()) else { return run };
-        use pdfcraft_forms::PageEvent;
-        let mut scripts: Vec<(&str, pdfcraft_forms::PageScript)> = Vec::new();
-        if let Some(p) = before {
-            scripts.extend(pdfcraft_forms::page_scripts(&cos, p, PageEvent::Close).into_iter().map(|s| ("Close", s)));
-        }
-        scripts.extend(pdfcraft_forms::page_scripts(&cos, page, PageEvent::Open).into_iter().map(|s| ("Open", s)));
-        for (name, s) in scripts {
+        pdfcraft_forms::page_script_changes(&cos, before, page, &old_visible, &visible, |event, s| {
+            let name = match event {
+                pdfcraft_forms::PageEvent::Open => "Open",
+                pdfcraft_forms::PageEvent::Close => "Close",
+            };
             let event = pdfcraft_js::Event { kind: "Page".into(), target: s.field, ..pdfcraft_js::Event::doc(name) };
             self.live_step(id, &s.script, event, None, &mut run);
-        }
+        });
         run
     }
 

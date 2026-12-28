@@ -32,6 +32,10 @@ fn animation_pdf() -> Vec<u8> {
         "<< /Length 20 >>\nstream\napp.clearInterval(t)\nendstream".into(),
         "<< /Type /Page /Parent 2 0 R >>".into(),
     ];
+    pdf(&objs)
+}
+
+fn pdf(objs: &[String]) -> Vec<u8> {
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offsets = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -45,6 +49,42 @@ fn animation_pdf() -> Vec<u8> {
     }
     out.extend_from_slice(format!("trailer\n<< /Size {} /Root 1 0 R >>\nstartxref\n{xref}\n%%EOF\n", objs.len() + 1).as_bytes());
     out
+}
+
+/// An original two-page fixture. A widget on the second page records when its
+/// page becomes current and when it is on screen, independently (#8683).
+#[test]
+fn js_page_fires_visibility_only_when_the_widget_page_crosses_the_viewport() {
+    let bytes = pdf(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [5 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R] >>".into(),
+        r"<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (button) /Rect [0 0 100 50] /P 4 0 R /AA <<
+           /PO << /S /JavaScript /JS (console.println\('open'\);) >>
+           /PV << /S /JavaScript /JS (console.println\('visible'\);) >>
+           /PC << /S /JavaScript /JS (console.println\('close'\);) >>
+           /PI << /S /JavaScript /JS (console.println\('invisible'\);) >> >> >>"
+            .into(),
+    ]);
+    let dir = tempfile::tempdir().unwrap();
+    std::fs::write(dir.path().join("viewport.pdf"), bytes).unwrap();
+    let mut a = Automation::new().with_root(dir.path()).unwrap();
+    let id = tool(&mut a, "doc_open", json!({ "path": "viewport.pdf" }))["doc"].clone();
+    let mut show = |page: usize, visible: &[usize]| {
+        let out = tool(&mut a, "js_page", json!({ "doc": id, "page": page, "visible": visible }));
+        assert_eq!(out["errors"], json!([]), "{out}");
+        out["console"].as_array().unwrap().iter().map(|line| line.as_str().unwrap().trim().to_owned()).collect::<Vec<_>>()
+    };
+    assert!(show(1, &[1]).is_empty());
+    assert_eq!(show(1, &[1, 2]), ["visible"]);
+    assert!(show(1, &[2, 1, 2]).is_empty());
+    assert_eq!(show(2, &[1, 2]), ["open"]);
+    assert_eq!(show(1, &[1, 2]), ["close"]);
+    assert_eq!(show(1, &[1]), ["invisible"]);
+    assert_eq!(show(2, &[2]), ["open", "visible"]);
+    assert_eq!(show(2, &[]), ["invisible"]);
+    assert!(a.call("js_page", &json!({ "doc": id, "page": 1, "visible": [3] })).is_err());
 }
 
 #[test]
