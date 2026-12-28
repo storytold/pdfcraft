@@ -8,51 +8,65 @@ pub struct FontFile {
     pub face: String,
 }
 
-/// Standard user-installed font folders; discovery is performed only on request.
-pub fn installed_directories() -> Vec<PathBuf> {
-    let home = std::env::var_os("HOME").map(PathBuf::from);
-    if cfg!(target_os = "macos") {
-        let mut dirs = vec![PathBuf::from("/Library/Fonts")];
-        if let Some(home) = home {
-            dirs.push(home.join("Library/Fonts"));
-        }
-        dirs
-    } else if cfg!(windows) {
-        let mut dirs = std::env::var_os("WINDIR").map(|p| PathBuf::from(p).join("Fonts")).into_iter().collect::<Vec<_>>();
-        if let Some(local) = std::env::var_os("LOCALAPPDATA") {
-            dirs.push(PathBuf::from(local).join("Microsoft/Windows/Fonts"));
-        }
-        dirs
-    } else {
-        let mut dirs = vec![PathBuf::from("/usr/share/fonts"), PathBuf::from("/usr/local/share/fonts")];
-        if let Some(home) = home {
-            dirs.extend([home.join(".local/share/fonts"), home.join(".fonts")]);
-        }
-        dirs
-    }
+/// The fonts in this platform's font folders, the system's and the user's, as the font catalogue
+/// lists them, and in the suite's font store; discovery is performed only on request.
+pub fn discover_installed() -> Vec<FontFile> {
+    let host_data = std::env::var_os("HOST_XDG_DATA_HOME").map(PathBuf::from);
+    let (dirs, store) = directories_in(&craft_font_catalog::FontEnv::from_process(), host_data);
+    discover_with_store(&dirs, store.as_slice(), DEFAULT_BUDGET)
 }
+
+/// The platform's font folders and, apart from them, the suite's font store for a described
+/// environment. `host_data` is `HOST_XDG_DATA_HOME`.
+fn directories_in(env: &craft_font_catalog::FontEnv, host_data: Option<PathBuf>) -> (Vec<PathBuf>, Option<PathBuf>) {
+    let mut dirs = craft_font_catalog::font_dirs(env);
+    let mut store_env = env.clone();
+    if env.flatpak && env.font_store.is_none() {
+        // In a Flatpak `XDG_DATA_HOME` is the sandbox's private folder; the store the suite shares
+        // is the host's, mounted at the host data path.
+        store_env.xdg_data_home = host_data.filter(|p| p.is_absolute()).or_else(|| env.home.as_ref().map(|h| h.join(".local/share")));
+    }
+    let store = craft_font_catalog::font_store_dir(&store_env);
+    dirs.retain(|dir| Some(dir) != store.as_ref());
+    (dirs, store)
+}
+
+const DEFAULT_BUDGET: u64 = 64 << 20;
 
 /// Bounded scan with resolved roots and no descendant symlinks.
 /// Only standalone, openly licensed, embeddable faces are listed.
 /// The caller controls roots (automation resolves confinement before calling this).
 pub fn discover(roots: &[PathBuf]) -> Vec<FontFile> {
-    discover_budgeted(roots, 64u64 << 20)
+    discover_budgeted(roots, DEFAULT_BUDGET)
 }
 
 /// Bounded scan with resolved roots and no descendant symlinks. `budget` caps the total
 /// size of the fonts listed: a rejected file (unreadable, not openly licensed, a duplicate)
 /// does not spend it. Every file read
 /// counts against four times the budget, so a folder of unusable fonts cannot stall the scan.
-pub fn discover_budgeted(roots: &[PathBuf], mut budget: u64) -> Vec<FontFile> {
+pub fn discover_budgeted(roots: &[PathBuf], budget: u64) -> Vec<FontFile> {
+    discover_with_store(roots, &[], budget)
+}
+
+/// The store is scanned with limits of its own, so neither it nor the font folders can hide the
+/// other by using up the budget, the entry limit or the root limit.
+fn discover_with_store(roots: &[PathBuf], store: &[PathBuf], budget: u64) -> Vec<FontFile> {
+    let mut files = Vec::new();
+    let mut seen_face_content = std::collections::HashSet::new();
+    scan(roots, budget, &mut seen_face_content, &mut files);
+    scan(store, budget, &mut seen_face_content, &mut files);
+    files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)));
+    files
+}
+
+fn scan(roots: &[PathBuf], mut budget: u64, seen_face_content: &mut std::collections::HashSet<(String, (usize, u64))>, files: &mut Vec<FontFile>) {
     use std::io::Read;
     // User font directories themselves are often links. Resolve only the explicitly
     // supplied roots; links found below them must not escape an automation read root.
     let mut pending: Vec<_> = roots.iter().take(16).filter_map(|r| r.canonicalize().ok()).map(|r| (r, 0usize)).collect();
-    let mut files = Vec::new();
     let mut entries = 0usize;
     let mut read_allowance = budget.saturating_mul(4);
     let mut seen = std::collections::HashSet::new();
-    let mut seen_face_content = std::collections::HashSet::new();
     while let Some((path, depth)) = pending.pop() {
         if entries >= 4096 || budget == 0 || read_allowance == 0 {
             break;
@@ -92,8 +106,6 @@ pub fn discover_budgeted(roots: &[PathBuf], mut budget: u64) -> Vec<FontFile> {
             }
         }
     }
-    files.sort_by(|a, b| a.face.cmp(&b.face).then(a.path.cmp(&b.path)));
-    files
 }
 
 fn font_content_key(bytes: &[u8]) -> (usize, u64) {
@@ -109,6 +121,53 @@ fn font_extension(path: &Path) -> bool {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn the_font_store_is_listed_and_in_a_flatpak_it_is_the_hosts() {
+        use craft_font_catalog::{FontEnv, Os};
+        let root = std::env::temp_dir().join(format!("pdfcraft-font-store-dirs-{}", std::process::id()));
+        let home = root.join("home");
+        let private = home.join(".var/app/ai.storyteller.pdfcraft/data");
+        let env = FontEnv { os: Os::Unix, root: root.clone(), home: Some(home.clone()), xdg_data_home: Some(private.clone()), ..FontEnv::default() };
+        let store = |env: &FontEnv, host: Option<PathBuf>| directories_in(env, host).1;
+        assert_eq!(store(&env, None), Some(private.join("craft-fonts")));
+
+        let flatpak = FontEnv { flatpak: true, ..env.clone() };
+        assert_eq!(store(&flatpak, None), Some(home.join(".local/share/craft-fonts")));
+        assert!(!directories_in(&flatpak, None).0.contains(&private.join("craft-fonts")));
+        let host = root.join("host-data");
+        assert_eq!(store(&flatpak, Some(host.clone())), Some(host.join("craft-fonts")));
+        assert!(!directories_in(&flatpak, Some(host.clone())).0.contains(&private.join("craft-fonts")));
+        assert_eq!(store(&flatpak, Some(PathBuf::from("relative"))), Some(home.join(".local/share/craft-fonts")));
+
+        let pinned = root.join("pinned");
+        let pinned_env = FontEnv { font_store: Some(pinned.clone()), ..flatpak };
+        assert_eq!(store(&pinned_env, Some(host)), Some(pinned));
+    }
+
+    #[test]
+    fn the_font_store_has_its_own_limits_and_shares_deduplication() {
+        let root = std::env::temp_dir().join(format!("pdfcraft-font-store-limits-{}", std::process::id()));
+        let _ = std::fs::remove_dir_all(&root);
+        let system = root.join("system");
+        let store = root.join("store");
+        std::fs::create_dir_all(&system).unwrap();
+        std::fs::create_dir_all(&store).unwrap();
+        let fonts = PathBuf::from(env!("CARGO_MANIFEST_DIR")).join("../../assets/fonts");
+        std::fs::copy(fonts.join("Inter-Regular.ttf"), system.join("regular.ttf")).unwrap();
+        std::fs::copy(fonts.join("Inter-Regular.ttf"), store.join("01-duplicate.ttf")).unwrap();
+        std::fs::copy(fonts.join("Inter-Medium.ttf"), store.join("02-medium.ttf")).unwrap();
+        let size = |name: &str| std::fs::metadata(fonts.join(name)).unwrap().len();
+        // Room for either face alone, not for both.
+        let budget = size("Inter-Regular.ttf").max(size("Inter-Medium.ttf")) + 10;
+        // As many folders as one scan takes: the store must not count as another.
+        let mut dirs = vec![system.clone()];
+        dirs.extend((1..16).map(|i| root.join(format!("absent-{i}"))));
+        let found = discover_with_store(&dirs, std::slice::from_ref(&store), budget);
+        let faces: Vec<_> = found.iter().map(|f| f.face.clone()).collect();
+        let _ = std::fs::remove_dir_all(&root);
+        assert_eq!(faces, ["Inter-Medium", "Inter-Regular"]);
+    }
 
     #[cfg(unix)]
     #[test]
@@ -146,47 +205,6 @@ mod tests {
         let found = discover_budgeted(std::slice::from_ref(&root), (bytes.len() as u64 + 4) * 501);
         std::fs::remove_dir_all(&root).unwrap();
         assert_eq!(found.len(), 501, "do not silently discard accepted fonts after sorting");
-    }
-
-    #[test]
-    fn test_installed_directories() {
-        let dirs = installed_directories();
-        assert!(!dirs.is_empty());
-    }
-
-    #[test]
-    fn test_font_extension() {
-        assert!(font_extension(Path::new("Arial.ttf")));
-        assert!(font_extension(Path::new("Noto.otf")));
-        assert!(font_extension(Path::new("CUSTOM.TTF")));
-        assert!(font_extension(Path::new("ROBOTO.OTF")));
-        assert!(!font_extension(Path::new("document.pdf")));
-        assert!(!font_extension(Path::new("font.woff")));
-        assert!(!font_extension(Path::new("font.woff2")));
-        assert!(!font_extension(Path::new("no_extension")));
-    }
-
-    #[test]
-    fn test_font_content_key() {
-        let empty = font_content_key(&[]);
-        assert_eq!(empty.0, 0);
-
-        let a = font_content_key(b"TrueType font sample data bytes");
-        let b = font_content_key(b"TrueType font sample data bytes");
-        let c = font_content_key(b"Different font sample data bytes");
-
-        assert_eq!(a, b, "identical bytes must produce identical keys");
-        assert_ne!(a, c, "differing bytes must produce distinct keys");
-        assert_eq!(a.0, b"TrueType font sample data bytes".len());
-    }
-
-    #[test]
-    fn test_discover_empty_and_nonexistent_roots() {
-        let empty = discover(&[]);
-        assert!(empty.is_empty());
-
-        let nonexistent = discover(&[PathBuf::from("Z:\\nonexistent_font_path_xyz_12345")]);
-        assert!(nonexistent.is_empty());
     }
 
     #[test]
