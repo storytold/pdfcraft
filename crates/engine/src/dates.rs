@@ -12,6 +12,9 @@ use crate::Session;
 /// The format until the user picks one (Acrobat's: US month/day/year).
 pub const DEFAULT_DATE_FORMAT: &str = "m/d/yyyy";
 
+/// Numeric patterns for new AcroForm date fields, starting with the traditional default.
+pub const FIELD_DATE_FORMATS: [&str; 5] = ["mm/dd/yyyy", "dd/mm/yyyy", "dd.mm.yyyy", "yyyy-mm-dd", "yyyy/mm/dd"];
+
 /// Ready-made formats for Preferences ▸ Date format. Any other valid pattern works too.
 pub const DATE_FORMATS: [&str; 14] = [
     "m/d/yyyy",
@@ -725,6 +728,20 @@ fn unescaped(fmt: &str) -> impl Iterator<Item = (char, bool)> + '_ {
 }
 
 impl Session {
+    pub fn field_date_format(&self) -> &'static str {
+        self.field_date_format.unwrap_or(FIELD_DATE_FORMATS[0])
+    }
+
+    /// Choose the format and keystroke pattern of date fields created from now on.
+    pub fn set_field_date_format(&mut self, pattern: &str) -> Result<(), String> {
+        let value = FIELD_DATE_FORMATS
+            .into_iter()
+            .find(|&p| p == pattern)
+            .ok_or_else(|| format!("choose a date field format from {}", FIELD_DATE_FORMATS.join(", ")))?;
+        self.field_date_format = Some(value);
+        Ok(())
+    }
+
     /// Preferences ▸ Date format: the pattern Fill & Sign dates use. Rejects unusable patterns
     /// (see [`check_date_format`]) and keeps the previous one.
     pub fn set_date_format(&mut self, fmt: &str) -> Result<(), String> {

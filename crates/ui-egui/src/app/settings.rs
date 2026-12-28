@@ -130,6 +130,7 @@ pub struct View {
     /// Absent follows the system: TOML has no null.
     pub ui_scale: Option<f64>,
     pub date_format: Option<String>,
+    pub field_date_format: Option<String>,
     pub date_language: Option<String>,
     pub author: Option<String>,
     pub hide_empty_highlight_hover: Option<bool>,
@@ -721,6 +722,7 @@ pub fn import_json(text: &str) -> (PdfCraftSettings, Vec<SectionError>) {
             custom_reading_colors: r.typed("custom_reading_colors"),
             ui_scale: r.f64("ui_scale"),
             date_format: r.string("date_format"),
+            field_date_format: r.string("field_date_format"),
             date_language: r.string("date_language"),
             author: r.string("author"),
             hide_empty_highlight_hover: r.bool("hide_empty_highlight_hover"),

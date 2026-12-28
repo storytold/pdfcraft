@@ -106,6 +106,11 @@ Radio groups, signatures, choice fields, buttons and check boxes whose widgets e
 values are not supported by this option yet. The grid is one undoable edit and any invalid cell or
 name refuses the entire operation.
 
+Use `form_date_format` with `{"format":"dd/mm/yyyy"}` before adding date fields
+with `form_add_field`. Call it with `{}` to read the current default and the available
+patterns. The setting lasts for the session. Each new date field stores its own pattern
+in the PDF, so changing the default leaves existing fields as authored.
+
 For an individual push button, `form_set_props` also edits its visible normal label:
 
 ```json

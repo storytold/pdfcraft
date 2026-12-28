@@ -265,6 +265,7 @@ struct PrefsDraft {
     flatten_fill_sign_on_save: bool,
     ask_to_lock_signatures: bool,
     date_format: String,
+    field_date_format: String,
     date_language: Option<String>,
     javascript: bool,
 }
@@ -308,6 +309,7 @@ impl PrefsDraft {
             flatten_fill_sign_on_save: app.flatten_fill_sign_on_save,
             ask_to_lock_signatures: app.ask_to_lock_signatures,
             date_format: app.session.date_format().to_string(),
+            field_date_format: app.session.field_date_format().to_string(),
             date_language: app.session.date_language().map(str::to_string),
             javascript: app.session.javascript(),
         }
@@ -356,6 +358,7 @@ impl PrefsDraft {
             flatten_fill_sign_on_save: false,
             ask_to_lock_signatures: true,
             date_format: engine.date_format().to_string(),
+            field_date_format: engine.field_date_format().to_string(),
             date_language: engine.date_language().map(str::to_string),
             javascript: engine.javascript(),
         }
@@ -673,6 +676,7 @@ impl PreferencesModel for Prefs<'_> {
                 i18n::set_current(Lang::from_pref(&d.language));
             }
             ("general.scale", PrefValue::Choice(id)) => d.ui_scale = id.parse::<u16>().ok().map(|p| f32::from(p) / 100.0),
+            ("general.field_date_format", PrefValue::Choice(id)) => d.field_date_format = id,
             ("general.tools_side", PrefValue::Choice(id)) => d.tools_right = lookup(&side_table(), &id).unwrap_or(d.tools_right),
             ("general.rail_side", PrefValue::Choice(id)) => d.rail_right = lookup(&side_table(), &id).unwrap_or(d.rail_right),
             ("general.rail_controls", PrefValue::Choice(id)) => d.controls_top = lookup(&controls_table(), &id).unwrap_or(d.controls_top),
@@ -824,6 +828,7 @@ impl PreferencesModel for Prefs<'_> {
                 d.language = fresh.language;
                 i18n::set_current(Lang::from_pref(&d.language));
                 d.ui_scale = fresh.ui_scale;
+                d.field_date_format = fresh.field_date_format;
                 d.tools_right = fresh.tools_right;
                 d.rail_right = fresh.rail_right;
                 d.controls_top = fresh.controls_top;
@@ -930,6 +935,7 @@ impl PreferencesDraft for Prefs<'_> {
         // The date settings can still be refused by the session; they go first so a failure leaves the app unchanged.
         self.app.session.set_date_format(&d.date_format).map_err(|_| tl!("The date pattern can't be used.").to_string())?;
         self.app.session.set_date_language(d.date_language.as_deref()).map_err(|_| tl!("The date language can't be used.").to_string())?;
+        self.app.session.set_field_date_format(&d.field_date_format).map_err(|_| tl!("The date pattern can't be used.").to_string())?;
 
         self.app.language = d.language;
         i18n::set_current(Lang::from_pref(&self.app.language));
@@ -1021,6 +1027,15 @@ impl Prefs<'_> {
         });
         let mut rows = vec![
             RowSpec::new("general.language", tl!("Interface language"), RowKind::choice(language, languages)),
+            RowSpec::new(
+                "general.field_date_format",
+                tl!("New date fields"),
+                RowKind::choice(
+                    d.field_date_format.as_str(),
+                    pdfcraft_engine::dates::FIELD_DATE_FORMATS.into_iter().map(|pattern| Entry::new(pattern, pattern)).collect(),
+                ),
+            )
+            .help(tl!("Sets the date format in Prepare a form. Existing fields keep their own format.")),
             RowSpec::new("general.scale", tl!("Interface size"), RowKind::choice(scale, scales))
                 .help(tl!("Auto follows the system's text size. Pages always render at the display's full resolution.")),
             choice_row("general.tools_side", tl!("Tools panel side"), d.tools_right, &side_table()),

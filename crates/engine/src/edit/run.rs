@@ -368,6 +368,7 @@ pub(crate) struct EditCtx {
     /// Whether the viewer highlights form fields, for `app.runtimeHighlight`.
     pub(crate) highlight: bool,
     pub(crate) date: Option<String>,
+    pub(crate) field_date_format: Option<&'static str>,
     /// Today in local time, for date tokens.
     pub(crate) today: (i64, u32, u32),
     pub(crate) seed: u64,
@@ -442,6 +443,7 @@ impl EditCtx {
             pages: 0,
             highlight: false,
             date: now.map(pdfcraft_cos::pdf_date),
+            field_date_format: None,
             today: (1970, 1, 1),
             seed,
             count: 0,
@@ -671,6 +673,25 @@ fn invalidate_form_script_snapshot(cx: &mut EditCtx) {
         js.invalidate_calculations();
         js.invalidate_field_snapshots();
     }
+}
+
+fn add_field(
+    doc: &mut pdfcraft_cos::Document,
+    page: usize,
+    rect: [f64; 4],
+    kind: &pdfcraft_forms::NewField,
+    name: Option<&str>,
+    cx: &mut EditCtx,
+) -> Result<(), EditError> {
+    let added = pdfcraft_forms::add_field(doc, page, rect, kind, name)?;
+    if matches!(kind, pdfcraft_forms::NewField::Date)
+        && let Some(pattern) = cx.field_date_format
+    {
+        let format = pdfcraft_forms::af::Format::Date(pattern.to_owned());
+        pdfcraft_forms::set_props(doc, &added, &pdfcraft_forms::FieldProps { format: Some(format), ..Default::default() })?;
+    }
+    invalidate_form_script_snapshot(cx);
+    Ok(())
 }
 
 /// Perform an edit on a working copy (the caller discards it on error).
@@ -1031,10 +1052,7 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
                 pdfcraft_forms::reset(doc, names.as_deref())?;
             }
         }
-        Edit::AddField { page, rect, kind, name } => {
-            pdfcraft_forms::add_field(doc, *page, *rect, kind, name.as_deref())?;
-            invalidate_form_script_snapshot(cx);
-        }
+        Edit::AddField { page, rect, kind, name } => add_field(doc, *page, *rect, kind, name.as_deref(), cx)?,
         Edit::SetFieldProps { name, props } => {
             pdfcraft_forms::set_props(doc, name, props)?;
             invalidate_form_script_snapshot(cx);
