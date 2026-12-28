@@ -607,16 +607,16 @@ pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
 
 /// Draw `content` on top of a page (0-based) as permanent page content. A standard face it selects
 /// with `Tf` (`/PCHelv`, `/PCTimes`, `/PCCour`) is added to the page, under another name where the
-/// page already uses that one for a font of its own. `content` must not hold an inline image
-/// (`BI … EI`): its data would be read as content when the fonts are looked for. The stream is tagged `tag` (not a mark kind, so Remove never
-/// takes it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
-/// Returns the new content stream.
+/// page already uses that one for a font of its own. `content` must not hold an inline image (`BI …
+/// EI`): its data would be read as content when the fonts are looked for. The stream is tagged
+/// `tag` (not a mark kind, so Remove never takes it away); the original content is wrapped in q/Q
+/// first. Used for applied redaction boxes. Returns the new content stream.
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     stamp_with_fonts(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content)
 }
 
-/// Draw the content `make` builds on top of a page, with the standard faces it names added as
-/// [`stamp`] does, and the plan's Type3 fonts added to the page's resources first (so the content can reference
+/// Draw the content `make` builds on top of a page, with the standard faces it selects added as
+/// [`stamp`] does (and with the same limit on inline images), and the plan's Type3 fonts added to the page's resources first (so the content can reference
 /// them by the names the plan carries). The original content is wrapped in q/Q first; the
 /// stream is tagged `tag` (not a mark kind, so Remove never takes it away). This is how the
 /// OCR text layers get their Unicode faces (see [`add_type3_fonts`]). Returns the new content
@@ -633,7 +633,8 @@ pub fn stamp_with_fonts(
 
 /// [`stamp`] for the boxes of an applied redaction. The content under the marks is already gone,
 /// so a page too large to check for open marked content (see [`stamp`]) still takes the box, with
-/// the original content wrapped whole, rather than failing the whole redaction.
+/// the original content wrapped whole, rather than failing the whole redaction. `content` has the
+/// same limit on inline images as in [`stamp`].
 pub fn stamp_redaction(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
     stamp_sized(doc, page, tag, &mut pdfcraft_fonts::TextPlan::default(), |_| content, true)
 }

@@ -6,10 +6,10 @@ fn rest(content: &[u8], from: usize) -> &[u8] {
     content.get(from..).unwrap_or_default()
 }
 
-/// Whether what follows a name is `size Tf`, which makes the name a font. Only the next 64 bytes
-/// are read, so content with many names stays quick to scan.
+/// Whether what follows a name is `size Tf`, which makes the name a font. Only the next 400 bytes
+/// are read (the longest size a formatter writes fits), so content with many names scans quickly.
 fn selects_font(after: &[u8]) -> bool {
-    let after = after.get(..64).unwrap_or(after);
+    let after = after.get(..400).unwrap_or(after);
     let mut tokens = after.split(|b| b.is_ascii_whitespace() || *b == 0).filter(|t| !t.is_empty());
     let size = tokens.next().is_some_and(|t| t.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+')));
     let ends = |b: u8| matches!(b, b'(' | b'<' | b'[' | b'/' | b'%');
@@ -110,6 +110,11 @@ mod tests {
         assert_eq!(renamed("<2F50> /PCHelv 1 Tf"), "<2F50> /PCHelv_1 1 Tf");
         assert_eq!(renamed("/PCHelvetica 1 Tf"), "/PCHelvetica 1 Tf");
         assert_eq!(renamed("/PCHelv -9.5 Tf(a) Tj"), "/PCHelv_1 -9.5 Tf(a) Tj");
+    }
+
+    #[test]
+    fn a_font_with_a_huge_size_is_found() {
+        assert!(uses_font(format!("/PCHelv {:.4} Tf", f64::MAX).as_bytes(), b"PCHelv"));
     }
 
     #[test]
