@@ -1,4 +1,5 @@
-//! Adapted from pdfcer (MIT, same author).
+//! Adapted from pdfcer (MIT, same author) at commit f7b2cac55732a8424506b1eb8cf546827e45978d,
+//! `crates/pdfcer-core/src/font_unembed.rs` and `crates/pdfcer-fonts/src/fontinfo.rs`.
 //!
 //! Unembed fonts: take the embedded program out of simple fonts a reader can substitute from the
 //! font dictionary alone (ISO 32000-2 §9.5, §9.8.1), to make the file smaller.
