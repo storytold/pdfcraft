@@ -317,6 +317,28 @@ fn placing_moving_editing_and_deleting_a_field() {
 }
 
 #[test]
+fn add_content_in_edit_places_a_checkbox_in_prepare_a_form() {
+    let mut h = harness();
+    let before = names(&h);
+    support::outside_menus(&h, "Edit").click();
+    h.run_steps(3);
+    h.get_by_label("More").click();
+    h.run_steps(3);
+    h.get_by_label("Checkbox").click();
+    h.run_steps(3);
+    assert_eq!(h.state().left, pdfcraft_ui_egui::LeftPanel::Tool("form"));
+
+    let start = at(&h, 40.0, 250.0);
+    drag(&mut h, start, start + egui::vec2(24.0, 24.0));
+    let s = h.state();
+    let selected = &s.views[0].session.prepare.selected.as_ref().expect("new field selected").0;
+    assert!(!before.contains(selected));
+    let doc = s.session.get(s.views[0].id).unwrap();
+    let field = doc.form.iter().find(|f| f.name == *selected).unwrap();
+    assert_eq!(field.kind, pdfcraft_engine::FormFieldKind::CheckBox);
+}
+
+#[test]
 fn format_validate_and_calculate_tabs() {
     use pdfcraft_engine::form_scripts::{Calculate, Format, Validate};
     let mut h = harness();
