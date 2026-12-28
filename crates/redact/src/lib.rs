@@ -660,6 +660,9 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let widget_owner: Vec<(ObjRef, ObjRef)> =
         pdfcraft_forms::fields(doc).into_iter().flat_map(|f| f.widgets.iter().map(|w| (w.obj, f.obj)).collect::<Vec<_>>()).collect();
     let listed_before = listed_annotations(doc);
+    let thumbed: Vec<(ObjRef, Vec<Object>)> =
+        source_pages.iter().filter(|p| p.dict.contains(b"Thumb")).map(|p| (p.obj, annots_of(doc, &p.dict))).collect();
+    let marked_pages: HashSet<ObjRef> = by_page.iter().filter_map(|&pi| source_pages.get(pi)).map(|p| p.obj).collect();
     let mut applying = Applying {
         report,
         doomed_fields: Vec::new(),
@@ -886,6 +889,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // Whatever reference keeps a pruned pattern in the file -- one no walk above follows -- the
     // full save would write it: prove it safe or refuse.
     pattern_guard::check_pruned_unreachable(doc, &pruned_patterns, first_page)?;
+    drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // 6. The document's metadata must not keep what the pages no longer show (#2448).
     let scrubbed = metadata::scrub(doc, &removed_text, !removed_cut)?;
     report.metadata = scrubbed.removed;
@@ -900,6 +904,36 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     // rewritten file is a different file from its source, so it gets a new identifier.
     doc.require_full_save_with_new_id();
     Ok(report)
+}
+
+/// A page's thumbnail (`/Thumb`) pictures it as it was before the marks were applied (#6749).
+/// `thumbed` are the pages that had one, with the annotations they listed then. It goes from every
+/// page in `marked`, whatever its marks covered, and from a page that lost annotations with them (a
+/// removed field's widget shows the field's value on each page it is on). Another page can name the
+/// same picture, which would keep it in the file, so it goes from there too.
+fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<(), RedactError> {
+    let mut pictures: HashSet<ObjRef> = HashSet::new();
+    for (page, annots) in thumbed {
+        let object = doc.get(*page);
+        let Some(dict) = object.as_dict() else { continue };
+        if marked.contains(page) || annots_of(doc, dict) != *annots {
+            pictures.extend(dict.reference(b"Thumb"));
+            doc.update_dict(*page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    if pictures.is_empty() {
+        return Ok(());
+    }
+    for page in sanitize::page_thumbnails(doc) {
+        if doc.get(page).as_dict().and_then(|d| d.reference(b"Thumb")).is_some_and(|t| pictures.contains(&t)) {
+            doc.update_dict(page, |d| {
+                d.remove(b"Thumb");
+            })?;
+        }
+    }
+    Ok(())
 }
 
 /// What applying the marks collects across pages.

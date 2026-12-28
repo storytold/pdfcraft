@@ -5390,6 +5390,79 @@ fn page_thumbnails_go_with_private_data_and_sanitize() {
     assert!(!holds(&doc), "Sanitize leaves no thumbnail in the saved file");
 }
 
+/// Three pages, each with its own content (objects 6 to 8) and `entries` in its dictionary (objects
+/// 3 to 5), then `extra` from object 9.
+fn three_pages(catalog: &str, entries: [&str; 3], extra: Vec<Vec<u8>>) -> Document {
+    let mut objs =
+        vec![format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(), b"<< /Type /Pages /Kids [3 0 R 4 0 R 5 0 R] /Count 3 >>".to_vec()];
+    for (i, entry) in entries.iter().enumerate() {
+        objs.push(format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {} 0 R {entry} >>", i + 6).into_bytes());
+    }
+    objs.extend((0..3).map(|_| stream("", b"0 0 10 10 re f")));
+    objs.extend(extra);
+    pdf(objs)
+}
+
+/// An uncompressed 16-pixel thumbnail whose samples are `marker`, so a saved file shows whether it is kept.
+fn thumbnail(marker: &[u8; 16]) -> Vec<u8> {
+    stream("/Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8", marker)
+}
+
+fn saved_holds(doc: &Document, marker: &[u8]) -> bool {
+    let bytes = write_full(doc, &SaveOptions { object_streams: false, ..SaveOptions::default() }).unwrap();
+    bytes.windows(marker.len()).any(|w| w == marker)
+}
+
+/// Apply takes the thumbnail of a page with an applied mark, even one over blank space, and of any
+/// page naming the same picture, even one outside the page tree that a full save still writes. A page
+/// it didn't touch keeps its own (#6749).
+#[test]
+fn applying_a_mark_takes_the_pages_thumbnail() {
+    let (secret, other) = (b"THUMB-OF-PAGE-1!", b"THUMB-OF-PAGE-3!");
+    let orphan = b"<< /Type /Page /MediaBox [0 0 300 300] /Thumb 9 0 R >>".to_vec();
+    let mut doc = three_pages(
+        "/OpenAction [11 0 R /Fit]",
+        ["/Thumb 9 0 R", "/Thumb 9 0 R", "/Thumb 10 0 R"],
+        vec![thumbnail(secret), thumbnail(other), orphan],
+    );
+    mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+    assert!(saved_holds(&doc, secret), "the control: a full save keeps the thumbnail");
+    apply(&mut doc, None).unwrap();
+    assert!(!saved_holds(&doc, secret), "the picture of the redacted page leaves the file");
+    assert!(saved_holds(&doc, other), "an untouched page keeps its thumbnail");
+}
+
+/// Only the pages being applied lose their thumbnail: a mark still waiting on another page hides
+/// nothing yet.
+#[test]
+fn applying_one_page_keeps_the_thumbnail_of_a_page_still_marked() {
+    let (applied, waiting) = (b"THUMB-OF-PAGE-1!", b"THUMB-OF-PAGE-2!");
+    let mut doc = three_pages("", ["/Thumb 9 0 R", "/Thumb 10 0 R", ""], vec![thumbnail(applied), thumbnail(waiting)]);
+    for page in 0..2 {
+        mark(&mut doc, page, &[[100.0, 100.0, 150.0, 120.0]], "");
+    }
+    apply(&mut doc, Some(&[0])).unwrap();
+    assert!(!saved_holds(&doc, applied));
+    assert!(saved_holds(&doc, waiting));
+}
+
+/// A field under a mark goes with its widgets on every page, so the thumbnail of another page that
+/// showed its value goes too. A page without one of its widgets keeps its thumbnail (#6749).
+#[test]
+fn a_removed_fields_other_page_loses_its_thumbnail() {
+    let (value, other) = (b"SHOWS-THE-VALUE!", b"SHOWS-SOMETHING!");
+    let widget = |page: u32| format!("<< /Type /Annot /Subtype /Widget /Parent 9 0 R /P {page} 0 R /Rect [100 100 150 120] >>").into_bytes();
+    let mut doc = three_pages(
+        "/AcroForm << /Fields [9 0 R] >>",
+        ["/Annots [10 0 R]", "/Annots [11 0 R] /Thumb 12 0 R", "/Thumb 13 0 R"],
+        vec![b"<< /FT /Tx /T (name) /V (Ada) /Kids [10 0 R 11 0 R] >>".to_vec(), widget(3), widget(4), thumbnail(value), thumbnail(other)],
+    );
+    mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+    assert_eq!(apply(&mut doc, None).unwrap().fields, 1);
+    assert!(!saved_holds(&doc, value), "the page that showed the removed field loses its thumbnail");
+    assert!(saved_holds(&doc, other), "a page the redaction didn't change keeps its own");
+}
+
 /// A page the page walk does not reach (outside the tree, named only by the open action's
 /// destination) is still written by a full save, and so is its thumbnail: private data takes that
 /// one too (#6749).
