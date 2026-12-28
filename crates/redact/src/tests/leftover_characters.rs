@@ -80,11 +80,33 @@ fn a_font_named_through_another_object_is_the_same_font() {
     assert!(map.contains("<5A> <005A>") && !map.contains("<0051>"), "{map}");
 }
 
+/// Page 2 lists another font with F1's map. It shows no text, and the map loses Q for both; or it
+/// shows Q, which then stays.
+#[test]
+fn a_map_two_fonts_share_is_judged_by_the_text_of_both() {
+    let other = b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier /ToUnicode 7 0 R >>";
+    for (text, stays) in [("(Z)", false), ("/F2 10 Tf (Q)", true)] {
+        let page2 = format!("BT /F1 10 Tf 20 250 Td {text} Tj ET");
+        let mut doc = two_pages("", page2.as_bytes(), "/Font << /F1 5 0 R /F2 10 0 R >>", vec![other.to_vec()]);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        let map = |font: u32| {
+            let font = doc.get(ObjRef::new(font, 0)).as_dict().cloned().unwrap();
+            let Object::Stream(map) = &*doc.resolve(font.get(b"ToUnicode").unwrap()) else { panic!("no ToUnicode") };
+            String::from_utf8_lossy(&map.decoded().unwrap()).into_owned()
+        };
+        for font in [5, 10] {
+            assert_eq!(map(font).contains("<51>"), stays, "the map of object {font}, {text}");
+        }
+        assert_eq!(qzk(&lists(&doc).0)[0], 0.0, "Q's width in F1");
+    }
+}
+
 /// A font the form fields write with may show any character later, and so may any font when the
 /// form's `/DR` can't be read: it is left as it was.
 #[test]
 fn a_font_the_form_fields_use_is_left_alone() {
-    for form in ["/AcroForm << /DR << /Font << /Helv 5 0 R >> >> >>", "/AcroForm << /DR [5 0 R] >>"] {
+    let placed = format!("/AcroForm << /DR << /Font << /Helv {PLACED} >> >> >>");
+    for form in ["/AcroForm << /DR << /Font << /Helv 5 0 R >> >> >>", "/AcroForm << /DR [5 0 R] >>", &placed] {
         let mut doc = shows_z(form);
         let before = lists(&doc);
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
@@ -121,11 +143,11 @@ fn a_map_that_cannot_be_written_again_is_left_as_it_is() {
         ("damaged", pdfcraft_cos::Stream::from_raw(entry("Filter", "FlateDecode"), damaged)),
     ] {
         let mut doc = shows_z("");
-        doc.set(ObjRef::new(7, 0), map);
+        doc.set(ObjRef::new(7, 0), Object::Stream(map));
+        let before = doc.get(ObjRef::new(7, 0));
         assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
         assert_eq!(qzk(&lists(&doc).0)[0], 0.0, "Q's width, {case}");
-        let font = doc.get(ObjRef::new(5, 0)).as_dict().cloned().unwrap();
-        assert_eq!(font.get(b"ToUnicode").and_then(Object::as_ref), Some(ObjRef::new(7, 0)), "the map, {case}");
+        assert_eq!(doc.get(ObjRef::new(7, 0)), before, "the map, {case}");
     }
 }
 
@@ -151,6 +173,45 @@ fn a_type3_font_named_by_reference_leaves_the_fonts_alone() {
     let before = lists(&doc);
     assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
     assert_eq!(lists(&doc), before);
+}
+
+/// A font with F1's map, written in place.
+const PLACED: &str = "<< /Type /Font /Subtype /Type1 /BaseFont /Courier /ToUnicode 7 0 R >>";
+
+/// Page 2 shows Q in such a font. That text is listed under no font object, so nothing changes.
+#[test]
+fn a_font_written_in_place_that_shares_a_map_leaves_the_fonts_alone() {
+    let mut doc = two_pages("", b"BT /F2 10 Tf 20 250 Td (Q) Tj ET", &format!("/Font << /F2 {PLACED} >>"), Vec::new());
+    let before = lists(&doc);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    assert_eq!(lists(&doc), before);
+}
+
+/// A Type 3 font written in place, in the resources of a comment's appearance.
+#[test]
+fn a_type3_font_written_in_place_leaves_the_fonts_alone() {
+    let type3 = "<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /FirstChar 65 /LastChar 65 /Widths [500] /Encoding << /Differences [65 /A] >> /CharProcs << /A 11 0 R >> /Resources << /Font << /F1 5 0 R >> >> >>";
+    let look = stream(&format!("/Subtype /Form /BBox [0 0 50 50] /Resources << /Font << /F3 {type3} >> >>"), b"BT /F3 10 Tf (A) Tj ET");
+    let glyph = stream("", b"500 0 d0 BT /F1 10 Tf (Q) Tj ET");
+    let stamp = b"<< /Type /Annot /Subtype /Stamp /Rect [10 10 60 60] /AP << /N 10 0 R >> >>";
+    let mut doc = two_pages("", b"", "", vec![look, glyph, stamp.to_vec()]);
+    doc.update_dict(ObjRef::new(8, 0), |page| page.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(ObjRef::new(12, 0))]))).unwrap();
+    let before = lists(&doc);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    assert_eq!(lists(&doc), before);
+}
+
+/// Page 2 shows "Z" in F1 after a graphics state whose `/Font` is not `[font size]`. It sets no font, so
+/// Z is F1's and stays.
+#[test]
+fn a_graphics_state_with_a_malformed_font_sets_none() {
+    for entry in ["[10 0 R]", "[10 0 R 10 0]", "[10 0 R /Ten]"] {
+        let res = format!("/Font << /F1 5 0 R >> /ExtGState << /G1 << /Font {entry} >> >>");
+        let other = b"<< /Type /Font /Subtype /Type1 /BaseFont /Courier >>".to_vec();
+        let mut doc = two_pages("", b"BT /F1 10 Tf /G1 gs 20 250 Td (Z) Tj ET", &res, vec![other]);
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+        assert_eq!(qzk(&lists(&doc).0), [0.0, 500.0, 500.0], "the widths of Q, Z and K, {entry}");
+    }
 }
 
 /// A hidden page template (`/Names /Templates`) is out of the page tree, but a form can show it

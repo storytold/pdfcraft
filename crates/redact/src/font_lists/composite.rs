@@ -1,25 +1,17 @@
-//! The character lists of a composite font: its `/ToUnicode` map, its CIDFont's `/W` widths,
-//! `/CIDSet` and `/CIDToGIDMap`. Only fonts with the encoding Identity-H or Identity-V, whose two-byte codes are the
-//! CIDs; another encoding, vertical metrics (`/W2`) and a CIDFont written in place stay as they are.
+//! The character lists of a composite font's CIDFont: its `/W` widths and `/W2` vertical metrics,
+//! `/CIDSet` and `/CIDToGIDMap`. Only fonts with the encoding Identity-H or Identity-V, whose two-byte
+//! codes are the CIDs; another encoding and a CIDFont written in place stay as they are.
 
 use std::collections::{HashMap, HashSet};
 
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
 
-/// The CIDs shown before and after an apply. CID 0, `.notdef`, is in every font and counts as shown.
-pub(super) type Shown = (HashSet<u32>, HashSet<u32>);
+use super::Shown;
 
 /// Whether `font` is a composite font whose codes are two bytes and equal its CIDs.
 pub(crate) fn two_byte(doc: &Document, font: &Dict) -> bool {
     let name = |key: &[u8]| font.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_name().map(<[u8]>::to_vec));
     name(b"Subtype").as_deref() == Some(b"Type0") && matches!(name(b"Encoding").as_deref(), Some(b"Identity-H" | b"Identity-V"))
-}
-
-/// Whether `font` is written in place, not a reference to one, and is a composite font or has a
-/// descriptor. Its text has no font object to be listed under, but other fonts can share its CIDFont or
-/// its embedded program.
-pub(crate) fn placed(font: &Object) -> bool {
-    font.as_dict().is_some_and(|d| d.contains(b"DescendantFonts") || d.contains(b"FontDescriptor"))
 }
 
 /// The CIDFont object of the composite font `font`.
@@ -28,16 +20,15 @@ pub(super) fn cid_font(doc: &Document, font: ObjRef) -> Option<ObjRef> {
     doc.resolve(&kids).as_array()?.first()?.as_ref().map(|cid| super::object_of(doc, cid))
 }
 
-/// Take the codes shown `before` and nowhere `after` out of the lists of the composite fonts. A
-/// CIDFont is judged by all the fonts over it that show text, and left alone when one of them is in
-/// `fields` or has another encoding.
-pub(super) fn prune(
-    doc: &mut Document,
+/// The CIDs shown before and after an apply, of each CIDFont: by all the fonts over it that show text.
+/// `None` for one that is left alone, as one of these fonts is in `fields` or has another encoding.
+/// CID 0, `.notdef`, is in every font and counts as shown.
+pub(super) fn shown(
+    doc: &Document,
     before: &HashMap<ObjRef, HashSet<u32>>,
     after: &HashMap<ObjRef, HashSet<u32>>,
     fields: &HashSet<ObjRef>,
-) -> Result<(), CosError> {
-    // `None` for a CIDFont that is left alone.
+) -> HashMap<ObjRef, Option<Shown>> {
     let mut cid_fonts: HashMap<ObjRef, Option<Shown>> = HashMap::new();
     let nothing = HashSet::new();
     for font in before.keys().chain(fields) {
@@ -52,21 +43,19 @@ pub(super) fn prune(
             _ => *shown = None,
         }
     }
-    super::outlines::prune(doc, before.keys().chain(fields), &cid_fonts)?;
-    for font in before.keys() {
-        let Some(Some((was, is))) = cid_font(doc, *font).and_then(|cid| cid_fonts.get(&cid)) else { continue };
-        let map = doc.get(*font).as_dict().and_then(|d| d.get(b"ToUnicode").cloned());
-        if let Some(map) = map.and_then(|m| super::map_without(doc, &m, 2, was, &was.difference(is).copied().collect())) {
-            let map = doc.add(Object::Stream(Stream::flate(Dict::new(), &map)));
-            doc.update_dict(*font, |f| f.set(b"ToUnicode".to_vec(), Object::Ref(map)))?;
-        }
-    }
+    cid_fonts
+}
+
+/// Take the CIDs that were shown and no longer are out of the lists of the CIDFonts ([`shown`]).
+pub(super) fn prune(doc: &mut Document, cid_fonts: HashMap<ObjRef, Option<Shown>>) -> Result<(), CosError> {
     for (cid, shown) in cid_fonts {
         let Some((was, is)) = shown.filter(|(was, is)| was != is) else { continue };
         let Some(d) = doc.get(cid).as_dict().cloned() else { continue };
-        let widths = d.get(b"W").and_then(|w| doc.resolve(w).as_array().cloned());
-        if let Some(widths) = widths.and_then(|w| widths_of(doc, &w, &was, &is)) {
-            doc.update_dict(cid, |f| f.set(b"W".to_vec(), Object::Array(widths)))?;
+        for (key, each) in [(&b"W"[..], 1), (b"W2", 3)] {
+            let list = d.get(key).and_then(|w| doc.resolve(w).as_array().cloned());
+            if let Some(list) = list.and_then(|w| metrics_of(doc, &w, each, &was, &is)) {
+                doc.update_dict(cid, |f| f.set(key.to_vec(), Object::Array(list)))?;
+            }
         }
         if let Some(gids) = d.get(b"CIDToGIDMap").and_then(|map| gids_of(doc, map, &was, &is)) {
             let gids = doc.add(Object::Stream(Stream::flate(Dict::new(), &gids)));
@@ -86,44 +75,47 @@ pub(super) fn prune(
     Ok(())
 }
 
-/// The `/W` array `widths` with only the CIDs in `is`; `None` when it can't be read, or lists a CID
-/// that wasn't shown: a gap in it would then point the dropped ones out.
-fn widths_of(doc: &Document, widths: &[Object], was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<Object>> {
+/// The `/W` or `/W2` array `list`, with `each` numbers for a CID, with only the CIDs in `is`; `None` when it
+/// can't be read, or lists a CID that wasn't shown: a gap in it would then point the dropped ones out.
+fn metrics_of(doc: &Document, list: &[Object], each: usize, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<Object>> {
     let cid = |o: &Object| doc.resolve(o).as_int().and_then(|n| u32::try_from(n).ok());
+    let number = |o: &Object| doc.resolve(o).as_f64().is_some();
     let (mut out, mut next): (Vec<Object>, Option<u32>) = (Vec::new(), None);
-    let mut keep = |cid: u32, width: &Object| {
-        if !was.contains(&cid) {
+    let mut keep = |cid: u32, metrics: &[Object]| {
+        if !was.contains(&cid) || metrics.len() != each || !metrics.iter().all(number) {
             return None;
         }
         if is.contains(&cid) {
             match out.last_mut() {
-                Some(Object::Array(run)) if next == Some(cid) => run.push(width.clone()),
-                _ => out.extend([Object::Int(i64::from(cid)), Object::Array(vec![width.clone()])]),
+                Some(Object::Array(run)) if next == Some(cid) => run.extend_from_slice(metrics),
+                _ => out.extend([Object::Int(i64::from(cid)), Object::Array(metrics.to_vec())]),
             }
             next = cid.checked_add(1);
         }
         Some(())
     };
-    let mut rest = widths.iter();
-    while let Some(first) = rest.next() {
-        let first = cid(first)?;
-        let second = doc.resolve(rest.next()?);
+    let mut rest = list;
+    while let [first, second, after @ ..] = rest {
+        let (first, second) = (cid(first)?, doc.resolve(second));
         if let Some(run) = second.as_array() {
-            for (cid, width) in (first..).zip(run) {
-                keep(cid, width)?;
+            for (cid, metrics) in (first..).zip(run.chunks(each)) {
+                keep(cid, metrics)?;
             }
+            rest = after;
         } else {
-            let width = rest.next()?;
+            let (metrics, after) = after.split_at_checked(each)?;
             // Ends at the first CID that wasn't shown, so a wide range costs no more than that.
-            for cid in first..=cid(&second)? {
-                keep(cid, width)?;
+            let last = cid(&second).filter(|last| first <= *last)?;
+            for cid in first..=last {
+                keep(cid, metrics)?;
             }
+            rest = after;
         }
     }
-    Some(out)
+    rest.is_empty().then_some(out)
 }
 
-/// The `/CIDToGIDMap` glyphs of only the CIDs in `is`, 0 for the others; `None` as for [`widths_of`].
+/// The `/CIDToGIDMap` glyphs of only the CIDs in `is`, 0 for the others; `None` as for [`metrics_of`].
 fn gids_of(doc: &Document, map: &Object, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
     let Object::Stream(map) = &*doc.resolve(map) else { return None };
     let mut gids = super::undamaged(doc, map)?;
@@ -138,7 +130,7 @@ fn gids_of(doc: &Document, map: &Object, was: &HashSet<u32>, is: &HashSet<u32>) 
     Some(gids)
 }
 
-/// The `/CIDSet` bits with only the CIDs in `is`; `None` as for [`widths_of`].
+/// The `/CIDSet` bits with only the CIDs in `is`; `None` as for [`metrics_of`].
 fn set_of(doc: &Document, set: &Object, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
     let Object::Stream(set) = &*doc.resolve(set) else { return None };
     let mut bits = super::undamaged(doc, set)?;

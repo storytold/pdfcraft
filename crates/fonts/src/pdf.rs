@@ -1846,8 +1846,8 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) ->
 /// A font's ToUnicode CMap `data`, whose codes are `bytes` bytes each (1 or 2), written again
 /// without the codes in `drop`; `None` when it maps none of them, maps a code that isn't in `shown`
 /// to more than spaces (a gap in it would then point the dropped ones out), has more entries than are
-/// read, or builds on another map (`usecmap`) that this one couldn't carry over, so the caller keeps the
-/// map as it is.
+/// read, would be longer than is read ([`MAX_CMAP_BYTES`]), or builds on another map (`usecmap`) that
+/// this one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], bytes: usize, shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
         return None;
@@ -1860,9 +1860,16 @@ pub fn to_unicode_without(data: &[u8], bytes: usize, shown: &HashSet<u32>, drop:
     if !drop.iter().any(|&code| code <= last && map.text(code).is_some()) {
         return None;
     }
-    let kept: Vec<(u32, String)> = (0..=last).filter(|c| !drop.contains(c)).filter_map(|c| map.text(c).map(|t| (c, t.into_owned()))).collect();
-    if kept.iter().any(|(c, text)| !shown.contains(c) && !text.trim().is_empty()) {
-        return None;
+    // Written one by one, the codes of a range with a long text can take far more than the range does.
+    let (mut kept, mut room) = (Vec::new(), MAX_CMAP_BYTES - 1024);
+    for code in (0..=last).filter(|c| !drop.contains(c)) {
+        let Some(text) = map.text(code) else { continue };
+        if !shown.contains(&code) && !text.trim().is_empty() {
+            return None;
+        }
+        // Four digits for each unit, and what stands around them.
+        room = room.checked_sub(text.encode_utf16().count() * 4 + 16)?;
+        kept.push((code, text.into_owned()));
     }
     let digits = bytes * 2;
     let mut cmap = String::from(

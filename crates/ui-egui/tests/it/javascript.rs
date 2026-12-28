@@ -452,6 +452,7 @@ fn document_scripts_and_preferences() {
     h.run_steps(2);
     h.state_mut().open_preferences();
     h.run_steps(2);
+    crate::support::preferences_page(&mut h, "JavaScript");
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Use JavaScript").scroll_to_me();
     h.run_steps(4);
     h.get_by_role_and_label(egui::accesskit::Role::CheckBox, "Use JavaScript").click();

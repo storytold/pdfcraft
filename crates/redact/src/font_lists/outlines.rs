@@ -9,7 +9,8 @@ use std::collections::{HashMap, HashSet};
 use pdfcraft_cos::{CosError, Dict, Document, ObjRef, Object, Stream};
 use pdfcraft_fonts::subset::without_glyphs;
 
-use super::composite::{Shown, cid_font};
+use super::Shown;
+use super::composite::cid_font;
 
 /// Take the glyphs only the removed text showed out of the programs of `fonts`, all the fonts that show
 /// text or that a form field writes with. `cid_fonts` has the CIDs shown of each CIDFont, `None` for
