@@ -55,6 +55,9 @@ Undo/Redo and completed Save As, without reinitializing script globals.
   `readonly` and `display` flow to the form model and saved appearances. Colour input supports
   `T`, `G`, `RGB` and `CMYK`; text cannot be transparent. The existing appearance editor writes
   its canonical RGB representation. Partial changes preserve unrelated fonts and properties.
+- Text fields expose `doNotScroll` as a boolean. Setting it changes the PDF field flag,
+  restricting interactive typing to the visible field when true. The same effective flag
+  is returned as `do_not_scroll` by the `form_fields` automation tool.
 - `buttonGetIcon()` returns a host-minted object for a normal Form XObject icon. `buttonSetIcon`
   accepts only a handle minted in the same context, or null to clear it. It reuses the form and
   its resources, including transparency, instead of rasterizing a signature/background. The

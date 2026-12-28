@@ -45,6 +45,7 @@ pub struct FieldChange {
     pub formatted: bool,
     pub read_only: Option<bool>,
     pub required: Option<bool>,
+    pub do_not_scroll: Option<bool>,
     /// `display.visible` 0, `hidden` 1, `noPrint` 2, `noView` 3.
     pub display: Option<i32>,
     /// Normal push-button caption, applied to every widget of the field.
@@ -257,7 +258,7 @@ pub(crate) fn formatted_in_english(doc: &Document, f: &Field, value: &str, scrip
 }
 
 /// Apply script changes to other fields (values written without re-running their scripts;
-/// read-only, required and visibility as flags; button captions). `except` is the event's own
+/// read-only, required, doNotScroll and visibility as flags; button captions). `except` is the event's own
 /// field, whose value the event sets.
 pub(crate) fn apply_changes(
     doc: &mut Document,
@@ -269,13 +270,17 @@ pub(crate) fn apply_changes(
     if changes.is_empty() {
         return Ok(());
     }
-    // Validate every colour before applying any part of the script's changes.
+    // Validate colours and text-only flags before applying any part of the script's changes.
+    let all = fields(doc);
+    let target = |c: &FieldChange| all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj));
     for c in changes {
+        if c.do_not_scroll.is_some() && target(c).is_some_and(|f| f.kind != FieldKind::Text) {
+            return Err(FormError::Invalid("doNotScroll applies to text fields".into()));
+        }
         for color in [&c.text_color, &c.fill_color, &c.stroke_color].into_iter().flatten() {
             js_color(color)?;
         }
     }
-    let all = fields(doc);
     let mut mk_owners: std::collections::HashMap<ObjRef, Vec<ObjRef>> = std::collections::HashMap::new();
     if changes.iter().any(|c| c.fill_color.is_some() || c.stroke_color.is_some()) {
         for field in &all {
@@ -288,7 +293,7 @@ pub(crate) fn apply_changes(
     }
 
     for c in changes {
-        let Some(f) = all.iter().find(|f| f.name == c.name && c.object.is_none_or(|obj| f.obj == obj)) else { continue };
+        let Some(f) = target(c) else { continue };
         // New items go first, so a value among them is written against them.
         let reread;
         let f = match &c.options {
@@ -324,7 +329,7 @@ pub(crate) fn apply_changes(
             }
         }
         let mut ff = f.flags;
-        for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED)] {
+        for (on, bit) in [(c.read_only, flags::READ_ONLY), (c.required, flags::REQUIRED), (c.do_not_scroll, flags::DO_NOT_SCROLL)] {
             match on {
                 Some(true) => ff |= bit,
                 Some(false) => ff &= !bit,

@@ -319,6 +319,7 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
+    s.do_not_scroll = f.has(pdfcraft_forms::flags::DO_NOT_SCROLL);
     s.display = display(doc, f);
     let look = pdfcraft_forms::look(doc, f);
     s.text_color = Some(std::iter::once("RGB".to_string()).chain(look.text.map(|v| v.to_string())).collect());
@@ -415,6 +416,7 @@ fn changes(
                 formatted: a.value != b.value && formatted.contains(&a.name),
                 read_only: (a.readonly != b.readonly).then_some(a.readonly),
                 required: (a.required != b.required).then_some(a.required),
+                do_not_scroll: (a.do_not_scroll != b.do_not_scroll).then_some(a.do_not_scroll),
                 display: (a.display != b.display).then_some(a.display),
                 rect: (a.rect != b.rect).then(|| a.rect.map(|r| pdfcraft_js::unrotate_rect(r, b.page_crop, b.page_rotation))).flatten(),
                 stroke_color: a.stroke_color.as_deref().filter(|_| a.stroke_color != b.stroke_color).map(<[_]>::to_vec),
@@ -432,6 +434,7 @@ fn changes(
             (c.value.is_some()
                 || c.read_only.is_some()
                 || c.required.is_some()
+                || c.do_not_scroll.is_some()
                 || c.display.is_some()
                 || c.caption.is_some()
                 || c.text_color.is_some()
@@ -496,6 +499,7 @@ impl JsRunner {
                     || state.value != field.value
                     || state.readonly != field.read_only()
                     || state.required != field.has(pdfcraft_forms::flags::REQUIRED)
+                    || state.do_not_scroll != field.has(pdfcraft_forms::flags::DO_NOT_SCROLL)
             };
             if snapshot.iter().zip(fields).any(|(state, field)| stale(state, field)) {
                 for (state, field) in std::sync::Arc::make_mut(snapshot).iter_mut().zip(fields) {
@@ -504,6 +508,7 @@ impl JsRunner {
                         state.value.clone_from(&field.value);
                         state.readonly = field.read_only();
                         state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                        state.do_not_scroll = field.has(pdfcraft_forms::flags::DO_NOT_SCROLL);
                     }
                 }
             }
@@ -528,6 +533,7 @@ impl JsRunner {
                 state.value.clone_from(&field.value);
                 state.readonly = field.read_only();
                 state.required = field.has(pdfcraft_forms::flags::REQUIRED);
+                state.do_not_scroll = field.has(pdfcraft_forms::flags::DO_NOT_SCROLL);
                 state
             })
             .collect();
@@ -1247,6 +1253,20 @@ impl Session {
             answers,
         );
         let discard = o.execution_refused && !o.realm_untouched;
+        let console = target.is_none() && event_name.is_none() && !opening;
+        let result = self
+            .check_console_changes(id, console, &states, &o)
+            .and_then(|()| self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields)));
+        if discard || result.is_err() {
+            self.invalidate_javascript(id);
+        }
+        result
+    }
+
+    fn check_console_changes(&self, id: DocId, console: bool, states: &[pdfcraft_js::FieldState], o: &Outcome) -> Result<(), EditError> {
+        if !console || o.execution_refused {
+            return Ok(());
+        }
         // Console input is the user's, not the document's: only filling a field in is allowed
         // without modify permission; any other change to a field (its flags, look, geometry,
         // items or actions) is a change to the form (Table 22, bit 4).
@@ -1259,6 +1279,7 @@ impl Session {
                 formatted: _,
                 read_only,
                 required,
+                do_not_scroll,
                 display,
                 rect,
                 stroke_color,
@@ -1275,6 +1296,7 @@ impl Session {
             } = c;
             read_only.is_some()
                 || required.is_some()
+                || do_not_scroll.is_some()
                 || display.is_some()
                 || rect.is_some()
                 || stroke_color.is_some()
@@ -1289,21 +1311,15 @@ impl Session {
                 || options.is_some()
                 || !actions.is_empty()
         };
-        let console = target.is_none() && event_name.is_none() && !opening;
         // Without fill-forms permission too, the edit's own check names that refusal.
         let fill_only = {
             let doc = self.get(id).ok_or(EditError::NoDocument)?;
             doc.allows_form_filling() && !doc.allows_modification()
         };
-        let result = if console && !o.execution_refused && fill_only && changes(&states, &o.changed, &o.formatted).iter().any(properties) {
-            Err(EditError::NotPermitted("changes to the document"))
-        } else {
-            self.apply_script_outcome(id, &states, o, opening, may_change_pages(target, &fields))
-        };
-        if discard || result.is_err() {
-            self.invalidate_javascript(id);
+        if fill_only && changes(states, &o.changed, &o.formatted).iter().any(properties) {
+            return Err(EditError::NotPermitted("changes to the document"));
         }
-        result
+        Ok(())
     }
 
     /// Convert the worker snapshot delta and reset requests into permission-checked atomic document edits.
@@ -1904,6 +1920,7 @@ pub struct PendingScript {
     pub id: DocId,
     /// A link action's: a failed one commits nothing.
     link: bool,
+    console: bool,
     generation: u64,
     runtime: Runtime,
     states: std::sync::Arc<Vec<pdfcraft_js::FieldState>>,
@@ -1972,6 +1989,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: false,
+            console: target.is_none(),
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -1998,6 +2016,7 @@ impl Session {
         let pending = PendingScript {
             id,
             link: false,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states: Default::default(),
@@ -2041,6 +2060,7 @@ impl Session {
         Ok(PendingScript {
             id,
             link: true,
+            console: false,
             generation: doc.generation,
             runtime: doc.js_runtime.clone(),
             states,
@@ -2105,7 +2125,9 @@ impl Session {
             self.keep_read_only_link_requests(p.id, &p.states, &mut out);
         }
         let discard = out.execution_refused && !out.realm_untouched;
-        let result = self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages);
+        let result = self
+            .check_console_changes(p.id, p.console, &p.states, &out)
+            .and_then(|()| self.apply_script_outcome(p.id, &p.states, out, false, p.may_change_pages));
         if discard || result.is_err() {
             self.invalidate_javascript(p.id);
         }
@@ -2284,8 +2306,11 @@ mod snapshot_review_tests {
         assert_ne!(initial[0].object_id, initial[1].object_id);
         assert_ne!(initial[0].rect, initial[1].rect);
         fields[0].value = vec!["fresh".into()];
+        fields[0].flags |= pdfcraft_forms::flags::DO_NOT_SCROLL;
         let updated = runner.callback_fields(cos, &fields);
         assert_eq!(updated[0].value, ["fresh"]);
+        assert!(!initial[0].do_not_scroll);
+        assert!(updated[0].do_not_scroll);
         assert_eq!(updated[1].value, initial[1].value);
         assert_eq!(runner.snapshot_fields.len(), 2);
 
