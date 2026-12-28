@@ -5864,7 +5864,8 @@ fn copy_image_of_an_inverted_cmyk_jpeg_has_the_colours_of_the_page() {
     });
     let at = ((page.height - 115) * page.width + 80) as usize * 4;
     let drawn = &page.rgba[at..at + 3];
-    let (_, _, rgba) = doc.page_image_rgba(0, 0).unwrap();
+    let (width, height, rgba) = doc.page_image_rgba(0, 0).unwrap();
+    assert_eq!((width, height, rgba.len()), (16, 8, 16 * 8 * 4));
     assert!(rgba.as_chunks::<4>().0.iter().all(|p| p.iter().zip(drawn).all(|(c, d)| c.abs_diff(*d) <= 1)), "{:?}, not {drawn:?}", &rgba[..4]);
     assert_eq!(doc.page_image_copy_file(0, 0).unwrap(), ("jpg", file));
 }
