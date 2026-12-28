@@ -89,3 +89,25 @@ fn marks_choices_are_kept_between_runs_and_a_bad_record_is_ignored() {
     let bad = harness_restarted(broken);
     assert!(!bad.state().print_draft.marks.on, "an unreadable record leaves marks off");
 }
+
+#[test]
+fn why_marks_do_not_fit_goes_away_when_no_kind_is_ticked() {
+    // The largest page a PDF can have: there is no room around it.
+    let huge = b"%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] >> endobj\n\
+        trailer << /Root 1 0 R /Size 4 >>\n";
+    let mut h = harness();
+    h.state_mut().open_bytes(&egui::Context::default(), "huge.pdf", None, huge.to_vec()).unwrap();
+    h.open();
+    h.settle();
+    h.set("marks", json!(true));
+    h.run_steps(2);
+    assert!(h.has_note("note.marks_fail"), "the section says the marks do not fit");
+    for key in ["mark_trim", "mark_bleed", "mark_registration", "mark_color_bars", "mark_page_info"] {
+        h.set(key, json!(false));
+    }
+    h.run_steps(2);
+    assert!(!h.has_note("note.marks_fail"), "no marks print, so nothing fails to fit");
+}

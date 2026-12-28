@@ -526,7 +526,7 @@ impl Automation {
         marks: Option<&PrinterMarks>,
     ) -> Result<Vec<print::Sheet>> {
         let marked = match marks {
-            Some(m) => Some(self.session.check_printer_marks(id, &settings.pages, m).map_err(failed)?),
+            Some(m) => Some(self.session.check_printer_marks(id, &settings.pages, m).map_err(failed)?.iter().map(|p| p.size).collect::<Vec<_>>()),
             None => None,
         };
         print::layout(marked.as_deref().unwrap_or(sizes), settings).map_err(|e| bad(e.to_string()))

@@ -8,8 +8,8 @@ use craft_ui::patterns::form_dialogs::{PagerUnit, PanePager};
 use craft_ui::primitives::{Priority, TextureState, ThumbRequest, ThumbSource, Thumbnails};
 use craft_ui::runtime::env::Label;
 use egui::{Pos2, Rect, Vec2, pos2, vec2};
-use pdfcraft_engine::DocId;
 use pdfcraft_engine::print::{self, Sheet};
+use pdfcraft_engine::{DocId, MarkedPage};
 
 use super::draft::{Handling, PrintDraft};
 use super::preview_rasters;
@@ -28,8 +28,8 @@ pub(super) struct SheetInput<'a> {
     pub d: &'a PrintDraft,
     /// The document's page sizes.
     pub sizes: &'a [(f64, f64)],
-    /// The page sizes with the room printer's marks add, when marks print; the sheets are laid out on these.
-    pub marked: Option<&'a [(f64, f64)]>,
+    /// The pages with the room printer's marks add, when marks print; the sheets are laid out on these.
+    pub marked: Option<&'a [MarkedPage]>,
     /// The document's page labels.
     pub labels: &'a [String],
     /// What the draft says to print, or why it can't.
@@ -103,16 +103,8 @@ fn shown_sheet(
             if !(dw > 0.0 && dh > 0.0) {
                 return None;
             }
-            // A marked page is the page centred in the room the marks add: the picture covers the page only.
-            let (ox, oy) =
-                marked.and_then(|m| m.get(pl.page)).map_or((0.0, 0.0), |&(mw, mh)| (((mw - dw) / 2.0).max(0.0), ((mh - dh) / 2.0).max(0.0)));
-            let [x0, y0, x1, y1] = {
-                let [a, b, c, e] = pl.clip;
-                [a.max(ox), b.max(oy), c.min(ox + dw), e.min(oy + dh)]
-            };
-            if x1 <= x0 || y1 <= y0 {
-                return None;
-            }
+            let offset = marked.and_then(|m| m.get(pl.page)).map_or((0.0, 0.0), |m| m.offset);
+            let ([x0, y0, x1, y1], uv) = picture_part(pl.clip, (dw, dh), offset)?;
             // The picture's top-left, top-right, bottom-right and bottom-left, turned with the placement.
             let corners = [(x0, y1), (x1, y1), (x1, y0), (x0, y0)].map(|(x, y)| {
                 let (sx, sy) = pl.matrix.apply(x, y);
@@ -120,9 +112,6 @@ fn shown_sheet(
             });
             let mut page = SheetPage::new(corners, (pl.page + 1).to_string());
             if let Some(texture) = states.get(&pl.page).and_then(TextureState::shown) {
-                // Texture y runs down from the page top.
-                let (u0, v0, u1, v1) = (x0 - ox, y0 - oy, x1 - ox, y1 - oy);
-                let uv = Rect::from_min_max(pos2((u0 / dw) as f32, (1.0 - v1 / dh) as f32), pos2((u1 / dw) as f32, (1.0 - v0 / dh) as f32));
                 page = page.picture(texture.id, uv);
             }
             Some(page)
@@ -149,4 +138,36 @@ fn shown_sheet(
         }
     }
     PrintSheet::pages(paper, pages, readout).borders(borders).cuts(cuts).notes(notes)
+}
+
+/// The part of a laid-out page its picture covers, and that part's place in the picture. `clip` is what of the page
+/// prints, on the page as laid out; the picture is of a page of `size` whose bottom-left corner is at `offset` there
+/// (the room printer's marks add is around it). `None` when none of the picture prints.
+fn picture_part(clip: [f64; 4], size: (f64, f64), offset: (f64, f64)) -> Option<([f64; 4], Rect)> {
+    let ((w, h), (ox, oy)) = (size, offset);
+    let [x0, y0, x1, y1] = [clip[0].max(ox), clip[1].max(oy), clip[2].min(ox + w), clip[3].min(oy + h)];
+    if x1 <= x0 || y1 <= y0 {
+        return None;
+    }
+    // Texture y runs down from the page top.
+    let at = |x: f64, y: f64| pos2(((x - ox) / w) as f32, (1.0 - (y - oy) / h) as f32);
+    Some(([x0, y0, x1, y1], Rect::from_min_max(at(x0, y1), at(x1, y0))))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Marks that add room on the right and top only leave the page where it was.
+    #[test]
+    fn the_picture_sits_where_the_page_is_in_the_room_the_marks_add() {
+        let whole = Rect::from_min_max(pos2(0.0, 0.0), pos2(1.0, 1.0));
+        let marked = [0.0, 0.0, 648.0, 828.0];
+        assert_eq!(picture_part(marked, (612.0, 792.0), (0.0, 0.0)), Some(([0.0, 0.0, 612.0, 792.0], whole)));
+        assert_eq!(picture_part(marked, (612.0, 792.0), (36.0, 0.0)), Some(([36.0, 0.0, 648.0, 792.0], whole)));
+        // Half of the page's width prints.
+        let half = Rect::from_min_max(pos2(0.0, 0.0), pos2(0.5, 1.0));
+        assert_eq!(picture_part([0.0, 0.0, 342.0, 828.0], (612.0, 792.0), (36.0, 0.0)), Some(([36.0, 0.0, 342.0, 792.0], half)));
+        assert_eq!(picture_part([0.0, 0.0, 30.0, 828.0], (612.0, 792.0), (36.0, 0.0)), None, "only the room prints");
+    }
 }

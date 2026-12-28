@@ -8,7 +8,7 @@
 
 use craft::print::ui::PrintSection;
 use craft_ui::patterns::form_dialogs::{DialogFields, Param};
-use pdfcraft_engine::{DocId, PrinterMarks};
+use pdfcraft_engine::{DocId, MarkedPage, PrinterMarks};
 
 use super::PdfCraftApp;
 use super::body::{check, choice, lbl, note, row_label};
@@ -37,17 +37,17 @@ pub struct MarkChoices {
     /// The document allows only low-resolution printing, so it always prints as pictures; set each
     /// pass from the document.
     pub document_low_res: bool,
-    /// The page sizes the marks make, kept for the key they were made for.
-    sizes: Option<(SizesKey, MarkedSizes)>,
+    /// The pages the marks make, kept for the key they were made for.
+    pages: Option<(PagesKey, MarkedPages)>,
 }
 
-/// The marked page sizes, or why the marks do not fit.
-type MarkedSizes = Result<Vec<(f64, f64)>, String>;
-type SizesKey = (DocId, u64, Vec<usize>, [bool; 5], u64);
+/// The marked pages, or why the marks do not fit.
+type MarkedPages = Result<Vec<MarkedPage>, String>;
+type PagesKey = (DocId, u64, Vec<usize>, [bool; 5], u64);
 
 impl Default for MarkChoices {
     fn default() -> Self {
-        MarkChoices { on: false, kinds: [true; 5], weight: WEIGHTS[0], document_low_res: false, sizes: None }
+        MarkChoices { on: false, kinds: [true; 5], weight: WEIGHTS[0], document_low_res: false, pages: None }
     }
 }
 
@@ -135,9 +135,11 @@ pub(super) fn section(d: &PrintDraft) -> PrintSection {
     if c.on && why.is_none() && !c.kinds.contains(&true) {
         rows.push(note("note.marks_none", tl!("No kind of mark is ticked, so none print.")));
     }
+    // The answer kept is for the kinds last asked about, so it says nothing once none is ticked.
     if c.on
         && why.is_none()
-        && let Some((_, Err(reason))) = &c.sizes
+        && c.kinds.contains(&true)
+        && let Some((_, Err(reason))) = &c.pages
     {
         rows.push(note("note.marks_fail", reason.clone()));
     }
@@ -193,22 +195,21 @@ impl PdfCraftApp {
         self.print_draft.printer_marks(&name, self.session.today())
     }
 
-    /// The size of every page with the room the marks need on `pages`: the sheets the print copy
-    /// lays out. `None` when no marks print, or when they can't (a page too wide for a PDF), when
+    /// Every page with the room the marks need on `pages`: what the print copy lays out. `None` when no marks print, or when they can't (a page too wide for a PDF), when
     /// the preview lays out the pages as they are. Kept until the document, the pages or the
     /// marks change.
-    pub(super) fn marked_sizes(&mut self, id: DocId, pages: &[usize]) -> Option<Vec<(f64, f64)>> {
+    pub(super) fn marked_pages(&mut self, id: DocId, pages: &[usize]) -> Option<Vec<MarkedPage>> {
         let marks = self.dialog_marks(id)?;
         let generation = self.session.get(id)?.edit_generation();
-        let key: SizesKey = (id, generation, pages.to_vec(), self.print_draft.marks.kinds, marks.line_weight.to_bits());
-        if let Some((held, sizes)) = &self.print_draft.marks.sizes
+        let key: PagesKey = (id, generation, pages.to_vec(), self.print_draft.marks.kinds, marks.line_weight.to_bits());
+        if let Some((held, marked)) = &self.print_draft.marks.pages
             && *held == key
         {
-            return sizes.clone().ok();
+            return marked.clone().ok();
         }
-        let sizes = self.session.check_printer_marks(id, pages, &marks).map_err(|e| e.to_string());
-        self.print_draft.marks.sizes = Some((key, sizes.clone()));
-        sizes.ok()
+        let marked = self.session.check_printer_marks(id, pages, &marks).map_err(|e| e.to_string());
+        self.print_draft.marks.pages = Some((key, marked.clone()));
+        marked.ok()
     }
 
     /// Whether the marks fit on the pages the dialog prints: refused before the Will Print actions

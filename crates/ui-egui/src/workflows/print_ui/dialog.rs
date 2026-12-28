@@ -273,9 +273,10 @@ impl PdfCraftApp {
         let d = &mut self.print_draft;
         let settings_result = d.settings(sizes.len(), &labels);
         // With printer's marks the sheets are laid out on the pages the marks widen.
-        let marked = settings_result.as_ref().ok().and_then(|s| self.marked_sizes(id, &s.pages));
+        let marked = settings_result.as_ref().ok().and_then(|s| self.marked_pages(id, &s.pages));
+        let marked_sizes: Option<Vec<(f64, f64)>> = marked.as_ref().map(|m| m.iter().map(|p| p.size).collect());
         let d = &mut self.print_draft;
-        let laid = settings_result.as_ref().ok().map(|s| print::layout(marked.as_deref().unwrap_or(&sizes), s));
+        let laid = settings_result.as_ref().ok().map(|s| print::layout(marked_sizes.as_deref().unwrap_or(&sizes), s));
         // Creep within its field's range can still be too much for a thick booklet.
         let too_much_creep = d.handling == Handling::Booklet && d.creep > 0.0 && matches!(laid, Some(Err(_)));
         let sheets = laid.and_then(Result::ok).unwrap_or_default();

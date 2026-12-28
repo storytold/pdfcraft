@@ -577,7 +577,7 @@ impl PdfCraftApp {
         let settings = self.print_draft.settings(count, &labels)?;
         let marks = self.dialog_marks(id);
         // The sheets run the way the marked pages do: the marks can turn a page landscape.
-        let sizes = self.marked_sizes(id, &settings.pages).unwrap_or(page_sizes);
+        let sizes = self.marked_pages(id, &settings.pages).map_or(page_sizes, |m| m.iter().map(|p| p.size).collect());
         let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {

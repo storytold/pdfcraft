@@ -85,3 +85,33 @@ fn printer_marks_print_with_form_fields_only() {
     let (with, without) = (inked(s.print_pdf_marked(id, &settings, Some(&marks)).unwrap()), inked(plain));
     assert!(with > without + 100, "trim and bleed marks print: {with} inked pixels, {without} without marks");
 }
+
+/// A trim box off the page's middle needs room on two sides only: the page is found in that room
+/// whichever way it is turned, in displayed points.
+#[test]
+fn the_page_is_found_in_the_room_the_marks_add() {
+    let marks = PrinterMarks { bleed: false, registration: false, color_bars: false, page_info: false, ..marks() };
+    for (unit, rotate) in [(1.0, 0), (1.0, 90), (1.0, 180), (1.0, 270), (2.0, 90)] {
+        let pdf = format!(
+            "%PDF-1.7\n\
+             1 0 obj << /Type /Catalog /Pages 2 0 R >> endobj\n\
+             2 0 obj << /Type /Pages /Kids [3 0 R] /Count 1 >> endobj\n\
+             3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /TrimBox [36 36 612 792] /Rotate {rotate} /UserUnit {unit} >> endobj\n\
+             trailer << /Root 1 0 R /Size 4 >>\n"
+        );
+        let mut s = Session::new();
+        let id = s.open("trim.pdf", None, Arc::new(pdf.into_bytes()), None).unwrap();
+        let page = s.check_printer_marks(id, &[0], &marks).unwrap()[0];
+        let (w, h) = if rotate % 180 == 0 { (612.0 * unit, 792.0 * unit) } else { (792.0 * unit, 612.0 * unit) };
+        let (more_w, more_h) = (page.size.0 - w, page.size.1 - h);
+        assert!(more_w > 1.0 && more_h > 1.0, "the marks widen the page: {page:?}");
+        // The room is above and to the right of the unturned page.
+        let (x, y) = match rotate {
+            90 => (0.0, more_h),
+            180 => (more_w, more_h),
+            270 => (more_w, 0.0),
+            _ => (0.0, 0.0),
+        };
+        assert!((page.offset.0 - x).abs() < 1e-6 && (page.offset.1 - y).abs() < 1e-6, "turned {rotate}, unit {unit}: {page:?}");
+    }
+}
