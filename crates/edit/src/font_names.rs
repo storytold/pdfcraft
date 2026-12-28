@@ -1,4 +1,4 @@
-//! Finding and renaming the resource names a content stream we wrote draws with.
+//! Finding and renaming the fonts a content stream we wrote selects.
 
 use std::borrow::Cow;
 
@@ -6,9 +6,20 @@ fn rest(content: &[u8], from: usize) -> &[u8] {
     content.get(from..).unwrap_or_default()
 }
 
-/// Call `found(start, end)` for every name operand in `content`: `content[start..end]` is the
-/// slash and the name. Names inside strings, hex strings and comments are not operands.
-fn for_each_name(content: &[u8], mut found: impl FnMut(usize, usize)) {
+/// Whether what follows a name is `size Tf`, which makes the name a font. Only the next 64 bytes
+/// are read, so content with many names stays quick to scan.
+fn selects_font(after: &[u8]) -> bool {
+    let after = after.get(..64).unwrap_or(after);
+    let mut tokens = after.split(|b| b.is_ascii_whitespace() || *b == 0).filter(|t| !t.is_empty());
+    let size = tokens.next().is_some_and(|t| t.iter().all(|b| b.is_ascii_digit() || matches!(b, b'.' | b'-' | b'+')));
+    let ends = |b: u8| matches!(b, b'(' | b'<' | b'[' | b'/' | b'%');
+    size && tokens.next().and_then(|t| t.strip_prefix(b"Tf")).is_some_and(|t| t.first().is_none_or(|&b| ends(b)))
+}
+
+/// Call `found(start, end)` for every font `content` selects with `Tf`: `content[start..end]` is
+/// the slash and the name. Names inside strings, hex strings and comments are skipped. The data
+/// of an inline image is not, so `content` must hold none.
+fn for_each_font(content: &[u8], mut found: impl FnMut(usize, usize)) {
     let is_delimiter = |b: u8| b.is_ascii_whitespace() || matches!(b, b'(' | b')' | b'<' | b'>' | b'[' | b']' | b'{' | b'}' | b'/' | b'%' | 0);
     let mut i = 0;
     while let Some(&b) = content.get(i) {
@@ -40,7 +51,9 @@ fn for_each_name(content: &[u8], mut found: impl FnMut(usize, usize)) {
                     .iter()
                     .position(|&c| is_delimiter(c))
                     .map_or(content.len(), |n| i.saturating_add(1).saturating_add(n));
-                found(i, end);
+                if selects_font(rest(content, end)) {
+                    found(i, end);
+                }
                 i = end;
             }
             _ => i = i.saturating_add(1),
@@ -48,17 +61,17 @@ fn for_each_name(content: &[u8], mut found: impl FnMut(usize, usize)) {
     }
 }
 
-/// Whether `content` has `name` (without its slash) as a name operand.
-pub(crate) fn uses_name(content: &[u8], name: &[u8]) -> bool {
+/// Whether `content` selects the font `name` (without its slash).
+pub(crate) fn uses_font(content: &[u8], name: &[u8]) -> bool {
     let mut used = false;
-    for_each_name(content, |start, end| used |= content.get(start.saturating_add(1)..end) == Some(name));
+    for_each_font(content, |start, end| used |= content.get(start.saturating_add(1)..end) == Some(name));
     used
 }
 
-/// `content` with each name operand `from` (without its slash) of `renames` spelled `to`.
-pub(crate) fn rename_names<'a>(content: &'a [u8], renames: &[(&[u8], &[u8])]) -> Cow<'a, [u8]> {
+/// `content` with each font `from` (without its slash) of `renames` selected as `to`.
+pub(crate) fn rename_fonts<'a>(content: &'a [u8], renames: &[(&[u8], &[u8])]) -> Cow<'a, [u8]> {
     let mut spans: Vec<(usize, usize, &[u8])> = Vec::new();
-    for_each_name(content, |start, end| {
+    for_each_font(content, |start, end| {
         let name = content.get(start.saturating_add(1)..end).unwrap_or_default();
         if let Some((_, to)) = renames.iter().find(|(from, _)| *from == name) {
             spans.push((start, end, to));
@@ -84,11 +97,11 @@ mod tests {
     use super::*;
 
     fn renamed(content: &str) -> String {
-        String::from_utf8_lossy(&rename_names(content.as_bytes(), &[(b"PCHelv", b"PCHelv_1")])).into_owned()
+        String::from_utf8_lossy(&rename_fonts(content.as_bytes(), &[(b"PCHelv", b"PCHelv_1")])).into_owned()
     }
 
     #[test]
-    fn only_name_operands_are_renamed() {
+    fn only_selected_fonts_are_renamed() {
         assert_eq!(renamed("BT /PCHelv 9 Tf ET"), "BT /PCHelv_1 9 Tf ET");
         assert_eq!(renamed("(a /PCHelv b) Tj /PCHelv 1 Tf"), "(a /PCHelv b) Tj /PCHelv_1 1 Tf");
         assert_eq!(renamed("(a \\) /PCHelv (b)) /PCHelv 1 Tf"), "(a \\) /PCHelv (b)) /PCHelv_1 1 Tf");
@@ -96,19 +109,28 @@ mod tests {
         assert_eq!(renamed("% /PCHelv\n/PCHelv 1 Tf"), "% /PCHelv\n/PCHelv_1 1 Tf");
         assert_eq!(renamed("<2F50> /PCHelv 1 Tf"), "<2F50> /PCHelv_1 1 Tf");
         assert_eq!(renamed("/PCHelvetica 1 Tf"), "/PCHelvetica 1 Tf");
+        assert_eq!(renamed("/PCHelv -9.5 Tf(a) Tj"), "/PCHelv_1 -9.5 Tf(a) Tj");
+    }
+
+    #[test]
+    fn a_name_from_another_resource_list_is_kept() {
+        for content in ["q /PCHelv Do Q", "/PCHelv gs 9 Tf", "/PCHelv 9 Tfx", "/Span /PCHelv BDC", "/PCHelv", "/PCHelv 9"] {
+            assert_eq!(renamed(content), content);
+            assert!(!uses_font(content.as_bytes(), b"PCHelv"), "{content}");
+        }
     }
 
     #[test]
     fn a_dictionary_is_not_a_hex_string() {
         assert_eq!(renamed("<< /K (a>b) >> BDC /PCHelv 1 Tf"), "<< /K (a>b) >> BDC /PCHelv_1 1 Tf");
-        assert!(uses_name(b"<</Font /PCHelv>>", b"PCHelv"));
+        assert!(uses_font(b"<</K 1>> BDC /PCHelv 1 Tf", b"PCHelv"));
     }
 
     #[test]
     fn broken_content_does_not_panic_or_hang() {
         for content in ["(unterminated /PCHelv", "<2F50", "%", "(\\", "/", "<<", ""] {
-            let _ = rename_names(content.as_bytes(), &[(b"PCHelv", b"x")]);
-            let _ = uses_name(content.as_bytes(), b"PCHelv");
+            let _ = rename_fonts(content.as_bytes(), &[(b"PCHelv", b"x")]);
+            let _ = uses_font(content.as_bytes(), b"PCHelv");
         }
     }
 }

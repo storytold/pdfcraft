@@ -51,7 +51,7 @@ pub(crate) fn add_named_faces(doc: &mut Document, page: &pdfcraft_model::Page, c
     let mut renames: Vec<(&[u8], String)> = Vec::new();
     let mut missing: Vec<(Vec<u8>, &str)> = Vec::new();
     for (preferred, base) in STANDARD_FACES {
-        if !crate::font_names::uses_name(content, preferred.as_bytes()) {
+        if !crate::font_names::uses_font(content, preferred.as_bytes()) {
             continue;
         }
         let name = free_font_name(doc, &fonts, preferred, base);
@@ -66,7 +66,7 @@ pub(crate) fn add_named_faces(doc: &mut Document, page: &pdfcraft_model::Page, c
         add_page_resources(doc, page, None, &missing)?;
     }
     let renames: Vec<(&[u8], &[u8])> = renames.iter().map(|(from, to)| (*from, to.as_bytes())).collect();
-    Ok(crate::font_names::rename_names(content, &renames).into_owned())
+    Ok(crate::font_names::rename_fonts(content, &renames).into_owned())
 }
 
 /// The fonts a page draws with: its own resources' or the ones it inherits.
@@ -605,10 +605,10 @@ pub(crate) fn first_wrapper(doc: &Document, list: &[Object]) -> Option<usize> {
     list.iter().position(|o| stream_tag(doc, o).as_deref() == Some("Wrap"))
 }
 
-/// Draw `content` on top of a page (0-based) as permanent page content. A standard face it names
-/// (`/PCHelv`, `/PCTimes`, `/PCCour`) is added to the page, under another name where the page
-/// already uses that one for a font of its own. Names are found as a content stream's tokens
-/// (not inside inline images). The stream is tagged `tag` (not a mark kind, so Remove never
+/// Draw `content` on top of a page (0-based) as permanent page content. A standard face it selects
+/// with `Tf` (`/PCHelv`, `/PCTimes`, `/PCCour`) is added to the page, under another name where the
+/// page already uses that one for a font of its own. `content` must not hold an inline image
+/// (`BI … EI`): its data would be read as content when the fonts are looked for. The stream is tagged `tag` (not a mark kind, so Remove never
 /// takes it away); the original content is wrapped in q/Q first. Used for applied redaction boxes.
 /// Returns the new content stream.
 pub fn stamp(doc: &mut Document, page: usize, tag: &str, content: Vec<u8>) -> Result<ObjRef, EditError> {
