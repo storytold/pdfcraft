@@ -222,6 +222,9 @@ pub(crate) struct Scope<'a> {
     last_name: usize,
     /// What text without a usable font is measured by, made once for all the forms walked.
     fallback: Rc<Metrics>,
+    /// The lists of the resources objects that forms have as their own, made once for all the forms with
+    /// the same one: the walk adds objects and leaves those that are there as they are.
+    lists: HashMap<ObjRef, Rc<Lists>>,
     depth: usize,
     /// Form entries and decoded bytes left for this page, its content streams already charged:
     /// shared forms drawn from other shared forms would otherwise multiply the work with every
@@ -256,6 +259,7 @@ impl<'a> Scope<'a> {
             gs_fonts: HashMap::new(),
             last_name: 0,
             fallback: Rc::new(Metrics::fallback()),
+            lists: HashMap::new(),
             depth: 0,
             budget,
         }
@@ -1489,9 +1493,11 @@ fn xobject(doc: &mut Document, scope: &mut Scope<'_>, op: &Op, from: &Caller<'_>
                 Ok(d) => d,
                 Err(leave_or_drop) => return leave_or_drop,
             };
-            let own = s.dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned());
-            let (res, lists_inside) = match &own {
-                Some(own) => (own, Rc::new(Lists::of(doc, own))),
+            let own = s.dict.get(b"Resources").map(|r| (r.as_ref(), doc.resolve(r)));
+            let own = own.as_ref().and_then(|(at, own)| Some((*at, own.as_dict()?)));
+            let (res, lists_inside) = match own {
+                Some((Some(at), own)) => (own, scope.lists.entry(at).or_insert_with(|| Rc::new(Lists::of(doc, own))).clone()),
+                Some((None, own)) => (own, Rc::new(Lists::of(doc, own))),
                 None => (resources, lists.clone()),
             };
             let saved_fonts = std::mem::take(&mut scope.fonts);
