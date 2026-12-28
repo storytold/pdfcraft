@@ -288,10 +288,10 @@ impl Walker<'_> {
                 if let Some(r) = r {
                     self.seen.insert(r);
                 }
-                let fm = s.dict.get(b"Matrix").map(|o| self.doc.resolve(o));
-                let fm = fm.as_ref().and_then(|o| o.as_array()).and_then(|a| Matrix::from_operands(a)).unwrap_or_default();
-                let own = s.dict.get(b"Resources").map(|o| self.doc.resolve(o));
-                let res = own.as_ref().and_then(|o| o.as_dict()).unwrap_or(resources);
+                let fm = s.dict.get(b"Matrix").map(|o| see(self.doc, o));
+                let fm = fm.as_deref().and_then(|o| o.as_array()).and_then(|a| Matrix::from_operands(a)).unwrap_or_default();
+                let own = s.dict.get(b"Resources").map(|o| see(self.doc, o));
+                let res = own.as_deref().and_then(|o| o.as_dict()).unwrap_or(resources);
                 self.contents(&o, res, fm.then(&m), depth + 1);
                 if let Some(r) = r {
                     self.seen.remove(&r);

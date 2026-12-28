@@ -36,13 +36,13 @@ pub const MAX_DXF_SEGMENTS: usize = 1_000_000;
 
 /// Most points one export writes: polyline vertices (chords included), centres and control
 /// points, with one more for each entity. The cost is mostly per entity, so the peak depends on
-/// the drawing and the format. Measured at the cap, as peak working set of a test build on
-/// Windows with the path above included: 500,000 arcs 1,318 MiB (R13, R2000, R2018), 333,300
-/// two-point lines 930 MiB (R2000, R14, R2018), 1,206 MiB (R12) and 1,988 MiB (R13, which
-/// writes the most per entity). So the peak at the cap is not under 1 GiB: a cap that held R13
-/// under it would be about 450,000 points, which refuses a page of about 150,000 separate
-/// lines, and a page that dense is a realistic CAD drawing, so the cap stays and a caller that
-/// has less memory lowers it in [`DxfLimits`].
+/// the drawing and the format. Measured at the cap, as peak working set of the whole process in
+/// an unoptimized test build on Windows, with the path above included: 500,000 arcs 1,318 MiB
+/// (R13, R2000, R2018), 333,300 two-point lines 930 MiB (R2000, R14, R2018), 1,206 MiB (R12) and
+/// 1,988 MiB (R13, the largest of the formats measured; R2004 to R2013 were not). So the peak at
+/// the cap is not under 1 GiB: a cap that held R13 under it would be about 450,000 points, which
+/// refuses a page of about 150,000 separate lines, and a dense CAD page can have that many, so
+/// the cap stays and a caller that has less memory lowers it in [`DxfLimits`].
 pub const MAX_DXF_POINTS: usize = 1_000_000;
 
 /// What one export may read and write.
