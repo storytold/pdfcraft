@@ -48,6 +48,10 @@ pub struct FieldState {
     pub default: Vec<String>,
     /// False when a PDF default stream was not decoded; reset must preserve the live value.
     pub default_known: bool,
+    /// Index in options for each button widget, absent for missing or ambiguous on states.
+    pub button_widgets: std::sync::Arc<[Option<usize>]>,
+    /// Current default as an option index, resolving a PDF export alias where present.
+    pub button_default: Option<usize>,
     pub readonly: bool,
     pub required: bool,
     pub display: i32,
@@ -92,6 +96,8 @@ impl FieldState {
             value,
             default: Vec::new(),
             default_known: true,
+            button_widgets: Default::default(),
+            button_default: None,
             readonly: false,
             required: false,
             display: DISPLAY_VISIBLE,

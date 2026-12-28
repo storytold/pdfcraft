@@ -16447,6 +16447,9 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
     assert_eq!(s.optimize_job(id, &optimize::Settings::default(), &[]).map(|_| ()), refused);
 
+    let id = s.open("buttons.pdf", None, encrypt(script_button_defaults(), -1 ^ 0b1000), None).unwrap();
+    assert_eq!(s.run_javascript(id, "getField('ok').defaultIsChecked(0);", None).map(|_| ()), refused);
+
     let id = s.open("tagged.pdf", None, encrypt(tagged_headings_fixture(), -1 ^ 0b1_0000), None).unwrap();
     assert_eq!(s.apply(id, Edit::BookmarksFromStructure), Err(EditError::NotPermitted("copying text and images")));
     assert!(s.get(id).unwrap().info.outline.is_empty());
@@ -17473,6 +17476,59 @@ fn native_reset_selector_count_is_bounded() {
     assert!(s.finish_javascript(pending, out).unwrap_err().to_string().contains("reset work limit"));
     assert_eq!(s.get(id).unwrap().generation, generation);
     assert_eq!(s.save_bytes(id).unwrap(), before);
+}
+
+// Original form for these tests. The middle radio widget has no on appearance.
+fn script_button_defaults() -> Vec<u8> {
+    pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 8 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Annots [5 0 R 6 0 R 7 0 R 8 0 R] >>".into(),
+        "<< /FT /Btn /Ff 32768 /T (colour) /Kids [5 0 R 6 0 R 7 0 R] /V /Red /DV /Red >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 50 40 70] /AS /Red /AP << /N << /Red 9 0 R /Off 9 0 R >> >> >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [50 50 70 70] /AS /Off >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [80 50 100 70] /AS /Off /AP << /N << /Blue 9 0 R /Off 9 0 R >> >> >>".into(),
+        "<< /Subtype /Widget /FT /Btn /T (ok) /Rect [20 90 40 110] /AS /Off /AP << /N << /Yes 9 0 R /Off 9 0 R >> >> >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 20 20] /Length 0 >>\nstream\nendstream".into(),
+    ])
+}
+
+#[test]
+fn javascript_button_default_changes_reset_without_selecting_the_widget() {
+    let mut s = Session::new();
+    let id = s.open("buttons.pdf", None, Arc::new(script_button_defaults()), None).unwrap();
+    let change = "var f=getField('colour'); console.println(f.defaultIsChecked(2)); f.defaultIsChecked(0,false);";
+    let out = s.run_javascript(id, change, None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    assert_eq!(out.console, ["true"]);
+    let f = &s.get(id).unwrap().form[0];
+    assert_eq!(f.default, ["Blue"]);
+    assert_eq!(f.value, ["Red"]);
+    s.undo(id).unwrap();
+    assert_eq!(s.get(id).unwrap().form[0].default, ["Red"]);
+    s.run_javascript(id, change, None).unwrap();
+    let bytes = s.save_bytes(id).unwrap();
+    let id = s.open("saved.pdf", None, bytes, None).unwrap();
+    let out = s.run_javascript(id, "getField('ok').defaultIsChecked(0); resetForm();", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    let form = &s.get(id).unwrap().form;
+    assert!(form[0].widget_on(2));
+    assert!(form[1].widget_on(0));
+    let out = s.run_javascript(id, "getField('colour').defaultIsChecked(2,false); resetForm(['colour']);", None).unwrap();
+    assert!(out.error.is_none(), "{out:?}");
+    let f = &s.get(id).unwrap().form[0];
+    assert!(f.default.is_empty() && !f.widget_on(2));
+}
+
+#[test]
+fn javascript_button_default_refuses_ambiguous_widget_indices() {
+    let mut s = Session::new();
+    let id = s.open("buttons.pdf", None, Arc::new(script_button_defaults()), None).unwrap();
+    for index in ["1", "-1", "2.5", "3", "NaN"] {
+        let out = s.run_javascript(id, &format!("getField('colour').defaultIsChecked({index});"), None).unwrap();
+        assert!(out.error.is_some(), "{index}");
+        assert_eq!(s.get(id).unwrap().form[0].default, ["Red"]);
+    }
 }
 
 /// An unread default is preserved by both reset paths; explicit script assignments still win.
