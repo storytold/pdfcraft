@@ -114,20 +114,24 @@ fn a_page_combined_inserted_or_replacing_another_leaves_them_too() {
     assert_eq!(listed(&replace(doc_shared("/Annots [17 0 R]", &[note]))), ["F1", "F2", "G1", "P1"], "a comment on the page");
 }
 
-/// An image that only a comment's appearance, a pattern or a soft mask of the page draws comes along with
-/// it. One that only the other page draws doesn't.
+/// The page draws `/ImA` itself. `/ImB` comes along when a comment's appearance, a pattern or a soft mask of
+/// the page draws it, and doesn't when only the other page does.
 #[test]
 fn an_inserted_page_brings_the_images_its_comments_patterns_and_masks_draw() {
     use pdfcraft_cos::ObjRef;
     let object = |n| ObjRef::new(n, 0);
     let stamp = "<< /Type /Annot /Subtype /Stamp /Rect [0 0 9 9] /AP << /N 18 0 R >> >>".to_string();
     let form = "<< /Subtype /Form /BBox [0 0 9 9] /Length 0 >>\nstream\n\nendstream".to_string();
-    for (what, stream, images) in [("appearance", 18, &["ImB"][..]), ("pattern", 10, &["ImB"]), ("mask", 14, &["ImB"]), ("other page", 6, &[])] {
+    for (what, drawn_in, images) in
+        [("appearance", 18, &["ImA", "ImB"][..]), ("pattern", 10, &["ImA", "ImB"]), ("mask", 14, &["ImA", "ImB"]), ("other page", 6, &["ImA"])]
+    {
         let mut src = doc_shared("/Annots [17 0 R]", &[stamp.clone(), form.clone(), image(1, 1, 1), image(1, 1, 1)]);
         let both = [(b"ImA".to_vec(), Object::Ref(object(19))), (b"ImB".to_vec(), Object::Ref(object(20)))];
         src.update_dict(object(7), |res| res.set(b"XObject".to_vec(), Object::Dict(both.into_iter().collect()))).unwrap();
-        let dict = src.get(object(stream)).as_dict().cloned().unwrap();
-        src.set(object(stream), Object::Stream(pdfcraft_cos::Stream::from_raw(dict, b"/ImB Do".to_vec())));
+        for (stream, text) in [(5, "/ImA Do /G1 gs /Pattern cs /P1 scn 0 0 9 9 re f"), (drawn_in, "/ImB Do")] {
+            let dict = src.get(object(stream)).as_dict().cloned().unwrap();
+            src.set(object(stream), Object::Stream(pdfcraft_cos::Stream::from_raw(dict, text.into())));
+        }
         let mut into = doc_images();
         crate::insert_file_pages(&mut into, &src, "from", &[0], 0, crate::FieldConflicts::Rename).unwrap();
         assert_eq!(category(&into, 0, b"XObject"), images, "drawn by the {what}");
