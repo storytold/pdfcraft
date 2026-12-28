@@ -1044,11 +1044,17 @@ fn edit_value_is_the_text_the_field_shows() {
             list("first", "1", vec![items(&[("save", "1")], &["1", "2"]), items(&[], &["One", "Two"])]),
             list("other", "Mars", vec![items(&[], &["Canada"]), items(&[("save", "1")], &["CA"])]),
             list("size", "M", vec![items(&[], &["S", "M"])]),
+            list("hidden", "FR", vec![items(&[("presence", "hidden")], &["CA", "FR"]), items(&[], &["Canada", "France"])]),
+            list("unmarked", "FR", vec![items(&[], &["Canada", "France"]), items(&[], &["CA", "FR"])]),
+            list("several", "CA\nMars\nFR", vec![items(&[], &["Canada", "France"]), items(&[("save", "1")], &["CA", "FR"])]),
             list("empty", "", vec![]),
         ],
         ..Default::default()
     };
-    for (field, want) in [("country", "France"), ("first", "One"), ("other", "Mars"), ("size", "M"), ("empty", "")] {
+    let shown = [("country", "France"), ("first", "One"), ("other", "Mars"), ("size", "M"), ("empty", "")];
+    // A hidden list holds what the entries save too; a second list with no mark does not. Several picks are one per line.
+    let marked = [("hidden", "France"), ("unmarked", "FR"), ("several", "Canada\nMars\nFrance")];
+    for (field, want) in shown.into_iter().chain(marked) {
         assert_eq!(eval_on(&root, "this.editValue", field), want, "{field}");
     }
     assert_eq!(eval_on(&root, "'Chosen: ' + this.editValue", "country"), "Chosen: France");

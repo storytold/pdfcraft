@@ -448,16 +448,17 @@ pub(crate) fn list_entries(h: &XHost, node: usize, list: usize) -> Vec<(String, 
 }
 
 /// `editValue`: the value as the field shows it for typing: for a choice list the text of the entry whose saved value it
-/// is, else the value itself.
+/// is, one line per value picked, else the value itself.
 pub(crate) fn edit_value(h: &XHost, node: usize) -> String {
     let value = h.nodes.get(node).map(|n| n.value.clone()).unwrap_or_default();
-    // The list marked `save="1"` holds what the entries save, else the second of two; one list alone shows what it saves.
-    let marked =
-        template_children(h, node, "").iter().filter(|p| p.tag == "items").position(|p| p.attrs.iter().any(|(k, v)| k == "save" && v == "1"));
-    let Some(saved) = marked.or_else(|| (list_count(h, node) >= 2).then_some(1)) else { return value };
-    let at = list_entries(h, node, saved).into_iter().position(|(_, t)| t == value);
-    let shown = at.and_then(|at| list_entries(h, node, usize::from(saved == 0)).into_iter().nth(at));
-    shown.map_or(value, |(_, text)| text)
+    // Which list is shown and which is saved, as the parser of the drawn field picks them (`parse_items` in pdfcraft-xfa).
+    let is_saved = |p: &XfaProp| p.attrs.iter().any(|(k, v)| (k == "save" && v == "1") || (k == "presence" && v == "hidden"));
+    let marks: Vec<bool> = template_children(h, node, "").iter().filter(|p| p.tag == "items").map(is_saved).collect();
+    let shown = marks.iter().position(|saved| !saved).unwrap_or(0);
+    let Some(saved) = marks.iter().enumerate().position(|(i, saved)| *saved && i != shown) else { return value };
+    let (shown, saved) = (list_entries(h, node, shown), list_entries(h, node, saved));
+    let label = |one: &str| saved.iter().position(|(_, t)| t == one).and_then(|at| shown.get(at)).map(|(_, text)| text.clone());
+    value.split('\n').map(|one| label(one).unwrap_or_else(|| one.to_string())).collect::<Vec<_>>().join("\n")
 }
 
 /// How many `<items>` lists the field has: the list state's, else the template's.
