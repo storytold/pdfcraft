@@ -199,14 +199,22 @@ impl Default for Font {
 }
 
 impl Font {
-    /// This font with the properties `spec` sets in place of its own; those `spec` leaves
-    /// `None` are inherited.
+    /// A named PostScript variant can supply a style that the template omits.
+    /// Only match whole suffixes, so a word in the family name cannot change the style.
+    /// Explicit weight and posture win, and unspecified properties still inherit.
     pub fn apply(&self, spec: &FontSpec) -> Font {
+        let suffix = spec.typeface.as_deref().and_then(|name| name.rsplit_once('-')).map(|(_, style)| style);
+        let (bold, italic) = match suffix.map(|s| s.strip_suffix("MT").unwrap_or(s)) {
+            Some("Bold") => (true, false),
+            Some("Italic" | "Oblique") => (false, true),
+            Some("BoldItalic" | "BoldOblique") => (true, true),
+            _ => (false, false),
+        };
         Font {
             typeface: spec.typeface.clone().unwrap_or_else(|| self.typeface.clone()),
             size: spec.size.unwrap_or(self.size),
-            bold: spec.bold.unwrap_or(self.bold),
-            italic: spec.italic.unwrap_or(self.italic),
+            bold: spec.bold.unwrap_or(bold || self.bold),
+            italic: spec.italic.unwrap_or(italic || self.italic),
             underline: spec.underline.unwrap_or(self.underline),
             color: spec.color.unwrap_or(self.color),
             h_scale: spec.h_scale.unwrap_or(self.h_scale),
@@ -695,10 +703,15 @@ pub struct Field {
     /// only on a date-time field: other fields show a time as it is; a time field without a usable
     /// one shows in its edit picture, as scripts read it too).
     pub display_picture: Option<String>,
-    /// Its bind shares one data node among every field that names it: `match="global"`, or an
-    /// explicit data reference (`ref`). On a page area, such a field shows the same value on each
-    /// page made from it (XFA 3.3, "Page Background").
+    /// Its bind is `match="global"` or has an explicit data reference (`ref`): the copies of the
+    /// field that have its data path share one data node. The reference is not resolved. On a
+    /// page area, such a field shows the same value on each page made from it (XFA 3.3, "Page
+    /// Background").
     pub data_shared: bool,
+    /// The text of an explicit data reference (`<bind ref="…"/>`), trimmed; `None` for a bind
+    /// without one (`match="global"` alone). Two fields share a node only when their binds name
+    /// the same one. The reference is kept as written, not resolved.
+    pub data_ref: Option<String>,
     /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
     /// (XFA 3.3 p. 194).
     pub data_unbound: bool,

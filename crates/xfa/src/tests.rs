@@ -76,6 +76,30 @@ fn bare_template_measurements_lay_out_as_inches() {
     assert!((fill_rect.w - 216.0).abs() < 0.01 && (fill_rect.h - expected_h).abs() < 0.01, "draw size: {fill_rect:?}");
 }
 
+#[test]
+fn named_typeface_styles_measure_and_draw_like_explicit_styles() {
+    let face = |name: &str, attrs: &str| {
+        let body = format!(r#"<draw w="3in" h="1in"><font typeface="{name}" {attrs}/><value><text>Invoice</text></value></draw>"#);
+        let form = layout_xml(&one_area_form("", &body)).unwrap();
+        form.pages[0]
+            .items
+            .iter()
+            .find_map(|item| match item {
+                Item::Text(span) => Some(span.face.clone()),
+                _ => None,
+            })
+            .unwrap()
+    };
+    let normal = face("Arial", "");
+    let bold = face("Arial-BoldMT", "");
+    assert!(bold.width("iiii") > normal.width("iiii"));
+    assert_eq!(bold, face("Arial", r#"weight="bold""#));
+    assert_eq!(face("TimesNewRomanPS-BoldItalicMT", ""), face("Times New Roman", r#"weight="bold" posture="italic""#));
+    assert_eq!(face("Helvetica-BoldOblique", r#"weight="normal""#), face("Helvetica", r#"posture="italic""#));
+    assert_eq!(face("Arial-BoldItalicMT", r#"weight="normal" posture="normal""#), normal);
+    assert_eq!(face("Example-Boldness", ""), normal);
+}
+
 /// Template `<font size="1"/>` is a 1-inch (72 pt) font per XFA 3.3 §Measurements Example 2.5,
 /// while rich-text XHTML/CSS `style="font-size:12"` keeps treating a bare number as 12 pt.
 #[test]
@@ -9506,6 +9530,51 @@ fn som_paths_several_objects_share_are_told() {
     for (som, &n) in &owners {
         assert_eq!(shared(som), n > 1, "{som}: {n} owner(s)");
     }
+}
+
+/// A field binds to a data node it shares with others by `match="global"` or an explicit
+/// reference, on a master page or in the form's own content; other fields, and objects that
+/// aren't fields, don't (#5485).
+#[test]
+fn binds_shared_data_tells_global_and_referenced_fields_from_the_rest() {
+    let xml = r#"<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="master"><contentArea w="540pt" h="648pt"/><medium short="612pt" long="792pt"/>
+  <field name="client"><ui><textEdit/></ui><bind match="global"/></field>
+  <field name="stamp"><ui><textEdit/></ui></field>
+  <subform name="box"><field name="office"><ui><textEdit/></ui><bind ref="$record.office"/></field></subform>
+ </pageArea></pageSet>
+ <subform name="page1"><field name="client"><ui><textEdit/></ui><bind match="global"/></field><field name="note"><ui><textEdit/></ui></field></subform>
+</subform></template>"#;
+    let (tpl, _) = parse(xml).unwrap();
+    assert!(has_shared_bindings(&tpl));
+    let unshared = xml.replace(r#"<bind match="global"/>"#, "").replace(r#"<bind ref="$record.office"/>"#, "");
+    assert!(!has_shared_bindings(&parse(&unshared).unwrap().0));
+    for (som, shared) in [
+        ("master[0].client[0]", true),
+        ("master[2].client[0]", true),
+        ("master[1].box[0].office[0]", true),
+        ("master[1].stamp[0]", false),
+        ("master[1].box[0]", false),
+        ("master[1]", false),
+        ("form[0].page1[0].client[0]", true),
+        ("form[0].page1[0].note[0]", false),
+        ("form[0].page1[0]", false),
+        ("form[0].page1[0].missing[0]", false),
+        ("elsewhere[0].client[0]", false),
+    ] {
+        assert_eq!(binds_shared_data(&tpl, som), shared, "{som}");
+    }
+    // What a shared bind names: its reference as written, trimmed, never resolved; a global bind
+    // without one names none.
+    assert_eq!(shared_bind(&tpl, "master[1].box[0].office[0]"), Some(Some("$record.office".to_string())));
+    assert_eq!(shared_bind(&tpl, "master[1].client[0]"), Some(None));
+    assert_eq!(shared_bind(&tpl, "master[1].stamp[0]"), None);
+    let padded = xml.replace(r#"ref="$record.office""#, r#"ref="  $record.other ""#);
+    assert_eq!(shared_bind(&parse(&padded).unwrap().0, "master[0].box[0].office[0]"), Some(Some("$record.other".to_string())));
+    // The copies of a master page's global field bind to one node; a page-local one doesn't.
+    assert_eq!(data_path(&tpl, "master[0].client[0]"), data_path(&tpl, "master[2].client[0]"));
+    assert_ne!(data_path(&tpl, "master[0].stamp[0]"), data_path(&tpl, "master[2].stamp[0]"));
 }
 
 /// A line draw without a width is vertical; one without a height is horizontal,
