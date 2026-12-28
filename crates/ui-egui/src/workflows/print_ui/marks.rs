@@ -221,9 +221,10 @@ impl PdfCraftApp {
         self.print_draft.marks.pages = None;
     }
 
-    /// Whether the marks fit on the pages the dialog prints, from the answer the preview keeps. A
-    /// misfit is refused before the Will Print actions can change the document. Settings that name
-    /// no job are left to the print itself to say.
+    /// Refuse a print whose marks can't fit the pages as they are now, from the answer the preview
+    /// keeps. Settings that name no job are left to the print itself to say. Run before the Will
+    /// Print action, so an obvious misfit changes nothing; a page the action would have removed is
+    /// refused too, as what the action does can't be known before it runs and can't be undone.
     pub(super) fn check_marks_before_print(&mut self, id: DocId) -> Result<(), String> {
         let Some(doc) = self.session.get(id) else { return Ok(()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
@@ -237,3 +238,12 @@ impl PdfCraftApp {
         }
     }
 }
+
+/// `reason` a print was refused, with a word that the document's own print action has already run
+/// (and what it changed stays) when `action_ran`: the refusal came after it, on the pages it left.
+pub(super) fn refused_after_action(reason: String, action_ran: bool) -> String {
+    if action_ran { format!("{reason} {}", tl!("The document's own print action has already run, and what it changed stays.")) } else { reason }
+}
+
+#[cfg(test)]
+mod policy_tests;

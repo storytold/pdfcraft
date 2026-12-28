@@ -489,7 +489,12 @@ impl Automation {
         } else {
             Default::default()
         };
-        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(failed)?;
+        // Marks were checked before the action ran; this is the check on the pages it left.
+        let ran = marks.is_some() && allows;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| {
+            let after = if ran { " The document's own print action has already run, and what it changed stays." } else { "" };
+            failed(format!("{e}{after}"))
+        })?;
         let mut out = json!({ "sheets": sheets, "pages": settings.pages.len(), "bytes": bytes.len() });
         if let Some(c) = settings.raster.as_ref().and_then(|r| r.colour.as_ref()) {
             out["color_management"] =

@@ -146,3 +146,44 @@ fn why_marks_do_not_fit_goes_away_while_the_page_range_is_invalid() {
     h.run_steps(3);
     assert!(!h.has_note("note.marks_fail"), "the reason was for pages no longer asked for");
 }
+
+/// A form whose Will Print action writes "ran" in its `log` field, with a page the marks fit and
+/// the largest page a PDF can have after it.
+const WITH_ACTION: &[u8] = b"%PDF-1.7\n\
+    1 0 obj << /Type /Catalog /Pages 2 0 R /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj\n\
+    2 0 obj << /Type /Pages /Kids [3 0 R 7 0 R] /Count 2 >> endobj\n\
+    3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >> endobj\n\
+    4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj\n\
+    5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n\
+    6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value = 'ran';) >> endobj\n\
+    7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] >> endobj\n\
+    trailer << /Root 1 0 R /Size 8 >>\n";
+
+/// What the `log` field holds.
+fn log(h: &crate::print::Rig) -> String {
+    let (_, id) = h.state().active_ids().expect("a document");
+    h.state().session.get(id).unwrap().form.iter().find(|f| f.name == "log").map(|f| f.value.join(",")).unwrap_or_default()
+}
+
+/// A page the marks can't fit stops the print before the Will Print action runs, with nothing
+/// changed. A page that action might have dropped doesn't change that: what it does is not known
+/// until it has run, and it can't be undone.
+#[test]
+fn marks_that_cannot_fit_stop_the_print_before_the_will_print_action() {
+    let mut h = harness();
+    h.state_mut().open_bytes(&egui::Context::default(), "action.pdf", None, WITH_ACTION.to_vec()).unwrap();
+    h.open();
+    h.settle();
+    h.set("marks", json!(true));
+    let (_, id) = h.state().active_ids().unwrap();
+    let generation = h.state().session.get(id).unwrap().edit_generation();
+    let refused = h.state_mut().print_now(&egui::Context::default());
+    assert!(refused.is_err(), "the second page has no room for marks");
+    assert_eq!(log(&h), "", "the Will Print action did not run");
+    assert_eq!(h.state().session.get(id).unwrap().edit_generation(), generation, "nothing in the document changed");
+    assert!(!refused.unwrap_err().contains("print action has already run"), "the refusal doesn't claim an action that never ran");
+    // Without marks the same print goes ahead, and the action runs.
+    h.set("marks", json!(false));
+    let _ = h.state_mut().print_now(&egui::Context::default());
+    assert_eq!(log(&h), "ran", "the action runs when nothing refuses the print");
+}
