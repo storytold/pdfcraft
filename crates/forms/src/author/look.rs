@@ -404,10 +404,10 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
             // file gives it, its appearance or none, which other viewers then draw from `/V`. A
             // Format or Keystroke script it didn't reach would show the value unformatted: a widget
             // with an appearance keeps it, and one with none, or none that can be placed, is drawn
-            // from the value read, so it shows something. A password field is always drawn: it shows
-            // only `*`, and the appearance it had before it became one shows the value.
+            // from the value read, so it shows something. A password field is always drawn, with no
+            // value when that wasn't read: the appearance it has may show the value in the clear.
             FieldKind::Text | FieldKind::Combo | FieldKind::List
-                if f.unread.value || (f.unread.format && !f.has(crate::flags::PASSWORD) && has_normal_appearance(doc, w)) =>
+                if !f.has(crate::flags::PASSWORD) && (f.unread.value || (f.unread.format && has_normal_appearance(doc, w))) =>
             {
                 continue;
             }

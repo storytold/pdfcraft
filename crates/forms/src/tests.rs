@@ -5635,6 +5635,12 @@ fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
     assert_ne!(normal_appearance(&doc, first), read, "a field whose value was read is drawn again");
     set_value(&mut doc, "f0", &FieldValue::Text(String::new())).unwrap();
     assert!(reopen(&doc).get(first).as_dict().is_some_and(|d| d.get(b"V").is_none()), "a value read and cleared is gone");
+    // The appearance a password field had may show the value in the clear, so it isn't kept.
+    set_props(&mut doc, &format!("f{}", n - 1), &FieldProps { flags: vec![(flags::PASSWORD, true)], ..FieldProps::default() }).unwrap();
+    let saved = reopen(&doc);
+    assert_ne!(normal_appearance(&saved, last), shown, "a password field doesn't keep an appearance that may show its value");
+    let value = saved.get(last).as_dict().and_then(|d| d.get(b"V").and_then(Object::as_ref));
+    assert_eq!(value, Some(ObjRef::new(2, 0)), "and its value is still the file's");
 }
 
 /// An appearance stream whose box, as `entries` give it, has no area to place on the page.
@@ -5695,7 +5701,10 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     }
     // Made a password field, it no longer shows the value its old appearance does.
     set_props(&mut doc, &format!("f{}", n - 1), &FieldProps { flags: vec![(flags::PASSWORD, true)], ..FieldProps::default() }).unwrap();
-    assert_ne!(normal_appearance(&reopen(&doc), last), shown, "a password field doesn't keep an appearance that shows its value");
+    let saved = reopen(&doc);
+    assert_ne!(normal_appearance(&saved, last), shown, "a password field doesn't keep an appearance that shows its value");
+    let drawn = ap(&saved, &field(&fields(&saved), &format!("f{}", n - 1)).widgets[0]);
+    assert!(drawn.contains("(******)") && !drawn.contains("1234"), "it shows only `*`: {drawn}");
 }
 
 /// Writing back a field's actions with one of them changed leaves an action whose script the
