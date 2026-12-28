@@ -2668,3 +2668,12 @@ fn a_long_run_of_unclosed_brackets_does_not_stall_verification() {
     let said: Vec<&str> = issues.iter().filter(|i| i.clause == "6.2.3").map(|i| i.message.as_str()).collect();
     assert_eq!(said, ["Device colour is used, but there is no PDF/A output intent"]);
 }
+
+#[test]
+fn collection_charges_owned_stream_data_but_not_file_views() {
+    let data = "x".repeat(8192);
+    let mut doc = build(&["<< /Type /Catalog >>", &format!("<< /Length 8192 >>\nstream\n{data}\nendstream")], "");
+    assert!(super::objects_within(&doc, 4096).1);
+    doc.add(Object::Stream(Stream::from_raw(Dict::new(), data.into_bytes())));
+    assert!(!super::objects_within(&doc, 4096).1);
+}

@@ -336,7 +336,7 @@ fn objects(doc: &Document) -> Vec<(ObjRef, std::sync::Arc<Object>)> {
 const MAX_OBJECT_BYTES: usize = 512 << 20;
 
 /// The heap an object holds, about: its own size and its strings, names and entries, nested.
-fn held_bytes(o: &Object, depth: usize) -> usize {
+fn held_bytes(o: &Object, depth: usize, file: &[u8]) -> usize {
     let own = std::mem::size_of::<Object>();
     if depth > 64 {
         return own;
@@ -344,9 +344,14 @@ fn held_bytes(o: &Object, depth: usize) -> usize {
     match o {
         Object::String(s) => own.saturating_add(s.bytes.len()),
         Object::Name(n) => own.saturating_add(n.len()),
-        Object::Array(a) => a.iter().fold(own, |n, v| n.saturating_add(held_bytes(v, depth + 1))),
-        Object::Dict(d) => d.iter().fold(own, |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1))),
-        Object::Stream(s) => s.dict.iter().fold(own, |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1))),
+        Object::Array(a) => a.iter().fold(own, |n, v| n.saturating_add(held_bytes(v, depth + 1, file))),
+        Object::Dict(d) => d.iter().fold(own, |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1, file))),
+        Object::Stream(s) => {
+            // An on-disk view points into the document buffer. Decrypted or edited data
+            // lives separately and stays alive as long as the collected stream does.
+            let bytes = if file.as_ptr_range().contains(&s.raw.as_ptr()) { 0 } else { s.raw.len() };
+            s.dict.iter().fold(own.saturating_add(bytes), |n, (k, v)| n.saturating_add(k.len()).saturating_add(held_bytes(v, depth + 1, file)))
+        }
         _ => own,
     }
 }
@@ -359,7 +364,7 @@ fn objects_within(doc: &Document, limit: usize) -> (Vec<(ObjRef, std::sync::Arc<
     for n in doc.object_numbers() {
         let r = ObjRef::new(n, doc.generation(n));
         let object = doc.get(r);
-        match left.checked_sub(held_bytes(&object, 0)) {
+        match left.checked_sub(held_bytes(&object, 0, doc.bytes())) {
             Some(rest) => left = rest,
             None => return (out, false),
         }
@@ -1584,8 +1589,12 @@ pub fn convert(doc: &mut Document, level: Level) -> Result<Report, pdfcraft_cos:
     // An sRGB output intent describes RGB and gray content only: a document with CMYK content
     // needs a CMYK output condition, which only the user can choose (#667). Content that could
     // not all be read may hold CMYK too, so it gets none either.
-    let colour = uses_device_colour(doc, &objects(doc));
-    if !has_pdfa_intent(doc) && !colour.cmyk && !colour.incomplete {
+    let can_add_srgb = {
+        let (objects, complete) = objects_within(doc, MAX_OBJECT_BYTES);
+        let colour = uses_device_colour(doc, &objects);
+        complete && !colour.cmyk && !colour.incomplete
+    };
+    if !has_pdfa_intent(doc) && can_add_srgb {
         let mut icc = Dict::new();
         icc.set(b"N".to_vec(), Object::Int(3));
         let profile = doc.add(Object::Stream(Stream::flate(icc, &icc::srgb())));
