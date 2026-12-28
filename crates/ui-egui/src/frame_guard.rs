@@ -83,9 +83,16 @@ impl PdfCraftApp {
     /// (a text being typed) is lost. If even that panics, the close is cancelled; the user can
     /// close again. It runs `embed::logic` once, which also runs the windows' own logic.
     pub(crate) fn run_close_path(&mut self, ctx: &egui::Context) {
+        self.run_close_path_for(ctx, cfg!(windows));
+    }
+
+    /// Runs the root window's close path and, on Windows, hides the visible window before eframe
+    /// tears down the GPU surface (#11065).
+    fn run_close_path_for(&mut self, ctx: &egui::Context, windows: bool) {
         if pdfcraft_engine::guard(|| craft::ui::shell::embed::logic(ctx, || self.close_requested(ctx))).is_err() {
             ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
         }
+        hide_before_close(ctx, windows);
     }
 
     /// `active` names an open tab, or nothing: a panic part way through closing or replacing a
@@ -95,6 +102,36 @@ impl PdfCraftApp {
             self.active = self.views.len().checked_sub(1);
         }
     }
+}
+
+/// Hides the root window on the final uncancelled closing frame on platforms where GPU surface
+/// teardown runs while the native window is still alive and queued for destruction (#11065).
+fn hide_before_close(ctx: &egui::Context, windows: bool) {
+    if !windows {
+        return;
+    }
+    let (close_requested, minimized) = ctx.input(|i| {
+        let viewport = i.viewport();
+        (viewport.close_requested(), viewport.minimized == Some(true))
+    });
+    if !close_requested || minimized {
+        return;
+    }
+    let close_canceled = ctx.viewport(|v| v.commands.contains(&egui::ViewportCommand::CancelClose));
+    if should_hide_before_close(windows, close_requested, close_canceled, minimized) {
+        ctx.send_viewport_cmd(egui::ViewportCommand::Visible(false));
+    }
+}
+
+/// Returns whether the root window should be hidden before eframe tears down the GPU surface.
+///
+/// On Windows, `eframe` destroys the GPU surface (releasing the DirectComposition visual and DX12
+/// swapchain) synchronously inside `save_and_destroy`, while `winit::window::Window::drop`
+/// destroys the HWND asynchronously afterwards. Hiding the visible opaque HWND on the final
+/// uncancelled closing frame keeps DWM from compositing the unpainted white GDI redirection
+/// surface during teardown (#11065).
+fn should_hide_before_close(windows: bool, close_requested: bool, close_canceled: bool, minimized: bool) -> bool {
+    windows && close_requested && !close_canceled && !minimized
 }
 
 /// Tests: the part of a frame that panics on purpose while `panic_next` names it.
@@ -266,5 +303,52 @@ mod tests {
             }
         }));
         assert!(ended.is_err(), "panics in every hidden frame still reach the limit");
+    }
+
+    #[test]
+    fn windows_hides_a_visible_window_on_an_uncancelled_close() {
+        let close_input = |minimized: Option<bool>| {
+            let mut input = egui::RawInput::default();
+            let viewport = input.viewports.entry(egui::ViewportId::ROOT).or_default();
+            viewport.minimized = minimized;
+            viewport.events.push(egui::ViewportEvent::Close);
+            input
+        };
+        let run_close = |app: &mut PdfCraftApp, ctx: &egui::Context, input: egui::RawInput, windows: bool, cancel: bool| {
+            let output = ctx.run_logic(&input, |ctx| {
+                if cancel {
+                    ctx.send_viewport_cmd(egui::ViewportCommand::CancelClose);
+                }
+                app.run_close_path_for(ctx, windows);
+            });
+            let cmds = output.viewport_commands.get(&egui::ViewportId::ROOT);
+            let hides = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::Visible(false)));
+            let canceled = cmds.is_some_and(|c| c.contains(&egui::ViewportCommand::CancelClose));
+            (hides, canceled)
+        };
+
+        let ctx = egui::Context::default();
+        crate::PdfCraftApp::install_runtime(&ctx);
+        let mut app = app(None);
+
+        // A normal frame without a close request leaves the window visible.
+        assert_eq!(run_close(&mut app, &ctx, egui::RawInput::default(), true, false), (false, false));
+
+        // Direct uncancelled close (X button / Alt+F4 / Quit) on Windows hides the visible window before teardown.
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (true, false));
+
+        // A minimized window is already off-screen and does not send a redundant hide command.
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(true)), true, false), (false, false));
+
+        // Non-Windows platforms do not send the extra hide command.
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), false, false), (false, false));
+
+        // A close already cancelled (e.g. by a modal or panic guard) leaves the window visible.
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, true), (false, true));
+
+        // Unsaved changes hold the close via CancelClose and keep the window visible.
+        app.open_bytes(&ctx, "dirty.pdf", None, pdf("Unsaved")).unwrap();
+        assert!(app.apply_edit(&ctx, Edit::RotatePages { pages: vec![0], degrees: 90 }));
+        assert_eq!(run_close(&mut app, &ctx, close_input(Some(false)), true, false), (false, true));
     }
 }

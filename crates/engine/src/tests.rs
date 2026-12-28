@@ -12501,6 +12501,28 @@ fn fonts_added_by_a_content_edit_show_after_refresh_fonts() {
     assert_eq!(format!("{:?}", session.get(id).unwrap().info.fonts), fonts);
 }
 
+/// A font only a form XObject names is listed on demand, after opening and after an edit that
+/// inspects the document again: neither reads the forms, which would read every image too.
+#[test]
+fn fonts_of_form_xobjects_show_after_refresh_fonts() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /FormSans >>")
+        .build();
+    let mut s = Session::new();
+    let id = s.open("form.pdf", None, Arc::new(pdf), None).unwrap();
+    let names = |s: &Session| s.get(id).unwrap().info.fonts.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    assert!(names(&s).is_empty(), "opening does not read the forms");
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"]);
+    s.apply(id, Edit::RotatePages { pages: vec![0], degrees: 90 }).unwrap();
+    s.refresh_fonts(id);
+    assert_eq!(names(&s), ["FormSans"], "listed again after an edit");
+}
+
 /// Gap 13: every edit writes a new working file (the original plus one revision). Before the
 /// next one is written, the current one is let go of by the working bytes, the display bytes and
 /// the renderer: on a 1 GiB file, keeping it is a whole extra gigabyte at the peak of each edit.
@@ -17863,6 +17885,57 @@ fn imported_bookmarks_undo_in_one_step() {
     let err = s.apply(id, Edit::ImportBookmarks { parent: vec![4], index: 0, bookmarks, replace: false }).unwrap_err();
     assert!(err.to_string().contains("no bookmark"), "{err}");
     assert!(s.get(id).unwrap().info.outline.is_empty());
+}
+
+#[test]
+fn deleting_a_comment_before_a_3d_model_moves_its_listed_position() {
+    let pdf = pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 5 0 R 6 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /C [1 0 0] >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /F 2 >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] >>",
+        ]
+        .map(String::from),
+    );
+    let mut s = Session::new();
+    let id = s.open("models.pdf", None, Arc::new(pdf), None).expect("opens");
+    let indexes = |s: &Session| s.get(id).unwrap().info.annots_3d.iter().map(|a| a.index).collect::<Vec<_>>();
+    // The hidden model is not listed.
+    assert_eq!(indexes(&s), [2]);
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    assert_eq!(indexes(&s), [1]);
+    s.undo(id).unwrap();
+    assert_eq!(indexes(&s), [2]);
+}
+
+#[test]
+fn deleting_a_comment_before_a_repeated_3d_model_keeps_the_list_right() {
+    // The model at 6 is listed twice; the inspector counts it once, at position 1.
+    let pdf = pdf_of(
+        &[
+            "<< /Type /Catalog /Pages 2 0 R >>",
+            "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+            "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 400 400] /Annots [4 0 R 6 0 R 6 0 R 5 0 R] >>",
+            "<< /Type /Annot /Subtype /Square /Rect [10 10 30 30] /C [1 0 0] >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /Contents (second) >>",
+            "<< /Type /Annot /Subtype /3D /Rect [50 50 350 350] /Contents (first) >>",
+        ]
+        .map(String::from),
+    );
+    let mut s = Session::new();
+    let id = s.open("models.pdf", None, Arc::new(pdf), None).expect("opens");
+    let indexes = |s: &Session| s.get(id).unwrap().info.annots_3d.iter().map(|a| a.index).collect::<Vec<_>>();
+    assert_eq!(indexes(&s), [1, 3]);
+    s.apply(id, Edit::DeleteAnnotation { page: 0, index: 0 }).unwrap();
+    assert_eq!(indexes(&s), [0, 2]);
+    s.undo(id).unwrap();
+    assert_eq!(indexes(&s), [1, 3]);
+    // A model is not a comment, so Delete refuses it and the list stays as it was.
+    assert!(s.apply(id, Edit::DeleteAnnotation { page: 0, index: 3 }).is_err());
+    assert_eq!(indexes(&s), [1, 3]);
 }
 
 /// Rejected host writeback must invalidate globals for both synchronous and native completion.

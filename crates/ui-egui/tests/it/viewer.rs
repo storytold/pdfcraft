@@ -1201,6 +1201,36 @@ trailer << /Root 1 0 R >>
     assert!(h.query_by_label_contains("This file was damaged and has been repaired.").is_none());
 }
 
+/// Finding the fonts of form XObjects reads every image of an encrypted file, so Properties does it
+/// when the Fonts tab is shown, and an edit under way on another tab is kept.
+#[test]
+fn properties_reads_the_fonts_when_their_tab_is_shown() {
+    let pdf = pdfcraft_testkit::Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 >>")
+        .obj("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Resources << /XObject << /Fm 4 0 R >> >> >>")
+        .stream("/Subtype /Form /BBox [0 0 9 9] /Resources << /Font << /F 5 0 R >> >>", "")
+        .obj("<< /Type /Font /Subtype /TrueType /BaseFont /ABCDEF+FormSans >>")
+        .build();
+    let mut h = harness();
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, pdf).unwrap();
+    open_properties(&mut h, PropsTab::Description);
+    let fonts = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[s.active.unwrap()].id).unwrap().info.fonts.len()
+    };
+    assert_eq!(fonts(&h), 0, "the Description tab does not read the fonts");
+    set_properties_field(&mut h, "title", json!("Draft title"));
+    let dialog = h.state_mut().dialogs.get_mut_by_id::<HostedParamDialog>(dialog_id("file.properties")).unwrap();
+    dialog.set_tab(PropsTab::Fonts.index());
+    h.run_steps(3);
+    assert_eq!(fonts(&h), 1);
+    assert!(h.query_all_by_label_contains("FormSans").next().is_some(), "the tab shows the fonts it read");
+    assert!(h.query_all_by_label_contains("Not embedded").next().is_some(), "a subset name alone doesn't make it embedded");
+    assert_eq!(properties_text(&h, "title").as_deref(), Some("Draft title"));
+}
+
 #[test]
 fn initial_view_is_edited_and_honoured_on_open() {
     use pdfcraft_engine::{InitialLayout, Navigation};
@@ -2437,20 +2467,37 @@ fn pages_panel_harness(sizes: &[(u32, u32)]) -> Harness<'static, PdfCraftApp> {
 
 #[test]
 fn pages_panel_size_controls_span_the_header_actions() {
-    let h = pages_panel_harness(&[(200, 300); 12]);
-    let close = h.get_by_label("Close Page thumbnails").rect();
-    let menu = h
-        .get_all_by_label("Panel Menu")
-        .map(|node| node.rect())
-        .filter(|rect| rect.y_range().contains(close.center().y))
-        .max_by(|a, b| a.left().total_cmp(&b.left()))
-        .expect("Pages menu on the same row as Close");
-    let smaller = h.get_by_label("Smaller Thumbnails").rect();
-    let larger = h.get_by_label("Larger Thumbnails").rect();
-    assert!(menu.right() < close.left());
-    assert!(smaller.x_range().contains(menu.center().x));
-    assert!(larger.x_range().contains(close.center().x));
-    assert!(smaller.y_range().contains(larger.center().y));
+    use craft::behavior::dock::{Action, Permissions};
+    use egui::accesskit::Role;
+
+    let mut h = pages_panel_harness(&[(200, 300); 12]);
+    for width in [None, Some(340.0), Some(260.0)] {
+        if let Some(width) = width {
+            Arc::make_mut(&mut h.state_mut().dock)
+                .apply(Action::resize_column(PanelId::Pages, width), false, |_| Permissions::ALL)
+                .expect("resize the Pages panel");
+            h.run_steps(6);
+        }
+        let panel = h.get_by_role_and_label(Role::TabPanel, "Page thumbnails").rect();
+        if let Some(width) = width {
+            assert!((panel.width() - width).abs() <= 1.0, "the panel resized to {width}: {panel:?}");
+        }
+        let close = h.get_by_label("Close Page thumbnails").rect();
+        let menu = h
+            .get_all_by_label("Panel Menu")
+            .map(|node| node.rect())
+            .find(|rect| panel.contains_rect(*rect) && rect.y_range().contains(close.center().y))
+            .expect("Pages menu on the same row as Close");
+        let smaller = h.get_by_label("Smaller Thumbnails").rect();
+        let larger = h.get_by_label("Larger Thumbnails").rect();
+        assert!(menu.right() < close.left());
+        assert!((menu.center().y - close.center().y).abs() <= 1.0);
+        assert!(smaller.x_range().contains(menu.center().x));
+        assert!(larger.x_range().contains(close.center().x));
+        assert!(smaller.y_range().contains(larger.center().y));
+        let (left, right) = (smaller.left() - panel.left(), panel.right() - larger.right());
+        assert!((left - right).abs() <= 1.0, "unequal insets: {left} and {right} in {panel:?}");
+    }
 }
 
 /// A thumbnail in the Pages panel (the panel lists pages as "Page n" buttons).
@@ -3213,22 +3260,32 @@ fn selection_control_wheel_still_zooms() {
     }
 }
 
+/// A selection drag keeps the wheel until its release, wherever the pointer is: a wheel turned outside the
+/// document scrolls it while the button is held, and no longer once it is up.
 #[test]
-fn selection_wheel_outside_document_does_not_scroll() {
+fn selection_wheel_outside_document_scrolls_only_while_the_button_is_held() {
     let (mut h, view, _) = selection_wheel_harness();
-    h.hover_at(egui::pos2(1398.0, 2.0));
+    let outside = egui::pos2(1398.0, 2.0);
+    h.hover_at(outside);
     h.run_steps(2);
-    let before = h.state().views[view].page_screen_rect(0).unwrap().top();
-    h.event(egui::Event::MouseWheel {
-        unit: egui::MouseWheelUnit::Line,
-        delta: egui::vec2(0.0, -1.0),
-        phase: egui::TouchPhase::Move,
-        modifiers: egui::Modifiers::NONE,
-        source: egui::MouseWheelSource::Unknown,
-    });
-    h.run_steps(40);
-    let after = h.state().views[view].page_screen_rect(0).unwrap().top();
-    assert!((after - before).abs() < 1.0, "outside wheel moved document: {before} -> {after}");
+    let wheeled = |h: &mut Harness<'static, PdfCraftApp>| {
+        let before = h.state().views[view].page_screen_rect(0).unwrap().top();
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Line,
+            delta: egui::vec2(0.0, -1.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(40);
+        before - h.state().views[view].page_screen_rect(0).unwrap().top()
+    };
+    let held = wheeled(&mut h);
+    assert!(held > 1.0, "the wheel scrolls the document being selected in: {held}");
+    h.event(egui::Event::PointerButton { pos: outside, button: egui::PointerButton::Primary, pressed: false, modifiers: egui::Modifiers::NONE });
+    h.run_steps(2);
+    let released = wheeled(&mut h);
+    assert!(released.abs() < 1.0, "outside wheel moved document: {released}");
 }
 
 #[test]

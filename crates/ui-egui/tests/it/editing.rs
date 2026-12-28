@@ -1921,6 +1921,7 @@ fn a_folder_adds_its_pdfs_images_and_text_in_order_and_optionally_its_subfolders
     queue_pick(&[dir.as_path()]);
     h.get_by_label("More ways to add files").click();
     h.run_steps(2);
+    assert_eq!(combine_names(&h).len(), 3, "the arrow opens the menu alone, not the file picker");
     h.get_by_label("Add folder and subfolders…").click();
     h.run_steps(4);
     assert_eq!(combine_names(&h), ["notes.txt", "page2.PDF", "page10.pdf", "notes.txt", "page2.PDF", "page10.pdf", "inner.pdf"]);
@@ -2362,16 +2363,17 @@ fn files_dropped_on_the_pages_panel_are_inserted_there() {
     h.run_steps(2);
     h.input_mut().hovered_files = vec![egui::HoveredFile { path: Some("extra.pdf".into()), mime: String::new() }];
     h.step();
-    // The drag runtime paints the winning target at the end of the first pass. The grid reports
-    // that winner on the next pass, while drop_files still holds the files over the panel.
+    // The drag runtime paints the insertion line at the end of the first hover pass.
+    // The grid reports the winning gap on the next pass.
     let Some(craft::ui::runtime::drag::DropMark::Line { from, to, .. }) = craft::ui::runtime::drag::mark(&h.ctx) else {
         panic!("the first hover should show an insertion line");
     };
     assert_eq!(from.y, to.y);
     assert!(from.x.min(to.x) < thumb.center().x && thumb.center().x < from.x.max(to.x));
     assert!(first.center().y < from.y && from.y < thumb.center().y);
-    drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
+    h.step();
     assert_eq!(h.state().views[0].panel_gap, Some(1));
+    drop_files(&mut h, vec![Dropped("extra.pdf", fixture(2)), Dropped("note.txt", b"a note".to_vec())]);
     h.run_steps(4);
     assert_eq!(h.state().views.len(), 1, "dropped files are not opened as documents");
     assert_eq!(texts_of(h.state(), 0), ["Page 1", "Page 1", "Page 2", "a note", "Page 2", "Page 3"]);
