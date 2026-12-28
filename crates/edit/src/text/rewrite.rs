@@ -351,6 +351,11 @@ fn choose_rewrite_path(
     }
     let upright = members.iter().all(|line| line.upright());
     let visual_indic = members.iter().any(|line| line.visual_order);
+    // Text in a visual-order (legacy Indic) font is rewritten by the single-style path too, which
+    // has no part-of-the-text formatting: refused rather than dropped without a word (#7275).
+    if visual_indic && !style.ranges.is_empty() {
+        return Err(EditError::Invalid("formatting part of text in a visual-order (legacy Indic) font isn't supported yet".into()));
+    }
     // A whole-paragraph face can use styled layout in the displayed page's axes.
     // Individually styled ranges on turned text still need their own layout.
     if !upright && (!style.ranges.is_empty() || (visual_indic && style.resource.is_some())) {
