@@ -82,6 +82,13 @@ pub(crate) fn rect_to_user(p: &PageInfo, r: [f64; 4]) -> [f64; 4] {
     [a[0].min(b[0]), a[1].min(b[1]), a[0].max(b[0]), a[1].max(b[1])]
 }
 
+/// A new comment's font size, requested in displayed points, held to the 1–400 pt the tool takes
+/// and converted to user units with the page's `/UserUnit` (ISO 32000-2 §7.7.3.3), the scale the
+/// engine checks sizes against. A size that isn't a positive number takes `default` points.
+fn size_to_user(unit: f64, points: Option<f64>, default: f64) -> f64 {
+    points.filter(|p| p.is_finite() && *p > 0.0).map_or(default, |p| p.clamp(1.0, 400.0)) / unit
+}
+
 /// The engine's `at` for a note or attachment icon whose top-left corner *as displayed* is the
 /// view point (x, y): the upper-left corner (`[x0, y1]`) of its `/Rect`. Notes and attachments
 /// are NoRotate, so on a turned page the icon is drawn upright with its top-left at that corner
@@ -351,6 +358,7 @@ impl Automation {
     pub(crate) fn comment_add(&mut self, a: &Args) -> Result<Value> {
         let page = self.page(a)?;
         let info = self.doc(a)?.info.pages[page].clone();
+        let unit = self.doc(a)?.page_user_unit(page);
         let kind = a.str("type")?;
         let endings = line_endings(a)?;
         if endings.is_some() && !matches!(kind, "line" | "arrow" | "polyline" | "callout") {
@@ -401,7 +409,7 @@ impl Automation {
                 "rectangle" => Shape::Rectangle { rect: rect_to_user(&info, a.need::<4>("rect", "a rectangle")?) },
                 "oval" => Shape::Oval { rect: rect_to_user(&info, a.need::<4>("rect", "an oval")?) },
                 "textbox" => {
-                    let font_size = a.opt_num("font_size")?.unwrap_or(12.0);
+                    let font_size = size_to_user(unit, a.opt_num("font_size")?, 12.0);
                     Shape::TextBox { rect: rect_to_user(&info, a.need::<4>("rect", "a text box")?), font_size }
                 }
                 "line" | "arrow" => {
@@ -466,7 +474,7 @@ impl Automation {
                         rect,
                         knee,
                         point,
-                        font_size: a.opt_num("font_size")?.unwrap_or(10.0),
+                        font_size: size_to_user(unit, a.opt_num("font_size")?, 10.0),
                         ending: match endings.as_deref() {
                             None => LineEnding::OpenArrow,
                             Some([ending]) => *ending,
@@ -820,7 +828,7 @@ impl Automation {
             if !(1.0..=400.0).contains(&size) {
                 return Err(ToolError::InvalidArgs("font_size must be 1–400 pt".into()));
             }
-            edits.push(Edit::FontSizeAnnotation { page, index, size });
+            edits.push(Edit::FontSizeAnnotation { page, index, size: size / self.doc(a)?.page_user_unit(page) });
         }
         if let Some(r) = a.nums::<4>("rect")? {
             // The rectangle as comment_list reports it: where the comment is drawn.
