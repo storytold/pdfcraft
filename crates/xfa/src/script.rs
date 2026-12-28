@@ -944,7 +944,7 @@ fn script_display_picture(f: &Field) -> Option<String> {
     if crate::data::is_time_field(f) {
         Some(crate::data::time_display_picture(f))
     } else {
-        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::time_letters(p).is_none()).cloned()
+        f.display_picture.as_ref().filter(|p| f.ui == crate::model::Ui::DateTimeEdit || crate::data::display_time(p).is_none()).cloned()
     }
 }
 

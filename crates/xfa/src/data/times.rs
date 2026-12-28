@@ -34,6 +34,31 @@ fn time_clause(picture: &str) -> Option<(Option<&str>, &str)> {
 /// `time{h:MM A}` (XFA 3.3, "Time Pictures", pp. 1173–1174), or `None` when it isn't one or has
 /// a symbol this doesn't read (`k`, `K`, `FFF`, zones, quoted text).
 pub(crate) fn time_letters(picture: &str) -> Option<String> {
+    display_time(picture).filter(|time| time.alternate_hour.is_none()).map(|time| time.pattern)
+}
+
+/// A pattern for text drawn by XFA. PDF time actions cannot represent the
+/// two additional hour ranges, so keep them out of the widget pattern.
+pub(crate) struct DisplayTime {
+    pattern: String,
+    alternate_hour: Option<char>,
+}
+
+impl DisplayTime {
+    pub(crate) fn show(&self, canonical: &str) -> String {
+        format_time(canonical, &self.pattern, self.alternate_hour)
+    }
+
+    pub(crate) fn for_field(f: &Field) -> Self {
+        [&f.display_picture, &f.picture]
+            .into_iter()
+            .find_map(|p| p.as_deref().and_then(display_time))
+            .unwrap_or_else(|| Self { pattern: CANONICAL_TIME.to_string(), alternate_hour: None })
+    }
+}
+
+/// Parse an XFA time picture, keeping k (0–11) and K (1–24) for display.
+pub(crate) fn display_time(picture: &str) -> Option<DisplayTime> {
     // Of several alternatives, the first: the one a field shows and keeps its value in.
     let (locale, inner) = time_clause(picture)?;
     // Numeric components use the separators written in the picture. The widget only
@@ -42,6 +67,7 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
         return None;
     }
     let chars: Vec<char> = inner.chars().collect();
+    let mut hour = None;
     let mut out = String::new();
     let mut i = 0;
     while i < chars.len() {
@@ -52,7 +78,12 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
         }
         let run = j - i;
         match (c, run) {
-            ('H' | 'h' | 'M', 1 | 2) => out.extend(std::iter::repeat_n(c, run)),
+            ('H' | 'h' | 'k' | 'K', 1 | 2) if hour.is_none() => {
+                hour = Some(c);
+                // Use the ordinary numeric token for padding beside minutes or seconds.
+                out.extend(std::iter::repeat_n(if c == 'h' { 'h' } else { 'H' }, run));
+            }
+            ('M', 1 | 2) => out.extend(std::iter::repeat_n(c, run)),
             // XFA's seconds are `S`; Acrobat's are `s`.
             ('S', 1 | 2) => out.extend(std::iter::repeat_n('s', run)),
             ('A', 1) => out.push_str("tt"),
@@ -61,7 +92,8 @@ pub(crate) fn time_letters(picture: &str) -> Option<String> {
         }
         i = j;
     }
-    out.chars().any(|c| matches!(c, 'H' | 'h')).then_some(out)
+    hour?;
+    Some(DisplayTime { pattern: out, alternate_hour: hour.filter(|c| matches!(c, 'k' | 'K')) })
 }
 
 /// Whether `f` holds a time of day: a date-time widget whose value is a `<time/>` or whose edit
@@ -89,7 +121,7 @@ pub(crate) fn time_pattern(f: &Field) -> String {
 pub(crate) fn time_display_picture(f: &Field) -> String {
     [&f.display_picture, &f.picture]
         .into_iter()
-        .find_map(|p| p.as_deref().filter(|p| time_letters(p).is_some()))
+        .find_map(|p| p.as_deref().filter(|p| display_time(p).is_some()))
         .map_or_else(|| "time{HH:MM:SS}".to_string(), str::to_string)
 }
 
@@ -152,8 +184,18 @@ fn read_canonical(text: &str) -> Option<(u32, u32, u32)> {
 /// (p. 156), and a data value is read canonically first, whatever order the picture puts its
 /// fields in.
 pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
+    format_time(canonical, pattern, None)
+}
+
+fn format_time(canonical: &str, pattern: &str, alternate_hour: Option<char>) -> String {
     let Some((h, m, s)) = read_canonical(canonical) else { return canonical.to_string() };
     let h12 = if h % 12 == 0 { 12 } else { h % 12 };
+    // AM/PM still comes from the original hour, even at noon and midnight.
+    let hour = match alternate_hour {
+        Some('k') => h % 12,
+        Some('K') if h == 0 => 24,
+        _ => h,
+    };
     let mut out = String::new();
     let tokens = time_tokens(pattern);
     let numeric = |t: &str| matches!(t, "H" | "HH" | "h" | "hh" | "M" | "MM" | "s" | "ss");
@@ -162,9 +204,9 @@ pub(crate) fn canonical_to_pattern(canonical: &str, pattern: &str) -> String {
         // example 1:11 as HM would become 111, which the reader takes as 11:01.
         let adjacent = i.checked_sub(1).and_then(|j| tokens.get(j)).is_some_and(|t| numeric(t)) || tokens.get(i + 1).is_some_and(|t| numeric(t));
         match t.as_str() {
-            "HH" => out.push_str(&format!("{h:02}")),
-            "H" if adjacent => out.push_str(&format!("{h:02}")),
-            "H" => out.push_str(&h.to_string()),
+            "HH" => out.push_str(&format!("{hour:02}")),
+            "H" if adjacent => out.push_str(&format!("{hour:02}")),
+            "H" => out.push_str(&hour.to_string()),
             "hh" => out.push_str(&format!("{h12:02}")),
             "h" if adjacent => out.push_str(&format!("{h12:02}")),
             "h" => out.push_str(&h12.to_string()),
