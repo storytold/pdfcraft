@@ -294,7 +294,10 @@ to 16 and directory entries to 32,768. Cyclic includes are skipped.
   craft-fonts faces as `pdfcraft_fonts::CRAFT_FONTS`. Without it PdfCraft builds, tests and runs, but
   has no Japanese face: Japanese UI text shows replacement boxes and writing Japanese into a PDF
   returns an error. Release builds set it (`.github/workflows/release.yml`), and `ATTRIBUTION.toml`
-  lists it as a `[[build_input]]`. Code that uses `CRAFT_FONTS` works when it is empty.
+  lists it as a `[[build_input]]`. Code that uses `CRAFT_FONTS` works when it is empty. For a
+  pre-release **Windows** build that embeds CJK in AcroForm appearances, see
+  [windows-cjk-form-build.md](windows-cjk-form-build.md) and
+  [patches/cjk-form-field-appearances.patch](patches/cjk-form-field-appearances.patch).
 - The desktop app reads one font already installed on the machine at run time, as the last interface
   fallback (`OnDemandFonts` with `SystemCandidates`, the craft font catalog). The page viewer can draw a CID font of an Adobe CJK
   collection that a PDF does not embed with an installed face, on screen only
