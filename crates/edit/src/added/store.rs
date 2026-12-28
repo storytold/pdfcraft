@@ -161,7 +161,11 @@ pub fn scan_markers(doc: &Document) -> MarkerScan {
                             content = content.with_rect(to_now.bbox(content.rect()));
                         }
                         bytes = bytes.saturating_add(std::mem::size_of::<Added>()).saturating_add(match &content {
-                            Content::Text(t) => t.text.len().saturating_add(t.aligns.len() * std::mem::size_of::<Option<Align>>()),
+                            Content::Text(t) => t
+                                .text
+                                .len()
+                                .saturating_add(t.font_resource.as_ref().map_or(0, String::len))
+                                .saturating_add(t.aligns.len().saturating_mul(std::mem::size_of::<Option<Align>>())),
                             Content::Image(_) => 0,
                         });
                         if bytes > MAX_SCAN_BYTES {

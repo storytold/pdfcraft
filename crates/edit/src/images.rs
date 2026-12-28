@@ -54,7 +54,7 @@ pub struct PageImage {
     draw_matrix: [f64; 6],
     /// Shared between the images one clip state covers, so a long run of images under many
     /// clips does not copy the clips per image.
-    clips: Arc<Vec<ClipPath>>,
+    clips: ClipPaths,
 }
 
 impl PageImage {
@@ -100,14 +100,33 @@ impl PageImage {
             }
         }
         self.clips.iter().all(|clip| {
-            let winding = *cache.entry(Arc::as_ptr(&clip.path)).or_insert_with(|| clip.path.winding(Point::new(point[0], point[1])));
+            let winding =
+                cache.entry(Arc::as_ptr(&clip.path)).or_insert_with(|| (clip.path.clone(), clip.path.winding(Point::new(point[0], point[1])))).1;
             if clip.even_odd { winding % 2 != 0 } else { winding != 0 }
         })
     }
 }
 
 /// The winding of clip paths at one point, keyed by path identity: see [`PageImage::contains_with`].
-pub type ClipWindings = std::collections::HashMap<*const BezPath, i32>;
+/// Hold each path while its address is a key, even if its original image is dropped.
+pub type ClipWindings = std::collections::HashMap<*const BezPath, (Arc<BezPath>, i32)>;
+
+/// Placement copies share their clips until a path or form adds another clip.
+#[derive(Clone, Debug, Default, PartialEq)]
+struct ClipPaths(Arc<Vec<ClipPath>>);
+
+impl std::ops::Deref for ClipPaths {
+    type Target = Vec<ClipPath>;
+    fn deref(&self) -> &Self::Target {
+        &self.0
+    }
+}
+
+impl ClipPaths {
+    fn push(&mut self, path: ClipPath) {
+        Arc::make_mut(&mut self.0).push(path);
+    }
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct ClipPath {
@@ -954,7 +973,7 @@ fn intersection(a: [f64; 4], b: [f64; 4]) -> Option<[f64; 4]> {
 struct Placement {
     matrix: Matrix,
     clip: [f64; 4],
-    clips: Arc<Vec<ClipPath>>,
+    clips: ClipPaths,
 }
 
 /// Path coordinates are transformed when constructed; q/Q save clips, not the current path.
@@ -968,7 +987,7 @@ struct ImageState {
 }
 
 impl ImageState {
-    fn new(matrix: Matrix, clip: [f64; 4], clips: Arc<Vec<ClipPath>>) -> Self {
+    fn new(matrix: Matrix, clip: [f64; 4], clips: ClipPaths) -> Self {
         Self {
             placement: Placement { matrix, clip, clips },
             stack: Vec::new(),
@@ -1093,11 +1112,7 @@ impl ImageState {
                     // follows the same rule, and its bounds use cubic extrema, not controls.
                     let bounds = self.path.bounding_box();
                     self.placement.clip = intersection(self.placement.clip, [bounds.x0, bounds.y0, bounds.x1, bounds.y1]).unwrap_or([0.0; 4]);
-                    Arc::make_mut(&mut self.placement.clips).push(ClipPath {
-                        path: Arc::new(std::mem::take(&mut self.path)),
-                        even_odd,
-                        app_crop: self.app_crop,
-                    });
+                    self.placement.clips.push(ClipPath { path: Arc::new(std::mem::take(&mut self.path)), even_odd, app_crop: self.app_crop });
                 }
                 self.path = BezPath::new();
                 self.subpath_start = None;
@@ -1131,7 +1146,7 @@ fn page_images_in(doc: &Document, p: &pdfcraft_model::Page) -> Result<Vec<PageIm
     let xo = xobjects(doc, &p.dict);
     let mut out = Vec::new();
     // The streams are one stream in pieces, so the graphics state and operators carry over.
-    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Arc::default());
+    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let pieces = joined(&content_streams(doc, &p.dict)?);
     for (i, op) in pieces.parse().ops.iter().enumerate() {
         state.apply(op)?;
@@ -1289,7 +1304,7 @@ pub fn reading_images(doc: &Document, page: usize) -> Result<Vec<PageImage>, Edi
     let p = page_of(doc, page)?;
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let mut out = Vec::new();
-    let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), Arc::default());
+    let mut st = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let mut decode = pdfcraft_cos::DecodeBudget::page();
     let pieces = joined(&crate::text::content_streams_within(doc, &p.dict, &mut decode)?);
     let mut forms = Forms { path: Vec::new(), budget: crate::text::FormBudget::new(decode) };
@@ -2163,7 +2178,7 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     let res = p.dict.get(b"Resources").map(|r| doc.resolve(r)).and_then(|r| r.as_dict().cloned()).unwrap_or_default();
     let ext_gstates = res.get(b"ExtGState").map(|g| doc.resolve(g)).and_then(|g| g.as_dict().cloned()).unwrap_or_default();
 
-    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), Arc::default());
+    let mut state = ImageState::new(Matrix::IDENTITY, p.crop(doc), ClipPaths::default());
     let mut tracker = ExtendedGStateTracker::default();
     let mut drawing_tracker = DrawingStateTracker::default();
     let mut source_effective_state = EffectiveGState::default();
@@ -2173,8 +2188,8 @@ fn arrange_image(doc: &mut Document, p: &pdfcraft_model::Page, all: &[ContentStr
     let mut dest_drawing_state = DrawingState::default();
     let mut dest_ctm = Matrix::IDENTITY;
     let mut scope_start_ctm = Matrix::IDENTITY;
-    let mut outer_clips: Arc<Vec<ClipPath>> = Arc::default();
-    let mut dest_clips: Arc<Vec<ClipPath>> = Arc::default();
+    let mut outer_clips: ClipPaths = ClipPaths::default();
+    let mut dest_clips: ClipPaths = ClipPaths::default();
     let mut ctm_before_removal = Matrix::IDENTITY;
     let mut ctm_after_removal = Matrix::IDENTITY;
 
