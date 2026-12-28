@@ -7,6 +7,11 @@ use pdfcraft_ui_egui::QuickTool;
 
 #[test]
 fn creating_a_text_stamp() {
+    check_text_stamp("Left arrow", false);
+    check_text_stamp("Right arrow", true);
+}
+
+fn check_text_stamp(shape: &str, right: bool) {
     let mut h = Harness::builder().with_size(egui::vec2(1400.0, 900.0)).build_eframe(|cc| {
         crate::support::install_runtime(&cc.egui_ctx);
         {
@@ -27,7 +32,7 @@ fn creating_a_text_stamp() {
     h.run_steps(2);
     h.get_by_role_and_label(egui::accesskit::Role::TextInput, "Stamp text").type_text("É");
     h.run_steps(2);
-    h.get_by_label("Left arrow").click();
+    h.get_by_label(shape).click();
     h.run_steps(2);
     h.get_by_label("Orange").click();
     h.run_steps(2);
@@ -50,12 +55,13 @@ fn creating_a_text_stamp() {
         let offset = ((y * page.width + x) * 4) as usize;
         &page.rgba[offset..offset + 3]
     };
-    // A filled left arrow has ink at the tip and body, but leaves the upper left clear.
+    // Sample inward from the pointed end, where the corner should be clear.
+    let from_tip = |offset: u32| if right { page.width - 1 - offset } else { offset };
     let orange = pdfcraft_engine::StampKind::Witness.color().map(|v| (v * 255.).round() as u8);
     for x in [page.height / 10, page.width / 6] {
-        assert!(rgb(x, page.height / 2).iter().zip(orange).all(|(&actual, expected)| actual.abs_diff(expected) <= 1));
+        assert!(rgb(from_tip(x), page.height / 2).iter().zip(orange).all(|(&actual, expected)| actual.abs_diff(expected) <= 1));
     }
-    assert!(rgb(page.height / 10, page.height / 5).iter().all(|&channel| channel > orange[0]));
+    assert!(rgb(from_tip(page.height / 10), page.height / 5).iter().all(|&channel| channel > orange[0]));
 }
 
 #[test]

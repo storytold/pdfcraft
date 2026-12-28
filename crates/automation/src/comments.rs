@@ -952,13 +952,15 @@ impl Automation {
                 (file, bytes, name)
             }
             (None, Some(label)) if a.get("file_page").is_none() => {
-                let arrow = match a.opt_str("shape")?.unwrap_or("frame") {
-                    "frame" => false,
-                    "arrow" => true,
-                    _ => return Err(ToolError::InvalidArgs("shape must be frame or arrow".into())),
+                use pdfcraft_engine::StampShape;
+                let shape = match a.opt_str("shape")?.unwrap_or("frame") {
+                    "frame" => StampShape::Frame,
+                    "arrow" => StampShape::LeftArrow,
+                    "right_arrow" => StampShape::RightArrow,
+                    _ => return Err(ToolError::InvalidArgs("shape must be frame, arrow or right_arrow".into())),
                 };
                 let color = a.color("color")?.unwrap_or_else(|| StampKind::Draft.color());
-                let bytes = pdfcraft_engine::text_stamp_pdf(label, arrow, color).map_err(ToolError::InvalidArgs)?;
+                let bytes = pdfcraft_engine::text_stamp_pdf(label, shape, color).map_err(ToolError::InvalidArgs)?;
                 ("stamp.pdf".to_owned(), bytes, label.trim().to_owned())
             }
             _ => return Err(ToolError::InvalidArgs("Pass path with optional file_page or label with optional shape and color".into())),

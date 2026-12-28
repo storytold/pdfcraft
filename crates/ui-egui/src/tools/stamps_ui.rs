@@ -18,7 +18,7 @@ use craft::ui::primitives::Draw;
 use craft::ui::sections::Section;
 use craft::ui::text::TextField;
 use egui::Pos2;
-use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKind, Style};
+use pdfcraft_engine::{Edit, MarkFile, NewAnnotation, Shape, StampGroup, StampKind, StampShape, Style};
 use serde::{Deserialize, Serialize};
 
 use crate::comments::PageMap;
@@ -445,7 +445,7 @@ pub(crate) fn decode(v: &serde_json::Value) -> Vec<CustomStamp> {
 /// Keep the rendered page until a field changes. The library stores the same PDF.
 pub(crate) struct StampEditor {
     label: String,
-    arrow: bool,
+    shape: StampShape,
     dynamic: bool,
     ink: String,
     preview: Option<(Vec<u8>, egui::TextureHandle)>,
@@ -464,7 +464,7 @@ impl StampEditor {
             .filter(|_| self.ink.len() == 7 && self.ink.starts_with('#'))
             .ok_or_else(|| tl!("Enter a color as #RRGGBB").to_string())?;
         let rgb = [color.r(), color.g(), color.b()].map(|v| f64::from(v) / 255.);
-        let pdf = pdfcraft_engine::text_stamp_pdf(&self.label, self.arrow, rgb)
+        let pdf = pdfcraft_engine::text_stamp_pdf(&self.label, self.shape, rgb)
             .map_err(|_| tl!("Use up to 48 Windows-1252 characters on one line.").to_string())?;
         let page = pdfcraft_render::PageRenderer::new(Arc::new(pdf.clone()), Default::default()).render(pdfcraft_render::RenderRequest {
             page: 0,
@@ -485,8 +485,14 @@ pub(crate) fn text_editor(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     use craft::ui::choice::{Checkbox, Radio, RadioGroup};
     let Some(editor) = app.stamp_editor.as_mut() else {
         if Button::new(tl!("Create text stamp…")).show(ui).clicked() {
-            app.stamp_editor =
-                Some(StampEditor { label: String::new(), arrow: false, dynamic: false, ink: ink_hex(StampKind::Draft), preview: None, focus: true });
+            app.stamp_editor = Some(StampEditor {
+                label: String::new(),
+                shape: StampShape::Frame,
+                dynamic: false,
+                ink: ink_hex(StampKind::Draft),
+                preview: None,
+                focus: true,
+            });
         }
         return false;
     };
@@ -495,12 +501,13 @@ pub(crate) fn text_editor(app: &mut PdfCraftApp, ui: &mut egui::Ui) -> bool {
     let field = TextField::new(tl!("Stamp text"), Bind::bound(&mut editor.label)).id(ui.make_persistent_id("stamp-label")).limit(48);
     let field = if std::mem::take(&mut editor.focus) { field.request_focus(craft::ui::runtime::focus::FocusRequest::Take) } else { field };
     let mut changed = !field.show(ui).events.is_empty();
-    let previous_shape = editor.arrow;
-    RadioGroup::new(tl!("Shape"), Bind::bound(&mut editor.arrow)).show(ui, |ui, _| {
-        Radio::new(false).label(tl!("Frame")).show(ui);
-        Radio::new(true).label(tl!("Left arrow")).show(ui);
+    let previous_shape = editor.shape;
+    RadioGroup::new(tl!("Shape"), Bind::bound(&mut editor.shape)).show(ui, |ui, _| {
+        Radio::new(StampShape::Frame).label(tl!("Frame")).show(ui);
+        Radio::new(StampShape::LeftArrow).label(tl!("Left arrow")).show(ui);
+        Radio::new(StampShape::RightArrow).label(tl!("Right arrow")).show(ui);
     });
-    changed |= previous_shape != editor.arrow;
+    changed |= previous_shape != editor.shape;
     ui.label(tl!("Color"));
     ui.horizontal_wrapped(|ui| {
         for (kind, name) in [

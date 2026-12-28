@@ -192,21 +192,22 @@ fn maximum_length_stamp_labels_fit_and_center_on_both_shapes() {
     // W and i have very different bold-to-regular advance ratios.
     for glyph in ["W", "i"] {
         let label = glyph.repeat(48);
-        for arrow in [false, true] {
-            let pdf = text_stamp_pdf(&label, arrow, [0.; 3]).unwrap();
+        for shape in [StampShape::Frame, StampShape::LeftArrow, StampShape::RightArrow] {
+            let arrow = shape != StampShape::Frame;
+            let pdf = text_stamp_pdf(&label, shape, [0.; 3]).unwrap();
             let mut renderer = pdfcraft_render::PageRenderer::new(Arc::new(pdf), Default::default());
             let page = renderer.render(pdfcraft_render::RenderRequest { page: 0, scale: 6., ..Default::default() });
             assert!(page.error.is_none(), "{:?}", page.error);
             // Exclude the frame stroke and the triangular tip. Text is white on the arrow.
-            let left = if arrow { page.height * 45 / 100 } else { page.height * 14 / 100 };
-            let right = page.width - page.height * 14 / 100;
+            let left = if shape == StampShape::LeftArrow { page.height * 45 / 100 } else { page.height * 14 / 100 };
+            let right = page.width - if shape == StampShape::RightArrow { page.height * 45 / 100 } else { page.height * 14 / 100 };
             let mut ink = (left..right).filter(|&x| (page.height / 3..page.height * 2 / 3).any(|y| (stamp_pixel(&page, x, y)[0] > 128) == arrow));
             let start = ink.next().expect("visible label");
             let end = ink.next_back().expect("visible label width");
             let margins = (start - left, right - end - 1);
-            assert!(margins.0.min(margins.1) > 0 && margins.0.abs_diff(margins.1) < page.height / 25, "{glyph} arrow={arrow}: {margins:?}");
+            assert!(margins.0.min(margins.1) > 0 && margins.0.abs_diff(margins.1) < page.height / 25, "{glyph} {shape:?}: {margins:?}");
             assert!(end - start > (right - left) * 9 / 10, "long label should fill the available width");
-            assert!(text_stamp_pdf(&format!("{label}{glyph}"), arrow, [0.; 3]).is_err());
+            assert!(text_stamp_pdf(&format!("{label}{glyph}"), shape, [0.; 3]).is_err());
         }
     }
 }

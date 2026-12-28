@@ -69,7 +69,7 @@ pub(crate) fn undrawable_in_stamp(d: &Dict, boxed: [f64; 4]) -> Option<char> {
         (picture_line(d)?, picture_line_place(boxed))
     } else {
         let kind = crate::StampKind::from_name(d.name(b"Name")?)?;
-        (by_line(d)?, by_line_place(boxed, is_sign_here(kind)))
+        (by_line(d)?, by_line_place(boxed, is_sign_here(kind).into()))
     };
     let (line, _) = fit_stamp_line(&line, ends, usual)?;
     let (pieces, _) = stamp_line_pieces(&line, &mut Dict::new());
@@ -152,8 +152,8 @@ use crate::{Document, NOTE_SIZE, Rgb, n};
 mod symbols;
 
 pub(crate) use symbols::display_stamp;
-pub use symbols::stamp_contents;
 use symbols::{CAPTION_SIZE, attach_icon, by_line_place, ellipse, line_caption, line_layout, note_icon, stamp};
+pub use symbols::{StampShape, stamp_contents};
 
 /// Length of an arrowhead for a line of width `w`.
 pub fn arrow_size(w: f64) -> f64 {

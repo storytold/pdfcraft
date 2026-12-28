@@ -5,7 +5,7 @@ use std::sync::Arc;
 use crate::{EditError, SourceProblem};
 
 /// A single vector page for the custom stamp library and stamp_custom.
-pub fn text_stamp_pdf(label: &str, arrow: bool, color: crate::Rgb) -> Result<Vec<u8>, String> {
+pub fn text_stamp_pdf(label: &str, shape: impl Into<crate::StampShape>, color: crate::Rgb) -> Result<Vec<u8>, String> {
     let label = label.trim();
     if label.is_empty() || label.chars().count() > 48 || label.chars().any(|c| c.is_control() || !pdfcraft_fonts::win_ansi_encodable(c)) {
         return Err("Enter 1 to 48 characters supported by Windows-1252 on one line".into());
@@ -14,7 +14,8 @@ pub fn text_stamp_pdf(label: &str, arrow: bool, color: crate::Rgb) -> Result<Vec
         return Err("Invalid stamp color".into());
     }
     let (w, h) = (180.0, 30.0);
-    let (resources, content) = pdfcraft_annot::appearance::stamp_contents(label, arrow, [0.0, 0.0, w, h], color, None, 1.0, Default::default());
+    let (resources, content) =
+        pdfcraft_annot::appearance::stamp_contents(label, shape.into(), [0.0, 0.0, w, h], color, None, 1.0, Default::default());
     let doc = pdfcraft_create::from_contents(&[(w, h, resources, content)]).map_err(|e| e.to_string())?;
     pdfcraft_cos::write_full(&doc, &Default::default()).map_err(|e| e.to_string())
 }
