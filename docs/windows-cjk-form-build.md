@@ -7,6 +7,8 @@ is compiled into the engine (see [development.md](development.md) for `CRAFT_FON
 Related upstream work: [PR #11403](https://github.com/storytold/pdfcraft/pull/11403) (this branch);
 may be consolidated into [PR #2466](https://github.com/storytold/pdfcraft/pull/2466).
 
+Local regression timings (1000 embeddable Han samples, 14 word lists): [cjk-form-field-benchmark.md](cjk-form-field-benchmark.md).
+
 ## What it fixes
 
 Chinese and other Han covered by the embedded **Hans** document face in **Helv / WinAnsi** form fields:
