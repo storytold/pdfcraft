@@ -238,14 +238,15 @@ impl Iterator for PageTree<'_> {
             // A successful get means next is strictly below the allocated array length.
             *next.unwrap_or(&mut parent.next) += 1;
             let Some(node) = node else { continue };
+            if self.seen.contains(&node) {
+                continue;
+            }
             if self.seen.len() >= 1_000_000 {
                 self.pending.clear();
                 self.truncated = true;
                 return None;
             }
-            if !self.seen.insert(node) {
-                continue;
-            }
+            self.seen.insert(node);
             let obj = self.doc.get(node);
             let Some(d) = obj.as_dict() else { continue };
             let mut inherited = parent.inherited.clone();

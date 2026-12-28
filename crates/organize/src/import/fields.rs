@@ -122,9 +122,7 @@ fn plan_renames_under(
     let prefix = qualified_optional(prefix, &name);
     let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        if separate_root(doc, &walk.roots, node, kid) {
-            continue;
-        }
+        let Some(prefix) = child_prefix(doc, &walk.roots, node, kid, &prefix) else { continue };
         plan_renames_under(doc, kid, &prefix, taken, walk, depth + 1, planned);
     }
 }
@@ -185,8 +183,30 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
 
 // Mirror the form reader: listing a separate root in /Kids does not
 // make it a child in the absence of the corresponding /Parent.
-fn separate_root(doc: &Document, roots: &HashSet<ObjRef>, parent: ObjRef, kid: ObjRef) -> bool {
-    roots.contains(&kid) && doc.get(kid).as_dict().and_then(|d| d.reference(b"Parent")) != Some(parent)
+fn child_prefix<'a>(doc: &Document, roots: &HashSet<ObjRef>, parent: ObjRef, kid: ObjRef, prefix: &'a str) -> Option<std::borrow::Cow<'a, str>> {
+    let mut current = doc.get(kid).as_dict().and_then(|d| d.reference(b"Parent"));
+    if current == Some(parent) {
+        return Some(prefix.into());
+    }
+    if roots.contains(&kid) {
+        return None;
+    }
+    // An unlisted field still inherits its name from its own /Parent chain.
+    let mut seen = HashSet::new();
+    let mut parts = Vec::new();
+    while let Some(r) = current {
+        if seen.len() > usize::from(FIELD_DEPTH) || !seen.insert(r) {
+            break;
+        }
+        let owner = doc.resolve(&Object::Ref(r));
+        let Some(d) = owner.as_dict() else { break };
+        if let Some(name) = d.get(b"T").and_then(|t| doc.resolve(t).as_string().map(|s| s.to_text())) {
+            parts.push(name);
+        }
+        current = d.reference(b"Parent").filter(|p| doc.get(*p).as_dict().is_some());
+    }
+    parts.reverse();
+    Some(parts.join(".").into())
 }
 
 /// Record the fully-qualified names of one field tree. Cycle- and depth-safe.
@@ -210,7 +230,7 @@ fn collect_names(
     }
     let kids = d.get(b"Kids").map(|k| dst.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        if !separate_root(dst, roots, node, kid) {
+        if let Some(prefix) = child_prefix(dst, roots, node, kid, &prefix) {
             collect_names(dst, kid, &prefix, seen, depth + 1, out, roots);
         }
     }
