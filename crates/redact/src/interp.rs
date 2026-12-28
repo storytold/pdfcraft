@@ -350,7 +350,7 @@ impl<'a> Scope<'a> {
     }
 }
 
-fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
+pub(crate) fn res_dict(doc: &Document, res: &Dict, key: &[u8]) -> Dict {
     res.get(key).map(|o| doc.resolve(o)).and_then(|o| o.as_dict().cloned()).unwrap_or_default()
 }
 

@@ -5503,77 +5503,236 @@ fn a_thumbnail_named_through_another_reference_leaves_the_file() {
     }
 }
 
-/// A page can list the thumbnail among its XObjects through another reference. Nothing draws it
-/// there, so it goes (#6749); a page that does draw it that way keeps the picture.
-#[test]
-fn a_thumbnail_listed_as_an_xobject_through_another_reference_leaves_the_file() {
-    let secret = b"THUMB-OF-PAGE-1!";
-    for (content, kept) in [("0 0 m", false), ("/Im Do", true)] {
-        let mut doc = three_pages(
-            "",
-            ["/Thumb 9 0 R", "/Resources << /XObject << /Im 10 0 R >> >>", ""],
-            vec![thumbnail(secret), b"9 0 R".to_vec(), stream("", content.as_bytes())],
-        );
-        set_contents(&mut doc, 1, 11);
+/// The thumbnail of page 1, which has a mark over nothing, as page 2 may list or draw it: object 9
+/// is the picture, `/Im` on page 2. `extra` are objects 10 and up.
+struct Listing {
+    name: &'static str,
+    /// More entries of page 2's `/XObject`, of its other /Resources, and of the page.
+    xobjects: &'static str,
+    resources: &'static str,
+    page: &'static str,
+    content: &'static str,
+    extra: Vec<Vec<u8>>,
+}
+
+const LISTED: &[u8; 16] = b"\0\xff\0\xffTHE-THUMB\xff\0\xff";
+const DRAW_IT: &[u8] = b"q 100 0 0 100 0 0 cm /Im Do Q";
+const FORM: &str = "/Type /XObject /Subtype /Form /BBox [0 0 100 100]";
+const OWN: &str = "/Resources << /XObject << /Im 9 0 R >> >>";
+const CELL: &str = "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 100 100] /XStep 100 /YStep 100";
+
+fn picture(samples: &[u8; 16], entries: &str) -> Vec<u8> {
+    stream(&format!("/Type /XObject /Subtype /Image /Width 16 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 {entries}"), samples)
+}
+
+/// Object 10 a Type 3 font without /Resources, whose A draws `/Im` and whose B a square. Object 13
+/// is a font of another kind.
+fn fonts() -> Vec<Vec<u8>> {
+    let type3 = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 100 100] /FontMatrix [0.01 0 0 0.01 0 0] /FirstChar 65 /LastChar 66 /Widths [100 100] /Encoding << /Type /Encoding /Differences [65 /a /b] >> /CharProcs << /a 11 0 R /b 12 0 R >> >>";
+    let helvetica = b"<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica >>";
+    vec![type3.to_vec(), stream("", [b"100 0 d0 ", DRAW_IT].concat().as_slice()), stream("", b"100 0 d0 0 0 50 50 re f"), helvetica.to_vec()]
+}
+
+impl Listing {
+    /// Page 3 shows both glyphs of `fonts`, if they are there, with a picture of its own as `/Im`.
+    fn document(&self, catalog: &str) -> Document {
+        let next = 10 + self.extra.len() as u32;
+        let mut objects = vec![picture(LISTED, "")];
+        objects.extend(self.extra.iter().cloned());
+        objects.extend([stream("", self.content.as_bytes()), picture(b"ANOTHER-PICTURE!", ""), stream("", b"BT /F 100 Tf (AB) Tj ET")]);
+        let page = format!("/Resources << /XObject << /Im 9 0 R {} >> {} >> {}", self.xobjects, self.resources, self.page);
+        let last = format!("/Resources << /XObject << /Im {} 0 R >> {} >>", next + 1, self.resources);
+        let mut doc = three_pages(catalog, ["/Thumb 9 0 R", &page, &last], objects);
+        set_contents(&mut doc, 1, next);
+        set_contents(&mut doc, 2, next + 2);
         mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
-        assert!(saved_holds(&doc, secret));
-        apply(&mut doc, None).unwrap();
-        assert_eq!(saved_holds(&doc, secret), kept, "page 2 has {content}");
+        doc
     }
 }
 
-/// A Type 3 font without /Resources draws its glyphs through the page's, so a picture such a glyph
-/// draws on another page is in use there, though it is a removed thumbnail too. A page that only
-/// lists the font, or selects it and shows nothing, doesn't draw the picture.
+fn listing(name: &'static str, [xobjects, resources, page, content]: [&'static str; 4], extra: Vec<Vec<u8>>) -> Listing {
+    Listing { name, xobjects, resources, page, content, extra }
+}
+
+/// `doc` saved and opened again, and its second page drawn from the saved file.
+fn saved(doc: &Document) -> (Document, Vec<u8>) {
+    let bytes = Arc::new(write_full(doc, &SaveOptions::default()).unwrap());
+    let mut renderer = pdfcraft_render::PageRenderer::new(bytes.clone(), pdfcraft_render::RenderConfig::default());
+    let page = renderer.render(pdfcraft_render::RenderRequest { page: 1, scale: 1.0, ..Default::default() });
+    assert!(page.error.is_none(), "{:?}", page.error);
+    (Document::open(bytes).unwrap(), page.rgba.to_vec())
+}
+
+/// A removed thumbnail that an unchanged page still shows stays, however the page comes to draw
+/// it: saved and opened again, the page looks as it did (#6749).
 #[test]
-fn a_thumbnail_that_a_type3_glyph_of_another_page_draws_stays() {
-    let picture = b"DRAWN-BY-A-GLYPH";
-    let font = b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 10 10] /FontMatrix [0.1 0 0 0.1 0 0] /FirstChar 65 /LastChar 65 /Widths [10] /Encoding << /Type /Encoding /Differences [65 /a] >> /CharProcs << /a 11 0 R >> >>";
-    let glyph = b"10 0 d0 10 0 0 10 0 0 cm /Im Do";
-    let resources =
-        |image: &str| format!("/Resources << /XObject << /Im {image} 0 R >> /Font << /F 10 0 R >> /ExtGState << /G << /Font [10 0 R 12] >> >> >>");
-    for (content, kept) in
-        [("BT /F 12 Tf 20 20 Td (A) Tj ET", true), ("BT /G gs 20 20 Td [(A)] TJ ET", true), ("0 0 m", false), ("BT /F 12 Tf ET", false)]
-    {
-        // Page 3 shows the glyph with a picture of its own, so the font keeps it.
-        let mut doc = three_pages(
-            "",
-            ["/Thumb 9 0 R", &resources("9"), &resources("13")],
-            vec![
-                thumbnail(picture),
-                font.to_vec(),
-                stream("", glyph),
-                stream("", content.as_bytes()),
-                thumbnail(b"ANOTHER-PICTURE!"),
-                stream("", b"BT /F 12 Tf 20 20 Td (A) Tj ET"),
-            ],
-        );
-        set_contents(&mut doc, 1, 12);
-        set_contents(&mut doc, 2, 14);
-        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
-        apply(&mut doc, None).unwrap();
-        assert_eq!(saved_holds(&doc, picture), kept, "page 2 has {content}");
-        assert!(saved_holds(&doc, b"ANOTHER-PICTURE!"));
+fn a_thumbnail_an_unchanged_page_shows_stays() {
+    let look = "/Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 100 100] /AP << /N 10 0 R >> >>]";
+    for listing in [
+        listing("content", ["", "", "", "q 100 0 0 100 0 0 cm /Im Do Q"], vec![]),
+        listing("form behind a reference", ["/Fm 10 0 R", "", "", "/Fm Do"], vec![b"11 0 R".to_vec(), stream(FORM, DRAW_IT)]),
+        listing("glyph", ["", "/Font << /F 10 0 R >>", "", "BT /F 100 Tf (A) Tj ET"], fonts()),
+        listing("glyph after Q", ["", "/Font << /F 10 0 R /H 13 0 R >>", "", "BT /F 100 Tf q /H 9 Tf Q [(A)] TJ ET"], fonts()),
+        listing(
+            "font a graphics state sets",
+            ["", "/Font << /F 10 0 R >> /ExtGState << /G << /Font [10 0 R 100] >> >>", "", "BT /G gs (A) Tj ET"],
+            fonts(),
+        ),
+        listing(
+            "soft mask",
+            ["", "/ExtGState << /G << /SMask << /S /Luminosity /G 10 0 R >> >> >>", "", "/G gs 0 0 100 100 re f"],
+            vec![stream(&format!("{FORM} /Group << /S /Transparency /CS /DeviceGray >>"), DRAW_IT)],
+        ),
+        listing("appearance", ["", "", look, "0 0 m"], vec![stream(FORM, DRAW_IT)]),
+        listing(
+            "pattern",
+            ["", "/Pattern << /P 10 0 R >>", "", "/Pattern cs /P scn 0 0 100 100 re f"],
+            vec![stream(&format!("{CELL} {OWN}"), DRAW_IT)],
+        ),
+        listing(
+            "glyph of a font its caller set",
+            ["/Fm 14 0 R", "/Font << /F 10 0 R >>", "", "BT /F 100 Tf ET /Fm Do"],
+            [fonts(), vec![stream(FORM, b"BT (A) Tj ET")]].concat(),
+        ),
+        listing("mask of an image", ["/Other 10 0 R", "", "", "q 100 0 0 100 0 0 cm /Other Do Q"], vec![picture(&[0; 16], "/SMask 9 0 R")]),
+    ] {
+        let mut doc = listing.document("");
+        let (_, before) = saved(&doc);
+        assert!(before.iter().any(|b| *b != 255), "{}: the page shows something", listing.name);
+        apply(&mut doc, None).unwrap_or_else(|error| panic!("{}: {error}", listing.name));
+        assert!(saved_holds(&doc, LISTED), "{}: the picture is kept", listing.name);
+        let (after, page) = saved(&doc);
+        assert!(!pdfcraft_model::pages(&after)[0].dict.contains(b"Thumb"), "{}", listing.name);
+        assert!(before == page, "{}: the page looks different", listing.name);
     }
 }
 
-/// The same through a form: one with /Resources of its own that lists the thumbnail by another
-/// reference and is itself listed by one. Undrawn it goes, drawn it stays.
+/// A removed thumbnail nothing shows leaves the file, wherever it is listed, and no page looks
+/// different for it.
 #[test]
-fn a_thumbnail_a_form_lists_through_another_reference_leaves_the_file() {
-    let secret = b"THUMB-OF-PAGE-1!";
-    for (content, kept) in [("0 0 m", false), ("/Im Do", true)] {
-        let form = stream("/Type /XObject /Subtype /Form /BBox [0 0 9 9] /Resources << /XObject << /Im 10 0 R >> >>", content.as_bytes());
-        let mut doc = three_pages(
+fn a_thumbnail_listed_where_nothing_shows_it_leaves_the_file() {
+    let look = "/Annots [<< /Type /Annot /Subtype /Stamp /F 4 /Rect [0 0 100 100] /AP << /N 10 0 R >> >>]";
+    let square = b"0 0 50 50 re f";
+    for (catalog, listing) in [
+        ("", listing("another reference", ["/Again 10 0 R", "", "", "0 0 m"], vec![b"9 0 R".to_vec()])),
+        ("", listing("glyph shown on another page", ["", "/Font << /F 10 0 R >>", "", "BT /F 100 Tf (B) Tj ET"], fonts())),
+        ("", listing("font selected for no text", ["", "/Font << /F 10 0 R /H 13 0 R >>", "", "BT /F 9 Tf /H 9 Tf 9 9 Td (A) Tj ET"], fonts())),
+        (
             "",
-            ["/Thumb 9 0 R", "/Resources << /XObject << /Fm 12 0 R >> >>", ""],
-            vec![thumbnail(secret), b"9 0 R".to_vec(), form, b"11 0 R".to_vec(), stream("", b"/Fm Do")],
-        );
-        set_contents(&mut doc, 1, 13);
-        mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
-        apply(&mut doc, None).unwrap();
-        assert_eq!(saved_holds(&doc, secret), kept, "the form has {content}");
+            listing(
+                "pattern's own",
+                ["", "/Pattern << /P 10 0 R >>", "", "/Pattern cs /P scn 0 0 100 100 re f"],
+                vec![stream(&format!("{CELL} {OWN}"), square)],
+            ),
+        ),
+        ("", listing("appearance's own", ["", "", look, "0 0 m"], vec![stream(&format!("{FORM} {OWN}"), square)])),
+        (
+            "",
+            listing(
+                "another picture of that name",
+                ["/Fm 10 0 R", "", "", "/Fm Do"],
+                vec![stream(&format!("{FORM} /Resources << /XObject << /Im 11 0 R >> >>"), DRAW_IT), picture(b"NOT-THE-THUMB-\0\xff", "")],
+            ),
+        ),
+        ("/AcroForm << /Fields [] /DR << /XObject << /Im 9 0 R >> >> >>", listing("fields' defaults", ["", "", "", "0 0 m"], vec![])),
+        (
+            "/OpenAction [10 0 R /Fit]",
+            listing("page outside the tree", ["", "", "", "0 0 m"], vec![format!("<< /Type /Page /MediaBox [0 0 9 9] {OWN} >>").into_bytes()]),
+        ),
+    ] {
+        let mut doc = listing.document(catalog);
+        assert!(saved_holds(&doc, LISTED), "{}", listing.name);
+        let (_, before) = saved(&doc);
+        apply(&mut doc, None).unwrap_or_else(|error| panic!("{}: {error}", listing.name));
+        assert!(!saved_holds(&doc, LISTED), "{}: the picture is still in the file", listing.name);
+        assert!(before == saved(&doc).1, "{}: the page looks different", listing.name);
     }
+}
+
+/// Where it can't be told whether a removed thumbnail is still shown, Apply refuses, and what is
+/// saved then is the document as it was, mark and thumbnail included. The same trouble with a
+/// thumbnail listed nowhere else, or shown for certain, is no reason to.
+#[test]
+fn a_thumbnail_that_may_be_shown_refuses() {
+    let broken = || stream(&format!("{FORM} /Filter /NoSuchFilter"), b"?");
+    // Compressed, and cut before the end.
+    let damaged = {
+        let whole = pdfcraft_cos::Stream::flate(Dict::new(), &DRAW_IT.repeat(50));
+        stream(&format!("{FORM} /Filter /FlateDecode"), &whole.raw[..whole.raw.len() / 2])
+    };
+    let nested: Vec<_> = (0..60)
+        .map(|i| stream(&format!("{FORM} /Resources << /XObject << /Fm {} 0 R >> >>", 11 + i), b"/Fm Do"))
+        .chain([stream(FORM, b"0 0 m")])
+        .collect();
+    let far = || (0..60).map(|i| if i == 0 { b"9 0 R".to_vec() } else { format!("{} 0 R", 9 + i).into_bytes() }).collect::<Vec<_>>();
+    for (listing, refused) in [
+        (listing("unreadable form", ["/Fm 10 0 R", "", "", "/Fm Do"], vec![broken()]), true),
+        (listing("bytes that can't be read", ["/Fm 10 0 R", "", "", "/Fm Do"], vec![stream(FORM, b"0 0 m ) > 0 0 l")]), true),
+        (listing("damaged form", ["/Fm 10 0 R", "", "", "/Fm Do"], vec![damaged]), true),
+        (listing("name its form doesn't list", ["/Fm 10 0 R", "", "", "/Fm Do"], vec![stream(&format!("{FORM} /Resources << >>"), DRAW_IT)]), true),
+        (listing("forms nested too deeply", ["/Fm 10 0 R", "", "", "/Fm Do"], nested), true),
+        (listing("too many references", ["/Fm 69 0 R", "", "", "/Fm Do"], far()), true),
+        (listing("shown beside an unreadable form", ["/Fm 10 0 R", "", "", "/Fm Do q 100 0 0 100 0 0 cm /Im Do Q"], vec![broken()]), false),
+    ] {
+        let mut doc = listing.document("");
+        let applied = apply(&mut doc, None);
+        assert_eq!(applied.is_err(), refused, "{}: {applied:?}", listing.name);
+        assert!(saved_holds(&doc, LISTED), "{}", listing.name);
+        let (after, _) = saved(&doc);
+        assert_eq!(pdfcraft_model::pages(&after)[0].dict.contains(b"Thumb"), refused, "{}", listing.name);
+        assert_eq!(marks(&after).len(), usize::from(refused), "{}", listing.name);
+    }
+    // The thumbnail is listed by page 1 alone, so nothing else is read for it.
+    let mut doc =
+        three_pages("", ["/Thumb 9 0 R", "/Resources << /XObject << /Fm 10 0 R >> >>", ""], vec![thumbnail(LISTED), broken(), stream("", b"/Fm Do")]);
+    set_contents(&mut doc, 1, 11);
+    mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!saved_holds(&doc, LISTED));
+}
+
+/// A font whose /Subtype is an object of its own is read as the renderer reads it.
+#[test]
+fn a_thumbnail_shown_through_a_font_with_an_indirect_subtype_is_not_lost() {
+    let mut extra = fonts();
+    extra[0] = String::from_utf8(extra[0].clone()).unwrap().replace("/Subtype /Type3", "/Subtype 14 0 R").into_bytes();
+    extra.push(b"/Type3".to_vec());
+    let mut doc = listing("indirect subtype", ["", "/Font << /F 10 0 R >>", "", "BT /F 100 Tf (A) Tj ET"], extra).document("");
+    let (_, before) = saved(&doc);
+    apply(&mut doc, None).unwrap();
+    assert!(before == saved(&doc).1);
+    assert!(saved_holds(&doc, LISTED));
+}
+
+/// A page outside the page tree that a full save still writes keeps a picture it shows.
+#[test]
+fn a_thumbnail_a_template_page_shows_stays() {
+    let page = format!("<< /Type /Page /MediaBox [0 0 100 100] {OWN} /Contents 11 0 R >>").into_bytes();
+    let mut doc =
+        listing("template", ["", "", "", "0 0 m"], vec![page, stream("", DRAW_IT)]).document("/Names << /Templates << /Names [(t) 10 0 R] >> >>");
+    apply(&mut doc, None).unwrap();
+    assert!(saved_holds(&doc, LISTED));
+}
+
+/// A /Thumb can name anything. What isn't a picture is never emptied.
+#[test]
+fn a_thumbnail_that_is_no_picture_refuses_if_something_else_uses_it() {
+    let form = stream(FORM, b"0 0 50 50 re f");
+    let mut doc = three_pages("", ["/Thumb 9 0 R", "/Resources << /XObject << /Fm 9 0 R >> >>", ""], vec![form]);
+    mark(&mut doc, 0, &[[100.0, 100.0, 150.0, 120.0]], "");
+    assert!(matches!(apply(&mut doc, None), Err(RedactError::Refused(_))));
+}
+
+/// Each image the soft mask of the one before: only the first mask is one, and the rest are not
+/// followed, which would take a stack as deep as the file likes.
+#[test]
+fn a_long_chain_of_masks_is_not_followed() {
+    let links = 20_000;
+    let mut extra: Vec<Vec<u8>> = (0..links).map(|i| picture(&[0; 16], &format!("/SMask {} 0 R", 11 + i))).collect();
+    extra.push(picture(&[0; 16], ""));
+    let mut doc = listing("chain", ["/Other 10 0 R", "", "", "/Other Do"], extra).document("");
+    apply(&mut doc, None).unwrap();
+    assert!(!saved_holds(&doc, LISTED));
 }
 
 /// Only the pages being applied lose their thumbnail: a mark still waiting on another page hides

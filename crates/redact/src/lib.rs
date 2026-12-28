@@ -36,6 +36,7 @@ mod overlay;
 mod pattern_guard;
 pub mod patterns;
 pub mod sanitize;
+mod shown;
 mod tags;
 
 #[cfg(test)]
@@ -690,7 +691,7 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     let Applying {
         mut report,
         doomed_fields,
-        mut doomed_xobjects,
+        doomed_xobjects,
         retired_properties,
         mut removed_everywhere,
         removed_text,
@@ -841,13 +842,15 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
     }
 
     // Every annotation that goes is gone by now, so this sees each page that lost one. A page can
-    // list its thumbnail among its XObjects too: undrawn there, it is unlinked with the rest.
-    doomed_xobjects.extend(drop_stale_thumbnails(doc, &thumbed, &marked_pages)?);
+    // list its thumbnail among its XObjects too: `clear_unshown` below sees to that.
+    let thumbnails = drop_stale_thumbnails(doc, &thumbed, &marked_pages)?;
     // A removed image or form must not stay reachable through another resource dictionary (an
     // inherited or shared /Resources): a full save keeps whatever is still referenced.
     interp::unlink_doomed(doc, &doomed_xobjects, &retired_properties)?;
     // Likewise a pruned pattern: a /Pages node above the page can still name its cell.
     interp::unlink_pruned_patterns(doc, &pruned_patterns)?;
+    // And a removed thumbnail, wherever it is listed, unless a page shows it.
+    shown::clear_unshown(doc, &thumbnails)?;
 
     // 5. Verify: nothing readable may remain under a region.
     let mut residue = 0;
@@ -917,12 +920,12 @@ fn apply_within(doc: &mut Document, pages: Option<&[usize]>, images: pdfcraft_co
 fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], marked: &HashSet<ObjRef>) -> Result<Vec<ObjRef>, RedactError> {
     let named = |doc: &Document, page: ObjRef| {
         let object = doc.get(page);
-        object.as_dict().and_then(|d| d.get(b"Thumb")).map(|t| interp::reference_chain(doc, t)).unwrap_or_default()
+        object.as_dict().and_then(|d| d.get(b"Thumb")).map_or(Ok(Vec::new()), |t| shown::whole_chain(doc, t))
     };
     let mut pictures: Vec<ObjRef> = Vec::new();
     for (page, annots) in thumbed {
         if marked.contains(page) || doc.get(*page).as_dict().is_some_and(|d| annots_of(doc, d) != *annots) {
-            pictures.extend(named(doc, *page));
+            pictures.extend(named(doc, *page)?);
             doc.update_dict(*page, |d| {
                 d.remove(b"Thumb");
             })?;
@@ -934,7 +937,7 @@ fn drop_stale_thumbnails(doc: &mut Document, thumbed: &[(ObjRef, Vec<Object>)], 
     let aliases = interp::with_aliases(doc, &pictures);
     // The page walk also reads a leaf with a wrong `/Type`, which `page_thumbnails` leaves out.
     for page in thumbed.iter().map(|(page, _)| *page).chain(sanitize::page_thumbnails(doc)) {
-        if named(doc, page).iter().any(|r| aliases.contains(r)) {
+        if named(doc, page)?.iter().any(|r| aliases.contains(r)) {
             doc.update_dict(page, |d| {
                 d.remove(b"Thumb");
             })?;
