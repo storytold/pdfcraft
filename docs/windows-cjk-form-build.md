@@ -35,7 +35,7 @@ Equivalent downloads:
 **Acceptance (report with evidence):**
 
 1. Release build with `CRAFT_FONTS_DIR` pointing at a [craft-fonts](https://github.com/storytold/craft-fonts) checkout **during** `cargo build`.
-2. `pdfcraft-cli run form_fill` with `name` = `签名测试` (or `簽名測試臺灣`); saved PDF contains `/PCCj` and the field appearance is not `????`.
+2. `pdfcraft-cli run --script ...` (`doc_open`, `form_fill`, `doc_save`; see Verification below) with `name` = `签名测试` (or `簽名測試臺灣`); saved PDF contains `/PCCj` and the field appearance is not `????`.
 3. Deliverable paths stated (for example `target\release\pdfcraft.exe`).
 4. If replacing an existing portable install, prior executables backed up first.
 
@@ -62,12 +62,21 @@ cargo build --release -p pdfcraft -p pdfcraft-cli
 
 ### Apply the repository patch on `main`
 
+The patch file lives on the PR branch, not on `main` until merge. Keep a copy **outside** the repo,
+or extract it from the fetched PR revision, **before** you rely on a clean `main` tree:
+
 ```powershell
 cd pdfcraft
+git fetch https://github.com/firaen22/pdfcraft fix/cjk-form-field-appearances
+cmd /c 'git show FETCH_HEAD:docs/patches/cjk-form-field-appearances.patch > "%TEMP%\cjk-form-field-appearances.patch"'
+
+# If you already had the PR checked out: copy instead of git show
+# Copy-Item docs\patches\cjk-form-field-appearances.patch $env:TEMP\cjk-form-field-appearances.patch
+
 git checkout main
 git pull
-git apply --check docs\patches\cjk-form-field-appearances.patch
-git apply docs\patches\cjk-form-field-appearances.patch
+git apply --check $env:TEMP\cjk-form-field-appearances.patch
+git apply $env:TEMP\cjk-form-field-appearances.patch
 
 $env:CRAFT_FONTS_DIR = "C:\craft-fonts"
 cargo build --release -p pdfcraft -p pdfcraft-cli
@@ -89,14 +98,49 @@ Outputs appear under `dist\release\`.
 ## Verification
 
 ```powershell
-copy crates\ui-egui\tests\data\form.pdf C:\temp\form-test\
-cd C:\temp\form-test
-.\path\to\pdfcraft-cli.exe run form_fill doc=1 "values={\"name\":\"签名测试\"}" --root .
+$work = Join-Path $env:TEMP "pdfcraft-cjk-form"
+$cli = (Resolve-Path .\target\release\pdfcraft-cli.exe).Path
+New-Item -ItemType Directory -Force $work | Out-Null
+Copy-Item crates\ui-egui\tests\data\form.pdf (Join-Path $work form.pdf)
+Set-Location $work
+
+$script = @'
+[
+  {"tool":"doc_open","args":{"path":"form.pdf"}},
+  {"tool":"form_fill","args":{"doc":1,"values":{"name":"签名测试"}}},
+  {"tool":"doc_save","args":{"doc":1,"path":"filled.pdf"}}
+]
+'@
+[System.IO.File]::WriteAllText((Join-Path $work "fill.json"), $script, [System.Text.UTF8Encoding]::new($false))
+
+& $cli run --script fill.json --root . --report
 ```
 
-Inspect the saved PDF (strings or a viewer): `/PCCj` in the appearance, Han visible in the **name** field.
+Inspect `filled.pdf` (strings or a viewer): `/PCCj` in the saved appearance, Han visible in the
+**name** field. The report must show successful `doc_open`, `form_fill`, and `doc_save` steps.
 
 ## Rollback
 
-Restore the previous executables or reinstall the official package; or check out `main` and rebuild
-without the patch.
+**Installed binaries:** restore the executables you backed up, or reinstall the official MSI/portable package.
+
+**Source tree (patched `main` checkout):** `git checkout main` does **not** by itself undo a `git
+apply` — the working tree still holds the patch until you reverse or discard it. To build stock
+`main` again, use one of:
+
+```powershell
+# Reverse only this patch (when it applied cleanly and you have not committed on top)
+git apply -R $env:TEMP\cjk-form-field-appearances.patch
+
+# Or discard all local changes on main and match the remote tip
+git fetch origin
+git checkout main
+git reset --hard origin/main
+
+# Or build unpatched in a separate clean tree (leave the patched checkout as-is)
+git worktree add ..\pdfcraft-stock origin/main
+cd ..\pdfcraft-stock
+cargo build --release -p pdfcraft -p pdfcraft-cli
+```
+
+If you committed the applied patch on a branch, switch away and use a clean `main` worktree or reset
+that branch; reversing the patch file is only for an uncommitted apply on `main`.

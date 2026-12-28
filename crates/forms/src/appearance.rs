@@ -886,7 +886,11 @@ fn draws(doc: &Document, f: &Field, wd: &Dict, text: &str) -> bool {
     }
     let has_latin = !pdfcraft_fonts::document_latin_fonts(false).is_empty();
     let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
+    let multiline = f.kind == FieldKind::Text && f.has(flags::MULTILINE);
     text.chars().all(|c| {
+        if multiline && matches!(c, '\n' | '\r') {
+            return true;
+        }
         if enc_holds(enc, c) {
             return true;
         }

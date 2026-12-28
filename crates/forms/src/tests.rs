@@ -1738,8 +1738,8 @@ fn assert_han_helv_name_field(objs: &[String], text: &str, context: &str) {
     if !missing.is_empty() {
         assert_eq!(
             undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
-            missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
-            "{context}: undrawn for glyphs the face lacks"
+            vec![("name", missing[0])],
+            "{context}: one undrawn mark for the field"
         );
         let has_embeddable = text.chars().any(|c| pdfcraft_fonts::is_cjk_wide(c) && pdfcraft_fonts::cjk_has(c));
         if has_embeddable {

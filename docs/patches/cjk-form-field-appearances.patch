@@ -1,8 +1,8 @@
-From f371fe4b2f0e78ffb5b850cd78fb52120e5c6658 Mon Sep 17 00:00:00 2001
-Subject: [PATCH] CJK AcroForm appearances (PR #11403 full code vs main)
+From 3334c9ab63b6675d9de5ab86a447c418ce94efb1 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] CJK AcroForm appearances (PR #11403 code vs fork/main)
 
-Generated from storytold/pdfcraft main (f746ab5)..fix/cjk-form-field-appearances (f371fe4).
-Apply on a clean main checkout: git apply --check docs/patches/cjk-form-field-appearances.patch
+Base: f746ab5929fcb17efb2b544227fafbb0a0e22fe9
+Regenerate: git diff f746ab5929fcb17efb2b544227fafbb0a0e22fe9..HEAD -- crates/
 ---
 diff --git a/crates/annot/src/appearance.rs b/crates/annot/src/appearance.rs
 index 4195ac70..308277c1 100644
@@ -68,10 +68,10 @@ index d6b30b27..bfade258 100644
                      ShapedScript::Latin => {
                          pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 52d2b93a..67abe5cb 100644
+index 52d2b93a..1315dd1c 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
-@@ -3619,15 +3619,32 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
+@@ -3619,15 +3619,39 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
      assert!(normal_appearance(&doc, 4).contains("(Ada Lovelace) Tj"), "{}", normal_appearance(&doc, 4));
      let town = normal_appearance(&doc, 5);
      assert!(town.contains("(Plze) Tj") && town.contains("/PCLa") && !town.contains('?'), "{town}");
@@ -94,7 +94,14 @@ index 52d2b93a..67abe5cb 100644
 +    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
 +    if has_cjk {
 +        let city_ap = normal_appearance(&doc, 6);
-+        assert!(city_ap.contains("(Brno") && !city_ap.contains('?'), "{city_ap}");
++        assert!(
++            city_ap.contains("(Brno ")
++                && city_ap.contains("/PCCj")
++                && city_ap.contains("Tj")
++                && !city_ap.contains("(Brno r) Tj")
++                && !city_ap.contains('?'),
++            "{city_ap}"
++        );
 +    } else {
 +        assert_eq!(city(&doc), city(&original), "city keeps its own appearance");
 +    }
@@ -102,14 +109,14 @@ index 52d2b93a..67abe5cb 100644
 -    assert_eq!(lake(&doc), lake(&original), "lake keeps the appearance its form XObject draws");
 +    if has_cjk {
 +        let lake_ap = normal_appearance(&doc, 15);
-+        assert!(lake_ap.contains("(Orech)") || lake_ap.contains("/PCCj"), "{lake_ap}");
++        assert!(lake_ap.contains("(O") && lake_ap.contains("/PCCj") && lake_ap.contains("(ech) Tj") && !lake_ap.contains('?'), "{lake_ap}");
 +    } else {
 +        assert_eq!(lake(&doc), lake(&original), "lake keeps the appearance its form XObject draws");
 +    }
      s.mark_signed(id, signed, None).unwrap();
      s.set_trusted_certificates(vec![digital_id.certificate.clone()]);
      let sig = &s.get(id).unwrap().signatures[0];
-@@ -3759,20 +3776,29 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
+@@ -3759,20 +3783,29 @@ fn a_value_its_font_cannot_draw_is_reported_by_the_edit_that_drew_it() {
      fill(&mut s, "name", FieldValue::Text("张三".into())).unwrap();
      let d = s.get(id).unwrap();
      assert_eq!(d.form[0].value, ["张三"]);
@@ -675,7 +682,7 @@ index 91a310fa..5ad8f5f9 100644
      let shaped = shaper.shape(buffer, ShapeOptions::new());
      // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
 diff --git a/crates/forms/src/appearance.rs b/crates/forms/src/appearance.rs
-index 5000159c..86de0667 100644
+index 5000159c..fde72195 100644
 --- a/crates/forms/src/appearance.rs
 +++ b/crates/forms/src/appearance.rs
 @@ -35,6 +35,24 @@ fn n(v: f64) -> String {
@@ -740,7 +747,7 @@ index 5000159c..86de0667 100644
          if !prefix.iter().chain(suffix).all(shows) {
              return None;
          }
-@@ -827,16 +855,52 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
+@@ -827,16 +855,56 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
  
  /// Whether `text` draws in widget `wd` of `f` with no `?`, as [`field_appearance_fit`] picks: in
  /// the field's `/DR` font when that holds it, or else in that font or the Helvetica (WinAnsi)
@@ -782,7 +789,11 @@ index 5000159c..86de0667 100644
 -    enc.first_unencodable(&rest).is_none()
 +    let has_latin = !pdfcraft_fonts::document_latin_fonts(false).is_empty();
 +    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
++    let multiline = f.kind == FieldKind::Text && f.has(flags::MULTILINE);
 +    text.chars().all(|c| {
++        if multiline && matches!(c, '\n' | '\r') {
++            return true;
++        }
 +        if enc_holds(enc, c) {
 +            return true;
 +        }
@@ -800,7 +811,7 @@ index 5000159c..86de0667 100644
  }
  
  /// Why text field `f` can't take `text`: it has Thai that a widget's font can't hold and this
-@@ -854,6 +918,34 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
+@@ -854,6 +922,34 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
      if f.widgets.iter().all(held) { None } else { shaped_text::thai_refusal(text) }
  }
  
@@ -835,7 +846,7 @@ index 5000159c..86de0667 100644
  /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
  fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>, Option<Overflow>) {
      let wobj = doc.get(w.obj);
-@@ -899,25 +991,18 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
+@@ -899,25 +995,18 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
          }
      };
      let dr = dr_font(doc, &da.font);
@@ -868,7 +879,7 @@ index 5000159c..86de0667 100644
      };
      // How far a line's ink reaches below and above its baseline (em), where Thai stacks or
      // descenders reach past the form font's (Helvetica's) -0.207 and 0.718; `None` otherwise.
-@@ -1037,7 +1122,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
+@@ -1037,7 +1126,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
              }
          }
      }
@@ -877,7 +888,7 @@ index 5000159c..86de0667 100644
      // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
      // changes), discarding what came before it (issues #1613, #633). The background and border
      // therefore go inside the marked-content block too, so a redraw keeps them with the text.
-@@ -1077,14 +1162,14 @@ fn draw_lines(
+@@ -1077,14 +1166,14 @@ fn draw_lines(
      font_name: &[u8],
      font: Object,
      enc: &FontText,
@@ -897,7 +908,7 @@ index 5000159c..86de0667 100644
          (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
      };
 diff --git a/crates/forms/src/tests.rs b/crates/forms/src/tests.rs
-index 0d8cb13f..59096a8f 100644
+index 0d8cb13f..f6bee666 100644
 --- a/crates/forms/src/tests.rs
 +++ b/crates/forms/src/tests.rs
 @@ -1501,12 +1501,51 @@ fn japanese_choices_use_the_unicode_cid_font() {
@@ -1133,8 +1144,8 @@ index 0d8cb13f..59096a8f 100644
 +    if !missing.is_empty() {
 +        assert_eq!(
 +            undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
-+            missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
-+            "{context}: undrawn for glyphs the face lacks"
++            vec![("name", missing[0])],
++            "{context}: one undrawn mark for the field"
 +        );
 +        let has_embeddable = text.chars().any(|c| pdfcraft_fonts::is_cjk_wide(c) && pdfcraft_fonts::cjk_has(c));
 +        if has_embeddable {
