@@ -15,9 +15,15 @@ fn fixture() -> Vec<u8> {
 
 /// [`fixture`] with `order` added to the default configuration.
 fn fixture_with(order: &str) -> Vec<u8> {
+    fixture_with_layers(0, |_| order.to_owned())
+}
+
+fn fixture_with_layers(extra: usize, order: impl FnOnce(&str) -> String) -> Vec<u8> {
+    let refs = (9..9 + extra).map(|id| format!(" {id} 0 R")).collect::<String>();
+    let order = order(&refs);
     let content = "/OC /R BDC 1 0 0 rg 20 300 260 40 re f EMC /OC /G BDC 0 1 0 rg 20 240 260 40 re f EMC";
-    let objs = [
-        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> /OCProperties << /OCGs [5 0 R 6 0 R] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R]] {order} >> >> >>"),
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [7 0 R] >> /OCProperties << /OCGs [5 0 R 6 0 R{refs}] /D << /OFF [6 0 R] /RBGroups [[5 0 R 6 0 R]] {order} >> >> >>"),
         "<< /Type /Pages /Kids [3 0 R] /Count 1 >>".into(),
         "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 400] /Contents 4 0 R /Resources << /Properties << /R 5 0 R /G 6 0 R >> >> /Annots [7 0 R 8 0 R] >>".into(),
         format!("<< /Length {} >>\nstream\n{content}\nendstream", content.len()),
@@ -26,6 +32,7 @@ fn fixture_with(order: &str) -> Vec<u8> {
         "<< /Type /Annot /Subtype /Widget /FT /Btn /Ff 65536 /T (show-red) /Rect [20 20 120 50] /P 3 0 R /A << /S /SetOCGState /State [/ON 5 0 R] >> >>".into(),
         "<< /Type /Annot /Subtype /Link /Rect [180 20 280 50] /Border [0 0 0] /A << /S /SetOCGState /State [/Toggle 6 0 R] >> >>".into(),
     ];
+    objs.extend((0..extra).map(|i| format!("<< /Type /OCG /Name (Layer {i}) >>")));
     let mut out = b"%PDF-1.7\n".to_vec();
     let mut offs = Vec::new();
     for (i, o) in objs.iter().enumerate() {
@@ -165,4 +172,35 @@ fn the_layers_panel_shows_the_order_tree() {
     let h = harness(|app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
     assert!(h.query_by_label("Red").is_none() && h.query_by_label("Green").is_none(), "no /Order: none presented");
     h.get_by_label("This document lists no layers to show.");
+}
+
+#[test]
+fn scroll_to_and_toggle_the_last_layer() {
+    // All the extra groups sit between Red and Green in the presentation order.
+    let pdf = fixture_with_layers(50, |middle| format!("/Order [5 0 R{middle} 6 0 R]"));
+    let mut h = harness_with(pdf, |app| app.set_option(&egui::Context::default(), "panel", "layers").unwrap());
+    let at = h.get_by_role_and_label(Role::TreeItem, "Layer 2").rect().center();
+    let visible = |h: &Harness<'static, PdfCraftApp>| {
+        h.query_by_role_and_label(Role::TreeItem, "Green")
+            .is_some_and(|node| node.rect().is_positive() && h.ctx.content_rect().contains_rect(node.rect()))
+    };
+    assert!(!visible(&h), "the last layer is initially out of view");
+    h.hover_at(at);
+    for _ in 0..10 {
+        h.event(egui::Event::MouseWheel {
+            unit: egui::MouseWheelUnit::Point,
+            delta: egui::vec2(0.0, -250.0),
+            phase: egui::TouchPhase::Move,
+            modifiers: egui::Modifiers::NONE,
+            source: egui::MouseWheelSource::Unknown,
+        });
+        h.run_steps(3);
+        if visible(&h) {
+            break;
+        }
+    }
+    assert!(visible(&h), "the last layer should scroll into view");
+    h.get_by_role_and_label(Role::TreeItem, "Green").click();
+    h.run_steps(3);
+    assert!(shown(&h).iter().any(|(name, on)| name == "Green" && *on));
 }
