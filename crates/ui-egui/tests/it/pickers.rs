@@ -156,7 +156,7 @@ fn save_answer() -> String {
 
 /// The unsaved-changes question's "don't save" answer, in production's words on every platform.
 fn dont_save_answer() -> String {
-    "Don't save".to_string()
+    "Don't Save".to_string()
 }
 
 /// Presses the button called `label` of the dialog on top (the last such node drawn).
@@ -254,7 +254,7 @@ fn save_as_writes_on_a_later_frame_including_edits_made_meanwhile() {
     // The user keeps working while the panel is open.
     let ctx_h = h.ctx.clone();
     h.state_mut().apply_edit(&ctx_h, pdfcraft_engine::Edit::DeletePages { pages: vec![0] });
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert_eq!(page_count(h.files.file(&out).unwrap()), 2, "the edit made while choosing is saved too");
     assert!(!dirty(h.state(), 0));
     assert!(matches!(h.files.requests().first().map(|r| r.kind), Some(PickKind::Save)));
@@ -273,7 +273,7 @@ fn save_on_close_closes_the_tab_only_once_the_file_is_written() {
     press(&mut h, &save_answer());
     assert_eq!(h.state().views.len(), 1, "the tab stays open until the save is written");
     assert_eq!(h.files.open(), 1, "the Save picker is open");
-    h.answer(Picked::Paths(vec![out.clone()]));
+    h.answer(Picked::Saved { path: out.clone(), file_type: None });
     assert!(h.files.file(&out).is_some());
     assert!(h.state().views.is_empty(), "then it closes");
     let _ = std::fs::remove_dir_all(&dir);
@@ -304,7 +304,7 @@ fn close_all_saves_each_untitled_document_in_turn() {
     for (n, name) in ["first.pdf", "second.pdf"].iter().enumerate() {
         press(&mut h, &save_answer());
         assert_eq!(h.files.open(), 1, "one Save pick for document {n}");
-        h.answer(Picked::Paths(vec![dir.join(name)]));
+        h.answer(Picked::Saved { path: dir.join(name), file_type: None });
     }
     assert!(h.state().views.is_empty());
     let asked = h.files.requests();
@@ -380,6 +380,30 @@ fn extract_and_delete_deletes_the_pages_only_after_their_files_are_written() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// Once a page is extracted and deleted, the next page has its number, so a second run gives its
+/// file the same name. The first file is then the only place its page is left: it is kept.
+#[test]
+fn extract_and_delete_keeps_the_file_an_earlier_run_wrote() {
+    // Looking for a free name reads the real disk too, so the folder is one of the test's own.
+    let dir = scratch("extract-again");
+    let mut h = harness(&[3]);
+    for left in [2, 1] {
+        open_extract(&mut h, Extract { pages: Some("1"), separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        h.answer(Picked::Paths(vec![dir.clone()]));
+        assert_eq!(pages(h.state(), 0), left, "the extracted page is deleted");
+    }
+    let text = |path: &std::path::Path| {
+        let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+        let bytes = h.files.file(path).expect("the file is written");
+        PageRenderer::new(Arc::new(bytes), Default::default()).render(request).text.unwrap().plain_text().trim().to_string()
+    };
+    let texts: Vec<String> = files_written(&h).iter().map(|path| text(path)).collect();
+    assert_eq!(texts.len(), 2, "each run has a file of its own");
+    assert!(texts.contains(&"Page 1".to_string()) && texts.contains(&"Page 2".to_string()), "both pages are kept: {texts:?}");
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
 /// #737: Extract pages names the files after the name typed in the dialog, which starts out
 /// as the document's name; left as it was (or with nothing usable in it), the names are the
 /// ones Extract always used.
@@ -441,6 +465,57 @@ fn texts_of(app: &PdfCraftApp, view: usize) -> Vec<String> {
         .collect()
 }
 
+/// A text box being typed on page `page` (0-based) of the first document.
+fn type_text_box(r: &mut Rig, page: usize) {
+    let draft = pdfcraft_ui_egui::TextDraft::new(page, None, [20.0, 200.0, 180.0, 220.0], "Typed".into(), Default::default());
+    r.state_mut().views[0].session.content.draft = Some(draft);
+}
+
+/// A text box still being typed is in what Split, Extract and the export to HTML make. Extract
+/// can delete the pages it took, so there the text would be gone from both documents.
+#[test]
+fn split_extract_and_office_export_include_the_text_box_still_being_typed() {
+    let by_page = pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1));
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().split_active(&ctx, &by_page);
+    h.answer(Picked::Paths(vec!["/out".into()]));
+    let part = h.files.file(std::path::Path::new("/out/doc0 (page 1).pdf")).expect("the first part is written");
+    let request = RenderRequest { page: 0, kind: RequestKind::Text, scale: 1.0, ..Default::default() };
+    let text = PageRenderer::new(Arc::new(part), Default::default()).render(request).text.unwrap().plain_text();
+    assert!(text.contains("Typed"), "Split: {text}");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().extract_selection(&ctx, pdfcraft_ui_egui::ExtractOptions { delete: true, ..Default::default() });
+    assert_eq!(pages(h.state(), 0), 1, "the extracted page is deleted");
+    assert!(texts_of(h.state(), 1)[0].contains("Typed"), "Extract");
+
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    type_text_box(&mut h, 0);
+    h.state_mut().export_office_dialog(&ctx, pdfcraft_engine::compare::OfficeFormat::Html);
+    h.answer(Picked::Paths(vec!["/out/doc0.html".into()]));
+    let html = h.files.file(std::path::Path::new("/out/doc0.html")).expect("the HTML is written");
+    assert!(String::from_utf8_lossy(&html).contains("Typed"), "HTML");
+}
+
+/// Text the document refuses stops Split before it asks for a folder, and stays in its box.
+#[test]
+fn split_stops_over_refused_text_and_keeps_it() {
+    let mut h = harness(&[2]);
+    let ctx = h.ctx.clone();
+    // The document has two pages, so text for a tenth page is refused.
+    type_text_box(&mut h, 9);
+    h.state_mut().split_active(&ctx, &pdfcraft_ui_egui::SplitPlan::By(pdfcraft_engine::SplitBy::PageCount(1)));
+    assert_eq!(h.files.open(), 0, "no folder is asked for");
+    let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+    assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+}
+
 /// #3593: Extract pages takes page ranges typed in its Pages field, in the order typed, each page
 /// once; left empty, it takes the selected pages as before. A range it can't use is refused, with
 /// the Extract button off.
@@ -470,6 +545,22 @@ fn extract_pages_takes_the_page_ranges_typed_in_the_dialog() {
     confirm_extract(&mut h);
     assert_eq!(texts_of(h.state(), 2), ["Page 6", "Page 1", "Page 2"]);
     assert_eq!(texts_of(h.state(), 0), ["Page 3", "Page 4", "Page 5"]);
+}
+
+/// Extract filters physical page numbers after the typed range is expanded.
+#[test]
+fn extract_pages_filters_the_typed_range_by_physical_page_number() {
+    let mut h = harness(&[6]);
+    open_extract(&mut h, Extract { pages: Some("2-4, 6"), ..Default::default() });
+    h.get_by_label("Subset");
+    let ctx = h.ctx.clone();
+    let dialog = craft::ui::dialog::dialog_id("page.extract");
+    h.state_mut().dialogs.set_json_field(&ctx, dialog, "subset", serde_json::json!("odd")).unwrap();
+    h.steps(2);
+    h.get_by_label("1 page selected.");
+    confirm_extract(&mut h);
+    assert_eq!(texts_of(h.state(), 1), ["Page 3"]);
+    assert_eq!(pages(h.state(), 0), 6);
 }
 
 #[test]
@@ -518,6 +609,38 @@ fn import_comments_takes_the_comments_of_another_pdf() {
     let _ = std::fs::remove_dir_all(&dir);
 }
 
+/// A file whose values the form takes only in part says which field kept its value.
+#[test]
+fn import_data_says_which_values_the_form_refused() {
+    let (whole, partial) = (std::path::PathBuf::from("/scripted/whole.csv"), std::path::PathBuf::from("/scripted/partial.csv"));
+    // `country` is a list of Canada (ca) and France (fr).
+    let files =
+        ScriptedFiles::held().with_file(&whole, b"name,country\nAda,fr\n".to_vec()).with_file(&partial, b"name,country\nGrace,Spain\n".to_vec());
+    let mut h = rig(&[], files);
+    let ctx = h.ctx.clone();
+    h.state_mut().open_bytes(&ctx, "form.pdf", None, include_bytes!("../data/form.pdf").to_vec()).unwrap();
+    h.steps(2);
+    let import = |h: &mut Rig, path: &std::path::Path| {
+        assert!(h.execute("form.import_data"));
+        h.steps(2);
+        h.answer(Picked::Paths(vec![path.to_path_buf()]));
+    };
+    let value = |h: &Rig, name: &str| -> Vec<String> {
+        let app = h.state();
+        app.session.get(app.views[0].id).unwrap().form.iter().find(|f| f.name == name).unwrap().value.clone()
+    };
+    let refusals = |h: &Rig| support::shown_notices(h).into_iter().filter(|n| n.contains("refused")).collect::<Vec<_>>();
+
+    import(&mut h, &whole);
+    assert_eq!((value(&h, "name"), value(&h, "country")), (vec!["Ada".to_string()], vec!["fr".to_string()]));
+    assert!(refusals(&h).is_empty(), "every value was taken");
+
+    import(&mut h, &partial);
+    assert_eq!((value(&h, "name"), value(&h, "country")), (vec!["Grace".to_string()], vec!["fr".to_string()]));
+    let said = refusals(&h);
+    assert!(said.len() == 1 && said[0].contains("\"country\"") && !said[0].contains("\"name\""), "{said:?}");
+}
+
 #[test]
 fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the_folder() {
     let dir = scratch("extract-edited");
@@ -533,6 +656,37 @@ fn extracted_pages_are_not_deleted_if_the_document_was_edited_while_choosing_the
     assert_eq!(pages(h.state(), 0), 2, "nothing more is deleted");
     assert!(support::shown_notice(&h).is_some(), "the user is told");
     let _ = std::fs::remove_dir_all(&dir);
+}
+
+/// Text in a box opened while the folder picker is up is applied before the pages are deleted, so
+/// they are kept with it. Text the document refuses keeps them too, and stays in its box.
+#[test]
+fn extracted_pages_are_not_deleted_under_a_text_box_typed_while_choosing_the_folder() {
+    // The document has three pages, so text for a tenth page is refused.
+    for (page, refused) in [(0, false), (9, true)] {
+        let dir = scratch("extract-typed");
+        let mut h = harness(&[3]);
+        open_extract(&mut h, Extract { separate: true, delete: true, ..Default::default() });
+        confirm_extract(&mut h);
+        type_text_box(&mut h, page);
+        h.answer(Picked::Paths(vec![dir.clone()]));
+        assert!(h.files.file(&dir.join("doc0 (page 1).pdf")).is_some(), "the extracted file is still written");
+        assert_eq!(pages(h.state(), 0), 3, "no page is deleted");
+        // "Wrote 1 file" and, if the text is refused, the refusal come before the message about
+        // the pages, so the newest card alone doesn't show that all of them are there.
+        let notices = support::shown_notices(&h);
+        let kept = |n: &&String| n.contains("extracted but not deleted");
+        assert_eq!(notices.iter().filter(kept).count(), 1, "the user is told the pages are kept: {notices:?}");
+        let others = notices.iter().filter(|n| !n.contains("Wrote 1 file") && !kept(n)).count();
+        assert_eq!(others, usize::from(refused), "the refusal is shown when the text is refused, and only then: {notices:?}");
+        if refused {
+            let draft = h.state().views[0].session.content.draft.as_ref().map(|d| d.text.clone());
+            assert_eq!(draft.as_deref(), Some("Typed"), "the typed text is kept");
+        } else {
+            assert!(texts_of(h.state(), 0)[0].contains("Typed"), "the text is in the document");
+        }
+        let _ = std::fs::remove_dir_all(&dir);
+    }
 }
 
 #[test]
@@ -554,7 +708,7 @@ fn a_close_prompt_still_means_its_own_document_after_a_pending_save_closes_anoth
     h.state_mut().active = Some(1);
     assert!(h.execute("file.close"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![dir.join("a.pdf")]));
+    h.answer(Picked::Saved { path: dir.join("a.pdf"), file_type: None });
     assert_eq!(h.state().views.len(), 2, "the first tab closed once saved");
     // Don't Save: the prompt was about the second document, which is now the first tab.
     press(&mut h, &dont_save_answer());
@@ -700,7 +854,7 @@ fn a_late_startup_url_preserves_the_current_edit_workspace_and_save_target() {
     let path = dir.join("saved.pdf");
     assert!(h.execute("file.save"));
     h.steps(2);
-    h.answer(Picked::Paths(vec![path.clone()]));
+    h.answer(Picked::Saved { path: path.clone(), file_type: None });
     let saved = PageRenderer::new(std::sync::Arc::new(h.files.file(&path).unwrap()), Default::default());
     assert_eq!(saved.page_count(), 2, "the saved file contains the local deletion");
     assert!(!dirty(h.state(), 0), "the local document was saved, not the startup document");
@@ -1045,8 +1199,8 @@ impl craft::host::Files for DiskWrites {
         self.0.forget(id);
     }
 
-    fn pick_pending(&self) -> bool {
-        self.0.pick_pending()
+    fn pending_pick(&self) -> Option<craft::host::PendingPick> {
+        self.0.pending_pick()
     }
 
     fn read(&self, path: &std::path::Path) -> Result<Vec<u8>, craft::host::FileError> {
@@ -1158,7 +1312,7 @@ fn files_written_from_an_attachments_tab_carry_the_documents_zone() {
         // The tab has no file of its own, so its first save asks where.
         let saved = dir.0.join(format!("inner-saved{i}.pdf"));
         assert!(!h.state_mut().save_active(&ctx, pdfcraft_ui_egui::SaveTarget::As), "parent {i}: Save As awaits the picker");
-        h.answer(Picked::Paths(vec![saved.clone()]));
+        h.answer(Picked::Saved { path: saved.clone(), file_type: None });
         assert!(saved.is_file(), "parent {i}: Save As wrote the tab");
         assert_eq!(zone_of(&saved).as_deref(), Some(expected.as_bytes()), "parent {i}: Save As");
     }

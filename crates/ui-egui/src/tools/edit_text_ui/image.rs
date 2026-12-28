@@ -5,7 +5,7 @@ use crate::canvas::page_parts::{Owner, PageLayer, PagePart, PagePress};
 use craft::behavior::geometry::{BoxAllow, BoxPart, BoxRules, BoxState, CropBox, CropGuide, ScaleRule, TransformMode};
 use craft::behavior::kurbo::{BezPath, Point, Rect as DocRect, Vec2};
 use craft::behavior::{CanvasView, CursorIcon, EditEvent, HitShape, IconId, PointerButton};
-use craft::draw::ui::transform::{RotateZone, TransformBox};
+use craft::draw::ui::transform::{BoxLook, RotateZone, TransformBox};
 use craft::imaging::ui::transform_preview::{PreviewMap, PreviewPixels, PreviewTextures, TransformPreview};
 use craft::pages::ui::{PageBody, PageRevision, PlacedPage};
 use craft::ui::buttons::Button;
@@ -300,7 +300,7 @@ fn box_controls(
         .rules(rules)
         .reference_point(false)
         .rotate_zone(RotateZone::Knob)
-        .round_handles(true)
+        .look(BoxLook::Document)
         // The arrow keys nudge through the tool (`EditTextTool::key`).
         .session_arrows(false)
         .show_at(ui, body.rect);
@@ -708,6 +708,8 @@ pub enum ImageAction {
     Paste(usize, Option<[f64; 2]>),
     DrawFreehand,
     AddComment(usize, usize),
+    /// Open the Properties panel.
+    Properties,
 }
 
 /// A right-click on `page` that went to its picture `index` (on it or a grip of it) selects it for
@@ -880,10 +882,14 @@ pub(crate) fn picture_menu(ui: &mut egui::Ui, session: &mut PageSession, menu: &
         session.image_selection = None;
         session.pending_edit = edit(E::Delete);
     }
+    let _ = Divider::horizontal().show(ui);
+    if item(ui, true, tl!("Properties…")) {
+        action = Some(ImageAction::Properties);
+    }
     action
 }
 
-fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
+pub(crate) fn flip_user_axis(horizontal: bool, rotation: u16) -> bool {
     horizontal ^ (rotation % 180 == 90)
 }
 

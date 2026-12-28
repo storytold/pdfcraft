@@ -650,9 +650,9 @@ pub struct PageScript {
 /// Most annotations of one page whose actions are read.
 const MAX_PAGE_ANNOTATIONS: usize = 10_000;
 
-/// The JavaScript page `page` (0-based) runs for `event`, in the order it runs: the page's own
-/// action (`/AA /O` or `/C`), then each annotation's, in the page's `/Annots` order (`/AA /PO`
-/// then `/PV` as the page opens, `/PC` then `/PI` as it closes). Other kinds of action, and
+/// The JavaScript page `page` (0-based) runs for `event`, in execution order. On open, its own
+/// `/AA /O` precedes each annotation's `/PO` then `/PV` in the page's `/Annots` order. On close,
+/// each annotation's `/PC` then `/PI` precedes the page's own `/C`. Other kinds of action, and
 /// actions chained with `/Next`, are left out.
 pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageScript> {
     let Some(page_ref) = crate::page_refs(doc).get(page).copied() else { return Vec::new() };
@@ -665,10 +665,13 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
     let additional = |d: &pdfcraft_cos::Dict| d.get(b"AA").map(|a| doc.resolve(a)).and_then(|a| a.as_dict().cloned());
     let mut budget = crate::script_budget();
     let mut out = Vec::new();
-    if let Some(action) = additional(pd).and_then(|aa| aa.get(own).cloned())
-        && let Some(script) = javascript(doc, &action, &mut budget)
-    {
-        out.push(PageScript { field: None, script });
+    let own_script = |budget: &mut pdfcraft_cos::DecodeBudget| {
+        let action = additional(pd).and_then(|aa| aa.get(own).cloned())?;
+        let script = javascript(doc, &action, budget)?;
+        Some(PageScript { field: None, script })
+    };
+    if event == PageEvent::Open {
+        out.extend(own_script(&mut budget));
     }
     let annots = pd.get(b"Annots").map(|a| doc.resolve(a)).and_then(|a| a.as_array().cloned()).unwrap_or_default();
     for item in annots.iter().take(MAX_PAGE_ANNOTATIONS) {
@@ -686,6 +689,9 @@ pub fn page_scripts(doc: &Document, page: usize, event: PageEvent) -> Vec<PageSc
                 out.push(PageScript { field: field.clone(), script });
             }
         }
+    }
+    if event == PageEvent::Close {
+        out.extend(own_script(&mut budget));
     }
     out
 }
