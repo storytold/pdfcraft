@@ -22,8 +22,8 @@ milestone = "M2"
 status = "shipped"
 commands = ["file.word_count"]
 tools = ["text_word_count"]
-evidence = ["crates/engine/src/word_count.rs::word_count_filters_are_independent_and_do_not_change_normal_extraction", "crates/automation/tests/it/automation.rs::word_count_reads_selected_pages_and_unsaved_edits_without_mutating", "crates/ui-egui/src/dialogs/word_count_ui.rs::word_count_dialog_counts_changes_pages_and_closes"]
-notes = "Unicode words and characters for the current snapshot; all or current page in GUI, selected pages headlessly. Desktop background work with cancellation. Optional semantic table/code/Figure and invisible-text exclusions; no OCR or visual layout classification. Unsupported structure remains counted and is reported. Mixed ActualText exclusions fail explicitly. See docs/word-count.md."
+evidence = ["crates/engine/src/word_count.rs::word_count_filters_are_independent_and_do_not_change_normal_extraction", "crates/automation/tests/it/automation.rs::word_count_reads_selected_pages_and_unsaved_edits_without_mutating", "crates/ui-egui/src/dialogs/word_count_ui.rs::word_count_dialog_counts_changes_pages_and_closes", "crates/engine/src/word_count.rs::languages_without_spaces_count_the_same_words_as_when_spaced"]
+notes = "Unicode words and characters for the current snapshot; Thai, Lao, Khmer and Burmese words by dictionary; all or current page in GUI, selected pages headlessly. Desktop background work with cancellation. Optional semantic table/code/Figure and invisible-text exclusions; no OCR or visual layout classification. Unsupported structure remains counted and is reported. Mixed ActualText exclusions fail explicitly. See docs/word-count.md."
 
 [[feature]]
 id = "core.rename-file"
@@ -4372,8 +4372,8 @@ milestone = "M6"
 status = "shipped"
 commands = ["comment.stamp"]
 tools = ["comment_add"]
-evidence = ["crates/ui-egui/tests/it/stamps.rs::enter_chooses_and_places_a_focused_builtin_stamp", "crates/annot/src/tests.rs::stamps_draw_their_label_and_by_line", "crates/ui-egui/tests/it/stamps.rs::choosing_and_placing_stamps", "crates/automation/tests/it/automation.rs::stamps_through_tools", "crates/engine/src/tests.rs::rubber_stamps_point_left_as_displayed_on_rotated_pages", "crates/engine/src/tests.rs::stamp_lines_fill_in_the_name_date_and_time", "crates/automation/tests/it/automation.rs::a_custom_stamp_line_is_filled_in_when_placed", "crates/ui-egui/tests/it/stamps.rs::a_dynamic_custom_stamp_keeps_its_line_and_fills_it_in_when_placed"]
-notes = "Approved, Confidential, Received, Reviewed, Revised with a By author at time, date line (local time). The label is turned with the page's /Rotate so it reads upright as displayed (#1398). A custom stamp (image or PDF page) can carry a line under its picture, a template with {name}, {date} and {time} filled in when it is placed and fixed afterwards (#1741; Create Custom Stamp, and stamp_custom's line). Not yet: Acrobat's dynamic stamps from PDF stamp files with form fields and JavaScript, date formats other than the built-in one, and text outside WinAnsi in the line (drawn in Helvetica, so it shows as ?). Enter chooses the focused stamp for placement (#8308)."
+evidence = ["crates/ui-egui/tests/it/stamps.rs::enter_chooses_and_places_a_focused_builtin_stamp", "crates/annot/src/tests.rs::stamps_draw_their_label_and_by_line", "crates/ui-egui/tests/it/stamps.rs::choosing_and_placing_stamps", "crates/automation/tests/it/automation.rs::stamps_through_tools", "crates/engine/src/tests.rs::rubber_stamps_point_left_as_displayed_on_rotated_pages", "crates/engine/src/tests.rs::stamp_lines_fill_in_the_name_date_and_time", "crates/automation/tests/it/automation.rs::a_custom_stamp_line_is_filled_in_when_placed", "crates/ui-egui/tests/it/stamps.rs::a_dynamic_custom_stamp_keeps_its_line_and_fills_it_in_when_placed", "crates/annot/src/tests.rs::a_stamp_line_draws_names_outside_winansi_and_fits_the_stamp", "crates/annot/src/tests.rs::a_stamp_line_is_cut_only_when_too_small_to_read"]
+notes = "Approved, Confidential, Received, Reviewed, Revised with a By author at time, date line (local time). The label is turned with the page's /Rotate so it reads upright as displayed (#1398). A custom stamp (image or PDF page) can carry a line under its picture, a template with {name}, {date} and {time} filled in when it is placed and fixed afterwards (#1741; Create Custom Stamp, and stamp_custom's line). Not yet: Acrobat's dynamic stamps from PDF stamp files with form fields and JavaScript, date formats other than the built-in one, and scripts in the line that neither the standard fonts nor the faces used for form fields draw, such as Chinese, Japanese, Arabic and Hebrew (shown as ?). A name in Thai, Greek, Cyrillic or Latin letters Helvetica lacks is drawn from the Thai and Inter faces, and a line too long for the stamp shrinks, then is cut in the middle once it would be under about 2 pt (#10955). Enter chooses the focused stamp for placement (#8308)."
 
 [[feature]]
 id = "comment.stamps-custom"
@@ -7713,11 +7713,11 @@ title = "Unembed fonts"
 area = "K"
 tier = "P2"
 milestone = "M11"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["optimize.advanced"]
+tools = ["doc_unembed_fonts", "doc_optimize"]
+evidence = ["crates/automation/tests/it/unembed_fonts.rs::unembedding_shrinks_the_saved_file_and_keeps_the_text", "crates/optimize/tests/it/optimize/unembed_fonts.rs::a_standard_encoded_font_loses_its_program_and_keeps_its_metrics", "crates/optimize/tests/it/optimize/unembed_fonts.rs::fonts_a_substitute_cannot_stand_in_for_keep_their_programs", "crates/optimize/tests/it/optimize/unembed_fonts.rs::a_descriptor_shared_with_a_font_that_stays_blocks_both", "crates/optimize/tests/it/optimize/unembed_fonts.rs::a_program_another_font_still_uses_is_not_counted_as_freed", "crates/optimize/tests/it/optimize/unembed_fonts.rs::differences_naming_glyphs_outside_the_latin_set_keep_the_program", "crates/engine/tests/it/optimize_unembed_fonts.rs::unembedding_leaves_fewer_font_programs_than_plain_optimizing", "crates/automation/tests/it/unembed_fonts.rs::optimize_unembeds_fonts_only_when_asked", "crates/ui-egui/tests/it/optimize_unembed.rs::the_clean_up_switch_decides_whether_fonts_are_unembedded"]
+notes = "doc_unembed_fonts (with dry_run), and an off-by-default switch in the PDF Optimizer dialog and doc_optimize's unembed_fonts. Simple Type 1 and TrueType fonts with a standard encoding, or non-symbolic, lose their program, /CIDSet and /CharSet and, by default, the subset tag; widths, metrics, /Encoding and /ToUnicode stay. Type 3, composite, symbolic built-in-encoded and widthless fonts, fonts whose /Differences names a glyph outside the standard Latin set, direct font dictionaries and descriptors shared with a font that stays are refused with a reason. The programs go on the next full save, which the edit asks for. Breaks PDF/A, PDF/UA and PDF/X conformance, reported as loses_conformance"
 
 [[feature]]
 id = "optimize.flatten-transparency"
@@ -10226,8 +10226,8 @@ milestone = "M12"
 status = "partial"
 commands = []
 tools = ["model_render"]
-evidence = ["crates/automation/tests/it/model_render.rs::a_prc_model_is_drawn_over_the_background", "crates/automation/tests/it/model_render.rs::an_orbit_frames_the_model_from_a_named_view_and_its_moves", "crates/prc-render/src/nav/orbit_tests.rs::a_pressed_point_off_centre_keeps_its_place_as_the_view_turns", "crates/annot/src/model3d/tests.rs::a_3dref_leads_to_the_stream_it_names", "crates/prc-render/tests/model.rs::a_synthetic_prc_renders_its_nearer_triangle_over_the_farther", "crates/prc-render/tests/model.rs::a_compressed_tessellation_is_rebuilt_and_rendered", "crates/automation/tests/it/model_render.rs::a_compressed_prc_model_is_rebuilt_and_drawn"]
-notes = "headless only: model_render draws a page's PRC model (through a /3DRef too) to a PNG, framed from a chosen direction, or by orbit navigation (named views about a chosen up axis, turn, zoom about a picture point, pan) from prc-render's GUI-free nav module, with headlight shading. Missing: the 3D view in the app (no activation, no on-screen navigation; nav is not wired to a viewer yet), walk and fly navigation, U3D (an error), the annotation's /3DV views, lighting schemes and /RM render modes, materials and textures, compressed tessellations that store their normals (those whose normals are recalculated are rebuilt), picking, cross sections, the model tree, and measurements"
+evidence = ["crates/automation/tests/it/model_render.rs::a_prc_model_is_drawn_over_the_background", "crates/automation/tests/it/model_render.rs::a_model_is_drawn_as_its_saved_view_shows_it_unless_asked_to_fit", "crates/automation/tests/it/model_render.rs::an_orbit_frames_the_model_from_a_named_view_and_its_moves", "crates/prc-render/src/nav/orbit_tests.rs::a_pressed_point_off_centre_keeps_its_place_as_the_view_turns", "crates/annot/src/model3d/tests.rs::a_3dref_leads_to_the_stream_it_names", "crates/prc-render/tests/model.rs::a_synthetic_prc_renders_its_nearer_triangle_over_the_farther", "crates/prc-render/tests/model.rs::a_compressed_tessellation_is_rebuilt_and_rendered", "crates/automation/tests/it/model_render.rs::a_compressed_prc_model_is_rebuilt_and_drawn", "crates/render/src/inspect/tests.rs::models_3d_are_listed_with_their_format_and_view_and_not_as_comments"]
+notes = "headless only: model_render draws a page's PRC model (through a /3DRef too) to a PNG with headlight shading, as the annotation's default view shows it (/3DV, else the stream's /DV, else its first view: camera, perspective or orthographic projection, background; an orthographic view's /OB of /Absolute, the spec's default, is not supported and is read as /W, so a view without /OB can show at a different scale than other viewers), or framed from a chosen direction, or by orbit navigation (named views about a chosen up axis, turn, zoom about a picture point, pan) from prc-render's GUI-free nav module. The pages outline each 3D annotation and, only while the pointer is over its visible part, say what it holds. Missing: the 3D view in the app (no activation, no on-screen navigation; nav is not wired to a viewer yet), walk and fly navigation, U3D (an error), the views list, lighting schemes and /RM render modes, materials and textures, compressed tessellations that store their normals (those whose normals are recalculated are rebuilt), picking, cross sections, the model tree, and measurements"
 
 [[feature]]
 id = "misc.3d-add"
@@ -10310,7 +10310,7 @@ milestone = "M14"
 status = "partial"
 commands = []
 tools = []
-evidence = ["crates/ui-egui/tests/it/preferences.rs::preference_rows_apply_live_and_survive_closing", "crates/ui-egui/tests/it/recent_files.rs::at_zero_home_has_no_recent_section", "crates/ui-egui/tests/it/recent_files.rs::a_settings_file_can_not_ask_for_a_limit_that_is_not_one"]
+evidence = ["crates/ui-egui/tests/it/preferences.rs::preference_rows_apply_on_ok_and_escape_drops_them", "crates/ui-egui/tests/it/recent_files.rs::at_zero_home_has_no_recent_section", "crates/ui-egui/tests/it/recent_files.rs::a_settings_file_can_not_ask_for_a_limit_that_is_not_one"]
 notes = "Preferences ▸ Documents and view: Recent files to keep, from 0 to 50 with 12 by default (#5572). At 0 Home has no Recent section and File ▸ Open Recent is disabled; Restore the last view keeps its own record of paths under its own switch. Still missing: the autosave interval (recovery snapshots run every AUTOSAVE_SECS, 60 s) and the rest of Acrobat's Documents page."
 
 [[feature]]
