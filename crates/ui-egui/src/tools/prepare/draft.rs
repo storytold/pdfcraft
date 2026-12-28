@@ -80,6 +80,8 @@ pub struct FieldDraft {
     pub flags: u32,
     /// Field Properties ▸ General ▸ Locked.
     pub locked: bool,
+    /// Read-only current /Lock setting. An unreadable rule must not look like an absent one.
+    pub(super) signature_lock: Option<std::sync::Arc<pdfcraft_engine::sign::pdf::SignatureLock>>,
     /// `/Q`: 0 left, 1 centre, 2 right.
     pub quadding: i64,
     /// `/DV` (text and choices), or the default state (buttons: empty = off).
@@ -160,6 +162,7 @@ impl Default for FieldDraft {
             new_option: String::new(),
             flags: 0,
             locked: false,
+            signature_lock: None,
             quadding: 0,
             default: String::new(),
             on_state: String::new(),
@@ -224,6 +227,7 @@ impl FieldDraft {
             new_option: String::new(),
             flags: f.flags,
             locked: f.locked(),
+            signature_lock: None,
             quadding: f.quadding,
             default: f.default.first().cloned().unwrap_or_default(),
             on_state: f.widgets.get(widget).and_then(|w| w.on_state.clone()).unwrap_or_default(),

@@ -898,6 +898,17 @@ impl Automation {
         Ok(out)
     }
 
+    pub(crate) fn form_signature_lock(&self, a: &Args) -> Result<Value> {
+        use pdfcraft_engine::sign::pdf::SignatureLock;
+        let lock = self.doc(a)?.signature_lock(a.str("field")?).map_err(failed)?;
+        Ok(match lock {
+            SignatureLock::Unspecified => json!({ "action": "none" }),
+            SignatureLock::All => json!({ "action": "all" }),
+            SignatureLock::Include(names) => json!({ "action": "include", "fields": names }),
+            SignatureLock::Exclude(names) => json!({ "action": "exclude", "fields": names }),
+        })
+    }
+
     pub(crate) fn form_delete_field(&mut self, a: &Args) -> Result<Value> {
         let name = a.str("field")?.to_owned();
         if !self.doc(a)?.form.iter().any(|f| f.name == name) {

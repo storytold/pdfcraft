@@ -2615,3 +2615,22 @@ fn releasing_shift_before_the_mouse_button_keeps_the_added_fields_selected() {
     h.run_steps(3);
     assert_eq!(h.state().views[0].session.prepare.names().len(), 3, "releasing Shift before the pointer must not erase the selection intent");
 }
+
+#[test]
+fn signature_properties_show_the_configured_fields_before_signing() {
+    // Original unsigned form built here. Only the address field is included in the rule.
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 5 0 R] >> >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>",
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R 5 0 R] >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Sig /T (approval) /Rect [20 60 160 90] /P 3 0 R /Lock << /Action /Include /Fields [(address)] >> >>",
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (address) /Rect [20 120 160 140] /P 3 0 R >>",
+    ]);
+    let mut h = harness_with("approval.pdf", bytes);
+    h.execute("form.prepare");
+    h.run_steps(2);
+    open_props(&mut h, "approval");
+    let dialog = h.get_by_role_and_label(Role::Dialog, "Digital Signature Properties");
+    dialog.get_by_label("Lock only the listed fields when signed.");
+    dialog.get_by_label("address");
+}

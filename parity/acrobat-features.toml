@@ -5320,11 +5320,11 @@ title = "Field properties: signed (lock fields when signed)"
 area = "F"
 tier = "P1"
 milestone = "M9"
-status = "planned"
-commands = []
-tools = []
-evidence = []
-notes = ""
+status = "partial"
+commands = ["form.field.properties"]
+tools = ["form_signature_lock"]
+evidence = ["crates/ui-egui/tests/it/prepare.rs::signature_properties_show_the_configured_fields_before_signing", "crates/automation/tests/it/automation.rs::signature_lock_distinguishes_an_absent_rule_from_an_unreadable_one"]
+notes = "General shows the current signature field's configured /Lock rule and field names, separate from validation of any signed revision. Editing the rule is still missing."
 
 [[feature]]
 id = "form.align-distribute-fields"

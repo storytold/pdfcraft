@@ -86,6 +86,10 @@ fn exact_name(o: &Object) -> Option<String> {
 /// be read: its action is not one of the three, an `Include` or `Exclude` has no readable
 /// `/Fields` array, a name in it is not a string, or it lists more names than are read.
 fn rule(doc: &Document, d: &Dict) -> Result<Rule, ()> {
+    read_rule(doc, d, exact_name)
+}
+
+fn read_rule(doc: &Document, d: &Dict, mut name: impl FnMut(&Object) -> Option<String>) -> Result<Rule, ()> {
     let action = match d.name(b"Action") {
         Some(b"All") => Action::All,
         Some(b"Include") => Action::Include,
@@ -102,8 +106,50 @@ fn rule(doc: &Document, d: &Dict) -> Result<Rule, ()> {
     if listed.len() > MAX_LOCK_NAMES {
         return Err(());
     }
-    let names = listed.iter().map(|n| exact_name(&doc.resolve(n)).ok_or(())).collect::<Result<_, _>>()?;
+    let names = listed.iter().map(|n| name(&doc.resolve(n)).ok_or(())).collect::<Result<_, _>>()?;
     Ok(Rule { action, names })
+}
+
+/// A signature field's current `/Lock` setting. This describes the form design only. A
+/// signed revision may have different settings or additional FieldMDP restrictions.
+#[derive(Clone, Debug, PartialEq, Eq)]
+pub enum SignatureLock {
+    Unspecified,
+    All,
+    Include(Vec<String>),
+    Exclude(Vec<String>),
+}
+
+/// Read the configured lock for one signature field, keeping absent and unreadable distinct.
+/// Names are unique and sorted. Bound the total decoded even for repeated indirect names.
+pub fn signature_lock(doc: &Document, field: ObjRef) -> Result<SignatureLock, &'static str> {
+    let object = doc.get(field);
+    let field = object.as_dict().ok_or("Cannot read the signature field.")?;
+    let Some(lock) = field.get(b"Lock") else { return Ok(SignatureLock::Unspecified) };
+    let lock = doc.resolve(lock);
+    let dict = lock.as_dict().ok_or("Cannot read the signature field lock.")?;
+    let mut remaining = MAX_NAME_BYTES;
+    let rule = read_rule(doc, dict, |o| {
+        let stored = match o {
+            Object::String(s) => s.bytes.len(),
+            Object::Name(n) => n.len(),
+            _ => return None,
+        };
+        if stored > 2 * MAX_FIELD_NAME_BYTES + 2 {
+            return None;
+        }
+        let name = exact_name(o).filter(|s| s.len() <= MAX_FIELD_NAME_BYTES)?;
+        remaining = remaining.checked_sub(name.len())?;
+        Some(name)
+    })
+    .map_err(|()| "Cannot read the signature field lock.")?;
+    let mut names: Vec<_> = rule.names.into_iter().collect();
+    names.sort_unstable();
+    Ok(match rule.action {
+        Action::All => SignatureLock::All,
+        Action::Include => SignatureLock::Include(names),
+        Action::Exclude => SignatureLock::Exclude(names),
+    })
 }
 
 /// The locks of signature field `field`, whose value is `value`, both as the signed revision `old`
