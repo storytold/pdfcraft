@@ -472,6 +472,8 @@ impl LineEditor {
             style.ranges.push(pdfcraft_engine::RangeStyle {
                 range,
                 family: style.family.take(),
+                bold: None,
+                italic: None,
                 resource: style.resource.take(),
                 size: style.size.take(),
                 color: style.color.take(),
@@ -959,7 +961,7 @@ fn open_by_click(session: &mut PageSession, doc: &pdfcraft_engine::Document, pag
         if session.content.hold_blocked() {
             return None;
         }
-        finished = session.content.finish_draft(doc.added());
+        finished = session.content.queue_draft(doc.added());
         session.content.selected = None;
     }
     // A click that moves the editor to another paragraph applies the open one first, so its typed

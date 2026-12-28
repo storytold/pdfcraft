@@ -81,7 +81,7 @@ impl PdfCraftApp {
     /// A watched file has a new version: reload its document, or say so when it has unsaved
     /// changes. Stale versions never reach here: [`FileWatch::take_changes`] drops them.
     fn file_changed(&mut self, ctx: &egui::Context, change: Changed<DocId>) {
-        let Some(i) = self.views.iter().position(|v| v.id == change.key) else { return };
+        let Some(i) = self.asking_tab(change.key) else { return };
         // LaunchServices recovery (and Finder metadata edits) changes ctime. The watch already
         // read the stable file: identical saved bytes are not a document change.
         if let Some(bytes) = &change.bytes
@@ -90,7 +90,9 @@ impl PdfCraftApp {
             self.watch.known_as(change.key, &change.path, Some(change.stamp));
             return;
         }
-        if self.has_unsaved_work(i) {
+        // Another tab of the document would start afresh with it, so typing held there counts too.
+        let typing = self.views.iter().enumerate().any(|(k, v)| v.id == change.key && self.has_unsaved_typing(k));
+        if typing || self.has_unsaved_work(i) {
             if let Some(view) = self.views.get_mut(i) {
                 view.disk_changed = true;
             }
@@ -107,7 +109,7 @@ impl PdfCraftApp {
     /// The notice bar's Reload: read the file now and replace the document, unsaved changes and
     /// all.
     fn reload_from_disk(&mut self, ctx: &egui::Context, doc: DocId) {
-        let Some(i) = self.views.iter().position(|v| v.id == doc) else { return };
+        let Some(i) = self.asking_tab(doc) else { return };
         let Some(path) = self.session.get(doc).and_then(|d| d.path.clone()) else { return };
         let path = Path::new(&path);
         // Taken before reading: a write that lands after the read is found as a new version.
@@ -126,7 +128,8 @@ impl PdfCraftApp {
 
     /// Open `bytes` in place of tab `i`'s document, keeping the tab and the reader's place. A
     /// version that can't be opened leaves the document as it was, and says so. The one place a
-    /// reload resets what the view holds about the old version.
+    /// reload resets what the view holds about the old version. `i` is the document's tab in use
+    /// (`asking_tab`): `sync_views` brings any other tab of it up to date, but not that one.
     fn reload_view(&mut self, ctx: &egui::Context, i: usize, bytes: Arc<Vec<u8>>) {
         let Some(id) = self.views.get(i).map(|v| v.id) else { return };
         match self.session.reload(id, bytes) {
@@ -138,11 +141,19 @@ impl PdfCraftApp {
                 if let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
                     view.document_replaced(ctx, &doc.info);
                 }
+                // Every tab shows the new version, so the notice is answered in all of them.
+                for view in self.views.iter_mut().filter(|v| v.id == id) {
+                    view.disk_changed = false;
+                }
                 self.share_redaction_state(i);
                 // What the form's scripts said while it opened, as on opening. A tab in the background keeps it until
                 // it is shown, as its other script output waits (the frame hands on only the active document's):
-                // its messages and a failure's notice aren't said over another document.
-                if self.active == Some(i) {
+                // its messages and a failure's notice aren't said over another document. `handle_js` acts on the
+                // document's first tab (a page to go to, the Print request's selecting it): when `i` is another
+                // tab, `sync_views` would then refresh the first tab over that, or skip it as the acting one and
+                // leave it stale. The output waits for `script_tick`, after `sync_views` has brought every tab up
+                // to date.
+                if self.active == Some(i) && self.views.iter().position(|v| v.id == id) == Some(i) {
                     let out = self.session.take_js_output(id);
                     self.handle_js(ctx, id, out);
                 }
@@ -282,6 +293,48 @@ mod tests {
         app.views[1].redactions_applied = 1;
         app.reload_view(&ctx, 0, Arc::new(fixture(2)));
         assert_eq!(app.views[1].redactions_applied, 0);
+    }
+
+    /// In split view the new version shows in both panes, the one in use (the second) too, and
+    /// typing not yet in the document holds a reload back whichever pane it is in.
+    #[test]
+    fn a_changed_file_reaches_both_panes_of_split_view() {
+        let (_dir, path) = TempDir::new("split-reload", &fixture(2));
+        let mut r = Rig::new(&path);
+        let ctx = r.h.ctx.clone();
+        r.app().toggle_split(&ctx);
+        r.steps(4);
+        assert_eq!((r.app().views.len(), r.app().active), (2, Some(1)), "the second pane is in use");
+
+        rebuild(&path, &fixture(3), 1);
+        r.steps(4);
+        assert_eq!(r.doc().info.pages.len(), 3, "the new version was reloaded");
+        let pages: Vec<usize> = r.app().views.iter().map(|v| v.page_count()).collect();
+        assert_eq!(pages, [3, 3], "in both panes");
+
+        // Found by the watch, and taken while the first pane holds an edit the document has not got yet.
+        rebuild(&path, &fixture(4), 2);
+        let app = r.app();
+        app.watch.tick();
+        app.watch.tick();
+        app.views[0].session.pending_edit = Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 });
+        app.watch_files(&ctx);
+        assert!(app.views[1].disk_changed, "the pane in use says that the file changed");
+        assert!(app.views[0].session.pending_edit.is_some(), "the other pane's edit stays");
+        assert_eq!(r.doc().info.pages.len(), 3, "nothing was replaced");
+
+        // The first pane's edit goes into the document: the second pane follows it and still says that the file changed.
+        r.app().active = Some(0);
+        r.steps(4);
+        assert!(r.doc().dirty, "the edit is in the document");
+        assert!(r.app().views[1].disk_changed, "the notice outlives an edit made in the other pane");
+
+        // Reload answers the notice in both panes.
+        let id = r.app().views[0].id;
+        r.app().reload_request = Some(id);
+        r.steps(4);
+        let shown: Vec<(usize, bool)> = r.app().views.iter().map(|v| (v.page_count(), v.disk_changed)).collect();
+        assert_eq!(shown, [(4, false), (4, false)]);
     }
 
     /// #2348 review (CodeRabbit): a reload from disk replaces the document, so a signature
