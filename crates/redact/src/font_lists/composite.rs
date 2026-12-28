@@ -119,7 +119,7 @@ fn widths_of(doc: &Document, widths: &[Object], was: &HashSet<u32>, is: &HashSet
 /// The `/CIDToGIDMap` glyphs of only the CIDs in `is`, 0 for the others; `None` as for [`widths_of`].
 fn gids_of(doc: &Document, map: &Object, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
     let Object::Stream(map) = &*doc.resolve(map) else { return None };
-    let mut gids = doc.with_direct_parms(map).decoded().ok()?;
+    let mut gids = super::undamaged(doc, map)?;
     for (cid, gid) in (0u32..).zip(gids.as_chunks_mut::<2>().0).filter(|(_, gid)| **gid != [0; 2]) {
         if !listed(cid, was) {
             return None;
@@ -134,7 +134,7 @@ fn gids_of(doc: &Document, map: &Object, was: &HashSet<u32>, is: &HashSet<u32>) 
 /// The `/CIDSet` bits with only the CIDs in `is`; `None` as for [`widths_of`].
 fn set_of(doc: &Document, set: &Object, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<u8>> {
     let Object::Stream(set) = &*doc.resolve(set) else { return None };
-    let mut bits = doc.with_direct_parms(set).decoded().ok()?;
+    let mut bits = super::undamaged(doc, set)?;
     for (byte, first) in bits.iter_mut().zip((0u32..).step_by(8)) {
         for bit in (0..8).filter(|bit| *byte & (0x80 >> bit) != 0).collect::<Vec<u32>>() {
             let cid = first.checked_add(bit)?;

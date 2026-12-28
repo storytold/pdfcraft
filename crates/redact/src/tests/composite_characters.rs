@@ -94,3 +94,23 @@ fn lists_that_cannot_be_judged_are_left_alone() {
     assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
     assert_eq!(lists(&whole).1, [0, 1, 2], "the other lists are judged on their own");
 }
+
+/// A damaged list is left as it is, since what comes after the damage would be lost.
+#[test]
+fn a_damaged_list_is_left_alone() {
+    let mut doc = composite("", "[1 4 500]", "Identity-H");
+    // A stored block with the list, then a block of a type that doesn't exist.
+    let damaged = |data: &[u8]| {
+        let len = data.len() as u16;
+        let filter = [(b"Filter".to_vec(), Object::name("FlateDecode"))].into_iter().collect();
+        pdfcraft_cos::Stream::from_raw(filter, [&[0x78, 1, 0][..], &len.to_le_bytes(), &(!len).to_le_bytes(), data, &[7]].concat())
+    };
+    for (object, data) in [(8, MAP.as_bytes()), (9, &[0b1111_1000][..]), (11, &[0, 0, 0, 9, 0, 8, 0, 7, 0, 6])] {
+        doc.set(ObjRef::new(object, 0), damaged(data));
+    }
+    let before = lists(&doc);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let after = lists(&doc);
+    assert_eq!((after.1, after.2), (before.1, before.2));
+    assert_eq!(after.0, [1, 2], "the widths are not in a stream");
+}
