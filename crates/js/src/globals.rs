@@ -221,6 +221,36 @@ pub(crate) fn data_object(args: &[JsValue], ctx: &mut Context) -> JsResult<(Stri
     Ok((name, launch == 1.0 || launch == 2.0, ignored))
 }
 
+/// Queue removal by exact document-script name. A missing name throws here
+/// so the calling script can handle it before the engine applies the edits.
+fn remove_script(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
+    let first = arg(args, 0);
+    let value = match first.as_object().filter(|o| !o.is_array() && !o.is_callable()) {
+        Some(o) => o.get(js_string!("cName"), ctx)?,
+        None => first,
+    };
+    let name = value
+        .as_string()
+        .filter(|s| s.len() <= crate::xfa::MAX_LINE)
+        .ok_or_else(|| error("removeScript needs a script name within the length limit"))?;
+    let name = name.to_std_string().map_err(|_| error("removeScript needs a valid Unicode name"))?;
+    let mut h = host(ctx)?.borrow_mut();
+    if h.calculate_depth != 0 || !matches!(h.event_name.as_str(), "Console" | "Mouse Up") {
+        return Err(error("removeScript requires a click or the console"));
+    }
+    if h.doc.script_names.binary_search(&name).is_err() {
+        return Err(error("removeScript could not find the named document script"));
+    }
+    // A name-tree rewrite copies the remaining entries. Bound that work per invocation.
+    if h.requests.iter().any(|r| matches!(r, Request::RemoveScript(_))) {
+        return Err(error("removeScript supports one removal per script run"));
+    }
+    if !h.request(Request::RemoveScript(name)) {
+        return Err(error("removeScript exceeds the script request budget"));
+    }
+    Ok(JsValue::undefined())
+}
+
 /// `this.exportDataObject(…)`: asks the viewer to open or save an attached file.
 fn export_data_object(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsResult<JsValue> {
     let (name, open, ignored) = data_object(args, ctx)?;
@@ -545,10 +575,11 @@ fn document_info_get(_: &JsValue, _: &[JsValue], ctx: &mut Context) -> JsResult<
 
 /// Install the host API once; live document properties continue reading each job's snapshot.
 pub(crate) fn install(ctx: &mut Context) -> JsResult<()> {
-    let globals: [(&str, usize, NativeFunction); 15] = [
+    let globals: [(&str, usize, NativeFunction); 16] = [
         ("getField", 1, NativeFunction::from_fn_ptr(get_field)),
         ("getNthFieldName", 1, NativeFunction::from_fn_ptr(get_nth_field_name)),
         ("resetForm", 1, NativeFunction::from_fn_ptr(reset_form)),
+        ("removeScript", 1, NativeFunction::from_fn_ptr(remove_script)),
         ("print", 1, NativeFunction::from_fn_ptr(print)),
         ("submitForm", 1, NativeFunction::from_fn_ptr(submit_form)),
         ("mailDoc", 1, NativeFunction::from_fn_ptr(noop)),

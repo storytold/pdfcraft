@@ -174,6 +174,8 @@ pub struct DocInfo {
     /// Revisions of referenced icons that can change independently across history.
     pub icon_versions: std::sync::Arc<std::collections::BTreeMap<u64, u64>>,
     pub file_name: String,
+    /// Names in the document JavaScript tree, in the same order as the initializers.
+    pub script_names: std::sync::Arc<[String]>,
     pub num_pages: usize,
     /// The current page, 0-based.
     pub page: usize,
@@ -338,6 +340,8 @@ impl Message {
 pub enum Request {
     /// `this.resetForm([names])` (empty: every field).
     Reset(Vec<String>),
+    /// Remove one existing named document initializer at writeback.
+    RemoveScript(String),
     Print,
     /// `this.pageNum = n` (0-based).
     GoToPage(usize),
