@@ -1726,7 +1726,7 @@ impl PdfCraftApp {
             self.active = Some(i);
             // `sync_views` takes the active view for the one that made the change and skips it.
             if changed_elsewhere && let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
-                view.follow_document(ctx, &doc.info);
+                view.document_changed(ctx, &doc.info);
             }
         }
         true
@@ -2551,11 +2551,15 @@ mod revert_draft_tests {
         let (mut app, id) = growing_form(&ctx, 60);
         let active = app.active.unwrap();
         app.views[active].session.area_pick = Some((0, [10.0, 10.0, 50.0, 50.0]));
+        let note =
+            crate::comments::Composer { page: 0, at: [10.0, 10.0], kind: crate::comments::ComposerKind::Note, text: "draft".into(), focus: true };
+        app.views[active].session.comments.composer = Some(note.clone());
         app.open_print_area(&ctx, 0, [10.0, 10.0, 50.0, 50.0]);
         assert_eq!(app.page_count(id), Some(2));
         assert!(!app.dialogs.is_open::<craft::print::ui::HostedPrint>());
         assert_eq!(app.active, Some(active));
         assert_eq!(app.views[active].session.area_pick, None);
+        assert_eq!(app.views[active].session.comments.composer, Some(note));
         let said = crate::notices::texts(&mut app, &ctx).join("; ");
         assert!(said.contains("number of pages"), "{said}");
     }
