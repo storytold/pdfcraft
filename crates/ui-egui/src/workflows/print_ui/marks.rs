@@ -22,7 +22,7 @@ const KINDS: [(&str, &str); 5] = [
     ("mark_color_bars", "color_bars"),
     ("mark_page_info", "page_info"),
 ];
-/// The line weights offered, in points (Acrobat's three).
+/// The line weights offered, in points.
 const WEIGHTS: [f64; 3] = [0.25, 0.5, 1.0];
 
 /// What the section holds: the marks asked for, and what the preview keeps between passes.
