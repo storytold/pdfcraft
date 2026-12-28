@@ -477,9 +477,12 @@ fn home_removes_one_recent_file_or_clears_them_all() {
         }
     });
     h.run_steps(4);
-    assert!(h.query_by_label("Remove second.pdf from Recent").is_none(), "the remove button shows only over its row");
+    // The button is always in the accessibility tree, and drawn only over its row.
+    let remove = h.get_by_label("Remove second.pdf from Recent").rect();
+    assert!(!support::painted_in(&h, remove), "the remove button shows only over its row");
     h.get_by(|n| n.role() == egui::accesskit::Role::ListItem && n.label().is_some_and(|s| s.starts_with("second.pdf,"))).hover();
     h.run_steps(2);
+    assert!(support::painted_in(&h, remove), "the remove button shows over its row");
     h.get_by_label("Remove second.pdf from Recent").click();
     h.run_steps(2);
     let names: Vec<String> = h.state().recent.iter().map(|r| r.name.clone()).collect();
@@ -1403,6 +1406,9 @@ fn edit_a_pdf_from_all_tools_turns_on_editing() {
     h.get_by_label("Edit a PDF").click();
     h.run_steps(3);
     assert_eq!(h.state().mode, Mode::AllTools, "the workspace stays All tools, with its way back");
+    assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+    assert_eq!(h.query_all_by_label("Close Edit a PDF").count(), 1);
+    assert!(h.query_by_label("Close panel").is_none(), "only the dock header offers Close");
     assert_eq!(h.state().quick_tool, QuickTool::EditText, "Edit text & images is on at once");
     h.set_option("tool", "organize").unwrap();
     h.run_steps(3);
@@ -1897,6 +1903,8 @@ fn dropping_a_pdf_on_the_window_opens_it() {
     let file: egui::DroppedFileHandle = std::sync::Arc::new(Dropped { path: "dropped.pdf".into(), bytes: FIXTURE.to_vec() });
     support::input::drop_files(&mut h, [file]);
     support::wait_until(&mut h, "dropped document", |app| app.views.len() == 1 && app.password_prompt.is_none());
+    // The tab shows from the pass after the one that opened it.
+    h.step();
     assert_eq!(h.state().views.len(), 1, "the dropped PDF opens in a tab");
     h.get_by_role_and_label(egui::accesskit::Role::Tab, "dropped.pdf");
     let (_, id) = h.state().active_ids().unwrap();
