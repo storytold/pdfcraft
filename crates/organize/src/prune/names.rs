@@ -40,6 +40,13 @@ struct Taken {
     value: Object,
 }
 
+/// Whether `category` is a dictionary of resources, which are dictionaries and streams. In a damaged file
+/// it can be something else the part uses, a comment say, whose own keys nothing names.
+fn holds_resources(doc: &Document, category: &Object) -> bool {
+    let resource = |entry: &Object| matches!(&*doc.resolve(entry), Object::Dict(_) | Object::Stream(_) | Object::Null);
+    doc.resolve(category).as_dict().is_some_and(|d| d.iter().all(|(_, entry)| resource(entry)))
+}
+
 /// Change the resources at `at`, inline in `page` when the two are the same object.
 fn edit(doc: &mut Document, at: ObjRef, page: ObjRef, change: impl FnOnce(&mut Dict)) -> Result<(), OrganizeError> {
     doc.update_dict(at, |d| {
@@ -65,7 +72,7 @@ pub(crate) fn prune_unnamed(doc: &mut Document, pages: &[ObjRef], roots: Vec<Obj
         }
         let Some(res) = doc.resolve(&res).as_dict().cloned() else { continue };
         for category in CATEGORIES.into_iter().chain([&b"XObject"[..]]) {
-            let Some(value) = res.get(category).filter(|v| doc.resolve(v).as_dict().is_some()).cloned() else { continue };
+            let Some(value) = res.get(category).filter(|v| holds_resources(doc, v)).cloned() else { continue };
             edit(doc, at, page, |r| drop(r.remove(category)))?;
             taken.push(Taken { at, page, category, value });
         }
