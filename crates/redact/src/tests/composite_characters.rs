@@ -178,7 +178,7 @@ fn lists_that_cannot_be_judged_are_left_alone() {
     assert_eq!(lists(&whole).0, [1, 2, 3, 4, 5], "a width for glyph 5");
     assert_eq!(lists(&whole).1, [0, 1, 2], "the other lists are judged on their own");
 
-    for damaged in ["[1 [500 500 500 500] 4 3 500]", "[1 [500 (wide) 500 500]]", "[1 4 /Wide]"] {
+    for damaged in ["[1 [500 500 500 500] 4 3 500]", "[1 [500 (wide) 500 500]]", "[1 4 /Wide]", "[1 [500 500 500 500] 1 4 700]"] {
         let mut doc = composite("", damaged, "Identity-H");
         let widths = |doc: &Document| doc.get(ObjRef::new(6, 0)).as_dict().unwrap().get(b"W").cloned();
         let before = widths(&doc);

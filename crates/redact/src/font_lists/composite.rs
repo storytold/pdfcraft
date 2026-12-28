@@ -76,13 +76,14 @@ pub(super) fn prune(doc: &mut Document, cid_fonts: HashMap<ObjRef, Option<Shown>
 }
 
 /// The `/W` or `/W2` array `list`, with `each` numbers for a CID, with only the CIDs in `is`; `None` when it
-/// can't be read, or lists a CID that wasn't shown: a gap in it would then point the dropped ones out.
+/// can't be read, lists a CID that wasn't shown (a gap in it would then point the dropped ones out), or lists
+/// one twice: which of the two a reader takes depends on how they are written.
 fn metrics_of(doc: &Document, list: &[Object], each: usize, was: &HashSet<u32>, is: &HashSet<u32>) -> Option<Vec<Object>> {
     let cid = |o: &Object| doc.resolve(o).as_int().and_then(|n| u32::try_from(n).ok());
     let number = |o: &Object| doc.resolve(o).as_f64().is_some();
-    let (mut out, mut next): (Vec<Object>, Option<u32>) = (Vec::new(), None);
+    let (mut out, mut next, mut listed): (Vec<Object>, Option<u32>, HashSet<u32>) = Default::default();
     let mut keep = |cid: u32, metrics: &[Object]| {
-        if !was.contains(&cid) || metrics.len() != each || !metrics.iter().all(number) {
+        if !was.contains(&cid) || !listed.insert(cid) || metrics.len() != each || !metrics.iter().all(number) {
             return None;
         }
         if is.contains(&cid) {
@@ -104,7 +105,8 @@ fn metrics_of(doc: &Document, list: &[Object], each: usize, was: &HashSet<u32>, 
             rest = after;
         } else {
             let (metrics, after) = after.split_at_checked(each)?;
-            // Ends at the first CID that wasn't shown, so a wide range costs no more than that.
+            // Ends at the first CID that wasn't shown or is listed already, so a wide range costs no more
+            // than that.
             let last = cid(&second).filter(|last| first <= *last)?;
             for cid in first..=last {
                 keep(cid, metrics)?;
