@@ -148,7 +148,7 @@ impl Walk<'_> {
         for op in pdfcraft_content::ops(data) {
             let top = stack.last().copied().unwrap_or(ctm);
             match op.op.as_slice() {
-                b"q" if stack.len() >= MAX_SAVES => {
+                b"q" if stack.len() > MAX_SAVES => {
                     self.complete = false;
                     over = over.saturating_add(1);
                 }

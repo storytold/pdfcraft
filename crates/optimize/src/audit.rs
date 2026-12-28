@@ -212,7 +212,7 @@ fn annotations(doc: &Document, page: &Dict, seen: &mut SeenAnnotations) -> Vec<O
 
 /// Form fields' widgets belong to the form; every other annotation is a comment.
 fn annotation_category(doc: &Document, annot: &Object) -> SpaceCategory {
-    let widget = annot.as_ref().is_some_and(|r| doc.get(r).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget")));
+    let widget = doc.resolve(annot).as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Widget"));
     if widget { SpaceCategory::Forms } else { SpaceCategory::Comments }
 }
 
