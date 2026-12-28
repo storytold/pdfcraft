@@ -135,6 +135,10 @@ pub struct Event {
     pub target_id: Option<u64>,
     pub value: String,
     pub change: String,
+    /// UTF-16 offsets for a text edit before commit.
+    pub selection: Option<(u32, u32)>,
+    /// Original insertion when the field's character limit shortened `change`.
+    pub full_change: Option<String>,
     pub will_commit: bool,
 }
 
@@ -149,6 +153,8 @@ impl Event {
             value: value.into(),
             change: String::new(),
             will_commit: true,
+            selection: None,
+            full_change: None,
         }
     }
 
@@ -162,6 +168,8 @@ impl Event {
             value: String::new(),
             change: String::new(),
             will_commit: false,
+            selection: None,
+            full_change: None,
         }
     }
 }
@@ -428,6 +436,8 @@ pub struct Outcome {
     /// Whether the script assigned `event.value`, even the value it already had.
     pub value_set: bool,
     pub change: String,
+    /// Replacement range after an accepted pre-commit text edit, in UTF-16 units.
+    pub selection: Option<(u32, u32)>,
     /// Fields whose value or properties the script changed, as they are now.
     pub changed: Vec<FieldState>,
     /// Fields given a value by a Calculate script or a `field.value` assignment; their Format

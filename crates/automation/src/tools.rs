@@ -1573,14 +1573,18 @@ pub fn tools() -> Vec<ToolDef> {
             )),
         t(
             "js_event",
-            "Run a field's pointer or focus script",
-            "Run the JavaScript action widget `widget` of AcroForm field `field` has for `event`, as when the pointer enters (mouse_enter), leaves (mouse_exit), presses (mouse_down) or releases (mouse_up) it, or it gains (on_focus) or loses (on_blur) the focus, in the document's script realm (variables document scripts and earlier scripts left are kept), with event.name Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur. Nothing runs when the widget has no JavaScript for that event, JavaScript is off, or the form is a laid-out XFA form (use form_focus and js_run there). What it changes is one undoable edit. Pointer-over and focus scripts run unasked in a viewer, so their requests to print, open Save As or show a panel are dropped (noted on the console); mouse_down and mouse_up keep them. Returns changed, and the script's alerts, console output, requests and errors.",
+            "Run a field's pointer or focus script or preview a keystroke",
+            "For keystroke, preview a custom AcroForm text-field script before commit. Supply value, change, sel_start and sel_end. Returns accepted and the resulting draft, with changed false. A fresh script context discards document changes and viewer requests. Character limits apply, visual fit is not measured. Use form_fill to commit. For other events, run the JavaScript action widget `widget` of AcroForm field `field` has for `event`, as when the pointer enters (mouse_enter), leaves (mouse_exit), presses (mouse_down) or releases (mouse_up) it, or it gains (on_focus) or loses (on_blur) the focus, in the document's script realm (variables document scripts and earlier scripts left are kept), with event.name Mouse Enter, Mouse Exit, Mouse Down, Mouse Up, Focus or Blur. Nothing runs when the widget has no JavaScript for that event, JavaScript is off, or the form is a laid-out XFA form (use form_focus and js_run there). What it changes is one undoable edit. Pointer-over and focus scripts run unasked in a viewer, so their requests to print, open Save As or show a panel are dropped (noted on the console); mouse_down and mouse_up keep them. Returns changed, and the script's alerts, console output, requests and errors.",
         )
         .with(schema(
             json!({
                 "doc": doc(),
                 "field": { "type": "string", "description": "Field name (from form_fields)." },
-                "event": { "type": "string", "enum": ["mouse_enter", "mouse_exit", "mouse_down", "mouse_up", "on_focus", "on_blur"] },
+                "event": { "type": "string", "enum": ["mouse_enter", "mouse_exit", "mouse_down", "mouse_up", "on_focus", "on_blur", "keystroke"] },
+                "value": { "type": "string", "description": "Uncommitted text before the keystroke." },
+                "change": { "type": "string", "description": "Text replacing the selection, empty to delete." },
+                "sel_start": { "type": "integer", "minimum": 0, "description": "Start of the selection in UTF-16 units, zero-based." },
+                "sel_end": { "type": "integer", "minimum": 0, "description": "Exclusive end of the selection in UTF-16 units." },
                 "field_id": {"type":"integer","minimum":0,"maximum":281474976710655u64,"description":"Optional exact field identity from form_fields: of fields sharing the name, the one to run."},
                 "widget": { "type": "integer", "minimum": 1, "description": "Widget of the field (1-based, default 1): a radio button of the group, or a copy of the field." },
             }),

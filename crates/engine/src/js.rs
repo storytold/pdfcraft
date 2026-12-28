@@ -11,6 +11,95 @@ pub use pdfcraft_js::{Limits, Message, MessageButtons, MessageIcon, Outcome, Pan
 
 use crate::{DocId, Edit, EditError, Session};
 
+/// A text Keystroke preview is isolated from the document, including its script globals.
+pub struct KeystrokePreview {
+    pub accepted: bool,
+    pub draft: String,
+    pub output: JsOutput,
+}
+
+/// The selection uses JavaScript string indices. Reject a split surrogate
+/// pair, an out-of-range endpoint or a reversed range on either side of JS.
+fn edit_range(value: &str, (start, end): (u32, u32)) -> Result<std::ops::Range<usize>, EditError> {
+    let byte = |mut offset: u32| {
+        for (i, c) in value.char_indices() {
+            if offset == 0 {
+                return Some(i);
+            }
+            offset = offset.checked_sub(c.len_utf16() as u32)?;
+        }
+        (offset == 0).then_some(value.len())
+    };
+    match (byte(start), byte(end)) {
+        (Some(a), Some(b)) if a <= b => Ok(a..b),
+        _ => Err(EditError::Invalid("Keystroke needs an ordered selection on UTF-16 character boundaries".into())),
+    }
+}
+
+impl Session {
+    /// Preview a single custom script against the caller's uncommitted text.
+    /// Use a fresh runtime so writes, timers and requests cannot escape the preview.
+    pub fn preview_keystroke(&self, id: DocId, object: u64, value: &str, change: &str, selection: (u32, u32)) -> Result<KeystrokePreview, EditError> {
+        if self.js_off {
+            return Err(EditError::Invalid("JavaScript is turned off (Preferences → JavaScript)".into()));
+        }
+        let doc = self.get(id).ok_or(EditError::NoDocument)?;
+        let field = doc
+            .form
+            .iter()
+            .find(|f| field_object_id(f.obj) == object && f.kind == FieldKind::Text)
+            .filter(|_| doc.info.xfa.is_none())
+            .ok_or_else(|| EditError::Invalid("Keystroke preview requires an AcroForm text field".into()))?;
+        let script =
+            field.actions.scripts.keystroke.as_ref().ok_or_else(|| EditError::Invalid("This field has no custom Keystroke script".into()))?;
+        let range = edit_range(value, selection)?;
+        let mut event = pdfcraft_js::Event::field("Keystroke", &field.name, value);
+        event.target_id = Some(object);
+        event.will_commit = false;
+        event.selection = Some(selection);
+        let mut insertion = change;
+        if let Some(max) = field.max_len {
+            let kept = value[..range.start].chars().count() + value[range.end..].chars().count();
+            if let Some((cut, _)) = change.char_indices().nth(max.saturating_sub(kept)) {
+                event.full_change = Some(change.to_owned());
+                insertion = &change[..cut];
+            }
+        }
+        event.change = insertion.to_owned();
+        let cos = &doc.editor.as_ref().ok_or_else(|| EditError::ReadOnly(doc.read_only_reason.clone().unwrap_or_default()))?.cos;
+        let mut runner = JsRunner::new(cos, &doc.name, self.field_highlight);
+        runner.doc.zoom = doc.js_zoom;
+        runner.doc.page = doc.js_page;
+        runner.doc.layers = crate::live_scripts::js_layers(&doc.info);
+        let job = pdfcraft_js::session::Job {
+            script: script.clone(),
+            event,
+            fields: std::sync::Arc::new(doc.form.iter().map(|f| crate::live_scripts::live_state(doc, cos, f, &runner.doc)).collect()),
+            doc: runner.doc,
+            doc_scripts: runner.doc_scripts,
+            calculations: calculation_scripts(cos, &doc.form),
+            timer: None,
+        };
+        let out = runner.runtime.lock().map_err(|_| EditError::Invalid("script runtime is unavailable".into()))?.run(job, &[]);
+        let mut output = JsOutput::default();
+        output.absorb(&out);
+        if !out.changed.is_empty() || !out.requests.is_empty() || !out.layers.is_empty() {
+            output.say(["Keystroke preview did not apply document changes or viewer requests".into()]);
+            output.requests.clear();
+        }
+        let mut draft = value.to_owned();
+        let accepted = out.rc && out.error.is_none() && !out.execution_refused && !out.reset_limit_exceeded && !out.calculation_limit_exceeded;
+        if accepted {
+            let selection = out.selection.ok_or_else(|| EditError::Invalid("Keystroke script returned invalid selection offsets".into()))?;
+            draft.replace_range(edit_range(value, selection)?, &out.change);
+            if field.max_len.is_some_and(|max| draft.chars().count() > max) {
+                return Err(EditError::Invalid("Keystroke result exceeds the field character limit".into()));
+            }
+        }
+        Ok(KeystrokePreview { accepted, draft, output })
+    }
+}
+
 /// At most this many pages a script adds or shows from templates in one run: each one copies
 /// the document, so a script looping over `spawn` must not hold the app on a large file (#1429).
 const MAX_TEMPLATE_PAGES: usize = 100;

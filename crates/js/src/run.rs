@@ -332,6 +332,10 @@ pub(crate) fn run_in_context(
         out.value_set = value_store.get(js_string!("set"), ctx)?.to_boolean();
         let c = ev.get(js_string!("change"), ctx)?;
         out.change = text(&c, ctx)?;
+        if event.selection.is_some() && out.rc {
+            let offset = |v: JsValue| v.as_number().filter(|n| n.fract() == 0.0 && (0.0..=u32::MAX as f64).contains(n)).map(|n| n as u32);
+            out.selection = offset(ev.get(js_string!("selStart"), ctx)?).zip(offset(ev.get(js_string!("selEnd"), ctx)?));
+        }
         Ok(())
     })();
     if let Err(e) = result {

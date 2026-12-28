@@ -11520,6 +11520,48 @@ fn ocr_recognize_files_with_distinct_names_runs_as_before() {
     }
 }
 
+#[test]
+fn js_event_previews_text_keystrokes_without_committing_the_draft() {
+    let dir = workdir("js-keystroke");
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "a.pdf" }))["doc"].as_u64().unwrap();
+    ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "text", "rect": [20, 20, 180, 42], "name": "code" }));
+    ok(&mut a, "form_fill", json!({ "doc": doc, "values": { "code": "saved" } }));
+    let script = r#"
+        if (event.willCommit || event.name !== "Keystroke" || event.target.name !== "code") throw "wrong event";
+        event.target.value = "side effect";
+        if (event.change === "!") event.rc = false;
+        if (event.change === "?") event.selStart = 0;
+        if (event.change === "bad") event.selEnd = 1;
+        event.change = event.change.toUpperCase();
+        console.println(event.value.substring(event.selStart, event.selEnd));"#;
+    ok(&mut a, "form_set_script", json!({ "doc": doc, "field": "code", "event": "keystroke", "script": script }));
+    let edit = |change: &str, start: u32| {
+        json!({
+            "doc": doc, "field": "code", "event": "keystroke", "value": "😀ab", "change": change, "sel_start": start, "sel_end": 3
+        })
+    };
+    let r = ok(&mut a, "js_event", edit("cd", 2));
+    assert_eq!(r["accepted"], true, "{r}");
+    assert_eq!(r["draft"], "😀CDb");
+    assert_eq!(r["console"][0], "a");
+    assert!(r["console"][1].as_str().unwrap().contains("did not apply"));
+    assert_eq!(r["changed"], false);
+    let rejected = ok(&mut a, "js_event", edit("!", 2));
+    assert_eq!(rejected["accepted"], false);
+    assert_eq!(rejected["draft"], "😀ab");
+    assert_eq!(ok(&mut a, "js_event", edit("?", 2))["draft"], "?b");
+    assert_eq!(ok(&mut a, "js_event", edit("", 2))["draft"], "😀b");
+    assert!(a.call("js_event", &edit("x", 1)).is_err(), "inside a surrogate pair");
+    assert!(a.call("js_event", &edit("bad", 2)).is_err(), "invalid script selection");
+    ok(&mut a, "form_set_props", json!({ "doc": doc, "field": "code", "max_length": 5 }));
+    let limit = "if (!event.fieldFull || event.changeEx !== 'abcd' || event.change !== 'abc') event.rc = false;";
+    ok(&mut a, "form_set_script", json!({ "doc": doc, "field": "code", "event": "keystroke", "script": limit }));
+    assert_eq!(ok(&mut a, "js_event", edit("abcd", 2))["draft"], "😀abcb");
+    assert_eq!(ok(&mut a, "form_fields", json!({ "doc": doc }))["fields"][0]["value"], "saved");
+    let _ = std::fs::remove_dir_all(dir);
+}
+
 /// Field scripts set through the tools validate, calculate and format, and `js_run` reports console
 /// lines, every message with its details, and requests.
 #[test]
