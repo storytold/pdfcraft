@@ -3,7 +3,7 @@
 
 use pdfcraft_cos::Document;
 
-use super::paragraph_spacing_tests::{page, reopen};
+use super::paragraph_spacing_tests::{close, page, reopen, steps};
 use super::*;
 
 fn blocks(doc: &Document) -> Vec<String> {
@@ -169,4 +169,43 @@ fn no_marker_goes_where_it_cannot_nest() {
     }
     // The same rows with nothing in the way do get one.
     assert!(stays_whole("plain rows", &[head, tail, after].concat()).iter().all(marked));
+}
+
+/// A word with a colour of its own is drawn from a copy of its row, which has that row's
+/// operators. The copy is not another paragraph, so the marker stays: the row added by the same
+/// edit lands right above the next paragraph, and only the marker keeps the two apart.
+#[test]
+fn a_word_with_a_style_of_its_own_is_not_another_paragraph() {
+    let spans = |y, text: &[&str], first: usize| rows(y, text, &format!("/Span <</MCID {first}#>> BDC"), "EMC");
+    let bare = rows(700, &ROWS, "", "") + &rows(652, &["Bravo after."], "", "");
+    for (name, source) in [("bare rows", bare), ("a span for each row", spans(700, &ROWS, 1) + &spans(652, &["Bravo after."], 2))] {
+        let mut doc = page(&source);
+        let before = ROWS.join("\n");
+        assert_eq!(blocks(&doc), [before.as_str(), "Bravo after."], "{name}");
+        let draft = before.replacen("dog", "dog that never once got up", 1);
+        let at = draft.find("lazy").unwrap();
+        let red = text::RangeStyle {
+            range: at..at + "lazy".len(),
+            family: None,
+            bold: None,
+            italic: None,
+            resource: None,
+            size: None,
+            color: Some([1.0, 0.0, 0.0]),
+            underline: None,
+            char_spacing: None,
+            scale: None,
+            rise: None,
+        };
+        text::rewrite_block(&mut doc, 0, 0, Some(&draft), &text::BlockStyle { ranges: vec![red], ..Default::default() }).unwrap();
+        let once = reopen(&doc);
+        for (doc, want) in [(&once, draft.clone()), (&edited(&once, "fox", "fax"), draft.replacen("fox", "fax", 1))] {
+            let got: Vec<_> = blocks(doc).iter().map(|t| t.replace('\n', " ")).collect();
+            assert_eq!(got, [want.replace('\n', " ").as_str(), "Bravo after."], "{name}");
+            // Five rows 12 pt apart: the added one took the space above the next paragraph.
+            let down: Vec<_> = steps(doc).into_iter().filter(|step| *step > 0.5).collect();
+            assert!(close(&down, &[12.0; 4]), "{name}: {down:?}");
+            tagged_text(doc);
+        }
+    }
 }

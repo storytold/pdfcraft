@@ -2635,7 +2635,9 @@ pub(crate) fn rewrite_styled_block(
     // A kept source row sits outside `block_ops`. Bound the whole paragraph when a marker is
     // safe. The close is not part of `block_ops`: that vector can end inside a text object
     // when the rewrite splits one, and a kept row's operators come later in the stream.
-    let marker = if marked { None } else { paragraph_marker(block, lines, &ops) };
+    // `lines` ends with a copy of a source row for each style range. Its operators are this
+    // paragraph's, so the source's own lines say what belongs to another one.
+    let marker = if marked { None } else { paragraph_marker(source_block, source_lines, &ops) };
     // A dropped `'` or `"` leaves its line move and spacing, and a dropped show its advance.
     let mut advances = crate::text::dropped_advances(doc, &ops, &res, &drop);
     let split_at = split.then_some(start);
