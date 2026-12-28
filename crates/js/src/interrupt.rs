@@ -1,11 +1,13 @@
-//! Scripts that can be stopped from outside, and are bounded in total.
+//! Cooperative interruption for Boa’s asynchronous evaluation loop.
 //!
 //! A script's own limits count loop iterations and recursion per call frame, so scripts that
 //! branch into many calls run far longer than any one limit suggests, and a worker whose caller
 //! gave up on it would run on until they ended. A script evaluated here runs in steps the engine
 //! hands back between (`Script::evaluate_async_with_budget`): after each, the thread's stop flag
 //! ([`set_stop`]) and a total allowance of steps are checked, and the script is dropped when
-//! either says so.
+//! either says so. Boa 0.22 runs native builtins, their nested JS callbacks
+//! and direct eval synchronously. Those calls cannot yield to this check and
+//! their inner cycles do not count toward the step allowance.
 
 use std::future::Future;
 use std::task::{Context as TaskContext, Poll, Waker};
@@ -59,6 +61,13 @@ pub(crate) fn eval(ctx: &mut Context, source: impl AsRef<[u8]>) -> JsResult<JsVa
 }
 
 fn eval_within(ctx: &mut Context, source: &[u8], max_steps: u64) -> JsResult<JsValue> {
+    eval_observed(ctx, source, max_steps, &mut false)
+}
+
+/// A completed script may itself throw a loop-limit error. Only abandoning a
+/// pending future leaves Boa's script frame installed on the context.
+pub(crate) fn eval_observed(ctx: &mut Context, source: &[u8], max_steps: u64, interrupted: &mut bool) -> JsResult<JsValue> {
+    *interrupted = false;
     let script = Script::parse(Source::from_bytes(source), None, ctx)?;
     let mut run = std::pin::pin!(script.evaluate_async_with_budget(ctx, STEP));
     let mut cx = TaskContext::from_waker(Waker::noop());
@@ -69,6 +78,7 @@ fn eval_within(ctx: &mut Context, source: &[u8], max_steps: u64) -> JsResult<JsV
             Poll::Pending => {
                 steps += 1;
                 if steps >= max_steps || stopped() {
+                    *interrupted = true;
                     return Err(RuntimeLimitError::LoopIteration.into());
                 }
             }
@@ -89,7 +99,11 @@ mod tests {
         assert_eq!(eval_within(&mut ctx, b"var a = 0; for (var i = 0; i < 100; i++) a += i; a", 1 << 20).unwrap().to_i32(&mut ctx).unwrap(), 4950);
         let forever = b"function f() { for (;;) {} } f()";
         let mut ctx = Context::default();
-        let err = eval_within(&mut ctx, forever, 50).unwrap_err();
+        let mut interrupted = false;
+        assert!(eval_observed(&mut ctx, b"throw 42", 50, &mut interrupted).is_err());
+        assert!(!interrupted);
+        let err = eval_observed(&mut ctx, forever, 50, &mut interrupted).unwrap_err();
+        assert!(interrupted);
         assert!(err.as_engine().is_some_and(|e| matches!(e, boa_engine::error::EngineError::RuntimeLimit(_))), "{err}");
         let flag = Arc::new(AtomicBool::new(true));
         set_stop(Some(flag));

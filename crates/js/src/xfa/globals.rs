@@ -213,7 +213,15 @@ pub(super) fn field_event(activity: &str) -> (&str, Option<&'static str>) {
 pub(super) fn install(ctx: &mut Context, event: &XfaEvent, doc: &XfaDoc, current: usize) -> JsResult<()> {
     let rw = Attribute::CONFIGURABLE;
     let form = node_object(ctx, 0)?;
-    let this_node = node_object(ctx, current)?;
+    // The realm's separate this binding forwards property reads and writes
+    // to the actual XFA node. Keep globalThis pointing at the normal globals.
+    let global = ctx.global_object();
+    let this_node = global.get(js_string!("globalThis"), ctx)?;
+    let node = node_object(ctx, current)?;
+    if !this_node.as_object().is_some_and(|o| o.set_prototype(node.as_object())) {
+        return Err(super::error("could not bind the current XFA node"));
+    }
+    ctx.register_global_property(js_string!("globalThis"), global, Attribute::WRITABLE | Attribute::CONFIGURABLE)?;
     let host_obj = ObjectInitializer::new(ctx)
         .function(NativeFunction::from_fn_ptr(message_box), js_string!("messageBox"), 4)
         .function(NativeFunction::from_fn_ptr(reset_data), js_string!("resetData"), 1)

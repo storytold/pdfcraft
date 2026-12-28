@@ -159,9 +159,9 @@ pub(crate) fn run_here(
         // Ready for the script: its time starts now, the set-up above not charged to it.
         started();
         ctx.register_global_property(js_string!("__xfa_src"), s(script), Attribute::CONFIGURABLE)?;
-        // Direct eval inside a function called on the node: `this` is the node and the
-        // completion value is the script's last expression (what a calculate script yields).
-        let r = crate::interrupt::eval(&mut ctx, b"(function () { return eval(__xfa_src); }).call(__xfa_this)")?;
+        // Evaluate the source itself: native Function.call and direct eval
+        // would both run it synchronously inside a single poll.
+        let r = crate::interrupt::eval(&mut ctx, script)?;
         if !r.is_undefined() {
             // Best effort: a value that can't be made text (a symbol, say) is no failure.
             out.result = Some(text(&r, &mut ctx).unwrap_or_default());

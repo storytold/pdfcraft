@@ -124,6 +124,12 @@ impl Realm {
     /// Validate sources, initialize once when needed, and execute this job in the retained document realm.
     fn run(&mut self, job: Job) -> Outcome {
         let out = self.run_job(job);
+        if out.execution_refused && !out.realm_untouched {
+            // A pending Boa frame may have been abandoned. Never run another
+            // callback or initializer in that context.
+            self.context = None;
+            return out;
+        }
         // The realm keeps its globals and field objects, not the job's field snapshot: the engine
         // keeps that snapshot and patches it in place for the next callback.
         if let Some(ctx) = self.context.as_ref() {
@@ -546,6 +552,7 @@ impl ScriptSession {
             sender: self.sender.take(),
             executing: self.executing.clone(),
             worker_lifetime: self.worker_lifetime.clone(),
+            stop: self.stop.clone(),
             reset_realm: true,
             ..Self::default()
         }
@@ -672,6 +679,30 @@ impl ScriptSession {
 #[cfg(test)]
 mod tests {
     use super::*;
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn a_transferred_worker_keeps_its_cancellation_flag() {
+        let mut session = ScriptSession::default();
+        let flag = session.stop.clone();
+        let next = session.fresh_realm();
+        assert!(Arc::ptr_eq(&flag, &next.stop));
+    }
+
+    #[cfg(not(target_arch = "wasm32"))]
+    #[test]
+    fn an_interrupted_initializer_stops_the_job_and_discards_the_realm() {
+        let mut realm = Realm::new();
+        crate::interrupt::set_stop(Some(Arc::new(std::sync::atomic::AtomicBool::new(true))));
+        let out = realm.run(Job {
+            doc_scripts: vec!["for(var i=0;i<100000;i++);".into(), "console.println('second');".into()],
+            ..job("console.println('action');")
+        });
+        crate::interrupt::set_stop(None);
+        assert!(out.execution_refused);
+        assert!(out.console.is_empty());
+        assert!(realm.context.is_none());
+    }
+
     /// Create a small button-event job with document globals used by persistent-session regressions.
     fn job(source: &str) -> Job {
         Job {

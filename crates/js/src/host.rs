@@ -23,6 +23,7 @@ pub(crate) struct Host {
     pub(crate) calculation_limit_exceeded: bool,
     pub(crate) calculation_work: usize,
     pub(crate) current_event: JsValue,
+    pub(crate) pending_timer: JsValue,
     pub(crate) reset_calls: usize,
     pub(crate) reset_limit_exceeded: bool,
     /// Bytes of text kept in alerts, console lines and requests, against [`xfa::MAX_PAYLOAD`].
