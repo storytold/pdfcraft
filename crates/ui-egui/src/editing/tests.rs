@@ -109,6 +109,35 @@ fn host_save_delivers_pathless_document_and_preserves_failures() {
     assert_eq!(reopened.get(opened).unwrap().info.pages[0].rotation, 90);
 }
 
+/// #10856: an attachment's tab asks the page where to save, even under the opened file's name.
+#[test]
+fn host_save_of_an_attachment_tab_asks_where_to_go() {
+    use std::sync::Mutex;
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    let ctx = egui::Context::default();
+    app.open_bytes(&ctx, "report.pdf", None, one_page_pdf()).unwrap();
+    let outer = app.views[0].id;
+    let mime = Some("application/pdf".to_string());
+    app.apply_edit(&ctx, pdfcraft_engine::Edit::AddAttachment { name: "report.pdf".into(), bytes: one_page_pdf(), description: None, mime });
+    let source = app.session.get(outer).unwrap().info.attachments[0].source.clone();
+    let asked = Arc::new(Mutex::new(Vec::<bool>::new()));
+    let sink = asked.clone();
+    app.host_save = Some(Box::new(move |_, _, save_as| {
+        sink.lock().unwrap().push(save_as);
+        Ok(())
+    }));
+
+    app.attachment_action(&ctx, outer, 0, true);
+    app.open_embedded_link(&ctx, outer, source, pdfcraft_render::RemoteDestination::Named("start".into()));
+    assert_eq!(app.views.len(), 3);
+    for index in [1, 2] {
+        let id = app.views[index].id;
+        assert_eq!(app.save_to_host(&ctx, id, "report.pdf", SaveTarget::InPlace), Some(true));
+    }
+    assert_eq!(app.save_to_host(&ctx, outer, "report.pdf", SaveTarget::InPlace), Some(true));
+    assert_eq!(*asked.lock().unwrap(), [true, true, false]);
+}
+
 /// `one_page_pdf`, opening without a password, whose permissions refuse changes.
 fn no_changes_pdf() -> Vec<u8> {
     let mut doc = pdfcraft_cos::Document::open(std::sync::Arc::new(one_page_pdf())).unwrap();
@@ -171,6 +200,48 @@ fn a_refused_text_box_is_put_back_whole() {
     let content = &app.views[0].session.content;
     assert_eq!(content.draft.as_ref().map(|d| d.text.as_str()), Some("Typed"), "the refused box stays open");
     assert_eq!(content.select_added, None, "nothing was added to select");
+}
+
+/// The queue can be replaced by another page control, or dropped after a split-pane edit.
+#[test]
+fn queued_added_text_is_restored_when_its_edit_is_missing_or_replaced() {
+    for replacement in [None, Some(pdfcraft_engine::Edit::RotatePages { pages: vec![0], degrees: 90 })] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+        let mut draft = crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], "Typed".into(), crate::content_ui::default_style());
+        draft.focus = true;
+        let session = &mut app.views[0].session;
+        session.content.draft = Some(draft.clone());
+        assert!(session.content.queue_draft(&[]).is_some());
+        session.pending_edit = replacement;
+        assert!(!app.process_pending_edits(&ctx), "an unrelated accepted edit does not accept the typing");
+        assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&draft));
+        assert_eq!(app.views[0].session.content.select_added, None);
+        assert!(app.session.get(app.views[0].id).unwrap().added().is_empty());
+    }
+}
+
+/// Accepting the text in a nested batch must not restore it or overwrite a newer editor.
+#[test]
+fn queued_added_text_in_an_accepted_batch_preserves_the_next_draft() {
+    let ctx = egui::Context::default();
+    let mut app = crate::PdfCraftApp::for_unit_tests();
+    app.open_bytes(&ctx, "text.pdf", None, one_page_pdf()).unwrap();
+    let draft = |text: &str| crate::content_ui::TextDraft::new(0, None, [20.0, 100.0, 180.0, 130.0], text.into(), crate::content_ui::default_style());
+    let next = draft("Next");
+    let session = &mut app.views[0].session;
+    session.content.draft = Some(draft("First"));
+    let edit = session.content.queue_draft(&[]).unwrap();
+    session.content.draft = Some(next.clone());
+    session.pending_edit = Some(pdfcraft_engine::Edit::Batch {
+        label: "Page edits".into(),
+        edits: vec![pdfcraft_engine::Edit::Batch { label: "Typed text".into(), edits: vec![edit] }],
+    });
+    assert!(app.process_pending_edits(&ctx));
+    assert_eq!(app.views[0].session.content.draft.as_ref(), Some(&next));
+    let saved = app.session.get(app.views[0].id).unwrap().added();
+    assert!(matches!(saved, [item] if matches!(&item.content, pdfcraft_engine::AddedContent::Text(t) if t.text == "First")));
 }
 
 /// Save commits the open text box before anything is written, even when it then asks where.
@@ -569,4 +640,67 @@ fn a_save_action_queued_with_a_rejected_value_does_not_run() {
     assert!(files.requests().is_empty(), "the queued Save does not run behind the refusal: {:?}", files.requests());
     let doc = h.state().session.get(h.state().views[0].id).unwrap();
     assert_eq!(doc.form.iter().find(|f| f.name == "qty").map(|f| f.value.clone()), Some(vec!["4".to_string()]), "qty keeps its value");
+}
+
+/// An XFA form whose check box `more` opens the attached `Guide.pdf` when it is clicked.
+const OPENS_GUIDE: &str = r##"<?xml version="1.0" encoding="UTF-8"?>
+<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/">
+<subform name="form" layout="tb">
+ <pageSet><pageArea name="front"><contentArea x="0.5in" y="0.5in" w="7.5in" h="10in"/><medium short="8.5in" long="11in"/></pageArea></pageSet>
+ <field name="more" w="0.3in" h="0.3in"><ui><checkButton/></ui><items><integer>1</integer><integer>0</integer></items><value><integer>0</integer></value>
+  <event activity="click"><script contentType="application/x-javascript">event.target.exportDataObject({cName: "Guide.pdf", nLaunch: 2});</script></event></field>
+</subform>
+</template>
+</xdp:xdp>
+"##;
+
+/// #10970: committing the form can run a script that opens an attached PDF in front. The text
+/// open in the form's tab stays in its box, and never lands in the attachment.
+#[test]
+fn a_text_box_is_not_applied_to_an_attachment_the_form_commit_opened() {
+    use pdfcraft_engine::{Edit, FieldValue};
+    for fill_sign in [false, true] {
+        let ctx = egui::Context::default();
+        let mut app = crate::PdfCraftApp::for_unit_tests();
+        app.open_bytes(&ctx, "form.pdf", None, pdfcraft_xfa::fixtures::shell(OPENS_GUIDE)).unwrap();
+        let source = app.views[0].id;
+        let mime = Some("application/pdf".to_string());
+        assert!(app.apply_edit(&ctx, Edit::AddAttachment { name: "Guide.pdf".into(), bytes: one_page_pdf(), description: None, mime }));
+        let more = app.session.get(source).unwrap().form.iter().find(|f| f.name.contains("more")).unwrap().name.clone();
+
+        let session = &mut app.views[0].session;
+        session.pending_edit = Some(Edit::SetFieldValue { name: more, value: FieldValue::Check(true) });
+        if fill_sign {
+            session.fill_text = Some(crate::fill_sign::TypeBox {
+                page: 0,
+                at: [30.0, 100.0],
+                text: "Typed text".into(),
+                size: 10.0,
+                color: [0.0; 3],
+                border: crate::fill_sign::TextBorder::NONE,
+                focus: false,
+            });
+        } else {
+            let rect = [20.0, 20.0, 120.0, 40.0];
+            session.content.draft = Some(crate::content_ui::TextDraft::new(0, None, rect, "Typed text".into(), crate::content_ui::default_style()));
+        }
+        let (draft, fill_text) = (session.content.draft.clone(), session.fill_text.clone());
+
+        assert!(!app.commit_typing_in(&ctx, source), "the caller stops: the text is not in the document");
+        assert_eq!(app.views.len(), 2, "the click opened the attachment");
+        let guide = app.session.get(app.views[1].id).unwrap();
+        assert!(!guide.dirty && guide.added().is_empty() && guide.info.annotations.is_empty(), "the attachment is left alone");
+        assert_eq!((&app.views[0].session.content.draft, &app.views[0].session.fill_text), (&draft, &fill_text), "the text stays in its box");
+        assert_eq!(app.active_ids(), Some((0, source)), "the box is shown again");
+        let notices = crate::notices::texts(&mut app, &ctx);
+        assert!(notices.iter().any(|n| n.contains("still in its box")), "the user is told: {notices:?}");
+
+        // Nothing switches documents the second time: the text goes in its own document.
+        assert!(app.commit_typing_in(&ctx, source));
+        let doc = app.session.get(source).unwrap();
+        let marks = doc.info.annotations.iter().filter(|a| a.contents.as_deref() == Some("Typed text")).count();
+        assert_eq!((marks, doc.added().len()), if fill_sign { (1, 0) } else { (0, 1) }, "the text is in its own document");
+        assert!(!app.session.get(app.views[1].id).unwrap().dirty);
+    }
 }

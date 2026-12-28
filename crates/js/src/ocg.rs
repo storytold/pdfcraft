@@ -29,7 +29,12 @@ pub(crate) fn get_ocgs(_: &JsValue, args: &[JsValue], ctx: &mut Context) -> JsRe
     // to callers without coercing script objects or running their getters.
     let page = arg(args, 0);
     if !page.is_undefined() && !page.is_null() && page.as_number() != Some(-1.0) {
-        host(ctx)?.borrow_mut().notice(IGNORED_PAGE_FILTER);
+        // Once per run: a script reading page by page would otherwise fill the console.
+        let mut h = host(ctx)?.borrow_mut();
+        if !h.ocg_filter_noticed {
+            h.ocg_filter_noticed = true;
+            h.notice(IGNORED_PAGE_FILTER);
+        }
     }
     let items: Vec<JsValue> = (0..n).map(|i| ocg(ctx, i)).collect();
     Ok(JsArray::from_iter(items, ctx).into())

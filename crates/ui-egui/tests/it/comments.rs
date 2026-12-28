@@ -1927,6 +1927,42 @@ fn text_box_properties_choose_the_border_shape() {
     assert_eq!(s.comment_prefs.style(CommentTool::TextBox).border_shape, BorderShape::Oval, "the default for new text boxes");
 }
 
+/// On a page with a `/UserUnit`, a text size under 1 user unit (2 pt is 0.8 units at 2.5) is a
+/// valid size: Comment Properties leaves it alone when another setting changes (#7277).
+#[test]
+fn a_text_size_under_one_unit_survives_comment_properties() {
+    use pdfcraft_engine::BorderShape;
+    let fixture = std::str::from_utf8(TEXT_FIXTURE).unwrap();
+    let bytes = fixture.replacen("/Type /Page ", "/Type /Page /UserUnit 2.5 ", 1);
+    assert_ne!(bytes, fixture, "the page takes the unit");
+    let mut h = harness_with_bytes(bytes.into_bytes(), |_| {});
+    let shape = pdfcraft_engine::Shape::TextBox { rect: [40.0, 120.0, 200.0, 160.0], font_size: 0.8 };
+    let mut style = pdfcraft_engine::Style::default_for(&shape);
+    style.width = 1.0;
+    let ctx = h.ctx.clone();
+    assert!(h.state_mut().apply_edit(
+        &ctx,
+        pdfcraft_engine::Edit::AddAnnotation(pdfcraft_engine::NewAnnotation {
+            page: 0,
+            shape,
+            style,
+            contents: "Pos. 3".into(),
+            author: "Tester".into(),
+        })
+    ));
+    h.run_steps(2);
+    let props = |h: &Harness<'static, PdfCraftApp>| {
+        let s = h.state();
+        s.session.get(s.views[0].id).unwrap().comment_props(0, 0).unwrap()
+    };
+    assert_eq!(props(&h).font_size, Some(0.8), "stored as asked");
+    open_comment_props(&mut h, 0, 0);
+    h.run_steps(2);
+    set_prop(&mut h, "border_shape", FieldValue::Text(BorderShape::Oval.name().into()));
+    accept_props(&mut h);
+    assert_eq!((props(&h).border_shape, props(&h).font_size), (Some(BorderShape::Oval), Some(0.8)));
+}
+
 /// Thickness 0 in Comment Properties takes a circle away with the line, as Border ▸ None does on
 /// the toolbar, and a default made from it draws no circle either.
 #[test]

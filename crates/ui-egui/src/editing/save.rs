@@ -61,7 +61,7 @@ type SaveThen = Box<dyn FnOnce(&mut PdfCraftApp, &egui::Context)>;
 /// A save held back by [`Dialog::LockSignatures`](crate::Dialog::LockSignatures) (#2149).
 pub struct PendingLock {
     pub id: DocId,
-    target: SaveTarget,
+    pub(crate) target: SaveTarget,
     /// What was to run once the document is written (close its tab, quit).
     after: SaveThen,
     /// What runs when the save does not happen after all.
@@ -303,7 +303,9 @@ impl PdfCraftApp {
         if target != SaveTarget::Copy && snapshot.is_none() {
             return Some(false);
         }
-        let result = self.host_save.as_ref()?(name, &bytes, target != SaveTarget::InPlace);
+        // An attachment's tab has no file the page could write back to.
+        let save_as = target != SaveTarget::InPlace || self.attachment_tabs.contains(&id);
+        let result = self.host_save.as_ref()?(name, &bytes, save_as);
         match (result, snapshot) {
             (Ok(()), None) => Some(true),
             (Ok(()), Some(snapshot)) => Some(self.finish_delivery(ctx, snapshot, None)),

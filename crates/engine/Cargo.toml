@@ -47,6 +47,8 @@ icu_properties = "2.3"
 unicode-segmentation = "1.13"
 # Already in the graph through lopdf: reads comment dates (`/M`) in full to sort a comment summary.
 chrono = { workspace = true }
+# Words of Thai, Lao, Khmer and Burmese; the same version and features as in pdfcraft-edit.
+icu_segmenter = { version = "2.3", default-features = false, features = ["compiled_data"] }
 
 [target.'cfg(not(target_arch = "wasm32"))'.dependencies]
 # The workspace entry is std-only; this target adds `clock` for `chrono::Local::now` (the local

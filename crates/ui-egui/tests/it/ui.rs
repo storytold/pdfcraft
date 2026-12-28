@@ -35,6 +35,38 @@ fn harness(setup: impl FnOnce(&mut PdfCraftApp) + 'static) -> Harness<'static, P
     h
 }
 
+/// The floating toolbar's own fill must follow the frame's rounded lower edge (#10267).
+#[test]
+fn floating_toolbar_keeps_its_rounded_lower_corners() {
+    fn surfaces(shape: &egui::Shape, bar: egui::Rect, radii: &mut Vec<egui::CornerRadius>) {
+        match shape {
+            egui::Shape::Vec(shapes) => {
+                for child in shapes {
+                    surfaces(child, bar, radii);
+                }
+            }
+            egui::Shape::Rect(r) if r.rect == bar && r.fill.a() == 255 => radii.push(r.corner_radius),
+            _ => {}
+        }
+    }
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "toolbar.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.set_option(&egui::Context::default(), "left", "closed").unwrap();
+    });
+    for tool in ["view.select_tool", "comment.highlight"] {
+        assert!(h.execute(tool), "{tool}");
+        h.run_steps(4);
+        let bar = h.get_by_role_and_label(egui::accesskit::Role::Toolbar, "Toolbar").rect();
+        let mut radii = Vec::new();
+        for shape in &h.output().shapes {
+            surfaces(&shape.shape, bar, &mut radii);
+        }
+        assert!(!radii.is_empty(), "no toolbar fill at {bar:?} for {tool}");
+        assert!(radii.iter().all(|r| r.sw > 0 && r.se > 0), "square lower corners for {tool}: {radii:?}");
+    }
+}
+
 /// Undo and Redo on the toolbar use the same history and enabled states as the edit commands.
 #[test]
 fn toolbar_undo_redo_follow_document_history() {
@@ -207,8 +239,8 @@ fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
     use egui::accesskit::Role;
     use pdfcraft_ui_egui::i18n::{self, Lang};
 
-    // English-only builds still exercise the LTR row. Release builds also embed Arabic.
-    for lang in [Some(Lang::EN), Lang::from_code("ar")].into_iter().flatten() {
+    // English-only builds still exercise the LTR row. Release builds also exercise taller Thai labels and the mirrored Arabic row.
+    for lang in [Some(Lang::EN), Lang::from_code("th"), Lang::from_code("ar")].into_iter().flatten() {
         let mut h = harness(|app| {
             for name in ["first.pdf", "last.pdf"] {
                 app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).unwrap();
@@ -222,6 +254,9 @@ fn open_stays_next_to_the_last_document_tab_in_each_reading_direction() {
         let label = i18n::tr_id(lang, "file.open", "Open…");
         let label = label.strip_suffix('…').map_or(label, str::trim_end);
         let open = h.get_by_role_and_label(Role::Button, label).rect();
+        let discord = h.get_by_role_and_label(Role::Button, "Discord").rect();
+        assert!((open.height() - discord.height()).abs() <= 1.0, "{}: Open {open:?} vs Discord {discord:?}", lang.code());
+        assert!((open.center().y - discord.center().y).abs() <= 1.0, "{}: Open {open:?} vs Discord {discord:?}", lang.code());
         let gap = if lang.rtl() { last.left() - open.right() } else { open.left() - last.right() };
         assert!(gap >= 0.0 && gap < open.width(), "{}: Open {open:?} must follow the last tab {last:?}", lang.code());
     }
@@ -850,6 +885,69 @@ fn expanding_all_tools_from_edit_puts_edit_text_down() {
 }
 
 #[test]
+fn closing_a_moved_panel_leaves_it_available_from_the_menu_and_rail() {
+    use egui::accesskit::Role;
+    use pdfcraft_ui_egui::side_panels::dock_method;
+
+    let mut h = harness(|app| {
+        app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).unwrap();
+        app.choose_right_panel(None);
+    });
+    for from_menu in [true, false] {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(h.state_mut(), "ui.dock.apply", &params).unwrap().unwrap();
+        h.run_steps(4);
+        h.get_by_label("Close Bookmarks").click();
+        h.run_steps(4);
+        assert_eq!(right(h.state()), None, "the moved panel should close");
+        if from_menu {
+            support::open_menu(&mut h, "View");
+            support::menu_row(&h, "Side panels").hover();
+            h.run_steps(4);
+            h.get_by_role_and_label(Role::MenuItemRadio, "Bookmarks").click();
+        } else {
+            h.get_by_role_and_label(Role::Button, "Bookmarks").click();
+        }
+        h.run_steps(4);
+        assert_eq!(right(h.state()), Some(RightPanel::Bookmarks));
+        h.get_by_label("Alpha section");
+        h.state_mut().choose_right_panel(None);
+        h.run_steps(3);
+    }
+}
+
+#[test]
+fn opening_a_pdf_with_bookmarks_in_a_split_avoids_a_dock_warning() {
+    use craft::behavior::dock::{PanelPlace, PanelState};
+    use pdfcraft_ui_egui::side_panels::{PanelId, dock_method};
+
+    let mut h = harness(|app| {
+        let params = serde_json::json!({"action":{"Move":{"panel":"bookmarks","anchor":"document","placement":{"Edge":"Top"}}}});
+        dock_method(app, "ui.dock.apply", &params).unwrap().unwrap();
+        assert!(matches!(app.dock.layout().place(&PanelId::Bookmarks), Some(PanelPlace::Node(_))));
+        let pdf = String::from_utf8(FIXTURE.to_vec()).unwrap().replace("/Outlines 6 0 R", "/Outlines 6 0 R /PageMode /UseOutlines");
+        app.open_bytes(&egui::Context::default(), "outline.pdf", None, pdf.into_bytes()).unwrap();
+    });
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let check_notices = |h: &Harness<'_, PdfCraftApp>| {
+        let notices = support::shown_notices(h);
+        assert!(!notices.iter().any(|n| n.contains("The dock does not allow")), "{notices:?}");
+    };
+    check_notices(&h);
+    let before = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks is docked");
+    assert!(matches!(before, PanelPlace::Node(_)));
+    h.state_mut().choose_right_panel(None);
+    h.run_steps(3);
+    assert_ne!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    h.state_mut().choose_right_panel(Some(RightPanel::Bookmarks));
+    h.run_steps(3);
+    assert_eq!(h.state().dock.layout().panel_state(&PanelId::Bookmarks), PanelState::Front);
+    let after = h.state().dock.layout().place(&PanelId::Bookmarks).expect("Bookmarks reopened");
+    assert_eq!(after, before);
+    check_notices(&h);
+}
+
+#[test]
 fn opening_a_pdf_shows_comments_and_bookmarks() {
     let mut h = harness(|app| app.open_bytes(&egui::Context::default(), "fixture.pdf", None, FIXTURE.to_vec()).expect("fixture opens"));
     // Documents with comments open on the Comments panel, like Acrobat.
@@ -1305,6 +1403,9 @@ fn edit_a_pdf_from_all_tools_turns_on_editing() {
     h.get_by_label("Edit a PDF").click();
     h.run_steps(3);
     assert_eq!(h.state().mode, Mode::AllTools, "the workspace stays All tools, with its way back");
+    assert_eq!(h.query_all_by_label("Back to all tools").count(), 1);
+    assert_eq!(h.query_all_by_label("Close Edit a PDF").count(), 1);
+    assert!(h.query_by_label("Close panel").is_none(), "only the dock header offers Close");
     assert_eq!(h.state().quick_tool, QuickTool::EditText, "Edit text & images is on at once");
     h.set_option("tool", "organize").unwrap();
     h.run_steps(3);
@@ -2053,6 +2154,43 @@ fn intake_harness() -> (Harness<'static, PdfCraftApp>, craft::platform::open::In
 }
 
 #[test]
+fn pdfs_and_pictures_from_the_file_managers_combine_entry_fill_one_list_in_order() {
+    // #585: "Combine files" on PDFs and pictures selected together opens Combine files with them
+    // listed in the order they arrive (one `--combine a b c` keeps the order given; Explorer's
+    // one-process-per-file selection reaches the first instance in no defined order); pictures become PDFs as they join (#569). Nothing is opened
+    // or combined until Combine is pressed.
+    let dir = std::env::temp_dir().join(format!("pdfcraft-os-combine-list-{}", std::process::id()));
+    let _ = std::fs::remove_dir_all(&dir);
+    std::fs::create_dir_all(&dir).unwrap();
+    let path = |name: &str| dir.join(name);
+    let mut png = std::io::Cursor::new(Vec::new());
+    image::RgbImage::from_pixel(40, 20, image::Rgb([90, 120, 200])).write_to(&mut png, image::ImageFormat::Png).unwrap();
+    for (name, bytes) in [("b.pdf", FIXTURE.to_vec()), ("photo.png", png.into_inner()), ("a.pdf", FIXTURE.to_vec()), ("c.pdf", FIXTURE.to_vec())] {
+        std::fs::write(dir.join(name), bytes).unwrap();
+    }
+    let (mut h, sender) = intake_harness();
+    // A running PdfCraft is handed a `--combine` list a file at a time (`single_instance`), since
+    // the intake sorts each batch.
+    for name in ["b.pdf", "missing.pdf", "photo.png", "a.pdf"] {
+        sender.open_for(vec![path(name)], "combine");
+    }
+    let names = |h: &Harness<'_, PdfCraftApp>| h.state().combine_draft.iter().map(|f| f.name.clone()).collect::<Vec<_>>();
+    support::wait_until(&mut h, "the files to combine", |app| app.combine_draft.len() == 3);
+    assert!(h.state().combine_showing(), "the Combine files tab shows");
+    h.run_steps(3);
+    assert_eq!(names(&h), ["b.pdf", "photo.png", "a.pdf"], "in the order the request lists them; the file that can't be read is left out");
+    assert!(h.state().combine_draft.iter().all(|f| f.bytes.starts_with(b"%PDF-") && f.problem.is_none()), "all PDFs, none with a problem");
+    h.get_by_label_contains("missing.pdf");
+    assert!(h.state().views.is_empty(), "nothing is opened or combined");
+    // A later launch's files join the same list, after the others.
+    sender.open_for(vec![path("c.pdf")], "combine");
+    support::wait_until(&mut h, "the later file", |app| app.combine_draft.len() == 4);
+    assert_eq!(names(&h), ["b.pdf", "photo.png", "a.pdf", "c.pdf"]);
+    assert!(h.state().views.is_empty());
+    let _ = std::fs::remove_dir_all(&dir);
+}
+
+#[test]
 fn files_and_quit_from_the_operating_system() {
     // #73: macOS hands Finder double-clicks, Open With and Dock drops over as Apple events.
     let name = format!("pdfcraft-os-open-{}.pdf", std::process::id());
@@ -2074,7 +2212,14 @@ fn files_and_quit_from_the_operating_system() {
     std::fs::remove_file(&path).ok();
     let commands: Vec<_> = h.output().viewport_output.values().flat_map(|v| v.commands.clone()).collect();
     assert!(commands.contains(&egui::ViewportCommand::Minimized(false)), "{commands:?}");
+    #[cfg(not(target_os = "windows"))]
     assert!(commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+    // The harness has no native Windows raiser. Request attention instead of synthesizing Left Alt (#10340).
+    #[cfg(target_os = "windows")]
+    {
+        assert!(!commands.contains(&egui::ViewportCommand::Focus), "{commands:?}");
+        assert!(commands.contains(&egui::ViewportCommand::RequestUserAttention(egui::UserAttentionType::Informational)), "{commands:?}");
+    }
     // Quit closes the window like the close button, so unsaved changes are asked about.
     craft::quit::on_menu_event(&h.ctx, craft::quit::QUIT_MENU_ID);
     h.step();
@@ -2788,6 +2933,51 @@ fn the_edit_panel_keeps_the_add_update_remove_menu() {
     h.run_steps(3);
     // The watermark question is open on the dialog host: its Cancel is on screen.
     h.get_by_label("Cancel");
+}
+
+/// A menu row takes `&` as the mark of its shortcut letter, so a label or a name that holds one is escaped.
+#[test]
+fn menus_keep_the_ampersand_of_labels_and_names() {
+    let mut h = harness(|app| {
+        for name in ["Q&A.pdf", "last.pdf"] {
+            app.open_bytes(&egui::Context::default(), name, None, FIXTURE.to_vec()).expect("fixture opens");
+        }
+        let group = app.create_tab_group("R&D & more".into(), pdfcraft_ui_egui::TabGroupColor::Blue);
+        app.add_tab_to_group(0, group);
+    });
+    let menu_row = |h: &Harness<'static, PdfCraftApp>, label: &str| h.query_by_role_and_label(egui::accesskit::Role::MenuItem, label).is_some();
+    support::outside_menus(&h, "Edit").click();
+    h.run_steps(3);
+    h.get_by_label("Header and footer").click();
+    h.run_steps(3);
+    for label in ["Add header & footer…", "Update header & footer…", "Remove header & footer"] {
+        assert!(menu_row(&h, label), "{label}");
+    }
+    h.key_press(egui::Key::Escape);
+    h.run_steps(3);
+
+    h.get_by_role_and_label(egui::accesskit::Role::Tab, "last.pdf").click_secondary();
+    h.run_steps(3);
+    h.get_by_label("Add tab to group").click();
+    h.run_steps(3);
+    assert!(menu_row(&h, "● R&D & more"));
+    for _ in 0..2 {
+        h.key_press(egui::Key::Escape);
+        h.run_steps(3);
+    }
+
+    assert!(h.execute("page.combine"));
+    h.run_steps(3);
+    h.get_by_label("Add open documents").click();
+    h.run_steps(3);
+    h.get_by_role_and_label(egui::accesskit::Role::MenuItem, "Q&A.pdf").click();
+    h.run_steps(3);
+    h.get_by_label("Grid view").click();
+    h.run_steps(3);
+    // The document's tab has the same name.
+    h.get_by(|n| n.role() != egui::accesskit::Role::Tab && n.label().as_deref() == Some("Q&A.pdf")).click_secondary();
+    h.run_steps(3);
+    assert!(menu_row(&h, "Remove Q&A.pdf"));
 }
 
 /// #8989: the editable page label is centred in its rail field without changing navigation,
