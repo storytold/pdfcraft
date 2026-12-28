@@ -187,6 +187,7 @@ impl PdfCraftApp {
                 for closed in self.closed_tabs.iter_mut().filter(|p| **p == old) {
                     *closed = new.clone();
                 }
+                self.move_export_folder(Some(std::path::Path::new(&old)), PathBuf::from(&new));
                 // The renamed file is the version the document came from: not a change on disk.
                 #[cfg(not(target_arch = "wasm32"))]
                 self.watch.known_now(id, std::path::Path::new(&new));
