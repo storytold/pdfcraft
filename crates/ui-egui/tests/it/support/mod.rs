@@ -366,6 +366,14 @@ pub fn right(app: &PdfCraftApp) -> Option<RightPanel> {
         .find(|panel| format!("{panel:?}") == name)
 }
 
+/// Shows the Preferences page `page` by its entry in the window's page list, the first thing in the window that
+/// names it (the shown page's heading names it too).
+pub fn preferences_page(h: &mut Harness<'static, PdfCraftApp>, page: &str) {
+    use egui_kittest::kittest::Queryable as _;
+    h.get_by_role(egui::accesskit::Role::Dialog).query_all_by_label(page).next().unwrap_or_else(|| panic!("the {page:?} page entry")).click();
+    h.run_steps(3);
+}
+
 /// Whether the dialog host holds a dialog.
 pub fn dialog_open(h: &Harness<'_, PdfCraftApp>) -> bool {
     !h.state().dialogs.is_empty()
@@ -438,4 +446,13 @@ pub fn pick_page_picture(h: &mut Harness<'_, PdfCraftApp>, at: egui::Pos2) {
     }
     h.event(egui::Event::ModifiersChanged(egui::Modifiers::NONE));
     h.run_steps(2);
+}
+
+/// Whether the last frame painted anything that lies inside `rect`, such as a button's icon. What is larger, such as
+/// the row behind the button, doesn't count.
+pub fn painted_in<S>(h: &egui_kittest::Harness<'_, S>, rect: egui::Rect) -> bool {
+    h.output().shapes.iter().any(|clipped| {
+        let bounds = clipped.shape.visual_bounding_rect();
+        bounds.is_positive() && rect.expand(1.0).contains_rect(bounds) && clipped.clip_rect.intersects(bounds)
+    })
 }
