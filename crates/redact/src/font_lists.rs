@@ -44,7 +44,13 @@ fn form_fonts(doc: &Document) -> Option<HashSet<ObjRef>> {
         let Some(entry) = dict.get(key) else { return Some(HashSet::new()) };
         dict = doc.resolve(entry).as_dict()?.clone();
     }
-    Some(dict.iter().filter_map(|(_, v)| v.as_ref()).collect())
+    Some(dict.iter().filter_map(|(_, v)| v.as_ref()).map(|font| object_of(doc, font)).collect())
+}
+
+/// The object `object` finally names: an object can be nothing but a reference to another, and a font
+/// named both ways is one font.
+pub(crate) fn object_of(doc: &Document, object: ObjRef) -> ObjRef {
+    (0..32).fold(object, |object, _| doc.get(object).as_ref().as_ref().unwrap_or(object))
 }
 
 /// A simple font loses `gone` from its `/ToUnicode` map (written as a new object, since another

@@ -70,6 +70,16 @@ fn characters_only_the_redacted_text_used_leave_the_fonts() {
     }
 }
 
+/// Page 2 shows "Z" in F1 through an object that only names F1's: Z stays.
+#[test]
+fn a_font_named_through_another_object_is_the_same_font() {
+    let mut doc = two_pages("", b"BT /F2 10 Tf 20 250 Td (Z) Tj ET", "/Font << /F2 10 0 R >>", vec![b"5 0 R".to_vec()]);
+    assert_eq!(apply(&mut doc, None).unwrap().glyphs, 2);
+    let (widths, map) = lists(&doc);
+    assert_eq!(qzk(&widths), [0.0, 500.0, 500.0]);
+    assert!(map.contains("<5A> <005A>") && !map.contains("<0051>"), "{map}");
+}
+
 /// A font the form fields write with may show any character later, and so may any font when the
 /// form's `/DR` can't be read: it is left as it was.
 #[test]

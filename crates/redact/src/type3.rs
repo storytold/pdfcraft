@@ -308,7 +308,8 @@ struct ScanContext<'a> {
 
 impl ScanContext<'_> {
     /// The font the scan follows text in.
-    fn follows(&self, (key, dict): (FontKey, Dict)) -> Option<FontKey> {
+    fn follows(&self, (FontKey::Ref(font), dict): (FontKey, Dict)) -> Option<FontKey> {
+        let key = FontKey::Ref(if self.codes.is_some() { crate::font_lists::object_of(self.doc, font) } else { font });
         (self.codes.is_some() || dict.name(b"Subtype") == Some(b"Type3")).then_some(key)
     }
 }

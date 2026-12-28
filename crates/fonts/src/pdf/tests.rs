@@ -80,8 +80,8 @@ fn unicode_destinations_are_cut_to_the_cmap_limit() {
 }
 
 /// A simple font's map written again without some codes keeps every other code's text, ranges
-/// included, and is left as it is when it maps none of them, maps a code the text never showed, or
-/// builds on another map.
+/// included, and is left as it is when it maps none of them, maps a code the text never showed,
+/// builds on another map, or has entries after the last one that is read.
 #[test]
 fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     let cmap = b"1 begincodespacerange <00> <FF> endcodespacerange 2 beginbfchar <41> <0041> <42> <0042> endbfchar 1 beginbfrange <61> <63> <0061> endbfrange";
@@ -96,6 +96,8 @@ fn dropped_codes_leave_the_map_and_the_rest_keep_their_text() {
     assert_eq!(to_unicode_without(cmap, &without_a, &HashSet::from([0x42])), None, "A was never shown");
     let built_on = b"/Base usecmap 1 beginbfchar <41> <0041> endbfchar";
     assert_eq!(to_unicode_without(built_on, &shown, &HashSet::from([0x41])), None, "a map built on another");
+    let long = format!("1 beginbfchar {} <42> <03A9> endbfchar", "<41><41>".repeat(MAX_CMAP_ENTRIES));
+    assert_eq!(to_unicode_without(long.as_bytes(), &shown, &HashSet::from([0x41])), None, "a map too long to read whole");
 }
 
 /// A font whose ranges cover a few low codes keeps tables that size, not a fixed 64k-entry one.

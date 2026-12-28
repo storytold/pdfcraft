@@ -1447,12 +1447,13 @@ fn owners_below_64k(cover: &[(u64, Option<usize>)]) -> Vec<u32> {
 }
 
 /// `bfchar`/`bfrange` entries of a ToUnicode CMap, at most [`MAX_CMAP_ENTRIES`] mappings of them.
-fn parse_to_unicode(data: &[u8], out: &mut Unicode) {
-    parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES);
+/// Whether all of them were read.
+fn parse_to_unicode(data: &[u8], out: &mut Unicode) -> bool {
+    parse_to_unicode_within(data, out, MAX_CMAP_ENTRIES)
 }
 
 /// [`parse_to_unicode`] with `budget` explicit entries, so tests can use a small one.
-fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
+fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) -> bool {
     let mut seq = 0u32;
     let mut toks = Lexer::new(data);
     'scan: while let Some(t) = toks.next() {
@@ -1516,18 +1517,22 @@ fn parse_to_unicode_within(data: &[u8], out: &mut Unicode, mut budget: usize) {
     out.cover = cover_index(&out.ranges);
     out.low = owners_below_64k(&out.cover);
     out.explicit_low = bit_set_below_64k(out.explicit.keys().copied());
+    // Reading stops at the first entry the budget can't pay, and none costs more than two.
+    budget >= 2
 }
 
 /// A simple font's ToUnicode CMap `data`, written again without the codes in `drop`; `None` when
 /// it maps none of them, maps a code that isn't in `shown` (a gap in it would then point the
-/// dropped ones out), or builds on another map (`usecmap`) that this one couldn't carry over, so
-/// the caller keeps the map as it is.
+/// dropped ones out), has more entries than are read, or builds on another map (`usecmap`) that this
+/// one couldn't carry over, so the caller keeps the map as it is.
 pub fn to_unicode_without(data: &[u8], shown: &HashSet<u32>, drop: &HashSet<u32>) -> Option<Vec<u8>> {
     if data.windows(7).any(|w| w == b"usecmap") {
         return None;
     }
     let mut map = Unicode::default();
-    parse_to_unicode(data, &mut map);
+    if !parse_to_unicode(data, &mut map) {
+        return None;
+    }
     if !drop.iter().any(|&code| code <= 0xFF && map.text(code).is_some()) {
         return None;
     }
