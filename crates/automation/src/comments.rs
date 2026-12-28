@@ -180,7 +180,12 @@ impl Automation {
             // the first match could be another page's comment, so a shared id is refused. The list
             // stops at its size bound, so the document is asked about the comments left out.
             let mut named = all.iter().filter(|c| c.name.as_deref() == Some(id));
-            let c = named.next().ok_or_else(|| failed(format!("no comment with id {id:?} (see comment_list)")))?;
+            let Some(c) = named.next() else {
+                if self.doc(a)?.info.comments_truncated {
+                    return Err(failed("the comment list is incomplete and this id is not in the listed comments"));
+                }
+                return Err(failed(format!("no comment with id {id:?} (see comment_list)")));
+            };
             if named.next().is_some() || self.doc(a)?.comment_name_is_shared(id) {
                 return Err(failed(format!("several comments have the id {id:?}: pass page and index instead (see comment_list)")));
             }
@@ -191,6 +196,9 @@ impl Automation {
         };
         let (page, index) = ((page.max(1) - 1) as usize, (index.max(1) - 1) as usize);
         if !all.iter().any(|c| c.page == page && c.index == index) {
+            if self.doc(a)?.info.comments_truncated {
+                return Err(failed("the comment list is incomplete and this page and index are not in the listed comments"));
+            }
             return Err(failed(format!("there is no comment {} on page {} (see comment_list)", index + 1, page + 1)));
         }
         Ok((page, index))
@@ -308,7 +316,7 @@ impl Automation {
                 v
             })
             .collect();
-        Ok(json!({ "count": roots.len(), "comments": roots }))
+        Ok(json!({ "count": roots.len(), "comments": roots, "truncated": doc.info.comments_truncated }))
     }
 
     /// The text area `find` (the first hit on the page, every one with `all`) or `quads` (page
@@ -876,6 +884,9 @@ impl Automation {
             let Some((page, index)) = pair.filter(|(p, i)| *p >= 1 && *i >= 1) else { return Err(shape()) };
             let (page, index) = (usize::try_from(page - 1).map_err(|_| shape())?, usize::try_from(index - 1).map_err(|_| shape())?);
             if !all.iter().any(|c| c.page == page && c.index == index) {
+                if self.doc(a)?.info.comments_truncated {
+                    return Err(failed("the comment list is incomplete and this page and index are not in the listed comments"));
+                }
                 return Err(failed(format!("there is no comment {} on page {} (see comment_list)", index + 1, page + 1)));
             }
             which.push((page, index));

@@ -151,9 +151,15 @@ const MAX_SUMMARY_BYTES: usize = 64 << 20;
 /// so no entry is listed without the quads, name or state that say what it is and what it covers.
 /// A name that is unique in this list may not be unique in the document: ask [`name_is_shared`].
 pub fn summaries(doc: &Document) -> Vec<Summary> {
+    summaries_with_status(doc).0
+}
+
+/// The listed comments and whether the reading ended before the list was complete.
+pub fn summaries_with_status(doc: &Document) -> (Vec<Summary>, bool) {
+    let mut truncated = false;
     let mut out = Vec::new();
     let mut left = MAX_SUMMARY_BYTES;
-    let Ok(pages) = page_refs(doc) else { return out };
+    let Ok(pages) = page_refs(doc) else { return (out, true) };
     let lists: Vec<Vec<Object>> = pages.iter().map(|p| annots(doc, *p)).collect();
     // Where each annotation is first listed, so a reply's `/IRT` finds its parent by reference.
     let mut slots: std::collections::HashMap<ObjRef, (usize, usize)> = std::collections::HashMap::new();
@@ -168,6 +174,12 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
         for (index, entry) in list.iter().enumerate() {
             let obj = entry.as_ref().map_or_else(|| doc.resolve(entry), |r| doc.get(final_ref(doc, r)));
             let Some(d) = obj.as_dict() else { continue };
+            if let Some(kind) = d.get(b"Type").map(|o| doc.resolve(o))
+                && !matches!(&*kind, Object::Null | Object::Ref(_))
+                && kind.as_name() != Some(b"Annot")
+            {
+                continue;
+            }
             let Some(subtype) = d.name(b"Subtype").map(|s| String::from_utf8_lossy(s).into_owned()) else { continue };
             if !is_comment_subtype(&subtype) {
                 continue;
@@ -273,13 +285,16 @@ pub fn summaries(doc: &Document) -> Vec<Summary> {
                 .saturating_add(summary.quads.len().saturating_mul(32))
                 .saturating_add(summary.points.len().saturating_mul(8))
                 .saturating_add(std::mem::size_of::<Summary>());
-            let Some(rest) = left.checked_sub(cost) else { break 'pages };
+            let Some(rest) = left.checked_sub(cost) else {
+                truncated = true;
+                break 'pages;
+            };
             left = rest;
             out.push(summary);
         }
     }
     out.sort_by(|a, b| a.page.cmp(&b.page).then(b.rect[3].total_cmp(&a.rect[3])));
-    out
+    (out, truncated)
 }
 
 /// Whether two or more comments of the document have the `/NM` `name`, read as [`summaries`]
@@ -312,6 +327,12 @@ pub fn name_is_shared(doc: &Document, name: &str) -> bool {
                 None => doc.resolve(&entry),
             };
             let Some(d) = obj.as_dict() else { continue };
+            if let Some(kind) = d.get(b"Type").map(|o| doc.resolve(o))
+                && !matches!(&*kind, Object::Null | Object::Ref(_))
+                && kind.as_name() != Some(b"Annot")
+            {
+                continue;
+            }
             if !d.name(b"Subtype").is_some_and(|s| is_comment_subtype(&String::from_utf8_lossy(s))) {
                 continue;
             }
