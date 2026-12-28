@@ -5806,6 +5806,23 @@ fn a_3d_poster_fitted_to_its_rectangle_with_rounding_is_taken() {
     assert_eq!(add_3d_model(&mut doc, &new, &meta("m")), Ok(1));
 }
 
+/// A quarter turn can lay the displayed box past the limit on page coordinates, though the
+/// annotation's own rectangle is within it. The poster still fits that box; a non-finite one doesn't.
+#[test]
+fn a_3d_poster_on_a_turned_page_is_taken_near_the_coordinate_limit() {
+    let rect = [9_999_800.0, 0.0, 9_999_900.0, 1000.0];
+    let shown = display_box(rect, 90);
+    assert!(shown[2] > 1e7);
+    let add = |at| {
+        let poster = PosterPicture { xobject: ObjRef { num: 6, generation: 0 }, image: false, size: (10.0, 1.0), at };
+        let activation = Activation3d::default();
+        let new = NewModel3d { page: 0, rect, rotation: 90, model: b"PRC rest", activation, poster: Some(poster), contents: "" };
+        add_3d_model(&mut fixture(), &new, &meta("m"))
+    };
+    assert_eq!(add(shown), Ok(1));
+    assert!(matches!(add([f64::NAN, shown[1], shown[2], shown[3]]), Err(AnnotError::Invalid(_))));
+}
+
 #[test]
 fn indirect_typewriter_names_keep_outer_whitespace_in_summaries() {
     let mut doc = fixture();

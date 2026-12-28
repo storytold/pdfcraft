@@ -18705,9 +18705,11 @@ fn a_3d_poster_picture_is_upright_and_keeps_its_shape_on_rotated_pages() {
     }
 }
 
-/// The labelled frame of a 3D model with no poster reads across, as the page is displayed.
+/// The labelled frame of a 3D model with no poster reads across and the right way up, as the page
+/// is displayed: its ink lies nearer the unturned page's label than that label upside down.
 #[test]
 fn a_3d_models_labelled_frame_reads_upright_on_rotated_pages() {
+    let mut upright: Vec<(u32, u32)> = Vec::new();
     for degrees in [0, 90, 180, 270] {
         let (mut session, id) = rotated_blank(degrees);
         let info = session.get(id).unwrap().info.pages[0].clone();
@@ -18722,5 +18724,13 @@ fn a_3d_models_labelled_frame_reads_upright_on_rotated_pages() {
         assert!(!ink.is_empty(), "rotation {degrees}: no label drawn");
         let span = |f: fn(&(u32, u32)) -> u32| ink.iter().map(f).max().unwrap() - ink.iter().map(f).min().unwrap();
         assert!(span(|p| p.0) > 2 * span(|p| p.1), "rotation {degrees}: the label is turned ({} wide, {} tall)", span(|p| p.0), span(|p| p.1));
+        if degrees == 0 {
+            upright.clone_from(&ink);
+        }
+        let shared = |label: &[(u32, u32)]| ink.iter().filter(|p| label.contains(p)).count();
+        // The box is centred on (100, 100), so half a turn takes pixel x to 199 - x.
+        let turned: Vec<(u32, u32)> = upright.iter().map(|&(x, y)| (199 - x, 199 - y)).collect();
+        let (same, flipped) = (shared(&upright), shared(&turned));
+        assert!(same > flipped + ink.len() / 4, "rotation {degrees}: {same} of {} pixels upright, {flipped} upside down", ink.len());
     }
 }
