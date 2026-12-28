@@ -425,6 +425,8 @@ impl PdfCraftApp {
             launch_layout: None,
             #[cfg(not(target_arch = "wasm32"))]
             launch_display_target: None,
+            #[cfg(not(target_arch = "wasm32"))]
+            launch_groups: Vec::new(),
             picks: Default::default(),
             #[cfg(not(target_arch = "wasm32"))]
             save_flow: Default::default(),
