@@ -109,10 +109,10 @@ type Owners = [Option<std::sync::Arc<Object>>; 4];
 struct PageWalk<'a> {
     doc: &'a Document,
     seen: std::collections::HashSet<ObjRef>,
-    pending: Vec<(std::sync::Arc<Object>, usize, Owners)>,
-    /// `/Kids` arrays reached by reference that were already queued; a second `/Pages` node
-    /// pointing at one adds nothing (first occurrence wins), so it is not walked again.
-    kids_scanned: std::collections::HashSet<ObjRef>,
+    pending: Vec<(std::sync::Arc<Object>, usize, Owners, Option<ObjRef>)>,
+    /// Shared next slots allow a nested reference to finish an active array with
+    /// its own inherited attributes, without scanning any slot twice.
+    kids_scanned: std::collections::HashMap<ObjRef, usize>,
     /// Weight left for copying inherited values into the leaves' attributes.
     budget: usize,
     /// Set when the walk gave up before the end of the tree.
@@ -125,7 +125,7 @@ impl<'a> PageWalk<'a> {
         Self {
             doc,
             seen: Default::default(),
-            pending: vec![(top, 0, Default::default())],
+            pending: vec![(top, 0, Default::default(), None)],
             kids_scanned: Default::default(),
             budget: pdfcraft_model::MAX_INHERITED_COPIES,
             truncated: false,
@@ -137,7 +137,8 @@ impl Iterator for PageWalk<'_> {
     type Item = (ObjRef, Dict);
 
     fn next(&mut self) -> Option<(ObjRef, Dict)> {
-        while let Some((kids, next, inherited)) = self.pending.last_mut() {
+        while let Some((kids, direct, inherited, indirect)) = self.pending.last_mut() {
+            let next = indirect.map(|r| self.kids_scanned.entry(r).or_default()).unwrap_or(direct);
             let Some(kid) = kids.as_array().and_then(|a| a.get(*next)) else {
                 self.pending.pop();
                 continue;
@@ -164,12 +165,7 @@ impl Iterator for PageWalk<'_> {
             let is_pages = d.name(b"Type") == Some(b"Pages") || (d.contains(b"Kids") && d.name(b"Type") != Some(b"Page"));
             if is_pages {
                 if let Some(kids) = d.get(b"Kids") {
-                    if let Object::Ref(r) = kids
-                        && !self.kids_scanned.insert(*r)
-                    {
-                        continue;
-                    }
-                    self.pending.push((self.doc.resolve(kids), 0, owners));
+                    self.pending.push((self.doc.resolve(kids), 0, owners, kids.as_ref()));
                 }
             } else {
                 let mut attrs = Dict::new();
@@ -251,8 +247,10 @@ fn rebuild(doc: &mut Document, order: &[(ObjRef, Dict)]) -> Result<(), OrganizeE
 /// scanning the file, in file order, and edits must address those same pages. Returns how many
 /// pages were gathered; 0 leaves the document unchanged.
 pub fn recover_page_tree(doc: &mut Document) -> Result<usize, OrganizeError> {
-    if walk(doc).is_ok_and(|pages| !pages.is_empty()) {
-        return Ok(0);
+    match walk(doc) {
+        Ok(pages) if !pages.is_empty() => return Ok(0),
+        Ok(_) | Err(OrganizeError::NoPageTree) => {}
+        Err(error) => return Err(error),
     }
     let catalog = doc.root().ok_or(OrganizeError::NoPageTree)?;
     let position = |num: u32| match doc.xref_entry(num) {
@@ -919,10 +917,13 @@ pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), 
         Standard::PdfA => (&["pdfaid:part", "pdfaid:conformance", "pdfaid:amd", "pdfaid:rev"], &[]),
         Standard::PdfX => (&["pdfxid:GTS_PDFXVersion", "pdfxid:GTS_PDFXConformance"], &["GTS_PDFXVersion", "GTS_PDFXConformance"]),
     };
-    let mut removed = xmp::remove_properties(doc, props)?;
+    // An excessive number of custom copies can still refuse the edit after
+    // the primary declaration and /Info entries have been removed.
+    let mut working = doc.clone();
+    let mut removed = xmp::remove_properties(&mut working, props)?;
     for key in info_keys {
         if info(doc, key).is_some() {
-            set_info_entry(doc, key.as_bytes(), None)?;
+            set_info_entry(&mut working, key.as_bytes(), None)?;
             removed = true;
         }
     }
@@ -930,7 +931,8 @@ pub fn remove_standard_id(doc: &mut Document, standard: Standard) -> Result<(), 
         return Err(OrganizeError::Invalid(format!("the document doesn't declare {}", standard.label())));
     }
     // The information entries' custom-property copies go with them.
-    xmp::remove_custom_properties(doc, info_keys)?;
+    xmp::remove_custom_properties(&mut working, info_keys)?;
+    *doc = working;
     Ok(())
 }
 

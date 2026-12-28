@@ -50,13 +50,14 @@ pub fn combine_field_conflicts(sources: &[&Document]) -> Vec<Vec<(String, String
 /// bytes, so one name written in two encodings (PDFDocEncoding, UTF-16BE) is one name.
 /// Read-only: returns (node, new `/T`, old name, new name). Cycle- and depth-safe.
 fn plan_renames(doc: &Document, roots: &[ObjRef], taken: &mut std::collections::HashSet<String>) -> Vec<(ObjRef, String, String, String)> {
+    let root_set = roots.iter().copied().collect();
     let mut reserved = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
     for &root in roots {
-        collect_names(doc, root, "", &mut seen, 0, &mut reserved);
+        collect_names(doc, root, "", &mut seen, 0, &mut reserved, &root_set);
     }
     let mut planned = Vec::new();
-    let mut walk = RenameWalk { reserved, ..RenameWalk::default() };
+    let mut walk = RenameWalk { reserved, roots: root_set, ..RenameWalk::default() };
     for &root in roots {
         plan_renames_under(doc, root, "", taken, &mut walk, 0, &mut planned);
     }
@@ -68,6 +69,7 @@ fn plan_renames(doc: &Document, roots: &[ObjRef], taken: &mut std::collections::
 /// name the suffix to try next.
 #[derive(Default)]
 struct RenameWalk {
+    roots: HashSet<ObjRef>,
     seen: HashSet<ObjRef>,
     reserved: HashSet<String>,
     next: HashMap<String, u32>,
@@ -120,6 +122,9 @@ fn plan_renames_under(
     let prefix = qualified_optional(prefix, &name);
     let kids = d.get(b"Kids").map(|k| doc.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
+        if separate_root(doc, &walk.roots, node, kid) {
+            continue;
+        }
         plan_renames_under(doc, kid, &prefix, taken, walk, depth + 1, planned);
     }
 }
@@ -129,8 +134,10 @@ fn plan_renames_under(
 fn taken_field_names(dst: &Document) -> Result<std::collections::HashSet<String>, OrganizeError> {
     let mut taken = std::collections::HashSet::new();
     let mut seen = std::collections::HashSet::new();
-    for root in field_roots(dst)? {
-        collect_names(dst, root, "", &mut seen, 0, &mut taken);
+    let roots = field_roots(dst)?;
+    let root_set = roots.iter().copied().collect();
+    for root in roots {
+        collect_names(dst, root, "", &mut seen, 0, &mut taken, &root_set);
     }
     Ok(taken)
 }
@@ -176,6 +183,12 @@ fn field_roots(doc: &Document) -> Result<Vec<ObjRef>, OrganizeError> {
     Ok(roots)
 }
 
+// Mirror the form reader: listing a separate root in /Kids does not
+// make it a child in the absence of the corresponding /Parent.
+fn separate_root(doc: &Document, roots: &HashSet<ObjRef>, parent: ObjRef, kid: ObjRef) -> bool {
+    roots.contains(&kid) && doc.get(kid).as_dict().and_then(|d| d.reference(b"Parent")) != Some(parent)
+}
+
 /// Record the fully-qualified names of one field tree. Cycle- and depth-safe.
 fn collect_names(
     dst: &Document,
@@ -184,6 +197,7 @@ fn collect_names(
     seen: &mut std::collections::HashSet<ObjRef>,
     depth: u8,
     out: &mut std::collections::HashSet<String>,
+    roots: &HashSet<ObjRef>,
 ) {
     if depth > FIELD_DEPTH || !seen.insert(node) {
         return;
@@ -196,7 +210,9 @@ fn collect_names(
     }
     let kids = d.get(b"Kids").map(|k| dst.resolve(k)).and_then(|k| k.as_array().cloned()).unwrap_or_default();
     for kid in kids.iter().filter_map(|k| k.as_ref()) {
-        collect_names(dst, kid, &prefix, seen, depth + 1, out);
+        if !separate_root(dst, roots, node, kid) {
+            collect_names(dst, kid, &prefix, seen, depth + 1, out, roots);
+        }
     }
 }
 
