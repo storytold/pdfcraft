@@ -287,6 +287,55 @@ fn a_soft_mask_shared_with_an_image_that_is_not_resized_stays_as_it_was() {
     assert_eq!((kept.dict.int(b"Width"), kept.raw), (Some(800), mask_before.raw));
 }
 
+/// Moves the `/Width` and `/Height` of `images` to objects of their own, named by reference.
+fn give_size_by_reference(doc: &mut Document, images: &[ObjRef]) {
+    for &r in images {
+        let mut s = stream(doc, r);
+        for key in [&b"Width"[..], b"Height"] {
+            let side = s.dict.get(key).cloned().unwrap();
+            s.dict.set(key.to_vec(), Object::Ref(doc.add(side)));
+        }
+        doc.set(r, Object::Stream(s));
+    }
+}
+
+/// An image whose `/Width` and `/Height` are references is measured, resampled (with its soft mask)
+/// and stored again as with them direct, and counted the same.
+#[test]
+fn images_whose_size_is_given_by_reference_come_out_as_with_it_direct() {
+    let build = |by_reference: bool| {
+        let mut doc = Document::new_empty();
+        let mask = image(&mut doc, 800, 800, 1, false, None);
+        // Drawn at 800 ppi: resampled.
+        let masked = image(&mut doc, 800, 800, 3, false, Some(mask));
+        // Drawn at 72 ppi: recompressed at its size.
+        let photo = image(&mut doc, 600, 400, 3, true, None);
+        let grey = [("BitsPerComponent", 1.into()), ("ColorSpace", Object::name("DeviceGray"))];
+        let scan = mono_image(&mut doc, 1200, 480, &bilevel(1200, 480, false), None, &grey);
+        // Group 4 behind ASCIIHexDecode: stored again as Group 4 alone.
+        let fax = g4_image(&mut doc, &bilevel(1200, 480, false), (1200, 480), true);
+        let before = [masked, photo, scan, fax].map(|r| stream(&doc, r).raw);
+        if by_reference {
+            give_size_by_reference(&mut doc, &[mask, masked, photo, scan, fax]);
+        }
+        page(
+            &mut doc,
+            &[("A", masked), ("B", photo), ("C", scan), ("D", fax)],
+            "q 72 0 0 72 36 36 cm /A Do Q q 600 0 0 400 0 120 cm /B Do Q q 300 0 0 120 20 600 cm /C Do Q \
+             q 300 0 0 120 320 600 cm /D Do Q",
+        );
+        let pages = pdfcraft_annot::page_refs(&doc).unwrap();
+        let ppi = effective_resolutions(&doc, &pages);
+        let report = optimize(&mut doc, &Settings::default()).unwrap();
+        let after = [masked, photo, scan, fax].map(|r| stream(&doc, r));
+        assert!(before.iter().zip(&after).all(|(b, a)| *b != a.raw), "all stored again: {report:?}");
+        let new_mask = stream(&doc, after[0].dict.reference(b"SMask").unwrap());
+        let sizes = after.each_ref().map(|s| (s.dict.int(b"Width"), s.dict.int(b"Height")));
+        (ppi, (report.images, report.images_resampled, report.images_recompressed), sizes, after.map(|s| s.raw), new_mask.raw)
+    };
+    assert_eq!(build(true), build(false));
+}
+
 #[test]
 fn an_identity_decode_array_does_not_stop_reduce() {
     // Office scanners write /Decode [0 1 0 1 0 1] (no change) on their page images (#490).
@@ -4135,6 +4184,22 @@ fn a_page_picture_printed_as_one_pixel_strips_is_merged_into_one_image() {
         assert!(chunk.iter().all(|&v| (v as i32 - row as i32).abs() <= 3), "row {row}: {:?}", &chunk[..4]);
     }
     assert_eq!(r.unused_xobjects, 120, "the strips are dropped");
+}
+
+/// Strips whose `/Width` and `/Height` are references are merged into the same picture as with them
+/// direct.
+#[test]
+fn strips_whose_size_is_given_by_reference_are_merged() {
+    let build = |by_reference: bool| {
+        let (mut doc, strips) = printed_page(40, |_| false, |_, s| s);
+        if by_reference {
+            give_size_by_reference(&mut doc, &strips);
+        }
+        let r = optimize(&mut doc, &Settings::default()).unwrap();
+        assert_eq!((r.merged_images, r.fragments_merged), (1, 40), "by_reference={by_reference}: {r:?}");
+        drawn_images(&doc).into_iter().map(|s| s.raw).collect::<Vec<_>>()
+    };
+    assert_eq!(build(true), build(false));
 }
 
 #[test]

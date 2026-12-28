@@ -273,6 +273,8 @@ pub struct PdfCraftApp {
     /// The interface language signature status captions were last drawn in.
     pub(crate) status_captions_lang: Option<i18n::Lang>,
     pub views: Vec<DocView>,
+    /// The last pass that drew the Pages panel, for any document: switching or closing tabs doesn't open it again.
+    pub(crate) pages_panel_pass: u64,
     pub(crate) closed_tabs: Vec<String>,
     /// Browser-styled tab groups for document tabs.
     pub tab_groups: Vec<tab_group::TabGroup>,
@@ -622,6 +624,8 @@ pub struct PdfCraftApp {
     pub(crate) close_guard_dialog: Option<craft::ui::dialog::DialogId>,
     /// Original values and document revision for the editable Properties tabs.
     pub(crate) props_session: Option<properties_session::Draft>,
+    /// The rows of Properties ▸ Fonts, read by the dialog each pass: the fonts are read when that tab is shown.
+    pub(crate) props_fonts: std::sync::Arc<std::sync::Mutex<Vec<craft::ui::patterns::form_dialogs::PropertyRow>>>,
     /// Summarize Comments: sort order.
     pub summary_sort: pdfcraft_engine::SummarySort,
     /// The Summarize Comments dialog, while it is open.
@@ -772,6 +776,13 @@ pub struct PdfCraftApp {
     /// Tabs opened from a PDF attachment. They have no file of their own, so an embedding page
     /// is asked for a new one on every Save: it cannot tell their bytes from the outer file's.
     pub(crate) attachment_tabs: std::collections::HashSet<DocId>,
+    /// The "Recognize text" steps Edit ran by itself, in any open document. Undoing one says how
+    /// to get the text back, since Edit won't read the page again and the user never asked for it
+    /// (#6655). Kept by the step's identity, which stays the same while older steps are dropped
+    /// and in every view of the document. Marks of steps no open document holds any more are
+    /// let go when the next automatic recognition is recorded, not before (a step id is never
+    /// reused, so a stale mark matches nothing).
+    pub(crate) auto_ocr_steps: Vec<pdfcraft_engine::HistoryStep>,
     /// The native menu bar (macOS), while it is installed; the in-window bar shows otherwise.
     pub(crate) native_menu: Option<craft::menu::NativeMenu>,
     /// The in-window menu bar's model, kept across passes so its revision moves only when a menu changed.
@@ -848,6 +859,9 @@ pub struct PdfCraftApp {
     /// Remove hidden information, while it is open.
     pub hidden_draft: Option<HiddenDraft>,
     pub print_draft: PrintDraft,
+    /// The picture each page placed on the print preview's sheet is drawn with, last pass. Tests read it to check that
+    /// a document's preview shows its own pages (#9169).
+    pub print_preview_pictures: Vec<Option<egui::TextureId>>,
     /// The style new text gets (Edit a PDF ▸ Format text).
     pub text_style: pdfcraft_engine::AddedText,
     /// PDF font resource names are local to a document and page.
