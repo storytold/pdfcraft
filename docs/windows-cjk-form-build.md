@@ -26,7 +26,7 @@ missing from that face still fail as before.
 Equivalent downloads:
 
 - `https://github.com/storytold/pdfcraft/pull/11403.patch` (updates with the PR)
-- Commit on the PR branch: `89db381` → `…/commit/89db381.patch`
+- Full **code** diff vs `main` is checked into [patches/cjk-form-field-appearances.patch](patches/cjk-form-field-appearances.patch) (regenerate with `git diff main..HEAD -- crates/` before each release of this doc).
 
 ## Agent contract
 

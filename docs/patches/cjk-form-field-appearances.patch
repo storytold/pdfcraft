@@ -1,32 +1,11 @@
-From 89db38123bc2c4458743a3db4a272fe554204877 Mon Sep 17 00:00:00 2001
-From: firaen22 <ilovegemini63@gmail.com>
-Date: Mon, 28 Dec 2026 19:20:09 +0900
-Subject: [PATCH] fix(forms): embed CJK in AcroForm appearances when the
- document face has-glyphs
+From f371fe4b2f0e78ffb5b850cd78fb52120e5c6658 Mon Sep 17 00:00:00 2001
+Subject: [PATCH] CJK AcroForm appearances (PR #11403 full code vs main)
 
-Per-character cjk_gate shapes Han only when WinAnsi/DA font cannot encode and craft-fonts
-supplies a glyph, so comb fields and Latin runs stay on standard fonts while /AP gets PCCj.
-Tests and AFDate draws() follow the same fallback path when document_cjk_font() is present.
-
-Co-authored-by: Grok Build <cursoragent@cursor.com>
+Generated from storytold/pdfcraft main (f746ab5)..fix/cjk-form-field-appearances (f371fe4).
+Apply on a clean main checkout: git apply --check docs/patches/cjk-form-field-appearances.patch
 ---
- crates/annot/src/appearance.rs            |   4 +-
- crates/automation/tests/it/automation.rs  |   6 +-
- crates/edit/src/added/draw.rs             |   1 +
- crates/edit/src/added/layout.rs           |   3 +
- crates/engine/src/tests.rs                |  48 ++++--
- crates/engine/tests/form_date_language.rs |  39 ++++-
- crates/fonts/src/craft.rs                 |   6 +
- crates/fonts/src/lib.rs                   |  14 +-
- crates/fonts/src/shaped_text.rs           | 194 +++++++++++++++++++---
- crates/fonts/src/shaping.rs               |  19 ++-
- crates/forms/src/appearance.rs            | 155 +++++++++++++----
- crates/forms/src/tests.rs                 | 172 ++++++++++++++++---
- crates/ui-egui/src/editing.rs             |  13 +-
- 13 files changed, 566 insertions(+), 108 deletions(-)
-
 diff --git a/crates/annot/src/appearance.rs b/crates/annot/src/appearance.rs
-index 4195ac7..308277c 100644
+index 4195ac70..308277c1 100644
 --- a/crates/annot/src/appearance.rs
 +++ b/crates/annot/src/appearance.rs
 @@ -48,13 +48,13 @@ fn stamp_line_thai(line: &str) -> bool {
@@ -46,7 +25,7 @@ index 4195ac7..308277c 100644
  }
  
 diff --git a/crates/automation/tests/it/automation.rs b/crates/automation/tests/it/automation.rs
-index 87df9db..01e49d3 100644
+index 87df9dbc..01e49d33 100644
 --- a/crates/automation/tests/it/automation.rs
 +++ b/crates/automation/tests/it/automation.rs
 @@ -9768,7 +9768,11 @@ fn text_the_standard_fonts_cannot_draw_is_never_silent_through_tools() {
@@ -63,7 +42,7 @@ index 87df9db..01e49d3 100644
      assert_eq!(fields["fields"][0]["value"], "张三", "{fields}");
      let out = ok(&mut a, "form_add_field", json!({ "doc": doc, "page": 1, "type": "button", "rect": [20, 60, 120, 82], "caption": "提交" }));
 diff --git a/crates/edit/src/added/draw.rs b/crates/edit/src/added/draw.rs
-index 4551ea4..df9fca6 100644
+index 4551ea46..df9fca6e 100644
 --- a/crates/edit/src/added/draw.rs
 +++ b/crates/edit/src/added/draw.rs
 @@ -94,6 +94,7 @@ pub(super) fn draw_laid_shaped(
@@ -75,7 +54,7 @@ index 4551ea4..df9fca6 100644
      // A run the shaped layout leaves as a `Piece::Latin` but that WinAnsi cannot encode (Greek or
      // Cyrillic) is drawn with the bundled Inter face, embedded, so it is not silently lost to
 diff --git a/crates/edit/src/added/layout.rs b/crates/edit/src/added/layout.rs
-index d6b30b2..bfade25 100644
+index d6b30b27..bfade258 100644
 --- a/crates/edit/src/added/layout.rs
 +++ b/crates/edit/src/added/layout.rs
 @@ -315,6 +315,9 @@ pub(super) fn shaped_layout(t: &AddedText, line: &str, rtl: bool) -> Result<(Vec
@@ -89,7 +68,7 @@ index d6b30b2..bfade25 100644
                      ShapedScript::Latin => {
                          pdfcraft_fonts::shape_latin(&s).map_err(|e| EditError::Invalid(pdfcraft_fonts::shaped_text::latin_message(e, &s)))?
 diff --git a/crates/engine/src/tests.rs b/crates/engine/src/tests.rs
-index 52d2b93..67abe5c 100644
+index 52d2b93a..67abe5cb 100644
 --- a/crates/engine/src/tests.rs
 +++ b/crates/engine/src/tests.rs
 @@ -3619,15 +3619,32 @@ fn the_first_signature_draws_the_fields_need_appearances_left_to_the_viewer() {
@@ -167,7 +146,7 @@ index 52d2b93..67abe5c 100644
  
  #[test]
 diff --git a/crates/engine/tests/form_date_language.rs b/crates/engine/tests/form_date_language.rs
-index 9184f71..1d3f69d 100644
+index 9184f71f..1d3f69dc 100644
 --- a/crates/engine/tests/form_date_language.rs
 +++ b/crates/engine/tests/form_date_language.rs
 @@ -10,6 +10,10 @@ use pdfcraft_forms::FieldValue;
@@ -248,7 +227,7 @@ index 9184f71..1d3f69d 100644
  }
  
 diff --git a/crates/fonts/src/craft.rs b/crates/fonts/src/craft.rs
-index 2b4acfe..11ae71c 100644
+index 2b4acfe0..11ae71cb 100644
 --- a/crates/fonts/src/craft.rs
 +++ b/crates/fonts/src/craft.rs
 @@ -58,6 +58,12 @@ pub fn document_thai_font() -> Option<&'static EmbeddedFace> {
@@ -265,7 +244,7 @@ index 2b4acfe..11ae71c 100644
  /// document titles), in manifest order. Empty when built without craft-fonts or when its revision
  /// has no Devanagari face; a desktop build then falls back to one font already installed on the
 diff --git a/crates/fonts/src/lib.rs b/crates/fonts/src/lib.rs
-index cde0e06..11b5cc9 100644
+index cde0e063..11b5cc9f 100644
 --- a/crates/fonts/src/lib.rs
 +++ b/crates/fonts/src/lib.rs
 @@ -19,9 +19,9 @@ pub mod shaped_text;
@@ -311,7 +290,7 @@ index cde0e06..11b5cc9 100644
          '\u{1100}'..='\u{115f}' // Hangul Jamo initials
          | '\u{2e80}'..='\u{303e}' // CJK radicals, Kangxi, ideographic description, CJK symbols
 diff --git a/crates/fonts/src/shaped_text.rs b/crates/fonts/src/shaped_text.rs
-index c5daee1..3133d63 100644
+index c5daee1f..3133d633 100644
 --- a/crates/fonts/src/shaped_text.rs
 +++ b/crates/fonts/src/shaped_text.rs
 @@ -9,7 +9,7 @@ use std::collections::{HashMap, HashSet};
@@ -626,7 +605,7 @@ index c5daee1..3133d63 100644
      fn thai_runs_are_shaped_and_the_rest_left_to_the_standard_font() {
          assert_eq!(thai_pieces("Hello").unwrap(), [Piece::Latin("Hello".into())]);
 diff --git a/crates/fonts/src/shaping.rs b/crates/fonts/src/shaping.rs
-index 91a310f..5ad8f5f 100644
+index 91a310fa..5ad8f5f9 100644
 --- a/crates/fonts/src/shaping.rs
 +++ b/crates/fonts/src/shaping.rs
 @@ -32,6 +32,9 @@ pub enum ShapedScript {
@@ -696,10 +675,35 @@ index 91a310f..5ad8f5f 100644
      let shaped = shaper.shape(buffer, ShapeOptions::new());
      // Clusters are byte offsets into `text`; a cluster shows the characters up to the next one.
 diff --git a/crates/forms/src/appearance.rs b/crates/forms/src/appearance.rs
-index 5000159..07fc720 100644
+index 5000159c..86de0667 100644
 --- a/crates/forms/src/appearance.rs
 +++ b/crates/forms/src/appearance.rs
-@@ -142,12 +142,27 @@ impl TextBox {
+@@ -35,6 +35,24 @@ fn n(v: f64) -> String {
+     if s == "-0" { "0".into() } else { s.into() }
+ }
+ 
++fn enc_holds(enc: &FontText, c: char) -> bool {
++    let mut buf = [0u8; 4];
++    enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
++}
++
++/// Shape Han through the embedded CJK face only when the field encoding cannot hold `c`.
++fn cjk_when_winansi_gap(c: char, enc: &FontText) -> bool {
++    shaped_text::cjk_fallback(c) && !enc_holds(enc, c)
++}
++
++fn cjk_gate_fn(enc: &FontText) -> impl Fn(char) -> bool {
++    move |c| cjk_when_winansi_gap(c, enc)
++}
++
++fn field_allow_cjk(f: &Field) -> bool {
++    matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb()
++}
++
+ /// Format a number for content streams (up to three decimals).
+ pub fn fmt(v: f64) -> String {
+     n(v)
+@@ -142,12 +160,22 @@ impl TextBox {
          let holds = |enc: &FontText, s: &str, skip_latin: bool| {
              if skip_latin { enc.can_encode(&s.chars().filter(|c| !shaped_text::latin_fallback(*c)).collect::<String>()) } else { enc.can_encode(s) }
          };
@@ -708,20 +712,15 @@ index 5000159..07fc720 100644
 +        let can_show = |enc: &FontText, text: &str, skip_latin: bool| {
 +            if self.multiline { text.split(['\n', '\r']).all(|l| holds(enc, l, skip_latin)) } else { holds(enc, text, skip_latin) }
 +        };
-+        let enc_holds = |enc: &FontText, c: char| {
-+            let mut buf = [0u8; 4];
-+            enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
-+        };
-+        let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !self.font.as_ref().is_some_and(|enc| enc_holds(enc, c));
-+        let cjk = shown.chars().any(shape_cjk);
-+        let latin_text: String = if cjk { shown.chars().filter(|c| !shape_cjk(*c)).collect() } else { shown.clone() };
++        let dr_enc = self.font.as_ref().unwrap_or(&FontText::WinAnsi);
++        let cjk = shown.chars().any(cjk_gate_fn(dr_enc));
++        let latin_text: String = if cjk { shown.chars().filter(|c| !cjk_when_winansi_gap(*c, dr_enc)).collect() } else { shown.clone() };
 +        let latin = !self.font.as_ref().is_some_and(|enc| can_show(enc, &latin_text, false));
 +        let font = self.font.as_ref().filter(|enc| can_show(enc, &latin_text, latin)).unwrap_or(&FontText::WinAnsi);
-+        let cjk_gate = |c: char| shaped_text::cjk_fallback(c) && !enc_holds(font, c);
-+        let cjk_draw = shown.chars().any(cjk_gate);
++        let cjk_draw = shown.chars().any(cjk_gate_fn(font));
 +        let width_of = |t: &str, size: f64| {
 +            if latin || cjk_draw {
-+                shaped_text::fallback_width(t, size, false, latin, cjk_draw, Some(&cjk_gate), |s, size| font.width(s, size))
++                shaped_text::fallback_width(t, size, false, latin, cjk_draw, Some(&cjk_gate_fn(font)), |s, size| font.width(s, size))
 +            } else {
 +                font.width(t, size)
 +            }
@@ -732,7 +731,7 @@ index 5000159..07fc720 100644
          // The smallest an automatic size goes ([`auto_text_size_by`]).
          let size = self.size.unwrap_or(4.0);
          if self.multiline {
-@@ -213,7 +228,7 @@ impl TextBox {
+@@ -213,7 +241,7 @@ impl TextBox {
      fn font_switch(&self, prefix: &[char], inserted: &[char], suffix: &[char]) -> Option<usize> {
          let enc = self.font.as_ref().filter(|_| !self.password)?;
          // As `fits` decides: a multi-line value is checked line by line, its breaks aside.
@@ -741,7 +740,7 @@ index 5000159..07fc720 100644
          if !prefix.iter().chain(suffix).all(shows) {
              return None;
          }
-@@ -827,16 +842,57 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
+@@ -827,16 +855,52 @@ pub fn value_overflow(doc: &Document, f: &Field, w: &Widget) -> Option<Overflow>
  
  /// Whether `text` draws in widget `wd` of `f` with no `?`, as [`field_appearance_fit`] picks: in
  /// the field's `/DR` font when that holds it, or else in that font or the Helvetica (WinAnsi)
@@ -770,16 +769,11 @@ index 5000159..07fc720 100644
 +    };
 +    let (ShapedFieldFallback { thai, latin, cjk: _ }, latin_text) = shaped_fallback_for_field(f, text, &dr, can_show);
 +    let enc = dr.as_ref().filter(|(_, enc)| can_show(enc, &latin_text, latin)).map(|(_, enc)| enc).unwrap_or(&FontText::WinAnsi);
-+    let enc_holds = |c: char| {
-+        let mut buf = [0u8; 4];
-+        enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
-+    };
-+    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
-+    let cjk_gate = |c: char| shaped_text::cjk_fallback(c) && !enc_holds(c);
++    let allow_cjk = field_allow_cjk(f);
 +    if thai && shaped_text::thai_refusal(text).is_some() {
 +        return false;
 +    }
-+    let shaped_cjk: String = text.chars().filter(|c| allow_cjk && cjk_gate(*c)).collect();
++    let shaped_cjk: String = text.chars().filter(|c| allow_cjk && cjk_when_winansi_gap(*c, enc)).collect();
 +    if !shaped_cjk.is_empty() && shaped_text::cjk_refusal(&shaped_cjk).is_some() {
 +        return false;
      }
@@ -789,7 +783,7 @@ index 5000159..07fc720 100644
 +    let has_latin = !pdfcraft_fonts::document_latin_fonts(false).is_empty();
 +    let has_cjk = pdfcraft_fonts::document_cjk_font().is_some();
 +    text.chars().all(|c| {
-+        if enc_holds(c) {
++        if enc_holds(enc, c) {
 +            return true;
 +        }
 +        if latin && shaped_text::latin_fallback(c) && has_latin {
@@ -798,7 +792,7 @@ index 5000159..07fc720 100644
 +        if thai && shaped_text::is_thai(c) {
 +            return shaped_text::thai_refusal(&c.to_string()).is_none();
 +        }
-+        if allow_cjk && cjk_gate(c) && has_cjk {
++        if allow_cjk && cjk_when_winansi_gap(c, enc) && has_cjk {
 +            return true;
 +        }
 +        false
@@ -806,7 +800,7 @@ index 5000159..07fc720 100644
  }
  
  /// Why text field `f` can't take `text`: it has Thai that a widget's font can't hold and this
-@@ -854,6 +910,39 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
+@@ -854,6 +918,34 @@ pub(crate) fn thai_refusal(doc: &Document, f: &Field, text: &str) -> Option<Stri
      if f.widgets.iter().all(held) { None } else { shaped_text::thai_refusal(text) }
  }
  
@@ -822,20 +816,15 @@ index 5000159..07fc720 100644
 +where
 +    F: Fn(&FontText, &str, bool) -> bool,
 +{
-+    let enc_holds = |enc: &FontText, c: char| {
-+        let mut buf = [0u8; 4];
-+        enc.first_unencodable(c.encode_utf8(&mut buf)).is_none()
-+    };
-+    let enc = dr.as_ref().map(|(_, enc)| enc);
-+    let shape_cjk = |c: char| shaped_text::cjk_fallback(c) && !enc.is_some_and(|enc| enc_holds(enc, c));
-+    let thai = matches!(f.kind, FieldKind::Text | FieldKind::Combo)
-+        && !f.is_comb()
++    let enc = dr.as_ref().map_or(&FontText::WinAnsi, |(_, enc)| enc);
++    let allow_cjk = field_allow_cjk(f);
++    let thai = allow_cjk
 +        && text.chars().any(shaped_text::is_thai)
 +        && !dr.as_ref().is_some_and(|(_, enc)| matches!(enc, FontText::Simple(_)) && can_show(enc, text, false))
 +        && shaped_text::thai_refusal(text).is_none();
-+    let cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb() && text.chars().any(shape_cjk);
++    let cjk = allow_cjk && text.chars().any(cjk_gate_fn(enc));
 +    let latin_text: String = if thai || cjk {
-+        text.chars().filter(|c| !(thai && shaped_text::is_thai(*c)) && !(cjk && shape_cjk(*c))).collect()
++        text.chars().filter(|c| !(thai && shaped_text::is_thai(*c)) && !(cjk && cjk_when_winansi_gap(*c, enc))).collect()
 +    } else {
 +        text.to_string()
 +    };
@@ -846,7 +835,7 @@ index 5000159..07fc720 100644
  /// [`field_appearance_drawn`], and whether the text drawn is cut off by the box.
  fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String], format: bool) -> (Stream, Option<char>, Option<Overflow>) {
      let wobj = doc.get(w.obj);
-@@ -899,25 +988,23 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
+@@ -899,25 +991,18 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
          }
      };
      let dr = dr_font(doc, &da.font);
@@ -868,23 +857,18 @@ index 5000159..07fc720 100644
          Some((o, enc)) => (da.font, o, enc),
          None => (b"Helv".to_vec(), helvetica(), FontText::WinAnsi),
      };
-+    let cjk_gate = |c: char| {
-+        let mut buf = [0u8; 4];
-+        shaped_text::cjk_fallback(c) && enc.first_unencodable(c.encode_utf8(&mut buf)).is_some()
-+    };
-+    let allow_cjk = matches!(f.kind, FieldKind::Text | FieldKind::Combo) && !f.is_comb();
-+    let cjk_draw = allow_cjk && text.chars().any(cjk_gate);
++    let cjk_draw = field_allow_cjk(f) && text.chars().any(cjk_gate_fn(&enc));
      let width_of = |text: &str, size: f64| {
 -        if thai || latin { shaped_text::fallback_width(text, size, thai, latin, |s, size| enc.width(s, size)) } else { enc.width(text, size) }
 +        if thai || latin || cjk_draw {
-+            shaped_text::fallback_width(text, size, thai, latin, cjk_draw, Some(&cjk_gate), |s, size| enc.width(s, size))
++            shaped_text::fallback_width(text, size, thai, latin, cjk_draw, Some(&cjk_gate_fn(&enc)), |s, size| enc.width(s, size))
 +        } else {
 +            enc.width(text, size)
 +        }
      };
      // How far a line's ink reaches below and above its baseline (em), where Thai stacks or
      // descenders reach past the form font's (Helvetica's) -0.207 and 0.718; `None` otherwise.
-@@ -1037,7 +1124,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
+@@ -1037,7 +1122,7 @@ fn field_appearance_fit(doc: &Document, f: &Field, w: &Widget, values: &[String]
              }
          }
      }
@@ -893,7 +877,7 @@ index 5000159..07fc720 100644
      // Acrobat regenerates only what is inside /Tx BMC when it redraws a field (e.g. on focus
      // changes), discarding what came before it (issues #1613, #633). The background and border
      // therefore go inside the marked-content block too, so a redraw keeps them with the text.
-@@ -1077,14 +1164,18 @@ fn draw_lines(
+@@ -1077,14 +1162,14 @@ fn draw_lines(
      font_name: &[u8],
      font: Object,
      enc: &FontText,
@@ -907,17 +891,13 @@ index 5000159..07fc720 100644
      let lines: Vec<String> = shown.iter().map(|(_, _, text)| text.clone()).collect();
 -    let (pieces, shaped) = if thai || latin {
 -        shaped_text::fallback_appearance_lines(&lines, thai, latin, &mut fonts)
-+    let cjk_gate = |c: char| {
-+        let mut buf = [0u8; 4];
-+        shaped_text::cjk_fallback(c) && enc.first_unencodable(c.encode_utf8(&mut buf)).is_some()
-+    };
 +    let (pieces, shaped) = if thai || latin || cjk {
-+        shaped_text::fallback_appearance_lines(&lines, thai, latin, cjk, &mut fonts, Some(&cjk_gate))
++        shaped_text::fallback_appearance_lines(&lines, thai, latin, cjk, &mut fonts, Some(&cjk_gate_fn(enc)))
      } else {
          (lines.into_iter().map(|l| vec![Piece::Latin(l)]).collect(), ShapedFonts::default())
      };
 diff --git a/crates/forms/src/tests.rs b/crates/forms/src/tests.rs
-index 0d8cb13..188703c 100644
+index 0d8cb13f..59096a8f 100644
 --- a/crates/forms/src/tests.rs
 +++ b/crates/forms/src/tests.rs
 @@ -1501,12 +1501,51 @@ fn japanese_choices_use_the_unicode_cid_font() {
@@ -977,7 +957,7 @@ index 0d8cb13..188703c 100644
  }
  
  /// Text a field's font can't hold is kept, as Acrobat keeps it: the value is stored as typed, the
-@@ -1534,26 +1573,45 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
+@@ -1534,26 +1573,50 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
          let mark = doc.get(w.obj).as_dict().and_then(pdfcraft_fonts::undrawn_mark);
          (String::from_utf8_lossy(&s.decoded().unwrap()).into_owned(), mark)
      };
@@ -1014,28 +994,32 @@ index 0d8cb13..188703c 100644
      assert_eq!(field(&fields(&doc), "cn").value, ["𠀋"]);
 -    assert_eq!(shown(&doc, "cn").1, Some('𠀋'));
 +    let (ap_cn, mark_cn) = shown(&doc, "cn");
-+    if has_cjk {
++    let ext_b_embeddable = pdfcraft_fonts::cjk_has('\u{2000B}');
++    if ext_b_embeddable {
 +        assert!(!ap_cn.contains('?') && ap_cn.contains("/PCCj"), "{ap_cn}");
 +        assert_eq!(mark_cn, None);
 +    } else {
 +        assert_eq!(mark_cn, Some('𠀋'));
++        assert!(ap_cn.contains('?'), "{ap_cn}");
++        assert!(!ap_cn.contains("/PCCj"), "{ap_cn}");
 +    }
      let mut undrawn = undrawn_fields(&doc);
      undrawn.sort();
 -    assert_eq!(undrawn, [("city".to_string(), '北'), ("cn".to_string(), '𠀋'), ("name".to_string(), '签')]);
-+    if has_cjk {
++    if has_cjk && ext_b_embeddable {
 +        assert!(undrawn.is_empty());
++    } else if has_cjk {
++        assert_eq!(undrawn, [("cn".to_string(), '\u{2000B}')]);
 +    } else {
 +        assert_eq!(undrawn, [("city".to_string(), '北'), ("cn".to_string(), '𠀋'), ("name".to_string(), '签')]);
 +    }
      // Drawable text clears the mark; a line break in a single-line value is a space, not `?`.
      set_value(&mut doc, "name", &FieldValue::Text("Ada\nLovelace".into())).unwrap();
      let (ap, mark) = shown(&doc, "name");
-@@ -1562,7 +1620,79 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
+@@ -1562,7 +1625,210 @@ fn text_a_field_font_cannot_hold_is_kept_marked_and_redrawn_elsewhere() {
      // Kept through a save.
      let doc = reopen(&doc);
      assert_eq!(field(&fields(&doc), "city").value, ["北N京"]);
--    assert!(need_appearances(&doc));
 +    assert_eq!(need_appearances(&doc), !has_cjk);
 +}
 +
@@ -1109,10 +1093,141 @@ index 0d8cb13..188703c 100644
 +        assert_eq!(undrawn_fields(&doc), [("name".to_string(), '한')]);
 +        assert!(need_appearances(&doc));
 +    }
++}
++
++fn helv_name_field_objs() -> Vec<String> {
++    vec![
++        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
++        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
++        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R] >>".into(),
++        "<< /Fields [6 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
++        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
++        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (name) /DA (/Helv 10 Tf 0 g) /Rect [50 680 550 740] /P 3 0 R >>".into(),
++    ]
++}
++
++fn deterministic_han_samples(pool: &[char], n: usize) -> Vec<String> {
++    let mut state = 0xDEC0_5EED_u64;
++    let mut out = Vec::with_capacity(n);
++    for _ in 0..n {
++        state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
++        let len = 1 + (state % 16) as usize;
++        let mut s = String::with_capacity(len);
++        for _ in 0..len {
++            state = state.wrapping_mul(6364136223846793005).wrapping_add(1);
++            s.push(pool[(state as usize) % pool.len()]);
++        }
++        out.push(s);
++    }
++    out
++}
++
++fn assert_han_helv_name_field(objs: &[String], text: &str, context: &str) {
++    let missing: Vec<char> = text.chars().filter(|c| pdfcraft_fonts::is_cjk_wide(*c) && !pdfcraft_fonts::cjk_has(*c)).collect();
++    let mut doc = document(objs);
++    set_value(&mut doc, "name", &FieldValue::Text(text.into())).unwrap();
++    let doc = reopen(&doc);
++    let all = fields(&doc);
++    let f = field(&all, "name");
++    assert_eq!(f.value, [text], "{context}: value");
++    if !missing.is_empty() {
++        assert_eq!(
++            undrawn_fields(&doc).iter().map(|(n, c)| (n.as_str(), *c)).collect::<Vec<_>>(),
++            missing.iter().map(|c| ("name", *c)).collect::<Vec<_>>(),
++            "{context}: undrawn for glyphs the face lacks"
++        );
++        let has_embeddable = text.chars().any(|c| pdfcraft_fonts::is_cjk_wide(c) && pdfcraft_fonts::cjk_has(c));
++        if has_embeddable {
++            let w = &f.widgets[0];
++            let wd = doc.get(w.obj).as_dict().unwrap().clone();
++            let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
++            let Object::Stream(s) = &*doc.get(n) else { panic!() };
++            let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
++            assert!(ap.contains("/PCCj"), "{context}: embeddable Han should still use PCCj when {text}\n{ap}");
++        }
++        return;
++    }
++    assert!(undrawn_fields(&doc).is_empty() && !need_appearances(&doc), "{context}: {text}");
++    let w = &f.widgets[0];
++    let wd = doc.get(w.obj).as_dict().unwrap().clone();
++    let n = wd.get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
++    let Object::Stream(s) = &*doc.get(n) else { panic!() };
++    let ap = String::from_utf8_lossy(&s.decoded().unwrap()).into_owned();
++    assert!(!ap.contains('?') && ap.contains("/PCCj"), "{context}: {text}\n{ap}");
++}
++
++/// One thousand pseudo-random strings from embeddable Han in the CJK unified block.
++#[test]
++fn thousand_embeddable_han_samples_in_helv_fields() {
++    if pdfcraft_fonts::document_cjk_font().is_none() {
++        return;
++    }
++    let pool: Vec<char> = ('\u{4e00}'..='\u{9fff}').filter(|c| pdfcraft_fonts::cjk_has(*c)).collect();
++    assert!(pool.len() > 200, "craft-fonts should expose many Han glyphs, got {}", pool.len());
++    let objs = helv_name_field_objs();
++    for (i, text) in deterministic_han_samples(&pool, 1000).into_iter().enumerate() {
++        assert_han_helv_name_field(&objs, &text, &format!("sample-{i}"));
++    }
++}
++
++/// Comb and password fields must not route Han through the CJK gate (no Type3 `/PCCj` beside Helv).
++#[test]
++fn comb_and_password_helv_fields_do_not_draw_han_via_pccj() {
++    if pdfcraft_fonts::document_cjk_font().is_none() {
++        return;
++    }
++    let objs: Vec<String> = vec![
++        "<< /Type /Catalog /Pages 2 0 R /AcroForm 4 0 R >>".into(),
++        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 600 800] >>".into(),
++        "<< /Type /Page /Parent 2 0 R /Annots [6 0 R 7 0 R] >>".into(),
++        "<< /Fields [6 0 R 7 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >>".into(),
++        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
++        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (comb) /DA (/Helv 12 Tf 0 g) /Ff 16777216 /MaxLen 5 /Rect [50 600 250 622] /P 3 0 R >>".into(),
++        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (pin) /DA (/Helv 12 Tf 0 g) /Ff 8192 /Rect [50 500 250 522] /P 3 0 R >>".into(),
++    ];
++    let han = "张三";
++    let mut doc = document(&objs);
++    set_value(&mut doc, "comb", &FieldValue::Text(han.into())).unwrap();
++    set_value(&mut doc, "pin", &FieldValue::Text(han.into())).unwrap();
++    let ap_of = |doc: &Document, name: &str| {
++        let all = fields(doc);
++        let w = &field(&all, name).widgets[0];
++        let n = doc.get(w.obj).as_dict().unwrap().get(b"AP").unwrap().as_dict().unwrap().reference(b"N").unwrap();
++        let Object::Stream(s) = &*doc.get(n) else { panic!() };
++        String::from_utf8_lossy(&s.decoded().unwrap()).into_owned()
++    };
++    let comb_ap = ap_of(&doc, "comb");
++    assert!(!comb_ap.contains("/PCCj"), "comb: {comb_ap}");
++    assert_eq!(undrawn_fields(&doc), [("comb".to_string(), '张')]);
+     assert!(need_appearances(&doc));
++    let pin_ap = ap_of(&doc, "pin");
++    assert!(!pin_ap.contains("/PCCj"), "password: {pin_ap}");
++    assert!(pin_ap.contains("(*) Tj") || pin_ap.matches('*').count() >= 2, "password masks value: {pin_ap}");
++}
++
++/// Simplified and Traditional samples in a Helv field: `/V` round-trip, no undrawn when every
++/// wide character has a craft-fonts glyph, `/AP` uses PCCj without `?`. Skips when built without
++/// `CRAFT_FONTS_DIR`.
++#[test]
++fn han_word_samples_draw_in_helv_fields_when_cjk_embedded() {
++    if pdfcraft_fonts::document_cjk_font().is_none() {
++        return;
++    }
++    let samples: &[(&str, &[&str])] = &[
++        ("hans", &["签名测试", "张三李四王五", "欢迎光临中国", "软件硬件云计算", "北京市海淀区", "学习普通话"]),
++        ("hant", &["簽名測試臺灣", "張三李四王五", "歡迎光臨中國", "軟體硬體網路", "臺北市士林區", "學習普通話"]),
++        ("mixed", &["简体繁體對照：软件／軟體", "北京／臺北 上海／高雄"]),
++    ];
++    let objs = helv_name_field_objs();
++    for (script, lines) in samples {
++        for text in *lines {
++            assert_han_helv_name_field(&objs, text, script);
++        }
++    }
  }
  
  /// Thai typed into a field whose `/DA` font (Helvetica, WinAnsi) can't hold it is drawn from the
-@@ -1692,8 +1822,8 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
+@@ -1692,8 +1958,8 @@ fn greek_a_field_font_cannot_hold_is_drawn_from_the_bundled_face() {
      assert!(has(&ap, &shown), "{}", String::from_utf8_lossy(&ap));
      // A character the bundled face lacks is still drawn as `?` and reported, beside drawn Greek.
      let mut doc = doc;
@@ -1123,7 +1238,7 @@ index 0d8cb13..188703c 100644
      assert!(need_appearances(&doc));
  }
  
-@@ -1713,9 +1843,9 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
+@@ -1713,9 +1979,9 @@ fn a_pdfa_form_keeps_the_value_without_asking_viewers_to_redraw() {
      ];
      let mut doc = document(&objs);
      assert!(declares_pdfa(&doc));
@@ -1136,7 +1251,7 @@ index 0d8cb13..188703c 100644
      assert!(!need_appearances(&doc), "PDF/A forbids /NeedAppearances");
  }
  
-@@ -1730,11 +1860,11 @@ fn captions_and_redrawn_values_are_kept_and_marked() {
+@@ -1730,11 +1996,11 @@ fn captions_and_redrawn_values_are_kept_and_marked() {
      assert!(need_appearances(&doc));
      // A value stored by another program that Helvetica can't draw.
      let name = field(&fields(&doc), "name").clone();
@@ -1151,7 +1266,7 @@ index 0d8cb13..188703c 100644
      // Drawable again: the mark goes.
      doc.update_dict(name.obj, |d| d.set(b"V".to_vec(), PdfString::text("Ada"))).unwrap();
 diff --git a/crates/ui-egui/src/editing.rs b/crates/ui-egui/src/editing.rs
-index cc774f7..25feabc 100644
+index cc774f73..25feabc2 100644
 --- a/crates/ui-egui/src/editing.rs
 +++ b/crates/ui-egui/src/editing.rs
 @@ -3805,9 +3805,14 @@ mod revert_draft_tests {
@@ -1183,6 +1298,3 @@ index cc774f7..25feabc 100644
          assert!(fill(&mut app, "Ada"));
          let silent = posted(&mut app);
          assert!(silent.is_empty(), "{silent:?}");
--- 
-2.54.0 (Apple Git-157)
-
