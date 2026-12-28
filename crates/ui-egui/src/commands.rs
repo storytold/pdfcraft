@@ -408,11 +408,12 @@ impl PdfCraftApp {
                 tl!("This document has no form fields you can fill in").to_string()
             }
             commands::Needs::HasComments if self.active.is_some() => tl!("This document has no comments to flatten").to_string(),
-            commands::Needs::HasFields if self.active.is_some() => tl!("This document has no form fields to flatten").to_string(),
-            // Exporting needs changes and copying allowed, then something to export (#9832).
-            commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
+            // Both editing and exporting require changes. Only exports also require copying (#9832).
+            commands::Needs::HasFields | commands::Needs::HasCommentsCopying | commands::Needs::HasFieldsCopying if self.active.is_some() => {
                 match self.active_ids().and_then(|(_, id)| self.session.get(id)) {
                     Some(d) if !d.allows_modification() => tl!("The document's security settings don't allow this change").to_string(),
+                    _ if spec.id == "form.flatten" => tl!("This document has no form fields to flatten").to_string(),
+                    _ if spec.needs == commands::Needs::HasFields => tl!("This document has no form fields.").to_string(),
                     Some(d) if !d.allows_copying() => crate::copy_refused().to_string(),
                     _ if spec.needs == commands::Needs::HasCommentsCopying => tl!("This document has no comments to export").to_string(),
                     _ => tl!("This document has no form fields to export").to_string(),
@@ -565,7 +566,7 @@ impl PdfCraftApp {
             }
             "app.preferences" => self.open_preferences(),
             "protect.remove_hidden" => self.open_remove_hidden(),
-            "print.dialog" => self.open_print(),
+            "print.dialog" => self.commit_and_open_print(ctx),
             "optimize.advanced" => crate::optimize_ui::open_optimizer(self, ctx),
             "optimize.audit" => crate::optimize_ui::open_space_audit(self, ctx, false),
             "doc.compare" => crate::compare_ui::open_compare_dialog(self, ctx),
@@ -828,6 +829,10 @@ impl PdfCraftApp {
                 let Some(tool) = crate::comments::CommentTool::from_command(tool) else { return Some(false) };
                 self.comment_prefs.group_tool[tool.group()] = tool;
                 self.quick_tool = crate::QuickTool::Comment(tool);
+                // A right click on the toolbar's button opens the flyout: the selected text waits for the tool chosen there.
+                if self.hotbar.context_pick.take().as_deref() == Some(id) {
+                    return Some(true);
+                }
                 // Acrobat opens the Comments panel with the commenting tools, unless the user closed it.
                 if self.right().is_none() && !self.comments_panel_closed {
                     self.choose_right_panel(Some(RightPanel::Comments));
@@ -1077,6 +1082,10 @@ impl PdfCraftApp {
                 self.fill_tool = tool;
                 self.quick_tool = crate::QuickTool::Fill(tool);
                 let initials = tool == crate::fill_sign::FillTool::Initials;
+                // A right click on the toolbar's button opens the flyout, which the pad would cover.
+                if self.hotbar.context_pick.take().as_deref() == Some(fill) {
+                    return Some(true);
+                }
                 if (tool == crate::fill_sign::FillTool::Signature && self.signature.is_none()) || (initials && self.initials.is_none()) {
                     crate::dialogs::signature::open(self, initials, false);
                 }
