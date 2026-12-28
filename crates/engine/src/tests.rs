@@ -5267,6 +5267,45 @@ fn optimize_lists_newer_content_from_the_written_copy() {
     assert!(listed(false), "content the copy holds is");
 }
 
+/// Stopping while the written copy is read back for newer content stops the optimization, as at
+/// every other stage, and the check is announced only when a version below 2.0 is chosen.
+#[test]
+fn cancelling_the_newer_content_check_stops_the_optimization() {
+    use crate::optimizer::OptimizeStage;
+    let (s, id) = session_with(2);
+    let old = optimize::Settings { compatibility: optimize::Compatibility::Pdf1_4, ..optimize::Settings::default() };
+    let stopped = s.optimize_job(id, &old, &[]).unwrap().run(|st| st != OptimizeStage::Checking);
+    assert!(matches!(stopped, Err(crate::EditError::Cancelled)), "{:?}", stopped.map(|(b, _)| b.len()));
+    // Said no only after the stage began: the stop comes from inside the check itself.
+    let mut seen = 0;
+    let inside = s.optimize_job(id, &old, &[]).unwrap().run(|st| {
+        seen += usize::from(st == OptimizeStage::Checking);
+        seen < 2
+    });
+    assert!(matches!(inside, Err(crate::EditError::Cancelled)), "{:?}", inside.map(|(b, _)| b.len()));
+    let mut stages = Vec::new();
+    s.optimize_job(id, &old, &[])
+        .unwrap()
+        .run(|st| {
+            stages.push(st);
+            true
+        })
+        .unwrap();
+    assert_eq!(stages.last(), Some(&OptimizeStage::Checking), "{stages:?}");
+    for kept in [optimize::Compatibility::Retain, optimize::Compatibility::Pdf2_0] {
+        let settings = optimize::Settings { compatibility: kept, ..optimize::Settings::default() };
+        let mut stages = Vec::new();
+        s.optimize_job(id, &settings, &[])
+            .unwrap()
+            .run(|st| {
+                stages.push(st);
+                true
+            })
+            .unwrap();
+        assert!(!stages.contains(&OptimizeStage::Checking), "{kept:?}: {stages:?}");
+    }
+}
+
 /// Discarding a category that holds nothing discards nothing; it used to end the whole
 /// optimization with an error about redaction marks.
 #[test]

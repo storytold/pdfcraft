@@ -8,19 +8,23 @@ use pdfcraft_cos::{Dict, Object};
 use super::keys;
 use super::scan::{Notes, lossy};
 
-/// Note what content stream `data` (decoded) needs.
-pub(super) fn scan_content(data: &[u8], notes: &mut Notes) {
-    for op in pdfcraft_content::ops(data) {
+/// Note what content stream `data` (decoded) needs; whether an inline image in it is one this
+/// parser cannot place with certainty, so the stream may hold more than was noted.
+pub(super) fn scan_content(data: &[u8], notes: &mut Notes) -> bool {
+    let mut ops = pdfcraft_content::ops(data);
+    for op in ops.by_ref() {
         if let Some((params, _)) = &op.inline {
             inline_image(params, notes);
             continue;
         }
-        if !matches!(op.op.as_slice(), b"BDC" | b"DP" | b"BMC" | b"MP") {
-            continue;
+        // The renderer takes operands from the end: `(x) /OC /MC0 BDC` is tag /OC, properties /MC0.
+        match op.op.as_slice() {
+            b"BDC" | b"DP" => marked_content(op.name_back(1), op.back(0).and_then(Object::as_dict), notes),
+            b"BMC" | b"MP" => marked_content(op.name_back(0), None, notes),
+            _ => {}
         }
-        let tag = op.operands.first().and_then(Object::as_name);
-        marked_content(tag, op.operands.get(1).and_then(Object::as_dict), notes);
     }
+    ops.ambiguous_images() > 0
 }
 
 /// §8.9.7 Table 92: `/L` (and its long form) is PDF 2.0; 16-bit samples are PDF 1.5.

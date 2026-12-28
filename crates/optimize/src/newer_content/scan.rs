@@ -91,7 +91,8 @@ pub(super) struct Found<'a> {
     doc: &'a Document,
     /// What the object being scanned needs.
     pub(super) notes: Notes,
-    /// Font programs (`/FontFile2`, `/FontFile3`) the stream pass reads.
+    /// Font programs (`/FontFile3`) the stream pass reads when their `/Subtype` doesn't say what
+    /// they are.
     pub(super) fonts: Vec<ObjRef>,
     /// What each array given by reference needs under one key and context, so an array shared by
     /// many dictionaries is walked once per key and context. An entry is made before the walk, so
@@ -115,12 +116,15 @@ pub(super) fn scan_dict(d: &Dict, inherited: u64, depth: usize, found: &mut Foun
     }
     let raw = ctx::own(d, inherited & ctx::STREAM != 0) | inherited;
     let bits = ctx::settled(raw);
-    checks::custom(d, bits, &mut found.notes);
+    let named = ctx::keys_are_names(bits);
+    if !named {
+        checks::custom(found.doc, d, bits, &mut found.notes);
+    }
     for (key, v) in d.iter() {
-        if let Some(ver) = keys::key(key).and_then(|r| keys::applies(r, bits)) {
+        if !named && let Some(ver) = keys::key(key).and_then(|r| keys::applies(r, bits)) {
             found.notes.insert((ver, format!("/{}", lossy(key))));
         }
-        if bits & FONT_DESC != 0 && matches!(key.as_slice(), b"FontFile2" | b"FontFile3") {
+        if bits & FONT_DESC != 0 && key.as_slice() == b"FontFile3" {
             found.fonts.extend(v.as_ref());
         }
         let child = ctx::edge(raw, key);
@@ -148,6 +152,7 @@ fn scan_value(key: &[u8], v: &Object, cx: Context, depth: usize, found: &mut Fou
         Object::Name(_) | Object::String(_) => scalar(key, v, cx, &mut found.notes),
         Object::Dict(d) => scan_dict(d, cx.child & !ctx::STREAM, depth + 1, found),
         Object::Array(a) if depth < MAX_DEPTH => {
+            let cx = Context { binary: cx.binary || indexed(a), ..cx };
             for e in a {
                 scan_value(key, e, cx, depth + 1, found);
             }
@@ -175,8 +180,9 @@ fn indirect(key: &[u8], r: ObjRef, cx: Context, depth: usize, found: &mut Found)
             }
             found.arrays.insert(id.clone(), Notes::new());
             let outer = std::mem::take(&mut found.notes);
+            let inner = Context { binary: cx.binary || indexed(a), ..cx };
             for e in a {
-                scan_value(key, e, cx, depth + 1, found);
+                scan_value(key, e, inner, depth + 1, found);
             }
             let notes = std::mem::replace(&mut found.notes, outer);
             found.notes.extend(notes.iter().cloned());
@@ -186,7 +192,16 @@ fn indirect(key: &[u8], r: ObjRef, cx: Context, depth: usize, found: &mut Found)
     }
 }
 
+/// An Indexed colour space, `[/Indexed base hival lookup]` (§8.6.6.3): its lookup string is
+/// palette bytes, not text.
+fn indexed(a: &[Object]) -> bool {
+    matches!(a.first().and_then(Object::as_name), Some(b"Indexed" | b"I"))
+}
+
 fn scalar(key: &[u8], v: &Object, cx: Context, notes: &mut Notes) {
+    if ctx::keys_are_names(cx.bits) {
+        return;
+    }
     match v {
         Object::Name(n) => {
             if let Some(ver) = keys::value(key, n, cx.bits) {

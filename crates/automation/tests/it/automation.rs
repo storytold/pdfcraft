@@ -10478,6 +10478,28 @@ fn optimizing_to_an_older_version_lists_newer_content() {
     assert!(!listed(&kept), "{kept}");
 }
 
+/// Streams the check could not read are counted in `doc_optimize`'s result, and nothing is checked
+/// when no version below 2.0 is chosen.
+#[test]
+fn optimizing_reports_streams_the_newer_content_check_could_not_read() {
+    let dir = workdir("optimize-unread");
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R >>",
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 >>",
+        "<< /Type /Page /Parent 2 0 R /MediaBox [0 0 200 200] /Contents 4 0 R >>",
+        "<< /Length 7 /Filter /NoSuchDecode >>\nstream\n/OC BMC\nendstream",
+    ]);
+    std::fs::write(dir.join("odd.pdf"), pdf).unwrap();
+    let mut a = auto(&dir);
+    let doc = ok(&mut a, "doc_open", json!({ "path": "odd.pdf" }))["doc"].as_u64().unwrap();
+    let old = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "odd14.pdf", "compatibility": "1.4" }));
+    assert_eq!((old["newer_content_unread"].as_u64(), &old["newer_content_unchecked"]), (Some(1), &json!(false)), "{old}");
+    for version in ["2.0", "retain"] {
+        let r = ok(&mut a, "doc_optimize", json!({ "doc": doc, "path": "odd-other.pdf", "compatibility": version }));
+        assert_eq!((r["newer_content_unread"].as_u64(), &r["newer_content_unchecked"]), (Some(0), &json!(false)), "{version}: {r}");
+    }
+}
+
 #[test]
 fn a_trust_list_is_off_until_loaded_through_sign_trust() {
     let dir = workdir("trust_list");

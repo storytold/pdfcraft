@@ -6949,3 +6949,156 @@ fn a_zip_image_with_a_filter_array_and_decode_parms_is_predicted_again() {
     assert_eq!((report.images_predicted, after.dict.name(b"Filter"), predicted(&after)), (1, Some(&b"FlateDecode"[..]), true), "{report:?}");
     assert_eq!(decoded_image(&doc, &after).unwrap(), px);
 }
+
+fn unread_in(doc: &Document) -> usize {
+    pdfcraft_optimize::newer_content(doc, Compatibility::Pdf1_4).1
+}
+
+#[test]
+fn a_stream_damaged_partway_is_scanned_as_far_as_it_reads_and_counted_unread() {
+    let (mut doc, p) = page_with(&[], "");
+    let base = unread_in(&doc);
+    let damaged = doc.add(Object::Stream(damaged_flate(b"/OC /MC0 BDC EMC ", b"not deflate data")));
+    doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(damaged))).unwrap();
+    assert_eq!(unread_in(&doc), base + 1, "what follows the damage was not read");
+    assert!(constructs(&doc).contains(&"marked-content tag /OC".to_owned()), "{:?}", constructs(&doc));
+}
+
+#[test]
+fn an_inline_image_without_a_certain_end_counts_its_stream_unread() {
+    let unread = |content: &str| unread_in(&page_with(&[], content).0);
+    let base = unread("q Q");
+    assert_eq!(unread("BI /W 4 /H 1 /BPC 8 /CS /G ID abc\nEI Q"), base, "an image that ends at its EI is read");
+    assert_eq!(unread("BI /W 4 /H 1 /BPC 8 /CS /G ID abc"), base + 1, "one with no EI is a guess");
+}
+
+#[test]
+fn a_marked_content_tag_is_the_operand_before_its_properties() {
+    // The renderer takes operands from the end: a stray string before them changes nothing.
+    let has_oc = |content: &str| constructs(&page_with(&[], content).0).contains(&"marked-content tag /OC".to_owned());
+    assert!(has_oc("(x) /OC /MC0 BDC EMC"));
+    assert!(has_oc("(x) /OC BMC EMC"));
+    assert!(!has_oc("/Span BMC EMC"));
+}
+
+#[test]
+fn numbers_given_by_reference_are_read() {
+    let mut doc = Document::new_empty();
+    let sixteen = doc.add(Object::Int(16));
+    let image = [("Type", Object::name("XObject")), ("Subtype", Object::name("Image")), ("BitsPerComponent", Object::Ref(sixteen))];
+    doc.add(Object::Stream(Stream::from_raw(dict_of(&image), vec![0; 8])));
+    assert!(constructs(&doc).contains(&"16-bit image samples".to_owned()), "{:?}", constructs(&doc));
+    // A flag word given by reference, in a document of its own.
+    let (mut doc, p) = page_with(&[], "q Q");
+    let flags = doc.add(Object::Int(256));
+    let annot = dict_of(&[
+        ("Type", Object::name("Annot")),
+        ("Subtype", Object::name("Text")),
+        ("Rect", Object::Array(vec![0.into(); 4])),
+        ("F", Object::Ref(flags)),
+    ]);
+    let a = doc.add(Object::Dict(annot));
+    doc.update_dict(p, |d| d.set(b"Annots".to_vec(), Object::Array(vec![Object::Ref(a)]))).unwrap();
+    assert!(constructs(&doc).contains(&"annotation flag".to_owned()), "{:?}", constructs(&doc));
+}
+
+#[test]
+fn a_page_without_a_type_is_still_a_page_of_the_tree() {
+    let (mut doc, p) = page_with(&[], "/OC /MC0 BDC EMC");
+    doc.update_dict(p, |d| {
+        d.remove(b"Type");
+    })
+    .unwrap();
+    assert!(constructs(&doc).contains(&"marked-content tag /OC".to_owned()), "{:?}", constructs(&doc));
+}
+
+#[test]
+fn path_is_newer_on_ink_polygon_and_polyline_annotations_only() {
+    let path = Object::Array(vec![Object::Array(vec![0.into(), 0.into()])]);
+    let with = |subtype: &str| {
+        let annot = dict_of(&[
+            ("Type", Object::name("Annot")),
+            ("Subtype", Object::name(subtype)),
+            ("Rect", Object::Array(vec![0.into(); 4])),
+            ("Path", path.clone()),
+        ]);
+        page_with_annot(annot)
+    };
+    let listed = |doc: &Document| pdfcraft_optimize::newer_content(doc, Compatibility::Pdf1_7).0.iter().any(|r| r.construct == "/Path");
+    for yes in ["Ink", "Polygon", "PolyLine"] {
+        assert!(listed(&with(yes)), "{yes}");
+    }
+    for no in ["Square", "Circle", "Line", "Text"] {
+        assert!(!listed(&with(no)), "{no}");
+    }
+}
+
+#[test]
+fn an_indexed_palette_is_bytes_not_text() {
+    // A palette whose first entry starts EF BB BF is not a UTF-8 text string.
+    let palette = Object::String(pdfcraft_cos::PdfString::literal(vec![0xEF, 0xBB, 0xBF, 0, 0, 0]));
+    let indexed = Object::Array(vec![Object::name("Indexed"), Object::name("DeviceRGB"), Object::Int(1), palette]);
+    let mut doc = Document::new_empty();
+    let held = doc.add(indexed.clone());
+    for space in [indexed, Object::Ref(held)] {
+        let image = [("Type", Object::name("XObject")), ("Subtype", Object::name("Image")), ("ColorSpace", space)];
+        doc.add(Object::Stream(Stream::from_raw(dict_of(&image), vec![0; 2])));
+    }
+    assert!(!constructs(&doc).contains(&"UTF-8 text string".to_owned()), "{:?}", constructs(&doc));
+}
+
+#[test]
+fn resource_names_and_the_linearization_dictionary_are_not_keys() {
+    // A name the author chose for an XObject is not /AF; the first-page offset /E of the
+    // linearization dictionary is not the marked-content key.
+    let mut doc = Document::new_empty();
+    let form = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q Q".to_vec())));
+    page(&mut doc, &[("AF", form)], "/AF Do");
+    doc.add(Object::Dict(dict_of(&[("Linearized", Object::Int(1)), ("E", Object::Int(50)), ("L", Object::Int(900))])));
+    assert!(!constructs(&doc).iter().any(|c| c == "/AF" || c == "/E"), "{:?}", constructs(&doc));
+    // The same keys in a page are the keys.
+    let (doc, _) = page_with(&[("AF", Object::Array(vec![]))], "q Q");
+    assert!(constructs(&doc).contains(&"/AF".to_owned()));
+}
+
+#[test]
+fn only_a_font_program_that_does_not_say_what_it_is_is_read() {
+    let unread_font = |key: &str, subtype: Option<&str>| {
+        let mut doc = Document::new_empty();
+        let base = unread_in(&doc);
+        let mut stream = dict_of(&[("Filter", Object::name("NoSuchDecode"))]);
+        if let Some(s) = subtype {
+            stream.set(b"Subtype".to_vec(), Object::name(s));
+        }
+        let file = doc.add(Object::Stream(Stream::from_raw(stream, b"OTTO".to_vec())));
+        doc.add(Object::Dict(dict_of(&[("Type", Object::name("FontDescriptor")), (key, Object::Ref(file))])));
+        unread_in(&doc) - base
+    };
+    assert_eq!(unread_font("FontFile2", None), 0, "TrueType");
+    assert_eq!(unread_font("FontFile3", Some("Type1C")), 0);
+    assert_eq!(unread_font("FontFile3", Some("CIDFontType0C")), 0);
+    assert_eq!(unread_font("FontFile3", Some("OpenType")), 0, "its subtype names it");
+    assert_eq!(unread_font("FontFile3", None), 1, "this one has to be read");
+}
+
+#[test]
+fn nothing_is_newer_than_2_0_and_nothing_is_checked_for_it() {
+    let (mut doc, p) = page_with(&[], "");
+    let bad = doc.add(unreadable());
+    doc.update_dict(p, |d| d.set(b"Contents".to_vec(), Object::Ref(bad))).unwrap();
+    for compat in [Compatibility::Retain, Compatibility::Pdf2_0] {
+        let (found, unread) = pdfcraft_optimize::newer_content(&doc, compat);
+        assert!(found.is_empty() && unread == 0, "{compat:?}: {found:?} {unread}");
+        assert_eq!(newer_content(&doc, compat).newer_content_unread, 0, "{compat:?}");
+    }
+    assert_eq!(unread_in(&doc), 1);
+}
+
+#[test]
+fn a_check_that_is_stopped_says_so() {
+    let (doc, _) = page_with(&[], "/OC /MC0 BDC EMC");
+    let stopped = pdfcraft_optimize::newer_content_while(&doc, Compatibility::Pdf1_4, &mut || false);
+    assert!(matches!(stopped, Err(pdfcraft_optimize::OptimizeError::Cancelled)));
+    let done = pdfcraft_optimize::newer_content_while(&doc, Compatibility::Pdf1_4, &mut || true).unwrap();
+    assert!(done.0.iter().any(|r| r.construct == "marked-content tag /OC"));
+}

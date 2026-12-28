@@ -114,8 +114,10 @@ pub(crate) fn content_versions(doc: &Document, keep_going: &mut dyn FnMut() -> b
                     if !keep_going() {
                         return None;
                     }
-                    if let Some(data) = decoder.read(r, s) {
-                        content::scan_content(&data, &mut found.notes);
+                    if let Some(data) = decoder.read(doc, r, s)
+                        && content::scan_content(&data, &mut found.notes)
+                    {
+                        decoder.mark_unread(r);
                     }
                 }
             }
@@ -130,8 +132,12 @@ pub(crate) fn content_versions(doc: &Document, keep_going: &mut dyn FnMut() -> b
         if !keep_going() {
             return None;
         }
+        // §9.9 Table 124: a `/FontFile2` is TrueType, and a `/FontFile3` says by its `/Subtype`
+        // (an `OpenType` one is noted from that name) what the program is, so only one that
+        // doesn't say is read for an OpenType wrapper.
         if let Object::Stream(s) = &*doc.get(r)
-            && let Some(data) = decoder.read(r, s)
+            && !matches!(s.dict.name(b"Subtype"), Some(b"Type1C" | b"CIDFontType0C" | b"OpenType"))
+            && let Some(data) = decoder.read(doc, r, s)
         {
             content::scan_font(&data, &mut found.notes);
         }

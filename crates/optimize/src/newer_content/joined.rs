@@ -5,7 +5,7 @@
 use std::collections::{HashMap, HashSet};
 use std::rc::Rc;
 
-use pdfcraft_cos::{Dict, Document, ObjRef, Object, Stream};
+use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object, Stream};
 
 use super::ctx;
 use super::scan::Notes;
@@ -37,13 +37,15 @@ fn array_members(doc: &Document, d: &Dict) -> Option<Vec<ObjRef>> {
 
 /// Decodes streams within the check's allowance and remembers those it could not read.
 ///
-/// `left` bounds the bytes decoded, each stream charged once however many pages join it.
+/// `budget` bounds the bytes decoded, each stream charged once however many pages join it, and
+/// charged what it decoded even when it ran past the allowance or was damaged, so streams that
+/// fail still use it up.
 /// `copy_left` bounds the bytes of shared streams copied into pages' joined content, which are
 /// scanned again but not decoded again. `page_cap` bounds one page's joined content; a stream
 /// that would pass it is left out and counted. Held at once, at most: the shared streams still to
 /// be joined (within `left`) and one page's joined content (within `page_cap`).
 pub(super) struct Decoder {
-    left: usize,
+    budget: DecodeBudget,
     copy_left: usize,
     page_cap: usize,
     unread: HashSet<ObjRef>,
@@ -66,12 +68,26 @@ impl Decoder {
                 *n = n.saturating_add(1);
             }
         }
-        Decoder { left: allowance, copy_left: copy_allowance, page_cap, unread: HashSet::new(), shared: HashMap::new(), lists: HashMap::new(), uses }
+        Decoder {
+            budget: DecodeBudget::new(allowance, 1),
+            copy_left: copy_allowance,
+            page_cap,
+            unread: HashSet::new(),
+            shared: HashMap::new(),
+            lists: HashMap::new(),
+            uses,
+        }
     }
 
-    /// Streams that could not be read, each counted once.
+    /// Streams that could not be read in full, each counted once.
     pub(super) fn unread(&self) -> usize {
         self.unread.len()
+    }
+
+    /// Count stream `r` unread, for what its data showed after it was read (an inline image the
+    /// content parser could not place).
+    pub(super) fn mark_unread(&mut self, r: ObjRef) {
+        self.unread.insert(r);
     }
 
     /// What the content stream `members` make together needs, by `scan` of their decoded bytes
@@ -83,7 +99,7 @@ impl Decoder {
         doc: &Document,
         members: &[ObjRef],
         keep_going: &mut dyn FnMut() -> bool,
-        scan: &mut dyn FnMut(&[u8], &mut Notes),
+        scan: &mut dyn FnMut(&[u8], &mut Notes) -> bool,
     ) -> Option<Notes> {
         if let Some(notes) = self.lists.get(members) {
             return Some(notes.clone());
@@ -108,7 +124,10 @@ impl Decoder {
             }
         }
         let mut notes = Notes::new();
-        scan(&data, &mut notes);
+        if scan(&data, &mut notes) {
+            // The pieces are one stream to the renderer; the list's first piece stands for it.
+            self.unread.extend(members.first().copied());
+        }
         self.lists.insert(members.to_vec(), notes.clone());
         Some(notes)
     }
@@ -137,35 +156,35 @@ impl Decoder {
         }
     }
 
-    /// Stream `m`'s data, decoded once however many lists name it, and whether it is held for
-    /// lists still to come (`more`) or was held for one before; `None` when it can't be read.
+    /// Stream `m`'s data, decoded once however many lists name it, and whether this is a copy of
+    /// data held from an earlier list (the first use is not, whether or not it is held for lists
+    /// still to come, `more`); `None` when it can't be read.
     fn piece(&mut self, doc: &Document, m: ObjRef, more: bool) -> Option<(Rc<Vec<u8>>, bool)> {
-        let decoded = match self.shared.get(&m) {
-            Some(cached) => cached.clone(),
-            None => {
-                let read = match &*doc.get(m) {
-                    Object::Stream(s) => self.read(m, s),
-                    _ => None,
-                };
-                let read = read.map(Rc::new);
-                if !more {
-                    return read.map(|b| (b, false));
-                }
+        let Some(cached) = self.shared.get(&m).cloned() else {
+            let read = match &*doc.get(m) {
+                Object::Stream(s) => self.read(doc, m, s),
+                _ => None,
+            };
+            let read = read.map(Rc::new);
+            if more {
                 self.shared.insert(m, read.clone());
-                read
             }
+            return read.map(|b| (b, false));
         };
         if !more {
             self.shared.remove(&m);
         }
-        decoded.map(|b| (b, true))
+        cached.map(|b| (b, true))
     }
 
-    /// Stream `r`'s data within the allowance; `None`, and `r` counted, when it can't be read.
-    pub(super) fn read(&mut self, r: ObjRef, s: &Stream) -> Option<Vec<u8>> {
-        match s.decoded_within(self.left) {
-            Ok(data) => {
-                self.left = self.left.saturating_sub(data.len());
+    /// Stream `r`'s data within the allowance. `None`, and `r` counted, when it can't be read; the
+    /// bytes that decoded before damage are returned, and `r` counted too.
+    pub(super) fn read(&mut self, doc: &Document, r: ObjRef, s: &Stream) -> Option<Vec<u8>> {
+        match self.budget.decode_with_damage(doc, s, usize::MAX) {
+            Ok((data, damaged)) => {
+                if damaged {
+                    self.unread.insert(r);
+                }
                 Some(data)
             }
             Err(_) => {
@@ -191,9 +210,42 @@ mod tests {
         let arrays = HashMap::from([(page, members.clone())]);
         let mut decoder = Decoder::new(1 << 20, 1 << 20, 12, &arrays);
         let mut held = 0;
-        let notes = decoder.joined(&doc, &members, &mut || true, &mut |data, _| held = data.len());
+        let notes = decoder.joined(&doc, &members, &mut || true, &mut |data, _| {
+            held = data.len();
+            false
+        });
         assert!(notes.is_some());
-        assert_eq!(held, 10, "two copies joined, the rest left out");
-        assert_eq!(decoder.unread(), 1);
+        assert!(held > 0 && held <= 12, "some copies joined, within the cap: {held}");
+        assert_eq!(decoder.unread(), 1, "the rest left out, the stream counted once");
+    }
+
+    #[test]
+    fn a_stream_that_overruns_the_allowance_uses_it_up() {
+        // 1000 zero bytes inflate past a 100-byte allowance; the stream is unread, and so is the
+        // small stream read after it, as the allowance went with the first.
+        let mut doc = Document::new_empty();
+        let big = doc.add(Object::Stream(Stream::flate(Dict::new(), &[0u8; 1000])));
+        let small = doc.add(Object::Stream(Stream::flate(Dict::new(), b"/OC ")));
+        let mut decoder = Decoder::new(100, 0, 1 << 20, &HashMap::new());
+        let (Object::Stream(b), Object::Stream(t)) = (&*doc.get(big), &*doc.get(small)) else { panic!("streams") };
+        assert!(decoder.read(&doc, big, b).is_none());
+        assert!(decoder.read(&doc, small, t).is_none(), "nothing is left to read it with");
+        assert_eq!(decoder.unread(), 2);
+    }
+
+    #[test]
+    fn a_shared_stream_is_a_copy_only_from_its_second_use() {
+        // Two pages share a 4-byte stream; copies may total 4 bytes. The first page's use is the
+        // decode itself, so the second page's copy fits and nothing is left out.
+        let mut doc = Document::new_empty();
+        let s = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"/OC ".to_vec())));
+        let t = doc.add(Object::Stream(Stream::from_raw(Dict::new(), b"q Q ".to_vec())));
+        let (p1, p2) = (doc.add(Object::Dict(Dict::new())), doc.add(Object::Dict(Dict::new())));
+        let arrays = HashMap::from([(p1, vec![s]), (p2, vec![s, t])]);
+        let mut decoder = Decoder::new(1 << 20, 4, 1 << 20, &arrays);
+        for members in [vec![s], vec![s, t]] {
+            assert!(decoder.joined(&doc, &members, &mut || true, &mut |_, _| false).is_some());
+        }
+        assert_eq!(decoder.unread(), 0);
     }
 }

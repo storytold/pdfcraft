@@ -71,6 +71,14 @@ pub(super) const MK: u64 = 1 << 57;
 pub(super) const SOUND: u64 = 1 << 58;
 /// A shading dictionary or stream.
 pub(super) const SHADING: u64 = 1 << 59;
+/// A dictionary whose keys are names its author chose (a resource map) or that is file
+/// structure (the linearization dictionary): no key rule applies to its entries.
+pub(super) const NO_RULES: u64 = 1 << 60;
+/// A node of the page tree: its `/Kids` are pages, or nodes with pages in them, even where a
+/// page has no `/Type`.
+pub(super) const PAGE_TREE: u64 = 1 << 61;
+/// A polygon, polyline or ink annotation, the three that have a `/Path`.
+pub(super) const PATH_ANNOT: u64 = 1 << 62;
 pub(super) const UNKNOWN: u64 = 1 << 63;
 
 /// Every bit: a rule that applies whatever the dictionary is.
@@ -178,6 +186,9 @@ pub(super) fn own(d: &Dict, is_stream: bool) -> u64 {
     if d.contains(b"ShadingType") {
         bits |= SHADING;
     }
+    if d.contains(b"Linearized") {
+        bits |= NO_RULES;
+    }
     if subtype == Some(b"Type3") {
         bits |= TYPE3_FONT;
     }
@@ -224,6 +235,7 @@ fn annot_bits(subtype: &[u8]) -> u64 {
     };
     kind | match subtype {
         b"Link" => LINK,
+        b"Polygon" | b"PolyLine" | b"Ink" => PATH_ANNOT,
         b"Widget" => WIDGET,
         b"FreeText" => FREE_TEXT,
         b"Line" => LINE,
@@ -252,6 +264,8 @@ pub(super) fn edge(parent: u64, key: &[u8]) -> u64 {
         b"Encrypt" => on(TRAILER, ENCRYPT),
         b"ExtGState" => on(RESOURCES, GS_MAP),
         b"Properties" => on(RESOURCES, PROPS_MAP),
+        b"Font" | b"XObject" | b"ColorSpace" | b"Pattern" | b"Shading" => on(RESOURCES, NO_RULES),
+        b"Pages" => on(CATALOG, PAGE_TREE),
         b"Annots" => on(PAGE, ANNOT),
         b"Trans" => on(PAGE, TRANSITION),
         b"Contents" => on(PAGE, CONTENT),
@@ -261,7 +275,7 @@ pub(super) fn edge(parent: u64, key: &[u8]) -> u64 {
         b"Threads" => on(CATALOG, THREAD),
         b"AcroForm" => on(CATALOG, ACROFORM),
         b"Fields" => on(ACROFORM, FIELD),
-        b"Kids" => on(FIELD, FIELD | (parent & FT_BITS)),
+        b"Kids" => on(FIELD, FIELD | (parent & FT_BITS)) | on(PAGE_TREE, PAGE_TREE | PAGE),
         b"Parent" => on(WIDGET, FIELD),
         b"Lock" => on(FIELD, SIG_LOCK),
         b"SV" => on(FIELD, SEED_VALUE),
@@ -293,6 +307,12 @@ fn map_value(parent: u64) -> u64 {
         .into_iter()
         .filter(|(map, _)| parent & map != 0)
         .fold(0, |bits, (_, value)| bits | value)
+}
+
+/// Whether the entries of a dictionary with `bits` are names chosen by its author, or file
+/// structure, rather than keys any rule can judge.
+pub(super) fn keys_are_names(bits: u64) -> bool {
+    bits & (NO_RULES | GS_MAP | PROPS_MAP | CHAR_PROCS) != 0
 }
 
 /// `bits` as the rule tables see them: `UNKNOWN` when nothing but being a stream or content

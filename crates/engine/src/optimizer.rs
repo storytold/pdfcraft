@@ -28,6 +28,9 @@ pub enum OptimizeStage {
     Merging,
     /// Writing the compressed copy.
     Writing,
+    /// Reading the written copy back for content newer than the chosen version, stream by stream;
+    /// only when a version below 2.0 is chosen.
+    Checking,
 }
 
 impl Default for OptimizeStage {
@@ -48,6 +51,7 @@ impl OptimizeStage {
             OptimizeStage::CleaningUp => 0.8,
             OptimizeStage::Merging => 0.85,
             OptimizeStage::Writing => 0.9,
+            OptimizeStage::Checking => 0.95,
         }
     }
 }
@@ -199,8 +203,17 @@ impl OptimizeJob {
             }
             Ok(_) | Err(_) => {}
         }
-        if let Ok(kept) = pdfcraft_cos::Document::open_with_password(bytes.clone(), check.render_password.as_deref()) {
-            (report.newer_content, report.newer_content_unread) = optimize::newer_content(&kept, listed);
+        if listed.lists_newer_content() {
+            step(OptimizeStage::Checking)?;
+            match pdfcraft_cos::Document::open_with_password(bytes.clone(), check.render_password.as_deref()) {
+                Ok(kept) => {
+                    // Cancelling here stops the save, as it does at every other stage.
+                    let found = optimize::newer_content_while(&kept, listed, &mut || step(OptimizeStage::Checking).is_ok());
+                    (report.newer_content, report.newer_content_unread) = found.map_err(|_| EditError::Cancelled)?;
+                }
+                // The copy was written, so it can't be said to hold nothing newer.
+                Err(_) => report.newer_content_unchecked = true,
+            }
         }
         Ok((bytes, OptimizeReport { optimize: report, merged, discarded }))
     }

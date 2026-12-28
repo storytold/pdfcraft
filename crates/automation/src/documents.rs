@@ -72,20 +72,24 @@ const BOOKMARK_PAGE: usize = 100;
 
 const MAX_BOOKMARK_PAGE: usize = 1000;
 
-/// The newer-content check of an optimized copy, read back from its `bytes`; nothing when the
-/// version is retained. The listing is report-only: when the copy can't be reopened it is empty,
-/// and the optimized file is still written.
+/// The newer-content check of an optimized copy, read back from its `bytes`: the constructs, how
+/// many streams could not be read in full, and whether the copy could not be reopened to check.
+/// Nothing is checked when no version below 2.0 is chosen. The listing is report-only: a copy
+/// that can't be reopened is still written, and says so.
 fn newer_content_of(
     bytes: &Arc<Vec<u8>>,
     password: Option<&str>,
     compatibility: pdfcraft_engine::optimize::Compatibility,
-) -> (Vec<pdfcraft_engine::optimize::NewerContent>, usize) {
-    if compatibility.version().is_none() {
-        return (Vec::new(), 0);
+) -> (Vec<pdfcraft_engine::optimize::NewerContent>, usize, bool) {
+    if !compatibility.lists_newer_content() {
+        return (Vec::new(), 0, false);
     }
     match pdfcraft_cos::Document::open_with_password(bytes.clone(), password) {
-        Ok(kept) => pdfcraft_engine::optimize::newer_content(&kept, compatibility),
-        Err(_) => (Vec::new(), 0),
+        Ok(kept) => {
+            let (found, unread) = pdfcraft_engine::optimize::newer_content(&kept, compatibility);
+            (found, unread, false)
+        }
+        Err(_) => (Vec::new(), 0, true),
     }
 }
 
@@ -673,7 +677,8 @@ impl Automation {
             )?,
         };
         let pw = self.doc(a).ok().and_then(|d| d.password.as_deref());
-        (r.optimize.newer_content, r.optimize.newer_content_unread) = newer_content_of(&bytes, pw, settings.compatibility);
+        (r.optimize.newer_content, r.optimize.newer_content_unread, r.optimize.newer_content_unchecked) =
+            newer_content_of(&bytes, pw, settings.compatibility);
         write_atomic(&path, &bytes)?;
         fn valid_version(v: &[u8]) -> Option<&str> {
             if matches!(v, [b'1'..=b'9', b'.', b'0'..=b'9']) { std::str::from_utf8(v).ok() } else { None }
@@ -741,6 +746,7 @@ impl Automation {
                 "example": r.example.map(|e| e.to_string()),
             })).collect::<Vec<_>>(),
             "newer_content_unread": o.newer_content_unread,
+            "newer_content_unchecked": o.newer_content_unchecked,
             "merged_objects": r.merged,
             "discarded": r.discarded.iter().map(|(h, n)| json!({ "category": h.id(), "count": n })).collect::<Vec<_>>(),
         });

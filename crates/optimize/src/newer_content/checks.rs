@@ -3,14 +3,16 @@
 //! Rules a key and value table cannot express: flag bits, numeric values, string pairs and value
 //! shapes.
 
-use pdfcraft_cos::{Dict, Object};
+use pdfcraft_cos::{Dict, Document, Object};
 
 use super::ctx::{ANNOT, EXTENSIONS, FIELD, FT_BTN, FT_CH, FT_SIG, FT_TX, IMAGE, SEED_VALUE, SUBMIT, UNKNOWN};
 use super::scan::Notes;
 
 /// Value-dependent requirements of dictionary `d` (context `bits`), noted into `notes`.
-pub(super) fn custom(d: &Dict, bits: u64, notes: &mut Notes) {
-    let int = |k: &[u8]| d.int(k);
+///
+/// A number or string may be given by reference, so each is read through `doc`.
+pub(super) fn custom(doc: &Document, d: &Dict, bits: u64, notes: &mut Notes) {
+    let int = |k: &[u8]| d.get(k).and_then(|v| doc.resolve(v).as_int());
     let mut note = |v: u8, what: &str| {
         notes.insert((v, what.to_owned()));
     };
@@ -30,8 +32,8 @@ pub(super) fn custom(d: &Dict, bits: u64, notes: &mut Notes) {
     if bits & SUBMIT != 0 {
         flag_versions(int(b"Flags"), &[(0x0FE0, 14), (0x2000, 15)], "submit-form flag", &mut note);
     }
-    let text = |k: &[u8]| d.get(k).and_then(Object::as_string).map(|s| s.bytes.as_slice());
-    if text(b"Registry") == Some(b"Adobe") && text(b"Ordering") == Some(b"KR") {
+    let text = |k: &[u8]| d.get(k).and_then(|v| doc.resolve(v).as_string().map(|s| s.bytes.clone()));
+    if text(b"Registry").as_deref() == Some(b"Adobe") && text(b"Ordering").as_deref() == Some(b"KR") {
         note(20, "Adobe-KR character collection");
     }
     if matches!(d.get(b"SpotFunction"), Some(Object::Array(_))) {

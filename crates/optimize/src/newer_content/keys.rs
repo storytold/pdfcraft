@@ -10,8 +10,8 @@
 
 use super::ctx::{
     AA, ANNOT, ANY, ATTR_OBJ, BORDER_EFFECT, CATALOG, COLLECTION, DEV_EXT, ENCRYPT, EXTGSTATE, FIELD, FILESPEC, FOLDER, FONT_DESC, FORM, FREE_TEXT,
-    IMAGE, LINE, LINK, MARKUP, MC_PROPS, MEASURE, MK, NODE_3D, NON_MARKUP, OUTLINE, OUTPUT_INTENT, PAGE, REQUIREMENT, SEED_VALUE, SIG_LOCK, STAMP,
-    STREAM, STRUCT_ELEM, SUBMIT, THREAD, THREE_D, TRANSITION, UNKNOWN,
+    IMAGE, LINE, LINK, MARKUP, MC_PROPS, MEASURE, MK, NODE_3D, NON_MARKUP, OUTLINE, OUTPUT_INTENT, PAGE, PATH_ANNOT, REQUIREMENT, SEED_VALUE,
+    SIG_LOCK, STAMP, STREAM, STRUCT_ELEM, SUBMIT, THREAD, THREE_D, TRANSITION, UNKNOWN,
 };
 
 pub(super) type Rule = &'static [(u64, u8)];
@@ -41,8 +41,10 @@ const A20: Rule = &[(ANY, 20)];
 fn structure(key: &[u8]) -> Option<Rule> {
     Some(match key {
         b"DL" => &[(STREAM, 15)],
-        // The encryption dictionary and its crypt filters are never scanned (the optimizer's own
-        // encryption check covers them), so these keys don't count anywhere else.
+        // The encryption dictionary is never scanned, and neither are crypt filters it holds
+        // directly; the optimizer's own encryption check covers both. A crypt filter dictionary
+        // reached by reference is scanned, so these keys are 1.5 only inside the encryption
+        // dictionary and never count anywhere else.
         b"CF" | b"StmF" | b"StrF" | b"EncryptMetadata" | b"CFM" | b"AuthEvent" => &[(ENCRYPT, 15)],
         b"EFF" => &[(ENCRYPT, 16)],
         b"OE" | b"UE" => &[(ENCRYPT, 20)],
@@ -118,7 +120,7 @@ fn annotation(key: &[u8]) -> Option<Rule> {
         b"RT" => A16,
         b"ExData" | b"LLO" | b"CP" => A17,
         b"CL" | b"LL" | b"LLE" | b"Cap" => A16,
-        b"Path" => &[(ANNOT, 20)],
+        b"Path" => &[(PATH_ANNOT, 20)],
         b"GCS" | b"DCS" | b"PDU" | b"GPTS" | b"LPTS" | b"PCSM" | b"EPSG" | b"WKT" | b"XPTS" | b"Penalty" => A20,
         b"CreationDate" => &[(MARKUP, 15)],
         b"IT" => &[(STAMP, 20), (ANNOT | UNKNOWN, 16)],
