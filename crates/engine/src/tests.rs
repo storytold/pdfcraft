@@ -10231,6 +10231,34 @@ fn filling_growable_xfa_text_reflows_and_undo_restores_the_layout() {
     }
 }
 
+/// A growable field taller than the content area has no widget. Recalculate its value
+/// through a fixed-height input and check the text on the continuation pages (#11366).
+#[test]
+fn a_calculated_multiline_field_redraws_across_pages() {
+    let old = "Earlier entry\n".repeat(60);
+    let xdp = format!(
+        r#"<xdp:xdp xmlns:xdp="http://ns.adobe.com/xdp/">
+<template xmlns="http://www.xfa.org/schema/xfa-template/3.3/"><subform name="form" layout="tb">
+ <pageSet><pageArea name="sheet"><occur max="-1"/>
+  <contentArea x="36pt" y="36pt" w="540pt" h="3in"/><medium short="612pt" long="792pt"/>
+ </pageArea></pageSet>
+ <field name="Details" w="4in" h="0.5in"><ui><textEdit multiLine="1"/></ui><value><text>{old}</text></value></field>
+ <field name="Summary" w="4in"><ui><textEdit multiLine="1"/></ui><value><text>{old}</text></value>
+  <calculate><script>Details</script></calculate>
+ </field>
+</subform></template>
+<xfa:datasets xmlns:xfa="http://www.xfa.org/schema/xfa-data/1.0/"><xfa:data><form/></xfa:data></xfa:datasets>
+</xdp:xdp>"#
+    );
+    let mut s = Session::new();
+    let id = s.open("summary.pdf", None, Arc::new(pdfcraft_xfa::fixtures::shell(&xdp)), None).unwrap();
+    let continuation = |s: &Session| page_texts(s, id).into_iter().skip(1).collect::<Vec<_>>().join("\n");
+    assert!(continuation(&s).contains("Earlier entry"));
+    s.apply(id, Edit::SetFieldValue { name: "Details".into(), value: FieldValue::Text("Updated entry\n".repeat(60)) }).unwrap();
+    let after = continuation(&s);
+    assert!(after.contains("Updated entry") && !after.contains("Earlier entry"), "{after}");
+}
+
 /// Typing text that makes a growable field take another page lays the form out again, and its
 /// layout:ready scripts run again, reading the new page count.
 #[test]

@@ -808,8 +808,8 @@ impl<'a, 'b> Runner<'a, 'b> {
         let path = pdfcraft_xfa::data_path(self.tpl, som);
         // A floating field shows the value of its data node in the text that embeds it (XFA 3.3
         // pp. 221–222): a page area's, or one another field shares, as well.
-        // A bound non-interactive field draws its data as text, with no widget to update: a new
-        // value there is drawn only by laying the form out again.
+        // Non-interactive fields and growable text fields taller than a page draw their
+        // values without widgets. Only a new layout can update that text.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
         // The data text: the widget at `som` says how its kind writes the value; without one,

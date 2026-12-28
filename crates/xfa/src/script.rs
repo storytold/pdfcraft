@@ -931,7 +931,7 @@ pub fn path_is_embedded(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.embedded_paths.is_empty() && tpl.embedded_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
 }
 
-/// Does `path` hold the data of a field the page draws as text (a bound non-interactive field),
+/// Does `path` supply text to a non-interactive field or a field that grows with its value,
 /// in any instance of a repeating subform? A new value there needs the form laid out again.
 pub fn path_is_drawn(tpl: &Template, path: &crate::DataPath) -> bool {
     !tpl.drawn_paths.is_empty() && tpl.drawn_paths.contains(&path.iter().map(|(name, _)| name.clone()).collect::<Vec<_>>())
