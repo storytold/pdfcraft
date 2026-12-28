@@ -1245,6 +1245,7 @@ impl PdfCraftApp {
             return;
         }
         self.remember_view(index);
+        let before_close = self.active_ids().map(|(_, id)| id);
         let view = self.views.remove(index);
         let (id, place, group) = (view.id, view.place(), view.group);
         if let Some(gid) = group {
@@ -1252,6 +1253,9 @@ impl PdfCraftApp {
         }
         // Another tab showing the same document (split view) keeps it open.
         if !self.views.iter().any(|v| v.id == id) {
+            if self.read_aloud.source.as_ref().is_some_and(|s| s.0 == id) {
+                self.stop_read_aloud();
+            }
             #[cfg(not(target_arch = "wasm32"))]
             if let Some(path) = self.session.get(id).and_then(|d| d.path.clone()) {
                 if self.closed_tabs.len() == 10 {
@@ -1272,6 +1276,11 @@ impl PdfCraftApp {
             Some(a) if a == index => self.after_close(place, index),
             other => other,
         };
+        // The source is still open. Track the close-induced selection as such,
+        // but never mask an earlier explicit switch not yet seen by a UI poll.
+        if self.read_aloud.source.as_ref().is_some_and(|(id, _)| self.read_aloud.active_doc == before_close || before_close == Some(*id)) {
+            self.read_aloud.active_doc = self.active_ids().map(|(_, id)| id);
+        }
     }
 
     /// Moves the tab at `from` so it sits at `to` (#1537). The same document stays active
