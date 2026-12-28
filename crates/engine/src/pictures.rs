@@ -64,9 +64,8 @@ pub(crate) fn mark_source(doc: &mut pdfcraft_cos::Document, f: &MarkFile) -> Res
     }
 }
 
-/// A 3D model's poster: the picture in `file` brought into `doc` and fitted inside `rect`
-/// (user space), keeping its shape, and centred. It is drawn in user space and not counter-rotated
-/// (unlike a stamp), so on a page with `/Rotate` it turns with the page, as the model does.
+/// A 3D model's poster: the picture in `file` brought into `doc` and fitted inside `rect`, keeping
+/// its shape, and centred. `rect` is the box as the page displays it (`pdfcraft_annot::display_box`).
 pub(crate) fn model_poster(doc: &mut pdfcraft_cos::Document, rect: [f64; 4], file: &MarkFile) -> Result<pdfcraft_annot::PosterPicture, EditError> {
     let src = mark_source(doc, file)?;
     let (sw, sh) = src.size;

@@ -630,16 +630,22 @@ pub fn custom_stamp_size(picture: (f64, f64), line: Option<&str>) -> (f64, f64) 
     (picture.0.max(text), h)
 }
 
+/// The appearance `/Matrix` that turns a drawing back upright on a page with `/Rotate` of `rotation`
+/// (90, 180 or 270); `None` for an upright page.
+pub(crate) fn counter_rotation(rotation: i64) -> Option<[f64; 6]> {
+    match rotation {
+        90 => Some([0.0, 1.0, -1.0, 0.0, 0.0, 0.0]),
+        180 => Some([-1.0, 0.0, 0.0, -1.0, 0.0, 0.0]),
+        270 => Some([0.0, -1.0, 1.0, 0.0, 0.0, 0.0]),
+        _ => None,
+    }
+}
+
 /// Counterrotate a newly placed picture stamp's appearance into displayed-page axes.
 /// The picture may be an image or a PDF page. The normal appearance's transformed bounding
 /// box is fitted to `/Rect` by PDF viewers.
 pub fn orient_image_stamp(doc: &mut Document, page: usize, index: usize, rotation: i64) -> Result<(), AnnotError> {
-    let matrix = match rotation {
-        90 => [0.0, 1.0, -1.0, 0.0, 0.0, 0.0],
-        180 => [-1.0, 0.0, 0.0, -1.0, 0.0, 0.0],
-        270 => [0.0, -1.0, 1.0, 0.0, 0.0, 0.0],
-        _ => return Ok(()),
-    };
+    let Some(matrix) = counter_rotation(rotation) else { return Ok(()) };
     let (_, r) = annot_ref(doc, page, index)?;
     let d = annot_dict(doc, r);
     if d.name(b"Subtype") != Some(b"Stamp") || d.get(b"PCPicture").is_none() {

@@ -1,7 +1,7 @@
 //! 3D annotations (ISO 32000-2 §13.6.2): a U3D or PRC model shown in a rectangle on a page,
 //! with a poster (`/AP /N`) for printing, for readers without 3D, and until it is activated.
 
-use super::create::{finite, normalize, num_array};
+use super::create::{counter_rotation, finite, normalize, num_array};
 use super::lookup::{annots, page_ref, set_annots};
 use super::types::{FLAG_PRINT, Meta};
 use super::{AnnotError, Dict, Document, ObjRef, Object, PdfString, Stream, appearance, n};
@@ -83,7 +83,7 @@ impl Activation {
 }
 
 /// A picture already in the document (an image XObject, or a form XObject whose `/Matrix` maps it
-/// to `size` points) drawn into `at`, a box inside the annotation's rectangle.
+/// to `size` points) drawn into `at`, a box inside [`display_box`] of the annotation's rectangle.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PosterPicture {
     pub xobject: ObjRef,
@@ -97,12 +97,27 @@ pub struct PosterPicture {
 pub struct NewModel3d<'a> {
     pub page: usize,
     pub rect: [f64; 4],
+    /// The page's `/Rotate`: 0, 90, 180 or 270. The poster is turned back upright on a turned page.
+    pub rotation: i64,
     pub model: &'a [u8],
     pub activation: Activation,
     /// The poster's picture; `None` draws a labelled frame.
     pub poster: Option<PosterPicture>,
     /// `/Contents`: the annotation's alternate description (§12.5.2).
     pub contents: &'a str,
+}
+
+/// The box the poster is laid out in for a page turned by `rotation`: `rect` as the page displays it,
+/// so a quarter turn swaps its sides about its centre. The viewer fits that box, turned back by the
+/// poster's `/Matrix`, to `/Rect`.
+pub fn display_box(rect: [f64; 4], rotation: i64) -> [f64; 4] {
+    let r = normalize(rect);
+    if !matches!(rotation, 90 | 270) {
+        return r;
+    }
+    let (cx, cy) = ((r[0] + r[2]) / 2.0, (r[1] + r[3]) / 2.0);
+    let (hw, hh) = ((r[3] - r[1]) / 2.0, (r[2] - r[0]) / 2.0);
+    [cx - hw, cy - hh, cx + hw, cy + hh]
 }
 
 /// Check a model before anything is added: its size and its format.
@@ -138,10 +153,14 @@ pub fn add_3d_model(doc: &mut Document, new: &NewModel3d<'_>, meta: &Meta) -> Re
     if !finite(&new.rect) || rect[2] - rect[0] < 1.0 || rect[3] - rect[1] < 1.0 {
         return Err(AnnotError::Invalid("invalid rectangle for the 3D model (each side at least 1 pt)".into()));
     }
-    let poster = match &new.poster {
-        Some(p) => picture_poster(rect, p)?,
-        None => placeholder_poster(rect),
+    let shown = display_box(rect, new.rotation);
+    let mut poster = match &new.poster {
+        Some(p) => picture_poster(shown, p)?,
+        None => placeholder_poster(shown),
     };
+    if let Some(matrix) = counter_rotation(new.rotation) {
+        poster.dict.set(b"Matrix".to_vec(), num_array(&matrix));
+    }
     let mut stream = Dict::new();
     stream.set(b"Type".to_vec(), Object::name("3D"));
     stream.set(b"Subtype".to_vec(), Object::name(format.subtype()));
@@ -227,7 +246,7 @@ fn annotation_dict(new: &NewModel3d<'_>, rect: [f64; 4], page: ObjRef, stream: O
     d
 }
 
-/// The poster drawing `p` into its box, which must lie within `rect`.
+/// The poster drawing `p` into its box, which must lie within `rect` (the displayed box).
 fn picture_poster(rect: [f64; 4], p: &PosterPicture) -> Result<Stream, AnnotError> {
     let at = normalize(p.at);
     // A box fitted to `rect` in floating point can end a few ulps outside it: allow that, then clamp.

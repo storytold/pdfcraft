@@ -812,11 +812,13 @@ pub(crate) fn run_edit(doc: &mut pdfcraft_cos::Document, edit: &Edit, cx: &mut E
         Edit::AddModel3d { page, rect, model, poster, activation, name } => {
             // A file that is not a model is refused before its poster is brought in.
             pdfcraft_annot::check_model(model)?;
+            // The poster is laid out as the page displays the box, and turned back upright (#11399).
+            let rotation = pdfcraft_organize::page_rotation(doc, *page)?;
             let poster = match poster {
-                Some(file) => Some(model_poster(doc, *rect, file)?),
+                Some(file) => Some(model_poster(doc, pdfcraft_annot::display_box(*rect, rotation), file)?),
                 None => None,
             };
-            let new = pdfcraft_annot::NewModel3d { page: *page, rect: *rect, model, activation: *activation, poster, contents: name };
+            let new = pdfcraft_annot::NewModel3d { page: *page, rect: *rect, rotation, model, activation: *activation, poster, contents: name };
             pdfcraft_annot::add_3d_model(doc, &new, &cx.meta())?;
         }
         Edit::DeleteAnnotation { page, index } => pdfcraft_annot::delete_annotation(doc, *page, *index)?,
