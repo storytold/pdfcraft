@@ -6668,6 +6668,7 @@ dependencies = [
  "uds_windows",
  "wayland-client",
  "wayland-protocols",
+ "winapi-util",
  "winit",
  "winresource",
  "winsafe",
