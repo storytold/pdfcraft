@@ -24,8 +24,15 @@ pub(crate) fn collect_values<'t>(tpl: &'t Template, data: Option<&DataNode>) -> 
             None
         };
         let labels = (f.ui == Ui::ChoiceList && !f.item_values.is_empty()).then(|| ChoiceLabels::new(f));
-        let mut src =
-            EmbedSource { labels, path, default: f.value.plain().unwrap_or_default(), value: String::new(), picture, labelled: RefCell::new(None) };
+        let mut src = EmbedSource {
+            labels,
+            path,
+            default: f.value.plain().unwrap_or_default(),
+            blank_is_data: f.reset_text.is_some(),
+            value: String::new(),
+            picture,
+            labelled: RefCell::new(None),
+        };
         src.value = src.shown(src.data_value(data, &src.path));
         out.insert(id.to_string(), src);
     }
@@ -37,6 +44,9 @@ pub(crate) struct EmbedSource<'t> {
     pub(super) labels: Option<ChoiceLabels<'t>>,
     pub(super) path: DataPath,
     pub(super) default: String,
+    /// The field holds a restored note: blank data is a reset to a blank default, not a missing
+    /// value, so it hides the note.
+    blank_is_data: bool,
     /// The value of its first instance, as shown.
     pub(super) value: String,
     picture: Option<EmbedPicture>,
@@ -163,12 +173,16 @@ impl EmbedSource<'_> {
         Some(out)
     }
 
-    /// The value the data holds at `path` for this field, unless it is blank: a list's saved
+    /// The value the data holds at `path` for this field, unless it is blank (a restored note's
+    /// blank data is a value): a list's saved
     /// values keep their spaces (they may be part of a saved value; [`ChoiceLabels`] tries them
     /// as written first), only the blank lines around them and the line ending after the last
     /// go; any other value is trimmed.
     pub(super) fn data_value(&self, data: Option<&DataNode>, path: &DataPath) -> Option<String> {
         if self.labels.is_none() {
+            if self.blank_is_data {
+                return data.and_then(|d| d.value_at(path)).map(|t| t.trim().to_string());
+            }
             return data_value(data, path);
         }
         let all = data.and_then(|d| d.value_at(path))?;

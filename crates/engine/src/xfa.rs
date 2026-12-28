@@ -700,7 +700,8 @@ impl<'a, 'b> Runner<'a, 'b> {
     /// in place, as the tree builder would set it; a value changes nothing else, so the tree
     /// is not rebuilt for it).
     fn value_op(&mut self, som: &str, path: pdfcraft_xfa::DataPath, text: String) {
-        let op = pdfcraft_xfa::DataOp::Value { path, text };
+        let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, som);
+        let op = Self::value_data_op(path, text, restored);
         self.data.get_or_insert_with(Default::default).apply(&op);
         self.pending.push(op);
         // The value changes in the live form below: the scripts' copy is made again.
@@ -792,6 +793,13 @@ impl<'a, 'b> Runner<'a, 'b> {
         }
     }
 
+    /// The write of `text` at `path`. A restored note's blank value (`restored`) is a value the
+    /// packet must hold: an empty one is not written to a node the packet lacks, and the note
+    /// would show again.
+    fn value_data_op(path: pdfcraft_xfa::DataPath, text: String, restored: bool) -> pdfcraft_xfa::DataOp {
+        if restored && text.is_empty() { pdfcraft_xfa::DataOp::Blank { path } } else { pdfcraft_xfa::DataOp::Value { path, text } }
+    }
+
     /// Change the data's structure (and the in-memory copy scripts read): the form is rebuilt
     /// for the next script.
     fn data_op(&mut self, op: pdfcraft_xfa::DataOp) {
@@ -812,6 +820,9 @@ impl<'a, 'b> Runner<'a, 'b> {
         // value there is drawn only by laying the form out again.
         let embedded = pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
         let names = self.widgets_at(&path);
+        // A restored note too long for a widget is drawn as page text (no widget answers to it),
+        // which a new value changes only by laying the form out again.
+        let embedded = embedded || (names.is_empty() && self.note_may_overflow(som));
         // The data text: the widget at `som` says how its kind writes the value; without one,
         // the first widget bound to the node, else the value itself.
         let primary = self.by_som().get(som).cloned().or_else(|| names.first().cloned());
@@ -854,7 +865,9 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.field_changes.insert(name.clone(), new_value);
             changed = true;
         }
-        if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != text {
+        // A restored note with no data node is a note to clear, though the text is empty.
+        let have = self.data.as_ref().and_then(|d| d.text_at(&path));
+        if have.unwrap_or("") != text || (have.is_none() && pdfcraft_xfa::field_has_restored_note(self.tpl, som)) {
             self.value_op(som, path, text);
             changed = true;
         }
@@ -863,6 +876,12 @@ impl<'a, 'b> Runner<'a, 'b> {
             self.embedded_changed |= embedded;
         }
         changed
+    }
+
+    /// Whether the field at `som` holds a restored note and grows with its text: one that
+    /// outgrows a content area is drawn as page text, not in a widget.
+    fn note_may_overflow(&self, som: &str) -> bool {
+        pdfcraft_xfa::field_has_restored_note(self.tpl, som) && pdfcraft_xfa::field_grows_with_text(self.tpl, som)
     }
 
     /// Write what the scripts changed so far: the data as one rewrite, the field values, the
@@ -970,7 +989,11 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             let Some(text) = pdfcraft_xfa::reset_default(self.tpl, &som) else { continue };
             let path = pdfcraft_xfa::data_path(self.tpl, &som);
-            self.reset_data(path, text);
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, &som);
+            let overflows = self.note_may_overflow(&som);
+            // Its page text, if it overflowed a widget, is drawn again (the data holds the default).
+            let changed = self.reset_data(path, text, restored);
+            self.embedded_changed |= changed && overflows;
         }
         // Names no widget answers to may still name a floating field (below).
         let widgets = !listed.as_ref().is_some_and(Vec::is_empty);
@@ -989,7 +1012,8 @@ impl<'a, 'b> Runner<'a, 'b> {
                 continue;
             }
             let path = pdfcraft_xfa::data_path(self.tpl, som);
-            self.reset_data(path, data_text(info));
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, som);
+            self.reset_data(path, data_text(info), restored);
         }
         // A floating field without a widget (a hidden one, as forms place them) goes back to
         // its default too, and the text that embeds it shows that.
@@ -999,11 +1023,20 @@ impl<'a, 'b> Runner<'a, 'b> {
             }
             // Every row that holds it, not only the first.
             let names: Vec<String> = pdfcraft_xfa::data_path(self.tpl, &som).into_iter().map(|(name, _)| name).collect();
-            let paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            let mut paths = self.data.as_ref().map(|d| d.paths_named(&names, pdfcraft_xfa::MAX_FORM_NODES)).unwrap_or_default();
+            // A restored note may have no data node yet: its own path is reset too.
+            let restored = pdfcraft_xfa::field_has_restored_note(self.tpl, &som);
+            if restored {
+                let own = pdfcraft_xfa::data_path(self.tpl, &som);
+                if !paths.contains(&own) {
+                    paths.push(own);
+                }
+            }
             for path in paths {
-                if self.data.as_ref().and_then(|d| d.text_at(&path)).unwrap_or("") != default {
+                let have = self.data.as_ref().and_then(|d| d.text_at(&path));
+                if have.unwrap_or("") != default || (restored && have.is_none()) {
                     self.embedded_changed = true;
-                    self.data_op(pdfcraft_xfa::DataOp::Value { path, text: default.clone() });
+                    self.data_op(Self::value_data_op(path, default.clone(), restored));
                     self.changes.values += 1;
                 }
             }
@@ -1013,13 +1046,19 @@ impl<'a, 'b> Runner<'a, 'b> {
     }
 
     /// Put a reset's `text` in the data at `path`, unless it already holds it: a multi-select
-    /// list's picks (`value` elements) are compared as its lines (the write replaces them).
-    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String) {
-        if self.data.as_ref().and_then(|d| d.value_at(&path)).unwrap_or_default() != text {
+    /// list's picks (`value` elements) are compared as its lines (the write replaces them). A
+    /// field with a restored note (`restored`) has a blank default written too when the data has
+    /// no node, or the note would show again.
+    /// Returns whether the data changed.
+    fn reset_data(&mut self, path: pdfcraft_xfa::DataPath, text: String, restored: bool) -> bool {
+        let have = self.data.as_ref().and_then(|d| d.value_at(&path));
+        if have.as_deref().unwrap_or_default() != text || (restored && have.is_none()) {
             self.embedded_changed |= pdfcraft_xfa::path_is_embedded(self.tpl, &path) || pdfcraft_xfa::path_is_drawn(self.tpl, &path);
-            self.data_op(pdfcraft_xfa::DataOp::Value { path, text });
+            self.data_op(Self::value_data_op(path, text, restored));
             self.changes.values += 1;
+            return true;
         }
+        false
     }
 
     /// Apply what a script of `ev` did. Returns whether the form has to be laid out again.

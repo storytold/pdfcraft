@@ -693,12 +693,18 @@ pub struct Field {
     /// `<bind match="none">`: the field takes no part in data binding, so no data node fills it
     /// (XFA 3.3 p. 194).
     pub data_unbound: bool,
+    /// Original text for reset when the form packet supplied the current unbound value.
+    pub reset_text: Option<String>,
     /// `<keep intact="contentArea">` or `"pageArea"`: a page break doesn't split the field (XFA 3.3
     /// p. 292). A field's default is `none`.
     pub keep_intact: bool,
 }
 
 impl Field {
+    pub(crate) fn default_plain(&self) -> Option<String> {
+        self.reset_text.clone().or_else(|| self.value.plain())
+    }
+
     /// Whether data can fill the field: a nameless field or one bound with `match="none"` takes
     /// no part in data binding (XFA 3.3 p. 194), so its text is the template's.
     pub(crate) fn binds_data(&self) -> bool {
@@ -706,12 +712,13 @@ impl Field {
     }
 
     /// Whether the page shows this field's data as drawn text rather than in a widget: a bound
-    /// non-interactive text, numeric, date or list field. Other kinds keep the template's
-    /// value: an image field's data is drawn as its picture, and a password's must not be drawn
-    /// in the clear.
+    /// non-interactive text, numeric, date or list field, or an unbound text field holding a
+    /// restored note (a reset writes its default to the data, which the page then shows). Other
+    /// kinds keep the template's value: an image field's data is drawn as its picture, and a
+    /// password's must not be drawn in the clear.
     pub(crate) fn draws_data_as_text(&self) -> bool {
         self.access == Access::NonInteractive
-            && self.binds_data()
+            && (self.binds_data() || self.reset_text.is_some())
             && matches!(self.ui, Ui::TextEdit | Ui::NumericEdit | Ui::DateTimeEdit | Ui::ChoiceList)
     }
 

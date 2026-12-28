@@ -9619,3 +9619,162 @@ fn refreshing_a_value_charges_the_picture_output_to_the_live_form_allowance() {
     assert!(events_only.root.children[0].display_picture.is_none());
     assert_eq!(events_only.events, roomy.events);
 }
+
+#[test]
+fn saved_unbound_notes_reopen_without_changing_the_reset_default() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"<field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Prompt</text></value></field>
+        <field name="clear" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Old</text></value></field>
+        <field name="bound" w="2in" h="20pt"><ui><textEdit/></ui><value><text>Original</text></value></field>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <field name="notes"><value><text>Follow<!-- split --> up</text></value></field>
+        <field name="clear"><value><text/></value></field>
+        <field name="bound"><value><text>Other</text></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let fields = widgets(&form.pages[0]);
+    assert_eq!(fields[0].value.as_deref(), Some("Follow up"));
+    assert_eq!(fields[0].default.as_deref(), Some("Prompt"));
+    assert!(fields[1].value.as_deref().unwrap_or_default().is_empty());
+    assert_eq!(fields[2].value.as_deref(), Some("Original"));
+    let (tpl, _) = parse(&xml).unwrap();
+    let tree = form_tree(&tpl, None, &Overrides::default());
+    let path = "form[0].notes[0]";
+    assert_eq!(node_at(&tree.root, path).unwrap().value, "Follow up");
+    assert_eq!(crate::script::reset_default(&tpl, path).as_deref(), Some("Prompt"));
+    let manual = layout_xml(&xml.replace("auto", "manual")).unwrap();
+    assert_eq!(widgets(&manual.pages[0])[0].value.as_deref(), Some("Prompt"));
+}
+
+fn saved_note_form(access: &str, template_text: &str, saved: &str) -> String {
+    one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(r#"<field name="notes" w="2in" h="20pt" access="{access}"><ui><textEdit/></ui><bind match="none"/><value><text>{template_text}</text></value></field>"#),
+    )
+    .replace(
+        "</xdp:xdp>",
+        &format!(r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form"><field name="notes"><value><text>{saved}</text></value></field></subform></form></xdp:xdp>"#),
+    )
+}
+
+#[test]
+fn restored_notes_follow_a_reset_and_the_same_whitespace_rules() {
+    use crate::data::{DataNode, DataOp};
+    let path = "form[0].notes[0]";
+    for access in ["open", "nonInteractive"] {
+        let xml = saved_note_form(access, "Prompt", "  Follow up  ");
+        let (tpl, _) = parse(&xml).unwrap();
+        let shown = |data: Option<&DataNode>| {
+            let form = crate::layout::layout(&tpl, data).unwrap();
+            let page = &form.pages[0];
+            let widget = widgets(page).first().and_then(|w| w.value.clone());
+            let text: String = page.items.iter().filter_map(|i| if let Item::Text(t) = i { Some(format!("{t:?}")) } else { None }).collect();
+            (widget, text)
+        };
+        let (widget, text) = shown(None);
+        if access == "open" {
+            assert_eq!(widget.as_deref(), Some("Follow up"));
+        } else {
+            assert!(text.contains("Follow up") && !text.contains("Prompt"), "{text}");
+        }
+        assert_eq!(node_at(&form_tree(&tpl, None, &Overrides::default()).root, path).unwrap().value, "Follow up");
+        // A reset to the template's text, and to a blank one, in the data.
+        for reset in ["Prompt", ""] {
+            let mut data = DataNode::default();
+            data.children.push(DataNode { name: "form".into(), ..Default::default() });
+            data.apply(&DataOp::Value { path: crate::som_to_path(path), text: reset.into() });
+            let (widget, text) = shown(Some(&data));
+            if access == "open" {
+                assert_eq!(widget.unwrap_or_default(), reset);
+            } else {
+                assert!(!text.contains("Follow up") && text.contains("Prompt") == !reset.is_empty(), "{reset:?}: {text}");
+            }
+            assert_eq!(node_at(&form_tree(&tpl, Some(&data), &Overrides::default()).root, path).unwrap().value, reset);
+        }
+    }
+}
+
+#[test]
+fn saved_notes_skip_names_a_repeating_subform_shares() {
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        r#"<subform name="row" layout="tb"><occur min="0" max="-1"/><field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Prompt</text></value></field></subform>
+        <subform name="row" layout="tb"><field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>Prompt</text></value></field></subform>"#,
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <subform name="row"><field name="notes"><value><text>First</text></value></field></subform>
+        <subform name="row"><field name="notes"><value><text>Second</text></value></field></subform>
+        </subform></form></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    for w in widgets(&form.pages[0]) {
+        assert_eq!(w.value.as_deref(), Some("Prompt"));
+    }
+}
+
+#[test]
+fn a_blank_op_keeps_its_node_in_the_written_data() {
+    use crate::data::{DataOp, write_data_ops};
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let missing = som_to_path("form[0].page1[0].restored[0]");
+    let qty = som_to_path("form[0].page1[0].qty[0]");
+    // An empty value adds no node to data that exists; a blank does, and clears one that holds text.
+    write_data_ops(&mut doc, &[DataOp::Value { path: qty.clone(), text: "5".into() }], None).unwrap();
+    write_data_ops(&mut doc, &[DataOp::Value { path: missing.clone(), text: String::new() }], None).unwrap();
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&missing), None);
+    let ops = [DataOp::Value { path: qty.clone(), text: "7".into() }, DataOp::Blank { path: missing.clone() }, DataOp::Blank { path: qty.clone() }];
+    write_data_ops(&mut doc, &ops, None).unwrap();
+    let data = crate::data_of(&doc).unwrap();
+    assert_eq!(data.text_at(&missing), Some(""));
+    assert_eq!(data.text_at(&qty), Some(""));
+}
+
+#[test]
+fn a_later_empty_value_keeps_the_node_a_blank_asked_for() {
+    use crate::data::{DataOp, write_data_ops};
+    let mut doc = Document::open(Arc::new(shell(&scripted_template()))).unwrap();
+    render_into(&mut doc).unwrap();
+    let missing = som_to_path("form[0].page1[0].restored[0]");
+    write_data_ops(&mut doc, &[DataOp::Value { path: som_to_path("form[0].page1[0].qty[0]"), text: "5".into() }], None).unwrap();
+    let ops = [DataOp::Blank { path: missing.clone() }, DataOp::Value { path: missing.clone(), text: String::new() }];
+    write_data_ops(&mut doc, &ops, None).unwrap();
+    assert_eq!(crate::data_of(&doc).unwrap().text_at(&missing), Some(""));
+}
+
+#[test]
+fn saved_notes_skip_fields_that_share_a_data_scope_name() {
+    let field = |text: &str| {
+        format!(r#"<field name="notes" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>{text}</text></value></field>"#)
+    };
+    let xml = one_area_form(
+        r#"layout="tb" restoreState="auto""#,
+        &format!(
+            r#"<area name="a">{}</area><area name="b">{}</area><field name="twin" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P3</text></value></field>
+            <field name="twin" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P4</text></value></field>
+            <field name="alone" w="2in" h="20pt"><ui><textEdit/></ui><bind match="none"/><value><text>P5</text></value></field>"#,
+            field("P1"),
+            field("P2")
+        ),
+    )
+    .replace(
+        "</xdp:xdp>",
+        r#"<form xmlns="http://www.xfa.org/schema/xfa-form/2.8/"><subform name="form">
+        <area name="a"><field name="notes"><value><text>N1</text></value></field></area>
+        <area name="b"><field name="notes"><value><text>N2</text></value></field></area>
+        <field name="twin"><value><text>T1</text></value></field>
+        <field name="twin"><value><text>T2</text></value></field>
+        <field name="alone"><value><text>Kept</text></value></field>
+        </subform></form></xdp:xdp>"#,
+    );
+    let form = layout_xml(&xml).unwrap();
+    let shown: Vec<_> = widgets(&form.pages[0]).iter().map(|w| w.value.clone().unwrap_or_default()).collect();
+    assert_eq!(shown, ["P1", "P2", "P3", "P4", "Kept"]);
+}
