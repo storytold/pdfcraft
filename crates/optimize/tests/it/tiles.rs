@@ -140,6 +140,48 @@ fn a_soft_mask_is_cut_into_the_same_tiles() {
     tiles_and_looks_the_same(doc, im, 4, 0);
 }
 
+/// An image and its soft mask whose `/Width` and `/Height` are references are cut into the same tiles
+/// as with them direct.
+#[test]
+fn an_image_whose_size_is_given_by_reference_is_cut_too() {
+    let (w, h) = (2200, 2100);
+    let tiled = |by_reference: bool| {
+        let (mut doc, _) = page_drawing(w, h, "0 0 1 rg 0 0 2200 2100 re f", |doc| {
+            let mut add = |mut d: Dict, samples: &[u8]| {
+                if by_reference {
+                    d.set("Width", Object::Ref(doc.add(Object::Int(i64::from(w)))));
+                    d.set("Height", Object::Ref(doc.add(Object::Int(i64::from(h)))));
+                }
+                doc.add(Object::Stream(Stream::flate(d, samples)))
+            };
+            let mask = add(image_dict(w, h, &[("BitsPerComponent", Object::Int(8))]), &texture(w, h, 1));
+            let rgb = [("ColorSpace", Object::name("DeviceRGB")), ("BitsPerComponent", Object::Int(8)), ("SMask", Object::Ref(mask))];
+            add(image_dict(w, h, &rgb), &texture(w, h, 3))
+        });
+        assert_eq!(tile_large_images(&mut doc), TileReport { tiled: 1, left_whole: 0 }, "by_reference={by_reference}");
+        render(&doc)
+    };
+    assert!(tiled(true) == tiled(false), "the tiled pages differ");
+}
+
+/// So is a fax image, whose decoder needs the size.
+#[test]
+fn a_fax_image_whose_size_is_given_by_reference_is_cut_too() {
+    let g4 = pdfcraft_filters::encode_g4(&texture(W.div_ceil(8), H, 1), W, H).unwrap();
+    let (mut doc, _) = page_drawing(W, H, "", |doc| {
+        let mut parms = Dict::new();
+        parms.set("K", Object::Int(-1));
+        parms.set("Columns", Object::Int(i64::from(W)));
+        let mut d = image_dict(W, H, &[("ColorSpace", Object::name("DeviceGray")), ("BitsPerComponent", Object::Int(1))]);
+        d.set("Width", Object::Ref(doc.add(Object::Int(i64::from(W)))));
+        d.set("Height", Object::Ref(doc.add(Object::Int(i64::from(H)))));
+        d.set("Filter", Object::name("CCITTFaxDecode"));
+        d.set("DecodeParms", Object::Dict(parms));
+        doc.add(Object::Stream(Stream::from_raw(d, g4)))
+    });
+    assert_eq!(tile_large_images(&mut doc), TileReport { tiled: 1, left_whole: 0 });
+}
+
 #[test]
 fn a_stencil_mask_paints_the_fill_colour_through_its_tiles() {
     let bits: Vec<u8> = texture(W.div_ceil(8), H, 1);
@@ -209,6 +251,15 @@ fn images_it_cannot_cut_faithfully_are_left_whole() {
                 let mut d = rgb();
                 d.set("BitsPerComponent", Object::Int(12));
                 doc.add(Object::Stream(Stream::flate(d, &texture(W, H, 3))))
+            }),
+        ),
+        (
+            "more than 80 million pixels, given by reference",
+            Box::new(|doc| {
+                let mut d = image_dict(W, H, &[("ColorSpace", Object::name("DeviceGray")), ("BitsPerComponent", Object::Int(1))]);
+                d.set("Width", Object::Ref(doc.add(Object::Int(10_000))));
+                d.set("Height", Object::Ref(doc.add(Object::Int(8001))));
+                doc.add(Object::Stream(Stream::flate(d, &vec![0; 1250 * 8001])))
             }),
         ),
     ];
