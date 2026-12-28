@@ -301,7 +301,7 @@ pub struct Props {
     pub subject: String,
     pub color: Option<Rgb>,
     pub opacity: f64,
-    /// Border / line width, for shapes, lines, drawings and text boxes.
+    /// Border / line width for shapes, lines, drawings, text boxes and underlines (0 = automatic underline).
     pub width: Option<f64>,
     /// Notes only.
     pub icon: Option<NoteIcon>,
@@ -360,6 +360,7 @@ pub fn props(doc: &Document, page: usize, index: usize) -> Option<Props> {
             appearance::border_width(d)
         }
     });
+    let width = width.or_else(|| (subtype == "Underline").then(|| appearance::underline_width(d).unwrap_or(0.0)));
     Some(Props {
         author: text_value(doc, d, b"T").unwrap_or_default(),
         subject: text_value(doc, d, b"Subj").unwrap_or_default(),

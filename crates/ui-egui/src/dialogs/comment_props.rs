@@ -281,9 +281,12 @@ fn comment_props_dialog<'b>(
         rows.push(PropertyRow::field(opacity_row("fill_opacity", tl!("Fill opacity"), fill)));
     }
     if o.width.is_some() {
-        let min_width = if o.font_size.is_some() { 0.0 } else { 0.5 };
+        let underline = o.subtype == "Underline";
+        let min_width = if underline || o.font_size.is_some() { 0.0 } else { 0.5 };
+        let label = if underline { tl!("Thickness (0 = automatic)") } else { tl!("Thickness") };
+        let default = if underline { 0.0 } else { 1.0 };
         rows.push(PropertyRow::field(
-            Param::new("width", tl!("Thickness"), ParamKind::range(min_width, crate::comments::MAX_LINE_WIDTH, 1.0, SliderScale::Linear))
+            Param::new("width", label, ParamKind::range(min_width, crate::comments::MAX_LINE_WIDTH, default, SliderScale::Linear))
                 .decimals(1)
                 .unit(UnitKind::Points),
         ));

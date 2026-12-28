@@ -284,12 +284,12 @@ impl CommentTool {
 
     /// Whether the line-thickness control applies.
     pub fn has_width(self) -> bool {
-        self.draws() || self.clicks_points() || matches!(self, Self::TextBox | Self::Callout)
+        self.draws() || self.clicks_points() || matches!(self, Self::TextBox | Self::Callout | Self::Underline)
     }
 
-    /// Text comments may have no border while retaining visible text or fill.
+    /// Zero removes a text border or lets each underline follow the text height.
     fn min_width(self) -> f64 {
-        if matches!(self, Self::TextBox | Self::Callout) { 0.0 } else { 0.5 }
+        if matches!(self, Self::TextBox | Self::Callout | Self::Underline) { 0.0 } else { 0.5 }
     }
 
     /// Whether the border-colour control applies to this tool: text boxes and callouts, whose

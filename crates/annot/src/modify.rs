@@ -1462,7 +1462,15 @@ fn style_one(doc: &mut Document, r: ObjRef, change: StyleChange, meta: &Meta) ->
             let o = o.clamp(0.0, 1.0);
             set_part_keys(d, appearance::PartOpacity { line: o, fill: o, text: o });
         }
-        if let Some(w) = width {
+        if let Some(w) = width
+            && subtype == "Underline"
+        {
+            if w > 0.0 {
+                d.set(b"PCUnderlineWidth".to_vec(), Object::Real(w));
+            } else {
+                d.remove(b"PCUnderlineWidth");
+            }
+        } else if let Some(w) = width {
             let old_w = old_width;
             let w = w.max(0.0);
             let mut bs = old_bs.unwrap_or_default();

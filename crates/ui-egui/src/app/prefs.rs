@@ -40,6 +40,12 @@ fn from_name<T: serde::de::DeserializeOwned>(name: &str) -> Option<T> {
     serde_json::from_value(serde_json::Value::String(name.to_string())).ok()
 }
 
+/// Older settings saved a placeholder width for every tool, even underlines.
+/// Only take an underline thickness that the reader could actually choose.
+fn comment_width_key(tool: crate::comments::CommentTool) -> &'static str {
+    if tool == crate::comments::CommentTool::Underline { "underline_width" } else { "width" }
+}
+
 impl PdfCraftApp {
     pub(crate) fn set_selection_footer_percent(&mut self, percent: u8) {
         self.selection_footer_percent = percent.min(100);
@@ -233,7 +239,7 @@ impl PdfCraftApp {
                     "opacity": s.opacity,
                     "fill_opacity": s.fill_opacity,
                     "text_opacity": s.text_opacity,
-                    "width": s.width,
+                    (comment_width_key(t)): s.width,
                     "fill": s.fill,
                     "border_color": s.border_color,
                     "border_shape": s.border_shape.name(),
@@ -624,7 +630,7 @@ impl PdfCraftApp {
                 }
                 // The fill's and text's own opacities, where saved (older settings have none).
                 self.comment_prefs.set_part_opacity(tool, e["fill_opacity"].as_f64(), e["text_opacity"].as_f64());
-                if let Some(w) = e["width"].as_f64() {
+                if let Some(w) = e[comment_width_key(tool)].as_f64() {
                     self.comment_prefs.set_width(tool, w);
                 }
                 // `"fill": null` is a saved "no fill", which clears a tool's default fill; a
