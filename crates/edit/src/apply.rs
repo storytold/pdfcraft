@@ -2,7 +2,7 @@ use pdfcraft_fonts::shaped_text::{is_thai, thai_refusal, thai_width};
 
 use super::marks::{
     Background, Context, HeaderFooter, HeaderFooterMark, MarkKind, MarkText, SETTINGS_KEY, Watermark, add_picture_resource, bates_start, expand,
-    matrix_number, n, picture, read, rgb, shrink_matrix,
+    matrix_number, n, picture, read, rgb, sample_lines, shrink_matrix,
 };
 use super::place::{
     END, Isolation, add_page_resources, add_resources, begin, check, check_on_top, content_list, contents, first_wrapper, free_font_name, insert_at,
@@ -236,7 +236,8 @@ fn add_header_footer_in_place(doc: &mut Document, pages: &[usize], hf: &HeaderFo
     // Lines the standard faces can't draw are drawn in the bundled face (#2013): one copy for
     // the whole run, the one the first page already has when it is updated.
     let first = pages.first().and_then(|&i| all.get(i));
-    let bundled = mark_font::MarkFont::for_lines(doc, first, hf.text.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| t.lines()))?;
+    let lines: Vec<String> = hf.text.iter().filter(|t| !t.trim().is_empty()).flat_map(|t| sample_lines(t)).collect();
+    let bundled = mark_font::MarkFont::for_lines(doc, first, lines.iter().map(String::as_str))?;
     match replacing {
         Replacing::Nothing => {}
         Replacing::OnThosePages => {
@@ -499,10 +500,14 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         let size = if wm.font_size > 0.0 { wm.font_size } else { ((w * w + h * h).sqrt() * 0.5 / widest).clamp(6.0, 300.0) };
         let (s, c) = wm.rotation.to_radians().sin_cos();
         let (cx, cy) = (w / 2.0 + wm.offset[0], h / 2.0 + wm.offset[1]);
+        // As for headers: a name the page doesn't already draw another font by.
+        let fonts = page_fonts(doc, &page);
+        let base = added::Family::Helvetica.base_font(false, false);
+        let resource = free_font_name(doc, &fonts, "PCHelv", base);
         let mut content = begin(MarkKind::Watermark, "Watermark", page.view_matrix(doc)).into_bytes();
         content.extend(
             format!(
-                "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/PCHelv {} Tf\n{}\n",
+                "/PCGS{} gs\n{} {} {} {} {} {} cm\nBT\n/{resource} {} Tf\n{}\n",
                 (opacity * 100.0).round() as i64,
                 n(c),
                 n(s),
@@ -517,23 +522,25 @@ fn add_watermark_in_place(doc: &mut Document, pages: &[usize], wm: &Watermark, r
         );
         let line_h = size * 1.15;
         let total = line_h * (lines.len() as f64 - 1.0);
-        let bundled_name = bundled.as_ref().map(|b| b.name_in(&page_fonts(doc, &page)));
+        let bundled_name = bundled.as_ref().map(|b| b.name_in(&fonts));
         let mut current = None;
         for (li, (line, encoded)) in drawn.iter().enumerate() {
             let tw = encoded.as_ref().map_or_else(|| thai_width(line, size, helvetica_width), |(_, advance)| advance * size);
             let (x, y) = (-tw / 2.0, total / 2.0 - li as f64 * line_h - size * 0.35);
             match (encoded, &bundled_name) {
                 (Some((bytes, _)), Some((name, _))) => {
-                    content.extend(mark_font::show(name, "PCHelv", size, x, y, bytes));
+                    content.extend(mark_font::show(name, &resource, size, x, y, bytes));
                     // `show` selects Helvetica again.
                     current = None;
                 }
-                _ => thai.show(&mut content, line, x, y, size, "PCHelv", |s| helvetica_width(s, size), &mut current),
+                _ => thai.show(&mut content, line, x, y, size, &resource, |s| helvetica_width(s, size), &mut current),
             }
         }
         content.extend_from_slice(b"ET\n");
         content.extend_from_slice(END.as_bytes());
-        add_resources(doc, &page, Some(opacity), None)?;
+        // A name already there is that very font (see `free_font_name`): left as it is.
+        let faces = if fonts.contains(resource.as_bytes()) { Vec::new() } else { vec![(resource.into_bytes(), base)] };
+        add_page_resources(doc, &page, Some(opacity), &faces)?;
         thai.add_to(doc, &page_list(doc)[i])?;
         if let (Some(b), Some((name, true))) = (&bundled, &bundled_name) {
             let page = page_list(doc).get(i).cloned().ok_or(EditError::NoSuchPage(i))?;

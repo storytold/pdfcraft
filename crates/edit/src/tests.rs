@@ -9815,6 +9815,50 @@ fn vietnamese_and_engineering_marks_read_back_as_typed() {
     assert!(!doc.scan_objects().any(|(_, o)| o.as_dict().is_some_and(|d| d.name(b"Subtype") == Some(b"Type0"))));
 }
 
+/// #2013: a line break inside a token goes with the token, so it joins two lines of the template
+/// into one. What is refused is decided on that line: Cyrillic beside a Thai Bates prefix would be
+/// drawn as `?`, and beside a Cyrillic one it is drawn in the bundled face.
+#[test]
+fn a_line_break_inside_a_token_is_checked_as_the_line_it_draws() {
+    let mut doc = fixture();
+    let thai = shrinking("Contract", "Ж <<Bates Number\n#6#1#หน้า#>>");
+    assert_eq!(thai.first_undrawable(), Some('Ж'));
+    assert!(add_header_footer(&mut doc, &[0], &thai, false, &cx()).is_err());
+    assert!(!doc.is_modified(), "nothing is written by a refused run");
+    let cyrillic = shrinking("Contract", "Дело <<Bates Number\n#6#1#Ж-#>>");
+    assert_eq!(cyrillic.first_undrawable(), None);
+    add_header_footer(&mut doc, &[0], &cyrillic, false, &cx()).unwrap();
+    let lines = text::text_lines(&reopen(&doc), 0).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join(" | ");
+    assert!(lines.contains("Дело Ж-000001"), "{lines:?}");
+}
+
+/// #2013: a later page may know the bundled face only as `/PCHelv`, the name a watermark uses for
+/// Helvetica. The watermark takes another name for Helvetica there, so its Cyrillic line and its
+/// Latin line both read back, and what the page draws by `/PCHelv` stays the same font.
+#[test]
+fn a_page_that_names_the_bundled_face_as_helvetica_keeps_it() {
+    let mut doc = fixture();
+    let wm = |text: &str| Watermark { text: text.into(), ..Watermark::default() };
+    add_watermark(&mut doc, &[0], &wm("ЧЕРНОВА"), false).unwrap();
+    let first = page_fonts(&doc, &pdfcraft_model::pages(&doc)[0]);
+    let inter = first.reference(b"PCFull0").unwrap();
+    let page = pdfcraft_model::pages(&doc)[2].clone();
+    let mut fonts = page_fonts(&doc, &page);
+    fonts.set(b"PCHelv".to_vec(), Object::Ref(inter));
+    let mut res = Dict::new();
+    res.set(b"Font".to_vec(), Object::Dict(fonts));
+    doc.update_dict(page.obj, |d| d.set(b"Resources".to_vec(), Object::Dict(res))).unwrap();
+    add_watermark(&mut doc, &[0, 2], &wm("ОБРАЗЕЦ\nDraft"), true).unwrap();
+    let doc = reopen(&doc);
+    for page in [0, 2] {
+        let lines = text::text_lines(&doc, page).unwrap().into_iter().map(|l| l.text).collect::<Vec<_>>().join(" | ");
+        assert!(lines.contains("ОБРАЗЕЦ") && lines.contains("Draft"), "page {page}: {lines:?}");
+    }
+    let fonts = page_fonts(&doc, &pdfcraft_model::pages(&doc)[2]);
+    assert_eq!(fonts.reference(b"PCHelv"), Some(inter), "the page's own font keeps its name");
+    assert!(fonts.contains(b"PCHelv_1"), "Helvetica has another one");
+}
+
 /// #2013: a page that already has the bundled face under an unusual key still gets its Cyrillic
 /// footer. A key with a space (`/PCFull#20Inter`) is reused and written with its escapes, so `Tf`
 /// selects it; a key that isn't UTF-8 is left alone and the face is added under a new name.
