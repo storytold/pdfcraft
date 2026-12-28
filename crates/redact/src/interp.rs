@@ -173,7 +173,8 @@ pub(crate) struct Scope<'a> {
     pub mode: Mode,
     /// Apply: widen the space removed text leaves on its line to whole points (see [`show`]).
     pub whole_point_gaps: bool,
-    /// Apply: the page's crop box, which text moved by a widened gap must not leave.
+    /// Apply: the page's crop box, within the boxes of the forms being walked, which text moved by a
+    /// widened gap must not leave.
     pub page_box: Option<[f64; 4]>,
     /// A widened gap moved text that stays over an edge of `page_box`: the gaps must stay exact.
     pub off_page: bool,
@@ -1555,9 +1556,16 @@ fn xobject(
             let res = own.clone().unwrap_or_else(|| resources.clone());
             let saved_fonts = std::mem::take(&mut scope.fonts);
             let saved_gs_fonts = std::mem::take(&mut scope.gs_fonts);
+            // The form shows nothing outside its box either.
+            let saved_box = scope.page_box;
+            if let (Some(page), Some(bb)) = (scope.page_box.as_mut(), bbox) {
+                let bb = fctm.bbox(bb);
+                *page = [page[0].max(bb[0]), page[1].max(bb[1]), page[2].min(bb[2]), page[3].min(bb[3])];
+            }
             scope.depth += 1;
             let inner = process_from(doc, scope, std::slice::from_ref(&data), &res, Gs { ctm: fctm, ..gs.clone() });
             scope.depth -= 1;
+            scope.page_box = saved_box;
             scope.fonts = saved_fonts;
             scope.gs_fonts = saved_gs_fonts;
             out.residue += inner.residue;

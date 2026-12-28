@@ -1013,6 +1013,35 @@ fn a_widened_gap_moves_no_text_off_the_page() {
     }
 }
 
+/// The content of the form a redaction wrote again: the newest one page 1 lists.
+fn rewritten_form(doc: &Document) -> String {
+    let resources = pdfcraft_model::pages(doc)[0].dict.get(b"Resources").and_then(|r| doc.resolve(r).as_dict().cloned()).unwrap();
+    let forms = doc.resolve(resources.get(b"XObject").unwrap()).as_dict().cloned().unwrap();
+    let newest = forms.iter().filter_map(|(_, form)| form.as_ref()).max_by_key(|r| r.num).unwrap();
+    let Object::Stream(form) = &*doc.get(newest) else { panic!("not a form") };
+    String::from_utf8_lossy(&form.decoded().unwrap()).into_owned()
+}
+
+/// Text that ends at the edge of the form it is in stays inside it too, also in a form drawn larger.
+#[test]
+fn a_widened_gap_moves_no_text_out_of_its_form() {
+    // The text ends 35 units from its start at x 20, so at 55; the exact gap is 10.5 units.
+    for (right, scale, gap) in [(55.2, 1.0, 10.5), (56.0, 1.0, 11.0), (55.1, 1.5, 10.5), (56.0, 1.5, 16.0 / 1.5)] {
+        let mut doc = one_page(
+            format!("{scale} 0 0 {scale} 0 0 cm /Fm1 Do").as_bytes(),
+            "/XObject << /Fm1 7 0 R >>",
+            vec![stream(
+                &format!("/Type /XObject /Subtype /Form /BBox [0 0 {right} 140] /Resources << /Font << /F1 5 0 R >> >>"),
+                b"BT /F1 7 Tf 20 100 Td (NameBob ok) Tj ET",
+            )],
+        );
+        mark(&mut doc, 0, &[[34.5 * scale, 98.0 * scale, 44.0 * scale, 108.0 * scale]], "");
+        assert_eq!(apply(&mut doc, None).unwrap().glyphs, 3);
+        let numbers = tj_numbers(&rewritten_form(&doc));
+        assert!(numbers.iter().any(|n| (n.abs() * 7.0 / 1000.0 - gap).abs() < 1e-3), "a box to x {right}, a gap of {gap}: {numbers:?}");
+    }
+}
+
 /// Two marks close together on one line: widening the first gap would move the text between them
 /// under the second mark, so that apply keeps the exact gaps and still removes both.
 #[test]
