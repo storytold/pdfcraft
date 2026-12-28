@@ -370,6 +370,16 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
             .map(|r| ((r.num as u64) << 16) | r.generation as u64);
     }
 
+    if f.kind == FieldKind::PushButton {
+        let mut fits = f.widgets.iter().map(|w| {
+            doc.get(w.obj)
+                .as_dict()
+                .and_then(|d| d.get(b"MK").map(|v| doc.resolve(v)))
+                .is_some_and(|mk| mk.as_dict().is_some_and(|mk| pdfcraft_forms::appearance::button_fit_bounds(doc, mk)))
+        });
+        s.button_fit_bounds = fits.next().unwrap_or(false);
+        s.fit_bounds_mixed = fits.any(|on| on != s.button_fit_bounds);
+    }
     s.icon_mixed = f.widgets.iter().any(|w| {
         let icon = doc
             .get(w.obj)
@@ -423,6 +433,8 @@ fn changes(
                 border_style: (a.border_style != b.border_style).then(|| a.border_style.clone()),
                 user_name: (a.user_name != b.user_name).then(|| a.user_name.clone()),
                 icon: (a.icon != b.icon || (a.icon_written && b.icon_mixed)).then_some(a.icon),
+                button_fit_bounds: (a.button_fit_bounds != b.button_fit_bounds || a.fit_bounds_mixed != b.fit_bounds_mixed)
+                    .then_some(a.button_fit_bounds),
                 text_color: a.text_color.as_deref().filter(|_| a.text_color != b.text_color).map(<[_]>::to_vec),
                 fill_color: a.fill_color.as_deref().filter(|_| a.fill_color != b.fill_color).map(<[_]>::to_vec),
                 caption: (a.caption != b.caption || (a.caption_written && b.caption_mixed)).then(|| a.caption.clone()).flatten(),
@@ -444,6 +456,7 @@ fn changes(
                 || c.border_style.is_some()
                 || c.user_name.is_some()
                 || c.icon.is_some()
+                || c.button_fit_bounds.is_some()
                 || c.options.is_some()
                 || !c.actions.is_empty())
             .then_some(c)
@@ -1269,6 +1282,7 @@ impl Session {
                 border_style,
                 user_name,
                 icon,
+                button_fit_bounds,
                 text_color,
                 fill_color,
                 caption,
@@ -1285,6 +1299,7 @@ impl Session {
                 || border_style.is_some()
                 || user_name.is_some()
                 || icon.is_some()
+                || button_fit_bounds.is_some()
                 || text_color.is_some()
                 || fill_color.is_some()
                 || caption.is_some()

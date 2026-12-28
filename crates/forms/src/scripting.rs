@@ -58,6 +58,8 @@ pub struct FieldChange {
     pub border_style: Option<String>,
     pub user_name: Option<String>,
     pub icon: Option<Option<u64>>,
+    /// Whether to fit the icon to each push-button widget's entire rectangle.
+    pub button_fit_bounds: Option<bool>,
     /// A combo box's or list box's new items (export value, text), from `setItems`.
     pub options: Option<Vec<(String, String)>>,
     /// JavaScript actions the script installed with `setAction`, by trigger name (`MouseUp`,
@@ -402,7 +404,8 @@ fn apply_one_change(
         doc.update_dict(widget.obj, |d| d.set(b"Rect".to_vec(), Object::Array(rect.into_iter().map(Object::Real).collect())))?;
         crate::author::redraw_field_object(doc, &c.name, f.obj)?;
     }
-    if let Some(icon) = c.icon {
+    if c.icon.is_some() || c.button_fit_bounds.is_some() {
+        let icon = c.icon.flatten();
         if f.kind != FieldKind::PushButton {
             return Err(FormError::Invalid("icons require a push button".into()));
         }
@@ -427,11 +430,19 @@ fn apply_one_change(
                 .and_then(|d| d.get(b"MK").map(|m| doc.resolve(m)))
                 .and_then(|m| m.as_dict().cloned())
                 .unwrap_or_default();
-            match reference {
-                Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
-                None => {
-                    mk.remove(b"I");
+            if c.icon.is_some() {
+                match reference {
+                    Some(r) => mk.set(b"I".to_vec(), Object::Ref(r)),
+                    None => {
+                        mk.remove(b"I");
+                    }
                 }
+            }
+            if let Some(on) = c.button_fit_bounds {
+                // Both /MK and its /IF can be indirect and shared with another button.
+                let mut fit = mk.get(b"IF").and_then(|v| doc.resolve(v).as_dict().cloned()).unwrap_or_default();
+                fit.set(b"FB".to_vec(), Object::Bool(on));
+                mk.set(b"IF".to_vec(), Object::Dict(fit));
             }
             doc.update_dict(widget.obj, |d| d.set(b"MK".to_vec(), Object::Dict(mk)))?;
         }

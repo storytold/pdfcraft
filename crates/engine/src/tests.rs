@@ -16442,6 +16442,7 @@ fn fill_only_documents_refuse_property_changes_from_the_console_and_optimizing()
     // Not only the flags: installing a script or naming a field changes the form as well.
     assert_eq!(s.run_javascript(id, "getField('price').setAction('Calculate', 'app.alert(1)');", None).map(|_| ()), refused);
     assert_eq!(s.run_javascript(id, "getField('price').userName = 'X';", None).map(|_| ()), refused);
+    assert_eq!(s.run_javascript(id, "getField('go').buttonFitBounds = true;", None).map(|_| ()), refused);
     assert!(!s.get(id).unwrap().form.iter().find(|f| f.name == "total").unwrap().read_only(), "nothing changed");
     s.run_javascript(id, "getField('price').value = 3;", None).unwrap();
     assert_eq!(s.get(id).unwrap().form.iter().find(|f| f.name == "price").unwrap().value, ["3"], "values may be filled in");
@@ -19289,4 +19290,44 @@ fn planning_unembed_fonts_on_a_signed_document_is_refused() {
     // The fixture has no font to unembed, so the edit itself stops earlier; it changes nothing.
     assert!(s.apply(id, Edit::UnembedFonts { fonts: None, keep_subset_tag: false }).is_err());
     assert!(!s.get(id).expect("open").dirty);
+}
+
+#[test]
+fn javascript_button_fit_bounds_redraws_mixed_widgets_without_changing_shared_settings() {
+    // Original form generated here. The first widget and another button share /MK and /IF.
+    let bytes = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /AcroForm << /Fields [4 0 R 7 0 R] >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 300 400] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [5 0 R 6 0 R 7 0 R] >>".into(),
+        "<< /FT /Btn /Ff 65536 /T (picture) /Kids [5 0 R 6 0 R] >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 20 80 80] /P 3 0 R /MK 8 0 R >>".into(),
+        "<< /Subtype /Widget /Parent 4 0 R /Rect [20 100 80 160] /P 3 0 R /MK << /I 10 0 R /TP 1 >> >>".into(),
+        "<< /Subtype /Widget /FT /Btn /Ff 65536 /T (other) /Rect [20 200 80 260] /P 3 0 R /MK 8 0 R >>".into(),
+        "<< /IF 9 0 R /I 10 0 R /TP 1 >>".into(),
+        "<< /FB true /SW /A >>".into(),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 10 10] /Length 15 >>\nstream\n0 0 10 10 re f\nendstream".into(),
+    ]);
+    let mut s = Session::new();
+    let id = s.open("buttons.pdf", None, Arc::new(bytes), None).unwrap();
+    // Assign the first widget's current value. The second still needs the change.
+    let set = "var f = getField('picture'); f.buttonFitBounds = f.buttonFitBounds; f.buttonFitBounds";
+    assert_eq!(s.run_javascript(id, set, None).unwrap().result.as_deref(), Some("true"));
+    let full = pdfcraft_cos::Document::open(s.save_bytes(id).unwrap()).unwrap();
+    let icon_scale = |doc: &pdfcraft_cos::Document, n| {
+        let ops = normal_appearance(doc, n);
+        ops.split_once(" cm /Icon Do").unwrap().0.split_whitespace().rev().nth(5).unwrap().parse::<f64>().unwrap()
+    };
+    assert_eq!(icon_scale(&full, 5), icon_scale(&full, 6));
+    let out = s.run_javascript(id, "getField('picture').buttonFitBounds = false", None).unwrap();
+    assert_eq!(out.error, None);
+    let saved = s.save_bytes(id).unwrap();
+    let inset = pdfcraft_cos::Document::open(saved.clone()).unwrap();
+    for n in [5, 6] {
+        assert!(icon_scale(&inset, n) < icon_scale(&full, n));
+    }
+    let read = "[getField('picture').buttonFitBounds, getField('other').buttonFitBounds].join(',')";
+    s.undo(id).unwrap();
+    assert_eq!(s.run_javascript(id, read, None).unwrap().result.as_deref(), Some("true,true"));
+    let reopened = s.open("saved.pdf", None, saved, None).unwrap();
+    assert_eq!(s.run_javascript(reopened, read, None).unwrap().result.as_deref(), Some("false,true"));
 }
