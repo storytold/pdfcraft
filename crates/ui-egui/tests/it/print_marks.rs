@@ -159,6 +159,88 @@ const WITH_ACTION: &[u8] = b"%PDF-1.7\n\
     7 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 14400 14400] >> endobj\n\
     trailer << /Root 1 0 R /Size 8 >>\n";
 
+/// A form whose Will Print action writes "ran" in its `log` field and then runs `script`. Its one page the
+/// marks fit has a second page named `Extra` of `side` pt square: a hidden template, or shown after it.
+fn with_template(script: &str, side: u32, hidden: bool) -> Vec<u8> {
+    let (names, kids, count, kind) = if hidden { ("Templates", "3 0 R", 1, "/Template") } else { ("Pages", "3 0 R 7 0 R", 2, "/Page /Parent 2 0 R") };
+    format!(
+        "%PDF-1.7\n\
+        1 0 obj << /Type /Catalog /Pages 2 0 R /Names << /{names} << /Names [(Extra) 7 0 R] >> >> /AA << /WP 6 0 R >> \
+        /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >> endobj\n\
+        2 0 obj << /Type /Pages /Kids [{kids}] /Count {count} >> endobj\n\
+        3 0 obj << /Type /Page /Parent 2 0 R /MediaBox [0 0 612 792] /Annots [4 0 R] >> endobj\n\
+        4 0 obj << /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >> endobj\n\
+        5 0 obj << /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >> endobj\n\
+        6 0 obj << /S /JavaScript /JS (getField\\('log'\\).value = 'ran'; {script}) >> endobj\n\
+        7 0 obj << /Type {kind} /MediaBox [0 0 {side} {side}] >> endobj\n\
+        trailer << /Root 1 0 R /Size 8 >>\n"
+    )
+    .into_bytes()
+}
+
+const HIDE_EXTRA: &str = "getTemplate\\('Extra'\\).hidden = true;";
+
+/// The Print dialog open on `pdf`, with marks on.
+fn marks_on(pdf: Vec<u8>) -> crate::print::Rig {
+    let mut h = harness();
+    h.state_mut().open_bytes(&egui::Context::default(), "action.pdf", None, pdf).unwrap();
+    h.open();
+    h.settle();
+    h.set("marks", json!(true));
+    h
+}
+
+fn pages(h: &crate::print::Rig) -> usize {
+    let (_, id) = h.state().active_ids().expect("a document");
+    h.state().session.get(id).unwrap().info.pages.len()
+}
+
+/// The marks fit when the print starts; the action then adds a page they can't fit. The refusal says the action
+/// ran, and what it changed stays.
+#[test]
+fn a_page_the_will_print_action_adds_is_checked_for_marks_too() {
+    let mut h = marks_on(with_template("getTemplate\\('Extra'\\).spawn\\(0, true, false\\);", 14_400, true));
+    let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("the added page has no room for marks");
+    assert!(refused.contains("print action has already run"), "{refused}");
+    assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 2), "the action's changes stay");
+}
+
+/// A page the action would hide still stops the print first: what an action does isn't known until it runs.
+#[test]
+fn a_page_the_will_print_action_would_hide_still_stops_the_print() {
+    let mut h = marks_on(with_template(HIDE_EXTRA, 14_400, false));
+    let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("the second page has no room for marks");
+    assert!(!refused.contains("print action"), "{refused}");
+    assert_eq!((log(&h).as_str(), pages(&h)), ("", 2), "the action did not run");
+    // The action does hide the page once it runs.
+    h.set("marks", json!(false));
+    let _ = h.state_mut().print_now(&egui::Context::default());
+    assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 1));
+}
+
+/// A page range that names a page the action hid is refused after it ran, and says so.
+#[test]
+fn a_range_the_will_print_action_made_invalid_says_the_action_ran() {
+    let mut h = marks_on(with_template(HIDE_EXTRA, 612, false));
+    h.state_mut().print_draft.which = PrintWhich::Range;
+    h.state_mut().print_draft.range = "2".into();
+    let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("page 2 is gone");
+    assert!(refused.contains("print action has already run"), "{refused}");
+    assert_eq!((log(&h).as_str(), pages(&h)), ("ran", 1));
+}
+
+/// With JavaScript off no action runs, and a refusal names none.
+#[test]
+fn a_refusal_names_no_action_when_javascript_is_off() {
+    let mut h = marks_on(with_template(HIDE_EXTRA, 612, false));
+    h.state_mut().session.set_javascript(false);
+    h.state_mut().print_draft.which = PrintWhich::Range;
+    h.state_mut().print_draft.range = "9".into();
+    let refused = h.state_mut().print_now(&egui::Context::default()).expect_err("there is no page 9");
+    assert!(!refused.contains("print action"), "{refused}");
+    assert_eq!((log(&h).as_str(), pages(&h)), ("", 2));
+}
+
 /// What the `log` field holds.
 fn log(h: &crate::print::Rig) -> String {
     let (_, id) = h.state().active_ids().expect("a document");

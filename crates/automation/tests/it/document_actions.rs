@@ -150,3 +150,28 @@ fn marks_that_cannot_fit_fail_before_will_print() {
     assert_eq!(log(&mut a, doc), "print;");
     let _ = std::fs::remove_dir_all(dir);
 }
+
+/// The Will Print action adds a page the marks can't fit: the refusal says the action ran, and no file is written.
+#[test]
+fn marks_that_do_not_fit_a_page_will_print_adds_say_it_ran() {
+    let pdf = pdf_of(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /Templates << /Names [(Extra) 7 0 R] >> >> /AA << /WP 6 0 R >> /AcroForm << /Fields [4 0 R] /DA (/Helv 0 Tf 0 g) /DR << /Font << /Helv 5 0 R >> >> >> >>".into(),
+        "<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 200 300] >>".into(),
+        "<< /Type /Page /Parent 2 0 R /Annots [4 0 R] >>".into(),
+        "<< /Type /Annot /Subtype /Widget /FT /Tx /T (log) /V () /Rect [20 250 180 270] /P 3 0 R /F 4 >>".into(),
+        "<< /Type /Font /Subtype /Type1 /BaseFont /Helvetica /Encoding /WinAnsiEncoding >>".into(),
+        "<< /S /JavaScript /JS (getField\\('log'\\).value = 'ran'; getTemplate\\('Extra'\\).spawn\\(0, true, false\\);) >>".into(),
+        "<< /Type /Template /MediaBox [0 0 14400 14400] >>".into(),
+    ]);
+    let dir = std::env::temp_dir().join(format!("pdfcraft-marks-added-page-{}", std::process::id()));
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join("form.pdf"), pdf).unwrap();
+    let mut a = Automation::new().with_root(&dir).unwrap().with_clock(|| 1_700_000_000);
+    let doc = tool(&mut a, "doc_open", json!({ "path": "form.pdf" }))["doc"].as_u64().unwrap();
+    let refused = a.call("doc_print", &json!({ "doc": doc, "marks": ["trim"], "path": "marked.pdf" }));
+    let said = format!("{:?}", refused.expect_err("the added page has no room for marks"));
+    assert!(said.contains("print action has already run"), "{said}");
+    assert_eq!(log(&mut a, doc), "ran", "what the action changed stays");
+    assert!(!dir.join("marked.pdf").exists());
+    let _ = std::fs::remove_dir_all(dir);
+}

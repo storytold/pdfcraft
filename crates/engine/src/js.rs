@@ -1169,12 +1169,22 @@ impl Session {
     /// lose the user's work. Requests are limited to what an unasked script may make. With
     /// JavaScript off, on an XFA form, or with no such action, nothing runs.
     pub fn run_document_actions(&mut self, id: DocId, event: DocumentScriptEvent) -> JsOutput {
-        if self.js_off {
-            return JsOutput::default();
-        }
-        let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return JsOutput::default() };
-        let scripts = doc.editor.as_ref().map(|e| pdfcraft_forms::document_action_scripts(&e.cos, event.trigger())).unwrap_or_default();
+        let scripts = self.document_scripts(id, event);
         self.run_actions(id, event, &scripts)
+    }
+
+    /// Whether [`Self::run_document_actions`] has anything to run for `event`: false with
+    /// JavaScript off, on an XFA form, or with no such action.
+    pub fn has_document_actions(&self, id: DocId, event: DocumentScriptEvent) -> bool {
+        !self.document_scripts(id, event).is_empty()
+    }
+
+    fn document_scripts(&self, id: DocId, event: DocumentScriptEvent) -> Vec<String> {
+        if self.js_off {
+            return Vec::new();
+        }
+        let doc = self.get(id).filter(|d| d.info.xfa.is_none());
+        doc.and_then(|d| d.editor.as_ref()).map(|e| pdfcraft_forms::document_action_scripts(&e.cos, event.trigger())).unwrap_or_default()
     }
 
     fn run_actions(&mut self, id: DocId, event: DocumentScriptEvent, scripts: &[String]) -> JsOutput {

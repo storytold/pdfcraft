@@ -484,13 +484,10 @@ impl Automation {
             _ => return Err(bad("pass either path (save the print-ready PDF) or printer (a name from printers, or \"default\")")),
         };
         // The document's Will Print actions run first: what they change is printed (#269).
-        let scripts = if self.doc(a)?.allows_printing() {
-            self.session.run_document_actions(id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint)
-        } else {
-            Default::default()
-        };
-        // Marks were checked before the action ran; this is the check on the pages it left.
-        let ran = marks.is_some() && allows;
+        let will_print = pdfcraft_engine::js::DocumentScriptEvent::WillPrint;
+        let ran = allows && self.session.has_document_actions(id, will_print);
+        let scripts = if allows { self.session.run_document_actions(id, will_print) } else { Default::default() };
+        // Marks were checked before the action ran; this checks them on the pages it left.
         let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| {
             let after = if ran { " The document's own print action has already run, and what it changed stays." } else { "" };
             failed(format!("{e}{after}"))

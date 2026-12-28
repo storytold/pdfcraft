@@ -550,15 +550,18 @@ impl PdfCraftApp {
         }
     }
 
-    /// Run the document's Will Print action, if it may be printed: what it changes is printed. Whether it ran.
-    fn run_will_print(&mut self, ctx: &egui::Context, id: DocId) -> bool {
+    /// Run the document's Will Print action, if it may be printed: what it changes is printed. Whether there was one to run.
+    fn run_will_print(&mut self, ctx: &egui::Context, id: crate::DocId) -> bool {
         if !self.session.get(id).is_some_and(|d| d.allows_printing()) {
             return false;
         }
+        let event = pdfcraft_engine::js::DocumentScriptEvent::WillPrint;
+        // Asked first: the action can change the document it is read from.
+        let has_action = self.session.has_document_actions(id, event);
         let before = self.session.get(id).map(|d| d.edit_generation());
-        self.run_document_actions(ctx, id, pdfcraft_engine::js::DocumentScriptEvent::WillPrint);
+        self.run_document_actions(ctx, id, event);
         self.refresh_label_crops(id, before);
-        true
+        has_action
     }
 
     /// Print (or save) with the dialog's settings. `Err` is the reason the held OK shows. Save as
@@ -585,16 +588,16 @@ impl PdfCraftApp {
         if self.page_count(id) != pages {
             return Err(tl!("The text being typed changed the number of pages. Check the preview, then print again.").to_string());
         }
-        // Marks that can't fit stop the print here, with nothing changed. The check is made again on the pages
-        // as the Will Print action leaves them ([`Self::print_after_action`]), and refuses there too: the action can't be undone.
+        // Marks that can't fit stop the print here, before the action runs. They are checked again on the pages it
+        // leaves: it can add one from a template that is too big.
         self.check_marks_before_print(id)?;
         let action_ran = self.run_will_print(ctx, id);
-        self.print_after_action(id, action_ran)
+        // What the action changed stays, so a refusal after it says that it ran.
+        self.print_after_action(id).map_err(|reason| marks::refused_after_action(reason, action_ran))
     }
 
-    /// The rest of [`Self::print_now`], on the document as the Will Print action (`action_ran`) left it.
-    /// A refusal here says so when marks were asked for: the action's changes stay.
-    fn print_after_action(&mut self, id: DocId, action_ran: bool) -> Result<PrintStart, String> {
+    /// The rest of [`Self::print_now`], on the document as the Will Print action left it.
+    fn print_after_action(&mut self, id: crate::DocId) -> Result<PrintStart, String> {
         let Some(doc) = self.session.get(id) else { return Err(tl!("There is no document to print.").to_string()) };
         let labels: Vec<String> = doc.info.pages.iter().map(|p| p.label.clone()).collect();
         let (name, count) = (doc.name.clone(), doc.info.pages.len());
@@ -604,10 +607,7 @@ impl PdfCraftApp {
         let marks = self.dialog_marks(id);
         // The sheets run the way the marked pages do: the marks can turn a page landscape.
         let sizes = self.marked_pages(id, &settings.pages).map_or(page_sizes, |m| m.iter().map(|p| p.size).collect());
-        let bytes = self
-            .session
-            .print_pdf_marked(id, &settings, marks.as_ref())
-            .map_err(|e| marks::refused_after_action(e.to_string(), action_ran && marks.is_some()))?;
+        let bytes = self.session.print_pdf_marked(id, &settings, marks.as_ref()).map_err(|e| e.to_string())?;
         let to_printer = self.print_draft.printer.is_some();
         let sent = match self.print_draft.printer.clone() {
             #[cfg(target_arch = "wasm32")]
