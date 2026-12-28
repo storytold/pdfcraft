@@ -1986,6 +1986,22 @@ fn added_text_does_not_reuse_a_helvetica_that_differs() {
 }
 
 #[test]
+fn repeated_added_stream_is_selected_and_moved_as_one_item() {
+    let mut doc = fixture();
+    let page = pdfcraft_model::pages(&doc)[2].obj;
+    let text = AddedText { text: "Added".into(), rect: [72.0, 500.0, 300.0, 550.0], ..Default::default() };
+    add_content(&mut doc, 2, &Content::Text(text)).unwrap();
+    let obj = list_added(&doc)[0].obj;
+    doc.update_dict(page, |d| d.set(b"Contents".to_vec(), Object::Array(vec![Object::Ref(obj); 2]))).unwrap();
+    let before = editable_objects(&doc, 2).unwrap();
+    assert_eq!(before.len(), 1);
+    move_objects(&mut doc, 2, &[before[0].target], [10., 0.]).unwrap();
+    let after = editable_objects(&doc, 2).unwrap();
+    assert_eq!(after.len(), 1);
+    assert_eq!(after[0].rect[0], before[0].rect[0] + 10.);
+}
+
+#[test]
 fn added_text_reuses_an_indirect_matching_font() {
     let entries = [("Type", "Font"), ("Subtype", "Type1"), ("BaseFont", "Helvetica"), ("Encoding", "WinAnsiEncoding")];
     reuses_indirect_font(entries);

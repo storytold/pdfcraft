@@ -160,6 +160,7 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
     let ops = pieces.parse().ops;
     let owned: BTreeSet<_> = added.iter().map(|a| a.obj).collect();
     let mut geometry = BTreeMap::new();
+    let mut placements = BTreeMap::new();
     let mut first = BTreeMap::new();
     let mut matrix = Matrix::IDENTITY;
     let mut stack = Vec::new();
@@ -206,10 +207,28 @@ fn added_geometry(doc: &Document, page: usize) -> Result<(Pieces, Vec<AddedGeome
                 {
                     return Err(EditError::Invalid("an added item has invalid geometry".into()));
                 }
-                geometry.insert(
-                    stream,
-                    AddedGeometry { rect: origin.then(&outside).bbox(local_rect), local_rect, origin, outside, current, stream, op: index, params },
-                );
+                // scan_markers lists a repeated reference on a page once.
+                // A single edit can represent its placements only when the
+                // enclosing graphics state puts them at the same location.
+                if let Some(previous) = placements.insert(object, outside.0) {
+                    if previous != outside.0 {
+                        return Err(EditError::Invalid("an added item has different placements on the same page".into()));
+                    }
+                } else {
+                    geometry.insert(
+                        stream,
+                        AddedGeometry {
+                            rect: origin.then(&outside).bbox(local_rect),
+                            local_rect,
+                            origin,
+                            outside,
+                            current,
+                            stream,
+                            op: index,
+                            params,
+                        },
+                    );
+                }
             }
         }
         match op.op.as_slice() {
@@ -279,7 +298,18 @@ fn translate_added(doc: &mut Document, page: usize, indexes: &[usize], offset: [
         })
         .collect::<Result<Vec<_>, EditError>>()?;
     let data = pieces.splice(edits);
-    let contents = crate::text::rewritten_contents(doc, &streams, data)?;
+    let mut contents = crate::text::rewritten_contents(doc, &streams, data)?;
+    // A rewritten occurrence is a fresh stream. Point its aliases at the
+    // same replacement so moving one item cannot create a second item.
+    if let Object::Array(entries) = &mut contents {
+        let moved: BTreeMap<_, _> =
+            parameters.iter().filter_map(|(i, _)| Some((streams.get(*i)?.entry.as_ref()?, entries.get(*i)?.clone()))).collect();
+        for (stream, entry) in streams.iter().zip(entries) {
+            if let Some(replacement) = stream.entry.as_ref().and_then(|r| moved.get(&r)) {
+                *entry = replacement.clone();
+            }
+        }
+    }
     let refs = match &contents {
         Object::Array(a) => a.clone(),
         one => vec![one.clone()],

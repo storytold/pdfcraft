@@ -381,7 +381,14 @@ pub fn add_content(doc: &mut Document, page: usize, c: &Content) -> Result<usize
     // A truncated list could otherwise return an older item's index.
     let mut working = doc.clone();
     let obj = write(&mut working, page, c, None)?;
-    let index = list_added(&working)
+    let scan = scan_markers(&working);
+    // A new stream on an early page must not hide a later item. Refuse
+    // the staged edit if the complete inventory no longer fits.
+    if scan.truncated {
+        return Err(EditError::Invalid("the added content would exceed the scan limit".into()));
+    }
+    let index = scan
+        .added
         .iter()
         .filter(|a| a.page == page)
         .position(|a| a.obj == obj)
