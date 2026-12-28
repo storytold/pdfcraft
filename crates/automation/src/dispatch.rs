@@ -374,11 +374,18 @@ impl Automation {
                 let (bytes, report, check) = self.session.optimized_candidate(id, &quality.settings(), &[]).map_err(failed)?;
                 // As in the app, only check copies that would be written (#490).
                 let written = bytes.len() < before;
+                let mut zone_lost = None;
                 if written {
                     check.check(&bytes, pdfcraft_engine::CopyOf::Reduce).map_err(failed)?;
                     write_atomic(&path, &bytes)?;
+                    // The reduced copy carries the document's Mark-of-the-Web, as a saved copy does (#7887).
+                    zone_lost = self.mark_copy(id, &path);
                 }
-                json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": report.merged, "images_refused": report.optimize.images_refused })
+                let mut out = json!({ "path": path.to_string_lossy(), "written": written, "bytes_before": before, "bytes_after": bytes.len(), "merged_objects": report.merged, "images_refused": report.optimize.images_refused });
+                if let Some(warning) = zone_lost {
+                    out["warnings"] = json!([warning]);
+                }
+                out
             }
             "doc_optimize" => self.doc_optimize(&a)?,
             "doc_initial_view" => self.doc_initial_view(&a)?,

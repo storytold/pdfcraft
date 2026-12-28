@@ -429,6 +429,93 @@ fn invalid_save_bytes_never_reach_publication_or_mark_saved() {
     std::fs::remove_dir_all(dir).unwrap();
 }
 
+/// #7887: a copy of a document from the internet, saved under another name with doc_save or
+/// signed to one with sign_document, gets the same zone; a local document's copy gets none. The
+/// zone is read when doc_open opens the file, so a copy made after the file was deleted still
+/// carries it. A save in place is left to craft's atomic writer, which will keep the zone there
+/// once storytold/craft-libs#4854 lands; that half is tested there, not here.
+#[cfg(windows)]
+#[test]
+fn doc_save_keeps_the_documents_zone() {
+    use pdfcraft_platform::zone::read_zone;
+    let dir = staging_dir("zone");
+    let mut a = Automation::new().with_root(&dir).unwrap();
+    let root = dir.canonicalize().unwrap();
+    let zone = "[ZoneTransfer]\r\nZoneId=3\r\nHostUrl=https://example.test/x.pdf\r\n";
+    let mail = root.join("from mail.pdf");
+    let download = |a: &mut Automation| {
+        std::fs::write(&mail, numbered_pages(2)).unwrap();
+        std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+        json(a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap()
+    };
+    let id = download(&mut a);
+    json(&mut a, "page_rotate", json!({"doc": id, "pages": [1], "degrees": 90}));
+    let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "copy.pdf"}));
+    assert_eq!(read_zone(&root.join("copy.pdf")).as_deref(), Some(zone.as_bytes()), "a copy carries the zone");
+    assert!(saved.get("warnings").is_none(), "{saved}");
+    // A copy whose zone can't be written (here the writer left no file to hold the stream, as a
+    // volume without streams refuses it) is still saved, and the result says the zone is lost.
+    let args = json!({"doc": id, "path": "no zone.pdf"});
+    let saved = a.doc_save_with(&Args(&args), |_, _| Ok(())).unwrap();
+    assert!(saved["warnings"].to_string().contains("zone"), "{saved}");
+    // The zone is the one the file had when it opened: deleting the file meanwhile doesn't take
+    // it from the copy.
+    let id = download(&mut a);
+    std::fs::remove_file(&mail).unwrap();
+    let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "after delete.pdf"}));
+    assert_eq!(read_zone(&root.join("after delete.pdf")).as_deref(), Some(zone.as_bytes()), "the zone read at open is kept: {saved}");
+    // A signed copy carries it as a saved one does.
+    let id = download(&mut a);
+    json(&mut a, "sign_id_create", json!({"name": "Ada Lovelace", "key": "p256", "password": "zone-fixture-12", "path": "ada.p12"}));
+    let signed = json(&mut a, "sign_document", json!({"doc": id, "id": "ada.p12", "password": "zone-fixture-12", "out": "signed.pdf"}));
+    assert_eq!(read_zone(&root.join("signed.pdf")).as_deref(), Some(zone.as_bytes()), "a signed copy carries the zone: {signed}");
+    assert!(signed.get("warnings").is_none(), "{signed}");
+    // A zone that exists but can't be read when the file opens (another handle holds it without
+    // sharing) is not taken for a local document. It is read again when the copy is made: once
+    // the handle has gone, the copy gets the file's own zone; while it is still held, the copy
+    // gets the Internet zone and the result says the document's own couldn't be copied.
+    {
+        use std::os::windows::fs::OpenOptionsExt;
+        let hold = || std::fs::OpenOptions::new().read(true).share_mode(0).open(format!("{}:Zone.Identifier", mail.display())).unwrap();
+        std::fs::write(&mail, numbered_pages(2)).unwrap();
+        std::fs::write(format!("{}:Zone.Identifier", mail.display()), zone).unwrap();
+        let held = hold();
+        let id = json(&mut a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap();
+        drop(held);
+        let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "read later.pdf"}));
+        assert_eq!(read_zone(&root.join("read later.pdf")).as_deref(), Some(zone.as_bytes()), "the zone is read again for the copy: {saved}");
+        assert!(saved.get("warnings").is_none(), "{saved}");
+        let held = hold();
+        let id = json(&mut a, "doc_open", json!({"path": "from mail.pdf"}))["doc"].as_u64().unwrap();
+        let saved = json(&mut a, "doc_save", json!({"doc": id, "path": "unread zone.pdf"}));
+        assert_eq!(read_zone(&root.join("unread zone.pdf")).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "{saved}");
+        assert!(saved["warnings"].to_string().contains("could not be read"), "{saved}");
+        // The document is now that copy, whose Internet zone is a stand-in: a later copy still
+        // reads the file it opened from, and says the zone is still unknown.
+        let again = json(&mut a, "doc_save", json!({"doc": id, "path": "unread again.pdf"}));
+        drop(held);
+        assert_eq!(read_zone(&root.join("unread again.pdf")).as_deref(), Some(pdfcraft_platform::zone::INTERNET_ZONE.as_bytes()), "{again}");
+        assert!(again["warnings"].to_string().contains("could not be read"), "the stand-in was taken for the document's zone: {again}");
+    }
+    let local = root.join("local.pdf");
+    std::fs::write(&local, numbered_pages(1)).unwrap();
+    let id = json(&mut a, "doc_open", json!({"path": "local.pdf"}))["doc"].as_u64().unwrap();
+    json(&mut a, "doc_save", json!({"doc": id, "path": "local copy.pdf"}));
+    assert_eq!(read_zone(&root.join("local copy.pdf")), None, "a local document's copy stays local");
+    // The zone is read like any other input, by doc_open under the root: a document whose file is
+    // outside the root passes on nothing from there.
+    let outside_dir = staging_dir("zone-outside");
+    let outside = outside_dir.canonicalize().unwrap().join("outside.pdf");
+    std::fs::write(&outside, numbered_pages(1)).unwrap();
+    std::fs::write(format!("{}:Zone.Identifier", outside.display()), zone).unwrap();
+    let id = a.session.open("outside.pdf", Some(outside.to_string_lossy().into_owned()), Arc::new(numbered_pages(1)), None).unwrap();
+    json(&mut a, "doc_save", json!({"doc": id.0, "path": "outside copy.pdf"}));
+    assert!(root.join("outside copy.pdf").exists());
+    assert_eq!(read_zone(&root.join("outside copy.pdf")), None, "no zone is read outside the root");
+    std::fs::remove_dir_all(outside_dir).unwrap();
+    std::fs::remove_dir_all(dir).unwrap();
+}
+
 #[test]
 fn doc_rename_moves_the_file_and_refuses_with_reasons() {
     let dir = staging_dir("rename");
