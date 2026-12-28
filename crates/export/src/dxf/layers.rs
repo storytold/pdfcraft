@@ -6,11 +6,14 @@
 //! optional content is ignored and everything shows (ISO 32000-2 8.11.4.2). The `/AS` auto
 //! states a viewer applies for the View event are not applied: a group they switch off is drawn.
 //!
-//! One [`Layers`] serves a whole export. Answers for a reference are cached, and all the work
-//! on entries and expression nodes of a page shares one budget, so a hostile file cannot make
-//! each use of an `/OC` cost the whole of it again. Past the budget an entry is unreadable.
+//! One [`Layers`] serves a whole export. Answers for a reference are cached. Direct values are
+//! borrowed, not copied, and all the work on entries, group arrays and expression nodes of an
+//! export, direct or not, shares one budget, so a hostile file cannot make each use of an `/OC`
+//! cost the whole of it again. Past the budget, an entry not judged yet is unreadable.
 
 use std::collections::{HashMap, HashSet};
+use std::ops::Deref;
+use std::sync::Arc;
 
 use pdfcraft_cos::{Dict, Document, ObjRef, Object};
 
@@ -52,9 +55,33 @@ pub(crate) struct Layers {
     work: usize,
 }
 
+/// An object seen through at most one reference: a direct value is borrowed, never copied.
+pub(super) enum Seen<'a> {
+    Direct(&'a Object),
+    Shared(Arc<Object>),
+}
+
+impl Deref for Seen<'_> {
+    type Target = Object;
+    fn deref(&self) -> &Object {
+        match self {
+            Self::Direct(o) => o,
+            Self::Shared(o) => o,
+        }
+    }
+}
+
+/// `o` itself when it is a direct value, what it names when it is a reference.
+pub(super) fn see<'a>(doc: &Document, o: &'a Object) -> Seen<'a> {
+    match o {
+        Object::Ref(_) => Seen::Shared(doc.resolve(o)),
+        _ => Seen::Direct(o),
+    }
+}
+
 /// The name under `key`, read through a reference.
 pub(super) fn name(doc: &Document, d: &Dict, key: &[u8]) -> Option<Vec<u8>> {
-    d.get(key).and_then(|o| doc.resolve(o).as_name().map(<[u8]>::to_vec))
+    d.get(key).and_then(|o| see(doc, o).as_name().map(<[u8]>::to_vec))
 }
 
 impl Layers {
@@ -110,6 +137,9 @@ impl Layers {
                 return *v;
             }
         }
+        if self.work == 0 {
+            return Verdict::UNREADABLE;
+        }
         let verdict = self.evaluate(doc, oc);
         if let Some(r) = key {
             self.cache.insert(r, verdict);
@@ -121,7 +151,7 @@ impl Layers {
         if !self.spend(1) {
             return Verdict::UNREADABLE;
         }
-        let d = doc.resolve(oc);
+        let d = see(doc, oc);
         let d = match &*d {
             Object::Null => return Verdict::SHOWN,
             Object::Dict(d) => d,
@@ -133,7 +163,7 @@ impl Layers {
             _ => return Verdict::UNREADABLE,
         }
         let mut unreadable = false;
-        if let Some(ve) = d.get(b"VE").filter(|v| !matches!(&*doc.resolve(v), Object::Null)) {
+        if let Some(ve) = d.get(b"VE").filter(|v| !matches!(&*see(doc, v), Object::Null)) {
             let mut nodes = MAX_VE_NODES;
             match self.expression(doc, ve, 0, &mut nodes) {
                 Some(visible) => return Verdict { hidden: !visible, unreadable: false },
@@ -185,9 +215,9 @@ impl Layers {
     fn members(&mut self, doc: &Document, d: &Dict) -> Option<Vec<ObjRef>> {
         let Some(o) = d.get(b"OCGs") else { return Some(Vec::new()) };
         let named = |r: &Object| r.as_ref().filter(|_| doc.resolve(r).as_dict().is_some());
-        match &*doc.resolve(o) {
+        match &*see(doc, o) {
             Object::Array(a) => {
-                if a.len() > MAX_GROUPS || !self.spend(a.len()) {
+                if !self.spend(a.len()) || a.len() > MAX_GROUPS {
                     return None;
                 }
                 Some(a.iter().filter_map(named).collect())
@@ -197,16 +227,17 @@ impl Layers {
     }
 
     /// A visibility expression: an array of `/And` or `/Or` with one or more operands, or
-    /// `/Not` with exactly one, each operand a nested array or a reference to a group that
-    /// `/OCProperties` lists and that exists. `None` when it is malformed, nests deeper than
-    /// [`MAX_VE_DEPTH`], has more than [`MAX_VE_NODES`] nodes or is past the budget.
+    /// `/Not` with exactly one, each operand a nested array written in place or a reference to a
+    /// group that `/OCProperties` lists and that exists; an operand that is a reference to a
+    /// nested array is malformed, as it is to the page renderer. `None` when it is malformed,
+    /// nests deeper than [`MAX_VE_DEPTH`], has more than [`MAX_VE_NODES`] nodes or is past the budget.
     fn expression(&mut self, doc: &Document, expr: &Object, depth: usize, nodes: &mut usize) -> Option<bool> {
         if depth > MAX_VE_DEPTH || !self.node(nodes) {
             return None;
         }
-        let resolved = doc.resolve(expr);
+        let resolved = see(doc, expr);
         let [op, rest @ ..] = resolved.as_array()?.as_slice() else { return None };
-        let op = doc.resolve(op).as_name().map(<[u8]>::to_vec)?;
+        let op = see(doc, op).as_name().map(<[u8]>::to_vec)?;
         let (mut all, mut any) = (true, false);
         for operand in rest {
             if !self.node(nodes) {

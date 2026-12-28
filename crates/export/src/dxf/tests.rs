@@ -1117,3 +1117,121 @@ fn subpaths_are_held_at_their_exact_length_and_the_sizes_are_as_documented() {
         assert_eq!(sp.segs.capacity(), sp.segs.len(), "{sp:?}");
     }
 }
+
+/// A page whose `/Properties` hold `props` written in place, drawing `content`; group 5 is off.
+fn direct_properties(props: &str, content: &str) -> DxfOutcome {
+    let pdf = Pdf::new()
+        .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>")
+        .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+        .obj(format!("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /Properties << {props} >> >> >>"))
+        .stream("", content)
+        .obj(LAYER);
+    dxf(&Document::open(Arc::new(pdf.build())).unwrap(), 0, &R2000).unwrap().1
+}
+
+/// A direct value is borrowed, never copied, so reading it costs nothing beyond what the budget
+/// charges for.
+#[test]
+fn a_direct_value_is_borrowed_not_copied() {
+    use pdfcraft_cos::Object;
+
+    use super::layers::{Seen, see};
+    let doc = page("", "", &[]);
+    let direct = Object::Array(vec![Object::Null; 4]);
+    let seen = see(&doc, &direct);
+    assert!(matches!(seen, Seen::Direct(_)) && std::ptr::eq(&*seen, &direct));
+}
+
+/// A membership dictionary written in place is charged for every use, group array and
+/// expression nodes alike, since nothing caches it: the budget (1,000,000) lets twelve uses of
+/// an 80,000-group array through, and 333 of an expression of 3,001 nodes.
+#[test]
+fn a_direct_membership_dictionary_is_charged_on_every_use() {
+    let groups = "5 0 R ".repeat(80_000);
+    let props = format!("/D << /Type /OCMD /OCGs [{groups}] >>");
+    let o = direct_properties(&props, &"/OC /D BDC 0 0 5 5 re S EMC ".repeat(100));
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (12, 88));
+    let operands = "5 0 R ".repeat(3000);
+    let props = format!("/D << /Type /OCMD /VE [/Or {operands}] >>");
+    let o = direct_properties(&props, &"/OC /D BDC 0 0 5 5 re S EMC ".repeat(400));
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (333, 67));
+}
+
+/// A group array past its cap still costs what it holds, so a hostile page cannot go on asking
+/// for free: once the budget is spent a direct entry that would be cheap is not judged either.
+#[test]
+fn an_oversize_direct_group_array_spends_before_it_is_refused() {
+    let groups = "5 0 R ".repeat(100_001);
+    let props = format!("/Big << /Type /OCMD /OCGs [{groups}] >> /Small << /Type /OCMD /OCGs [5 0 R] >>");
+    let content = format!("{}/OC /Small BDC 0 0 5 5 re S EMC", "/OC /Big BDC EMC ".repeat(11));
+    let o = direct_properties(&props, &content);
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (0, 12));
+}
+
+/// A `BDC` `/OC` whose property list is not a name found in `/Properties` cannot be judged: it
+/// is drawn and counted.
+#[test]
+fn an_oc_property_list_that_cannot_be_found_is_counted() {
+    let draw = |content: &str| direct_properties("/L 5 0 R", content);
+    let o = draw("/OC /Missing BDC 0 0 5 5 re S EMC /OC << /Type /OCMD /OCGs [5 0 R] >> BDC 20 0 5 5 re S EMC");
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (0, 2));
+    // A name that is there, and other tags, are as before.
+    let o = draw("/OC /L BDC 0 0 5 5 re S EMC /Span /Missing BDC 20 0 5 5 re S EMC");
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (1, 0));
+}
+
+/// An image in a layer that is off is left out and counted as hidden, not as an image.
+#[test]
+fn an_image_in_an_off_layer_is_hidden_not_counted() {
+    let image = "<< /Type /XObject /Subtype /Image /Width 1 /Height 1 /ColorSpace /DeviceGray /BitsPerComponent 8 /OC 5 0 R /Length 1 >>\nstream\n\x00\nendstream";
+    let doc = Document::open(Arc::new(
+        Pdf::new()
+            .obj("<< /Type /Catalog /Pages 2 0 R /OCProperties << /OCGs [5 0 R] /D << /OFF [5 0 R] >> >> >>")
+            .obj("<< /Type /Pages /Kids [3 0 R] /Count 1 /MediaBox [0 0 612 792] >>")
+            .obj("<< /Type /Page /Parent 2 0 R /Contents 4 0 R /Resources << /XObject << /I 6 0 R >> >> >>")
+            .stream("", "/I Do")
+            .obj(LAYER)
+            .obj(image)
+            .build(),
+    ))
+    .unwrap();
+    let o = dxf(&doc, 0, &R2000).unwrap().1;
+    assert_eq!((o.skipped_hidden, o.skipped_images), (1, 0));
+}
+
+/// A pattern colour set before a form reaches the forms it draws, however deep, until one sets
+/// a plain colour.
+#[test]
+fn a_pattern_colour_reaches_forms_drawn_by_forms() {
+    let inner = form("0 0 5 5 re f", "");
+    let outer = |body: &str| form(body, "/Resources << /XObject << /G 6 0 R >> >>");
+    let count = |outer_body: &str| {
+        let outer = outer(outer_body);
+        dxf(&page("/Pattern cs /P1 scn /F Do", "", &[&outer, &inner]), 0, &R2000).unwrap().1.skipped_patterns
+    };
+    assert_eq!(count("/G Do"), 1);
+    assert_eq!(count("0 g /G Do"), 0);
+}
+
+/// A `Q` with nothing to restore returns to the state its stream started in: the matrix a form
+/// was drawn under, not the page's.
+#[test]
+fn an_unmatched_q_restores_the_start_of_its_own_stream() {
+    let (file, _) = export("1 0 0 1 10 0 cm Q 0 0 m 5 0 l S", &POINTS);
+    assert_eq!(edges(&file), vec![([0.0, 0.0], [5.0, 0.0])]);
+    let f = form("Q 0 0 m 5 0 l S", "");
+    let (file, _) = dxf(&page("1 0 0 1 100 0 cm /F Do", "", &[&f]), 0, &POINTS).unwrap();
+    assert_eq!(edges(&file), vec![([100.0, 0.0], [105.0, 0.0])]);
+}
+
+/// A nested expression given by reference is malformed, as it is to the page renderer: the
+/// expression is counted and replaced by the groups and policy.
+#[test]
+fn a_nested_expression_given_by_reference_is_malformed() {
+    let marked = form("0 0 5 5 re S", "/OC 7 0 R");
+    let ocmd = "<< /Type /OCMD /OCGs [5 0 R] /VE [/Not 9 0 R] >>";
+    let listed = "<< /OCGs [5 0 R 8 0 R] /D << /OFF [5 0 R] >> >>";
+    let doc = layered("/F Do", listed, &[LAYER, &marked, ocmd, LAYER, "[/Or 8 0 R]"]);
+    let o = dxf(&doc, 0, &R2000).unwrap().1;
+    assert_eq!((o.skipped_hidden, o.unreadable_visibility), (1, 1));
+}

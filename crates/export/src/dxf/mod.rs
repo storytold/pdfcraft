@@ -35,12 +35,14 @@ pub use craft_dxf::model::write::Format as DxfVersion;
 pub const MAX_DXF_SEGMENTS: usize = 1_000_000;
 
 /// Most points one export writes: polyline vertices (chords included), centres and control
-/// points, with one more for each entity. The cost is mostly per entity: at the pinned DXF
-/// library an entity is 640 bytes as it is found and 792 as the model, of which the two lists
-/// are alive together while one is built from the other, then about 40 bytes and a short string
-/// for each of its tags, then the text. The worst case, entities of two points, is about 900
-/// bytes a point, so the peak at the cap is under 1 GB, on top of the path above. These figures
-/// come from the type sizes, not from a measurement.
+/// points, with one more for each entity. The cost is mostly per entity, so the peak depends on
+/// the drawing and the format. Measured at the cap, as peak working set of a test build on
+/// Windows with the path above included: 500,000 arcs 1,318 MiB (R13, R2000, R2018), 333,300
+/// two-point lines 930 MiB (R2000, R14, R2018), 1,206 MiB (R12) and 1,988 MiB (R13, which
+/// writes the most per entity). So the peak at the cap is not under 1 GiB: a cap that held R13
+/// under it would be about 450,000 points, which refuses a page of about 150,000 separate
+/// lines, and a page that dense is a realistic CAD drawing, so the cap stays and a caller that
+/// has less memory lowers it in [`DxfLimits`].
 pub const MAX_DXF_POINTS: usize = 1_000_000;
 
 /// What one export may read and write.
@@ -147,8 +149,10 @@ pub struct DxfOutcome {
     /// `skipped_hidden`.
     pub skipped_annotations: usize,
     /// Optional-content entries (`/OC`) that were malformed or past a cap or the work budget of
-    /// the export, and visibility expressions (`/VE`) that were. An entry is taken as shown; a
-    /// malformed expression is replaced by its `/OCGs` and `/P`. Each use counts once.
+    /// the export, visibility expressions (`/VE`) that were, and `BDC` `/OC` property lists that
+    /// are not a name found in `/Properties` (a missing name, or an inline dictionary). An entry
+    /// is taken as shown; a malformed expression is replaced by its `/OCGs` and `/P`. Each use
+    /// counts once.
     pub unreadable_visibility: usize,
     /// Content streams that could not be decoded, and those damaged partway (read as far as
     /// they decode).

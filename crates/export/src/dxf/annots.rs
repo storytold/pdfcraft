@@ -2,7 +2,7 @@
 
 use pdfcraft_cos::{Dict, Document, Object};
 
-use super::layers::{Layers, name};
+use super::layers::{Layers, name, see};
 
 /// Most annotations read from a page's `/Annots`.
 const MAX_ANNOTS: usize = 100_000;
@@ -56,14 +56,14 @@ pub(crate) struct Annots {
 /// Whether the annotation has an appearance for its current state: `/AP` `/N` is a stream, or a
 /// dictionary of states with a stream under the annotation's `/AS`.
 fn has_appearance(doc: &Document, d: &Dict) -> bool {
-    let ap = d.get(b"AP").map(|a| doc.resolve(a));
+    let ap = d.get(b"AP").map(|a| see(doc, a));
     let Some(ap) = ap.as_ref().and_then(|a| a.as_dict()) else { return false };
-    let normal = ap.get(b"N").map(|n| doc.resolve(n));
+    let normal = ap.get(b"N").map(|n| see(doc, n));
     match normal.as_deref() {
         Some(Object::Stream(_)) => true,
         Some(Object::Dict(states)) => {
             let state = name(doc, d, b"AS");
-            state.and_then(|s| states.get(&s)).is_some_and(|s| matches!(&*doc.resolve(s), Object::Stream(_)))
+            state.and_then(|s| states.get(&s)).is_some_and(|s| matches!(&*see(doc, s), Object::Stream(_)))
         }
         _ => false,
     }
@@ -71,18 +71,18 @@ fn has_appearance(doc: &Document, d: &Dict) -> bool {
 
 /// A reply: `/IRT` names the annotation it answers and `/RT` is not Group.
 fn is_reply(doc: &Document, d: &Dict) -> bool {
-    d.get(b"IRT").is_some_and(|r| !matches!(&*doc.resolve(r), Object::Null)) && name(doc, d, b"RT").as_deref() != Some(b"Group".as_slice())
+    d.get(b"IRT").is_some_and(|r| !matches!(&*see(doc, r), Object::Null)) && name(doc, d, b"RT").as_deref() != Some(b"Group".as_slice())
 }
 
 pub(crate) fn count(doc: &Document, page: &Dict, layers: &mut Layers) -> Annots {
     let mut found = Annots::default();
-    let list = page.get(b"Annots").map(|a| doc.resolve(a));
+    let list = page.get(b"Annots").map(|a| see(doc, a));
     let Some(list) = list.as_ref().and_then(|a| a.as_array()) else { return found };
     found.truncated = list.len() > MAX_ANNOTS;
     for entry in list.iter().take(MAX_ANNOTS) {
-        let resolved = doc.resolve(entry);
+        let resolved = see(doc, entry);
         let Some(d) = resolved.as_dict() else { continue };
-        let flags = d.get(b"F").map(|f| doc.resolve(f)).and_then(|f| f.as_f64()).map_or(0, |f| f as i64);
+        let flags = d.get(b"F").map(|f| see(doc, f)).and_then(|f| f.as_f64()).map_or(0, |f| f as i64);
         let subtype = name(doc, d, b"Subtype");
         let standard = subtype.as_deref().is_some_and(|s| STANDARD.contains(&s));
         if subtype.as_deref() == Some(b"Popup".as_slice())

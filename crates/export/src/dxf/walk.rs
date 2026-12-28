@@ -10,7 +10,7 @@ use pdfcraft_content::{Matrix, Op, ops};
 use pdfcraft_cos::{DecodeBudget, Dict, Document, ObjRef, Object};
 
 use super::fit::{Pt, Seg, Subpath};
-use super::layers::Layers;
+use super::layers::{Layers, see};
 
 /// Deepest form-within-form a walk enters.
 const MAX_DEPTH: usize = 32;
@@ -41,7 +41,8 @@ pub(crate) struct Walked {
     pub(crate) patterns: usize,
     /// Annotations that would show, set by the caller (see `annots`).
     pub(crate) annotations: usize,
-    /// `/OC` entries and visibility expressions that were malformed or past a cap, taken as shown.
+    /// `/OC` entries, visibility expressions and `BDC` property lists that were malformed, not
+    /// found or past a cap, taken as shown.
     pub(crate) unreadable_visibility: usize,
 }
 
@@ -214,12 +215,16 @@ impl Walker<'_> {
         st.hidden += usize::from(off);
     }
 
-    /// Whether the property list of a `BDC` (a name in `/Properties`) is a layer that is off.
+    /// Whether the property list of a `BDC` (a name in `/Properties`) is a layer that is off. A
+    /// property list that is not a name found there cannot be judged: it is counted and drawn.
     fn property_off(&mut self, op: &Op, resources: &Dict) -> bool {
-        let Some(name) = op.name_back(0) else { return false };
-        let props = resources.get(b"Properties").map(|o| self.doc.resolve(o));
-        let Some(oc) = props.as_ref().and_then(|p| p.as_dict()).and_then(|d| d.get(name)).cloned() else { return false };
-        self.hides(&oc)
+        let props = resources.get(b"Properties").map(|o| see(self.doc, o));
+        let oc = op.name_back(0).and_then(|name| props.as_ref()?.as_dict()?.get(name));
+        let Some(oc) = oc else {
+            self.out.unreadable_visibility = self.out.unreadable_visibility.saturating_add(1);
+            return false;
+        };
+        self.hides(oc)
     }
 
     /// Whether the `/OC` entry `oc` switches its content off; one that cannot be read is
@@ -259,7 +264,7 @@ impl Walker<'_> {
 
     /// `Do`: an image is counted, a form is drawn under its matrix and resources.
     fn xobject(&mut self, name: &[u8], resources: &Dict, m: Matrix, depth: usize) {
-        let Some(xobjects) = resources.get(b"XObject").map(|o| self.doc.resolve(o)) else { return };
+        let Some(xobjects) = resources.get(b"XObject").map(|o| see(self.doc, o)) else { return };
         let Some(o) = xobjects.as_dict().and_then(|d| d.get(name)).cloned() else { return };
         let r = o.as_ref();
         let form = self.doc.resolve(&o);
