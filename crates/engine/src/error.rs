@@ -15,6 +15,17 @@ pub enum SourceProblem {
     Unreadable(String),
 }
 
+/// Which tool made a copy that [`EditError::UnusableCopy`] refuses, to name it in the message.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, thiserror::Error)]
+pub enum CopyOf {
+    /// Optimize PDF (the PDF Optimizer, `doc_optimize`, a batch optimize step).
+    #[error("optimized copy")]
+    Optimize,
+    /// Reduce File Size.
+    #[error("reduced copy")]
+    Reduce,
+}
+
 #[derive(Debug, thiserror::Error, PartialEq)]
 pub enum EditError {
     #[error("no such document")]
@@ -63,6 +74,10 @@ pub enum EditError {
     Sign(String),
     #[error("{0}")]
     Optimize(String),
+    /// A copy that Optimize PDF or Reduce File Size made would not open again, so it was not
+    /// written.
+    #[error("the {0} could not be reopened, so nothing was written: {1}")]
+    UnusableCopy(CopyOf, String),
     #[error("cancelled")]
     Cancelled,
     #[error("{0} isn't possible in a signed document: it would rewrite the file and invalidate the signatures")]
@@ -76,5 +91,14 @@ pub enum EditError {
 impl From<pdfcraft_sign::SignError> for EditError {
     fn from(e: pdfcraft_sign::SignError) -> Self {
         EditError::Sign(e.to_string())
+    }
+}
+
+impl EditError {
+    /// A field's validate action refused the value it was given (ISO 32000-2 Table 199 `/V`).
+    /// The document is unchanged and the field keeps its value; an interface drops the typing
+    /// rather than holding the user in the field.
+    pub fn is_rejected_value(&self) -> bool {
+        matches!(self, EditError::Form(pdfcraft_forms::FormError::Rejected(_)))
     }
 }
