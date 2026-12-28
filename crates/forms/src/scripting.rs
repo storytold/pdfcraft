@@ -577,20 +577,36 @@ pub fn apply_script_changes_each(
 /// Document-level JavaScripts (the catalog's `/Names /JavaScript` tree), in name order: they
 /// define the functions field scripts call.
 pub fn document_scripts(doc: &Document) -> Vec<String> {
-    document_scripts_named(doc).into_iter().map(|(_, js)| js).collect()
+    // Sort whole chains by name, never the individual scripts within one
+    // chain. A shared successor runs once for each name that reaches it.
+    let mut budget = ChainBudget::new();
+    named_actions(doc, |action| {
+        if budget.actions == 0 || budget.bytes == 0 {
+            return None;
+        }
+        let scripts = walk_chain(doc, Some(action.clone()), &mut budget, true);
+        (!scripts.is_empty()).then_some(scripts)
+    })
+    .into_iter()
+    .flat_map(|(_, chain)| chain)
+    .collect()
 }
 
 /// Most `/Kids` entries the document JavaScript name tree walk reads in all.
 const MAX_QUEUED_KIDS: usize = 1 << 20;
 
-/// [`document_scripts`] with their names.
+/// Only named roots are editable. A /Next action has no name of its own.
 pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
+    let mut scripts = crate::script_budget();
+    named_actions(doc, |action| crate::script(doc, action, &mut scripts))
+}
+
+fn named_actions<T: Ord>(doc: &Document, mut read: impl FnMut(&Object) -> Option<T>) -> Vec<(String, T)> {
     let Some(root) = doc.root() else { return Vec::new() };
     let cat = doc.get(root);
     let Some(names) = cat.as_dict().and_then(|c| c.get(b"Names")).map(|n| doc.resolve(n)) else { return Vec::new() };
     let Some(tree) = names.as_dict().and_then(|n| n.get(b"JavaScript")).cloned() else { return Vec::new() };
-    let mut out: Vec<(String, String)> = Vec::new();
-    let mut scripts = crate::script_budget();
+    let mut out = Vec::new();
     // Kids are indirect references (ISO 32000-2 §7.9.6), queued unresolved, each the first time
     // it is listed: a node listed many times, or among its own kids, must not multiply the work,
     // and the stack holds only references (a direct object there would be copied whole, once
@@ -632,7 +648,7 @@ pub fn document_scripts_named(doc: &Document) -> Vec<(String, String)> {
                         Object::String(s) => s.to_text(),
                         _ => continue,
                     };
-                    if let Some(js) = crate::script(doc, v, &mut scripts) {
+                    if let Some(js) = read(v) {
                         out.push((key, js));
                     }
                 }
@@ -682,16 +698,34 @@ pub fn document_action_scripts(doc: &Document, trigger: DocumentTrigger) -> Vec<
 /// types are skipped; their `/Next` chains are still followed. Bounded: each object is read
 /// once and at most [`MAX_CHAINED_ACTIONS`] actions are visited.
 pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<String> {
-    let mut budget = crate::script_budget();
+    walk_chain(doc, first, &mut ChainBudget::new(), false)
+}
+
+// Named roots can share a chain or a large literal /JS string. Bound
+// their combined work as well as stream decoding and each individual walk.
+struct ChainBudget {
+    decode: crate::DecodeBudget,
+    bytes: usize,
+    actions: usize,
+}
+
+impl ChainBudget {
+    fn new() -> Self {
+        Self { decode: crate::script_budget(), bytes: crate::read::MAX_SCRIPT_BYTES, actions: 1 << 20 }
+    }
+}
+
+fn walk_chain(doc: &Document, first: Option<Object>, budget: &mut ChainBudget, named: bool) -> Vec<String> {
     let mut seen: HashSet<u32> = HashSet::new();
     let mut pending: Vec<Object> = first.into_iter().collect();
     let mut visited = 0usize;
     let mut out = Vec::new();
     while let Some(raw) = pending.pop() {
         visited += 1;
-        if visited > MAX_CHAINED_ACTIONS {
+        if visited > MAX_CHAINED_ACTIONS || budget.actions == 0 || budget.bytes == 0 {
             break;
         }
+        budget.actions -= 1;
         if let Some(r) = raw.as_ref()
             && !seen.insert(r.num)
         {
@@ -704,9 +738,16 @@ pub(crate) fn chained_scripts(doc: &Document, first: Option<Object>) -> Vec<Stri
             continue;
         }
         let Some(d) = action.as_dict() else { continue };
-        if d.name(b"S") == Some(b"JavaScript".as_slice())
-            && let Some(js) = crate::script(doc, &raw, &mut budget)
+        // Some named roots omit /S but have /JS, as accepted by the editor.
+        let implicit = named && visited == 1 && !d.contains(b"S");
+        if (implicit || d.name(b"S") == Some(b"JavaScript".as_slice()))
+            && let Some(js) = crate::script(doc, &raw, &mut budget.decode)
         {
+            if js.len() > budget.bytes {
+                budget.bytes = 0;
+                break;
+            }
+            budget.bytes -= js.len();
             out.push(js);
         }
         if let Some(next) = d.get(b"Next") {

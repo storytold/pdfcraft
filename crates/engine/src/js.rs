@@ -1141,7 +1141,8 @@ impl Session {
             return;
         }
         let Some(doc) = self.get(id).filter(|d| d.info.xfa.is_none()) else { return };
-        let has_document_scripts = !doc.document_scripts().is_empty();
+        // An action can start with a non-script and have JavaScript only in /Next.
+        let has_document_scripts = doc.editor.as_ref().is_some_and(|e| !pdfcraft_forms::document_scripts(&e.cos).is_empty());
         let opens =
             doc.editor.as_ref().map(|e| pdfcraft_forms::document_action_scripts(&e.cos, pdfcraft_forms::DocumentTrigger::Open)).unwrap_or_default();
         if !has_document_scripts && opens.is_empty() {

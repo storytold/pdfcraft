@@ -5002,6 +5002,21 @@ fn auto_text_size_fits_single_and_multiline_text() {
 }
 
 #[test]
+fn named_scripts_keep_chain_order_without_listing_children_as_editable_scripts() {
+    let doc = document(&[
+        "<< /Type /Catalog /Pages 2 0 R /Names << /JavaScript 3 0 R >> >>".into(),
+        "<< /Type /Pages /Kids [] /Count 0 >>".into(),
+        "<< /Names [(second) 7 0 R (first) 4 0 R] >>".into(),
+        "<< /S /JavaScript /JS (start) /Next [5 0 R 6 0 R] >>".into(),
+        "<< /S /Named /N /FirstPage /Next << /S /JavaScript /JS (middle) /Next 4 0 R >> >>".into(),
+        "<< /S /JavaScript /JS (end) >>".into(),
+        "<< /S /JavaScript /JS (another) /Next 6 0 R >>".into(),
+    ]);
+    assert_eq!(document_scripts(&doc), ["start", "middle", "end", "another", "end"]);
+    assert_eq!(document_scripts_named(&doc), [("first".into(), "start".into()), ("second".into(), "another".into())]);
+}
+
+#[test]
 fn document_scripts_read_each_name_tree_node_once() {
     // The root lists itself and the leaf twice each.
     let doc = document(&[
