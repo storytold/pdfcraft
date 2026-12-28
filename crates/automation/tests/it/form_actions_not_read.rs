@@ -125,5 +125,12 @@ fn writing_back_listed_actions_keeps_an_action_of_another_type() {
     let reread = tool(&mut a, "form_actions", json!({ "doc": saved, "field": "btn" }));
     assert_eq!(trigger(&reread, "mouse_up")["other"], "Launch", "the Launch action is kept");
     assert_eq!(trigger(&reread, "mouse_enter")["url"], "https://example.com/", "the new trigger is written");
+    // The reader names the action's type alone, so its file is looked up in the saved widget.
+    let bytes = std::fs::read(dir.join("out.pdf")).unwrap();
+    let file = pdfcraft_cos::Document::open(std::sync::Arc::new(bytes)).unwrap();
+    let widget = file.get(pdfcraft_cos::ObjRef::new(4, 0));
+    let action = widget.as_dict().and_then(|d| d.get(b"A")).map(|a| file.resolve(a));
+    let target = action.as_ref().and_then(|a| a.as_dict()?.get(b"F")?.as_string().map(pdfcraft_cos::PdfString::to_text));
+    assert_eq!(target.as_deref(), Some("notes.txt"), "the Launch action keeps its file");
     std::fs::remove_dir_all(&dir).ok();
 }

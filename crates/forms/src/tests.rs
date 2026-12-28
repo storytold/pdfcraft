@@ -5514,13 +5514,19 @@ fn a_property_edit_keeps_the_look_of_a_value_that_was_not_read() {
 fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     let n = 70;
     let js = format!("AFNumber_Format(2, 0, 0, 0, \"$\", true); //{}", "x".repeat(1 << 20));
-    let shared = ["<< /S /JavaScript /JS 3 0 R >>".to_string(), raw_stream(&js)];
+    let shared = [
+        "<< /S /JavaScript /JS 3 0 R >>".to_string(),
+        raw_stream(&js),
+        "<< /Type /XObject /Subtype /Form /BBox [0 0 0 0] /Length 5 >>\nstream\nBT ET\nendstream".to_string(),
+    ];
     // The last field but one is a widget with no appearance of its own, and the one before names
-    // states but has no `/AS` to pick one, so nothing it names is drawn. Fields start at object 4,
-    // and the last one's appearance is object 4 + n + 1.
+    // states but has no `/AS` to pick one, so nothing it names is drawn. The one before that names
+    // object 4, whose box has no area to place on the page. Fields start at object 5, and the last
+    // one's appearance is object 5 + n + 1.
     let widget = |i: usize, ap| match i {
         _ if i == n - 2 => BARE_WIDGET.to_string(),
-        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 5),
+        _ if i == n - 3 => format!("{BARE_WIDGET} /AP << /N << /On {} 0 R >> >>", n + 6),
+        _ if i == n - 4 => format!("{BARE_WIDGET} /AP << /N 4 0 R >>"),
         _ => widget_with(ap),
     };
     let (mut doc, refs) =
@@ -5541,6 +5547,9 @@ fn a_property_edit_keeps_the_look_of_a_value_whose_format_was_not_read() {
     assert!(normal_appearance(&reopen(&doc), refs[n - 2]).is_some(), "a widget with no appearance gets one");
     set_props(&mut doc, &format!("f{}", n - 3), &tooltip).unwrap();
     assert!(normal_appearance(&reopen(&doc), refs[n - 3]).is_some(), "a widget whose states draw nothing gets an appearance");
+    set_props(&mut doc, &format!("f{}", n - 4), &tooltip).unwrap();
+    let placed = normal_appearance(&reopen(&doc), refs[n - 4]);
+    assert!(placed.is_some_and(|ap| ap != ObjRef::new(4, 0)), "a widget whose appearance has no area to place gets one that does");
 }
 
 /// Writing back a field's actions with one of them changed leaves an action whose script the

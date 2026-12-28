@@ -343,13 +343,41 @@ pub fn redraw_fields(doc: &mut Document, mut keep: impl FnMut(&Document, &Field)
     Ok(())
 }
 
-/// Whether widget `w` has a normal appearance (`/AP /N`) to draw for its state, as display and
-/// flattening find one ([`crate::appearances::shows_stream`]).
+/// Whether widget `w` has a normal appearance (`/AP /N`) for its state that display and flattening
+/// can place on the page: a stream ([`crate::appearances::shows_stream`]) whose `/BBox` has an area
+/// once its `/Matrix` is applied. A stream without one shows nothing, and flattening would take
+/// the widget away with nothing drawn for its value.
 fn has_normal_appearance(doc: &Document, w: &Widget) -> bool {
     let widget = doc.get(w.obj);
     let normal =
         widget.as_dict().and_then(|d| d.get(b"AP")).and_then(|ap| doc.resolve(ap).as_dict().and_then(|ap| ap.get(b"N").map(|n| doc.resolve(n))));
-    crate::appearances::shows_stream(doc, normal.as_deref(), w.state.as_deref())
+    let state = w.state.as_deref();
+    if !crate::appearances::shows_stream(doc, normal.as_deref(), state) {
+        return false;
+    }
+    match normal.as_deref() {
+        Some(Object::Dict(states)) => {
+            state.and_then(|s| states.get(&crate::name_bytes(s))).is_some_and(|a| doc.resolve(a).as_dict().is_some_and(|form| has_area(doc, form)))
+        }
+        form => form.and_then(Object::as_dict).is_some_and(|form| has_area(doc, form)),
+    }
+}
+
+/// Whether the box of the form XObject `form` covers an area of the annotation's space (ISO
+/// 32000-2 §12.5.5, Algorithm 8.1, which scales that box to the annotation's rectangle).
+fn has_area(doc: &Document, form: &Dict) -> bool {
+    let nums = |key: &[u8]| -> Option<Vec<f64>> {
+        let o = doc.resolve(form.get(key)?);
+        o.as_array()?.iter().map(|x| doc.resolve(x).as_f64()).collect()
+    };
+    let Some(&[x0, y0, x1, y1]) = nums(b"BBox").as_deref() else { return false };
+    let (a, b, c, d) = match nums(b"Matrix").as_deref() {
+        Some(&[a, b, c, d, _, _]) => (a, b, c, d),
+        _ => (1.0, 0.0, 0.0, 1.0),
+    };
+    let (w, h) = ((x1 - x0).abs(), (y1 - y0).abs());
+    let (across, up) = (a.abs() * w + c.abs() * h, b.abs() * w + d.abs() * h);
+    across >= 1e-9 && up >= 1e-9
 }
 
 /// [`redraw_widgets`] for the field `f`, as `fields(doc)` read it.
@@ -364,8 +392,8 @@ fn redraw_widgets_of(doc: &mut Document, f: &Field, only: Option<usize>) -> Resu
             // A value the reading didn't reach would be drawn as none: the widget keeps what the
             // file gives it, its appearance or none, which other viewers then draw from `/V`. A
             // Format or Keystroke script it didn't reach would show the value unformatted: a widget
-            // with an appearance keeps it, and one with none is drawn from the value read, so it
-            // shows something.
+            // with an appearance keeps it, and one with none, or none that can be placed, is drawn
+            // from the value read, so it shows something.
             FieldKind::Text | FieldKind::Combo | FieldKind::List if f.unread.value || (f.unread.format && has_normal_appearance(doc, w)) => {
                 continue;
             }
