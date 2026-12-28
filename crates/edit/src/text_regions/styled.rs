@@ -36,9 +36,21 @@ struct FontResolver<'a> {
 }
 
 impl FontResolver<'_> {
+    fn complete_program(&mut self, name: &str, text: &str) -> Option<std::sync::Arc<Vec<u8>>> {
+        self.programs
+            .entry(name.to_owned())
+            .or_insert_with(|| source_program(self.doc, self.fonts, name).map(std::sync::Arc::new))
+            .clone()
+            .filter(|bytes| pdfcraft_fonts::embedding::covers(bytes, text))
+    }
+
     fn encodable_font(&mut self, source: &TextLine, text: &str, requested: Option<&str>) -> Result<Option<String>, EditError> {
         if let Some(resource) = requested {
-            if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text)) {
+            // A contextual glyph is drawn from the shaped run's own mapping, so the
+            // selected PDF encoding need not have an independent code for its mark.
+            if !self.metrics.get(resource).is_some_and(|metrics| source_encodes(metrics, text))
+                && !(pdfcraft_fonts::source_shaping::required(text) && self.complete_program(resource, text).is_some())
+            {
                 return Err(EditError::Invalid(format!(
                     "the selected font resource {resource} cannot show U+{:04X}",
                     text.chars().next().map_or(0, u32::from)
@@ -60,13 +72,7 @@ impl FontResolver<'_> {
         {
             return self.embed_face(face.name(), face.bytes, face.family, "the full source font could not be loaded").map(Some);
         }
-        let Some(bytes) = self
-            .programs
-            .entry(source.font.clone())
-            .or_insert_with(|| source_program(self.doc, self.fonts, &source.font).map(std::sync::Arc::new))
-            .clone()
-            .filter(|bytes| pdfcraft_fonts::embedding::covers(bytes, text))
-        else {
+        let Some(bytes) = self.complete_program(&source.font, text) else {
             return Ok(None);
         };
         let key = format!("source {}", source.font);
