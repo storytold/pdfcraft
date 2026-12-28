@@ -6,7 +6,7 @@ use std::process::Command;
 
 use serde_json::Value;
 
-const SHARED_REV: &str = "f5c392ebc9c7481ad5d806eeac86ddcdf089cdc6";
+const SHARED_REV: &str = "d528993614422e024fb6e1c32e778a09d534a2ec";
 const PACKAGES: &[(&str, &str)] = &[
     ("craft-pdf", "0.1.0"),
     ("hayro", "0.7.1"),
