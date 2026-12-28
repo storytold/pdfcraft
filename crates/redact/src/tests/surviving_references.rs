@@ -1109,6 +1109,532 @@ fn many_names_of_a_redacted_image_are_unlinked_reading_inherited_forms_once() {
     assert!(!full_save_holds(&doc, b"IMAGESECRET"), "an alias kept the removed image reachable");
 }
 
+/// A page with `SECRETTOKEN` under the mark and `keepme` outside it, in content stream 4 0 R,
+/// which `catalog`, `resources` and `extra` may name again.
+fn content_named_again(catalog: &str, resources: &str, stream_keys: &str, extra: Vec<Vec<u8>>) -> Document {
+    let mut objs = vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 4 0 R /Resources << /Font << /F1 5 0 R >> {resources} >> >>")
+            .into_bytes(),
+        stream(stream_keys, b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET BT /F1 10 Tf 100 200 Td (keepme) Tj ET"),
+        FONT.replace("95 0 R", "6 0 R").into_bytes(),
+        widths(),
+    ];
+    objs.extend(extra);
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    doc
+}
+
+/// The page's original content stream is replaced, not changed, as another page may draw it:
+/// anything else that names it must not keep the unredacted bytes in a full save (#7922).
+#[test]
+fn a_redacted_pages_original_content_named_elsewhere_leaves_the_saved_file() {
+    let form = "/Type /XObject /Subtype /Form /BBox [0 0 300 300]";
+    let cases = [
+        ("a private catalog key", content_named_again("/VPriv << /Copy 4 0 R >>", "", "", vec![])),
+        (
+            "a structure element's /Stm",
+            content_named_again(
+                "/StructTreeRoot 7 0 R",
+                "",
+                "",
+                vec![
+                    b"<< /Type /StructTreeRoot /K 8 0 R >>".to_vec(),
+                    b"<< /Type /StructElem /S /Span /P 7 0 R /Pg 3 0 R /K << /Type /MCR /Pg 3 0 R /MCID 0 /Stm 4 0 R >> >>".to_vec(),
+                ],
+            ),
+        ),
+        ("a resource name nothing draws", content_named_again("", "/XObject << /Fq 4 0 R >>", form, vec![])),
+    ];
+    for (case, mut doc) in cases {
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "{case} keeps the original content stream");
+        assert!(full_save_holds(&doc, b"keepme"), "{case}: the text outside the mark is gone");
+    }
+}
+
+/// Page 1's content stream 5 0 R holds `SECRETTOKEN` under the mark; page 2 is not marked and
+/// draws `page_two` with `resources`, which `pages_resources` (on the /Pages node) may add to.
+fn content_another_page_names(pages_resources: &str, resources: &str, page_two: &[u8], extra: Vec<Vec<u8>>) -> Document {
+    let mut objs = vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        format!("<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 {pages_resources} >>").into_bytes(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R {resources} >>").into_bytes(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        stream("", page_two),
+    ];
+    objs.extend(extra);
+    let mut doc = pdf(objs);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    doc
+}
+
+/// An unmarked page that draws the marked page's original content as a form keeps showing it,
+/// directly or through a form its inherited resources name, or through an annotation's
+/// appearance on a page with no resources (#7922). One that names it without drawing it doesn't
+/// keep it in the file.
+#[test]
+fn a_content_stream_another_page_draws_as_a_form_stays_after_redaction() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let mark_rect = [[90.0, 90.0, 170.0, 115.0]];
+    let in_content = [
+        ("directly", content_another_page_names("", own, b"/S Do", vec![])),
+        (
+            "through a form its inherited resources name",
+            content_another_page_names(
+                "/Resources << /Font << /F1 6 0 R >> /XObject << /Outer 9 0 R >> >>",
+                "",
+                b"/Outer Do",
+                vec![stream(
+                    "/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>",
+                    b"/S Do",
+                )],
+            ),
+        ),
+    ];
+    for (case, mut doc) in in_content {
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        let mut saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+        for (when, doc) in [("in memory", &mut doc), ("after a full save", &mut saved)] {
+            assert_eq!(under(doc, 0, &mark_rect), 0, "{case}, {when}: the marked page still shows it");
+            assert!(under(doc, 1, &mark_rect) > 0, "{case}, {when}: the unmarked page lost the text it draws");
+        }
+    }
+    let mut appearance = content_another_page_names(
+        "",
+        "/Annots [9 0 R]",
+        b"",
+        vec![
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R >> >>".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>", b"/S Do"),
+        ],
+    );
+    assert!(apply(&mut appearance, None).unwrap().glyphs > 0);
+    assert_eq!(under(&mut appearance, 0, &mark_rect), 0, "the marked page still shows it");
+    assert!(full_save_holds(&appearance, b"SECRETTOKEN"), "an appearance on the unmarked page lost the form it draws");
+    let mut undrawn = content_another_page_names("", own, b"", vec![]);
+    assert!(apply(&mut undrawn, None).unwrap().glyphs > 0);
+    assert!(!full_save_holds(&undrawn, b"SECRETTOKEN"), "a name the unmarked page never draws keeps the original");
+}
+
+/// The unmarked page names the original /S but draws only /Outer, which draws its own /S, another
+/// form. A name is looked up where the stream using it draws from, so the page's /S, which
+/// nothing draws, doesn't keep the original in the file, and Outer's form stays (#7922).
+#[test]
+fn a_content_stream_named_where_nothing_draws_it_leaves_though_a_form_draws_that_name() {
+    let mut doc = content_another_page_names(
+        "",
+        "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R /Outer 9 0 R >> >>",
+        b"/Outer Do",
+        vec![
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /Font << /F1 6 0 R >> /XObject << /S 10 0 R >> >>", b"/S Do"),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"BT /F1 10 Tf 100 100 Td (OUTERSHOWS) Tj ET"),
+        ],
+    );
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "a name only a form's own resources draw kept the page's original");
+    let mut saved = Document::open(Arc::new(write_full(&doc, &SaveOptions::default()).unwrap())).unwrap();
+    assert!(under(&mut saved, 1, &[[90.0, 90.0, 170.0, 115.0]]) > 0, "the unmarked page lost the form Outer draws");
+}
+
+/// The unmarked page reaches the original only through a tiling pattern, a soft mask's group or
+/// a Type 3 glyph (its font selected by a graphics state's `/Font`, with no `Tf`) it selects,
+/// whether or not it then paints with it. Selecting paints nothing, and what is
+/// painted with it isn't followed: keeping the original could leave the marked text in the file,
+/// and pointing it at the copy could change the page. Apply refuses (#7922).
+#[test]
+fn a_content_stream_reached_only_through_a_selected_pattern_or_soft_mask_refuses_the_redaction() {
+    let pattern = "/Resources << /Font << /F1 6 0 R >> /Pattern << /P 9 0 R >> >>";
+    let mask = "/Resources << /Font << /F1 6 0 R >> /ExtGState << /GS << /SMask << /S /Luminosity /G 5 0 R >> >> >> >>";
+    let tile = stream(
+        "/Type /Pattern /PatternType 1 /PaintType 1 /TilingType 1 /BBox [0 0 300 300] /XStep 300 /YStep 300 /Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>",
+        b"/S Do",
+    );
+    let cases = [
+        ("a pattern selected and never painted", pattern, b"/Pattern cs /P scn".as_slice(), vec![tile.clone()]),
+        ("a pattern painted", pattern, b"/Pattern cs /P scn 0 0 300 300 re f".as_slice(), vec![tile]),
+        ("a soft mask selected and never painted", mask, b"q /GS gs Q".as_slice(), vec![]),
+        ("a soft mask painted", mask, b"q /GS gs 0 0 300 300 re f Q".as_slice(), vec![]),
+        (
+            "a Type 3 font a graphics state selects",
+            "/Resources << /ExtGState << /GS << /Font [9 0 R 10] >> >> >>",
+            b"/GS gs BT 100 100 Td (a) Tj ET".as_slice(),
+            vec![
+                b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 10 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /XObject << /S 5 0 R >> >> >>".to_vec(),
+                stream("", b"1000 0 d0 /S Do"),
+            ],
+        ),
+    ];
+    for (case, resources, content, extra) in cases {
+        let mut doc = content_another_page_names("", resources, content, extra);
+        let out = apply(&mut doc, None);
+        assert!(matches!(&out, Err(RedactError::Refused(reason)) if reason.contains("whether a page shows it")), "{case}: {out:?}");
+    }
+}
+
+/// One case of an original drawn only through a selection: its name, the unmarked page's
+/// resources, what that page draws, the extra objects, and the keys the original's dictionary gains.
+type SelectedOriginal<'a> = (&'a str, &'a str, &'a [u8], Vec<Vec<u8>>, &'a [(&'a [u8], Object)]);
+
+/// The original is not a form at all but an unmarked page's tiling pattern cell, painted with
+/// `scn`, or a Type 3 glyph procedure it shows. Either is drawn only through a selection, so
+/// Apply refuses rather than repoint the page's pattern or font at the redacted copy (#7922).
+#[test]
+fn a_content_stream_that_is_also_a_pattern_cell_or_glyph_refuses_the_redaction() {
+    let pattern = [
+        (b"PatternType".as_slice(), Object::Int(1)),
+        (b"PaintType", Object::Int(1)),
+        (b"TilingType", Object::Int(1)),
+        (b"XStep", Object::Int(300)),
+        (b"YStep", Object::Int(300)),
+    ];
+    let cases: [SelectedOriginal<'_>; 2] = [
+        (
+            "a tiling pattern painted with scn",
+            "/Resources << /Font << /F1 6 0 R >> /Pattern << /P 5 0 R >> >>",
+            b"/Pattern cs /P scn 0 0 300 300 re f",
+            vec![],
+            &pattern,
+        ),
+        (
+            "a Type 3 glyph shown with Tj",
+            "/Resources << /Font << /T3 9 0 R >> >>",
+            b"BT /T3 10 Tf 100 100 Td (a) Tj ET",
+            vec![b"<< /Type /Font /Subtype /Type3 /FontBBox [0 0 1000 1000] /FontMatrix [0.001 0 0 0.001 0 0] /CharProcs << /a 5 0 R >> /Encoding << /Differences [97 /a] >> /FirstChar 97 /LastChar 97 /Widths [1000] /Resources << /Font << /F1 6 0 R >> >> >>".to_vec()],
+            &[],
+        ),
+    ];
+    for (case, resources, content, extra, dict) in cases {
+        let mut doc = content_another_page_names("", resources, content, extra);
+        // The original becomes a plain stream, or a pattern: no /Subtype /Form.
+        let original = ObjRef::new(5, 0);
+        let Object::Stream(mut s) = (*doc.get(original)).clone() else { panic!("{case}: no original stream") };
+        for key in [b"Type".as_slice(), b"Subtype"] {
+            s.dict.remove(key);
+        }
+        for (key, value) in dict {
+            s.dict.set(key.to_vec(), value.clone());
+        }
+        doc.set_existing(original, Object::Stream(s)).unwrap();
+        let out = apply(&mut doc, None);
+        assert!(matches!(&out, Err(RedactError::Refused(reason)) if reason.contains("whether a page shows it")), "{case}: {out:?}");
+    }
+}
+
+/// Page 1's content streams, which aren't forms, are also listed by a page under the /Pages of a
+/// second /Catalog outside the page tree, and an unmarked page has an appearance that won't
+/// decode. Nothing could draw the originals but as /Contents, so what the pages draw needn't be
+/// read: Apply goes ahead and the originals leave the saved file (#7922).
+#[test]
+fn a_content_stream_only_an_orphan_page_tree_lists_leaves_without_reading_the_pages() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /Old 10 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents [5 0 R 6 0 R] /Resources << /Font << /F1 7 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 9 0 R /Annots [13 0 R] >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        stream("", b"BT /F1 10 Tf 100 250 Td (MORESECRET) Tj ET"),
+        FONT.replace("95 0 R", "8 0 R").into_bytes(),
+        widths(),
+        stream("", b""),
+        b"<< /Type /Catalog /Pages 11 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [12 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 11 0 R /MediaBox [0 0 300 300] /Contents [5 0 R 6 0 R] >>".to_vec(),
+        b"<< /Type /Annot /Subtype /Square /Rect [0 0 10 10] /AP << /N 14 0 R >> >>".to_vec(),
+        stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10] /Filter /FlateDecode", b"not deflate data"),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0], [90.0, 240.0, 170.0, 265.0]], "");
+    let out = apply(&mut doc, None);
+    assert!(out.as_ref().is_ok_and(|r| r.glyphs > 0), "{out:?}");
+    for secret in [b"SECRETTOKEN".as_slice(), b"MORESECRET"] {
+        assert!(!full_save_holds(&doc, secret), "{}: an original an orphan page lists stayed", String::from_utf8_lossy(secret));
+    }
+}
+
+/// An unmarked annotation shows the original itself, as its normal appearance or a state of its
+/// down appearance, and no `Do` draws it: it stays for that annotation (#7922).
+#[test]
+fn a_content_stream_an_annotation_shows_as_its_appearance_stays_after_redaction() {
+    for (case, ap) in [("normal", "/N 5 0 R"), ("down, by state", "/D << /On 5 0 R >>")] {
+        let mut doc = content_another_page_names(
+            "",
+            "/Annots [9 0 R]",
+            b"",
+            vec![format!("<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << {ap} >> >>").into_bytes()],
+        );
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert_eq!(under(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]]), 0, "{case}: the marked page still shows it");
+        // Only the annotation still names the original.
+        assert!(full_save_holds(&doc, b"SECRETTOKEN"), "{case}: the annotation lost the appearance it shows");
+    }
+}
+
+/// The control: another page draws the same content stream, so the original stays with it.
+#[test]
+fn a_content_stream_another_page_draws_stays_after_redaction() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /VPriv << /Copy 5 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0);
+    assert!(!content(&doc, 0).contains("SECRETTOKEN"), "the marked page still shows it");
+    assert!(content(&doc, 1).contains("SECRETTOKEN"), "the unmarked page lost what it shows");
+}
+
+/// Page 1 (marked) and page 2 (not) share content stream 5 0 R, one of them through object 8,
+/// which is only `5 0 R`; `catalog` may name 5 again.
+fn content_through_an_alias(alias_on_marked: bool, catalog: &str) -> Document {
+    let (one, two) = if alias_on_marked { ("8 0 R", "5 0 R") } else { ("5 0 R", "8 0 R") };
+    let mut doc = pdf(vec![
+        format!("<< /Type /Catalog /Pages 2 0 R {catalog} >>").into_bytes(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {one} /Resources << /Font << /F1 6 0 R >> >> >>").into_bytes(),
+        format!("<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents {two} /Resources << /Font << /F1 6 0 R >> >> >>").into_bytes(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        b"5 0 R".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    doc
+}
+
+/// A page whose `/Contents` names the shared stream through an object that is only a reference to
+/// it draws that stream, so it keeps it, either way round (#7922).
+#[test]
+fn a_content_stream_another_page_draws_through_an_alias_stays_after_redaction() {
+    for alias_on_marked in [false, true] {
+        let mut doc = content_through_an_alias(alias_on_marked, "");
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "alias on the marked page: {alias_on_marked}");
+        assert!(!content(&doc, 0).contains("SECRETTOKEN"), "alias on the marked page: {alias_on_marked}: the marked page still shows it");
+        assert!(content(&doc, 1).contains("SECRETTOKEN"), "alias on the marked page: {alias_on_marked}: the unmarked page lost what it shows");
+    }
+}
+
+/// The unmarked page draws the original through an object that is only a reference to it: as a
+/// form its resources name, or as an annotation's appearance (#7922). That alias sits where a page
+/// draws, so the page keeps the original and never shows the redacted copy.
+#[test]
+fn a_content_stream_another_page_draws_through_an_alias_in_its_resources_or_appearance_stays() {
+    let mark_rect = [[90.0, 90.0, 170.0, 115.0]];
+    let mut form =
+        content_another_page_names("", "/Resources << /Font << /F1 6 0 R >> /XObject << /S 9 0 R >> >>", b"/S Do", vec![b"5 0 R".to_vec()]);
+    assert!(apply(&mut form, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut form, 0, &mark_rect), 0, "the marked page still shows it");
+    assert!(shows_token(&form, 9), "the unmarked page's form shows the redacted copy");
+    assert!(full_save_holds(&form, b"SECRETTOKEN"), "the unmarked page lost the form it draws");
+    let mut appearance = content_another_page_names(
+        "",
+        "/Annots [9 0 R]",
+        b"",
+        vec![b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R >> >>".to_vec(), b"5 0 R".to_vec()],
+    );
+    assert!(apply(&mut appearance, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut appearance, 0, &mark_rect), 0, "the marked page still shows it");
+    assert!(shows_token(&appearance, 10), "the appearance on the unmarked page shows the redacted copy");
+    assert!(full_save_holds(&appearance, b"SECRETTOKEN"), "the unmarked page lost the appearance it shows");
+}
+
+/// Whether the stream object `alias` leads to, as a reader follows it, still draws `SECRETTOKEN`:
+/// the original, not the redacted copy.
+fn shows_token(doc: &Document, alias: u32) -> bool {
+    let drawn = doc.resolve(&Object::Ref(ObjRef::new(alias, 0)));
+    matches!(&*drawn, Object::Stream(s) if s.decoded().is_ok_and(|d| d.windows(11).any(|w| w == b"SECRETTOKEN")))
+}
+
+/// The marked page names its content through an alias, and the catalog names the stream itself:
+/// the whole chain is the original, and none of it may keep the text in a full save (#7922).
+#[test]
+fn a_content_stream_a_page_names_through_an_alias_leaves_the_saved_file() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R /VPriv << /Copy 5 0 R /Alias 8 0 R >> >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R] /Count 1 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< >>".to_vec(),
+        stream("", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET BT /F1 10 Tf 100 200 Td (keepme) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        b"5 0 R".to_vec(),
+    ]);
+    mark(&mut doc, 0, &[[90.0, 90.0, 170.0, 115.0]], "");
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "the stream at the end of the alias keeps the original content");
+    assert!(full_save_holds(&doc, b"keepme"), "the text outside the mark is gone");
+}
+
+/// The unmarked page draws the original as a form whose `/Subtype` is written by reference, as
+/// the renderer reads it: it keeps showing it (#7922).
+#[test]
+fn a_content_stream_another_page_draws_as_a_form_with_its_subtype_by_reference_stays() {
+    let mut doc = pdf(vec![
+        b"<< /Type /Catalog /Pages 2 0 R >>".to_vec(),
+        b"<< /Type /Pages /Kids [3 0 R 4 0 R] /Count 2 >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 5 0 R /Resources << /Font << /F1 6 0 R >> >> >>".to_vec(),
+        b"<< /Type /Page /Parent 2 0 R /MediaBox [0 0 300 300] /Contents 8 0 R /Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >> >>"
+            .to_vec(),
+        stream("/Type /XObject /Subtype 9 0 R /BBox [0 0 300 300]", b"BT /F1 10 Tf 100 100 Td (SECRETTOKEN) Tj ET"),
+        FONT.replace("95 0 R", "7 0 R").into_bytes(),
+        widths(),
+        stream("", b"/S Do"),
+        b"/Form".to_vec(),
+    ]);
+    let rect = [[90.0, 90.0, 170.0, 115.0]];
+    assert!(under(&mut doc, 1, &rect) > 0, "the unmarked page draws the form before apply");
+    mark(&mut doc, 0, &rect, "");
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert_eq!(under(&mut doc, 0, &rect), 0, "the marked page still shows it");
+    assert!(under(&mut doc, 1, &rect) > 0, "the unmarked page lost the form it draws");
+}
+
+/// An appearance dictionary's own keys other than /N, /R and /D are never shown: one naming the
+/// original doesn't keep it in the file once something else makes the drawing walk run (#7922).
+#[test]
+fn a_private_appearance_key_does_not_keep_the_original_content() {
+    let mut doc = content_another_page_names(
+        "",
+        "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >> /Annots [9 0 R]",
+        b"",
+        vec![
+            b"<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 10 0 R /Private 5 0 R >> >>".to_vec(),
+            stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300]", b"0 g 0 0 10 10 re f"),
+        ],
+    );
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "a private appearance key kept the original content");
+}
+
+/// A shrinking header's `cm` stream is replaced too, to take its copy of the header's settings
+/// away (#5785); something else naming the original must not keep them in the file (#7922).
+#[test]
+fn a_header_cm_stream_named_elsewhere_leaves_the_saved_file() {
+    let mut doc = one_page(b"BT /F1 10 Tf 10 100 Td (AB) Tj ET", "", vec![]);
+    let mut hf = pdfcraft_edit::HeaderFooter { shrink: true, ..Default::default() };
+    hf.text[1] = "SECRET9".into();
+    pdfcraft_edit::add_header_footer(&mut doc, &[0], &hf, false, &pdfcraft_edit::Context { date: (2026, 10, 1) }).unwrap();
+    let page = pdfcraft_model::pages(&doc).swap_remove(0);
+    let contents = doc.resolve(page.dict.get(b"Contents").unwrap()).as_array().unwrap().to_vec();
+    // The settings' other copy: on the stream that doesn't draw the header's text.
+    let shrink = contents
+        .iter()
+        .filter_map(Object::as_ref)
+        .find(|r| {
+            matches!(&*doc.get(*r), Object::Stream(s) if s.dict.get(b"PCHeaderFooter").is_some()
+                && !s.decoded().unwrap().windows(7).any(|w| w == b"SECRET9"))
+        })
+        .expect("the shrink's cm stream records the settings");
+    let catalog = doc.trailer().get(b"Root").and_then(Object::as_ref).unwrap();
+    doc.update_dict(catalog, |d| d.set(b"VPriv".to_vec(), Object::Ref(shrink))).unwrap();
+    mark(&mut doc, 0, &[[0.0, 240.0, 300.0, 300.0]], "");
+    apply(&mut doc, None).unwrap();
+    assert!(!full_save_holds(&doc, b"SECRET9"), "the original cm stream kept the header's settings");
+    assert!(content(&doc, 0).contains("(AB)"), "the rest of the page stays");
+}
+
+/// An annotation no viewer or printer draws -- Hidden, neither viewed nor printed, a pop-up, or
+/// Invisible and of a type that isn't standard -- doesn't keep the original as its appearance: it
+/// leaves the saved file (#7922). One that is printed though not viewed, or Invisible and of a
+/// standard type, still shows it, so the original stays.
+#[test]
+fn an_appearance_no_viewer_or_printer_draws_does_not_keep_the_original_content() {
+    for (case, annot, kept) in [
+        ("hidden, though printed", "/Subtype /Square /F 6", false),
+        ("neither viewed nor printed", "/Subtype /Square /F 32", false),
+        ("a pop-up", "/Subtype /Popup /F 4", false),
+        ("invisible, of a private type", "/Subtype /Private /F 5", false),
+        ("printed though not viewed", "/Subtype /Square /F 36", true),
+        ("invisible, of a standard type", "/Subtype /Square /F 1", true),
+    ] {
+        let mut doc = content_another_page_names(
+            "",
+            "/Annots [9 0 R]",
+            b"",
+            vec![format!("<< /Type /Annot {annot} /Rect [0 0 300 300] /AP << /N 5 0 R >> >>").into_bytes()],
+        );
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{case}: whether the original stays");
+    }
+}
+
+/// An annotation with no rectangle to place its appearance in -- none, one that isn't four
+/// numbers, or one with no area -- is drawn by no viewer or printer, viewed or printed only: it
+/// doesn't keep the original as its appearance (#7922).
+#[test]
+fn an_appearance_with_no_usable_rectangle_does_not_keep_the_original_content() {
+    for rect in ["", "/Rect [0 0 300]", "/Rect [0 0 300 (x)]", "/Rect 10 0 R", "/Rect [0 0 0 300]", "/Rect [0 300 300 300]"] {
+        for flags in ["/F 36", "/F 4", ""] {
+            let mut doc = content_another_page_names(
+                "",
+                "/Annots [9 0 R]",
+                b"",
+                vec![format!("<< /Type /Annot /Subtype /Square {flags} {rect} /AP << /N 5 0 R >> >>").into_bytes(), b"(rect)".to_vec()],
+            );
+            assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{rect} {flags}: nothing was redacted");
+            assert!(!full_save_holds(&doc, b"SECRETTOKEN"), "{rect} {flags}: the original stays");
+        }
+    }
+}
+
+/// A `/Rect` held through a chain of references is read as the print path reads it, through up to
+/// 64: a rectangle 40 references away is printed, so the original stays as its appearance, while
+/// one past 64, or a cycle, places nothing, as before (#7922).
+#[test]
+fn an_appearance_whose_rectangle_is_many_references_away_keeps_the_original_content() {
+    // Objects 10 onwards: `hops` references in a row, then the rectangle (or, for `None`, a cycle).
+    let chain = |hops: Option<u32>| -> Vec<Vec<u8>> {
+        match hops {
+            Some(hops) => (0..hops).map(|k| format!("{} 0 R", 11 + k).into_bytes()).chain([b"[0 0 300 300]".to_vec()]).collect(),
+            None => vec![b"11 0 R".to_vec(), b"10 0 R".to_vec()],
+        }
+    };
+    for (hops, kept) in [(Some(40), true), (Some(70), false), (None, false)] {
+        let mut objs = vec![b"<< /Type /Annot /Subtype /Square /F 4 /Rect 10 0 R /AP << /N 5 0 R >> >>".to_vec()];
+        objs.extend(chain(hops));
+        let mut doc = content_another_page_names("", "/Annots [9 0 R]", b"", objs);
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{hops:?}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{hops:?} references: whether the original stays");
+    }
+}
+
+/// Many annotations share one dictionary of appearance states, each showing the state its `/AS`
+/// names, so counted once for each of them its entries are more references than the walk queues:
+/// it is read once, and Apply goes ahead (#7922).
+#[test]
+fn annotations_sharing_one_large_dictionary_of_appearance_states_read_it_once() {
+    let states: String = (0..1100).map(|i| format!("/S{i} 5 0 R ")).collect();
+    let annots: String = (0..1000).map(|_| "<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] /AP << /N 9 0 R >> /AS /S0 >> ").collect();
+    let mut doc = content_another_page_names("", &format!("/Annots [{annots}]"), b"", vec![format!("<< {states}>>").into_bytes()]);
+    assert!(apply(&mut doc, None).unwrap().glyphs > 0, "nothing was redacted");
+    assert!(full_save_holds(&doc, b"SECRETTOKEN"), "the annotations lost the appearance they show");
+}
+
+/// The unmarked page names the original as a form, and its content, or a form it draws, has bytes
+/// the parser can't read: what it draws can't be told, so Apply refuses rather than guess (#7922).
+#[test]
+fn unreadable_bytes_where_a_page_could_draw_the_original_refuse_the_redaction() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let nested = "/Resources << /XObject << /Outer 9 0 R >> >>";
+    let outer = |data: &[u8]| vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /S 5 0 R >> >>", data)];
+    for (case, mut doc) in [
+        ("after the page's Do", content_another_page_names("", own, b"/S Do )", vec![])),
+        ("before the page's Do", content_another_page_names("", own, b") /S Do", vec![])),
+        ("in a form the page draws", content_another_page_names("", nested, b"/Outer Do", outer(b"/S Do )"))),
+    ] {
+        let out = apply(&mut doc, None);
+        assert!(matches!(out, Err(RedactError::Refused(_))), "{case}: {out:?}");
+    }
+}
+
 /// One page draws the image object 7 under the mark as `7 {drawn} R`. A /Pages node with no pages
 /// lists it in its own resources as `7 {node} R`, and a form the page draws outside the mark as
 /// `7 {form} R`, each where given. When `repaired`, the cross-reference row gives object 7
@@ -1228,4 +1754,89 @@ fn a_removed_property_list_listed_under_its_other_accepted_generation_leaves_the
             );
         }
     }
+}
+
+/// Object 5, the marked page's original content, with `keys` set in its dictionary.
+fn with_original_keys(mut doc: Document, keys: &[(&[u8], Object)]) -> Document {
+    let original = ObjRef::new(5, 0);
+    let Object::Stream(mut s) = (*doc.get(original)).clone() else { panic!("no original stream") };
+    for (key, value) in keys {
+        s.dict.set(key.to_vec(), value.clone());
+    }
+    doc.set_existing(original, Object::Stream(s)).unwrap();
+    doc
+}
+
+/// An annotation keeps the original as its appearance only where a viewer or printer draws it
+/// (#7922): of /N or /R states, the one its `/AS` names; of an annotation only a printer draws
+/// (NoView with Print), its /N alone, and only with a `/BBox` that has some area through its
+/// `/Matrix`. An original only an appearance nothing draws names leaves the saved file.
+#[test]
+fn an_appearance_only_the_drawn_state_or_printed_look_keeps_the_original_content() {
+    let numbers = |v: &[f64]| Object::Array(v.iter().map(|n| Object::Real(*n)).collect());
+    let flat_box: Vec<(&[u8], Object)> = vec![(b"BBox", numbers(&[0.0, 0.0, 0.0, 300.0]))];
+    let flat_matrix: Vec<(&[u8], Object)> = vec![(b"Matrix", numbers(&[1.0, 0.0, 0.0, 0.0, 0.0, 0.0]))];
+    for (case, annot, keys, kept) in [
+        ("printed only, as its down look", "/F 36 /AP << /N 10 0 R /D 5 0 R >>", vec![], false),
+        ("printed only, as its rollover look", "/F 36 /AP << /N 10 0 R /R 5 0 R >>", vec![], false),
+        ("a normal state /AS doesn't name", "/F 4 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /Off", vec![], false),
+        ("a rollover state, with no /AS", "/F 4 /AP << /N 10 0 R /R << /On 5 0 R >> >>", vec![], false),
+        ("printed only, a box with no area", "/F 36 /AP << /N 5 0 R >>", flat_box, false),
+        ("printed only, a box its matrix flattens", "/F 36 /AP << /N 5 0 R >>", flat_matrix, false),
+        ("a normal state /AS names", "/F 4 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /On", vec![], true),
+        ("printed only, a normal state /AS names", "/F 36 /AP << /N << /On 5 0 R /Off 10 0 R >> >> /AS /On", vec![], true),
+    ] {
+        let doc = content_another_page_names(
+            "",
+            "/Annots [9 0 R]",
+            b"",
+            vec![
+                format!("<< /Type /Annot /Subtype /Square /Rect [0 0 300 300] {annot} >>").into_bytes(),
+                stream("/Type /XObject /Subtype /Form /BBox [0 0 10 10]", b"0 0 5 5 re f"),
+            ],
+        );
+        let mut doc = with_original_keys(doc, &keys);
+        assert!(apply(&mut doc, None).unwrap().glyphs > 0, "{case}: nothing was redacted");
+        assert_eq!(full_save_holds(&doc, b"SECRETTOKEN"), kept, "{case}: whether the original stays");
+    }
+}
+
+/// When what a page draws can't be read, the refusal names that page, and the stream it reaches
+/// that couldn't be read (#7922).
+#[test]
+fn a_refusal_for_what_a_page_draws_names_the_page_and_the_stream() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let nested = "/Resources << /XObject << /Outer 9 0 R >> >>";
+    let outer = vec![stream("/Type /XObject /Subtype /Form /BBox [0 0 300 300] /Resources << /XObject << /S 5 0 R >> >>", b"/S Do )")];
+    for (case, mut doc, names) in [
+        ("its content", content_another_page_names("", own, b"/S Do )", vec![]), "its content"),
+        ("a form it draws", content_another_page_names("", nested, b"/Outer Do", outer), "object 9 0 R"),
+    ] {
+        let before = write_full(&doc, &SaveOptions::default()).unwrap();
+        let out = apply(&mut doc, None);
+        let Err(RedactError::Refused(reason)) = &out else { panic!("{case}: {out:?}") };
+        assert!(reason.contains("page 2") && reason.contains(names), "{case}: {reason}");
+        assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "{case}: a refused redaction changes nothing");
+    }
+}
+
+/// An unmarked page draws the marked page's original content stream as an image (`Do` of the same
+/// stream, its dictionary an image's). Pointing that at the redacted copy would change the image
+/// the page shows, and keeping it keeps the marked text's bytes: Apply refuses, and nothing changes.
+#[test]
+fn a_content_stream_another_page_draws_as_an_image_refuses_the_redaction() {
+    let own = "/Resources << /Font << /F1 6 0 R >> /XObject << /S 5 0 R >> >>";
+    let doc = content_another_page_names("", own, b"q 100 0 0 100 0 0 cm /S Do Q", vec![]);
+    let image: Vec<(&[u8], Object)> = vec![
+        (b"Subtype", Object::name("Image")),
+        (b"Width", Object::Int(8)),
+        (b"Height", Object::Int(1)),
+        (b"ColorSpace", Object::name("DeviceGray")),
+        (b"BitsPerComponent", Object::Int(8)),
+    ];
+    let mut doc = with_original_keys(doc, &image);
+    let before = write_full(&doc, &SaveOptions::default()).unwrap();
+    let out = apply(&mut doc, None);
+    assert!(matches!(out, Err(RedactError::Refused(_))), "{out:?}");
+    assert!(write_full(&doc, &SaveOptions::default()).unwrap() == before, "a refused redaction changes nothing");
 }
