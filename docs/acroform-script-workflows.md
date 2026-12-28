@@ -55,6 +55,12 @@ Undo/Redo and completed Save As, without reinitializing script globals.
   `readonly` and `display` flow to the form model and saved appearances. Colour input supports
   `T`, `G`, `RGB` and `CMYK`; text cannot be transparent. The existing appearance editor writes
   its canonical RGB representation. Partial changes preserve unrelated fonts and properties.
+- `signatureGetSeedValue()` returns a fresh object with a signature field's `flags` and
+  `shouldAddRevInfo` (defaults 0 and false) and any `filter`, `version`, `subFilter`,
+  `digestMethod`, `reasons` and `legalAttestations` entries. Changing the object leaves the
+  PDF untouched. Unsupported entries such as certificate or timestamp dictionaries, malformed
+  values and fields exceeding 64 list items or 4,096 source bytes of names and text raise an
+  error. The query does not enforce signing constraints.
 - `buttonGetIcon()` returns a host-minted object for a normal Form XObject icon. `buttonSetIcon`
   accepts only a handle minted in the same context, or null to clear it. It reuses the form and
   its resources, including transparency, instead of rasterizing a signature/background. The

@@ -310,6 +310,60 @@ fn validate_script_target(target: Option<&str>, identity: Option<u64>, fields: &
     Ok(())
 }
 
+/// Read simple /SV entries (ISO 32000-1, Table 234). Do not expose a partial set of
+/// constraints when the field also requires a certificate, timestamp or other unsupported entry.
+fn signature_seed(doc: &pdfcraft_cos::Document, field: &Field) -> Result<Option<std::sync::Arc<pdfcraft_js::SignatureSeed>>, &'static str> {
+    use pdfcraft_cos::Object;
+    const INVALID: &str = "Invalid signature seed value";
+    const LARGE: &str = "Signature seed value exceeds the script limit";
+    let object = doc.get(field.obj);
+    let Some(sv) = object.as_dict().and_then(|d| d.get(b"SV")) else { return Ok(None) };
+    let sv = doc.resolve(sv);
+    let Object::Dict(dict) = &*sv else { return Err(INVALID) };
+    let mut seed = pdfcraft_js::SignatureSeed::default();
+    // Bound the snapshot even when many fields share indirect strings or arrays.
+    let mut remaining = 4096usize;
+    let mut items = 64usize;
+    let mut read_text = |obj: &Object, name: bool| match (obj, name) {
+        (Object::Name(bytes), true) => {
+            remaining = remaining.checked_sub(bytes.len()).ok_or(LARGE)?;
+            Ok(pdfcraft_forms::name_text(bytes))
+        }
+        (Object::String(text), false) => {
+            remaining = remaining.checked_sub(text.bytes.len()).ok_or(LARGE)?;
+            Ok(text.to_text())
+        }
+        _ => Err(INVALID),
+    };
+    for (key, raw) in dict.iter() {
+        let value = doc.resolve(raw);
+        match key.as_slice() {
+            b"Type" if value.as_name() == Some(b"SV") => {}
+            b"Ff" => seed.flags = value.as_int().and_then(|v| v.try_into().ok()).ok_or(INVALID)?,
+            b"V" => seed.version = Some(value.as_f64().filter(|v| v.is_finite() && *v > 0.0).ok_or(INVALID)?),
+            b"Filter" => seed.filter = Some(read_text(&value, true)?),
+            b"AddRevInfo" => {
+                let Object::Bool(add) = &*value else { return Err(INVALID) };
+                seed.should_add_rev_info = *add;
+            }
+            key => {
+                let (property, names) = match key {
+                    b"Reasons" => ("reasons", false),
+                    b"LegalAttestation" => ("legalAttestations", false),
+                    b"SubFilter" => ("subFilter", true),
+                    b"DigestMethod" => ("digestMethod", true),
+                    _ => return Err("Unsupported signature seed value entry"),
+                };
+                let array = value.as_array().ok_or(INVALID)?;
+                items = items.checked_sub(array.len()).ok_or(LARGE)?;
+                let strings = array.iter().map(|v| read_text(&doc.resolve(v), names)).collect::<Result<_, _>>()?;
+                seed.lists.push((property, strings));
+            }
+        }
+    }
+    Ok(Some(std::sync::Arc::new(seed)))
+}
+
 /// Snapshot a current form field using page geometry already read once for this runner.
 /// Values/appearances come from `doc` and `f`, never from the cached calculation plan.
 pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_js::DocInfo) -> pdfcraft_js::FieldState {
@@ -317,6 +371,9 @@ pub fn field_state(doc: &pdfcraft_cos::Document, f: &Field, geometry: &pdfcraft_
     s.object_id = Some(field_object_id(f.obj));
     s.default = f.default.clone();
     s.default_known = pdfcraft_forms::default_value_known(doc, f);
+    if f.kind == FieldKind::Signature {
+        s.signature_seed = signature_seed(doc, f);
+    }
     s.readonly = f.read_only();
     s.required = f.has(pdfcraft_forms::flags::REQUIRED);
     s.display = display(doc, f);

@@ -6746,11 +6746,11 @@ title = "Signature seed values"
 area = "H"
 tier = "P2"
 milestone = "M9"
-status = "planned"
+status = "partial"
 commands = []
-tools = []
-evidence = []
-notes = ""
+tools = ["js_run"]
+evidence = ["crates/engine/src/tests.rs::script_signature_seed_reads_indirect_values_without_editing_the_field", "crates/engine/src/tests.rs::script_signature_seed_refuses_incomplete_or_oversized_constraints"]
+notes = "Field.signatureGetSeedValue reads scalar and list constraints. Unsupported entries raise an error. Authoring and enforcement remain open."
 
 [[feature]]
 id = "sign.preview-mode"
