@@ -16,7 +16,7 @@ sha256 = "cd7032ea33b71427f188e34ffb4aee9d6868a57fd196037c5c8b2be03a2a0352"
 [[document]]
 source = "NOTICE"
 destination = "NOTICE"
-sha256 = "0ab49af1d4a91c1d1dcd9c4c522030e1e072bcdbab7bce091a464b9e4d612ea6"
+sha256 = "8ad237df4b0cc86b56f3244b2b8914c4da4901a28205c42518f417091ff335d7"
 
 [[document]]
 source = "vendor/edit-session/LICENSE-MIT"

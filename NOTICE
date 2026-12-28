@@ -12,7 +12,7 @@ Third-party material
 - edit-session 0.1.0-alpha.2, Copyright (c) 2026 PerchAnton. See vendor/edit-session/LICENSE-MIT and vendor/edit-session/LICENSE-APACHE.
 - Flatten Layers (crates/redact/src/flatten_layers.rs, flatten_layers/left.rs, flatten_layers/membership.rs and crates/redact/src/hidden_block.rs) is adapted from pdfcer
   (https://github.com/KenM76/pdfcer, commit 9cd6a9d35a5e442e63440e2173eed47520a3f55b: crates/pdfcer-core/src/edit.rs, `flatten_layers` and
-  `delete_layer`, and crates/pdfcer-core/src/layers.rs). Copyright (c) 2026 Ken Mantle (KenM76), MIT License. pdfcer's author is the author of
+  `delete_layer`, crates/pdfcer-core/src/layers.rs, and crates/pdfcer-core/src/annot.rs, `oc_is_hidden`). Copyright (c) 2026 Ken Mantle (KenM76), MIT License. pdfcer's author is the author of
   these files and contributes them under PdfCraft's licence (MIT OR Apache-2.0); the MIT permission notice is in LICENSE-MIT.
 
 This product bundles third-party material under its own licenses, listed below. The per-file
