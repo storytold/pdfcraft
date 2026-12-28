@@ -1709,11 +1709,14 @@ impl PdfCraftApp {
             .map(|(i, v)| (v.pane.key, self.queued_choice_form(i), self.queued_scroll_target(i)))
             .collect();
         let mut committed = true;
+        let mut changed_elsewhere = false;
         for (key, options, scroll) in tabs {
             if let Some(i) = self.tab_with_key(key) {
+                let before = self.session.get(id).map(|d| d.edit_generation());
                 self.follow_scroll_target(i, scroll);
                 self.remap_queued_choice(i, options.as_deref().map(Vec::as_slice));
                 committed = committed && self.commit_typing_of_tab(ctx, i, id);
+                changed_elsewhere |= keep != Some(key) && self.session.get(id).map(|d| d.edit_generation()) != before;
             }
         }
         if !committed {
@@ -1721,6 +1724,10 @@ impl PdfCraftApp {
         }
         if let Some(i) = keep.and_then(|k| self.tab_with_key(k)) {
             self.active = Some(i);
+            // `sync_views` takes the active view for the one that made the change and skips it.
+            if changed_elsewhere && let (Some(view), Some(doc)) = (self.views.get_mut(i), self.session.get(id)) {
+                view.follow_document(ctx, &doc.info);
+            }
         }
         true
     }
@@ -2539,11 +2546,16 @@ mod revert_draft_tests {
         assert_eq!(app.page_count(id), Some(2));
         let said = crate::notices::texts(&mut app, &ctx).join("; ");
         assert!(said.contains("number of pages"), "{said}");
+        assert!(!app.picks_pending());
 
         let (mut app, id) = growing_form(&ctx, 60);
+        let active = app.active.unwrap();
+        app.views[active].session.area_pick = Some((0, [10.0, 10.0, 50.0, 50.0]));
         app.open_print_area(&ctx, 0, [10.0, 10.0, 50.0, 50.0]);
         assert_eq!(app.page_count(id), Some(2));
         assert!(!app.dialogs.is_open::<craft::print::ui::HostedPrint>());
+        assert_eq!(app.active, Some(active));
+        assert_eq!(app.views[active].session.area_pick, None);
         let said = crate::notices::texts(&mut app, &ctx).join("; ");
         assert!(said.contains("number of pages"), "{said}");
     }
