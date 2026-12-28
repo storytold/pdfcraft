@@ -549,6 +549,9 @@ pub struct PdfCraftApp {
     /// The last successful launch open, which an explicit layout goes to once all launch files settle.
     #[cfg(not(target_arch = "wasm32"))]
     launch_display_target: Option<DocId>,
+    /// Saved groups of session files skipped because a named launch will open them.
+    #[cfg(not(target_arch = "wasm32"))]
+    launch_groups: Vec<(String, last_session::OpenGroup)>,
     /// The file picks asked of the host's file service and not answered yet.
     pub(crate) picks: app::picks::Picks,
     /// Where a save that asks first (Save As, a replace question) stands. The web saves through the

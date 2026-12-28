@@ -406,6 +406,87 @@ mod tests {
     /// A file of the last session named at launch opens once, after the restored ones and in front, however the launch
     /// spells it (#442, #3425).
     #[test]
+    fn a_named_launch_file_keeps_its_saved_group_across_sessions() {
+        use pdfcraft_ui_egui::TabGroupColor;
+        let dir = std::env::temp_dir().join(format!("pdfcraft-launch-group-{}", std::process::id()));
+        std::fs::create_dir_all(&dir).unwrap();
+        let files = ["a.pdf", "b.pdf", "c.pdf"].map(|name| {
+            let path = dir.join(name);
+            std::fs::write(&path, launch_pdf("/Names << /Dests << /Names [(chapter) [4 0 R /Fit]] >> >>")).unwrap();
+            path.to_str().unwrap().to_owned()
+        });
+        for other_member in [false, true] {
+            let mut app = test_app();
+            app.reopen_last_session = true;
+            app.restore_last_view = true;
+            for file in &files {
+                app.open_path(file);
+            }
+            let mut h = shown(app);
+            h.run_steps(4);
+            let app = h.state_mut();
+            let group = app.create_tab_group("Research".into(), TabGroupColor::Cyan);
+            app.add_tab_to_group(0, group);
+            if other_member {
+                app.add_tab_to_group(1, group);
+            }
+            app.toggle_group_collapsed(group);
+            let saved = app.settings_snapshot();
+            for flags in [&[][..], &["--zoom", "125"][..], &["--layout", "single"][..], &["--two-paged", "--zoom", "125"][..]] {
+                for parameter in ["page=2", "nameddest=chapter"] {
+                    let named = format!("{}#{parameter}", files[0]);
+                    let args = Arguments::parse(flags.iter().copied().chain([named.as_str()]).map(str::to_owned));
+                    let ctx = egui::Context::default();
+                    let mut app = test_app();
+                    app.apply_settings(&saved);
+                    open_requested(&mut app, &ctx, args);
+                    let mut h = shown(app);
+                    h.run_steps(4);
+                    let app = h.state();
+                    assert_eq!(app.views.len(), files.len(), "the named file opens once");
+                    let names: Vec<_> = app.views.iter().map(|v| app.session.get(v.id).unwrap().name.as_str()).collect();
+                    assert_eq!(names.iter().filter(|name| **name == "a.pdf").count(), 1);
+                    let active = names.iter().position(|name| *name == "a.pdf").unwrap();
+                    assert_eq!(app.active, Some(active), "the launch file remains in front");
+                    assert_eq!(app.views[active].current(), 1, "the launch destination is retained");
+                    if flags.contains(&"--zoom") {
+                        assert_eq!(app.views[active].zoom(), 1.25);
+                    }
+                    for round_trip in [false, true] {
+                        let restored;
+                        let app = if round_trip {
+                            let mut app = test_app();
+                            app.apply_settings(&h.state().settings_snapshot());
+                            app.reopen_last_files(&[]);
+                            let mut next = shown(app);
+                            next.run_steps(4);
+                            restored = next;
+                            restored.state()
+                        } else {
+                            h.state()
+                        };
+                        assert_eq!(app.views.len(), files.len());
+                        let index = app.views.iter().position(|v| app.session.get(v.id).unwrap().name == "a.pdf").unwrap();
+                        let group = app.group_for_tab(index).expect("the named launch file retains its saved group");
+                        assert_eq!(group.title, "Research");
+                        assert_eq!(group.color, TabGroupColor::Cyan);
+                        assert!(group.collapsed);
+                        let sibling = app.views.iter().position(|v| app.session.get(v.id).unwrap().name == "b.pdf").unwrap();
+                        assert_eq!(app.views[sibling].group, other_member.then_some(group.id));
+                        let unrelated = app.views.iter().position(|v| app.session.get(v.id).unwrap().name == "c.pdf").unwrap();
+                        assert!(app.group_for_tab(unrelated).is_none());
+                        assert_eq!(app.active, Some(index));
+                        if flags.contains(&"--zoom") {
+                            assert_eq!(app.views[index].zoom(), 1.25, "ordinary last-view persistence is unchanged");
+                        }
+                    }
+                }
+            }
+        }
+        std::fs::remove_dir_all(dir).unwrap();
+    }
+
+    #[test]
     fn a_restored_file_named_at_launch_opens_last_and_in_front() {
         use craft::platform::session::{Session, SessionDocument};
         let dir = std::env::temp_dir().join(format!("pdfcraft-launch-restored-{}", std::process::id()));

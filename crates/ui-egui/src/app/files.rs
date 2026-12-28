@@ -291,9 +291,6 @@ impl PdfCraftApp {
             open_worker::ResultKind::Prepared { bytes, result, named } => match *result {
                 Ok(prepared) => match self.finish_open(ctx, &pending.name, pending.path.clone(), bytes.len(), prepared, pending.activate) {
                     Ok(id) => {
-                        if let Some(idx) = self.views.iter().position(|v| v.id == id) {
-                            self.attach_tab_to_target_group(idx, pending.target_group);
-                        }
                         if let Some(path) = pending.path.as_deref() {
                             self.watch.known_as(id, std::path::Path::new(path), pending.stamp);
                             if pending.reopen {
@@ -308,6 +305,11 @@ impl PdfCraftApp {
                             }
                             (Some(destination), _) => self.apply_remote_destination(destination),
                             (None, _) => {}
+                        }
+                        // Destinations above address the newly appended tab. Joining a group
+                        // can move it, so attach only after its destination has been installed.
+                        if let Some(idx) = self.views.iter().position(|v| v.id == id) {
+                            self.attach_tab_to_target_group(idx, pending.target_group);
                         }
                         if let Some(launch) = pending.display_override {
                             self.apply_launch(id, launch);
@@ -948,7 +950,7 @@ impl PdfCraftApp {
         path: &str,
         group_target: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
     ) -> OpenOutcome {
-        self.open_path_request(path, None, None, group_target)
+        self.open_path_request(path, None, None, group_target.map(crate::last_session::OpenGroup::Existing))
     }
 
     /// Keep a chosen tool with its file until preparation and any password entry finish. The
@@ -970,9 +972,8 @@ impl PdfCraftApp {
         path: &str,
         then: Option<&'static str>,
         display_override: Option<LaunchView>,
-        target_group: Option<(crate::tab_group::TabGroupId, crate::panes::Place)>,
+        target_group: Option<crate::last_session::OpenGroup>,
     ) -> OpenOutcome {
-        let target_group = target_group.map(crate::last_session::OpenGroup::Existing);
         // `manual.pdf#nameddest=Intro`, as a help system starts a PDF reader (#3425): the file,
         // shown at that destination once open. A path that names a file is never split.
         match pdfcraft_engine::open_parameters::split(path, |p| std::path::Path::new(p).is_file()) {
@@ -1137,14 +1138,16 @@ impl PdfCraftApp {
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_launch_path(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
         let launch = (display.is_some() || zoom.is_some()).then_some(LaunchView { display, zoom });
-        self.open_path_request(path, None, launch, None);
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, launch, group);
     }
 
     /// Track a command-line PDF for an explicit layout, even without a display or zoom override.
     /// The layout itself is applied once the named opens settle.
     #[cfg(not(target_arch = "wasm32"))]
     pub fn open_launch_path_for_layout(&mut self, path: &str, display: Option<(canvas::PageDisplay, bool)>, zoom: Option<f32>) {
-        self.open_path_request(path, None, Some(LaunchView { display, zoom }), None);
+        let group = self.take_launch_group(path);
+        self.open_path_request(path, None, Some(LaunchView { display, zoom }), group);
     }
 
     /// Attach newly opened tab `index` to `target_group` (setting its originating pane before grouping) if the group still exists.
