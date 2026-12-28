@@ -8,8 +8,10 @@
 //! - `event`: `value`, `change`, `willCommit`, `rc`, `name`, `type`, `target`, `targetName`.
 //! - the document (`this`, also the global object): `getField`, `numFields`,
 //!   `getNthFieldName`, `numPages`, `pageNum`, `documentFileName`, `info`, `resetForm`,
-//!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`.
-//! - Field objects: `name`, `type`, `value`, `valueAsString`, `defaultValue`, `readonly`,
+//!   `calculateNow`, `getPageBox`, `print`, `submitForm`, `mailDoc`, `exportDataObject`, `templates`,
+//!   `getTemplate`, `spawnPageFromTemplate`.
+//! - Template objects: `name`, `hidden` (setting it shows or hides the template's page), `spawn`.
+//! - Field objects: `name`, `type`, `doc`, `value`, `valueAsString`, `defaultValue`, `readonly`,
 //!   `required`, `display`, `hidden`, `numItems`, `getItemAt`, `currentValueIndices`,
 //!   `isBoxChecked`, `checkThisBox`, `exportValues`, `charLimit`, `textColor`, `fillColor`,
 //!   `setFocus`, `rect`, appearance properties, and normal button caption/icon methods.
@@ -68,12 +70,18 @@ pub mod xfa;
 pub mod xfa_session;
 
 #[cfg(test)]
+mod document_event_tests;
+#[cfg(test)]
 mod tests;
 
 mod geometry;
 pub use geometry::{rotate_rect, unrotate_rect};
 
 mod icons;
+mod ocg;
+pub use ocg::Layer;
+mod timers;
+pub use timers::{MAX_TIMERS, MIN_TIMER_MS, Timer};
 
 pub mod interaction;
 pub mod session;

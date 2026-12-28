@@ -31,6 +31,9 @@ thread_local! {
     pub(super) static LABEL_DECODES: std::cell::Cell<usize> = const { std::cell::Cell::new(0) };
 }
 
+/// What tells listed fonts apart: name, type and whether the program is embedded.
+type FontKey = (String, String, bool);
+
 impl<'a> Inspector<'a> {
     // ── object helpers ──────────────────────────────────────────────────────────────────────
 
@@ -290,63 +293,115 @@ impl<'a> Inspector<'a> {
         out
     }
 
+    /// The fonts the pages' resources name. Those of form XObjects are left to
+    /// [`Self::form_fonts`], which the inspection of an opened or edited file does not run.
     pub(super) fn fonts(&self, out: &mut Vec<FontInfo>) {
         let mut seen = HashSet::new();
         for &pid in &self.page_ids {
             let Ok(fonts) = self.doc.get_page_fonts(pid) else { continue };
             for (_, f) in fonts {
-                let base = f
-                    .get(b"BaseFont")
-                    .ok()
-                    .and_then(|o| o.as_name().ok())
-                    .map(|n| String::from_utf8_lossy(n).into_owned())
-                    .unwrap_or_else(|| "(unnamed)".into());
-                let kind = self.name(f, b"Subtype").unwrap_or_default();
-                let encoding = match f.get(b"Encoding").map(|o| self.resolve(o)) {
-                    Ok(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
-                    Ok(Object::Dictionary(_)) => Some("Custom".into()),
-                    Ok(Object::Stream(_)) => Some("Embedded CMap".into()),
-                    _ => None,
-                };
-                // Embedded: FontFile/2/3 in the descriptor (for Type0, in the descendant font).
-                let descriptor_of = |d: &'a Dictionary| d.get(b"FontDescriptor").ok().and_then(|o| self.dict(o));
-                let descendant =
-                    f.get(b"DescendantFonts").ok().and_then(|o| self.resolve(o).as_array().ok()).and_then(|a| a.first()).and_then(|o| self.dict(o));
-                let desc = descriptor_of(f).or_else(|| descendant.and_then(descriptor_of));
-                let embedded =
-                    kind == "Type3" || desc.is_some_and(|d| d.get(b"FontFile").is_ok() || d.get(b"FontFile2").is_ok() || d.get(b"FontFile3").is_ok());
-                // What the substitution chain needs beyond the name: the descriptor flags, and for
-                // a composite font the script its descendant declares (ISO 32000-2 9.7.3).
-                let flags = desc
-                    .and_then(|d| d.get(b"Flags").ok())
-                    .and_then(|o| self.resolve(o).as_i64().ok())
-                    .and_then(|n| u32::try_from(n).ok())
-                    .unwrap_or(0);
-                let ordering =
-                    descendant.and_then(|d| d.get(b"CIDSystemInfo").ok()).and_then(|o| self.dict(o)).and_then(|c| self.text(c, b"Ordering"));
-                let subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
-                let name = if subset { base[7..].to_string() } else { base };
-                let chosen = pdfcraft_fonts::fallback::substitute(&pdfcraft_fonts::fallback::Request {
-                    base_font: &name,
-                    embedded,
-                    flags,
-                    ordering: ordering.as_deref(),
-                });
-                let info = FontInfo {
-                    name,
-                    kind,
-                    embedded,
-                    subset,
-                    encoding,
-                    substitute: chosen.face_name(),
-                    substitution: (!chosen.why.is_faithful()).then(|| chosen.why.note().to_owned()),
-                };
-                if seen.insert((info.name.clone(), info.kind.clone(), info.embedded)) {
-                    out.push(info);
-                }
+                self.list_font(f, &mut seen, out);
             }
         }
         out.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// Adds to `out` the fonts of the form XObjects the pages' resources name, and of the forms
+    /// inside those: a page placed whole on another keeps its text, and the fonts that draw it, in
+    /// a form. Each page tree node, form, font and shared dictionary is read once.
+    pub(super) fn form_fonts(&self, out: &mut Vec<FontInfo>) {
+        let mut seen = out.iter().map(|f| (f.name.clone(), f.kind.clone(), f.embedded)).collect();
+        // The page tree's resources are kept apart from `read`: a form can name the same ones, and a
+        // font of theirs that a page hides behind its own of that name is not listed yet.
+        let (mut nodes, mut page_resources, mut read, mut pending) = (HashSet::new(), HashSet::new(), HashSet::new(), Vec::new());
+        for &pid in &self.page_ids {
+            // Resources are inherited, so the nodes above the page are read too.
+            let mut node = Some(pid);
+            while let Some(id) = node.filter(|id| nodes.insert(*id)) {
+                let Ok(dict) = self.doc.get_dictionary(id) else { break };
+                if let Some(resources) = self.unread(dict, b"Resources", &mut page_resources) {
+                    self.push_xobjects(resources, &mut read, &mut pending);
+                }
+                node = dict.get(b"Parent").and_then(Object::as_reference).ok();
+            }
+        }
+        let mut forms = HashSet::new();
+        while let Some(id) = pending.pop() {
+            if !forms.insert(id) {
+                continue;
+            }
+            let Some(form) = self.doc.form_dict(id) else { continue };
+            let Some(resources) = self.unread(&form, b"Resources", &mut read) else { continue };
+            if let Some(fonts) = self.unread(resources, b"Font", &mut read) {
+                for (name, _) in fonts.iter() {
+                    if let Some(f) = self.unread(fonts, name, &mut read) {
+                        self.list_font(f, &mut seen, out);
+                    }
+                }
+            }
+            self.push_xobjects(resources, &mut read, &mut pending);
+        }
+        out.sort_by(|a, b| a.name.cmp(&b.name));
+    }
+
+    /// Queue the XObjects `resources` names. They are not resolved here: most are images.
+    fn push_xobjects(&self, resources: &'a Dictionary, read: &mut HashSet<ObjectId>, pending: &mut Vec<ObjectId>) {
+        if let Some(xobjects) = self.unread(resources, b"XObject", read) {
+            pending.extend(xobjects.iter().filter_map(|(_, x)| x.as_reference().ok()));
+        }
+    }
+
+    /// The dictionary under `key` in `holder`, unless it is an object of its own already in `read`.
+    fn unread(&self, holder: &'a Dictionary, key: &[u8], read: &mut HashSet<ObjectId>) -> Option<&'a Dictionary> {
+        let value = holder.get(key).ok()?;
+        if value.as_reference().is_ok_and(|id| !read.insert(id)) {
+            return None;
+        }
+        self.dict(value)
+    }
+
+    /// Add font `f` to `out`, once per name, type and embedding.
+    fn list_font(&self, f: &'a Dictionary, seen: &mut HashSet<FontKey>, out: &mut Vec<FontInfo>) {
+        let base = self.name(f, b"BaseFont").unwrap_or_else(|| "(unnamed)".into());
+        let kind = self.name(f, b"Subtype").unwrap_or_default();
+        let encoding = match f.get(b"Encoding").map(|o| self.resolve(o)) {
+            Ok(Object::Name(n)) => Some(String::from_utf8_lossy(n).into_owned()),
+            Ok(Object::Dictionary(_)) => Some("Custom".into()),
+            Ok(Object::Stream(_)) => Some("Embedded CMap".into()),
+            _ => None,
+        };
+        // Embedded: FontFile/2/3 in the descriptor (for Type0, in the descendant font).
+        let descriptor_of = |d: &'a Dictionary| d.get(b"FontDescriptor").ok().and_then(|o| self.dict(o));
+        let descendant =
+            f.get(b"DescendantFonts").ok().and_then(|o| self.resolve(o).as_array().ok()).and_then(|a| a.first()).and_then(|o| self.dict(o));
+        let desc = descriptor_of(f).or_else(|| descendant.and_then(descriptor_of));
+        let embedded =
+            kind == "Type3" || desc.is_some_and(|d| d.get(b"FontFile").is_ok() || d.get(b"FontFile2").is_ok() || d.get(b"FontFile3").is_ok());
+        // What the substitution chain needs beyond the name: the descriptor flags, and for
+        // a composite font the script its descendant declares (ISO 32000-2 9.7.3).
+        let flags =
+            desc.and_then(|d| d.get(b"Flags").ok()).and_then(|o| self.resolve(o).as_i64().ok()).and_then(|n| u32::try_from(n).ok()).unwrap_or(0);
+        let ordering = descendant.and_then(|d| d.get(b"CIDSystemInfo").ok()).and_then(|o| self.dict(o)).and_then(|c| self.text(c, b"Ordering"));
+        let subset = base.len() > 7 && base.as_bytes()[6] == b'+' && base[..6].bytes().all(|b| b.is_ascii_uppercase());
+        let name = if subset { base[7..].to_string() } else { base };
+        let chosen = pdfcraft_fonts::fallback::substitute(&pdfcraft_fonts::fallback::Request {
+            base_font: &name,
+            embedded,
+            flags,
+            ordering: ordering.as_deref(),
+        });
+        let info = FontInfo {
+            name,
+            kind,
+            embedded,
+            subset,
+            encoding,
+            substitute: chosen.face_name(),
+            substitution: (!chosen.why.is_faithful()).then(|| chosen.why.note().to_owned()),
+        };
+        if seen.insert((info.name.clone(), info.kind.clone(), info.embedded)) {
+            out.push(info);
+        }
     }
 
     /// The attachment's name is the file specification's, else `fallback`'s, else a generic one.
@@ -358,28 +413,61 @@ impl<'a> Inspector<'a> {
         fallback: impl FnOnce(&mut usize) -> Option<String>,
     ) -> Attachment {
         let d = self.dict(spec);
-        let size =
-            d.and_then(|d| d.get(b"EF").ok()).and_then(|o| self.dict(o)).and_then(|ef| ef.get(b"F").ok().or_else(|| ef.get(b"UF").ok())).and_then(
-                |f| match self.resolve(f) {
-                    Object::Stream(s) => s
-                        .dict
-                        .get(b"Params")
-                        .ok()
-                        .and_then(|p| self.dict(p))
-                        .and_then(|p| p.get(b"Size").ok())
-                        .and_then(|s| s.as_i64().ok())
-                        .map(|s| s as usize)
-                        .or(Some(s.content.len())),
-                    _ => None,
-                },
-            );
+        let (size, declared_size) = d
+            .and_then(|d| d.get(b"EF").ok())
+            .and_then(|o| self.dict(o))
+            .and_then(|ef| ef.get(b"F").ok().or_else(|| ef.get(b"UF").ok()))
+            .and_then(|f| match self.resolve(f) {
+                Object::Stream(s) => Some(self.embedded_size(s)),
+                _ => None,
+            })
+            .unwrap_or_default();
         let display = d
             .and_then(|d| self.budgeted_text(d, b"UF", text_budget).or_else(|| self.budgeted_text(d, b"F", text_budget)))
             .or_else(|| fallback(text_budget))
             .unwrap_or_else(|| "attachment".into());
         let has_description = d.is_some_and(|d| d.get(b"Desc").is_ok());
-        Attachment { name: display, description: d.and_then(|d| self.budgeted_text(d, b"Desc", text_budget)), has_description, size, source }
+        Attachment {
+            name: display,
+            description: d.and_then(|d| self.budgeted_text(d, b"Desc", text_budget)),
+            has_description,
+            size,
+            declared_size,
+            source,
+        }
     }
+
+    /// An embedded file's size and, when it disagrees, the `/Params /Size` it declares. An
+    /// unfiltered stream's bytes are the file, so they are counted; a filtered one would have to
+    /// be decoded, so its declared size is taken as it stands. A size that is not a
+    /// non-negative integer is not one.
+    fn embedded_size(&self, s: &lopdf::Stream) -> (Option<usize>, Option<usize>) {
+        let declared = s
+            .dict
+            .get(b"Params")
+            .ok()
+            .and_then(|p| self.dict(p))
+            .and_then(|p| p.get(b"Size").ok())
+            .and_then(|o| self.resolve(o).as_i64().ok())
+            .and_then(|n| usize::try_from(n).ok());
+        let filtered = match s.dict.get(b"Filter").ok().map(|f| self.resolve(f)) {
+            None | Some(Object::Null) => false,
+            Some(Object::Array(filters)) => !filters.is_empty(),
+            Some(_) => true,
+        };
+        if filtered {
+            return (declared.or(Some(s.content.len())), None);
+        }
+        let counted = s.content.len();
+        (Some(counted), declared.filter(|&n| n != counted))
+    }
+}
+
+/// Whether `bytes` (an attachment's, from [`attachment_data`]) are a PDF file: the `%PDF-`
+/// header (ISO 32000-2 §7.5.2) within their first 1024 bytes. Embedded go-to actions open only
+/// these (§12.6.4.4).
+pub fn looks_like_pdf(bytes: &[u8]) -> bool {
+    bytes.get(..bytes.len().min(1024)).is_some_and(|head| head.windows(5).any(|w| w == b"%PDF-"))
 }
 
 /// Fetch an attachment's bytes (decoded). Capped at 1 GiB to defuse decompression bombs. A

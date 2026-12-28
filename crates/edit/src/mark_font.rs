@@ -15,7 +15,7 @@ use super::marks::n;
 use super::place::page_fonts;
 
 /// The bundled face, Regular (marks have no bold).
-fn face() -> Option<&'static pdfcraft_fonts::CraftFont> {
+fn face() -> Option<&'static pdfcraft_fonts::EmbeddedFace> {
     pdfcraft_fonts::document_latin_fonts(false).into_iter().next()
 }
 

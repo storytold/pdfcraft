@@ -147,6 +147,20 @@ pub fn backdrops_left_off(doc: &Document) -> Vec<usize> {
         .collect()
 }
 
+/// Replace the white backdrop fill of each of `pages` (0-based) that has one, as a background
+/// added with `replace_backdrop` does, without adding a background: the page's own marks stay
+/// as they are. Returns how many it replaced; an index past the last page is skipped.
+pub fn replace_backdrops(doc: &mut Document, pages: &[usize]) -> Result<usize, EditError> {
+    let all = pdfcraft_model::pages(doc);
+    let mut replaced = 0;
+    for page in pages.iter().filter_map(|&i| all.get(i)) {
+        if replace(doc, page)? {
+            replaced += 1;
+        }
+    }
+    Ok(replaced)
+}
+
 /// Replace `page`'s white backdrop fill, if it has one (see the module doc). Returns whether it
 /// did; when it did, `page` no longer matches the document. A picture backdrop is left alone.
 pub(crate) fn replace(doc: &mut Document, page: &pdfcraft_model::Page) -> Result<bool, EditError> {

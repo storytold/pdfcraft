@@ -438,6 +438,29 @@ fn a_chinese_or_japanese_word_divided_by_a_line_end_is_found_on_both_lines() {
     assert_eq!(text.text_of(3..7), "検知\n機構");
 }
 
+/// A query made of copied text finds that text again: a line break is a space only where the page
+/// search reads one.
+#[test]
+fn the_query_of_copied_lines_finds_the_copied_text() {
+    use pdfcraft_render::text::query_of_lines;
+    let text = laid_out(&[(10.0, 10.0, "装置の検知"), (10.0, 25.0, "機構です"), (10.0, 40.0, "abc"), (10.0, 55.0, "def")], 10.0);
+    let copied = text.text_of(0..text.glyphs.len());
+    assert_eq!(query_of_lines(&copied), "装置の検知機構です abc def");
+    for range in [0..9, 9..15, 3..9] {
+        let query = query_of_lines(&text.text_of(range.clone()));
+        assert!(text.find(&query).iter().any(|hit| hit.start <= range.start && range.end <= hit.end), "{query}");
+    }
+    // A soft hyphen at a line end runs on, with or without a visible character after it.
+    assert_eq!(query_of_lines("Mitar\u{AD}\nbeiter"), "Mitar\u{AD}beiter");
+    let mut soft = page(&["Mitar\u{AD}", "beiter"]);
+    soft.line_of = vec![0, 1];
+    assert_eq!(soft.find(&query_of_lines(&soft.text_of(0..2))), vec![0..2]);
+    // Latin, a visible hyphen and a line end beside Latin keep their space; so do blank lines.
+    assert_eq!(query_of_lines("exam-\nple\n\n  two \t words "), "exam- ple two words");
+    assert_eq!(query_of_lines("装置\nabc"), "装置 abc");
+    assert_eq!(query_of_lines(" \n "), "");
+}
+
 #[test]
 fn a_line_break_stays_a_space_beside_latin_or_hangul_and_between_side_by_side_text() {
     // Latin and Korean separate words with spaces: the line end is one.
